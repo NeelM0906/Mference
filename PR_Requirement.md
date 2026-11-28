@@ -143,7 +143,7 @@ workflows and scripts under `.github/`.
 
 None of these downloads or loads a model. CI on `macos-26` must be green, but
 it is narrower than this table. It is path-scoped: a docs-only PR runs only the
-scope classifier and the docs job, and draft PRs skip the test, app and docs jobs. On pull requests it
+scope classifier and the docs job, and draft PRs skip the test and docs jobs. On pull requests it
 runs neither the root release build nor the `.fullTier` cases. Always use
 `Scripts/test.sh`, never bare `swift test`, for the root package.
 

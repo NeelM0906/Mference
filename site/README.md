@@ -14,7 +14,7 @@ from `assets/fonts`).
 | `assets/css/site.css` | All styles. Colors follow the app's `MFColor` tokens, light and dark |
 | `assets/js/site.js` | The tour, Find demo, Offline switch, memory picker and copy buttons |
 | `data.js` | Model sizes from the [README](../README.md), and the memory each needs by the app's `MemoryFit` rule |
-| `assets/shots/` | The app's design renders, copied from `docs/assets/readme/` |
+| `assets/shots/` | Screenshots of the app, copied from `docs/assets/readme/` |
 | `assets/fonts/` | Geist (OFL, see `OFL.txt`), copied from `App/Resources/Fonts/` |
 
 Preview it locally:
@@ -25,7 +25,7 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory site
 
 When a size in the README changes, change it in `data.js` and recompute that
 model's `need` (install x resident share + headroom, as in
-`App/Sources/MferenceAppCore/Models/MemoryFit.swift`). When a render
+`App/Sources/MferenceAppCore/Models/MemoryFit.swift`). When a screenshot
 in `docs/assets/readme/` changes, copy it into `assets/shots/`.
 
 ## Publishing
