@@ -383,9 +383,9 @@ tables' length when the pool is opened.
 GLM-5.3-Flash's new axes. `.none` (all fields zero) for every other family.
 The family is a hybrid of two attention kinds over the DSV4-style mHC residual
 (`hyperConnections`), with its dense-prefix / MoE stack described by the
-inventory and router axes above. The family is retired (see [AGENTS.md](../AGENTS.md))
-before its runner landed; the axes stay in `ArchConfig`, `.none` for every
-family that loads. Its three mechanisms:
+inventory and router axes above. The family is retired (see
+[AGENTS.md](../AGENTS.md)) and its runner and kernels are gone; the axes stay
+in `ArchConfig`, `.none` for every family that loads. Its three mechanisms:
 
 - **`kimiDeltaAttention`** — mask-7 layers run a gated delta-rule recurrence
   over the `linearAttention` head geometry, with a **per-channel** decay
