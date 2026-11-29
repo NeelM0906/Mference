@@ -29,8 +29,9 @@ model-run safety rules below always apply, whatever the task.
 `Sources/MferenceCLI/`, and `Sources/MferenceServer/` contain the installer,
 CLI, and loopback server; `Sources/MferenceEngine/` is the engine API and
 `Sources/LlamaCpp/` the vendored llama.cpp. The root products are `Mference`,
-`MferenceEngine`, `MferenceRepack`, `MferenceCLI`, and `MferenceServer`; the
-Mac app is its own package in `App/`. `Tests/` contains focused public tests;
+`MferenceEngine`, `MferenceRepackCore` (the installer's library, which the app
+links), `MferenceRepack`, `MferenceCLI`, and `MferenceServer`; the Mac app is
+its own package in `App/`. `Tests/` contains focused public tests;
 `docs/` contains the engine, server, runtime-control, benchmark-protocol and
 family-contract references.
 
