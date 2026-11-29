@@ -21,7 +21,10 @@ Rules that follow from them:
 - Views and view models import `MferenceAppCore`, `MferenceDesign` and
   SwiftUI only. Only `MferenceAppCore/Engine` and the composition root
   (`MferenceAppCore/Services/AppServices.swift`) import `MferenceEngine` or
-  `Mference`.
+  `Mference`. Only `MferenceAppCore/Models/RepackNativeInstaller.swift`
+  imports `MferenceRepackCore` (the native model installer); everything else
+  talks to `NativeInstallManager`. Tests drive the manager with a scripted
+  `NativeInstalling` and never run a real install.
 - Only `MferenceAppCore/Speech` imports `FluidAudio`, uses AVFoundation
   capture (`AVAudioEngine` input, `AVCaptureDevice`) or creates Core Audio
   process taps; everything else talks to `SpeechServicing`. Tests use
