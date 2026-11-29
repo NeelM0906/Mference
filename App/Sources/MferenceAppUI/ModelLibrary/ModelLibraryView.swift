@@ -133,6 +133,12 @@ public struct ModelLibraryView: View {
     }
 
     static func approvalMessage(for entry: ModelEntry) -> String {
+        if let download = entry.downloadBytes {
+            // A native install: what it reads and what it keeps differ.
+            let kept = entry.sizeBytes.map { " and takes \(ModelFormat.bytes($0)) on this Mac" } ?? ""
+            return "\(entry.productName) downloads about \(ModelFormat.bytes(download)) from Hugging Face\(kept), "
+                + "then runs here. Nothing else is sent. You can pause it and continue later."
+        }
         let size = entry.sizeBytes.map { " (\(ModelFormat.bytes($0)))" } ?? ""
         return "\(entry.productName) downloads\(size) to this Mac and runs here. Nothing else is sent."
     }
@@ -206,7 +212,8 @@ public struct ModelLibraryView: View {
                                   } else {
                                       pendingDownload = entry
                                   }
-                              })
+                              },
+                              onCancel: { library.cancelDownload(entry.id) })
                 if entry.state.isInstalled, let addOn = entry.imageUnderstanding {
                     ImageUnderstandingLine(
                         entry: entry, addOn: addOn,
@@ -308,6 +315,8 @@ struct ModelTableRow: View {
     let canRetry: Bool
     let onDetails: () -> Void
     let onRetry: () -> Void
+    /// Removes what a failed download or install saved.
+    let onCancel: () -> Void
 
     var body: some View {
         HStack(spacing: MFSpacing.m) {
@@ -340,12 +349,25 @@ struct ModelTableRow: View {
             }
             .frame(width: LibraryMetrics.statusColumn, alignment: .leading)
             Group {
-                if case .downloadFailed = entry.state {
-                    Button("Retry", action: onRetry)
-                        .buttonStyle(.mfSecondary)
-                        .disabled(!canRetry)
-                        .help(canRetry ? "Download \(entry.title) again" : "Offline mode is on, or the disk needs more free space.")
-                        .accessibilityLabel("Retry downloading \(entry.title)")
+                if Self.offersCancel(entry.state) {
+                    // Retry, with Cancel in its menu: a failure may have left
+                    // bytes that cannot be continued (a saved install of
+                    // another version), and only Cancel removes them.
+                    Menu {
+                        Button("Retry", action: onRetry)
+                            .disabled(!canRetry)
+                        Button("Cancel and remove what was saved", role: .destructive, action: onCancel)
+                    } label: {
+                        Text("Retry")
+                    } primaryAction: {
+                        if canRetry { onRetry() }
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.mfSecondary)
+                    .fixedSize()
+                    .help(canRetry ? "Download \(entry.title) again, or cancel it from the menu"
+                                   : "Offline mode is on, or the disk needs more free space. Cancel it from the menu.")
+                    .accessibilityLabel("Retry downloading \(entry.title)")
                 } else if entry.state == .notInstalled {
                     Button("Download…", action: onRetry)
                         .buttonStyle(.mfSecondary)
@@ -368,6 +390,11 @@ struct ModelTableRow: View {
 }
 
 extension ModelTableRow {
+    /// A failed download or install: its row offers Cancel beside Retry.
+    static func offersCancel(_ state: ModelEntryState) -> Bool {
+        if case .downloadFailed = state { true } else { false }
+    }
+
     /// "Didn't load: ..." / "Download failed: ...", or nil when nothing failed.
     static func failureLine(_ state: ModelEntryState) -> String? {
         switch state {

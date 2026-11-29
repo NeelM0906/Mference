@@ -92,11 +92,11 @@ public actor EngineService: EngineServicing {
     }
 
     /// What a picker row says when `model` is not installed and the catalog
-    /// gives no reason: native installs come from `MferenceRepack`, so the
-    /// row says how to make one where the app cannot download it.
+    /// gives no reason: the native models install from Settings > Models
+    /// (`NativeInstallManager`), so the row says where.
     static func notInstalledReason(_ model: AppModel) -> String {
         switch model {
-        case .inkling2Mini: "Not installed. Install it with MferenceRepack --model inkling2mini."
+        case .inkling2Mini, .qwen36, .minicpm5, .minicpm5_1b, .maple: "Not installed. Install it in Settings > Models."
         default: "Not installed on this Mac."
         }
     }
