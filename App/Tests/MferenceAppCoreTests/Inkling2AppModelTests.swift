@@ -83,8 +83,9 @@ import Testing
               case .notInstalled(let other)? = rows.first(where: { $0.model == .qwen36 })?.availability else {
             Issue.record("expected both rows not installed"); return
         }
-        #expect(reason.contains("MferenceRepack --model inkling2mini"))
-        #expect(other == "Not installed on this Mac.")
+        // The app installs both itself now (Settings > Models).
+        #expect(reason == "Not installed. Install it in Settings > Models.")
+        #expect(other == "Not installed. Install it in Settings > Models.")
         // A catalog reason (a gated runner, the engine's memory floor) wins.
         let skipped = EngineCatalog(models: [], skipped: [EngineCatalogSkip(
             location: URL(fileURLWithPath: "/lib/inkling2mini.gturbo"), reason: "not runnable (x): y",

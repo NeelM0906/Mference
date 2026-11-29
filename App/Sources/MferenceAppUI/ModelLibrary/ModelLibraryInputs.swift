@@ -137,12 +137,16 @@ nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
     public var fit: MemoryFitVerdict
     /// The image-understanding add-on (Quick, Deep); nil for other models.
     public var imageUnderstanding: ImageUnderstandingEntry?
+    /// What installing reads from Hugging Face, when that differs from
+    /// `sizeBytes` (the native models, installed by Mference's installer);
+    /// nil when the download is the file itself.
+    public var downloadBytes: Int64?
 
     public init(id: String, productName: String, variantName: String, summary: String,
                 engineName: String, formatDetail: String, licence: String? = nil,
                 sizeBytes: Int64?, location: String? = nil, isRecommended: Bool,
                 state: ModelEntryState, fit: MemoryFitVerdict,
-                imageUnderstanding: ImageUnderstandingEntry? = nil) {
+                imageUnderstanding: ImageUnderstandingEntry? = nil, downloadBytes: Int64? = nil) {
         self.id = id
         self.productName = productName
         self.variantName = variantName
@@ -156,6 +160,7 @@ nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
         self.state = state
         self.fit = fit
         self.imageUnderstanding = imageUnderstanding
+        self.downloadBytes = downloadBytes
     }
 
     /// "Quick · Qwen3.5 4B", or "Maple" alone.

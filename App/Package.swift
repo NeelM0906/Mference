@@ -57,6 +57,8 @@ let package = Package(
             dependencies: [
                 .product(name: "MferenceEngine", package: "Mference"),
                 .product(name: "Mference", package: "Mference"),
+                // The native model installer, run in-process (Models/RepackNativeInstaller.swift).
+                .product(name: "MferenceRepackCore", package: "Mference"),
                 .product(name: "FluidAudio", package: "FluidAudio"),
             ],
             // Versioned web-answer prompt and tool schemas (spec 4.5.3), U3;
@@ -90,6 +92,7 @@ let package = Package(
                 "MferenceWeekAskFixtures",
                 .product(name: "MferenceEngine", package: "Mference"),
                 .product(name: "Mference", package: "Mference"),
+                .product(name: "MferenceRepackCore", package: "Mference"),
             ],
             swiftSettings: appSwiftSettings),
         .testTarget(

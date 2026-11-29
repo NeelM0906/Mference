@@ -16,7 +16,9 @@ func eventually(_ condition: () -> Bool) async -> Bool {
 
 @Suite struct AdaptersTests {
     static func library(_ services: AppServices, memory: UInt64 = 32 << 30) -> ModelLibrary {
-        ModelLibrary(engine: services.engine, downloads: services.downloads, settings: services.settings,
+        // Wired as `ScreenModels.live` wires it.
+        ModelLibrary(engine: services.engine, downloads: services.downloads, installs: services.installs,
+                     settings: services.settings,
                      memoryFit: MemoryFit(physicalMemory: memory), chipName: "Apple M1 Max")
     }
 
@@ -102,6 +104,49 @@ func eventually(_ condition: () -> Bool) async -> Bool {
             if case .downloadFailed? = model.entries.first(where: { $0.id == AppModel.deep.modelID })?.state { true } else { false }
         }
         #expect(failed)
+    }
+
+    /// A row with a "Download…" button (an offered, not-installed entry) must
+    /// start something when the person approves it. The five native models
+    /// have no `DownloadSource`, so this holds for them only once the app can
+    /// install them, or once their rows stop offering a download.
+    @Test(arguments: [AppModel.qwen36, .minicpm5, .minicpm5_1b, .maple, .inkling2Mini])
+    func approvingAnOfferedDownloadStartsIt(_ native: AppModel) async throws {
+        let services = AppServices.preview(installed: [.quick])
+        let library = Self.library(services)
+        let follow = Task { await library.run() }
+        defer { follow.cancel() }
+        await library.refresh()
+        let model = LiveModelLibraryModel(library: library, settings: services.settings,
+                                          downloads: services.downloads, freeDisk: { 500_000_000_000 })
+        let entry = try #require(model.entries.first { $0.id == native.modelID })
+        guard entry.state == .notInstalled, entry.isOffered(on: model.machine) else { return }
+        // The row shows "Download…"; its dialog's "Download" calls this.
+        let approved = ModelLibraryView.approveDownload(entry, in: model)
+        let started = await eventually {
+            model.entries.first { $0.id == native.modelID }?.state != .notInstalled
+        }
+        #expect(!approved || started, "\(native.modelID): Download… was approved but nothing started")
+    }
+
+    /// A native install reads more (or less) than it keeps; its dialog says both.
+    @Test func aNativeInstallsDialogNamesWhatItDownloadsAndWhatItKeeps() async throws {
+        let services = AppServices.preview(installed: [.quick])
+        let library = Self.library(services)
+        await library.refresh()
+        let model = LiveModelLibraryModel(library: library, settings: services.settings,
+                                          downloads: services.downloads, freeDisk: { 500_000_000_000 })
+        let minicpm = try #require(model.entries.first { $0.id == AppModel.minicpm5.modelID })
+        let source = try #require(NativeInstallSource.product[.minicpm5])
+        #expect(minicpm.downloadBytes == Int64(source.downloadBytes))
+        #expect(minicpm.sizeBytes == Int64(source.installedBytes))
+        let message = ModelLibraryView.approvalMessage(for: minicpm)
+        #expect(message.contains(ModelFormat.bytes(Int64(source.downloadBytes))))
+        #expect(message.contains(ModelFormat.bytes(Int64(source.installedBytes))))
+        #expect(message.contains("Hugging Face"))
+        let deep = try #require(model.entries.first { $0.id == AppModel.deep.modelID })
+        #expect(deep.downloadBytes == nil)
+        #expect(ModelLibraryView.approvalMessage(for: deep).hasPrefix("Deep downloads ("))
     }
 
     @Test func memoryListAddsEditsDeletes() async throws {

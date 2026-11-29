@@ -22,6 +22,10 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
     public var state: State
     /// On disk when installed, the download's size otherwise; 0 when unknown.
     public var sizeBytes: UInt64
+    /// What an install reads from Hugging Face when that differs from
+    /// `sizeBytes` (a native install, which re-lays-out or quantizes what it
+    /// reads); nil otherwise.
+    public var downloadBytes: UInt64?
     public var isDefault: Bool
     public var fit: MemoryFit.Verdict
     /// Licence of a downloadable model ("Apache 2.0"); nil when unknown.
@@ -111,8 +115,10 @@ public struct ImageUnderstandingRow: Sendable, Hashable {
 }
 
 /// The model library: installed or missing from the engine's catalog, sizes,
-/// memory fit, and downloads (spec 4.3, A3). Downloads need the person's
-/// approval; this model never starts one on its own.
+/// memory fit, and downloads (spec 4.3, A3): the GGUF models through
+/// `DownloadManager`, the native ones through `NativeInstallManager`.
+/// Downloads and installs need the person's approval; this model never
+/// starts one on its own.
 @MainActor
 @Observable
 public final class ModelLibrary {
@@ -124,18 +130,22 @@ public final class ModelLibrary {
     @ObservationIgnored private let engine: any EngineServicing
     @ObservationIgnored private let downloads: DownloadManager?
     @ObservationIgnored private let imageDownloads: DownloadManager?
+    @ObservationIgnored private let installs: NativeInstallManager?
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private var options: [ModelOption] = []
     @ObservationIgnored private var engineStatus = EngineServiceStatus.empty
     @ObservationIgnored private var downloadStates: [AppModel: DownloadState] = [:]
     @ObservationIgnored private var imageDownloadStates: [AppModel: DownloadState] = [:]
+    @ObservationIgnored private var installStates: [AppModel: DownloadState] = [:]
 
     public init(engine: any EngineServicing, downloads: DownloadManager?, imageDownloads: DownloadManager? = nil,
+                installs: NativeInstallManager? = nil,
                 settings: AppSettings,
                 memoryFit: MemoryFit = MemoryFit(), chipName: String? = MemoryFit.chipName) {
         self.engine = engine
         self.downloads = downloads
         self.imageDownloads = imageDownloads
+        self.installs = installs
         self.settings = settings
         self.memoryFit = memoryFit
         self.chipName = chipName
@@ -149,17 +159,33 @@ public final class ModelLibrary {
         return "This Mac: \(memoryFit.memoryText) memory."
     }
 
-    /// Follows the engine and the downloads; call from the view's `.task`.
+    /// Follows the engine, the downloads and the installs; call from the
+    /// view's `.task`.
     public func run() async {
         await refresh()
         let engine = self.engine
         let downloads = self.downloads
         let imageDownloads = self.imageDownloads
-        // Three followers; all stop when the caller's task is cancelled.
+        let installs = self.installs
+        // Four followers; all stop when the caller's task is cancelled.
         async let engineDone: Void = followEngine(engine.statusUpdates())
         async let downloadsDone: Void = followDownloads(await downloads?.updates())
         async let imagesDone: Void = followImageDownloads(await imageDownloads?.updates())
-        _ = await (engineDone, downloadsDone, imagesDone)
+        async let installsDone: Void = followInstalls(await installs?.updates())
+        _ = await (engineDone, downloadsDone, imagesDone, installsDone)
+    }
+
+    private func followInstalls(_ updates: AsyncStream<[AppModel: DownloadState]>?) async {
+        guard let updates else { return }
+        for await states in updates {
+            installStates = states
+            // A finished install: the engine's catalog has it now.
+            let newlyInstalled = states.contains { model, state in
+                if case .installed = state { return row(for: model)?.state != .installed }
+                return false
+            }
+            if newlyInstalled { await refreshOptions() } else { rebuild() }
+        }
     }
 
     private func followImageDownloads(_ updates: AsyncStream<[AppModel: DownloadState]>?) async {
@@ -203,6 +229,11 @@ public final class ModelLibrary {
                 imageDownloadStates[model] = await imageDownloads.state(of: model)
             }
         }
+        if let installs {
+            for model in AppModel.engineModels where installs.source(for: model) != nil {
+                installStates[model] = await installs.state(of: model)
+            }
+        }
         await refreshOptions()
     }
 
@@ -216,8 +247,9 @@ public final class ModelLibrary {
         rows = AppModel.engineModels.map { model in
             let option = options.first { $0.model == model }
             let source = downloads?.source(for: model)
+            let install = source == nil ? installs?.source(for: model) : nil
             let isInstalled: Bool = if case .notInstalled? = option?.availability { false } else { option != nil }
-            let size = isInstalled ? (option?.sizeBytes ?? 0) : (source?.sizeBytes ?? 0)
+            let size = isInstalled ? (option?.sizeBytes ?? 0) : (source?.sizeBytes ?? install?.installedBytes ?? 0)
             let state: ModelLibraryRow.State
             if isInstalled {
                 state = .installed
@@ -225,6 +257,8 @@ public final class ModelLibrary {
                 state = .notOffered(reason: reason)
             } else if source != nil {
                 state = Self.state(downloadStates[model] ?? .notStarted)
+            } else if install != nil {
+                state = Self.state(installStates[model] ?? .notStarted)
             } else if case .notInstalled(let reason)? = option?.availability {
                 state = .notInstalled(reason: reason)
             } else {
@@ -239,6 +273,9 @@ public final class ModelLibrary {
                                    licence: source?.licence,
                                    availability: isInstalled ? option?.availability : nil,
                                    location: isInstalled ? option?.location : nil)
+            if !isInstalled, let install, install.downloadBytes != install.installedBytes {
+                row.downloadBytes = install.downloadBytes
+            }
             if isInstalled, engineStatus.lastLoadFailureModel == model, option?.availability == .ready {
                 row.loadFailure = engineStatus.lastLoadFailure
             }
@@ -290,6 +327,19 @@ public final class ModelLibrary {
     public func startDownload(_ approval: DownloadApproval) {
         guard let downloads else { return }
         Task { try? await downloads.download(approval) }
+    }
+
+    /// The approval dialog's facts for a native `model`: nil when the app
+    /// cannot install it on this Mac.
+    public func installSource(for model: AppModel) -> NativeInstallSource? {
+        guard memoryFit.isOffered(model), downloads?.source(for: model) == nil else { return nil }
+        return installs?.source(for: model)
+    }
+
+    /// Starts or continues an approved native install; errors land in the row.
+    public func startInstall(_ approval: NativeInstallApproval) {
+        guard let installs else { return }
+        Task { try? await installs.install(approval) }
     }
 
     /// Adds a model file the person picked: validated against the pinned
@@ -356,12 +406,22 @@ public final class ModelLibrary {
         Task { try? await imageDownloads.remove(model, file: paired) }
     }
 
+    /// Pauses a download or a native install, keeping what it saved.
     public func pauseDownload(_ model: AppModel) {
+        if let installs, downloads?.source(for: model) == nil, installs.source(for: model) != nil {
+            Task { await installs.pause(model) }
+            return
+        }
         guard let downloads else { return }
         Task { await downloads.pause(model) }
     }
 
+    /// Stops a download or a native install and removes what it saved.
     public func discardDownload(_ model: AppModel) {
+        if let installs, downloads?.source(for: model) == nil, installs.source(for: model) != nil {
+            Task { await installs.discard(model) }
+            return
+        }
         guard let downloads else { return }
         Task { await downloads.discard(model) }
     }

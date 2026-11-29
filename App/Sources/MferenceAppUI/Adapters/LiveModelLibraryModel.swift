@@ -5,10 +5,11 @@ import Observation
 /// `ModelLibraryModel` over U2's `ModelLibrary`, `DownloadManager`,
 /// `MemoryFit` and `AppSettings`. Views see values only.
 ///
-/// A download starts only through `download(_:)` or `resume(_:)`, which the
-/// library view calls from its approval dialog; each one carries a
-/// `DownloadApproval` for the pinned source. Offline mode and the memory gate
-/// still refuse inside `DownloadManager`.
+/// A download or install starts only through `download(_:)` or `resume(_:)`,
+/// which the library view calls from its approval dialog; each one carries a
+/// `DownloadApproval` (GGUF models) or `NativeInstallApproval` (native
+/// models) for the pinned source. Offline mode and the memory gate still
+/// refuse inside `DownloadManager` and `NativeInstallManager`.
 @Observable
 public final class LiveModelLibraryModel: ModelLibraryModel {
     @ObservationIgnored private let library: ModelLibrary
@@ -52,10 +53,15 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         set { settings.idleUnloadMinutes = newValue }
     }
 
-    /// Called by the approval dialog only.
+    /// Called by the approval dialog only: downloads a GGUF model, or
+    /// installs a native one.
     public func download(_ id: String) {
-        guard let model = AppModel(modelID: id), let source = library.downloadSource(for: model) else { return }
-        library.startDownload(DownloadApproval(confirming: source))
+        guard let model = AppModel(modelID: id) else { return }
+        if let source = library.downloadSource(for: model) {
+            library.startDownload(DownloadApproval(confirming: source))
+        } else if let source = library.installSource(for: model) {
+            library.startInstall(NativeInstallApproval(confirming: source))
+        }
     }
 
     public func pause(_ id: String) {
@@ -121,7 +127,8 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
                    isRecommended: row.model.group == .recommended,
                    state: state(row),
                    fit: fit(row),
-                   imageUnderstanding: row.imageUnderstanding.map(imageUnderstanding))
+                   imageUnderstanding: row.imageUnderstanding.map(imageUnderstanding),
+                   downloadBytes: row.downloadBytes.map { Int64(clamping: $0) })
     }
 
     static func imageUnderstanding(_ addOn: ImageUnderstandingRow) -> ImageUnderstandingEntry {

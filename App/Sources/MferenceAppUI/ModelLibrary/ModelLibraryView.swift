@@ -133,6 +133,12 @@ public struct ModelLibraryView: View {
     }
 
     static func approvalMessage(for entry: ModelEntry) -> String {
+        if let download = entry.downloadBytes {
+            // A native install: what it reads and what it keeps differ.
+            let kept = entry.sizeBytes.map { " and takes \(ModelFormat.bytes($0)) on this Mac" } ?? ""
+            return "\(entry.productName) downloads about \(ModelFormat.bytes(download)) from Hugging Face\(kept), "
+                + "then runs here. Nothing else is sent. You can pause it and continue later."
+        }
         let size = entry.sizeBytes.map { " (\(ModelFormat.bytes($0)))" } ?? ""
         return "\(entry.productName) downloads\(size) to this Mac and runs here. Nothing else is sent."
     }

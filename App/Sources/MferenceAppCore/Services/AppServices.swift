@@ -25,6 +25,9 @@ public final class AppServices {
     /// The image-understanding add-ons of Quick and Deep (their vision
     /// projectors), into the same folder; nil where none are offered.
     public let imageDownloads: DownloadManager?
+    /// Native model installs (Qwen 3.6, MiniCPM5 2B and 1B, Maple, Inkling 2
+    /// Mini) into `~/llm-models`; nil in tests that build this by hand.
+    public let installs: NativeInstallManager?
     /// U4's Apple surfaces (Scan, Calendar, Mail, Connections); nil only in
     /// tests that build `AppServices` by hand.
     public let apple: AppleServices?
@@ -67,6 +70,7 @@ public final class AppServices {
                 modelContainer: ModelContainer,
                 downloads: DownloadManager? = nil,
                 imageDownloads: DownloadManager? = nil,
+                installs: NativeInstallManager? = nil,
                 apple: AppleServices? = nil,
                 speech: (any SpeechServicing)? = nil,
                 speechPreferences: SpeechPreferences? = nil,
@@ -87,6 +91,7 @@ public final class AppServices {
         }
         self.downloads = downloads
         self.imageDownloads = imageDownloads
+        self.installs = installs
         self.apple = apple
         let speech = speech ?? UnavailableSpeechService()
         self.speech = speech
@@ -136,16 +141,17 @@ public final class AppServices {
             settings.onIdleUnloadChange = { idleUnload.setDelay($0) }
         }
         let speechService = self.speech as? SpeechService
-        if downloads != nil || imageDownloads != nil || speechService != nil || find != nil {
+        if downloads != nil || imageDownloads != nil || installs != nil || speechService != nil || find != nil {
             // Offline mode stops downloads already running, not only new
-            // ones: the GGUF models, the speech packages and Find's search
-            // model. Back online, only Find's model (which Find fetches on
-            // its own) starts again.
+            // ones: the GGUF models, the native installs, the speech packages
+            // and Find's search model. Back online, only Find's model (which
+            // Find fetches on its own) starts again.
             settings.onOfflineModeChange = { [weak find] offline in
                 Task { @MainActor in
                     if offline {
                         await downloads?.pauseAll()
                         await imageDownloads?.pauseAll()
+                        await installs?.pauseAll()
                         await speechService?.pauseAllInstalls()
                     }
                     await find?.offlineModeChanged(offline)
@@ -182,6 +188,10 @@ public final class AppServices {
             sources: DownloadSource.imageUnderstanding,
             policy: DownloadManager.Policy(isOffline: { await MainActor.run { settings.offlineMode } }),
             onInstalled: { _ in await engine.refreshCatalog() })
+        let installs = NativeInstallManager(
+            sources: NativeInstallSource.product, installer: RepackNativeInstaller(),
+            policy: DownloadManager.Policy(isOffline: { await MainActor.run { settings.offlineMode } }),
+            onInstalled: { _ in await engine.refreshCatalog() })
         // Speech (Notes spec 6.2): the call-audio permission is remembered in
         // the app's defaults; models load from the verified install on first use.
         let systemAudio = SystemAudioPermission()
@@ -195,6 +205,7 @@ public final class AppServices {
                                    modelContainer: container,
                                    downloads: downloads,
                                    imageDownloads: imageDownloads,
+                                   installs: installs,
                                    apple: AppleServices.live(engine: engine, broker: permissions, container: container,
                                                              useAppleModel: { await MainActor.run { settings.useAppleModel } }),
                                    speech: speech,
@@ -264,6 +275,11 @@ public final class AppServices {
         let imageDownloads = DownloadManager(
             destination: FileManager.default.temporaryDirectory.appending(path: "mference-preview-downloads"),
             sources: DownloadSource.imageUnderstanding, allowedHosts: [])
+        // Installs that never run: every one fails at once.
+        let installs = NativeInstallManager(
+            destination: FileManager.default.temporaryDirectory.appending(path: "mference-preview-installs"),
+            sources: NativeInstallSource.product, installer: UnavailableNativeInstaller(),
+            policy: DownloadManager.Policy(memoryFit: MemoryFit(physicalMemory: physicalMemory)))
         let container = try! AppModelContainer.inMemory()
         return AppServices(engine: engine,
                            settings: settings,
@@ -271,6 +287,7 @@ public final class AppServices {
                            modelContainer: container,
                            downloads: downloads,
                            imageDownloads: imageDownloads,
+                           installs: installs,
                            apple: AppleServices.preview(engine: engine, container: container),
                            speech: speech,
                            find: FindService.preview(settings: FindSettings(store: InMemorySettingsStore())),
