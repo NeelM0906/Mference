@@ -27,7 +27,7 @@ Rules that follow from them:
   root builds a `RepackNativeInstaller`; everything else talks to
   `NativeInstallManager`. Tests drive the manager with a scripted
   `NativeInstalling` and check `RepackNativeInstaller`'s options, host guard
-  and saved state directly (`NativeInstallTests`), without running an install
+  and saved state directly (`NativeInstallTests.swift`), without running an install
   or reaching the network.
 - Only `MferenceAppCore/Speech` imports `FluidAudio`, uses AVFoundation
   capture (`AVAudioEngine` input, `AVCaptureDevice`) or creates Core Audio
