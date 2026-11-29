@@ -45,6 +45,9 @@ let package = Package(
     products: [
         .library(name: "Mference", targets: ["Mference"]),
         .library(name: "MferenceEngine", targets: ["MferenceEngine"]),
+        // The installer's library, so the Mac app installs native models
+        // in-process. It does not depend on `Mference`.
+        .library(name: "MferenceRepackCore", targets: ["MferenceRepackCore"]),
         .executable(name: "MferenceRepack", targets: ["MferenceRepack"]),
         .executable(name: "MferenceCLI", targets: ["MferenceCLI"]),
         .executable(name: "MferenceServer", targets: ["MferenceServer"]),

@@ -66,13 +66,17 @@ public struct SupportedModelSource: Sendable, Equatable {
     /// Both pins recorded; unpinned sources install trust-on-first-use.
     public var isPinned: Bool { revision != nil && sourceIndexSHA256 != nil }
 
+    /// The options an install of this source runs with. `downloadSession`
+    /// replaces the default stall-tolerant session; the Mac app passes one
+    /// whose protocols refuse hosts outside Hugging Face.
     public func installOptions(outputDirectory: URL,
                                overwrite: Bool,
                                token: String?,
                                resume: Bool = false,
                                baseURL: URL? = nil,
                                dryRunSpaceCheck: Bool = false,
-                               sidecarPolicy: SidecarPolicy = .default)
+                               sidecarPolicy: SidecarPolicy = .default,
+                               downloadSession: RemoteDownloadSession = RemoteDownloadSession())
         -> RemoteStreamingRepackOptions {
         var options: RemoteStreamingRepackOptions
         if let baseURL {
@@ -86,6 +90,7 @@ public struct SupportedModelSource: Sendable, Equatable {
                 overwrite: overwrite,
                 resume: resume,
                 dryRunSpaceCheck: dryRunSpaceCheck,
+                downloadSession: downloadSession,
                 baseURL: baseURL,
                 sidecarPolicy: sidecarPolicy)
         } else {
@@ -99,6 +104,7 @@ public struct SupportedModelSource: Sendable, Equatable {
             overwrite: overwrite,
             resume: resume,
             dryRunSpaceCheck: dryRunSpaceCheck,
+            downloadSession: downloadSession,
             sidecarPolicy: sidecarPolicy)
         }
         options.ggufPin = ggufPin

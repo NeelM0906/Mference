@@ -61,6 +61,24 @@ struct RemoteDownloadSessionTests {
         }
     }
 
+    /// The Mac app installs with its own session (a host guard among its
+    /// protocols); every pinned source must hand that exact session to the
+    /// installer, on the Hub path and the `baseURL` path alike.
+    @Test func installOptionsCarryAGivenDownloadSession() {
+        let outputDirectory = URL(fileURLWithPath: "/tmp/mference-install")
+        let session = RemoteDownloadSession()
+        for source in SupportedModelSource.all {
+            let hub = source.installOptions(outputDirectory: outputDirectory, overwrite: false, token: nil,
+                                            downloadSession: session)
+            let mirror = source.installOptions(outputDirectory: outputDirectory, overwrite: false, token: nil,
+                                               baseURL: URL(string: "https://hf.test")!, downloadSession: session)
+            #expect(hub.downloadSession === session, "\(source.name)")
+            #expect(mirror.downloadSession === session, "\(source.name)")
+            #expect(source.installOptions(outputDirectory: outputDirectory, overwrite: false, token: nil)
+                .downloadSession !== session, "\(source.name)")
+        }
+    }
+
     /// Options as the CLI, the repacker and every pinned source
     /// build them: no explicit session, no explicit retry tuning.
     private func installEntryPointOptions() -> [RemoteStreamingRepackOptions] {
