@@ -1,5 +1,6 @@
 import Foundation
 @testable import MferenceAppCore
+import MferenceEngine
 import MferenceRepackCore
 import Synchronization
 import Testing
@@ -424,6 +425,31 @@ final class InstallStates {
         }
         #expect(library.installSource(for: .inkling2Mini) == nil)
         #expect(library.installSource(for: .minicpm5_1b) != nil)
+    }
+
+    /// An install the engine found but skipped (an older build, a gated
+    /// runner) keeps the engine's reason: the row must not offer to download
+    /// a second copy of a model the person already has.
+    @Test func anInstallTheEngineSkippedKeepsItsReasonInsteadOfOfferingASecondCopy() async throws {
+        let fit = MemoryFit(physicalMemory: 32 << 30)
+        let skipped = EngineCatalogSkip(location: URL(fileURLWithPath: "/lib/qwen36.gturbo"),
+                                        reason: "not runnable (qwen36): manifest arch mismatch",
+                                        modelID: AppModel.qwen36.modelID)
+        let catalog = EngineCatalog(models: AppServices.fakeCatalog([.quick]).models, skipped: [skipped])
+        let engine = EngineService(discover: { catalog }, makeHost: { catalog, observer in
+            EngineHost(catalog: catalog, backends: [FakeEngineBackend(engine: .llamaCpp)], observer: observer)
+        }, physicalMemory: 32 << 30)
+        let installs = NativeInstallManager(destination: temporaryDirectory(), sources: NativeInstallSource.product,
+                                            installer: ScriptedNativeInstaller(holds: 0),
+                                            policy: DownloadManager.Policy(memoryFit: fit))
+        let library = ModelLibrary(engine: engine, downloads: nil, installs: installs,
+                                   settings: AppSettings(store: InMemorySettingsStore()), memoryFit: fit, chipName: nil)
+        await library.refresh()
+        #expect(library.row(for: .qwen36)?.state == .notInstalled(reason: "not runnable (qwen36): manifest arch mismatch"))
+        #expect(library.installSource(for: .qwen36) == nil)
+        // A model that is simply missing still installs.
+        #expect(library.row(for: .maple)?.state == .downloadable)
+        #expect(library.installSource(for: .maple) != nil)
     }
 
     @Test func aSavedInstallShowsPausedInItsRow() async throws {

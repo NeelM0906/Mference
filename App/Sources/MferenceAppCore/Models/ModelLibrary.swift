@@ -247,7 +247,10 @@ public final class ModelLibrary {
         rows = AppModel.engineModels.map { model in
             let option = options.first { $0.model == model }
             let source = downloads?.source(for: model)
-            let install = source == nil ? installs?.source(for: model) : nil
+            // A native install the engine found but cannot run keeps its
+            // reason: installing would only add a second copy.
+            let install = source == nil && engineSkipReason(model, option: option) == nil
+                ? installs?.source(for: model) : nil
             let isInstalled: Bool = if case .notInstalled? = option?.availability { false } else { option != nil }
             let size = isInstalled ? (option?.sizeBytes ?? 0) : (source?.sizeBytes ?? install?.installedBytes ?? 0)
             let state: ModelLibraryRow.State
@@ -330,10 +333,21 @@ public final class ModelLibrary {
     }
 
     /// The approval dialog's facts for a native `model`: nil when the app
-    /// cannot install it on this Mac.
+    /// cannot install it on this Mac, or when the engine already found an
+    /// install of it that it cannot run.
     public func installSource(for model: AppModel) -> NativeInstallSource? {
-        guard memoryFit.isOffered(model), downloads?.source(for: model) == nil else { return nil }
+        guard memoryFit.isOffered(model), downloads?.source(for: model) == nil,
+              engineSkipReason(model, option: options.first { $0.model == model }) == nil else { return nil }
         return installs?.source(for: model)
+    }
+
+    /// The engine's reason when it lists `model` as not installed for a
+    /// reason of its own (an install it skipped), rather than because it is
+    /// simply missing.
+    private func engineSkipReason(_ model: AppModel, option: ModelOption?) -> String? {
+        guard case .notInstalled(let reason)? = option?.availability,
+              reason != EngineService.notInstalledReason(model) else { return nil }
+        return reason
     }
 
     /// Starts or continues an approved native install; errors land in the row.
