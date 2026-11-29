@@ -162,6 +162,10 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
 
     static func fit(_ row: ModelLibraryRow) -> MemoryFitVerdict {
         if case .notOffered(let reason) = row.state { return .tooLarge(reason) }
+        // Neither downloadable nor installable here (an install the engine
+        // found but skipped): not offered, so no row shows a Download button
+        // that could not start anything. The chat picker keeps the reason.
+        if case .notInstalled(let reason) = row.state { return .tooLarge(reason) }
         switch row.fit {
         case .tooLarge: return .tooLarge("Needs more memory than this Mac has.")
         case .fits, .tight:

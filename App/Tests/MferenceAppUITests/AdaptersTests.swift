@@ -56,6 +56,20 @@ func eventually(_ condition: () -> Bool) async -> Bool {
         #expect(model.entries.first { $0.id == AppModel.quick.modelID }?.state == .loaded)
     }
 
+    /// A row the app can neither download nor install (an install the engine
+    /// found but skipped, with its reason) is not offered, so Settings shows
+    /// no Download button for it; the chat picker keeps the engine's reason.
+    @Test func aRowThatCannotBeFetchedIsNotOffered() {
+        let row = ModelLibraryRow(model: .qwen36, state: .notInstalled(reason: "not runnable (qwen36): arch mismatch"),
+                                  sizeBytes: 0, isDefault: false, fit: .fits)
+        let entry = LiveModelLibraryModel.entry(row)
+        #expect(entry.fit == .tooLarge("not runnable (qwen36): arch mismatch"))
+        #expect(!entry.isOffered(on: MachineSummary(chipName: "", physicalMemoryBytes: 32 << 30, freeDiskBytes: nil)))
+        // A model the app can fetch stays offered.
+        let maple = ModelLibraryRow(model: .maple, state: .downloadable, sizeBytes: 6, isDefault: false, fit: .fits)
+        #expect(LiveModelLibraryModel.entry(maple).fit == .fits)
+    }
+
     @Test func loadFailureShowsAsFailedUntilLoaded() {
         var row = ModelLibraryRow(model: .quick, state: .installed, sizeBytes: 1, isDefault: true, fit: .fits,
                                   availability: .ready)
