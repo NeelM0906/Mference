@@ -133,6 +133,16 @@ import Testing
         #expect(ModelStatusBadge.kind(for: .downloadFailed("x")).title == "Download failed")
     }
 
+    /// A failed download or install may have left bytes it cannot resume
+    /// (a saved native install from another version): its row offers Cancel,
+    /// which removes them, next to Retry.
+    @Test func aFailedRowOffersCancel() {
+        #expect(ModelTableRow.offersCancel(.downloadFailed("A saved install of this model can't be continued.")))
+        #expect(!ModelTableRow.offersCancel(.notInstalled))
+        #expect(!ModelTableRow.offersCancel(.ready))
+        #expect(!ModelTableRow.offersCancel(.loadFailed("Metal error")))
+    }
+
     @Test func failureReasonsAreShown() {
         #expect(ModelTableRow.failureLine(.downloadFailed("Not enough free space")) == "Download failed: Not enough free space")
         #expect(ModelTableRow.failureLine(.loadFailed("Metal error")) == "Didn't load: Metal error")

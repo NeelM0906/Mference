@@ -22,14 +22,18 @@ final class ScriptedNativeInstaller: NativeInstalling, @unchecked Sendable {
     private let state = Mutex(State())
     private let gate = Mutex<CheckedContinuation<Void, Never>?>(nil)
     private let held = Mutex(false)
-    /// Reported before the install waits for `release()`.
+    /// Reported before the install waits for `release()`; a resumed install
+    /// reports `resumeEvents` instead.
     let events: [NativeInstallEvent]
-    let holds: Bool
+    let resumeEvents: [NativeInstallEvent]
+    /// Holds the first `holds` installs open; later ones run straight through.
+    private let holdsLeft: Mutex<Int>
 
     init(events: [NativeInstallEvent] = [.preparing, .copying(completedBytes: 40, totalBytes: 100)],
-         holds: Bool = true) {
+         resumeEvents: [NativeInstallEvent] = [.preparing], holds: Int = .max) {
         self.events = events
-        self.holds = holds
+        self.resumeEvents = resumeEvents
+        self.holdsLeft = Mutex(holds)
     }
 
     var calls: [Call] { state.withLock { $0.calls } }
@@ -58,7 +62,12 @@ final class ScriptedNativeInstaller: NativeInstalling, @unchecked Sendable {
             return state.failure
         }
         if let failure { throw NativeInstallError.failed(failure) }
-        for event in events { progress(event) }
+        for event in resume ? resumeEvents : events { progress(event) }
+        let holds = holdsLeft.withLock { left in
+            guard left > 0 else { return false }
+            left -= 1
+            return true
+        }
         if holds {
             await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
@@ -157,7 +166,8 @@ final class InstallStates {
 
         let again = Task { try await manager.install(NativeInstallApproval(confirming: Self.qwen)) }
         await waitUntil("the resumed install") { installer.isHeld }
-        // It continues from the saved bytes, not from zero.
+        // It continues from the saved bytes, not from zero: the resumed run
+        // has reported no copy progress yet, so only the saved state says 40.
         #expect(await manager.state(of: .qwen36) == .downloading(receivedBytes: 40, totalBytes: 100))
         installer.release()
         _ = try await again.value
@@ -165,7 +175,7 @@ final class InstallStates {
     }
 
     @Test func offlineModeAndTheMemoryGateRefuseBeforeTheInstallerRuns() async throws {
-        let installer = ScriptedNativeInstaller(holds: false)
+        let installer = ScriptedNativeInstaller(holds: 0)
         let offline = Self.manager(installer, offline: true)
         await #expect(throws: DownloadError.offline) {
             try await offline.install(NativeInstallApproval(confirming: Self.qwen))
@@ -184,7 +194,7 @@ final class InstallStates {
     }
 
     @Test func aFreshInstallNeedsItsWholeSizeFreeButAResumeLeavesThatToTheInstaller() async throws {
-        let installer = ScriptedNativeInstaller(holds: false)
+        let installer = ScriptedNativeInstaller(holds: 0)
         let tight = Self.manager(installer, available: Self.qwen.installedBytes)
         await #expect(throws: DownloadError.self) {
             try await tight.install(NativeInstallApproval(confirming: Self.qwen))
@@ -196,7 +206,7 @@ final class InstallStates {
     }
 
     @Test func whatAnEarlierSessionSavedShowsAsPausedAndDiscardRemovesIt() async throws {
-        let installer = ScriptedNativeInstaller(holds: false)
+        let installer = ScriptedNativeInstaller(holds: 0)
         installer.setSaved(SavedNativeInstall(completedBytes: 25, totalBytes: 50), for: .maple)
         let manager = Self.manager(installer)
         #expect(await manager.state(of: .maple) == .paused(receivedBytes: 25, totalBytes: 50))
@@ -206,14 +216,18 @@ final class InstallStates {
     }
 
     @Test func aSecondApprovalJoinsTheRunningInstall() async throws {
-        let installer = ScriptedNativeInstaller()
+        // Only the first install is held: a second one that failed to join
+        // would run through and show up in `calls`, not hang the test.
+        let installer = ScriptedNativeInstaller(holds: 1)
         let manager = Self.manager(installer)
         let first = Task { try await manager.install(NativeInstallApproval(confirming: Self.qwen)) }
         await waitUntil("the held install") { installer.isHeld }
         let second = Task { try await manager.install(NativeInstallApproval(confirming: Self.qwen)) }
-        // The second call reaches the actor long before this; it joins the
-        // install the first one reserved instead of starting another.
-        try await Task.sleep(for: .milliseconds(200))
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await manager.joinedInstalls < 1, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(await manager.joinedInstalls == 1)
         installer.release()
         let one = try await first.value
         let two = try await second.value
@@ -222,7 +236,7 @@ final class InstallStates {
     }
 
     @Test func anInstallerFailureLandsInTheRowAndOnlyPinnedApprovalsStart() async throws {
-        let installer = ScriptedNativeInstaller(holds: false)
+        let installer = ScriptedNativeInstaller(holds: 0)
         installer.setFailure("The download server answered 503. Try again later.")
         let manager = Self.manager(installer)
         await #expect(throws: NativeInstallError.self) {
@@ -303,6 +317,25 @@ final class InstallStates {
         #expect(RepackNativeInstaller.message(error) == DownloadError.hostNotAllowed("evil.example").userMessage)
     }
 
+    /// A Hugging Face request that redirects to another host must fail in the
+    /// guard too: URLSession asks the protocols again for the redirected
+    /// request. `RedirectingProtocol` stands in for Hugging Face.
+    @Test func aRedirectOffHuggingFaceIsRefusedToo() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RedirectingProtocol.self] + NativeInstallHostGuard.protocolClasses
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        var refused: Error?
+        do {
+            _ = try await session.data(for: URLRequest(url: URL(string: "https://huggingface.co/redirect-me")!))
+        } catch {
+            refused = error
+        }
+        let error = try #require(refused)
+        #expect(NativeInstallHostGuard.refusedHost(error) == "evil.example")
+        #expect(RedirectingProtocol.redirected.withLock { $0 } >= 1)
+    }
+
     /// Opening Settings > Models on a Mac with no `~/llm-models` must not
     /// create it, nor leave lock files beside the installs.
     @Test func readingStateWithNothingSavedLeavesTheDiskAlone() throws {
@@ -320,16 +353,25 @@ final class InstallStates {
     }
 
     /// A checkpoint without its partial folder is the installer's "corrupt"
-    /// state: the row says it can't continue, instead of offering a resume.
-    @Test func aHalfSavedInstallIsReportedNotResumed() throws {
+    /// state: the row says it can't continue, instead of offering a resume,
+    /// and Cancel removes it so the next install starts over.
+    @Test func aHalfSavedInstallIsReportedNotResumedAndCanBeDiscarded() throws {
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
         let source = try #require(NativeInstallSource.product[.minicpm5_1b])
+        let installer = RepackNativeInstaller()
         let checkpoint = destination.appending(path: source.directoryName + ".resume.json")
         try Data("{}".utf8).write(to: checkpoint)
-        #expect(throws: NativeInstallError.self) {
-            try RepackNativeInstaller().savedInstall(source, in: destination)
-        }
+        #expect(throws: NativeInstallError.self) { try installer.savedInstall(source, in: destination) }
+        try installer.discardSaved(source, in: destination)
+        #expect(!FileManager.default.fileExists(atPath: checkpoint.path))
+        #expect(try installer.savedInstall(source, in: destination) == nil)
+        // A partial folder without its checkpoint goes the same way.
+        let partial = destination.appending(path: source.directoryName + ".partial", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: true)
+        #expect(throws: NativeInstallError.self) { try installer.savedInstall(source, in: destination) }
+        try installer.discardSaved(source, in: destination)
+        #expect(!FileManager.default.fileExists(atPath: partial.path))
     }
 
     @Test func installerProgressMapsToThreePhases() {
@@ -346,7 +388,7 @@ final class InstallStates {
 }
 
 @Suite @MainActor struct NativeInstallLibraryTests {
-    static func library(memory: UInt64, installer: ScriptedNativeInstaller = ScriptedNativeInstaller(holds: false))
+    static func library(memory: UInt64, installer: ScriptedNativeInstaller = ScriptedNativeInstaller(holds: 0))
         -> ModelLibrary {
         let fit = MemoryFit(physicalMemory: memory)
         let installs = NativeInstallManager(destination: temporaryDirectory(), sources: NativeInstallSource.product,
@@ -385,10 +427,31 @@ final class InstallStates {
     }
 
     @Test func aSavedInstallShowsPausedInItsRow() async throws {
-        let installer = ScriptedNativeInstaller(holds: false)
+        let installer = ScriptedNativeInstaller(holds: 0)
         installer.setSaved(SavedNativeInstall(completedBytes: 30, totalBytes: 60), for: .maple)
         let library = Self.library(memory: 32 << 30, installer: installer)
         await library.refresh()
         #expect(library.row(for: .maple)?.state == .paused(fraction: 0.5, receivedBytes: 30, totalBytes: 60))
     }
+}
+
+/// Answers one Hugging Face URL with a redirect to a host outside it.
+final class RedirectingProtocol: URLProtocol, @unchecked Sendable {
+    static let redirected = Mutex(0)
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.absoluteString == "https://huggingface.co/redirect-me"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let target = URL(string: "https://evil.example/stolen")!
+        let response = HTTPURLResponse(url: request.url!, statusCode: 302, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Location": target.absoluteString])!
+        Self.redirected.withLock { $0 += 1 }
+        client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
+    }
+
+    override func stopLoading() {}
 }

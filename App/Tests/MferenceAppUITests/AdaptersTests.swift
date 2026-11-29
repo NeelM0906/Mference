@@ -120,13 +120,14 @@ func eventually(_ condition: () -> Bool) async -> Bool {
         let model = LiveModelLibraryModel(library: library, settings: services.settings,
                                           downloads: services.downloads, freeDisk: { 500_000_000_000 })
         let entry = try #require(model.entries.first { $0.id == native.modelID })
-        guard entry.state == .notInstalled, entry.isOffered(on: model.machine) else { return }
-        // The row shows "Download…"; its dialog's "Download" calls this.
-        let approved = ModelLibraryView.approveDownload(entry, in: model)
+        // On this 32 GB Mac every native row is offered and shows "Download…".
+        try #require(entry.state == .notInstalled && entry.isOffered(on: model.machine))
+        // Its dialog's "Download" calls this.
+        try #require(ModelLibraryView.approveDownload(entry, in: model))
         let started = await eventually {
             model.entries.first { $0.id == native.modelID }?.state != .notInstalled
         }
-        #expect(!approved || started, "\(native.modelID): Download… was approved but nothing started")
+        #expect(started, "\(native.modelID): Download… was approved but nothing started")
     }
 
     /// A native install reads more (or less) than it keeps; its dialog says both.

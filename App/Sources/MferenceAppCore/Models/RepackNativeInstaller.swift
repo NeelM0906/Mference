@@ -1,7 +1,8 @@
 import Foundation
 import MferenceRepackCore
 
-// The only file in the app that imports `MferenceRepackCore` (App/CONTRACTS.md).
+// The only file in the app that imports `MferenceRepackCore`, the native
+// model installer; everything else talks to `NativeInstallManager`.
 
 extension NativeInstallSource {
     /// The installer's pinned source for each native product model. The
@@ -57,16 +58,20 @@ public struct RepackNativeInstaller: NativeInstalling {
             downloadSession: RemoteDownloadSession(protocolClasses: NativeInstallHostGuard.protocolClasses))
     }
 
-    public func savedInstall(_ source: NativeInstallSource, in destination: URL) throws -> SavedNativeInstall? {
-        let supported = try supported(source)
-        // Reading state must not touch the disk when nothing is saved: the
-        // installer's own check creates the folder and a lock file. These are
-        // the names `RemoteInstallPaths` gives a saved install.
+    /// Whether an interrupted install left anything: a partial folder or a
+    /// checkpoint (the names `RemoteInstallPaths` gives them). A plain file
+    /// check, because the installer's own check creates the parent folder
+    /// and a lock file, and reading state must not touch the disk.
+    func hasSavedFiles(_ source: NativeInstallSource, in destination: URL) -> Bool {
         let output = outputDirectory(source, in: destination).path
         let files = FileManager.default
-        guard files.fileExists(atPath: output + ".partial") || files.fileExists(atPath: output + ".resume.json") else {
-            return nil
-        }
+        return files.fileExists(atPath: output + ".partial") || files.fileExists(atPath: output + ".resume.json")
+    }
+
+    public func savedInstall(_ source: NativeInstallSource, in destination: URL) throws -> SavedNativeInstall? {
+        let supported = try supported(source)
+        guard hasSavedFiles(source, in: destination) else { return nil }
+        let output = outputDirectory(source, in: destination).path
         let checkpoint: RemoteInstallCheckpoint?
         do {
             checkpoint = try RemoteStreamingRepacker.inspectPersistentInstall(
@@ -98,8 +103,12 @@ public struct RepackNativeInstaller: NativeInstalling {
         }
     }
 
+    /// Removes whatever was saved, also a state the installer cannot
+    /// continue (a checkpoint without its folder, or one of another source):
+    /// that is what the row's Cancel is for.
     public func discardSaved(_ source: NativeInstallSource, in destination: URL) throws {
-        guard try savedInstall(source, in: destination) != nil else { return }
+        _ = try supported(source)
+        guard hasSavedFiles(source, in: destination) else { return }
         do {
             try RemoteStreamingRepacker.discardPartial(outputDirectory: outputDirectory(source, in: destination).path)
         } catch {

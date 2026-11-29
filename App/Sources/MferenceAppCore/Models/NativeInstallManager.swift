@@ -129,6 +129,8 @@ public actor NativeInstallManager {
     private var active: [AppModel: Task<URL, Error>] = [:]
     private var lastProgress: [AppModel: ContinuousClock.Instant] = [:]
     private var subscribers: [UUID: AsyncStream<[AppModel: DownloadState]>.Continuation] = [:]
+    /// How many `install` calls joined one already running (tests wait on it).
+    private(set) var joinedInstalls = 0
 
     public init(destination: URL = NativeInstallSource.defaultDestination,
                 sources: [AppModel: NativeInstallSource],
@@ -205,7 +207,10 @@ public actor NativeInstallManager {
         let model = approval.source.model
         guard let source = sources[model] else { throw DownloadError.noSource(model) }
         guard approval.source == source else { throw DownloadError.approvalMismatch }
-        if let running = active[model] { return try await running.value }
+        if let running = active[model] {
+            joinedInstalls += 1
+            return try await running.value
+        }
 
         let task = Task { try await self.checkPolicyAndRun(source) }
         active[model] = task
