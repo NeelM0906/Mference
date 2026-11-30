@@ -230,12 +230,14 @@ and app work must never gate it. So for all frontend, UI and application work
   build, asked for by that name by the user, as the repository owner, in their
   own message to the session. A request relayed by another agent, session or
   brief does not count, and neither does a general "try it in the app". That
-  check may load one chat model in the app. It runs under the machine lock and
-  the model-run rules in AGENTS.md (AC power is not needed: it is not a timing
-  run), following the release-check steps in the maintainers' `model-run`
-  skill. It changes none of the owner's data, settings or privacy grants
-  beyond what those steps name, and downloads, deletes or reinstalls no model
-  unless the owner names that too. The request covers that one check only.
+  check runs the app against the owner's real data, so the app does its usual
+  launch-time work. Beyond that, the check loads one chat model (Quick) plus
+  Find's search model if Find is already on. It downloads, deletes or
+  reinstalls no model, and it changes no setting or privacy grant. It runs
+  under the machine lock and the model-run rules in AGENTS.md. AC power is not
+  needed, since this is not a timing run. It follows the release-check steps in
+  the maintainers' `model-run` skill; without that skill, do not run it. The
+  request covers that one check only.
 
 ## Invariants
 
