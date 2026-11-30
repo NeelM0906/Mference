@@ -29,7 +29,7 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
     /// Installed by Mference's installer (a native model) rather than
     /// downloaded as one file. A failed install resumes from what it saved.
     public var isNativeInstall = false
-    /// A native install that failed or was paused left bytes to resume from.
+    /// A failed native install left bytes to resume from.
     public var hasSavedInstall = false
     public var isDefault: Bool
     public var fit: MemoryFit.Verdict
@@ -283,10 +283,8 @@ public final class ModelLibrary {
                                    location: isInstalled ? option?.location : nil)
             if !isInstalled, let install {
                 row.isNativeInstall = true
-                switch state {
-                case .failed, .paused: row.hasSavedInstall = installs?.hasSavedInstall(model) ?? false
-                default: break
-                }
+                // Only Retry on a failed row reads it.
+                if case .failed = state { row.hasSavedInstall = installs?.hasSavedInstall(model) ?? false }
                 if install.downloadBytes != install.installedBytes { row.downloadBytes = install.downloadBytes }
             }
             if isInstalled, engineStatus.lastLoadFailureModel == model, option?.availability == .ready {

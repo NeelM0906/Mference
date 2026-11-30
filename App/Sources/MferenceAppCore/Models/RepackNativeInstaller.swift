@@ -85,7 +85,9 @@ public struct RepackNativeInstaller: NativeInstalling {
                 monitor.cancel()
                 continuation.resume(returning: value)
             }
-            monitor.pathUpdateHandler = { path in answer(path.status == .satisfied) }
+            // `.requiresConnection` (a VPN on demand, a link not up yet) is
+            // one URLSession brings up, so only `.unsatisfied` is offline.
+            monitor.pathUpdateHandler = { path in answer(path.status != .unsatisfied) }
             monitor.start(queue: DispatchQueue(label: "ai.mference.install.network"))
             DispatchQueue.global().asyncAfter(deadline: .now() + 2) { answer(true) }
         }
@@ -95,7 +97,7 @@ public struct RepackNativeInstaller: NativeInstalling {
     /// checkpoint (the names `RemoteInstallPaths` gives them). A plain file
     /// check, because the installer's own check creates the parent folder
     /// and a lock file, and reading state must not touch the disk.
-    func hasSavedFiles(_ source: NativeInstallSource, in destination: URL) -> Bool {
+    public func hasSavedFiles(_ source: NativeInstallSource, in destination: URL) -> Bool {
         let output = outputDirectory(source, in: destination).path
         let files = FileManager.default
         return files.fileExists(atPath: output + ".partial") || files.fileExists(atPath: output + ".resume.json")

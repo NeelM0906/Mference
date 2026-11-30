@@ -131,10 +131,14 @@ public struct ModelLibraryView: View {
     /// over.
     static func discardPrompt(for entry: ModelEntry) -> (title: String, message: String) {
         let verb = entry.installsNatively ? "installing" : "downloading"
-        let saved = entry.state.transfer.map { ModelFormat.bytes($0.completedBytes) }
-        let what = saved.map { "About \($0) downloaded so far is removed" } ?? "What was saved so far is removed"
+        guard let progress = entry.state.transfer else {
+            // A failed row: nothing is running, and something may be saved.
+            return ("Remove \(entry.productName)'s partial download?",
+                    "Any part already downloaded is removed, and getting \(entry.productName) again starts over.")
+        }
         return ("Cancel \(verb) \(entry.productName)?",
-                "\(what), and getting \(entry.productName) again starts over.")
+                "About \(ModelFormat.bytes(progress.completedBytes)) downloaded so far is removed, "
+                + "and getting \(entry.productName) again starts over.")
     }
 
     /// Retry after a failed download without a dialog: only for Quick, which

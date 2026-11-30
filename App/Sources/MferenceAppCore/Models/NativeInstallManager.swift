@@ -84,6 +84,15 @@ public protocol NativeInstalling: Sendable {
                  progress: @escaping @Sendable (NativeInstallEvent) -> Void) async throws
     /// Removes what an interrupted install saved.
     func discardSaved(_ source: NativeInstallSource, in destination: URL) throws
+    /// Whether anything is saved, without the installer's lock or parsing:
+    /// safe to call from the main actor while an install runs.
+    func hasSavedFiles(_ source: NativeInstallSource, in destination: URL) -> Bool
+}
+
+extension NativeInstalling {
+    public func hasSavedFiles(_ source: NativeInstallSource, in destination: URL) -> Bool {
+        ((try? savedInstall(source, in: destination)) ?? nil) != nil
+    }
 }
 
 /// An installer that never installs: previews and tests that build
@@ -151,10 +160,11 @@ public actor NativeInstallManager {
     public nonisolated func source(for model: AppModel) -> NativeInstallSource? { sources[model] }
 
     /// Whether an interrupted install of `model` left something to resume.
-    /// Reads the disk (a file check when nothing is saved).
+    /// Two file checks, without the installer's lock: never races a running
+    /// install or this actor's own reads.
     public nonisolated func hasSavedInstall(_ model: AppModel) -> Bool {
         guard let source = sources[model] else { return false }
-        return ((try? installer.savedInstall(source, in: destination)) ?? nil) != nil
+        return installer.hasSavedFiles(source, in: destination)
     }
 
     // MARK: State

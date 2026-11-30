@@ -489,15 +489,43 @@ final class InstallStates {
     @Test func rowsCarryTheNativeInstallAndResumableFlags() async throws {
         let installer = ScriptedNativeInstaller(holds: 0)
         installer.setFailure("The download stopped.")
-        let library = Self.library(memory: 32 << 30, installer: installer)
+        let fit = MemoryFit(physicalMemory: 32 << 30)
+        let installs = NativeInstallManager(destination: temporaryDirectory(), sources: NativeInstallSource.product,
+                                            installer: installer, policy: DownloadManager.Policy(memoryFit: fit))
+        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick], physicalMemory: 32 << 30),
+                                   downloads: DownloadManager(destination: temporaryDirectory(), allowedHosts: []),
+                                   installs: installs, settings: AppSettings(store: InMemorySettingsStore()),
+                                   memoryFit: fit, chipName: nil)
+        // Both installs fail; only qwen36 left something to resume.
+        installer.setSaved(SavedNativeInstall(completedBytes: 30, totalBytes: 60), for: .qwen36)
+        for model in [AppModel.qwen36, .maple] {
+            _ = try? await installs.install(NativeInstallApproval(confirming: NativeInstallSource.product[model]!))
+        }
         await library.refresh()
+        guard case .failed? = library.row(for: .qwen36)?.state, case .failed? = library.row(for: .maple)?.state else {
+            Issue.record("both installs should show failed"); return
+        }
         #expect(library.row(for: .maple)?.isNativeInstall == true)
         #expect(library.row(for: .deep)?.isNativeInstall == false)
-        #expect(library.row(for: .maple)?.hasSavedInstall == false)
-        installer.setSaved(SavedNativeInstall(completedBytes: 30, totalBytes: 60), for: .qwen36)
-        await library.refresh()
         #expect(library.row(for: .qwen36)?.hasSavedInstall == true)
         #expect(library.row(for: .maple)?.hasSavedInstall == false)
+    }
+
+    /// Whether something is saved is read without the installer's lock, so a
+    /// row never races a running install (or the manager) for it.
+    @Test func savedStateForRetryIsReadWithoutTheInstallLock() throws {
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let source = try #require(NativeInstallSource.product[.minicpm5_1b])
+        let output = destination.appending(path: source.directoryName).path
+        try FileManager.default.createDirectory(atPath: output + ".partial", withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: URL(fileURLWithPath: output + ".resume.json"))
+        let held = try InstallLock.acquire(outputDirectory: output)
+        defer { withExtendedLifetime(held) {} }
+        let manager = NativeInstallManager(destination: destination, sources: NativeInstallSource.product,
+                                           installer: RepackNativeInstaller(hasNetwork: { true }))
+        #expect(manager.hasSavedInstall(.minicpm5_1b))
+        #expect(!manager.hasSavedInstall(.maple))
     }
 
     @Test func aSavedInstallShowsPausedInItsRow() async throws {
