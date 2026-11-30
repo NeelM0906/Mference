@@ -91,6 +91,10 @@ final class ScriptedNativeInstaller: NativeInstalling, @unchecked Sendable {
         state.withLock { $0.saved[source.model] = nil }
     }
 
+    func hasResumableSave(_ source: NativeInstallSource, in destination: URL) -> Bool {
+        state.withLock { $0.saved[source.model] != nil }
+    }
+
     func discardSaved(_ source: NativeInstallSource, in destination: URL) throws {
         state.withLock { state in
             state.discarded.append(source.model)
@@ -526,6 +530,23 @@ final class InstallStates {
                                            installer: RepackNativeInstaller(hasNetwork: { true }))
         #expect(manager.hasSavedInstall(.minicpm5_1b))
         #expect(!manager.hasSavedInstall(.maple))
+    }
+
+    /// Half a save (the folder or the checkpoint alone) cannot be resumed,
+    /// so it does not count for Retry; Cancel still removes it.
+    @Test func halfASaveDoesNotCountAsResumable() throws {
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let source = try #require(NativeInstallSource.product[.minicpm5_1b])
+        let output = destination.appending(path: source.directoryName).path
+        let installer = RepackNativeInstaller(hasNetwork: { true })
+        try FileManager.default.createDirectory(atPath: output + ".partial", withIntermediateDirectories: true)
+        #expect(!installer.hasResumableSave(source, in: destination))
+        try FileManager.default.removeItem(atPath: output + ".partial")
+        try Data("{}".utf8).write(to: URL(fileURLWithPath: output + ".resume.json"))
+        #expect(!installer.hasResumableSave(source, in: destination))
+        try FileManager.default.createDirectory(atPath: output + ".partial", withIntermediateDirectories: true)
+        #expect(installer.hasResumableSave(source, in: destination))
     }
 
     @Test func aSavedInstallShowsPausedInItsRow() async throws {

@@ -97,10 +97,20 @@ public struct RepackNativeInstaller: NativeInstalling {
     /// checkpoint (the names `RemoteInstallPaths` gives them). A plain file
     /// check, because the installer's own check creates the parent folder
     /// and a lock file, and reading state must not touch the disk.
-    public func hasSavedFiles(_ source: NativeInstallSource, in destination: URL) -> Bool {
+    func hasSavedFiles(_ source: NativeInstallSource, in destination: URL) -> Bool {
         let output = outputDirectory(source, in: destination).path
         let files = FileManager.default
         return files.fileExists(atPath: output + ".partial") || files.fileExists(atPath: output + ".resume.json")
+    }
+
+    /// Both the partial folder and the checkpoint: the only save the
+    /// installer resumes (one alone is its "corrupt" state).
+    public func hasResumableSave(_ source: NativeInstallSource, in destination: URL) -> Bool {
+        let output = outputDirectory(source, in: destination).path
+        var isDirectory: ObjCBool = false
+        let files = FileManager.default
+        return files.fileExists(atPath: output + ".partial", isDirectory: &isDirectory) && isDirectory.boolValue
+            && files.fileExists(atPath: output + ".resume.json")
     }
 
     public func savedInstall(_ source: NativeInstallSource, in destination: URL) throws -> SavedNativeInstall? {
