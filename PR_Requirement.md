@@ -164,7 +164,9 @@ When a change can alter model output, speed, memory use or an install:
   approximate one, show quality on the criteria in section 1.
 
 App, UI and other application work never loads a real model: use the fake
-engine and fixtures.
+engine and fixtures. The one exception, a release-integrity check the
+repository owner asks for, is in
+[CLAUDE.md](CLAUDE.md#app-work-never-loads-a-model).
 
 ## 9. Independent review before opening
 
