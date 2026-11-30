@@ -29,6 +29,8 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
     /// Installed by Mference's installer (a native model) rather than
     /// downloaded as one file. A failed install resumes from what it saved.
     public var isNativeInstall = false
+    /// A native install that failed or was paused left bytes to resume from.
+    public var hasSavedInstall = false
     public var isDefault: Bool
     public var fit: MemoryFit.Verdict
     /// Licence of a downloadable model ("Apache 2.0"); nil when unknown.
@@ -281,6 +283,10 @@ public final class ModelLibrary {
                                    location: isInstalled ? option?.location : nil)
             if !isInstalled, let install {
                 row.isNativeInstall = true
+                switch state {
+                case .failed, .paused: row.hasSavedInstall = installs?.hasSavedInstall(model) ?? false
+                default: break
+                }
                 if install.downloadBytes != install.installedBytes { row.downloadBytes = install.downloadBytes }
             }
             if isInstalled, engineStatus.lastLoadFailureModel == model, option?.availability == .ready {

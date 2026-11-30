@@ -144,13 +144,15 @@ nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
     /// Installed by Mference's installer (a native model): a failed install
     /// resumes from what it saved, and the install checks the space it needs.
     public var installsNatively: Bool
+    /// A failed native install left bytes it resumes from.
+    public var hasSavedInstall: Bool
 
     public init(id: String, productName: String, variantName: String, summary: String,
                 engineName: String, formatDetail: String, licence: String? = nil,
                 sizeBytes: Int64?, location: String? = nil, isRecommended: Bool,
                 state: ModelEntryState, fit: MemoryFitVerdict,
                 imageUnderstanding: ImageUnderstandingEntry? = nil, downloadBytes: Int64? = nil,
-                installsNatively: Bool = false) {
+                installsNatively: Bool = false, hasSavedInstall: Bool = false) {
         self.id = id
         self.productName = productName
         self.variantName = variantName
@@ -166,6 +168,7 @@ nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
         self.imageUnderstanding = imageUnderstanding
         self.downloadBytes = downloadBytes
         self.installsNatively = installsNatively
+        self.hasSavedInstall = hasSavedInstall
     }
 
     /// "Quick · Qwen3.5 4B", or "Maple" alone.

@@ -129,7 +129,8 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
                    fit: fit(row),
                    imageUnderstanding: row.imageUnderstanding.map(imageUnderstanding),
                    downloadBytes: row.downloadBytes.map { Int64(clamping: $0) },
-                   installsNatively: row.isNativeInstall)
+                   installsNatively: row.isNativeInstall,
+                   hasSavedInstall: row.hasSavedInstall)
     }
 
     static func imageUnderstanding(_ addOn: ImageUnderstandingRow) -> ImageUnderstandingEntry {

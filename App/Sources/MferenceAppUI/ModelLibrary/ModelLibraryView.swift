@@ -119,11 +119,11 @@ public struct ModelLibraryView: View {
         downloadsAllowed && hasRoom(for: entry, on: machine)
     }
 
-    /// The whole size with a margin, except for a failed native install: it
-    /// resumes from what it saved, and the install checks the space it still
-    /// needs (a fresh install checks the whole size itself too).
+    /// The whole size with a margin, except for a failed native install that
+    /// saved something: it resumes from that, and the install checks the
+    /// space it still needs.
     static func hasRoom(for entry: ModelEntry, on machine: MachineSummary) -> Bool {
-        if entry.installsNatively, case .downloadFailed = entry.state { return true }
+        if entry.installsNatively, entry.hasSavedInstall, case .downloadFailed = entry.state { return true }
         return machine.hasRoom(for: entry.sizeBytes)
     }
 
@@ -132,7 +132,7 @@ public struct ModelLibraryView: View {
     static func discardPrompt(for entry: ModelEntry) -> (title: String, message: String) {
         let verb = entry.installsNatively ? "installing" : "downloading"
         let saved = entry.state.transfer.map { ModelFormat.bytes($0.completedBytes) }
-        let what = saved.map { "The \($0) saved so far is removed" } ?? "What was saved so far is removed"
+        let what = saved.map { "About \($0) downloaded so far is removed" } ?? "What was saved so far is removed"
         return ("Cancel \(verb) \(entry.productName)?",
                 "\(what), and getting \(entry.productName) again starts over.")
     }
@@ -593,6 +593,14 @@ struct DownloadBanner: View {
     /// Asks before removing what was saved (the library's confirmation).
     var onCancel: (() -> Void)?
 
+    /// "Installing Qwen 3.6 · 35B-A3B" (a native install), "Downloading
+    /// Deep · Qwen3.8 27B", or "Paused ...".
+    var title: String {
+        "\(paused ? "Paused" : entry.installsNatively ? "Installing" : "Downloading") \(entry.title)"
+    }
+
+    private var verb: String { entry.installsNatively ? "installing" : "downloading" }
+
     private var paused: Bool {
         if case .paused = entry.state { return true }
         return false
@@ -609,13 +617,13 @@ struct DownloadBanner: View {
         let progress = entry.state.transfer
         HStack(spacing: MFSpacing.comfortable) {
             VStack(alignment: .leading, spacing: MFSpacing.xxs) {
-                Text("\(paused ? "Paused" : "Downloading") \(entry.title)")
+                Text(title)
                     .font(MFFont.headline)
                     .foregroundStyle(MFColor.ink)
                 Text(detail)
                     .font(MFFont.callout)
                     .foregroundStyle(MFColor.secondary)
-                MFProgressBar(progress?.fraction, label: "Downloading \(entry.title)")
+                MFProgressBar(progress?.fraction, label: title)
                     .padding(.top, MFSpacing.xs)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -630,12 +638,12 @@ struct DownloadBanner: View {
             .buttonStyle(.mfSecondary)
             .disabled(paused && !downloadsAllowed)
             .help(paused && !downloadsAllowed ? "Offline mode is on." : "")
-            .accessibilityLabel("\(paused ? "Resume" : "Pause") downloading \(entry.title)")
+            .accessibilityLabel("\(paused ? "Resume" : "Pause") \(verb) \(entry.title)")
             Button("Cancel…") {
                 if let onCancel { onCancel() } else { library.cancelDownload(entry.id) }
             }
                 .buttonStyle(.mfQuiet)
-                .accessibilityLabel("Cancel downloading \(entry.title)")
+                .accessibilityLabel("Cancel \(verb) \(entry.title)")
         }
         .padding(.horizontal, MFSpacing.l)
         .padding(.vertical, MFSpacing.comfortable)

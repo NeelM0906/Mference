@@ -375,24 +375,36 @@ final class InstallStates {
         #expect(!FileManager.default.fileExists(atPath: partial.path))
     }
 
-    /// With no network an install fails at once with a plain message, as a
-    /// GGUF download does, instead of waiting for a connection at 0 B. The
-    /// rest of the installer's stall-tolerant policy is kept.
-    @Test func withNoNetworkAnInstallFailsAtOnceInsteadOfWaiting() throws {
-        let options = try RepackNativeInstaller().options(NativeInstallSource.product[.minicpm5_1b]!,
-                                                          in: temporaryDirectory(), resume: false)
-        let policy = options.downloadSession.policy
-        let defaults = RemoteDownloadSessionPolicy()
-        #expect(!policy.waitsForConnectivity)
-        #expect(policy.requestTimeoutSeconds == defaults.requestTimeoutSeconds)
-        #expect(policy.resourceTimeoutSeconds == defaults.resourceTimeoutSeconds)
-        #expect(policy.stallTimeoutSeconds == defaults.stallTimeoutSeconds)
-        #expect(policy.maximumConnectionsPerHost == defaults.maximumConnectionsPerHost)
-        #expect(policy.maximumRedirects == defaults.maximumRedirects)
-        for code in [URLError.Code.notConnectedToInternet, .networkConnectionLost, .cannotFindHost,
-                     .cannotConnectToHost, .dnsLookupFailed] {
-            #expect(RepackNativeInstaller.message(URLError(code)) == RepackNativeInstaller.offlineMessage, "\(code)")
+    /// With no network an install that is about to start fails at once with
+    /// a plain message, as a GGUF download does, instead of waiting at 0 B;
+    /// nothing is written. Once running, the installer's session keeps
+    /// waiting through a short drop (a Wi-Fi roam, waking from sleep).
+    @Test func beforeAnInstallStartsWithNoNetworkItFailsAtOnce() async throws {
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let installer = RepackNativeInstaller(hasNetwork: { false })
+        let started = ContinuousClock.now
+        await #expect(throws: NativeInstallError.failed(RepackNativeInstaller.offlineMessage)) {
+            try await installer.install(NativeInstallSource.product[.minicpm5_1b]!, in: destination,
+                                        resume: false, progress: { _ in })
         }
+        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
+        // The session itself still waits for connectivity, as the command's does.
+        let options = try installer.options(NativeInstallSource.product[.minicpm5_1b]!, in: destination, resume: false)
+        #expect(options.downloadSession.policy == RemoteDownloadSessionPolicy())
+    }
+
+    /// Hugging Face unreachable on a connected Mac (DNS, a proxy, an outage)
+    /// is not reported as "offline".
+    @Test func anUnreachableHostSaysSoWithoutClaimingTheMacIsOffline() {
+        for code in [URLError.Code.notConnectedToInternet, .networkConnectionLost, .cannotFindHost,
+                     .cannotConnectToHost, .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff] {
+            let message = RepackNativeInstaller.message(URLError(code))
+            #expect(message == RepackNativeInstaller.unreachableMessage, "\(code)")
+            #expect(!message.contains("not connected"), "\(code)")
+        }
+        #expect(!RepackNativeInstaller.offlineMessage.contains("kept"))
     }
 
     @Test func installerProgressMapsToThreePhases() {
@@ -470,6 +482,22 @@ final class InstallStates {
         // A model that is simply missing still installs.
         #expect(library.row(for: .maple)?.state == .downloadable)
         #expect(library.installSource(for: .maple) != nil)
+    }
+
+    /// Rows know which models install natively, and whether a failed
+    /// install left something to resume (Retry's disk check depends on it).
+    @Test func rowsCarryTheNativeInstallAndResumableFlags() async throws {
+        let installer = ScriptedNativeInstaller(holds: 0)
+        installer.setFailure("The download stopped.")
+        let library = Self.library(memory: 32 << 30, installer: installer)
+        await library.refresh()
+        #expect(library.row(for: .maple)?.isNativeInstall == true)
+        #expect(library.row(for: .deep)?.isNativeInstall == false)
+        #expect(library.row(for: .maple)?.hasSavedInstall == false)
+        installer.setSaved(SavedNativeInstall(completedBytes: 30, totalBytes: 60), for: .qwen36)
+        await library.refresh()
+        #expect(library.row(for: .qwen36)?.hasSavedInstall == true)
+        #expect(library.row(for: .maple)?.hasSavedInstall == false)
     }
 
     @Test func aSavedInstallShowsPausedInItsRow() async throws {

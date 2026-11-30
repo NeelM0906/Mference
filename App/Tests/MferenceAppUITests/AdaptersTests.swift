@@ -144,6 +144,18 @@ func eventually(_ condition: () -> Bool) async -> Bool {
         #expect(started, "\(native.modelID): Download… was approved but nothing started")
     }
 
+    /// The adapter carries the native-install and resumable flags to the view.
+    @Test func entriesCarryTheNativeInstallFlags() {
+        var row = ModelLibraryRow(model: .maple, state: .failed(message: "x"), sizeBytes: 6, isDefault: false, fit: .fits)
+        row.isNativeInstall = true
+        row.hasSavedInstall = true
+        let entry = LiveModelLibraryModel.entry(row)
+        #expect(entry.installsNatively && entry.hasSavedInstall)
+        let deep = LiveModelLibraryModel.entry(ModelLibraryRow(model: .deep, state: .downloadable, sizeBytes: 12,
+                                                               isDefault: false, fit: .fits))
+        #expect(!deep.installsNatively && !deep.hasSavedInstall)
+    }
+
     /// A native install reads more (or less) than it keeps; its dialog says both.
     @Test func aNativeInstallsDialogNamesWhatItDownloadsAndWhatItKeeps() async throws {
         let services = AppServices.preview(installed: [.quick])

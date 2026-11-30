@@ -150,6 +150,13 @@ public actor NativeInstallManager {
 
     public nonisolated func source(for model: AppModel) -> NativeInstallSource? { sources[model] }
 
+    /// Whether an interrupted install of `model` left something to resume.
+    /// Reads the disk (a file check when nothing is saved).
+    public nonisolated func hasSavedInstall(_ model: AppModel) -> Bool {
+        guard let source = sources[model] else { return false }
+        return ((try? installer.savedInstall(source, in: destination)) ?? nil) != nil
+    }
+
     // MARK: State
 
     /// The state, including what an earlier session saved. A finished
