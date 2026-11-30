@@ -122,8 +122,10 @@ every layer.
 ## Get started
 
 Mference is pre-release: there is no signed download yet, so you build it from
-source. You need an Apple Silicon Mac with macOS 26 or later and Xcode 26 (or
-its Command Line Tools).
+source. You need an Apple Silicon Mac with macOS 26 or later and Xcode 26: the
+app does not build with the Command Line Tools alone, because SwiftData's
+`@Model` macro ships only with Xcode. The CLI, server and installer build with
+either.
 
 ```sh
 git clone https://github.com/NeelM0906/Mference.git
