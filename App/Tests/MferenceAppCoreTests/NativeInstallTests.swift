@@ -375,6 +375,26 @@ final class InstallStates {
         #expect(!FileManager.default.fileExists(atPath: partial.path))
     }
 
+    /// With no network an install fails at once with a plain message, as a
+    /// GGUF download does, instead of waiting for a connection at 0 B. The
+    /// rest of the installer's stall-tolerant policy is kept.
+    @Test func withNoNetworkAnInstallFailsAtOnceInsteadOfWaiting() throws {
+        let options = try RepackNativeInstaller().options(NativeInstallSource.product[.minicpm5_1b]!,
+                                                          in: temporaryDirectory(), resume: false)
+        let policy = options.downloadSession.policy
+        let defaults = RemoteDownloadSessionPolicy()
+        #expect(!policy.waitsForConnectivity)
+        #expect(policy.requestTimeoutSeconds == defaults.requestTimeoutSeconds)
+        #expect(policy.resourceTimeoutSeconds == defaults.resourceTimeoutSeconds)
+        #expect(policy.stallTimeoutSeconds == defaults.stallTimeoutSeconds)
+        #expect(policy.maximumConnectionsPerHost == defaults.maximumConnectionsPerHost)
+        #expect(policy.maximumRedirects == defaults.maximumRedirects)
+        for code in [URLError.Code.notConnectedToInternet, .networkConnectionLost, .cannotFindHost,
+                     .cannotConnectToHost, .dnsLookupFailed] {
+            #expect(RepackNativeInstaller.message(URLError(code)) == RepackNativeInstaller.offlineMessage, "\(code)")
+        }
+    }
+
     @Test func installerProgressMapsToThreePhases() {
         #expect(RepackNativeInstaller.event(.downloadingMetadata) == .preparing)
         #expect(RepackNativeInstaller.event(.planning(downloadBytes: 1, outputBytes: 1)) == .preparing)

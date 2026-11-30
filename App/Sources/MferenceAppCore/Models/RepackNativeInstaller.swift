@@ -47,7 +47,10 @@ public struct RepackNativeInstaller: NativeInstalling {
 
     /// The options `MferenceRepack --model <name> --output <folder>` uses,
     /// with `--resume` when `resume`, no Hugging Face token, and a download
-    /// session that refuses every host outside Hugging Face.
+    /// session that refuses every host outside Hugging Face and fails at once
+    /// with no network (the command waits for one; the app says so instead,
+    /// as its GGUF downloads do). The rest of the installer's stall-tolerant
+    /// policy is kept.
     func options(_ source: NativeInstallSource, in destination: URL, resume: Bool) throws
         -> RemoteStreamingRepackOptions {
         try supported(source).installOptions(
@@ -55,7 +58,14 @@ public struct RepackNativeInstaller: NativeInstalling {
             overwrite: false,
             token: nil,
             resume: resume,
-            downloadSession: RemoteDownloadSession(protocolClasses: NativeInstallHostGuard.protocolClasses))
+            downloadSession: RemoteDownloadSession(policy: Self.sessionPolicy,
+                                                   protocolClasses: NativeInstallHostGuard.protocolClasses))
+    }
+
+    static var sessionPolicy: RemoteDownloadSessionPolicy {
+        var policy = RemoteDownloadSessionPolicy()
+        policy.waitsForConnectivity = false
+        return policy
     }
 
     /// Whether an interrupted install left anything: a partial folder or a
@@ -127,13 +137,23 @@ public struct RepackNativeInstaller: NativeInstalling {
         }
     }
 
+    static let offlineMessage = "This Mac is not connected to the internet. Connect, then Retry; what was saved is kept."
+
     /// The installer's error, in the app's words where it has them.
     static func message(_ error: Error) -> String {
         if let host = NativeInstallHostGuard.refusedHost(error) {
             return DownloadError.hostNotAllowed(host).userMessage
         }
         guard let error = error as? RepackError else {
-            if let error = error as? URLError { return DownloadError.network(error.localizedDescription).userMessage }
+            if let error = error as? URLError {
+                switch error.code {
+                case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost,
+                     .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff:
+                    return offlineMessage
+                default:
+                    return DownloadError.network(error.localizedDescription).userMessage
+                }
+            }
             return "The install stopped: \(error.localizedDescription)"
         }
         switch error {

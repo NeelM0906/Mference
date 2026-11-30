@@ -18,6 +18,9 @@ public struct ModelLibraryView: View {
     @State private var pendingDownload: ModelEntry?
     /// An image-understanding download waiting for approval.
     @State private var pendingImageDownload: ModelEntry?
+    /// A Cancel (banner or failed row) waiting for the person's yes: it
+    /// removes what was saved.
+    @State private var pendingDiscard: ModelEntry?
     @State private var importing = false
     @State private var importFailure: ImportFailure?
 
@@ -31,7 +34,8 @@ public struct ModelLibraryView: View {
             VStack(alignment: .leading, spacing: MFSpacing.roomy) {
                 header
                 ForEach(library.entries.filter { $0.state.transfer != nil }) { entry in
-                    DownloadBanner(entry: entry, library: library, downloadsAllowed: downloadsAllowed)
+                    DownloadBanner(entry: entry, library: library, downloadsAllowed: downloadsAllowed,
+                                   onCancel: { pendingDiscard = entry })
                 }
                 modelTable
                 behaviour
@@ -65,6 +69,16 @@ public struct ModelLibraryView: View {
         } message: { entry in
             Text(Self.imageUnderstandingApprovalMessage(for: entry))
         }
+        .confirmationDialog(
+            pendingDiscard.map { Self.discardPrompt(for: $0).title } ?? "",
+            isPresented: Binding(get: { pendingDiscard != nil }, set: { if !$0 { pendingDiscard = nil } }),
+            presenting: pendingDiscard
+        ) { entry in
+            Button("Remove", role: .destructive) { library.cancelDownload(entry.id) }
+            Button("Keep", role: .cancel) {}
+        } message: { entry in
+            Text(Self.discardPrompt(for: entry).message)
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: Self.modelFileTypes) { result in
             guard case .success(let url) = result else { return }
             Task {
@@ -94,9 +108,33 @@ public struct ModelLibraryView: View {
         case .notInstalled, .downloadFailed: break
         default: return false
         }
-        guard library.machine.hasRoom(for: entry.sizeBytes) else { return false }
+        guard hasRoom(for: entry, on: library.machine) else { return false }
         library.download(entry.id)
         return true
+    }
+
+    /// Whether the row's Download or Retry may start: downloads allowed (not
+    /// offline) and room on the disk.
+    static func canRetry(_ entry: ModelEntry, on machine: MachineSummary, downloadsAllowed: Bool) -> Bool {
+        downloadsAllowed && hasRoom(for: entry, on: machine)
+    }
+
+    /// The whole size with a margin, except for a failed native install: it
+    /// resumes from what it saved, and the install checks the space it still
+    /// needs (a fresh install checks the whole size itself too).
+    static func hasRoom(for entry: ModelEntry, on machine: MachineSummary) -> Bool {
+        if entry.installsNatively, case .downloadFailed = entry.state { return true }
+        return machine.hasRoom(for: entry.sizeBytes)
+    }
+
+    /// Cancel's question: what it removes and that installing again starts
+    /// over.
+    static func discardPrompt(for entry: ModelEntry) -> (title: String, message: String) {
+        let verb = entry.installsNatively ? "installing" : "downloading"
+        let saved = entry.state.transfer.map { ModelFormat.bytes($0.completedBytes) }
+        let what = saved.map { "The \($0) saved so far is removed" } ?? "What was saved so far is removed"
+        return ("Cancel \(verb) \(entry.productName)?",
+                "\(what), and getting \(entry.productName) again starts over.")
     }
 
     /// Retry after a failed download without a dialog: only for Quick, which
@@ -204,7 +242,7 @@ public struct ModelLibraryView: View {
             // the approval dialog.
             ForEach(library.entries.filter { $0.state != .notInstalled || $0.isOffered(on: library.machine) }) { entry in
                 ModelTableRow(entry: entry,
-                              canRetry: downloadsAllowed && library.machine.hasRoom(for: entry.sizeBytes),
+                              canRetry: Self.canRetry(entry, on: library.machine, downloadsAllowed: downloadsAllowed),
                               onDetails: { detailsID = entry.id },
                               onRetry: {
                                   if entry.installsWithoutApproval, case .downloadFailed = entry.state {
@@ -213,7 +251,7 @@ public struct ModelLibraryView: View {
                                       pendingDownload = entry
                                   }
                               },
-                              onCancel: { library.cancelDownload(entry.id) })
+                              onCancel: { pendingDiscard = entry })
                 if entry.state.isInstalled, let addOn = entry.imageUnderstanding {
                     ImageUnderstandingLine(
                         entry: entry, addOn: addOn,
@@ -315,8 +353,16 @@ struct ModelTableRow: View {
     let canRetry: Bool
     let onDetails: () -> Void
     let onRetry: () -> Void
-    /// Removes what a failed download or install saved.
+    /// Removes what a failed download or install saved (after the
+    /// library's confirmation).
     let onCancel: () -> Void
+
+    @ViewBuilder
+    private var failedRowMenu: some View {
+        Button("Retry", action: onRetry)
+            .disabled(!canRetry)
+        Button("Cancel and remove what was saved…", role: .destructive, action: onCancel)
+    }
 
     var body: some View {
         HStack(spacing: MFSpacing.m) {
@@ -353,14 +399,25 @@ struct ModelTableRow: View {
                     // Retry, with Cancel in its menu: a failure may have left
                     // bytes that cannot be continued (a saved install of
                     // another version), and only Cancel removes them.
-                    Menu {
-                        Button("Retry", action: onRetry)
-                            .disabled(!canRetry)
-                        Button("Cancel and remove what was saved", role: .destructive, action: onCancel)
-                    } label: {
-                        Text("Retry")
-                    } primaryAction: {
-                        if canRetry { onRetry() }
+                    // When Retry cannot start (offline, or no room), the button
+                    // only opens its menu, where Retry shows disabled: a
+                    // click never looks like it did something it did not.
+                    Group {
+                        if canRetry {
+                            Menu {
+                                failedRowMenu
+                            } label: {
+                                Text("Retry")
+                            } primaryAction: {
+                                onRetry()
+                            }
+                        } else {
+                            Menu {
+                                failedRowMenu
+                            } label: {
+                                Text("Retry")
+                            }
+                        }
                     }
                     .menuStyle(.button)
                     .buttonStyle(.mfSecondary)
@@ -533,6 +590,8 @@ struct DownloadBanner: View {
     let library: any ModelLibraryModel
     /// False in offline mode: Resume waits until downloads are allowed.
     var downloadsAllowed = true
+    /// Asks before removing what was saved (the library's confirmation).
+    var onCancel: (() -> Void)?
 
     private var paused: Bool {
         if case .paused = entry.state { return true }
@@ -572,7 +631,9 @@ struct DownloadBanner: View {
             .disabled(paused && !downloadsAllowed)
             .help(paused && !downloadsAllowed ? "Offline mode is on." : "")
             .accessibilityLabel("\(paused ? "Resume" : "Pause") downloading \(entry.title)")
-            Button("Cancel") { library.cancelDownload(entry.id) }
+            Button("Cancel…") {
+                if let onCancel { onCancel() } else { library.cancelDownload(entry.id) }
+            }
                 .buttonStyle(.mfQuiet)
                 .accessibilityLabel("Cancel downloading \(entry.title)")
         }

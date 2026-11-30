@@ -132,9 +132,11 @@ App/Scripts/searxng/prepare.sh --fetch   # once: fetches and verifies the bundle
 App/Scripts/run.sh                       # builds, bundles and opens the app
 ```
 
-On first run the app helps you pick a model. Qwen3.5-4B, Qwen3.8-27B and Bonsai
-download from inside the app into `~/llm-models/gguf/`. The other five are
-installed from the terminal, and the app finds them in `~/llm-models` on its own:
+On first run the app helps you pick a model, and every model installs from
+inside the app, in Settings > Models: Qwen3.5-4B, Qwen3.8-27B and Bonsai
+download into `~/llm-models/gguf/`, and Mference's installer puts the other
+five into `~/llm-models`. Installs can be paused and continued later. The same
+five also install from the terminal, and the app finds them on its own:
 
 ```sh
 swift run -c release MferenceRepack --model qwen36 --output ~/llm-models/qwen36.gturbo

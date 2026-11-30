@@ -79,6 +79,45 @@ import Testing
         #expect(!ModelLibraryView.retryDownload(fullQuick, in: full))
     }
 
+    /// A failed native install resumes from what it saved, and the install
+    /// checks the space it still needs; Retry is not held back by the whole
+    /// install size. A fresh install, and every GGUF download, still need it.
+    @Test func aFailedNativeInstallRetriesWithoutTheWholeSizeFree() throws {
+        let library = FixtureModelLibrary(freeDiskGB: 3)
+        let index = try #require(library.entries.firstIndex { $0.id == AppModel.qwen36.modelID })
+        library.entries[index].state = .downloadFailed("The download stopped.")
+        library.entries[index].installsNatively = true
+        let qwen = library.entries[index]
+        #expect(ModelLibraryView.canRetry(qwen, on: library.machine, downloadsAllowed: true))
+        #expect(!ModelLibraryView.canRetry(qwen, on: library.machine, downloadsAllowed: false))
+        #expect(ModelLibraryView.approveDownload(qwen, in: library))
+        #expect(library.downloads == [AppModel.qwen36.modelID])
+
+        var fresh = qwen
+        fresh.state = .notInstalled
+        #expect(!ModelLibraryView.canRetry(fresh, on: library.machine, downloadsAllowed: true))
+        let deep = FixtureModelLibrary(freeDiskGB: 3, deep: .downloadFailed("Network"))
+        let failedDeep = try #require(deep.entries.first { $0.id == AppModel.deep.modelID })
+        #expect(!ModelLibraryView.canRetry(failedDeep, on: deep.machine, downloadsAllowed: true))
+        #expect(!ModelLibraryView.approveDownload(failedDeep, in: deep))
+    }
+
+    /// Cancel removes what was saved, which can be many gigabytes: it asks
+    /// first and says what is lost.
+    @Test func cancellingAsksFirstAndSaysWhatIsLost() throws {
+        let library = FixtureModelLibrary()
+        let deep = try #require(library.entries.first { $0.id == AppModel.deep.modelID })
+        let downloading = ModelLibraryView.discardPrompt(for: deep)
+        #expect(downloading.title == "Cancel downloading Deep?")
+        #expect(downloading.message.contains(ModelFormat.bytes(4_600_000_000)))
+        #expect(downloading.message.contains("starts over"))
+        var failed = deep
+        failed.state = .downloadFailed("Network")
+        let prompt = ModelLibraryView.discardPrompt(for: failed)
+        #expect(prompt.message.contains("starts over"))
+        #expect(!prompt.message.contains(ModelFormat.bytes(4_600_000_000)))
+    }
+
     @Test func diskRoomKeepsAMargin() {
         let machine = MachineSummary(chipName: "", physicalMemoryBytes: 1, freeDiskBytes: 4_000_000_000)
         #expect(machine.hasRoom(for: 1_900_000_000))
