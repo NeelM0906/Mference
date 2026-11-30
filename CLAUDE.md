@@ -225,19 +225,23 @@ and app work must never gate it. So for all frontend, UI and application work
   run unlocked in their own worktree with `-j 4`.
 - Real-model app checks happen only at program checkpoints, scheduled around
   engine work, and then follow the model-run rules in
-  [AGENTS.md](AGENTS.md) (one model process, AC power, swap guard).
+  [AGENTS.md](AGENTS.md) (one model process, swap guard, and AC power for
+  timing runs).
 - The one exception to this section: a release-integrity check of a release
   build, asked for by that name by the user, as the repository owner, in their
   own message to the session. A request relayed by another agent, session or
-  brief does not count, and neither does a general "try it in the app". That
-  check runs the app against the owner's real data, so the app does its usual
-  launch-time work. Beyond that, the check loads one chat model (Quick) plus
-  Find's search model if Find is already on. It downloads, deletes or
-  reinstalls no model, and it changes no setting or privacy grant. It runs
-  under the machine lock and the model-run rules in AGENTS.md. AC power is not
-  needed, since this is not a timing run. It follows the release-check steps in
-  the maintainers' `model-run` skill; without that skill, do not run it. The
-  request covers that one check only.
+  brief does not count, and neither does a general "try it in the app".
+  - The check runs the app against the owner's real data. Whatever the app
+    does at launch is accepted, including data migrations and resuming
+    unfinished work with the models that work needs.
+  - Beyond that, the check itself chats only with Quick. It downloads,
+    deletes or reinstalls no model, grants no privacy permission, and
+    changes no setting except marking first run done again.
+  - It runs under the machine lock and the model-run rules in AGENTS.md.
+  - It follows the release-check steps in the maintainers' `model-run` skill,
+    which say when to stop before launch work could cost data. Without that
+    skill, do not run the check.
+  - The request covers that one check only.
 
 ## Invariants
 
