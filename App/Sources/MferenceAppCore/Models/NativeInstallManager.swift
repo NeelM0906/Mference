@@ -84,6 +84,11 @@ public protocol NativeInstalling: Sendable {
                  progress: @escaping @Sendable (NativeInstallEvent) -> Void) async throws
     /// Removes what an interrupted install saved.
     func discardSaved(_ source: NativeInstallSource, in destination: URL) throws
+    /// Whether a complete save (one an install can resume) is on disk,
+    /// without the installer's lock or parsing: safe to call from the main
+    /// actor while an install runs. No default: an implementation must not
+    /// fall back to `savedInstall`, which may take the lock.
+    func hasResumableSave(_ source: NativeInstallSource, in destination: URL) -> Bool
 }
 
 /// An installer that never installs: previews and tests that build
@@ -103,6 +108,8 @@ public struct UnavailableNativeInstaller: NativeInstalling {
     }
 
     public func discardSaved(_ source: NativeInstallSource, in destination: URL) throws {}
+
+    public func hasResumableSave(_ source: NativeInstallSource, in destination: URL) -> Bool { false }
 }
 
 /// Installs the native product models into `~/llm-models` (the counterpart
@@ -149,6 +156,14 @@ public actor NativeInstallManager {
     }
 
     public nonisolated func source(for model: AppModel) -> NativeInstallSource? { sources[model] }
+
+    /// Whether an interrupted install of `model` left something to resume.
+    /// Two file checks, without the installer's lock: never races a running
+    /// install or this actor's own reads.
+    public nonisolated func hasSavedInstall(_ model: AppModel) -> Bool {
+        guard let source = sources[model] else { return false }
+        return installer.hasResumableSave(source, in: destination)
+    }
 
     // MARK: State
 

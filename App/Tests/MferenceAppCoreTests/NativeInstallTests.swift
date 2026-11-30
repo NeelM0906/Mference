@@ -91,6 +91,10 @@ final class ScriptedNativeInstaller: NativeInstalling, @unchecked Sendable {
         state.withLock { $0.saved[source.model] = nil }
     }
 
+    func hasResumableSave(_ source: NativeInstallSource, in destination: URL) -> Bool {
+        state.withLock { $0.saved[source.model] != nil }
+    }
+
     func discardSaved(_ source: NativeInstallSource, in destination: URL) throws {
         state.withLock { state in
             state.discarded.append(source.model)
@@ -375,6 +379,38 @@ final class InstallStates {
         #expect(!FileManager.default.fileExists(atPath: partial.path))
     }
 
+    /// With no network an install that is about to start fails at once with
+    /// a plain message, as a GGUF download does, instead of waiting at 0 B;
+    /// nothing is written. Once running, the installer's session keeps
+    /// waiting through a short drop (a Wi-Fi roam, waking from sleep).
+    @Test func beforeAnInstallStartsWithNoNetworkItFailsAtOnce() async throws {
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let installer = RepackNativeInstaller(hasNetwork: { false })
+        let started = ContinuousClock.now
+        await #expect(throws: NativeInstallError.failed(RepackNativeInstaller.offlineMessage)) {
+            try await installer.install(NativeInstallSource.product[.minicpm5_1b]!, in: destination,
+                                        resume: false, progress: { _ in })
+        }
+        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
+        // The session itself still waits for connectivity, as the command's does.
+        let options = try installer.options(NativeInstallSource.product[.minicpm5_1b]!, in: destination, resume: false)
+        #expect(options.downloadSession.policy == RemoteDownloadSessionPolicy())
+    }
+
+    /// Hugging Face unreachable on a connected Mac (DNS, a proxy, an outage)
+    /// is not reported as "offline".
+    @Test func anUnreachableHostSaysSoWithoutClaimingTheMacIsOffline() {
+        for code in [URLError.Code.notConnectedToInternet, .networkConnectionLost, .cannotFindHost,
+                     .cannotConnectToHost, .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff] {
+            let message = RepackNativeInstaller.message(URLError(code))
+            #expect(message == RepackNativeInstaller.unreachableMessage, "\(code)")
+            #expect(!message.contains("not connected"), "\(code)")
+        }
+        #expect(!RepackNativeInstaller.offlineMessage.contains("kept"))
+    }
+
     @Test func installerProgressMapsToThreePhases() {
         #expect(RepackNativeInstaller.event(.downloadingMetadata) == .preparing)
         #expect(RepackNativeInstaller.event(.planning(downloadBytes: 1, outputBytes: 1)) == .preparing)
@@ -450,6 +486,67 @@ final class InstallStates {
         // A model that is simply missing still installs.
         #expect(library.row(for: .maple)?.state == .downloadable)
         #expect(library.installSource(for: .maple) != nil)
+    }
+
+    /// Rows know which models install natively, and whether a failed
+    /// install left something to resume (Retry's disk check depends on it).
+    @Test func rowsCarryTheNativeInstallAndResumableFlags() async throws {
+        let installer = ScriptedNativeInstaller(holds: 0)
+        installer.setFailure("The download stopped.")
+        let fit = MemoryFit(physicalMemory: 32 << 30)
+        let installs = NativeInstallManager(destination: temporaryDirectory(), sources: NativeInstallSource.product,
+                                            installer: installer, policy: DownloadManager.Policy(memoryFit: fit))
+        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick], physicalMemory: 32 << 30),
+                                   downloads: DownloadManager(destination: temporaryDirectory(), allowedHosts: []),
+                                   installs: installs, settings: AppSettings(store: InMemorySettingsStore()),
+                                   memoryFit: fit, chipName: nil)
+        // Both installs fail; only qwen36 left something to resume.
+        installer.setSaved(SavedNativeInstall(completedBytes: 30, totalBytes: 60), for: .qwen36)
+        for model in [AppModel.qwen36, .maple] {
+            _ = try? await installs.install(NativeInstallApproval(confirming: NativeInstallSource.product[model]!))
+        }
+        await library.refresh()
+        guard case .failed? = library.row(for: .qwen36)?.state, case .failed? = library.row(for: .maple)?.state else {
+            Issue.record("both installs should show failed"); return
+        }
+        #expect(library.row(for: .maple)?.isNativeInstall == true)
+        #expect(library.row(for: .deep)?.isNativeInstall == false)
+        #expect(library.row(for: .qwen36)?.hasSavedInstall == true)
+        #expect(library.row(for: .maple)?.hasSavedInstall == false)
+    }
+
+    /// Whether something is saved is read without the installer's lock, so a
+    /// row never races a running install (or the manager) for it.
+    @Test func savedStateForRetryIsReadWithoutTheInstallLock() throws {
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let source = try #require(NativeInstallSource.product[.minicpm5_1b])
+        let output = destination.appending(path: source.directoryName).path
+        try FileManager.default.createDirectory(atPath: output + ".partial", withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: URL(fileURLWithPath: output + ".resume.json"))
+        let held = try InstallLock.acquire(outputDirectory: output)
+        defer { withExtendedLifetime(held) {} }
+        let manager = NativeInstallManager(destination: destination, sources: NativeInstallSource.product,
+                                           installer: RepackNativeInstaller(hasNetwork: { true }))
+        #expect(manager.hasSavedInstall(.minicpm5_1b))
+        #expect(!manager.hasSavedInstall(.maple))
+    }
+
+    /// Half a save (the folder or the checkpoint alone) cannot be resumed,
+    /// so it does not count for Retry; Cancel still removes it.
+    @Test func halfASaveDoesNotCountAsResumable() throws {
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let source = try #require(NativeInstallSource.product[.minicpm5_1b])
+        let output = destination.appending(path: source.directoryName).path
+        let installer = RepackNativeInstaller(hasNetwork: { true })
+        try FileManager.default.createDirectory(atPath: output + ".partial", withIntermediateDirectories: true)
+        #expect(!installer.hasResumableSave(source, in: destination))
+        try FileManager.default.removeItem(atPath: output + ".partial")
+        try Data("{}".utf8).write(to: URL(fileURLWithPath: output + ".resume.json"))
+        #expect(!installer.hasResumableSave(source, in: destination))
+        try FileManager.default.createDirectory(atPath: output + ".partial", withIntermediateDirectories: true)
+        #expect(installer.hasResumableSave(source, in: destination))
     }
 
     @Test func aSavedInstallShowsPausedInItsRow() async throws {

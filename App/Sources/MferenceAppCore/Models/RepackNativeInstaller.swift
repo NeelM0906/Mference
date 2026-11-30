@@ -1,5 +1,7 @@
 import Foundation
 import MferenceRepackCore
+@preconcurrency import Network
+import Synchronization
 
 // The only file in the app that imports `MferenceRepackCore`, the native
 // model installer; everything else talks to `NativeInstallManager`.
@@ -31,7 +33,14 @@ extension NativeInstallSource {
 /// (`<name>.gturbo.partial`, `<name>.gturbo.resume.json`), and writes the
 /// verified install receipt, exactly as the command does without flags.
 public struct RepackNativeInstaller: NativeInstalling {
-    public init() {}
+    /// Whether this Mac has a network path now. An install that is about to
+    /// start fails at once without one; once running, the installer's session
+    /// waits through a short drop.
+    let hasNetwork: @Sendable () async -> Bool
+
+    public init(hasNetwork: @escaping @Sendable () async -> Bool = RepackNativeInstaller.systemHasNetwork) {
+        self.hasNetwork = hasNetwork
+    }
 
     func supported(_ source: NativeInstallSource) throws -> SupportedModelSource {
         guard let supported = NativeInstallSource.installerSources[source.model],
@@ -47,7 +56,9 @@ public struct RepackNativeInstaller: NativeInstalling {
 
     /// The options `MferenceRepack --model <name> --output <folder>` uses,
     /// with `--resume` when `resume`, no Hugging Face token, and a download
-    /// session that refuses every host outside Hugging Face.
+    /// session that refuses every host outside Hugging Face. The session keeps
+    /// the installer's stall-tolerant policy, waiting through a short network
+    /// drop; `install` checks for a network before it starts instead.
     func options(_ source: NativeInstallSource, in destination: URL, resume: Bool) throws
         -> RemoteStreamingRepackOptions {
         try supported(source).installOptions(
@@ -58,6 +69,30 @@ public struct RepackNativeInstaller: NativeInstalling {
             downloadSession: RemoteDownloadSession(protocolClasses: NativeInstallHostGuard.protocolClasses))
     }
 
+    /// The system's current network path, read once (NWPathMonitor reports
+    /// it as soon as it starts). Assumes a network if no answer comes within
+    /// two seconds, so a slow report never blocks an install.
+    public static func systemHasNetwork() async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let answered = Mutex(false)
+            let monitor = NWPathMonitor()
+            let answer: @Sendable (Bool) -> Void = { value in
+                let first = answered.withLock { done in
+                    defer { done = true }
+                    return !done
+                }
+                guard first else { return }
+                monitor.cancel()
+                continuation.resume(returning: value)
+            }
+            // `.requiresConnection` (a VPN on demand, a link not up yet) is
+            // one URLSession brings up, so only `.unsatisfied` is offline.
+            monitor.pathUpdateHandler = { path in answer(path.status != .unsatisfied) }
+            monitor.start(queue: DispatchQueue(label: "ai.mference.install.network"))
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) { answer(true) }
+        }
+    }
+
     /// Whether an interrupted install left anything: a partial folder or a
     /// checkpoint (the names `RemoteInstallPaths` gives them). A plain file
     /// check, because the installer's own check creates the parent folder
@@ -66,6 +101,16 @@ public struct RepackNativeInstaller: NativeInstalling {
         let output = outputDirectory(source, in: destination).path
         let files = FileManager.default
         return files.fileExists(atPath: output + ".partial") || files.fileExists(atPath: output + ".resume.json")
+    }
+
+    /// Both the partial folder and the checkpoint: the only save the
+    /// installer resumes (one alone is its "corrupt" state).
+    public func hasResumableSave(_ source: NativeInstallSource, in destination: URL) -> Bool {
+        let output = outputDirectory(source, in: destination).path
+        var isDirectory: ObjCBool = false
+        let files = FileManager.default
+        return files.fileExists(atPath: output + ".partial", isDirectory: &isDirectory) && isDirectory.boolValue
+            && files.fileExists(atPath: output + ".resume.json")
     }
 
     public func savedInstall(_ source: NativeInstallSource, in destination: URL) throws -> SavedNativeInstall? {
@@ -89,6 +134,7 @@ public struct RepackNativeInstaller: NativeInstalling {
     public func install(_ source: NativeInstallSource, in destination: URL, resume: Bool,
                         progress: @escaping @Sendable (NativeInstallEvent) -> Void) async throws {
         let options = try options(source, in: destination, resume: resume)
+        guard await hasNetwork() else { throw NativeInstallError.failed(Self.offlineMessage) }
         do {
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
             _ = try await RemoteStreamingRepacker(options: options).run { event in
@@ -127,13 +173,26 @@ public struct RepackNativeInstaller: NativeInstalling {
         }
     }
 
+    static let offlineMessage = "This Mac is not connected to the internet. Connect, then Retry."
+    static let unreachableMessage = "Hugging Face could not be reached. Check this Mac's connection, then Retry."
+
     /// The installer's error, in the app's words where it has them.
     static func message(_ error: Error) -> String {
         if let host = NativeInstallHostGuard.refusedHost(error) {
             return DownloadError.hostNotAllowed(host).userMessage
         }
         guard let error = error as? RepackError else {
-            if let error = error as? URLError { return DownloadError.network(error.localizedDescription).userMessage }
+            if let error = error as? URLError {
+                switch error.code {
+                case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost,
+                     .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff:
+                    // Seen mid-install: the Mac may be online and Hugging
+                    // Face unreachable (DNS, a proxy, an outage).
+                    return unreachableMessage
+                default:
+                    return DownloadError.network(error.localizedDescription).userMessage
+                }
+            }
             return "The install stopped: \(error.localizedDescription)"
         }
         switch error {
