@@ -122,8 +122,10 @@ every layer.
 ## Get started
 
 Mference is pre-release: there is no signed download yet, so you build it from
-source. You need an Apple Silicon Mac with macOS 26 or later and Xcode 26 (or
-its Command Line Tools).
+source. You need an Apple Silicon Mac with macOS 26 or later and Xcode 26: the
+app does not build with the Command Line Tools alone, because SwiftData's
+`@Model` macro ships only with Xcode. The CLI, server and installer build with
+either.
 
 ```sh
 git clone https://github.com/NeelM0906/Mference.git
@@ -131,6 +133,10 @@ cd Mference
 App/Scripts/searxng/prepare.sh --fetch   # once: fetches and verifies the bundled search engine
 App/Scripts/run.sh                       # builds, bundles and opens the app
 ```
+
+The first build compiles the engine and the vendored llama.cpp from scratch and
+takes about six minutes on an M1 Max, with little output for long stretches;
+it has not hung. Later builds reuse that work and are much faster.
 
 On first run the app helps you pick a model, and every model installs from
 inside the app, in Settings > Models: Qwen3.5-4B, Qwen3.8-27B and Bonsai
