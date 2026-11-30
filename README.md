@@ -134,6 +134,10 @@ App/Scripts/searxng/prepare.sh --fetch   # once: fetches and verifies the bundle
 App/Scripts/run.sh                       # builds, bundles and opens the app
 ```
 
+The first build compiles the engine and the vendored llama.cpp from scratch and
+takes about six minutes on an M1 Max, with little output for long stretches;
+it has not hung. Later builds reuse that work and are much faster.
+
 On first run the app helps you pick a model, and every model installs from
 inside the app, in Settings > Models: Qwen3.5-4B, Qwen3.8-27B and Bonsai
 download into `~/llm-models/gguf/`, and Mference's installer puts the other
