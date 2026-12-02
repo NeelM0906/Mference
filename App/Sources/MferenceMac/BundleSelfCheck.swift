@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// `Mference --verify-bundle`: resolves the SwiftPM resource bundles the same
 /// way their generated `Bundle.module` accessors do in an app
@@ -50,5 +51,47 @@ enum BundleSelfCheck {
             }
         }
         return failures
+    }
+
+    /// The frameworks the executable loads at launch, in `Contents/Frameworks`.
+    static let frameworks = ["Sparkle"]
+
+    /// Checks each framework is in the app, loads as a bundle, has a valid
+    /// signature, and is signed by the app's team (both nil for ad hoc and
+    /// local signing). Returns the failures.
+    static func runFrameworks(bundleURL: URL = Bundle.main.bundleURL,
+                              frameworks: [String] = frameworks) -> [String] {
+        let directory = bundleURL.appendingPathComponent("Contents/Frameworks")
+        let appTeam = signature(of: bundleURL).team
+        var failures: [String] = []
+        for name in frameworks {
+            let url = directory.appendingPathComponent(name + ".framework")
+            guard FileManager.default.fileExists(atPath: url.path), Bundle(url: url) != nil else {
+                failures.append("\(name).framework is missing from Contents/Frameworks")
+                continue
+            }
+            let framework = signature(of: url)
+            if !framework.isValid {
+                failures.append("\(name).framework is not validly signed")
+            } else if framework.team != appTeam {
+                failures.append("\(name).framework is signed by team \(framework.team ?? "none"), the app by \(appTeam ?? "none")")
+            }
+        }
+        return failures
+    }
+
+    /// Whether the code at `url` has a valid signature, and its team.
+    static func signature(of url: URL) -> (isValid: Bool, team: String?) {
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else {
+            return (false, nil)
+        }
+        let isValid = SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), nil) == errSecSuccess
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let info = info as? [String: Any] else {
+            return (isValid, nil)
+        }
+        return (isValid, info[kSecCodeInfoTeamIdentifier as String] as? String)
     }
 }

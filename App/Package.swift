@@ -47,6 +47,12 @@ let package = Package(
         // imports it, and only `loadLocal`-style APIs that never download.
         .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.4",
                  traits: ["Diarizer"]),
+        // In-app updates (App/docs/UPDATES.md section 2). Pinned exactly: a
+        // prebuilt, signed Sparkle.framework (a binary target checked by its
+        // SHA-256 in Package.resolved). Only MferenceAppCore/Updates imports
+        // it; Scripts/bundle.sh copies the framework into Contents/Frameworks
+        // and signs it inside out.
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.10.1"),
     ],
     targets: [
         .target(
@@ -60,6 +66,7 @@ let package = Package(
                 // The native model installer, run in-process (Models/RepackNativeInstaller.swift).
                 .product(name: "MferenceRepackCore", package: "Mference"),
                 .product(name: "FluidAudio", package: "FluidAudio"),
+                .product(name: "Sparkle", package: "Sparkle"),
             ],
             // Versioned web-answer prompt and tool schemas (spec 4.5.3), U3;
             // versioned meeting-summary prompts (Notes spec 6.5), N4.

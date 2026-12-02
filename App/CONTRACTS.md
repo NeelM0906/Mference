@@ -37,6 +37,11 @@ Rules that follow from them:
   (`AsrModels.loadLocal`, `VadManager(config:vadModel:)`, …); never
   `load(from:)`, `downloadAndLoad` or `ModelHub` (`NetworkAllowlistTests`).
   (The permission broker's existing microphone probe stays in `Permissions`.)
+- Only `MferenceAppCore/Updates` imports `Sparkle` (2.10.1, pinned exactly
+  in `Package.swift`; App/docs/UPDATES.md). `Scripts/bundle.sh` copies
+  `Sparkle.framework` into `Contents/Frameworks` and signs it inside out;
+  `Mference --verify-bundle` checks it is there and signed by the app's
+  team. No test starts a Sparkle updater or reaches the network.
 - Every color, font, spacing and radius in a view comes from
   `MferenceDesign`; no raw hex or point literals in views. Deviation
   (coordinator ruling 2026-11-18): a screen may keep its own layout sizes

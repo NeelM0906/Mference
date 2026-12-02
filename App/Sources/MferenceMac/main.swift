@@ -12,7 +12,7 @@ if CommandLine.arguments.contains(HelperFindExtractor.argument) {
 }
 
 if CommandLine.arguments.contains("--verify-bundle") {
-    let failures = BundleSelfCheck.run()
+    let failures = BundleSelfCheck.run() + BundleSelfCheck.runFrameworks()
     for failure in failures {
         FileHandle.standardError.write(Data("verify-bundle: \(failure)\n".utf8))
     }
