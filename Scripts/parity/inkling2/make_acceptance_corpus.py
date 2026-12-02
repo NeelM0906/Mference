@@ -29,7 +29,17 @@ def git_show(commit, path):
     return subprocess.run(["git", "show", f"{commit}:{path}"], check=True, capture_output=True).stdout.decode("utf-8")
 
 
+def git_has(commit, path):
+    return subprocess.run(["git", "cat-file", "-e", f"{commit}:{path}"], capture_output=True).returncode == 0
+
+
 def app_tools(commit):
+    # From the commit that added ChatSystemPrompt, every chat sends a base
+    # prompt before the tool prompt, and web answers use web-answers v3: this
+    # corpus (v2 and the Find prompt alone) no longer reproduces the app there.
+    if git_has(commit, "App/Sources/MferenceAppCore/Chat/ChatSystemPrompt.swift"):
+        raise SystemExit("the app's chat system prompt changed at this commit "
+                         "(ChatSystemPrompt, web-answers v3): update make_acceptance_corpus.py")
     web = json.loads(git_show(commit, "App/Sources/MferenceAppCore/Web/Resources/web-answers.v2.json"))
     web_prompt = web["systemPrompt"].replace("{{date}}", DATE_TEXT)
     web_tools = [{"type": "function", "function": t} for t in web["tools"]]
