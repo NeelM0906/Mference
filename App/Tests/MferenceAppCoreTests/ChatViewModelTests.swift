@@ -354,8 +354,10 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
             let prompt = ChatSystemPrompt.text(model: model, now: fixed)
             #expect(prompt.hasPrefix("You are Mference, a private assistant running entirely on this Mac."))
             #expect(prompt.contains("the \(model.shortName) model"))
-            #expect(prompt.contains("2027"))
+            // The date in the Mac's own calendar and digits, whatever the locale.
+            #expect(prompt.contains("Today is \(fixed.formatted(.dateTime.weekday(.wide).day().month(.wide).year()))."))
             #expect(prompt.contains("reply in the language the person writes in"))
+            #expect(prompt.contains("turns on web search") == model.isEngineModel)
         }
     }
 

@@ -83,7 +83,7 @@ struct StepsDisclosure: View {
                     .foregroundStyle(MFColor.secondary)
                     .lineLimit(2)
             }
-            if let reasoning, !reasoning.isEmpty {
+            if let reasoning, !reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ScrollView {
                     Text(reasoning)
                         .font(MFFont.preview)
