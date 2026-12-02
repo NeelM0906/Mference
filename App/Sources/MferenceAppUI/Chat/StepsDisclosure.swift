@@ -20,36 +20,56 @@ struct StepsDisclosure: View {
 
     private var usedWeb: Bool { steps.contains { $0.kind != .searchFiles } }
     private var onlyFiles: Bool { !steps.isEmpty && !usedWeb }
+    /// Whether opening the chip would show anything; a chip with nothing
+    /// behind it opens nothing.
+    private var hasDetails: Bool { Self.hasDetails(steps: steps, reasoning: reasoning) }
+
+    static func hasDetails(steps: [ChatStep], reasoning: String?) -> Bool {
+        !steps.isEmpty || !(reasoning ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.s + MFSpacing.xxs) {
-            Button {
-                isExpanded.toggle()
-            } label: {
-                HStack(spacing: MFSpacing.xs + 1) {
-                    Image(systemName: onlyFiles ? "folder" : usedWeb ? "globe" : "sparkles")
-                        .imageScale(.small)
-                    Text(title)
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .imageScale(.small)
-                        .foregroundStyle(MFColor.tertiary)
+            if hasDetails {
+                Button {
+                    isExpanded.toggle()
+                } label: {
+                    chip(showsChevron: true)
                 }
-                .font(MFFont.chip)
-                .foregroundStyle(MFColor.secondary)
-                .padding(.horizontal, MFSpacing.s + 1)
-                .frame(height: ChatMetrics.controlHeight)
-                .background(MFColor.fill.opacity(0.7), in: Capsule())
-                .contentShape(Capsule())
+                .buttonStyle(.plain)
+                .accessibilityLabel(title)
+                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                .accessibilityHint(steps.isEmpty ? "Shows the model's reasoning"
+                                                 : "Shows the searches and pages behind this answer")
+            } else {
+                chip(showsChevron: false)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(title)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(title)
-            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-            .accessibilityHint("Shows the searches and pages behind this answer")
 
-            if isExpanded {
+            if isExpanded, hasDetails {
                 details
             }
         }
+    }
+
+    private func chip(showsChevron: Bool) -> some View {
+        HStack(spacing: MFSpacing.xs + 1) {
+            Image(systemName: onlyFiles ? "folder" : usedWeb ? "globe" : "sparkles")
+                .imageScale(.small)
+            Text(title)
+            if showsChevron {
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .imageScale(.small)
+                    .foregroundStyle(MFColor.tertiary)
+            }
+        }
+        .font(MFFont.chip)
+        .foregroundStyle(MFColor.secondary)
+        .padding(.horizontal, MFSpacing.s + 1)
+        .frame(height: ChatMetrics.controlHeight)
+        .background(MFColor.fill.opacity(0.7), in: Capsule())
+        .contentShape(Capsule())
     }
 
     private var details: some View {

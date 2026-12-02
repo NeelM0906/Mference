@@ -145,7 +145,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.messages.map(\.content) == ["Question", "Second"])
         #expect(try Self.storedMessages(container).map(\.content) == ["Question", "Second"])
         #expect(service.requests.count == 2)
-        #expect(service.requests[1].turns.map(\.content) == ["Question"])
+        #expect(service.requests[1].turns.filter { $0.role != .system }.map(\.content) == ["Question"])
     }
 
     @Test func reasoningIsReplayedInHistory() async throws {
@@ -158,7 +158,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         chat.send()
         await chat.waitUntilIdle()
 
-        let history = service.requests[1].turns
+        let history = service.requests[1].turns.filter { $0.role != .system }
         #expect(history.map(\.role) == [.user, .assistant, .user])
         #expect(history[1].reasoning == "Capital of France.")
         #expect(history[1].content == "Paris.")
@@ -335,6 +335,37 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.messages.last?.steps.count == 1)
     }
 
+    @Test func everyAnswerStartsWithTheMferenceBasePrompt() async throws {
+        let service = ScriptedEngineService(replies: [.init(content: "Hello.")])
+        let (chat, _) = try Self.viewModel(service)
+        let fixed = Date(timeIntervalSince1970: 1_800_000_000)
+        chat.now = { fixed }
+        chat.draft = "Hi"
+        chat.send()
+        await chat.waitUntilIdle()
+        let turns = service.requests[0].turns
+        #expect(turns.map(\.role) == [.system, .user])
+        #expect(turns[0].content == ChatSystemPrompt.text(model: chat.model, now: fixed))
+    }
+
+    @Test func basePromptNamesMferenceTheModelAndTheReplyLanguage() {
+        let fixed = Date(timeIntervalSince1970: 1_800_000_000)
+        for model in AppModel.allCases {
+            let prompt = ChatSystemPrompt.text(model: model, now: fixed)
+            #expect(prompt.hasPrefix("You are Mference, a private assistant running entirely on this Mac."))
+            #expect(prompt.contains("the \(model.shortName) model"))
+            #expect(prompt.contains("2027"))
+            #expect(prompt.contains("reply in the language the person writes in"))
+        }
+    }
+
+    @Test func whitespaceReasoningIsNotDisclosed() {
+        let empty = ChatMessageItem(role: .assistant, content: "Answer", reasoning: "\n\n")
+        #expect(empty.stepsTitle == nil)
+        let real = ChatMessageItem(role: .assistant, content: "Answer", reasoning: "Let me check.")
+        #expect(real.stepsTitle == "Reasoning")
+    }
+
     @Test func toolsAreWithheldWhenWebIsOff() async throws {
         let service = ScriptedEngineService(replies: [.init(content: "Offline answer.")])
         let (chat, _) = try Self.viewModel(service, tools: StubToolbox())
@@ -342,7 +373,9 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         chat.send()
         await chat.waitUntilIdle()
         #expect(service.requests[0].options.tools.isEmpty)
-        #expect(service.requests[0].turns.map(\.role) == [.user])
+        // Only the base prompt: no tool prompt without web.
+        #expect(service.requests[0].turns.map(\.role) == [.system, .user])
+        #expect(service.requests[0].turns[0].content?.contains("Use the tools.") == false)
     }
 
     @Test func enabledMemoriesReachTheModelAsASystemTurn() async throws {
@@ -373,7 +406,8 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         await chat.waitUntilIdle()
         let turns = service.requests[0].turns
         #expect(turns.map(\.role) == [.system, .user])
-        #expect(turns[0].content?.hasPrefix("Use the tools.") == true)
+        #expect(turns[0].content?.hasPrefix("You are Mference") == true)
+        #expect(turns[0].content?.contains("\n\nUse the tools.\n\n") == true)
         #expect(turns[0].content?.contains("- My name is Sam.") == true)
     }
 

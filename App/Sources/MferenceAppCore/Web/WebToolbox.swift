@@ -5,7 +5,7 @@ import Synchronization
 /// (`Web/Resources/web-answers.v<N>.json`, spec 4.5.3), so the evaluation
 /// program can load exactly what the app sends.
 public struct WebAnswersSpec: Sendable {
-    public static let currentVersion = 2
+    public static let currentVersion = 3
 
     public let version: Int
     public let systemPromptTemplate: String

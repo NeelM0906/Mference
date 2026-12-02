@@ -217,6 +217,12 @@ public struct ShellCommands: Commands {
     public init(model: ShellModel) { self.model = model }
 
     public var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button("About Mference") { AboutPanel.show() }
+        }
+        CommandGroup(replacing: .help) {
+            Link("Mference Website", destination: MferenceLinks.website)
+        }
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") { model.show(.settings) }
                 .keyboardShortcut(ShellModel.shortcut(for: .settings), modifiers: .command)

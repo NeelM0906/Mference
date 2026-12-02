@@ -136,7 +136,7 @@ struct MessageView: View {
 
     private var answer: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
-            if let title = message.stepsTitle ?? (message.isStreaming && message.content.isEmpty ? "Thinking…" : nil) {
+            if let title = message.disclosureTitle {
                 StepsDisclosure(title: title, steps: message.steps, reasoning: message.reasoning,
                                 isExpanded: stepsExpanded)
             }
