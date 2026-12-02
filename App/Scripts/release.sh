@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# Build the downloadable Mference.dmg: Developer ID signed, notarized and
+# stapled, so it opens on any Mac without a Gatekeeper warning.
+#
+#   App/Scripts/release.sh <version> [--check] [--no-build] [--publish]
+#
+#   <version>   must equal CFBundleShortVersionString in App/Resources/Info.plist
+#               (bump it, and CFBundleVersion, in a commit first)
+#   --check     check the prerequisites below and stop; builds nothing
+#   --no-build  reuse the last release build of MferenceMac
+#   --publish   upload the DMG and its checksum to the GitHub release
+#               v<version>; when there is none, create it as a DRAFT on this
+#               commit, which the maintainer publishes on GitHub
+#
+# Prerequisites, all on the maintainer's Mac (the keychain never leaves it):
+#   - a clean tree, whose commit is pushed when --publish is given;
+#   - a "Developer ID Application" certificate in the login keychain
+#     (Xcode > Settings > Accounts > Manage Certificates > +), or its SHA-1
+#     or name in MFERENCE_SIGN_IDENTITY;
+#   - a notarytool keychain profile, MFERENCE_NOTARY_PROFILE (default
+#     "mference-notary"), made once with
+#       xcrun notarytool store-credentials mference-notary \
+#         --apple-id <Apple ID> --team-id <team ID>
+#     which asks for an app-specific password from account.apple.com;
+#   - the SearXNG cache (bundle.sh runs `prepare.sh --offline`).
+#
+# Steps: bundle.sh --developer-id (hardened runtime, secure timestamps, the
+# bundled-Python check) → notarize the app → staple → a DMG holding the app
+# and an Applications link → sign, notarize and staple the DMG → Gatekeeper
+# assessment of both. Output in App/build/release/<version>/:
+#   Mference.dmg          the same name in every release, so the stable link
+#                         https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg
+#                         always serves the newest one
+#   Mference.dmg.sha256   `shasum -a 256` line
+#   RELEASE.txt           version, commit, identity, notarization IDs
+#
+# Never loads a model. Builds go through bundle.sh, so MFERENCE_LOCK applies.
+set -euo pipefail
+
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_DIR="$(cd "$APP_DIR/.." && pwd)"
+PLIST="$APP_DIR/Resources/Info.plist"
+GITHUB_REPO="NeelM0906/Mference"
+
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
+die() { local code="$1"; shift; echo "release.sh: $*" >&2; exit "$code"; }
+
+version=""
+check_only=0
+build=1
+publish=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --check) check_only=1; shift ;;
+        --no-build) build=0; shift ;;
+        --publish) publish=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        -*) die 64 "unknown argument: $1" ;;
+        *)
+            [[ -z "$version" ]] || die 64 "one version only (got $version and $1)"
+            version="$1"; shift ;;
+    esac
+done
+[[ -n "$version" ]] || { usage >&2; exit 64; }
+version="${version#v}"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
+    || die 64 "version must look like 0.3.0 or 0.3.0-beta.1, not $version"
+
+# 1. Prerequisites. Each failing one is reported; all are checked first.
+problems=0
+problem() { echo "  ✗ $*" >&2; problems=$((problems + 1)); }
+ok() { echo "  ✓ $*"; }
+echo "release.sh: checking prerequisites for $version"
+
+plist_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")"
+build_number="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")"
+if [[ "$plist_version" == "$version" ]]; then
+    ok "Info.plist is $plist_version (build $build_number)"
+else
+    # Checked before anything touches the keychain or the network.
+    die 65 "Info.plist says $plist_version, not $version: bump CFBundleShortVersionString and CFBundleVersion in a commit first"
+fi
+
+commit="$(git -C "$REPO_DIR" rev-parse HEAD)"
+if [[ -z "$(git -C "$REPO_DIR" status --porcelain)" ]]; then
+    ok "clean tree at ${commit:0:12}"
+else
+    problem "the tree has uncommitted changes; a release is built from a commit"
+fi
+if [[ "$publish" == 1 ]]; then
+    if [[ -n "$(git -C "$REPO_DIR" branch -r --contains "$commit" 2>/dev/null)" ]]; then
+        ok "commit is pushed"
+    else
+        problem "commit ${commit:0:12} is not on any remote branch; push it before --publish"
+    fi
+    if gh auth status >/dev/null 2>&1; then
+        ok "gh is signed in"
+    else
+        problem "gh is not signed in (gh auth login)"
+    fi
+fi
+
+identity="${MFERENCE_SIGN_IDENTITY:-}"
+identity_line=""
+if [[ -z "$identity" ]]; then
+    identity_line="$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 '"Developer ID Application: ' || true)"
+    identity="$(awk '{ print $2 }' <<<"$identity_line")"
+fi
+if [[ -n "$identity" && "$identity" != "-" ]]; then
+    identity_name="$identity"
+    [[ -z "$identity_line" ]] || identity_name="$(sed -E 's/.*"(.*)"/\1/' <<<"$identity_line")"
+    ok "signing identity $identity_name"
+else
+    problem "no \"Developer ID Application\" certificate in the keychain (Xcode > Settings > Accounts > Manage Certificates > + > Developer ID Application)"
+fi
+
+profile="${MFERENCE_NOTARY_PROFILE:-mference-notary}"
+if xcrun notarytool history --keychain-profile "$profile" >/dev/null 2>&1; then
+    ok "notarytool profile \"$profile\" signs in"
+else
+    problem "notarytool profile \"$profile\" is missing or cannot sign in: xcrun notarytool store-credentials $profile --apple-id <Apple ID> --team-id <team ID>"
+fi
+
+if [[ "$problems" -gt 0 ]]; then
+    die 78 "$problems prerequisite(s) missing; nothing was built"
+fi
+if [[ "$check_only" == 1 ]]; then
+    echo "release.sh: ready to release $version"
+    exit 0
+fi
+
+OUT="$APP_DIR/build/release/$version"
+APP="$APP_DIR/build/Mference.app"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$OUT"
+rm -f "$OUT/Mference.dmg" "$OUT/Mference.dmg.sha256" "$OUT/RELEASE.txt"
+
+# Submit one file and wait. Prints the submission ID; on any status but
+# Accepted, prints Apple's log and stops.
+notarize() {
+    local file="$1" result status id
+    result="$WORK/notary-$(basename "$file").plist"
+    echo "release.sh: notarizing $(basename "$file") (usually a few minutes)" >&2
+    xcrun notarytool submit "$file" --keychain-profile "$profile" --wait --output-format plist > "$result"
+    status="$(/usr/libexec/PlistBuddy -c 'Print :status' "$result" 2>/dev/null || echo unknown)"
+    id="$(/usr/libexec/PlistBuddy -c 'Print :id' "$result" 2>/dev/null || echo unknown)"
+    if [[ "$status" != "Accepted" ]]; then
+        echo "release.sh: notarization of $(basename "$file") ended \"$status\" ($id); Apple's log:" >&2
+        xcrun notarytool log "$id" --keychain-profile "$profile" >&2 || true
+        exit 1
+    fi
+    echo "$id"
+}
+
+# 2. The app: signed for distribution, notarized, stapled.
+bundle_args=(--developer-id)
+[[ "$build" == 1 ]] || bundle_args+=(--no-build)
+MFERENCE_SIGN_IDENTITY="$identity" "$APP_DIR/Scripts/bundle.sh" "${bundle_args[@]}"
+built_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+[[ "$built_version" == "$version" ]] || die 1 "the built app says $built_version, not $version"
+
+ditto -c -k --keepParent "$APP" "$WORK/Mference.zip"
+app_submission="$(notarize "$WORK/Mference.zip")"
+xcrun stapler staple "$APP"
+xcrun stapler validate "$APP"
+spctl --assess --type execute --verbose=2 "$APP"
+
+# 3. The DMG: the app beside a link to /Applications, so installing is one drag.
+DMG_ROOT="$WORK/dmg"
+mkdir -p "$DMG_ROOT"
+ditto "$APP" "$DMG_ROOT/Mference.app"
+ln -s /Applications "$DMG_ROOT/Applications"
+hdiutil create -volname "Mference $version" -srcfolder "$DMG_ROOT" \
+    -fs APFS -format ULFO -ov "$OUT/Mference.dmg" >/dev/null
+codesign --force --sign "$identity" --timestamp "$OUT/Mference.dmg"
+dmg_submission="$(notarize "$OUT/Mference.dmg")"
+xcrun stapler staple "$OUT/Mference.dmg"
+xcrun stapler validate "$OUT/Mference.dmg"
+spctl --assess --type open --context context:primary-signature --verbose=2 "$OUT/Mference.dmg"
+
+(cd "$OUT" && shasum -a 256 Mference.dmg > Mference.dmg.sha256)
+{
+    echo "version=$version"
+    echo "build=$build_number"
+    echo "commit=$commit"
+    echo "identity=$(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=\(Developer ID Application:.*\)/\1/p')"
+    echo "app_notarization=$app_submission"
+    echo "dmg_notarization=$dmg_submission"
+    echo "sha256=$(awk '{ print $1 }' "$OUT/Mference.dmg.sha256")"
+    echo "bytes=$(stat -f %z "$OUT/Mference.dmg")"
+    echo "built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} > "$OUT/RELEASE.txt"
+echo "release.sh: $OUT/Mference.dmg ($(du -h "$OUT/Mference.dmg" | awk '{ print $1 }'))"
+
+# 4. Optional: attach to the GitHub release, never replacing an asset.
+if [[ "$publish" == 1 ]]; then
+    tag="v$version"
+    if gh release view "$tag" --repo "$GITHUB_REPO" >/dev/null 2>&1; then
+        if gh release view "$tag" --repo "$GITHUB_REPO" --json assets --jq '.assets[].name' | grep -qx 'Mference.dmg'; then
+            die 1 "release $tag already has a Mference.dmg; delete it on GitHub first if it should be replaced"
+        fi
+        gh release upload "$tag" --repo "$GITHUB_REPO" "$OUT/Mference.dmg" "$OUT/Mference.dmg.sha256"
+        echo "release.sh: uploaded to $tag"
+    else
+        gh release create "$tag" --repo "$GITHUB_REPO" --draft --target "$commit" \
+            --title "Mference $version" \
+            --notes "Download **Mference.dmg**, open it and drag Mference to Applications. Apple Silicon, macOS 26 or later. Signed with Developer ID and notarized by Apple." \
+            "$OUT/Mference.dmg" "$OUT/Mference.dmg.sha256"
+        echo "release.sh: created DRAFT release $tag; review and publish it on GitHub"
+    fi
+fi

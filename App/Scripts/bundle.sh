@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Assemble App/build/Mference.app from the SwiftPM release build (spec 4.2).
 #
-#   App/Scripts/bundle.sh [--no-build] [--copy-to DIR]
+#   App/Scripts/bundle.sh [--no-build] [--developer-id] [--copy-to DIR]
 #
 # 1. Builds `MferenceMac` in release with -j 4 (skipped with --no-build),
 #    directly. With MFERENCE_LOCK set to a lock.sh it builds only while that
@@ -33,6 +33,13 @@
 #        certificate-based and TCC grants (Full Disk Access, Calendar, ...)
 #        survive rebuilds;
 #      - else ad hoc, with a notice (grants may not survive a rebuild).
+#    With --developer-id (release builds, App/Scripts/release.sh): the
+#    "Developer ID Application" identity instead, MFERENCE_SIGN_IDENTITY
+#    when set, else the first one the keychain lists (exit 78 when there is
+#    none). Everything is then signed with the hardened runtime and a secure
+#    timestamp, which notarization requires, and the bundled Python is run
+#    once to check that its native modules load and cffi callbacks work
+#    under the hardened runtime.
 #    The identity and the designated requirement are printed to the log.
 #    bundle.sh never creates or trusts a certificate.
 # 4. With --copy-to DIR: copies the app to DIR/Mference.app (refusing while a
@@ -58,9 +65,11 @@ RESOURCES_SRC="$APP_DIR/Resources"
 
 build=1
 copy_to=""
+developer_id=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --no-build) build=0; shift ;;
+        --developer-id) developer_id=1; shift ;;
         --copy-to)
             [[ $# -ge 2 && -n "$2" ]] || { echo "bundle.sh: --copy-to needs a directory" >&2; exit 64; }
             copy_to="$2"; shift 2 ;;
@@ -84,7 +93,23 @@ find_local_identity() {
         }'
 }
 SIGN_IDENTITY="${MFERENCE_SIGN_IDENTITY:-}"
-if [[ -z "$SIGN_IDENTITY" ]]; then
+# Flags for every codesign call: development builds skip the timestamp
+# server; Developer ID builds need the hardened runtime and a secure
+# timestamp for notarization.
+SIGN_FLAGS=(--timestamp=none)
+if [[ "$developer_id" == 1 ]]; then
+    if [[ -z "$SIGN_IDENTITY" ]]; then
+        # `  1) <SHA-1> "Developer ID Application: Name (TEAMID)"`
+        SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
+            | awk '/"Developer ID Application: / { print $2; exit }')"
+    fi
+    if [[ -z "$SIGN_IDENTITY" || "$SIGN_IDENTITY" == "-" ]]; then
+        echo "bundle.sh: --developer-id: no \"Developer ID Application\" identity in the keychain." >&2
+        echo "bundle.sh: create one in Xcode > Settings > Accounts > Manage Certificates, then run again." >&2
+        exit 78
+    fi
+    SIGN_FLAGS=(--options runtime --timestamp)
+elif [[ -z "$SIGN_IDENTITY" ]]; then
     LOCAL_SHA="$(security find-identity -p codesigning 2>/dev/null | find_local_identity || true)"
     if [[ -n "$LOCAL_SHA" ]]; then
         SIGN_IDENTITY="$LOCAL_SHA"
@@ -185,14 +210,14 @@ if [[ -d "$RESOURCES_SRC/SearXNG" ]]; then
     ditto --norsrc --noextattr "$RESOURCES_SRC/SearXNG" "$STAGING/Contents/Resources/SearXNG"
     while IFS= read -r -d '' candidate; do
         if [[ "$(file -b "$candidate")" == *Mach-O* ]]; then
-            codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "$candidate"
+            codesign --force --sign "$SIGN_IDENTITY" "${SIGN_FLAGS[@]}" "$candidate"
         fi
     done < <(find "$STAGING/Contents/Resources/SearXNG" -type f -print0)
 fi
 
 # Extended attributes (quarantine, Finder info) break the seal.
 xattr -cr "$STAGING"
-codesign --force --sign "$SIGN_IDENTITY" --timestamp=none \
+codesign --force --sign "$SIGN_IDENTITY" "${SIGN_FLAGS[@]}" \
     --entitlements "$RESOURCES_SRC/Mference.entitlements" \
     "$STAGING"
 codesign --verify --strict --verbose=1 "$STAGING"
@@ -205,6 +230,22 @@ rm -rf "$APP_BUNDLE"
 mv "$STAGING" "$APP_BUNDLE"
 
 "$APP_BUNDLE/Contents/MacOS/Mference" --verify-bundle
+
+# The bundled Python, signed as it ships: its native modules must pass
+# library validation and cffi must still make callbacks (executable memory)
+# under the hardened runtime. Isolated, no bytecode written, no network.
+BUNDLED_PYTHON="$APP_BUNDLE/Contents/Resources/SearXNG/runtime/python/bin/python3"
+if [[ -x "$BUNDLED_PYTHON" ]]; then
+    if ! "$BUNDLED_PYTHON" -I -B -c '
+import _cffi_backend, cffi, curl_cffi, lxml.etree, markupsafe, msgspec, yaml
+ffi = cffi.FFI()
+assert ffi.callback("int(int)", lambda x: x + 1)(41) == 42
+'; then
+        echo "bundle.sh: the bundled Python fails as signed; see the error above" >&2
+        exit 1
+    fi
+    echo "bundle.sh: bundled Python loads its native modules as signed"
+fi
 
 # The engine finds its resource bundles through SwiftPM's generated
 # accessors: Swift `Bundle.module` (Mference) and the Objective-C

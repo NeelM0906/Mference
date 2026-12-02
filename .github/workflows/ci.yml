@@ -110,6 +110,7 @@ jobs:
           python3 Scripts/tests/test_source_release.py
           python3 Scripts/tests/test_engine_validate.py
           python3 App/Scripts/tests/test_install_script.py
+          python3 App/Scripts/tests/test_release_scripts.py
 
   docs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
