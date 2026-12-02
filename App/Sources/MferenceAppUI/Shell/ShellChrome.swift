@@ -96,7 +96,7 @@ struct ShellTrailingControls: View {
             }
             if Self.showsGeneralControls(screenItems: items) {
                 MFChip("On this Mac", systemImage: "lock", tone: .success)
-                    .help("Runs on this Mac. Nothing leaves it except web searches you turn on and model downloads.")
+                    .help("Runs on this Mac. Nothing leaves it except web searches and update checks you turn on, and model downloads.")
 
                 Button {
                     model.isSearchPresented.toggle()

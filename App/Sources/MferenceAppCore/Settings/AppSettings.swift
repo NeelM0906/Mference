@@ -56,6 +56,10 @@ public final class AppSettings {
         public static let hasCompletedFirstRun = "hasCompletedFirstRun"
         public static let hasOfferedImageUnderstanding = "hasOfferedImageUnderstanding"
         public static let useAppleModel = "useAppleModel"
+        public static let automaticUpdateChecks = "automaticUpdateChecks"
+        public static let automaticUpdateDownloads = "automaticUpdateDownloads"
+        public static let betaUpdates = "betaUpdates"
+        public static let hasAnsweredUpdateChecks = "hasAnsweredUpdateChecks"
     }
 
     /// The choices Settings offers for idle unload; 0 is "Never".
@@ -87,7 +91,7 @@ public final class AppSettings {
         didSet { store.set(webSearchEnabled, forKey: Key.webSearchEnabled) }
     }
 
-    /// Turns off web search and every model download (chat, image
+    /// Turns off web search, update checks and every model download (chat, image
     /// understanding, speech, Find); a running one stops. Models already on
     /// the Mac keep working. Apple Mail and Calendar sync on their own.
     public var offlineMode: Bool {
@@ -138,6 +142,28 @@ public final class AppSettings {
         didSet { store.set(hasOfferedImageUnderstanding, forKey: Key.hasOfferedImageUnderstanding) }
     }
 
+    /// Settings › Updates (App/docs/UPDATES.md section 2): Sparkle checks once
+    /// a day. Off until the person chooses on first run or in Settings.
+    public var automaticUpdateChecks: Bool {
+        didSet { store.set(automaticUpdateChecks, forKey: Key.automaticUpdateChecks) }
+    }
+
+    /// A found update downloads in the background and installs at quit.
+    /// Off by default: an update downloads only after the person agrees.
+    public var automaticUpdateDownloads: Bool {
+        didSet { store.set(automaticUpdateDownloads, forKey: Key.automaticUpdateDownloads) }
+    }
+
+    /// Beta versions are offered too (Sparkle's "beta" channel).
+    public var betaUpdates: Bool {
+        didSet { store.set(betaUpdates, forKey: Key.betaUpdates) }
+    }
+
+    /// The person answered first run's "Check for updates automatically?".
+    public var hasAnsweredUpdateChecks: Bool {
+        didSet { store.set(hasAnsweredUpdateChecks, forKey: Key.hasAnsweredUpdateChecks) }
+    }
+
     public init(store: any SettingsStore = UserDefaults.standard) {
         self.store = store
         idleUnloadMinutes = max(0, store.object(forKey: Key.idleUnloadMinutes) as? Int
@@ -152,6 +178,10 @@ public final class AppSettings {
         hasCompletedFirstRun = store.object(forKey: Key.hasCompletedFirstRun) as? Bool ?? false
         hasOfferedImageUnderstanding = store.object(forKey: Key.hasOfferedImageUnderstanding) as? Bool ?? false
         useAppleModel = store.object(forKey: Key.useAppleModel) as? Bool ?? true
+        automaticUpdateChecks = store.object(forKey: Key.automaticUpdateChecks) as? Bool ?? false
+        automaticUpdateDownloads = store.object(forKey: Key.automaticUpdateDownloads) as? Bool ?? false
+        betaUpdates = store.object(forKey: Key.betaUpdates) as? Bool ?? false
+        hasAnsweredUpdateChecks = store.object(forKey: Key.hasAnsweredUpdateChecks) as? Bool ?? false
     }
 
     /// The idle delay for the engine; nil never unloads.

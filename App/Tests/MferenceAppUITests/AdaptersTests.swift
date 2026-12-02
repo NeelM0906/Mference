@@ -302,9 +302,11 @@ func eventually(_ condition: () -> Bool) async -> Bool {
     }
 
     @Test func liveScreenModelsFillEverySlot() {
-        let screens = ScreenModels.live(services: AppServices.preview())
+        let services = AppServices.preview()
+        let screens = ScreenModels.live(services: services)
         #expect(screens.library != nil)
         #expect(screens.memory != nil)
         #expect(screens.settings != nil)
+        #expect(screens.updates === services.updates, "Settings, first run and the menu share the one service")
     }
 }

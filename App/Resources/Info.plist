@@ -34,6 +34,23 @@
 	<false/>
 	<key>NSSupportsSuddenTermination</key>
 	<false/>
+	<!-- Sparkle (App/docs/UPDATES.md section 2). bundle.sh keeps SUFeedURL
+	     only in Developer ID builds, so a build from source never updates
+	     itself. SUPublicEDKey is the EdDSA public key printed by Sparkle's
+	     `generate_keys -p` on the maintainer's Mac (the private key stays in
+	     that Keychain); release.sh refuses to build until it is here and
+	     matches. Automatic checks stay off until the person chooses on first
+	     run; nothing about the Mac is sent. -->
+	<key>SUFeedURL</key>
+	<string>https://neelm0906.github.io/Mference/appcast.xml</string>
+	<key>SUEnableAutomaticChecks</key>
+	<false/>
+	<key>SUAutomaticallyUpdate</key>
+	<false/>
+	<key>SUEnableSystemProfiling</key>
+	<false/>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
 	<!-- Usage strings: the same one-line reasons as AppPermission.reason
 	     (MferenceAppCore/Permissions/PermissionBroker.swift). ShellBundleTests
 	     fails if the two drift. Full Disk Access has no usage string; the

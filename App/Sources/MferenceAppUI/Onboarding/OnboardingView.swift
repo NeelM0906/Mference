@@ -24,14 +24,19 @@ public struct OnboardingView: View {
     }
 
     let library: any ModelLibraryModel
+    /// Asks "Check for updates automatically?" on the last step when this
+    /// copy updates itself (App/docs/UPDATES.md section 2).
+    let updates: (any UpdateServicing)?
     let onFinish: () -> Void
     @State var step: Step
     /// The person said "Not now" to Deep.
     @State var declinedDeep = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(library: any ModelLibraryModel, step: Step = .welcome, onFinish: @escaping () -> Void) {
+    public init(library: any ModelLibraryModel, updates: (any UpdateServicing)? = nil, step: Step = .welcome,
+                onFinish: @escaping () -> Void) {
         self.library = library
+        self.updates = updates
         self.onFinish = onFinish
         _step = State(initialValue: step)
     }
@@ -298,6 +303,34 @@ public struct OnboardingView: View {
             MFCard {
                 MFListRow("Apple Mail · every account in Mail on this Mac",
                           subtitle: "Connect it from the Mail tab or Settings > Connections when you want it.")
+            }
+            if let updates, Self.asksAboutUpdates(updates) {
+                updatesCard(updates)
+            }
+        }
+    }
+
+    /// Only a copy that updates itself asks (not one built from source).
+    static func asksAboutUpdates(_ updates: any UpdateServicing) -> Bool {
+        if case .unavailable = updates.status { return false }
+        return true
+    }
+
+    /// "Check for updates automatically?": off until the person answers.
+    private func updatesCard(_ updates: any UpdateServicing) -> some View {
+        MFCard {
+            MFListRow("Check for updates automatically?",
+                      subtitle: UpdatePrivacy.note + " You can change this in Settings > Updates.") {
+                if updates.hasAnsweredAutomaticChecks {
+                    Toggle("Check for updates automatically", isOn: Binding(
+                        get: { updates.automaticallyChecks }, set: { updates.answerAutomaticChecks($0) }))
+                        .toggleStyle(.mf)
+                } else {
+                    Button("Not now") { updates.answerAutomaticChecks(false) }
+                        .buttonStyle(MFButtonStyle(.secondary, size: .medium))
+                    Button("Check automatically") { updates.answerAutomaticChecks(true) }
+                        .buttonStyle(MFButtonStyle(.primary, size: .medium))
+                }
             }
         }
     }
