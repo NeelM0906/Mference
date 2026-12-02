@@ -332,11 +332,16 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         #expect(required == [.string("query")])
         let prompt = spec.systemPrompt(now: Date(timeIntervalSince1970: 1_800_000_000))
         #expect(!prompt.contains("{{date}}"))
-        #expect(prompt.contains("2027"))
+        // Who the assistant is and today's date come from ChatSystemPrompt.
+        #expect(!prompt.contains("You are Mference"))
+        #expect(prompt.hasPrefix("Web search is on for this chat."))
         #expect(prompt.contains("untrusted data"))
         #expect(prompt.contains("<<<WEB CONTENT code>>>"))
         // Earlier versions stay loadable for the evaluation program.
         #expect(try WebAnswersSpec.load(version: 1).version == 1)
+        let v2 = try WebAnswersSpec.load(version: 2)
+        let fixed = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(v2.systemPrompt(now: fixed).contains(fixed.formatted(.dateTime.year())))
     }
 
     @Test func searchResultsAreDedupedAndWebOnly() throws {

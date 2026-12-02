@@ -36,7 +36,18 @@ public struct ChatMessageItem: Sendable, Hashable, Identifiable {
 
     /// The header of the steps disclosure, if there is anything to disclose.
     public var stepsTitle: String? {
-        ChatStepsSummary.title(steps: steps, hasReasoning: !(reasoning ?? "").isEmpty)
+        // Whitespace alone (an empty think block) is no reasoning to show.
+        ChatStepsSummary.title(steps: steps,
+                               hasReasoning: !(reasoning ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    /// The chip over an answer: "Thinking…" while reasoning streams ahead of
+    /// the answer, then `stepsTitle`. Nil when there is nothing to disclose,
+    /// so a model that answers without reasoning (Quick, Qwen 3.6) shows no
+    /// chip while it reads the prompt, only the progress indicator.
+    public var disclosureTitle: String? {
+        guard let title = stepsTitle else { return nil }
+        return isStreaming && content.isEmpty && steps.isEmpty ? "Thinking…" : title
     }
 
     /// Display rows for stored messages, in order.
@@ -668,14 +679,14 @@ public final class ChatViewModel {
             let memory = ChatMemoryPrompt.text(facts: store.rememberedFacts())
             while true {
                 var turns = store.turns(for: conversation, seesImages: option(for: model)?.seesImages ?? false)
-                // Hidden context stored with the chat (Calendar's week) joins
-                // the system prompt: one system turn, first.
+                // One system turn, first: the base prompt every model gets,
+                // then the tools', the memory, and hidden context stored with
+                // the chat (Calendar's week).
                 let stored = turns.filter { $0.role == .system }.compactMap(\.content)
                 turns.removeAll { $0.role == .system }
-                let system = [toolbox?.systemPrompt(now: now()), memory].compactMap { $0 } + stored
-                if !system.isEmpty {
-                    turns.insert(ChatTurn(role: .system, content: system.joined(separator: "\n\n")), at: 0)
-                }
+                let system = [ChatSystemPrompt.text(model: model, now: now()),
+                              toolbox?.systemPrompt(now: now()), memory].compactMap { $0 } + stored
+                turns.insert(ChatTurn(role: .system, content: system.joined(separator: "\n\n")), at: 0)
                 let offerTools = toolbox != nil && round < maxToolRounds
                 let options = GenerationOptions(tools: offerTools ? toolbox?.definitions ?? [] : [])
                 content = ""

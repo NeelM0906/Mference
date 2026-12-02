@@ -2,10 +2,12 @@ import Foundation
 import Synchronization
 
 /// The versioned prompt and tool schemas for web answers
-/// (`Web/Resources/web-answers.v<N>.json`, spec 4.5.3), so the evaluation
-/// program can load exactly what the app sends.
+/// (`Web/Resources/web-answers.v<N>.json`, spec 4.5.3). From v3 the web
+/// prompt follows `ChatSystemPrompt` (who the assistant is, the date, the
+/// reply language) in the same system turn; an evaluation that reproduces
+/// what the app sends needs both.
 public struct WebAnswersSpec: Sendable {
-    public static let currentVersion = 2
+    public static let currentVersion = 3
 
     public let version: Int
     public let systemPromptTemplate: String
