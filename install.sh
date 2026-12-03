@@ -142,6 +142,12 @@ main() {
     # 3. Download and check. The physical path, so `mount` lists the image
     # under the same name the cleanup looks for.
     trap mference_cleanup EXIT
+    # Without these, bash 3.2 runs the EXIT trap on SIGTERM or SIGHUP (a
+    # closed Terminal window) without waiting for the running command, so the
+    # cleanup could judge the old copy still installed while the Trash is
+    # still moving it. With them it waits, then exits through the trap.
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
     local made
     made="$(mktemp -d "${TMPDIR:-/tmp}/mference-install.XXXXXX")" \
         || fail "could not make a temporary folder in ${TMPDIR:-/tmp}; nothing was installed."

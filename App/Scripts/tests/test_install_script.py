@@ -270,6 +270,21 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(self.leftover_staging(), [])
         self.assertNotIn("mference-install.", self.mounts())
 
+    def test_terminal_closed_while_the_old_copy_is_trashed_keeps_the_new_one(self):
+        # SIGTERM (or SIGHUP, a closed Terminal window) arrives while the
+        # Trash is still moving the old copy, which then leaves. The cleanup
+        # must wait for it, and keep the new copy with the command that
+        # finishes the install, not delete it as if the old one had stayed.
+        self.publish("0.2.0")
+        self.assertEqual(self.run_install().returncode, 0)
+        self.trash_cmd.write_text("#!/bin/bash\nkill -TERM $PPID\nsleep 1\n" + FAKE_TRASH.split("\n", 1)[1])
+        self.publish("0.2.1")
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(list((self.home / ".Trash").glob("Mference*.app"))), 1)
+        self.assertEqual(len(self.leftover_staging()), 1, result.stderr)
+        self.assertIn("run: mv", result.stderr)
+
     def test_cleanup_unmounts_even_when_the_half_copy_cannot_be_removed(self):
         # A copy that fails partway and leaves a read-only folder behind, so
         # the cleanup's rm -rf of the staged copy fails too.
