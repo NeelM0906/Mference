@@ -7,13 +7,15 @@
 #   <version>   must match CFBundleShortVersionString in App/Resources/Info.plist
 #   --no-build  package the existing App/build/Mference.app as it is: its
 #               version and signature are checked, but not that it was built
-#               from HEAD, which the notes name; rebuild unless you just did
+#               from HEAD, which the notes name; so not with --publish
 #   --publish   upload Mference.dmg, its checksum and the notes to the
 #               v<version> GitHub release through
 #               App/Scripts/publish_release_assets.sh, which creates a
 #               missing release as a draft (not a pre-release: releases/latest,
 #               which install.sh uses, skips both) and reports a draft, a
-#               pre-release or a tag on another commit; it never changes them
+#               pre-release or a tag on another commit; it never changes them.
+#               An ad hoc signed build is never published: updating to it
+#               would cost users their Calendar, Mail and file permissions
 #
 # Steps: prerequisites (version, clean tree) → App/Scripts/bundle.sh (signs
 # with the "Mference Local Signing" identity when the keychain has it, so
@@ -57,6 +59,10 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 [[ -n "$version" ]] || { usage >&2; exit 64; }
+if [[ "$publish" == 1 && "$build" == 0 ]]; then
+    echo "release_unsigned.sh: --publish builds from HEAD; it does not take --no-build, which cannot prove the bundle came from HEAD" >&2
+    exit 64
+fi
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release_unsigned.sh: version must look like 1.2.3, not $version" >&2; exit 64; }
 
 # 1. Prerequisites.
@@ -85,6 +91,10 @@ built_version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "
 codesign --verify --strict "$APP_BUNDLE"
 authority="$(codesign -dv --verbose=2 "$APP_BUNDLE" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
 signed_with="${authority:-ad hoc}"
+if [[ "$publish" == 1 && "$signed_with" == "ad hoc" ]]; then
+    echo "release_unsigned.sh: the build is ad hoc signed; publish only a build signed with the Mference Local Signing identity" >&2
+    exit 65
+fi
 
 # 3. Disk image, checksum, notes.
 rm -rf "$OUT_DIR"

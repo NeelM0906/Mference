@@ -66,6 +66,8 @@ class InstallScriptTests(unittest.TestCase):
         self.apps = self.tmp / "Applications"
         self.home = self.tmp / "home"
         self.home.mkdir()
+        self.cwd = self.tmp / "cwd"
+        self.cwd.mkdir()
         self.trash_cmd = self.tmp / "fake-trash"
         self.trash_cmd.write_text(FAKE_TRASH)
         self.trash_cmd.chmod(0o755)
@@ -85,18 +87,31 @@ class InstallScriptTests(unittest.TestCase):
         (src / "Applications").symlink_to("/Applications")
         self.publish_folder(src, checksum)
 
-    def run_install(self, piped: bool = False) -> subprocess.CompletedProcess:
+    def run_install(self, piped: bool = False, **extra_env: str) -> subprocess.CompletedProcess:
+        # /bin/bash, the bash 3.2 a stock Mac runs `curl | bash` with, from a
+        # throwaway working directory, never the checkout.
         env = dict(os.environ)
         env.update(
             HOME=str(self.home),
             MFERENCE_INSTALL_BASE_URL=self.release.as_uri(),
             MFERENCE_INSTALL_DIR=str(self.apps),
             MFERENCE_INSTALL_TRASH_CMD=str(self.trash_cmd),
+            **extra_env,
         )
         if piped:
-            return subprocess.run(["bash"], input=INSTALL.read_text(), env=env,
+            return subprocess.run(["/bin/bash"], input=INSTALL.read_text(), env=env, cwd=self.cwd,
                                   capture_output=True, text=True)
-        return subprocess.run(["bash", str(INSTALL)], env=env, capture_output=True, text=True)
+        return subprocess.run(["/bin/bash", str(INSTALL)], env=env, cwd=self.cwd,
+                              capture_output=True, text=True)
+
+    def test_unusable_tmpdir_stops_and_removes_nothing_else(self):
+        self.publish("0.2.1")
+        canary = self.cwd / "keep-me"
+        canary.write_text("the folder the installer was started from\n")
+        result = self.run_install(TMPDIR=str(self.tmp / "no-such-tmp"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(canary.exists(), "the installer removed the directory it was started from")
+        self.assertFalse((self.apps / "Mference.app").exists())
 
     def installed_version(self) -> str:
         plist = self.apps / "Mference.app" / "Contents" / "Info.plist"
@@ -217,6 +232,13 @@ class ReleaseUnsignedArgumentTests(unittest.TestCase):
         self.assertEqual(result.returncode, 65)
         self.assertIn("not 99.0.0", result.stderr)
 
+    def test_publish_refuses_an_existing_build(self):
+        # --no-build cannot prove the bundle came from HEAD, which the notes
+        # and the tag would claim.
+        result = self.run_release("0.2.1", "--no-build", "--publish")
+        self.assertEqual(result.returncode, 64)
+        self.assertIn("--no-build", result.stderr)
+
     def test_unknown_flag_is_refused(self):
         result = self.run_release("0.2.1", "--sign")
         self.assertEqual(result.returncode, 64)
@@ -229,6 +251,8 @@ PUBLISH = REPO / "App" / "Scripts" / "publish_release_assets.sh"
 # isPrerelease, targetCommitish and assets; "view_error", a failure of
 # `release view` other than a missing release; and "commits", the SHAs GitHub
 # knows, by tag name or SHA. Like GitHub, a draft has no tag in "commits".
+# "api_error" makes a lookup fail for another reason than an unknown ref, and
+# "fail" lists release verbs (upload, edit) that fail after the checks.
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
 state_dir = os.environ["FAKE_GH_STATE"]
@@ -254,10 +278,14 @@ if args[:2] == ["release", "view"]:
     jq(release, args); sys.exit(0)
 if args[0] == "api" and args[1].startswith("repos/"):
     ref = args[1].rsplit("/", 1)[1]
+    if ref in state.get("api_error", {}):
+        print(state["api_error"][ref], file=sys.stderr); sys.exit(1)
     if ref not in state.get("commits", {}):
-        print("Not Found", file=sys.stderr); sys.exit(1)
+        print(f"gh: No commit found for SHA: {ref} (HTTP 422)", file=sys.stderr); sys.exit(1)
     jq({"sha": state["commits"][ref]}, args); sys.exit(0)
 if args[:2] in (["release", "create"], ["release", "upload"], ["release", "edit"]):
+    if args[1] in state.get("fail", []):
+        print(f"gh: release {args[1]} failed: connection reset", file=sys.stderr); sys.exit(1)
     sys.exit(0)
 print("fake gh: unexpected call " + " ".join(args), file=sys.stderr)
 sys.exit(2)
@@ -377,6 +405,34 @@ class PublishReleaseAssetsTests(unittest.TestCase):
         result, calls = self.run_publish({"view_error": "HTTP 401: Bad credentials", "commits": {HEAD: HEAD}})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("401", result.stderr)
+        self.assert_nothing_changed(calls)
+
+    def test_failed_upload_says_what_state_the_release_is_in(self):
+        result, _ = self.run_publish({
+            "release": {"isDraft": False, "isPrerelease": False},
+            "commits": {"v0.2.1": HEAD, HEAD: HEAD},
+            "fail": ["upload"],
+        })
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("may have no Mference.dmg", result.stderr)
+        self.assertIn("run it again", result.stderr)
+
+    def test_failed_notes_edit_says_the_notes_are_stale(self):
+        result, _ = self.run_publish({
+            "release": {"isDraft": False, "isPrerelease": False},
+            "commits": {"v0.2.1": HEAD, HEAD: HEAD},
+            "fail": ["edit"],
+        })
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("notes still describe the old files", result.stderr)
+
+    def test_failed_tag_lookup_is_not_taken_for_a_missing_tag(self):
+        result, calls = self.run_publish({
+            "commits": {HEAD: HEAD},
+            "api_error": {"v0.2.1": "gh: API rate limit exceeded (HTTP 403)"},
+        })
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("HTTP 403", result.stderr)
         self.assert_nothing_changed(calls)
 
     def test_new_release_refuses_a_tag_already_on_another_commit(self):

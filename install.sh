@@ -32,6 +32,7 @@ set -euo pipefail
 # Globals, not locals: the EXIT trap runs after main has returned.
 mference_work=""
 mference_staging=""
+mference_kept=""
 
 # Whether something is mounted at $1. The mount table is read whole, not
 # piped, so an early exit cannot make a mounted image look unmounted; if it
@@ -46,7 +47,11 @@ mference_mounted() {
 # work folder, but never while the image is still mounted inside it.
 mference_cleanup() {
     if [[ -n "$mference_staging" ]]; then rm -rf "$mference_staging"; fi
-    [[ -n "$mference_work" ]] || return 0
+    if [[ -n "$mference_kept" && -e "$mference_kept" ]]; then
+        printf 'mference: the new copy is at %s: rename it to Mference.app\n' "$mference_kept" >&2
+    fi
+    # Only ever a folder this script made, whatever went wrong before.
+    [[ "$mference_work" == */mference-install.?????? && -d "$mference_work" ]] || return 0
     local mnt="$mference_work/mnt"
     if mference_mounted "$mnt"; then
         hdiutil detach -quiet "$mnt" >/dev/null 2>&1 \
@@ -114,7 +119,11 @@ main() {
     # 3. Download and check. The physical path, so `mount` lists the image
     # under the same name the cleanup looks for.
     trap mference_cleanup EXIT
-    mference_work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/mference-install.XXXXXX")" && pwd -P)"
+    local made
+    made="$(mktemp -d "${TMPDIR:-/tmp}/mference-install.XXXXXX")" \
+        || fail "could not make a temporary folder in ${TMPDIR:-/tmp}; nothing was installed."
+    [[ -n "$made" && -d "$made" ]] || fail "could not make a temporary folder; nothing was installed."
+    mference_work="$(cd "$made" && pwd -P)" || fail "could not open $made; nothing was installed."
     local work="$mference_work"
     say "downloading $dmg_name from $base_url"
     curl --fail --location --retry 3 --progress-bar -o "$work/$dmg_name" "$base_url/$dmg_name" \
@@ -147,16 +156,17 @@ main() {
     # From here the staged copy is kept on every exit: once the old copy is
     # in the Trash, it is the only one.
     local staged="$mference_staging"
+    mference_kept="$staged"
     mference_staging=""
     if [[ -e "$target" ]]; then
         if ! mference_trash "$target"; then
+            mference_kept=""
             rm -rf "$staged"
             fail "could not move the old $target to the Trash; it is still installed, and nothing changed."
         fi
         say "moved the old copy to the Trash"
     fi
-    mv "$staged" "$target" \
-        || fail "could not move the new copy into place; it is at $staged: rename it to $target."
+    mv "$staged" "$target" || fail "could not move the new copy into $target."
 
     local version
     version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$target/Contents/Info.plist" 2>/dev/null || echo unknown)"
