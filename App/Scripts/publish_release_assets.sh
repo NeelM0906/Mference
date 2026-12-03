@@ -19,7 +19,7 @@
 # moved to <commit>, which must be on GitHub, before any file is uploaded; a
 # tag that already exists must point at <commit>. The move comes after every
 # check, so a refusal still changes nothing; an upload that fails after it
-# leaves the draft on <commit> with the old files, and says so.
+# leaves the draft on <commit> with the old files or none, and says so.
 #
 # A published release: its tag must point at <commit>. A release people may
 # already be downloading is never given files built from another commit;

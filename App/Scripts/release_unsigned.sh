@@ -13,7 +13,9 @@
 #               App/Scripts/publish_release_assets.sh, which creates a
 #               missing release as a draft (not a pre-release: releases/latest,
 #               which install.sh uses, skips both) and reports a draft, a
-#               pre-release or a tag on another commit; it never changes them.
+#               pre-release or a tag on another commit; it never publishes,
+#               clears the pre-release flag or moves a tag (a draft's target
+#               moves to HEAD).
 #               Only a build whose signing certificate is named
 #               "Mference Local Signing..." (any case, as bundle.sh matches
 #               it) is published: updating to an ad hoc build, or one signed

@@ -63,7 +63,8 @@ class InstallScriptTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.release = self.tmp / "release"
         self.release.mkdir()
-        self.apps = self.tmp / "Applications"
+        # A space, so a command the installer prints must quote the path.
+        self.apps = self.tmp / "My Applications"
         self.home = self.tmp / "home"
         self.home.mkdir()
         self.cwd = self.tmp / "cwd"
@@ -265,6 +266,8 @@ class InstallScriptTests(unittest.TestCase):
         self.assertNotIn("run: mv", result.stderr)
         self.assertIn("still installed", result.stderr)
         self.assertEqual(self.installed_version(), "0.2.0")
+        # The old copy is intact, so the hidden new one is not left behind.
+        self.assertEqual(self.leftover_staging(), [])
         self.assertNotIn("mference-install.", self.mounts())
 
     def test_cleanup_unmounts_even_when_the_half_copy_cannot_be_removed(self):
@@ -492,7 +495,7 @@ class PublishReleaseAssetsTests(unittest.TestCase):
     def run_publish(self, state: dict) -> tuple:
         (self.tmp / "state.json").write_text(json.dumps(state))
         env = dict(os.environ, PATH=self.path, FAKE_GH_STATE=str(self.tmp))
-        result = subprocess.run(["bash", str(PUBLISH), "0.2.1", HEAD, str(self.assets)],
+        result = subprocess.run(["/bin/bash", str(PUBLISH), "0.2.1", HEAD, str(self.assets)],
                                 env=env, capture_output=True, text=True)
         log = self.tmp / "calls.jsonl"
         calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []

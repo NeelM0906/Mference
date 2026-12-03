@@ -54,9 +54,14 @@ mference_cleanup() {
     if [[ -n "$mference_kept" && -e "$mference_kept" ]]; then
         local kept_target="${mference_kept%/*}/Mference.app"
         if [[ -e "$kept_target" ]]; then
-            # Stopped before the old copy left: it stays as it was.
-            printf 'mference: %s is still installed as it was; the unused new copy is at %s, and you can delete it\n' \
-                "$kept_target" "$mference_kept" >&2
+            # Stopped before the old copy left: it stays as it was, so the
+            # hidden new copy goes, as when the Trash refuses the old one.
+            if rm -rf "$mference_kept"; then
+                printf 'mference: %s is still installed as it was; nothing changed\n' "$kept_target" >&2
+            else
+                printf 'mference: %s is still installed as it was; remove the unused new copy with: rm -rf %q\n' \
+                    "$kept_target" "$mference_kept" >&2
+            fi
         else
             # The staged copy is hidden in Finder, so give the command that
             # finishes the install.
