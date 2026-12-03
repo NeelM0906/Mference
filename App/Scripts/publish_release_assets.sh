@@ -16,8 +16,8 @@
 # on <commit> and uploads both files.
 #
 # A draft: GitHub makes its tag only when it is published, so its target is
-# set to <commit>, which must be on GitHub; a tag that already exists must
-# point at <commit>.
+# moved to <commit>, which must be on GitHub, before any file is uploaded; a
+# tag that already exists must point at <commit>.
 #
 # A published release: its tag must point at <commit>. A release people may
 # already be downloading is never given files built from another commit;
@@ -110,21 +110,24 @@ fi
 
 # 2b. An existing release: check everything first.
 is_prerelease="$(release_field isPrerelease)"
-edit_args=(--notes-file "$dir/RELEASE_NOTES.md")
 if [[ "$is_draft" == "true" ]]; then
     require_commit_on_github
     require_tag_on_commit_if_any
-    edit_args+=(--target "$commit")
+    # Its own edit, before the upload, so the new files are never attached
+    # to a draft on another commit.
+    gh release edit "$tag" --repo "$REPO_SLUG" --target "$commit" >/dev/null \
+        || refuse "could not move the draft $tag to ${commit:0:12}"
 else
     tag_commit="$(remote_commit "$tag")"
+    tag_shown="${tag_commit:0:12}"
     [[ "$tag_commit" == "$commit" ]] \
-        || refuse "$tag is published with its tag on ${tag_commit:+${tag_commit:0:12}}${tag_commit:-a commit GitHub did not return}, but these files were built from ${commit:0:12}; build from that commit or release a new version"
+        || refuse "$tag is published with its tag on ${tag_shown:-a commit GitHub did not return}, but these files were built from ${commit:0:12}; build from that commit or release a new version"
 fi
 
 # 3. Replace the files and the notes. GitHub cannot swap a file in place:
 # --clobber removes the old one first, so the download link is briefly gone.
 upload_files
-gh release edit "$tag" --repo "$REPO_SLUG" "${edit_args[@]}" >/dev/null || {
+gh release edit "$tag" --repo "$REPO_SLUG" --notes-file "$dir/RELEASE_NOTES.md" >/dev/null || {
     echo "publish_release_assets.sh: the files on $tag are new, but its notes still describe the old files: run it again, or set the notes from $dir/RELEASE_NOTES.md" >&2
     exit 1
 }

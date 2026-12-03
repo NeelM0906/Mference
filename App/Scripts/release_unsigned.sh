@@ -14,8 +14,11 @@
 #               missing release as a draft (not a pre-release: releases/latest,
 #               which install.sh uses, skips both) and reports a draft, a
 #               pre-release or a tag on another commit; it never changes them.
-#               An ad hoc signed build is never published: updating to it
-#               would cost users their Calendar, Mail and file permissions
+#               Only a build signed with the "Mference Local Signing"
+#               identity is published (any case, as bundle.sh matches it):
+#               updating to an ad hoc build, or one signed with another
+#               certificate, would cost users their Calendar, Mail and file
+#               permissions
 #
 # Steps: prerequisites (version, clean tree) → App/Scripts/bundle.sh (signs
 # with the "Mference Local Signing" identity when the keychain has it, so
@@ -91,9 +94,13 @@ built_version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "
 codesign --verify --strict "$APP_BUNDLE"
 authority="$(codesign -dv --verbose=2 "$APP_BUNDLE" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
 signed_with="${authority:-ad hoc}"
-if [[ "$publish" == 1 && "$signed_with" == "ad hoc" ]]; then
-    echo "release_unsigned.sh: the build is ad hoc signed; publish only a build signed with the Mference Local Signing identity" >&2
-    exit 65
+if [[ "$publish" == 1 ]]; then
+    case "$(tr '[:upper:]' '[:lower:]' <<<"$authority")" in
+        "mference local signing"*) ;;
+        *)
+            echo "release_unsigned.sh: the build is signed with: $signed_with; publish only a build signed with the Mference Local Signing identity (bundle.sh uses it when the keychain has it and MFERENCE_SIGN_IDENTITY is unset)" >&2
+            exit 65 ;;
+    esac
 fi
 
 # 3. Disk image, checksum, notes.

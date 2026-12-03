@@ -44,11 +44,18 @@ mference_mounted() {
 }
 
 # Removes a half-copied new app, unmounts the disk image, then removes the
-# work folder, but never while the image is still mounted inside it.
+# work folder, but never while the image is still mounted inside it. A step
+# that fails does not stop the ones after it.
 mference_cleanup() {
-    if [[ -n "$mference_staging" ]]; then rm -rf "$mference_staging"; fi
+    set +e
+    if [[ -n "$mference_staging" ]] && ! rm -rf "$mference_staging"; then
+        printf 'mference: could not remove the half-copied %s; delete it\n' "$mference_staging" >&2
+    fi
     if [[ -n "$mference_kept" && -e "$mference_kept" ]]; then
-        printf 'mference: the new copy is at %s: rename it to Mference.app\n' "$mference_kept" >&2
+        # The staged copy is hidden in Finder, so give the command that
+        # finishes the install.
+        printf 'mference: the new copy is kept at %s; to finish the install, run: mv %q %q\n' \
+            "$mference_kept" "$mference_kept" "${mference_kept%/*}/Mference.app" >&2
     fi
     # Only ever a folder this script made, whatever went wrong before.
     [[ "$mference_work" == */mference-install.?????? && -d "$mference_work" ]] || return 0
@@ -91,7 +98,9 @@ main() {
 
     # 1. This Mac: Apple silicon, macOS 26 or later.
     [[ "$(uname -s)" == "Darwin" ]] || fail "Mference runs on macOS only."
-    [[ "$(uname -m)" == "arm64" ]] || fail "Mference needs a Mac with Apple silicon (M1 or later)."
+    # The hardware, not `uname -m`, which says x86_64 in a Terminal running
+    # under Rosetta.
+    [[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" == "1" ]] || fail "Mference needs a Mac with Apple silicon (M1 or later)."
     local macos major
     macos="$(sw_vers -productVersion)"
     major="${macos%%.*}"
