@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Upload a packaged Mference release to GitHub.
+#
+#   App/Scripts/publish_release_assets.sh <version> <commit> <dir>
+#
+#   <version>  the release is v<version>
+#   <commit>   the full SHA the files in <dir> were built from
+#   <dir>      holds Mference.dmg, Mference.dmg.sha256 and RELEASE_NOTES.md
+#              (App/Scripts/release_unsigned.sh writes them and calls this)
+#
+# Every check runs before anything is uploaded, so a refusal changes nothing:
+#
+# No v<version> release yet: <commit> must be on GitHub, and a v<version> tag,
+# if one exists already, must point at it (GitHub ignores --target for an
+# existing tag). Then it creates the release as a draft, not a pre-release,
+# on <commit> and uploads both files.
+#
+# A draft: GitHub makes its tag only when it is published, so its target is
+# set to <commit>, which must be on GitHub; a tag that already exists must
+# point at <commit>.
+#
+# A published release: its tag must point at <commit>. A release people may
+# already be downloading is never given files built from another commit;
+# rebuild from the tag's commit, or release a new version.
+#
+# Then it replaces both files and the notes, so the SHA-256 and "Built from"
+# lines describe the files attached, and reports what keeps the download
+# links from serving them, or what the notes do not describe:
+#   - a draft or a pre-release: releases/latest, which install.sh, the README
+#     and the site use, skips both;
+#   - any other file attached to the release.
+#
+# It never publishes a draft, clears the pre-release flag, deletes a file or
+# moves a tag: making a release the one people download is a separate,
+# deliberate step (`gh release edit v<version> --draft=false --prerelease=false`).
+set -euo pipefail
+
+REPO_SLUG="NeelM0906/Mference"
+
+[[ $# -eq 3 ]] || { echo "usage: publish_release_assets.sh <version> <commit> <dir>" >&2; exit 64; }
+version="$1"
+commit="$2"
+dir="$3"
+tag="v$version"
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "publish_release_assets.sh: <commit> must be a full SHA, not $commit" >&2; exit 64; }
+for file in Mference.dmg Mference.dmg.sha256 RELEASE_NOTES.md; do
+    [[ -f "$dir/$file" ]] || { echo "publish_release_assets.sh: $dir/$file is missing" >&2; exit 65; }
+done
+command -v gh >/dev/null || { echo "publish_release_assets.sh: needs the GitHub CLI (gh)" >&2; exit 65; }
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/mference-publish.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+
+say() { echo "publish_release_assets.sh: $*"; }
+warn() { echo "publish_release_assets.sh: WARNING: $*"; }
+refuse() { echo "publish_release_assets.sh: $*; nothing was uploaded" >&2; exit 65; }
+
+# The commit a ref names on GitHub, or nothing when GitHub answers that it
+# does not know the ref (HTTP 404 or 422). Any other failure, such as a rate
+# limit or a network error, stops the script: it must never pass for "no such
+# tag". Call it only as a plain assignment, so that stop takes effect.
+remote_commit() {
+    local sha
+    if sha="$(gh api "repos/$REPO_SLUG/commits/$1" --jq .sha 2>"$work/api.err")"; then
+        echo "$sha"
+    elif ! grep -qE 'HTTP (404|422)' "$work/api.err"; then
+        cat "$work/api.err" >&2
+        refuse "could not look up $1 on GitHub"
+    fi
+}
+release_field() { gh release view "$tag" --repo "$REPO_SLUG" --json "$1" --jq ".$1"; }
+
+# Replaces both files; on a failure, says what the release may hold now.
+upload_files() {
+    gh release upload "$tag" --repo "$REPO_SLUG" --clobber "$dir/Mference.dmg" "$dir/Mference.dmg.sha256" || {
+        echo "publish_release_assets.sh: the upload to $tag failed, after --clobber may have removed the old files: $tag may have no Mference.dmg, or a checksum that does not match it, until you run it again" >&2
+        exit 1
+    }
+}
+
+require_commit_on_github() {
+    local found
+    found="$(remote_commit "$commit")"
+    [[ "$found" == "$commit" ]] \
+        || refuse "$commit is not on GitHub; push it first, so the tag $tag can point at the commit these files were built from"
+}
+require_tag_on_commit_if_any() {
+    local tag_commit
+    tag_commit="$(remote_commit "$tag")"
+    [[ -z "$tag_commit" || "$tag_commit" == "$commit" ]] \
+        || refuse "the tag $tag already points at ${tag_commit:0:12}, but these files were built from ${commit:0:12}; build from that commit or release a new version"
+}
+
+# 1. Does the release exist? Any failure but "not found" stops here, so an
+# expired login or a network error never creates a second release.
+view_err="$work/view.err"
+if ! is_draft="$(gh release view "$tag" --repo "$REPO_SLUG" --json isDraft --jq .isDraft 2>"$view_err")"; then
+    grep -qi "release not found" "$view_err" \
+        || { cat "$view_err" >&2; echo "publish_release_assets.sh: could not read release $tag; nothing was uploaded" >&2; exit 65; }
+
+    # 2a. No release yet: a draft on the built commit.
+    require_commit_on_github
+    require_tag_on_commit_if_any
+    gh release create "$tag" --repo "$REPO_SLUG" --draft --target "$commit" \
+        --title "Mference $version (unsigned preview)" --notes-file "$dir/RELEASE_NOTES.md"
+    upload_files
+    say "created draft release $tag on $commit and uploaded Mference.dmg; publish the draft on GitHub when ready"
+    exit 0
+fi
+
+# 2b. An existing release: check everything first.
+is_prerelease="$(release_field isPrerelease)"
+edit_args=(--notes-file "$dir/RELEASE_NOTES.md")
+if [[ "$is_draft" == "true" ]]; then
+    require_commit_on_github
+    require_tag_on_commit_if_any
+    edit_args+=(--target "$commit")
+else
+    tag_commit="$(remote_commit "$tag")"
+    [[ "$tag_commit" == "$commit" ]] \
+        || refuse "$tag is published with its tag on ${tag_commit:+${tag_commit:0:12}}${tag_commit:-a commit GitHub did not return}, but these files were built from ${commit:0:12}; build from that commit or release a new version"
+fi
+
+# 3. Replace the files and the notes. GitHub cannot swap a file in place:
+# --clobber removes the old one first, so the download link is briefly gone.
+upload_files
+gh release edit "$tag" --repo "$REPO_SLUG" "${edit_args[@]}" >/dev/null || {
+    echo "publish_release_assets.sh: the files on $tag are new, but its notes still describe the old files: run it again, or set the notes from $dir/RELEASE_NOTES.md" >&2
+    exit 1
+}
+say "replaced Mference.dmg, its checksum and the notes on $tag"
+
+# 4. Report what keeps the links from serving them.
+if [[ "$is_draft" == "true" ]]; then
+    warn "$tag is a draft: releases/latest does not serve it, so install.sh and the Download links get the newest published release (or 404 when it has no Mference.dmg) until it is published"
+fi
+if [[ "$is_prerelease" == "true" ]]; then
+    warn "$tag is a pre-release: releases/latest skips it, so install.sh and the Download links get the newest published release (or 404 when it has no Mference.dmg) until \`gh release edit $tag --prerelease=false\`"
+fi
+while IFS= read -r asset; do
+    case "$asset" in
+        ''|Mference.dmg|Mference.dmg.sha256) ;;
+        *) warn "$tag also has $asset attached, which the notes do not describe; remove it with \`gh release delete-asset $tag $asset\` if it is stale" ;;
+    esac
+done < <(gh release view "$tag" --repo "$REPO_SLUG" --json assets --jq '.assets[].name')

@@ -38,18 +38,27 @@
   <div class="two" style="align-items:start">
     <div class="reveal">
       <p class="kicker">Get started</p>
-      <h2 class="h2" style="margin-top:12px;font-size:clamp(32px,3.8vw,48px)">Build the app in four commands.</h2>
-      <p class="lede" style="margin-top:20px;font-size:17px">Mference is pre-release, so there is no signed download yet. You need an Apple Silicon Mac with macOS 26 or later and Xcode 26. The app needs Xcode itself, since SwiftData&rsquo;s <code>@Model</code> macro is not in the Command Line Tools; the CLI, server and installer build with either.</p>
-      <p class="muted" style="margin-top:16px;font-size:15px">The first build compiles the engine and llama.cpp from scratch and takes about six minutes on an M1 Max; later builds are much faster.</p>
+      <h2 class="h2" style="margin-top:12px;font-size:clamp(32px,3.8vw,48px)">Install it in one line.</h2>
+      <p class="lede" style="margin-top:20px;font-size:17px">Mference runs on Apple Silicon Macs with macOS 26 or later. It is pre-release and not yet signed with an Apple Developer ID, so for now there are three ways to install it; a signed download comes later.</p>
+      <p class="muted" style="margin-top:16px;font-size:15px"><b>One line in Terminal</b> downloads the latest release, checks its SHA-256 and puts Mference in Applications, with no Gatekeeper warning. An older copy goes to the Trash; your chats and models stay. <a href="https://github.com/NeelM0906/Mference/blob/main/install.sh">Read the script</a> before you run it.</p>
+      <p class="muted" style="margin-top:16px;font-size:15px"><b>Download the app</b>: get <a href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg">Mference.dmg</a>, open it and drag Mference to Applications. The first time you open it, macOS says it cannot verify the app: click Done, then in System Settings &gt; Privacy &amp; Security click Open Anyway next to &ldquo;Mference was blocked&rdquo;, and confirm. You do this once.</p>
+      <p class="muted" style="margin-top:16px;font-size:15px"><b>Build from source</b> with Xcode 26. The app needs Xcode itself, since SwiftData&rsquo;s <code>@Model</code> macro is not in the Command Line Tools; the CLI, server and installer build with either. The first build takes about six minutes on an M1 Max; later builds are much faster.</p>
       <p class="muted" style="margin-top:16px;font-size:15px">On first run the app helps you pick a model. Every model installs from inside the app, in Settings &gt; Models.</p>
     </div>
-    <div class="copy-wrap reveal">
-<pre class="code" id="build"><span class="c"># clone, fetch the bundled search engine once, build and open</span>
+    <div style="display:flex;flex-direction:column;gap:20px">
+      <div class="copy-wrap reveal">
+<pre class="code" id="install"><span class="c"># install the latest release in one line</span>
+curl -fsSL https://raw.githubusercontent.com/NeelM0906/Mference/main/install.sh | bash</pre>
+        <button class="copy-btn" type="button" data-copy="install">Copy</button>
+      </div>
+      <div class="copy-wrap reveal">
+<pre class="code" id="build"><span class="c"># or build from source: clone, fetch the search engine once, build and open</span>
 git clone https://github.com/NeelM0906/Mference.git
 cd Mference
 App/Scripts/searxng/prepare.sh --fetch
 App/Scripts/run.sh</pre>
-      <button class="copy-btn" type="button" data-copy="build">Copy</button>
+        <button class="copy-btn" type="button" data-copy="build">Copy</button>
+      </div>
     </div>
   </div>
 </section>

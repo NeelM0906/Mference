@@ -125,11 +125,29 @@ every layer.
 
 ## Get started
 
-Mference is pre-release: there is no signed download yet, so you build it from
-source. You need an Apple Silicon Mac with macOS 26 or later and Xcode 26: the
-app does not build with the Command Line Tools alone, because SwiftData's
-`@Model` macro ships only with Xcode. The CLI, server and installer build with
-either.
+Mference runs on Apple Silicon Macs with macOS 26 or later. It is pre-release
+and not yet signed with an Apple Developer ID, so for now there are three ways
+to install it; a signed download comes later.
+
+**One line in Terminal.** Downloads the latest release, checks its SHA-256 and
+puts Mference in Applications, with no Gatekeeper warning. An older copy goes to
+the Trash; your chats and models stay. [Read the script](install.sh) before you
+run it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/NeelM0906/Mference/main/install.sh | bash
+```
+
+**Download the app.** Get
+[Mference.dmg](https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg)
+from the latest release, open it and drag Mference to Applications. The first
+time you open it, macOS says it cannot verify the app: click Done, then in
+System Settings > Privacy & Security click Open Anyway next to "Mference was
+blocked", and confirm. You do this once.
+
+**Build from source.** You need Xcode 26: the app does not build with the
+Command Line Tools alone, because SwiftData's `@Model` macro ships only with
+Xcode. The CLI, server and installer build with either.
 
 ```sh
 git clone https://github.com/NeelM0906/Mference.git
