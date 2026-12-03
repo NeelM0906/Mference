@@ -1,0 +1,127 @@
+# App updates (Sparkle 2)
+
+How the Mac app updates itself, and how a release feeds it. The release
+script's own header (`App/Scripts/release.sh --help`) is the step-by-step
+reference; this page says how the pieces fit.
+
+## 1. Signing and the bundle
+
+- Sparkle is pinned to an exact 2.x version in `App/Package.swift` (a
+  contract change, its own PR; see [App/CONTRACTS.md](../CONTRACTS.md)).
+- `App/Scripts/bundle.sh` copies `Sparkle.framework` into
+  `Contents/Frameworks` with its symlinks, drops `Downloader.xpc` (only
+  sandboxed apps use it), and signs inside out: `Installer.xpc`, `Autoupdate`
+  and `Updater.app`, then the framework, then the app. Never `--deep`. Under
+  `--developer-id` every signature gets the hardened runtime and a secure
+  timestamp. It adds the `@executable_path/../Frameworks` rpath the SwiftPM
+  executable lacks, and `--verify-bundle` checks the framework is there and
+  signed.
+- Only `--developer-id` builds keep `SUFeedURL`. A build from source has no
+  feed, so it never updates itself; Settings › Updates says so.
+
+## 2. Sparkle in the app
+
+- **Ownership.** `AppServices.live` builds one `UpdateService`
+  (`MferenceAppCore/Updates/`), which drives Sparkle through
+  `SparkleUpdaterDriver`. Only that driver imports Sparkle. Views see
+  `UpdateServicing`; tests use `FakeUpdaterDriver`, and previews use
+  `UnavailableUpdaterDriver`.
+- **When it runs.** The driver starts only in an `.app` whose Info.plist has
+  both `SUFeedURL` and `SUPublicEDKey`; otherwise the status is "unavailable",
+  with the reason.
+- **Info.plist.**
+
+  | Key | Value |
+  | --- | --- |
+  | `SUFeedURL` | `https://neelm0906.github.io/Mference/appcast.xml` |
+  | `SUPublicEDKey` | the EdDSA public key (section 4) |
+  | `SUEnableAutomaticChecks` | `false`, until the person chooses |
+  | `SUAutomaticallyUpdate` | `false` |
+  | `SUEnableSystemProfiling` | `false` |
+  | `SUVerifyUpdateBeforeExtraction` | `true` |
+
+- **The person's choices** (`AppSettings`):
+  - First run asks "Check for updates automatically?".
+  - Settings › Updates has toggles for automatic checks, automatic downloads
+    (off by default) and beta versions (Sparkle's `beta` channel). It also
+    has Check Now and the time of the last check.
+  - The app menu has "Check for Updates…".
+- **Offline mode** refuses every check, scheduled or asked for, and Check Now
+  says why.
+- **Relaunch waits.** An answer being generated, a recording or a model
+  download holds the relaunch: "Update ready" offers Install Now or Later,
+  and the service re-asks every 2 s until nothing holds it. Installing goes
+  through the normal quit path, so `AppRuntime` shuts down in order. An
+  update never starts a model download.
+
+## 3. Releasing an update
+
+`App/Scripts/release.sh <version> --publish` on the maintainer's Mac:
+
+1. **Prerequisites.** Before anything is built, the script checks:
+   - Info.plist's version matches.
+   - `CFBundleVersion` is a whole number above every `sparkle:version` in
+     `site/appcast.xml`. Sparkle compares this number, not the version.
+   - The keychain's EdDSA key matches `SUPublicEDKey`.
+2. **Build.** It builds, notarizes and staples the app and the DMG, as for
+   any release.
+3. **Archive.** It zips the stapled app as `Mference-<version>.zip` and runs
+   `generate_appcast` over a copy of `site/appcast.xml`:
+   - stable versions roll out in phases (`--phased-rollout-interval 86400`);
+   - a prerelease version goes to the `beta` channel;
+   - `--critical` marks a security fix critical for every older version;
+   - deltas are off.
+
+   The script stops if the new item has no `sparkle:edSignature`.
+   `generate_appcast` writes an unsigned item without a word when the app's
+   key and the keychain's differ.
+4. **Publish.** `publish_release_assets.sh` uploads the zip with the DMG to a
+   draft. Publish the draft on GitHub.
+5. **Then the feed.** Run `App/Scripts/release.sh <version> --install-appcast`.
+   It checks that both download URLs answer, then copies the appcast to
+   `site/appcast.xml`. Commit it and merge; `pages.yml` publishes it. The
+   reverse order would point installed copies at a 404.
+
+## 4. The EdDSA key
+
+- `generate_keys` made it once. The private key lives in the maintainer's
+  login keychain, and a backup (`generate_keys -x`) is kept offline. The
+  public half is `SUPublicEDKey`.
+- The private key never goes into the repo, CI or a command line.
+- Sparkle accepts a changed `SUPublicEDKey` only from an update signed with
+  the same Developer ID. Losing both the key and the Developer ID strands
+  every installed copy.
+
+## 5. Pulling a bad release
+
+Sparkle never downgrades. Remove the item from `site/appcast.xml` to stop the
+rollout, then ship a fixed, higher version. Phased rollout keeps the affected
+group small.
+
+## 6. What a check sends
+
+A check fetches `appcast.xml` from GitHub Pages; an update downloads from
+GitHub Releases. Each request carries the app and Sparkle versions in its
+User-Agent, and GitHub sees the IP address. System profiling is off, so
+nothing else is sent. `site/privacy.html` says the same in plain words.
+
+## 7. Tests
+
+All model-free:
+
+- `UpdateServiceTests` drive `UpdateService` over `FakeUpdaterDriver`. They
+  cover:
+  - the first-run choice;
+  - offline mode;
+  - channels;
+  - a relaunch held by running work, then released;
+  - Install Now and Later;
+  - that Sparkle starts only in a signed release;
+  - the shipped Info.plist keys.
+- `UpdatesViewTests` cover Settings › Updates and the "Update ready" notice.
+- `ShellBundleSelfCheckTests` cover the bundle check, Sparkle included.
+- `App/Scripts/tests/test_release_scripts.py` covers:
+  - the channel flags and the appcast guards;
+  - the Info.plist keys;
+  - a key that does not match the keychain's, which stops the release before
+    anything is built.

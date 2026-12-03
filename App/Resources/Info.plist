@@ -51,6 +51,8 @@
 	<false/>
 	<key>SUVerifyUpdateBeforeExtraction</key>
 	<true/>
+	<key>SUPublicEDKey</key>
+	<string>ReEX8gP+Jra+LPFO1tMTuxgd4T0fQmmXJs0fIXZn84w=</string>
 	<!-- Usage strings: the same one-line reasons as AppPermission.reason
 	     (MferenceAppCore/Permissions/PermissionBroker.swift). ShellBundleTests
 	     fails if the two drift. Full Disk Access has no usage string; the

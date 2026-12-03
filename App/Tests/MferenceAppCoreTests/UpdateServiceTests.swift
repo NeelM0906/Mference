@@ -231,7 +231,7 @@ import Testing
 
     /// The shipped Info.plist: automatic checks and downloads off, no system
     /// profile, the archive checked before it is extracted, the feed on the
-    /// project's GitHub Pages.
+    /// project's GitHub Pages, and the EdDSA public key.
     @Test func infoPlistKeys() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Resources/Info.plist")
@@ -242,9 +242,9 @@ import Testing
         #expect(plist["SUAutomaticallyUpdate"] as? Bool == false)
         #expect(plist["SUEnableSystemProfiling"] as? Bool == false)
         #expect(plist["SUVerifyUpdateBeforeExtraction"] as? Bool == true)
-        if let key = plist["SUPublicEDKey"] as? String {
-            #expect(Data(base64Encoded: key)?.count == 32, "an Ed25519 public key")
-        }
+        // Without it every update is refused.
+        let key = try #require(plist["SUPublicEDKey"] as? String)
+        #expect(Data(base64Encoded: key)?.count == 32, "an Ed25519 public key")
     }
 }
 
