@@ -15,9 +15,10 @@ public protocol UpdaterDriving: AnyObject {
     var automaticallyChecksForUpdates: Bool { get set }
     var automaticallyDownloadsUpdates: Bool { get set }
     var lastUpdateCheckDate: Date? { get }
-    /// False while a session is open (an update in Sparkle's window, a
-    /// relaunch waiting): a check then only brings that window forward.
-    var canCheckForUpdates: Bool { get }
+    /// True while a session is open (an update in Sparkle's window, a
+    /// relaunch waiting): a check then only brings that window forward, and
+    /// no cycle ends.
+    var sessionInProgress: Bool { get }
     /// A check the person asked for: the updater shows what it finds.
     func checkForUpdates()
 }
@@ -60,7 +61,7 @@ public final class UnavailableUpdaterDriver: UpdaterDriving {
     public var automaticallyChecksForUpdates = false
     public var automaticallyDownloadsUpdates = false
     public var lastUpdateCheckDate: Date? { nil }
-    public var canCheckForUpdates: Bool { false }
+    public var sessionInProgress: Bool { false }
 
     public init(_ reason: UpdaterUnavailable = .notASignedRelease) { self.reason = reason }
 
@@ -168,7 +169,7 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
         guard isAvailable, checkBlockedReason == nil, !quitting else { return }
         // With a session open, Sparkle only brings its window forward and
         // no cycle ends, so the status would stay "checking".
-        if driver.canCheckForUpdates { status = .checking }
+        if !driver.sessionInProgress { status = .checking }
         driver.checkForUpdates()
     }
 
@@ -194,6 +195,10 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
     /// the app terminates; Sparkle does that itself.
     public func shutdown() {
         quitting = true
+        dropPendingInstall()
+    }
+
+    private func dropPendingInstall() {
         stopPolling()
         install = nil
         pendingInstall = nil
@@ -258,9 +263,14 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
 
     public func updaterDidFail(_ message: String) {
         status = .failed(message)
+        dropPendingInstall()
     }
 
+    /// A cycle ends after its install or once it stops, so a waiting
+    /// install block belongs to a finished session: it is dropped, and
+    /// Sparkle offers the update again later.
     public func updaterDidFinishCycle() {
+        dropPendingInstall()
         lastCheck = driver.lastUpdateCheckDate ?? lastCheck
         switch status {
         // An offered update the person dismissed or skipped is no longer

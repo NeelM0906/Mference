@@ -14,7 +14,7 @@ public final class FakeUpdaterDriver: UpdaterDriving {
     public var automaticallyChecksForUpdates = false
     public var automaticallyDownloadsUpdates = false
     public var lastUpdateCheckDate: Date?
-    public var canCheckForUpdates = true
+    public var sessionInProgress = false
 
     public init(startError: (any Error)? = nil) {
         self.startError = startError

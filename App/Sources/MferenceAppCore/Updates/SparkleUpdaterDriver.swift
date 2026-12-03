@@ -62,7 +62,7 @@ public final class SparkleUpdaterDriver: NSObject, UpdaterDriving, SPUUpdaterDel
 
     public var lastUpdateCheckDate: Date? { updater?.lastUpdateCheckDate }
 
-    public var canCheckForUpdates: Bool { updater?.canCheckForUpdates ?? false }
+    public var sessionInProgress: Bool { updater?.sessionInProgress ?? false }
 
     public func checkForUpdates() {
         updater?.checkForUpdates()

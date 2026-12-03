@@ -57,6 +57,8 @@ reference; this page says how the pieces fit.
   The service re-asks every 2 s and relaunches once nothing holds it.
   Installing goes through the normal quit path, so `AppRuntime` shuts down
   in order.
+- **A session that ends** (an install error, the person cancelling) drops
+  its waiting install, so no stale "Update ready" stays.
 - **Quitting** drops a relaunch that is still waiting. It is the first quit
   step, so work stopping for the quit never sets the relaunch off, and
   Sparkle offers the update again later.
@@ -141,7 +143,7 @@ All model-free:
     released;
   - Install Now and Later;
   - quitting, which drops a waiting relaunch (also in `ShellRuntimeTests`);
-  - a check while Sparkle's window is open;
+  - a check while Sparkle's window is open, and a session that ends;
   - that Sparkle starts only in a signed release;
   - the shipped Info.plist keys.
 - `UpdatesViewTests` cover Settings › Updates and the "Update ready" notice.

@@ -201,20 +201,42 @@ import Testing
 
     /// While Sparkle's session is open (a found update in its window, a
     /// postponed relaunch), a check only brings its window forward and no
-    /// cycle ends: the status must not stick at "checking".
+    /// cycle ends (SPUUpdater.h: `canCheckForUpdates` stays true then; the
+    /// session is what tells): the status must not stick at "checking".
     @Test func checkDuringAnOpenSessionDoesNotStick() {
         let harness = Harness()
-        harness.driver.canCheckForUpdates = false
+        harness.service.updaterDidFindUpdate(version: "0.3.1")
+        harness.driver.sessionInProgress = true
         harness.service.checkNow()
         #expect(harness.driver.checkCount == 1, "Sparkle's window comes forward")
-        #expect(harness.service.status == .idle)
-
-        harness.driver.canCheckForUpdates = true
-        harness.service.checkNow()
-        harness.service.updaterDidFindUpdate(version: "0.3.1")
         #expect(harness.service.status == .available(version: "0.3.1"))
+
+        harness.driver.sessionInProgress = false
         harness.service.updaterDidFinishCycle()
         #expect(harness.service.status == .idle, "dismissed or skipped: no longer offered")
+        harness.service.checkNow()
+        #expect(harness.service.status == .checking)
+    }
+
+    /// A session that ends (an install error, the person cancelling) takes
+    /// its install block with it: nothing stays "ready" or runs a stale block.
+    @Test func aSessionThatEndsDropsItsWaitingInstall() {
+        let harness = Harness()
+        harness.holds = [.generating]
+        var installed = false
+        #expect(harness.service.updaterShouldPostponeRelaunch(version: "0.3.1") { installed = true })
+        harness.service.updaterDidFinishCycle()
+        #expect(harness.service.pendingInstall == nil)
+        harness.holds = []
+        harness.service.recheckPendingInstall()
+        harness.service.installNow()
+        #expect(!installed)
+
+        harness.service.updaterWillInstallOnQuit(version: "0.3.2") { installed = true }
+        harness.service.updaterDidFail("The installer failed.")
+        #expect(harness.service.pendingInstall == nil)
+        harness.service.installNow()
+        #expect(!installed)
     }
 
     @Test func pollingProceedsOnceWorkEnds() async throws {
