@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Build the downloadable Mference.dmg: Developer ID signed, notarized and
-# stapled, so it opens on any Mac without a Gatekeeper warning.
+# stapled, so it opens on any Mac without a Gatekeeper warning; and the
+# Sparkle update for installed copies: a zip of the same app and its
+# EdDSA-signed appcast entry (App/docs/UPDATES.md).
 #
-#   App/Scripts/release.sh <version> [--check] [--no-build] [--publish]
+#   App/Scripts/release.sh <version> [--check] [--no-build] [--publish] [--critical]
+#   App/Scripts/release.sh <version> --install-appcast
 #
 #   <version>   must equal CFBundleShortVersionString in App/Resources/Info.plist
 #               (bump it, and CFBundleVersion, in a commit first)
@@ -13,7 +16,18 @@
 #               release v<version> through App/Scripts/publish_release_assets.sh,
 #               which runs every check before uploading, creates a missing
 #               release as a draft, and never publishes it, clears the
-#               pre-release flag or moves a tag
+#               pre-release flag or moves a tag; the Sparkle zip goes with
+#               the DMG
+#   --critical  a security fix: Sparkle marks it critical, with no phased
+#               rollout (otherwise a release reaches everyone over about a
+#               week, and a version like 0.3.0-beta.1 goes to the beta
+#               channel only)
+#   --install-appcast
+#               after the release is published on GitHub: checks that its
+#               Mference.dmg and Mference-<version>.zip download, then copies
+#               the new appcast to site/appcast.xml for a commit; pages.yml
+#               publishes it once merged. Never the other way round: an
+#               appcast that points at a missing zip fails every client.
 #
 # Prerequisites, all on the maintainer's Mac (the keychain never leaves it):
 #   - a clean tree, whose commit is pushed when --publish is given;
@@ -27,7 +41,17 @@
 #         --key AuthKey_<key ID>.p8 --key-id <key ID> --issuer <issuer ID>
 #     or with --apple-id <Apple ID> --team-id <team ID> and an app-specific
 #     password from account.apple.com;
-#   - the SearXNG cache (bundle.sh runs `prepare.sh --offline`).
+#   - the SearXNG cache (bundle.sh runs `prepare.sh --offline`);
+#   - Sparkle's tools, from the resolved package
+#     (App/.build/artifacts/sparkle/Sparkle/bin; `swift package --package-path
+#     App resolve`), and its EdDSA key in the login keychain, made once with
+#       App/.build/artifacts/sparkle/Sparkle/bin/generate_keys
+#     and backed up offline with `generate_keys -x <file>`. Its public key
+#     (`generate_keys -p`) is SUPublicEDKey in App/Resources/Info.plist,
+#     committed; the private key never leaves the keychain, and never goes on
+#     a command line or into the repo;
+#   - a CFBundleVersion, a whole number, above every sparkle:version in
+#     site/appcast.xml (Sparkle compares this number, not the version).
 #
 # The first Developer ID release replaces the "Mference Local Signing" builds,
 # so macOS asks once more for the permissions people gave it (calendars,
@@ -37,7 +61,10 @@
 # Steps: bundle.sh --developer-id (hardened runtime, secure timestamps, the
 # bundled-Python check) → notarize the app → staple → a DMG holding the app
 # and an Applications link → sign, notarize and staple the DMG → Gatekeeper
-# assessment of both. Output in App/build/release/<version>/:
+# assessment of both → the stapled app zipped for Sparkle → generate_appcast
+# over site/appcast.xml and that zip (signed with the keychain's EdDSA key;
+# minimum macOS read from the app; no deltas). Output in
+# App/build/release/<version>/:
 #   Mference.dmg          the same name in every release, so the stable link
 #                         https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg
 #                         always serves the newest one
@@ -45,6 +72,8 @@
 #   RELEASE_NOTES.md      the GitHub release notes (titled "Mference <version>";
 #                         publish_release_assets.sh reads a RELEASE_TITLE
 #                         file instead when one is there, so it is cleared)
+#   Mference-<version>.zip  the Sparkle update archive
+#   appcast.xml           site/appcast.xml with this version added
 #   RELEASE.txt           version, commit, identity, notarization IDs
 #
 # Never loads a model. Builds go through bundle.sh, so MFERENCE_LOCK applies.
@@ -54,6 +83,8 @@ APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_DIR="$(cd "$APP_DIR/.." && pwd)"
 PLIST="$APP_DIR/Resources/Info.plist"
 GITHUB_REPO="NeelM0906/Mference"
+SITE_APPCAST="$REPO_DIR/site/appcast.xml"
+SPARKLE_BIN="$APP_DIR/.build/artifacts/sparkle/Sparkle/bin"
 
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 die() { local code="$1"; shift; echo "release.sh: $*" >&2; exit "$code"; }
@@ -62,11 +93,15 @@ version=""
 check_only=0
 build=1
 publish=0
+critical=0
+install_appcast=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --check) check_only=1; shift ;;
         --no-build) build=0; shift ;;
         --publish) publish=1; shift ;;
+        --critical) critical=1; shift ;;
+        --install-appcast) install_appcast=1; shift ;;
         -h|--help) usage; exit 0 ;;
         -*) die 64 "unknown argument: $1" ;;
         *)
@@ -85,6 +120,29 @@ version="${version#v}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
     || die 64 "version must look like 0.3.0 or 0.3.0-beta.1, not $version"
 
+# The appcast flags for a version: a prerelease (0.3.0-beta.1) goes to the
+# beta channel only; --critical skips the phased rollout and marks the item
+# critical for every older version; a stable release rolls out over about a
+# week (86,400 s per group, seven groups).
+# Sets CHANNEL_ARGS (generate_appcast's flags) and CHANNEL (for RELEASE.txt).
+appcast_channel() {
+    local version="$1" critical="$2"
+    if [[ "$critical" == 1 ]]; then
+        CHANNEL="critical"; CHANNEL_ARGS=(--critical-update-version "")
+    elif [[ "$version" == *-* ]]; then
+        CHANNEL="beta"; CHANNEL_ARGS=(--channel beta)
+    else
+        CHANNEL="stable, phased"; CHANNEL_ARGS=(--phased-rollout-interval 86400)
+    fi
+}
+appcast_channel "$version" "$critical"
+# For App/Scripts/tests: prints the flags, one bracketed word each, and stops.
+if [[ "${MFERENCE_RELEASE_PRINT_CHANNEL:-}" == 1 ]]; then
+    printf '[%s]' "${CHANNEL_ARGS[@]}"
+    echo
+    exit 0
+fi
+
 # 1. Prerequisites. Each failing one is reported; all are checked first.
 problems=0
 problem() { echo "  ✗ $*" >&2; problems=$((problems + 1)); }
@@ -98,6 +156,36 @@ if [[ "$plist_version" == "$version" ]]; then
 else
     # Checked before anything touches the keychain or the network.
     die 65 "Info.plist says $plist_version, not $version: bump CFBundleShortVersionString and CFBundleVersion in a commit first"
+fi
+
+OUT="$APP_DIR/build/release/$version"
+ZIP_NAME="Mference-$version.zip"
+DOWNLOAD_PREFIX="https://github.com/$GITHUB_REPO/releases/download/v$version/"
+
+# --install-appcast: the last step, after the release is public.
+if [[ "$install_appcast" == 1 ]]; then
+    [[ -f "$OUT/appcast.xml" ]] || die 66 "no $OUT/appcast.xml: build the release first"
+    grep -qF "${DOWNLOAD_PREFIX}${ZIP_NAME}" "$OUT/appcast.xml" \
+        || die 65 "$OUT/appcast.xml has no item for ${DOWNLOAD_PREFIX}${ZIP_NAME}"
+    for asset in Mference.dmg "$ZIP_NAME"; do
+        code="$(curl -sSL -o /dev/null -w '%{http_code}' --head "${DOWNLOAD_PREFIX}${asset}" || echo 000)"
+        [[ "$code" == 200 ]] || die 69 "${DOWNLOAD_PREFIX}${asset} answers $code; publish the release on GitHub first"
+        echo "release.sh: ${asset} downloads"
+    done
+    cp "$OUT/appcast.xml" "$SITE_APPCAST"
+    echo "release.sh: copied to site/appcast.xml; commit it and merge, and pages.yml publishes it"
+    exit 0
+fi
+
+# Sparkle compares CFBundleVersion: a whole number above every one published.
+if [[ ! "$build_number" =~ ^[0-9]+$ ]]; then
+    die 65 "CFBundleVersion must be a whole number, not $build_number"
+fi
+if [[ -f "$SITE_APPCAST" ]]; then
+    published="$(sed -n 's:.*<sparkle\:version>\([0-9]*\)</sparkle\:version>.*:\1:p' "$SITE_APPCAST" | sort -n | tail -1)"
+    if [[ -n "$published" && "$build_number" -le "$published" ]]; then
+        die 65 "CFBundleVersion $build_number is not above $published, the newest in site/appcast.xml: bump it in a commit first"
+    fi
 fi
 
 commit="$(git -C "$REPO_DIR" rev-parse HEAD)"
@@ -147,6 +235,28 @@ else
     problem "notarytool profile \"$profile\" is missing or cannot sign in: xcrun notarytool store-credentials $profile --key <AuthKey .p8> --key-id <key ID> --issuer <issuer ID>"
 fi
 
+if [[ -n "$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$PLIST" 2>/dev/null)" ]]; then
+    ok "Info.plist has SUFeedURL"
+else
+    problem "Info.plist has no SUFeedURL"
+fi
+if [[ -x "$SPARKLE_BIN/generate_appcast" && -x "$SPARKLE_BIN/generate_keys" ]]; then
+    ok "Sparkle's tools are in $SPARKLE_BIN"
+    plist_key="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$PLIST" 2>/dev/null || true)"
+    keychain_key="$("$SPARKLE_BIN/generate_keys" -p 2>/dev/null || true)"
+    if [[ -z "$keychain_key" ]]; then
+        problem "no Sparkle EdDSA key in the keychain: run $SPARKLE_BIN/generate_keys once, back it up with generate_keys -x <file>, and put the printed SUPublicEDKey in App/Resources/Info.plist in a commit"
+    elif [[ -z "$plist_key" ]]; then
+        problem "Info.plist has no SUPublicEDKey; add <key>SUPublicEDKey</key><string>$keychain_key</string> in a commit"
+    elif [[ "$plist_key" != "$keychain_key" ]]; then
+        problem "Info.plist's SUPublicEDKey is not the keychain's key ($keychain_key); installed copies would refuse this update"
+    else
+        ok "SUPublicEDKey matches the keychain's EdDSA key"
+    fi
+else
+    problem "Sparkle's tools are missing from $SPARKLE_BIN: swift package --package-path App resolve"
+fi
+
 if [[ "$problems" -gt 0 ]]; then
     die 78 "$problems prerequisite(s) missing; nothing was built"
 fi
@@ -155,12 +265,12 @@ if [[ "$check_only" == 1 ]]; then
     exit 0
 fi
 
-OUT="$APP_DIR/build/release/$version"
 APP="$APP_DIR/build/Mference.app"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$OUT"
-rm -f "$OUT/Mference.dmg" "$OUT/Mference.dmg.sha256" "$OUT/RELEASE.txt" "$OUT/RELEASE_NOTES.md" "$OUT/RELEASE_TITLE"
+rm -f "$OUT/Mference.dmg" "$OUT/Mference.dmg.sha256" "$OUT/RELEASE.txt" "$OUT/RELEASE_NOTES.md" "$OUT/RELEASE_TITLE" \
+    "$OUT/$ZIP_NAME" "$OUT/appcast.xml"
 
 # Submit one file and wait. Prints the submission ID; on any status but
 # Accepted, prints Apple's log and stops.
@@ -232,6 +342,26 @@ Coming from an earlier preview build: macOS asks once more for the permissions y
 - SHA-256 of Mference.dmg: \`$sha\`
 - Built from: $commit
 EOF
+
+# 4. The Sparkle update: the stapled app, zipped, and the appcast with its
+#    item (EdDSA signature from the keychain; minimum macOS read from the
+#    app; no delta updates).
+ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/$ZIP_NAME"
+APPCAST_DIR="$WORK/appcast"
+mkdir -p "$APPCAST_DIR"
+[[ ! -f "$SITE_APPCAST" ]] || cp "$SITE_APPCAST" "$APPCAST_DIR/appcast.xml"
+cp "$OUT/$ZIP_NAME" "$APPCAST_DIR/"
+appcast_args=(--download-url-prefix "$DOWNLOAD_PREFIX" --maximum-deltas 0
+              --link "https://neelm0906.github.io/Mference/")
+appcast_args+=("${CHANNEL_ARGS[@]}")
+"$SPARKLE_BIN/generate_appcast" "${appcast_args[@]}" "$APPCAST_DIR"
+cp "$APPCAST_DIR/appcast.xml" "$OUT/appcast.xml"
+# generate_appcast writes an unsigned item, without a word, when the app in
+# the zip has no SUPublicEDKey; every installed copy would refuse it.
+enclosure="$(grep -F "${DOWNLOAD_PREFIX}${ZIP_NAME}" "$OUT/appcast.xml" || true)"
+[[ -n "$enclosure" ]] || die 1 "generate_appcast added no item for $ZIP_NAME"
+[[ "$enclosure" == *'sparkle:edSignature="'* ]] || die 1 "the appcast item for $ZIP_NAME has no EdDSA signature"
+
 {
     echo "version=$version"
     echo "build=$build_number"
@@ -240,12 +370,16 @@ EOF
     echo "app_notarization=$app_submission"
     echo "dmg_notarization=$dmg_submission"
     echo "sha256=$(awk '{ print $1 }' "$OUT/Mference.dmg.sha256")"
+    echo "sparkle_zip_sha256=$(shasum -a 256 "$OUT/$ZIP_NAME" | awk '{ print $1 }')"
+    echo "sparkle_channel=$CHANNEL"
     echo "bytes=$(stat -f %z "$OUT/Mference.dmg")"
     echo "built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$OUT/RELEASE.txt"
 echo "release.sh: $OUT/Mference.dmg ($(du -h "$OUT/Mference.dmg" | awk '{ print $1 }'))"
 
-# 4. Optional: upload through the shared, checked uploader.
+# 5. Optional: upload through the shared, checked uploader (it attaches the
+#    Sparkle zip with the DMG).
 if [[ "$publish" == 1 ]]; then
     "$APP_DIR/Scripts/publish_release_assets.sh" "$version" "$commit" "$OUT"
 fi
+echo "release.sh: once v$version is published, run: App/Scripts/release.sh $version --install-appcast"

@@ -8,7 +8,9 @@
 #   <dir>      holds Mference.dmg, Mference.dmg.sha256 and RELEASE_NOTES.md
 #              (App/Scripts/release.sh writes them and calls this), and
 #              optionally RELEASE_TITLE, one line; the title is
-#              "Mference <version>" without it
+#              "Mference <version>" without it; and Mference-<version>.zip,
+#              the Sparkle update, which is uploaded with the DMG when it is
+#              there
 #
 # Every check runs before anything is uploaded, so a refusal changes nothing:
 #
@@ -52,6 +54,10 @@ for file in Mference.dmg Mference.dmg.sha256 RELEASE_NOTES.md; do
 done
 command -v gh >/dev/null || { echo "publish_release_assets.sh: needs the GitHub CLI (gh)" >&2; exit 65; }
 title="Mference $version"
+# The Sparkle update, when release.sh built one: uploaded with the DMG.
+extra_files=()
+zip_name="Mference-$version.zip"
+[[ ! -f "$dir/$zip_name" ]] || extra_files+=("$dir/$zip_name")
 if [[ -f "$dir/RELEASE_TITLE" ]]; then
     IFS= read -r title < "$dir/RELEASE_TITLE" || true
     [[ -n "$title" ]] || { echo "publish_release_assets.sh: $dir/RELEASE_TITLE is empty" >&2; exit 65; }
@@ -82,7 +88,7 @@ release_field() { gh release view "$tag" --repo "$REPO_SLUG" --json "$1" --jq ".
 # Replaces both files; on a failure, says what the release may hold now.
 moved_note=""
 upload_files() {
-    gh release upload "$tag" --repo "$REPO_SLUG" --clobber "$dir/Mference.dmg" "$dir/Mference.dmg.sha256" || {
+    gh release upload "$tag" --repo "$REPO_SLUG" --clobber "$dir/Mference.dmg" "$dir/Mference.dmg.sha256" ${extra_files[@]+"${extra_files[@]}"} || {
         echo "publish_release_assets.sh: the upload to $tag failed, after --clobber may have removed the old files: $tag may have no Mference.dmg, or a checksum that does not match it,${moved_note} until you run it again" >&2
         exit 1
     }
@@ -153,7 +159,7 @@ if [[ "$is_prerelease" == "true" ]]; then
 fi
 while IFS= read -r asset; do
     case "$asset" in
-        ''|Mference.dmg|Mference.dmg.sha256) ;;
+        ''|Mference.dmg|Mference.dmg.sha256|"$zip_name") ;;
         *) warn "$tag also has $asset attached, which the notes do not describe; remove it with \`gh release delete-asset $tag $asset\` if it is stale" ;;
     esac
 done < <(gh release view "$tag" --repo "$REPO_SLUG" --json assets --jq '.assets[].name')
