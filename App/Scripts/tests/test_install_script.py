@@ -354,6 +354,55 @@ class ReleaseUnsignedArgumentTests(unittest.TestCase):
         self.assertEqual(result.returncode, 64)
 
 
+class ReleaseUnsignedPackageTests(unittest.TestCase):
+    """A local unsigned package must not touch the signed release folders
+    release.sh writes under App/build/release/<version>/. Runs in a
+    throwaway repository with a fake bundle.sh and codesign."""
+
+    FAKE_BUNDLE = """#!/bin/bash
+set -eu
+app_dir="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p "$app_dir/build/Mference.app/Contents/MacOS"
+printf '#!/bin/sh\\nexit 0\\n' > "$app_dir/build/Mference.app/Contents/MacOS/Mference"
+chmod 755 "$app_dir/build/Mference.app/Contents/MacOS/Mference"
+cp "$app_dir/Resources/Info.plist" "$app_dir/build/Mference.app/Contents/Info.plist"
+"""
+
+    def test_signed_release_output_survives_an_unsigned_package(self):
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="mference-unsigned-test."))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        root = tmp / "repo"
+        scripts = root / "App" / "Scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy(RELEASE, scripts / "release_unsigned.sh")
+        (scripts / "bundle.sh").write_text(self.FAKE_BUNDLE)
+        (scripts / "bundle.sh").chmod(0o755)
+        (root / "App" / "Resources").mkdir()
+        make_app(tmp / "plist-src", "0.2.1")
+        shutil.copy(tmp / "plist-src" / "Mference.app" / "Contents" / "Info.plist",
+                    root / "App" / "Resources" / "Info.plist")
+        (root / ".gitignore").write_text("App/build/\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        git = ["git", "-C", str(root), "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+               "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", "init", "-q", str(root)], check=True, env=env)
+        subprocess.run([*git, "add", "-A"], check=True, env=env)
+        subprocess.run([*git, "commit", "-q", "-m", "fixture"], check=True, env=env)
+        signed = root / "App" / "build" / "release" / "0.2.1"
+        signed.mkdir(parents=True)
+        (signed / "RELEASE.txt").write_text("app_notarization=keep-me\n")
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "codesign").write_text("#!/bin/bash\nif [[ \"$1\" == --verify ]]; then exit 0; fi\necho Signature=adhoc >&2\n")
+        (bin_dir / "codesign").chmod(0o755)
+        result = subprocess.run(["/bin/bash", str(scripts / "release_unsigned.sh"), "0.2.1"],
+                                env=dict(env, PATH=f"{bin_dir}:{os.environ['PATH']}"),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((signed / "RELEASE.txt").read_text(), "app_notarization=keep-me\n")
+        self.assertTrue((root / "App" / "build" / "release-unsigned" / "Mference.dmg").exists())
+
+
 PUBLISH = REPO / "App" / "Scripts" / "publish_release_assets.sh"
 
 # A stand-in for the GitHub CLI. It logs each call as one JSON line and
@@ -607,7 +656,6 @@ class PublishReleaseAssetsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         create = self.find(calls, "release", "create", "v0.2.1")[0]
         self.assertEqual(create[create.index("--title") + 1], "Mference 0.2.1 (unsigned preview)")
-        (self.assets / "RELEASE_TITLE").unlink()
         (self.tmp / "calls.jsonl").unlink()
         result, calls = self.run_publish({"release": {"isDraft": False, "isPrerelease": False,
                                                       "targetCommitish": "main", "assets": []},
@@ -615,7 +663,7 @@ class PublishReleaseAssetsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         titled = [c for c in self.find(calls, "release", "edit", "v0.2.1") if "--title" in c]
         self.assertEqual(len(titled), 1, calls)
-        self.assertEqual(titled[0][titled[0].index("--title") + 1], "Mference 0.2.1")
+        self.assertEqual(titled[0][titled[0].index("--title") + 1], "Mference 0.2.1 (unsigned preview)")
 
 
 if __name__ == "__main__":

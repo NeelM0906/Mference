@@ -15,7 +15,7 @@
 # Steps: prerequisites (version, clean tree) → App/Scripts/bundle.sh (signs
 # with the "Mference Local Signing" identity when the keychain has it, so
 # macOS keeps Calendar, Mail and file permissions across updates; ad hoc
-# otherwise) → App/build/release/Mference.dmg (the app beside an
+# otherwise) → App/build/release-unsigned/Mference.dmg (the app beside an
 # Applications link, compressed APFS, the same layout and name the signed
 # release uses) → Mference.dmg.sha256 ("<sha256>  Mference.dmg", the form
 # install.sh and `shasum -c` read) → RELEASE_NOTES.md.
@@ -34,7 +34,7 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_DIR="$(cd "$APP_DIR/.." && pwd)"
 APP_BUNDLE="$APP_DIR/build/Mference.app"
-OUT_DIR="$APP_DIR/build/release"
+OUT_DIR="$APP_DIR/build/release-unsigned"  # never release.sh's build/release/<version>/
 REPO_SLUG="NeelM0906/Mference"
 
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
@@ -100,7 +100,7 @@ sha="$(awk '{ print $1 }' "$OUT_DIR/Mference.dmg.sha256")"
 cat > "$OUT_DIR/RELEASE_NOTES.md" <<EOF
 Mference $version, an unsigned preview for Apple silicon Macs on macOS 26 or later.
 
-This build is not signed with an Apple Developer ID or notarized yet; a signed download comes later. Until then there are three ways to install it.
+This local test build is not signed with Mference's Developer ID or notarized; the published releases are. There are three ways to install it.
 
 **One line in Terminal** (no Gatekeeper warning; [read the script first](https://github.com/$REPO_SLUG/blob/main/install.sh)):
 

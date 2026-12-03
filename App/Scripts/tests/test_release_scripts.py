@@ -21,7 +21,8 @@ def run(script, *args, env=None):
         [str(script), *args],
         capture_output=True,
         text=True,
-        env={**os.environ, **(env or {})},
+        env={**{k: v for k, v in os.environ.items()
+                 if k not in ("MFERENCE_SIGN_IDENTITY", "MFERENCE_TEAM_ID")}, **(env or {})},
         timeout=60,
     )
 
@@ -66,10 +67,16 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 64)
         self.assertIn("--publish needs a fresh build", result.stderr)
 
-    def test_refuses_a_malformed_team_id(self):
-        result = run(RELEASE, plist_version(), "--check", env={"MFERENCE_TEAM_ID": "ACME"})
-        self.assertEqual(result.returncode, 64)
-        self.assertIn("10-character team ID", result.stderr)
+    def test_team_is_not_taken_from_the_environment(self):
+        env = self._fake_tools(
+            '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '
+            '"Developer ID Application: Someone Else (6R6VK2SXMK)"\n'
+            '     1 valid identities found')
+        env["MFERENCE_TEAM_ID"] = "6R6VK2SXMK"
+        result = run(RELEASE, plist_version(), "--check", env=env)
+        self.assertEqual(result.returncode, 78)
+        self.assertIn("(WJG99LR2KK)", result.stderr)
+        self.assertNotIn("✓ signing identity", result.stdout)
 
     def _fake_tools(self, identities):
         """A PATH whose `security` lists `identities` and whose `xcrun`
@@ -146,6 +153,75 @@ class ReleaseScriptTests(unittest.TestCase):
         result = run(RELEASE, "v999.0.0", "--check")
         self.assertEqual(result.returncode, 65)
         self.assertIn("not 999.0.0", result.stderr)
+
+
+class ReleaseBuildTests(unittest.TestCase):
+    """release.sh in a throwaway repository with a fake bundle.sh, codesign,
+    security and xcrun: nothing is built, signed or sent to Apple."""
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp(prefix="mference-release-test."))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.root = self.tmp / "repo"
+        scripts = self.root / "App" / "Scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy(RELEASE, scripts / "release.sh")
+        (self.root / "App" / "Resources").mkdir()
+        shutil.copy(APP_DIR / "Resources" / "Info.plist", self.root / "App" / "Resources" / "Info.plist")
+        (self.root / "NOTES").write_text("one\n")
+        (self.root / ".gitignore").write_text("App/build/\n")
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.xcrun_log = self.tmp / "xcrun.log"
+        tools = {
+            "security": '#!/bin/sh\necho \'  1) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB '
+                        '"Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"\'\n',
+            "xcrun": f'#!/bin/sh\necho "$@" >> "{self.xcrun_log}"\nexit 0\n',
+            "codesign": '#!/bin/sh\ncase "$1" in -dvv) echo TeamIdentifier=WJG99LR2KK >&2 ;; esac\nexit 0\n',
+        }
+        for name, text in tools.items():
+            (self.bin / name).write_text(text)
+            (self.bin / name).chmod(0o755)
+
+    def commit_fixture(self, bundle_script):
+        bundle = self.root / "App" / "Scripts" / "bundle.sh"
+        bundle.write_text(bundle_script)
+        bundle.chmod(0o755)
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith("GIT_") and k not in ("MFERENCE_SIGN_IDENTITY", "MFERENCE_TEAM_ID")}
+        self.git = ["git", "-C", str(self.root), "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                    "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True, env=self.env)
+        subprocess.run([*self.git, "add", "-A"], check=True, env=self.env)
+        subprocess.run([*self.git, "commit", "-q", "-m", "fixture"], check=True, env=self.env)
+
+    MAKE_APP = """app_dir="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p "$app_dir/build/Mference.app/Contents"
+cp "$app_dir/Resources/Info.plist" "$app_dir/build/Mference.app/Contents/Info.plist"
+"""
+
+    def run_release(self):
+        return subprocess.run(["/bin/bash", str(self.root / "App/Scripts/release.sh"), plist_version()],
+                              env=dict(self.env, PATH=f"{self.bin}:{os.environ['PATH']}"),
+                              capture_output=True, text=True, timeout=120)
+
+    def test_tree_edited_during_the_build_stops_before_notarizing(self):
+        self.commit_fixture("#!/bin/bash\nset -eu\n" + self.MAKE_APP + 'echo two >> "$app_dir/../NOTES"\n')
+        result = self.run_release()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("changed during the build", result.stderr)
+        self.assertNotIn("submit", self.xcrun_log.read_text())
+
+    def test_commit_made_during_the_build_stops_before_notarizing(self):
+        self.commit_fixture("#!/bin/bash\nset -eu\n" + self.MAKE_APP
+                            + 'cd "$app_dir/.." && echo two >> NOTES && git -c user.name=t -c user.email=t@e.invalid '
+                              '-c commit.gpgsign=false commit -qam during\n')
+        result = self.run_release()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("changed during the build", result.stderr)
+        self.assertNotIn("submit", self.xcrun_log.read_text())
 
 
 class BundleDeveloperIDTests(unittest.TestCase):

@@ -17,10 +17,10 @@
 #
 # Prerequisites, all on the maintainer's Mac (the keychain never leaves it):
 #   - a clean tree, whose commit is pushed when --publish is given;
-#   - a "Developer ID Application" certificate of the Mference team
-#     (MFERENCE_TEAM_ID, default WJG99LR2KK) in the login keychain, or its
-#     SHA-1 in MFERENCE_SIGN_IDENTITY; a certificate of any other team is
-#     refused, and so is a build whose TeamIdentifier is not that team;
+#   - a "Developer ID Application" certificate of the Mference team,
+#     WJG99LR2KK, in the login keychain, or its SHA-1 in
+#     MFERENCE_SIGN_IDENTITY; a certificate of any other team is refused,
+#     and so is a build whose TeamIdentifier is not that team;
 #   - a notarytool keychain profile, MFERENCE_NOTARY_PROFILE (default
 #     "mference-notary"), made once with an App Store Connect API key
 #       xcrun notarytool store-credentials mference-notary \
@@ -42,7 +42,9 @@
 #                         https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg
 #                         always serves the newest one
 #   Mference.dmg.sha256   `shasum -a 256` line
-#   RELEASE_NOTES.md      the GitHub release notes
+#   RELEASE_NOTES.md      the GitHub release notes (titled "Mference <version>";
+#                         publish_release_assets.sh reads a RELEASE_TITLE
+#                         file instead when one is there, so it is cleared)
 #   RELEASE.txt           version, commit, identity, notarization IDs
 #
 # Never loads a model. Builds go through bundle.sh, so MFERENCE_LOCK applies.
@@ -76,8 +78,9 @@ done
 if [[ "$publish" == 1 && "$build" == 0 ]]; then
     die 64 "--publish needs a fresh build: the notes name HEAD as the commit the files were built from"
 fi
-TEAM_ID="${MFERENCE_TEAM_ID:-WJG99LR2KK}"
-[[ "$TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || die 64 "MFERENCE_TEAM_ID must be a 10-character team ID, not $TEAM_ID"
+# Mference's own team. Fixed here, not read from the environment, so a stray
+# export can never sign a release under another team.
+TEAM_ID="WJG99LR2KK"
 version="${version#v}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
     || die 64 "version must look like 0.3.0 or 0.3.0-beta.1, not $version"
@@ -157,7 +160,7 @@ APP="$APP_DIR/build/Mference.app"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$OUT"
-rm -f "$OUT/Mference.dmg" "$OUT/Mference.dmg.sha256" "$OUT/RELEASE.txt" "$OUT/RELEASE_NOTES.md"
+rm -f "$OUT/Mference.dmg" "$OUT/Mference.dmg.sha256" "$OUT/RELEASE.txt" "$OUT/RELEASE_NOTES.md" "$OUT/RELEASE_TITLE"
 
 # Submit one file and wait. Prints the submission ID; on any status but
 # Accepted, prints Apple's log and stops.
@@ -180,6 +183,11 @@ notarize() {
 bundle_args=(--developer-id)
 [[ "$build" == 1 ]] || bundle_args+=(--no-build)
 MFERENCE_SIGN_IDENTITY="$identity" "$APP_DIR/Scripts/bundle.sh" "${bundle_args[@]}"
+# The notes and the release target name $commit, so the build must be of it:
+# stop when a commit or an edit landed while bundle.sh ran.
+if [[ "$(git -C "$REPO_DIR" rev-parse HEAD)" != "$commit" || -n "$(git -C "$REPO_DIR" status --porcelain)" ]]; then
+    die 1 "the tree changed during the build (it started at ${commit:0:12}); nothing was notarized: run again on a clean tree"
+fi
 built_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 [[ "$built_version" == "$version" ]] || die 1 "the built app says $built_version, not $version"
 built_team="$(codesign -dvv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
