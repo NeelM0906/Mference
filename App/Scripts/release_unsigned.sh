@@ -5,12 +5,15 @@
 #   App/Scripts/release_unsigned.sh <version> [--no-build] [--publish]
 #
 #   <version>   must match CFBundleShortVersionString in App/Resources/Info.plist
-#   --no-build  package the existing App/build/Mference.app (still checked)
-#   --publish   upload Mference.dmg and Mference.dmg.sha256 to the
-#               v<version> GitHub release, creating it as a draft when it
-#               does not exist; never publishes the draft. Not marked
-#               pre-release: releases/latest skips pre-releases, and
-#               install.sh downloads from releases/latest
+#   --no-build  package the existing App/build/Mference.app as it is: its
+#               version and signature are checked, but not that it was built
+#               from HEAD, which the notes name; rebuild unless you just did
+#   --publish   upload Mference.dmg, its checksum and the notes to the
+#               v<version> GitHub release through
+#               App/Scripts/publish_release_assets.sh, which creates a
+#               missing release as a draft (not a pre-release: releases/latest,
+#               which install.sh uses, skips both) and reports a draft, a
+#               pre-release or a tag on another commit; it never changes them
 #
 # Steps: prerequisites (version, clean tree) → App/Scripts/bundle.sh (signs
 # with the "Mference Local Signing" identity when the keychain has it, so
@@ -121,12 +124,5 @@ echo "release_unsigned.sh: signed with: $signed_with"
 
 # 4. Upload.
 if [[ "$publish" == 1 ]]; then
-    tag="v$version"
-    if ! gh release view "$tag" --repo "$REPO_SLUG" >/dev/null 2>&1; then
-        gh release create "$tag" --repo "$REPO_SLUG" --draft --target "$commit" \
-            --title "Mference $version (unsigned preview)" --notes-file "$OUT_DIR/RELEASE_NOTES.md"
-        echo "release_unsigned.sh: created draft release $tag"
-    fi
-    gh release upload "$tag" --repo "$REPO_SLUG" --clobber "$OUT_DIR/Mference.dmg" "$OUT_DIR/Mference.dmg.sha256"
-    echo "release_unsigned.sh: uploaded to $tag; publish the draft on GitHub when ready"
+    "$APP_DIR/Scripts/publish_release_assets.sh" "$version" "$commit" "$OUT_DIR"
 fi

@@ -1,14 +1,19 @@
-"""Tests for install.sh, the one-line curl | bash installer, and for the
-prerequisite checks of App/Scripts/release_unsigned.sh.
+"""Tests for install.sh, the one-line curl | bash installer, for the
+prerequisite checks of App/Scripts/release_unsigned.sh, and for
+App/Scripts/publish_release_assets.sh.
 
-Model-free and offline: each test builds a fake Mference.app, puts it in a
-disk image with hdiutil, serves it through a file:// base URL, and installs into a temporary
-directory with a temporary HOME (for the Trash). Run with:
+Model-free and offline: each installer test builds a fake Mference.app, puts
+it in a disk image with hdiutil, serves it through a file:// base URL, and
+installs into a temporary directory. The old copy goes to a fake Trash under a
+temporary HOME through MFERENCE_INSTALL_TRASH_CMD, never the real one. The
+publish tests put a fake `gh` first on PATH and read the calls it logged. Run
+with:
 
     python3 App/Scripts/tests/test_install_script.py
 """
 
 import hashlib
+import json
 import os
 import pathlib
 import shutil
@@ -18,6 +23,18 @@ import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
 INSTALL = REPO / "install.sh"
+
+# Stands in for /usr/bin/trash: moves each argument into $HOME/.Trash, adding
+# " 2", " 3", ... on a name collision, the way the Finder does.
+FAKE_TRASH = """#!/bin/bash
+set -eu
+mkdir -p "$HOME/.Trash"
+for item in "$@"; do
+    name="$(basename "$item")"; stem="${name%.app}"; dest="$HOME/.Trash/$name"; n=2
+    while [[ -e "$dest" ]]; do dest="$HOME/.Trash/$stem $n.app"; n=$((n + 1)); done
+    mv "$item" "$dest"
+done
+"""
 
 
 def make_app(root: pathlib.Path, version: str) -> pathlib.Path:
@@ -47,6 +64,9 @@ class InstallScriptTests(unittest.TestCase):
         self.apps = self.tmp / "Applications"
         self.home = self.tmp / "home"
         self.home.mkdir()
+        self.trash_cmd = self.tmp / "fake-trash"
+        self.trash_cmd.write_text(FAKE_TRASH)
+        self.trash_cmd.chmod(0o755)
 
     def publish_folder(self, folder: pathlib.Path, checksum: str | None = None) -> None:
         dmg_path = self.release / "Mference.dmg"
@@ -69,6 +89,7 @@ class InstallScriptTests(unittest.TestCase):
             HOME=str(self.home),
             MFERENCE_INSTALL_BASE_URL=self.release.as_uri(),
             MFERENCE_INSTALL_DIR=str(self.apps),
+            MFERENCE_INSTALL_TRASH_CMD=str(self.trash_cmd),
         )
         if piped:
             return subprocess.run(["bash"], input=INSTALL.read_text(), env=env,
@@ -97,9 +118,45 @@ class InstallScriptTests(unittest.TestCase):
         result = self.run_install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.installed_version(), "0.2.1")
-        trashed = list((self.home / ".Trash").glob("Mference *.app"))
+        trashed = list((self.home / ".Trash").glob("Mference*.app"))
         self.assertEqual(len(trashed), 1)
         self.assertTrue((trashed[0] / "Contents/MacOS/Mference").exists())
+        self.assertEqual(self.leftover_staging(), [])
+
+    def test_two_upgrades_keep_both_old_copies_in_the_trash(self):
+        for version in ("0.2.0", "0.2.1", "0.2.2"):
+            self.publish(version)
+            result = self.run_install()
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.installed_version(), "0.2.2")
+        trashed = sorted((self.home / ".Trash").glob("Mference*.app"))
+        self.assertEqual(len(trashed), 2)
+        for old in trashed:
+            self.assertTrue((old / "Contents/MacOS/Mference").exists())
+
+    def test_old_app_stays_when_the_trash_refuses_it(self):
+        self.publish("0.2.0")
+        self.assertEqual(self.run_install().returncode, 0)
+        self.trash_cmd.write_text("#!/bin/bash\necho 'trash: not allowed' >&2\nexit 1\n")
+        self.publish("0.2.1")
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Trash", result.stderr)
+        self.assertEqual(self.installed_version(), "0.2.0")
+        self.assertEqual(self.leftover_staging(), [])
+
+    def test_without_a_trash_command_old_copies_move_into_home_trash(self):
+        self.trash_cmd = self.tmp / "no-such-trash-command"
+        for version in ("0.2.0", "0.2.1", "0.2.2"):
+            self.publish(version)
+            result = self.run_install()
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.installed_version(), "0.2.2")
+        self.assertEqual(len(list((self.home / ".Trash").glob("Mference*.app"))), 2)
+        self.assertEqual(self.leftover_staging(), [])
+
+    def leftover_staging(self) -> list:
+        return [p.name for p in self.apps.iterdir() if p.name != "Mference.app"]
 
     def test_checksum_mismatch_installs_nothing(self):
         self.publish("0.2.0")
@@ -126,13 +183,17 @@ class InstallScriptTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not hold Mference.app", result.stderr)
         self.assertFalse((self.apps / "Mference.app").exists())
+        # The EXIT trap unmounted the image although main stopped early.
+        self.assertNotIn("mference-install.", self.mounts())
 
     def test_disk_image_is_unmounted_afterwards(self):
         self.publish("0.2.1")
         self.assertEqual(self.run_install().returncode, 0)
-        mounts = subprocess.run(["mount"], capture_output=True, text=True, check=True).stdout
-        self.assertNotIn(str(self.tmp), mounts)
-        self.assertNotIn("mference-install.", mounts)
+        self.assertNotIn("mference-install.", self.mounts())
+
+    @staticmethod
+    def mounts() -> str:
+        return subprocess.run(["mount"], capture_output=True, text=True, check=True).stdout
 
 
 RELEASE = REPO / "App" / "Scripts" / "release_unsigned.sh"
@@ -157,6 +218,120 @@ class ReleaseUnsignedArgumentTests(unittest.TestCase):
     def test_unknown_flag_is_refused(self):
         result = self.run_release("0.2.1", "--sign")
         self.assertEqual(result.returncode, 64)
+
+
+PUBLISH = REPO / "App" / "Scripts" / "publish_release_assets.sh"
+
+# A stand-in for the GitHub CLI. It logs each call as one JSON line and
+# answers from state.json: "release" (absent = no release) with isDraft and
+# isPrerelease, and "commits", the SHAs GitHub knows, by name or SHA.
+FAKE_GH = """#!/usr/bin/env python3
+import json, os, sys
+state_dir = os.environ["FAKE_GH_STATE"]
+args = sys.argv[1:]
+with open(os.path.join(state_dir, "calls.jsonl"), "a") as log:
+    log.write(json.dumps(args) + "\\n")
+state = json.load(open(os.path.join(state_dir, "state.json")))
+def jq(value, args):
+    if "--jq" in args:
+        key = args[args.index("--jq") + 1].lstrip(".")
+        value = value[key]
+    print(json.dumps(value) if not isinstance(value, str) else value)
+if args[:2] == ["release", "view"]:
+    if "release" not in state:
+        print("release not found", file=sys.stderr); sys.exit(1)
+    jq(state["release"], args); sys.exit(0)
+if args[0] == "api" and args[1].startswith("repos/"):
+    ref = args[1].rsplit("/", 1)[1]
+    if ref not in state.get("commits", {}):
+        print("Not Found", file=sys.stderr); sys.exit(1)
+    jq({"sha": state["commits"][ref]}, args); sys.exit(0)
+if args[:2] in (["release", "create"], ["release", "upload"], ["release", "edit"]):
+    sys.exit(0)
+print("fake gh: unexpected call " + " ".join(args), file=sys.stderr)
+sys.exit(2)
+"""
+
+HEAD = "a" * 40
+OTHER = "b" * 40
+
+
+class PublishReleaseAssetsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="mference-publish-test."))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        gh = bin_dir / "gh"
+        gh.write_text(FAKE_GH)
+        gh.chmod(0o755)
+        self.path = f"{bin_dir}:{os.environ['PATH']}"
+        self.assets = self.tmp / "release"
+        self.assets.mkdir()
+        (self.assets / "Mference.dmg").write_bytes(b"dmg")
+        (self.assets / "Mference.dmg.sha256").write_text("0" * 64 + "  Mference.dmg\n")
+        (self.assets / "RELEASE_NOTES.md").write_text("notes\n")
+
+    def run_publish(self, state: dict) -> tuple:
+        (self.tmp / "state.json").write_text(json.dumps(state))
+        env = dict(os.environ, PATH=self.path, FAKE_GH_STATE=str(self.tmp))
+        result = subprocess.run(["bash", str(PUBLISH), "0.2.1", HEAD, str(self.assets)],
+                                env=env, capture_output=True, text=True)
+        log = self.tmp / "calls.jsonl"
+        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return result, calls
+
+    @staticmethod
+    def find(calls: list, *prefix: str) -> list:
+        return [c for c in calls if c[:len(prefix)] == list(prefix)]
+
+    def test_existing_release_gets_new_notes_and_reports_why_links_would_404(self):
+        result, calls = self.run_publish({
+            "release": {"isDraft": False, "isPrerelease": True},
+            "commits": {"v0.2.1": OTHER, HEAD: HEAD},
+        })
+        self.assertEqual(result.returncode, 0, result.stderr)
+        upload = self.find(calls, "release", "upload", "v0.2.1")
+        self.assertEqual(len(upload), 1)
+        self.assertIn("--clobber", upload[0])
+        self.assertTrue(any(a.endswith("/Mference.dmg") for a in upload[0]))
+        self.assertTrue(any(a.endswith("/Mference.dmg.sha256") for a in upload[0]))
+        edit = self.find(calls, "release", "edit", "v0.2.1")
+        self.assertEqual(len(edit), 1)
+        self.assertIn(str(self.assets / "RELEASE_NOTES.md"), edit[0])
+        self.assertNotIn("--prerelease=false", edit[0])
+        out = result.stdout + result.stderr
+        self.assertIn("pre-release", out)
+        self.assertIn("releases/latest", out)
+        self.assertIn(OTHER[:12], out)
+        self.assertEqual(self.find(calls, "release", "create"), [])
+
+    def test_existing_draft_is_reported_and_stays_a_draft(self):
+        result, calls = self.run_publish({
+            "release": {"isDraft": True, "isPrerelease": False},
+            "commits": {"v0.2.1": HEAD, HEAD: HEAD},
+        })
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("draft", result.stdout + result.stderr)
+        for call in calls:
+            self.assertNotIn("--draft=false", call)
+
+    def test_new_release_needs_the_commit_on_github(self):
+        result, calls = self.run_publish({"commits": {}})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("push", result.stderr)
+        self.assertEqual(self.find(calls, "release", "create"), [])
+        self.assertEqual(self.find(calls, "release", "upload"), [])
+
+    def test_new_release_is_a_draft_on_the_built_commit(self):
+        result, calls = self.run_publish({"commits": {HEAD: HEAD}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        create = self.find(calls, "release", "create", "v0.2.1")
+        self.assertEqual(len(create), 1)
+        self.assertIn("--draft", create[0])
+        self.assertNotIn("--prerelease", create[0])
+        self.assertEqual(create[0][create[0].index("--target") + 1], HEAD)
+        self.assertEqual(len(self.find(calls, "release", "upload", "v0.2.1")), 1)
 
 
 if __name__ == "__main__":

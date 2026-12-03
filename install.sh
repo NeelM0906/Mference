@@ -6,9 +6,11 @@
 # Downloads Mference.dmg and its checksum from the latest GitHub release,
 # checks the SHA-256, mounts the disk image read-only, and copies
 # Mference.app to /Applications (or
-# ~/Applications when /Applications is not writable). An existing
-# Mference.app is moved to the Trash first, never deleted; your chats,
-# settings and models live outside the app and are not touched.
+# ~/Applications when /Applications is not writable). The new copy is staged
+# beside the old one first; only then does an existing Mference.app go to the
+# Trash (never deleted), and if the Trash refuses it, it stays installed and
+# nothing changes. Your chats, settings and models live outside the app and
+# are not touched.
 #
 # Until the app is signed with a Developer ID, this is the way to install it
 # without the Gatekeeper warning: a file curl downloads is not marked as
@@ -19,10 +21,51 @@
 #   MFERENCE_INSTALL_BASE_URL  where Mference.dmg and Mference.dmg.sha256 are
 #                              (default: the latest GitHub release)
 #   MFERENCE_INSTALL_DIR       where Mference.app goes (default above)
+#   MFERENCE_INSTALL_TRASH_CMD the command that moves the old copy to the
+#                              Trash (default /usr/bin/trash; without it, a
+#                              move into ~/.Trash); the tests set it
 #
 # Everything runs inside main(), called on the last line, so a download cut
 # short runs nothing.
 set -euo pipefail
+
+# Globals, not locals: the EXIT trap runs after main has returned.
+mference_work=""
+mference_staging=""
+
+# Removes a half-copied new app, unmounts the disk image, then removes the
+# work folder, but never while the image is still mounted inside it.
+mference_cleanup() {
+    if [[ -n "$mference_staging" ]]; then rm -rf "$mference_staging"; fi
+    [[ -n "$mference_work" ]] || return 0
+    local mnt="$mference_work/mnt"
+    if mount | grep -qF " on $mnt ("; then
+        hdiutil detach -quiet "$mnt" >/dev/null 2>&1 \
+            || hdiutil detach -quiet -force "$mnt" >/dev/null 2>&1 || true
+    fi
+    if mount | grep -qF " on $mnt ("; then
+        printf 'mference: could not unmount %s; eject it in Finder, then delete %s\n' "$mnt" "$mference_work" >&2
+        return 0
+    fi
+    rm -rf "$mference_work"
+}
+
+# Moves one item to the Trash: the trash command when there is one, else a
+# move into ~/.Trash under a name no earlier copy has.
+mference_trash() {
+    local item="$1"
+    local trash_cmd="${MFERENCE_INSTALL_TRASH_CMD:-/usr/bin/trash}"
+    if [[ -x "$trash_cmd" ]]; then
+        "$trash_cmd" "$item" || return 1
+    else
+        mkdir -p "$HOME/.Trash" || return 1
+        local stem="Mference $(date +%Y-%m-%d-%H%M%S)" dest n=2
+        dest="$HOME/.Trash/$stem.app"
+        while [[ -e "$dest" ]]; do dest="$HOME/.Trash/$stem $n.app"; n=$((n + 1)); done
+        mv "$item" "$dest" || return 1
+    fi
+    [[ ! -e "$item" ]]
+}
 
 main() {
     local base_url="${MFERENCE_INSTALL_BASE_URL:-https://github.com/NeelM0906/Mference/releases/latest/download}"
@@ -56,11 +99,10 @@ main() {
         fail "Mference is running from $target. Quit it (⌘Q) and run this again."
     fi
 
-    # 3. Download and check.
-    # Global, not local: the EXIT trap runs after main has returned. It
-    # unmounts the disk image before removing the work folder.
-    mference_work="$(mktemp -d "${TMPDIR:-/tmp}/mference-install.XXXXXX")"
-    trap 'hdiutil detach -quiet "$mference_work/mnt" >/dev/null 2>&1 || true; rm -rf "$mference_work"' EXIT
+    # 3. Download and check. The physical path, so `mount` lists the image
+    # under the same name the cleanup looks for.
+    trap mference_cleanup EXIT
+    mference_work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/mference-install.XXXXXX")" && pwd -P)"
     local work="$mference_work"
     say "downloading $dmg_name from $base_url"
     curl --fail --location --retry 3 --progress-bar -o "$work/$dmg_name" "$base_url/$dmg_name" \
@@ -83,15 +125,21 @@ main() {
     [[ -x "$work/mnt/$app_name/Contents/MacOS/Mference" ]] \
         || fail "$dmg_name does not hold $app_name; nothing was installed."
 
-    # 5. Swap it in. The old copy goes to the Trash, so nothing is lost.
+    # 5. Stage the new copy beside the old one, then swap. Until the old copy
+    # is in the Trash, a failure leaves it installed as it was.
+    mference_staging="$dest/.$app_name.installing.$$"
+    rm -rf "$mference_staging"
+    ditto "$work/mnt/$app_name" "$mference_staging" \
+        || fail "could not copy $app_name to $dest; nothing was installed."
+    hdiutil detach -quiet "$work/mnt" >/dev/null 2>&1 || true
     if [[ -e "$target" ]]; then
-        local trash="$HOME/.Trash/Mference $(date +%Y-%m-%d-%H%M%S).app"
-        mkdir -p "$HOME/.Trash"
-        mv "$target" "$trash" || fail "could not move the old $target to the Trash."
+        mference_trash "$target" \
+            || fail "could not move the old $target to the Trash; it is still installed, and nothing changed."
         say "moved the old copy to the Trash"
     fi
-    ditto "$work/mnt/$app_name" "$target" || fail "could not copy $app_name to $dest."
-    hdiutil detach -quiet "$work/mnt" >/dev/null 2>&1 || true
+    mv "$mference_staging" "$target" \
+        || fail "could not move the new copy into $target; the old copy is in the Trash."
+    mference_staging=""
 
     local version
     version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$target/Contents/Info.plist" 2>/dev/null || echo unknown)"
