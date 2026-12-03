@@ -8,7 +8,9 @@
 #   <dir>      holds Mference.dmg, Mference.dmg.sha256 and RELEASE_NOTES.md
 #              (App/Scripts/release.sh writes them and calls this), and
 #              optionally RELEASE_TITLE, one line; the title is
-#              "Mference <version>" without it
+#              "Mference <version>" without it; and Mference-<version>.zip,
+#              the Sparkle update, which is uploaded with the DMG when it is
+#              there
 #
 # Every check runs before anything is uploaded, so a refusal changes nothing:
 #
@@ -25,7 +27,8 @@
 #
 # A published release: its tag must point at <commit>. A release people may
 # already be downloading is never given files built from another commit;
-# rebuild from the tag's commit, or release a new version.
+# rebuild from the tag's commit, or release a new version. Its Sparkle zip,
+# once attached, is never replaced: the live appcast signs those bytes.
 #
 # Then it replaces both files and the notes, so the SHA-256 and "Built from"
 # lines describe the files attached, and reports what keeps the download
@@ -52,6 +55,11 @@ for file in Mference.dmg Mference.dmg.sha256 RELEASE_NOTES.md; do
 done
 command -v gh >/dev/null || { echo "publish_release_assets.sh: needs the GitHub CLI (gh)" >&2; exit 65; }
 title="Mference $version"
+# The Sparkle update, when release.sh built one: uploaded with the DMG.
+extra_files=()
+kept_zip=0
+zip_name="Mference-$version.zip"
+[[ ! -f "$dir/$zip_name" ]] || extra_files+=("$dir/$zip_name")
 if [[ -f "$dir/RELEASE_TITLE" ]]; then
     IFS= read -r title < "$dir/RELEASE_TITLE" || true
     [[ -n "$title" ]] || { echo "publish_release_assets.sh: $dir/RELEASE_TITLE is empty" >&2; exit 65; }
@@ -79,10 +87,11 @@ remote_commit() {
 }
 release_field() { gh release view "$tag" --repo "$REPO_SLUG" --json "$1" --jq ".$1"; }
 
-# Replaces both files; on a failure, says what the release may hold now.
+# Replaces the DMG and its checksum (and the Sparkle zip when there is one);
+# on a failure, says what the release may hold now.
 moved_note=""
 upload_files() {
-    gh release upload "$tag" --repo "$REPO_SLUG" --clobber "$dir/Mference.dmg" "$dir/Mference.dmg.sha256" || {
+    gh release upload "$tag" --repo "$REPO_SLUG" --clobber "$dir/Mference.dmg" "$dir/Mference.dmg.sha256" ${extra_files[@]+"${extra_files[@]}"} || {
         echo "publish_release_assets.sh: the upload to $tag failed, after --clobber may have removed the old files: $tag may have no Mference.dmg, or a checksum that does not match it,${moved_note} until you run it again" >&2
         exit 1
     }
@@ -133,6 +142,20 @@ else
     tag_shown="${tag_commit:0:12}"
     [[ "$tag_commit" == "$commit" ]] \
         || refuse "$tag is published with its tag on ${tag_shown:-a commit GitHub did not return}, but these files were built from ${commit:0:12}; build from that commit or release a new version"
+    # The live appcast signs the zip already published: new bytes under its
+    # name would fail every installed copy's update. The DMG is replaced;
+    # the zip stays.
+    # A failed lookup stops here: it must never pass for "no zip yet".
+    if [[ ${#extra_files[@]} -gt 0 ]]; then
+        published_assets="$(gh release view "$tag" --repo "$REPO_SLUG" --json assets --jq '.assets[].name' 2>"$work/assets.err")" || {
+            cat "$work/assets.err" >&2
+            refuse "could not list the files on $tag, so it cannot tell whether its Sparkle zip is published"
+        }
+        if grep -qxF "$zip_name" <<<"$published_assets"; then
+            extra_files=()
+            kept_zip=1
+        fi
+    fi
 fi
 
 # 3. Replace the files and the notes. GitHub cannot swap a file in place:
@@ -143,6 +166,9 @@ gh release edit "$tag" --repo "$REPO_SLUG" --title "$title" --notes-file "$dir/R
     exit 1
 }
 say "replaced Mference.dmg, its checksum and the notes on $tag"
+if [[ "$kept_zip" == 1 ]]; then
+    warn "kept the published $zip_name: installed copies check it against the live appcast's signature, so it is never replaced; this build's zip does not match that appcast, so do not run --install-appcast for it"
+fi
 
 # 4. Report what keeps the links from serving them.
 if [[ "$is_draft" == "true" ]]; then
@@ -154,6 +180,9 @@ fi
 while IFS= read -r asset; do
     case "$asset" in
         ''|Mference.dmg|Mference.dmg.sha256) ;;
+        # Uploaded now, so it matches; otherwise an older build's.
+        "$zip_name") [[ ${#extra_files[@]} -eq 0 && "$kept_zip" == 0 ]] || continue
+            warn "$tag also has $asset attached from an earlier build, and no Sparkle zip was uploaded with this DMG; remove it with \`gh release delete-asset $tag $asset\` or upload this build's" ;;
         *) warn "$tag also has $asset attached, which the notes do not describe; remove it with \`gh release delete-asset $tag $asset\` if it is stale" ;;
     esac
 done < <(gh release view "$tag" --repo "$REPO_SLUG" --json assets --jq '.assets[].name')

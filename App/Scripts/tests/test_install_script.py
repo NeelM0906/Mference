@@ -429,6 +429,8 @@ def jq(value, args):
         value = value[key]
     print(json.dumps(value) if not isinstance(value, str) else value)
 if args[:2] == ["release", "view"]:
+    if "assets_view_error" in state and "assets" in args:
+        print(state["assets_view_error"], file=sys.stderr); sys.exit(1)
     if "view_error" in state:
         print(state["view_error"], file=sys.stderr); sys.exit(1)
     if "release" not in state:
@@ -516,6 +518,67 @@ class PublishReleaseAssetsTests(unittest.TestCase):
         self.assertIn("pre-release", out)
         self.assertIn("releases/latest", out)
         self.assertEqual(self.find(calls, "release", "create"), [])
+
+    def test_sparkle_zip_is_uploaded_with_the_dmg_and_not_reported_stale(self):
+        (self.assets / "Mference-0.2.1.zip").write_bytes(b"zip")
+        result, calls = self.run_publish({
+            "release": {"isDraft": True, "isPrerelease": False,
+                        "assets": [{"name": "Mference.dmg"}, {"name": "Mference.dmg.sha256"},
+                                   {"name": "Mference-0.2.1.zip"}]},
+            "commits": {HEAD: HEAD},
+        })
+        self.assertEqual(result.returncode, 0, result.stderr)
+        upload = self.find(calls, "release", "upload", "v0.2.1")
+        self.assertEqual(len(upload), 1)
+        self.assertIn(str(self.assets / "Mference-0.2.1.zip"), upload[0])
+        self.assertNotIn("also has", result.stdout + result.stderr)
+
+    def test_a_published_sparkle_zip_is_never_replaced(self):
+        # The live appcast signs the zip already published; new bytes under
+        # the same name would fail every installed copy's update.
+        (self.assets / "Mference-0.2.1.zip").write_bytes(b"a rebuilt zip")
+        result, calls = self.run_publish({
+            "release": {"isDraft": False, "isPrerelease": False,
+                        "assets": [{"name": "Mference.dmg"}, {"name": "Mference.dmg.sha256"},
+                                   {"name": "Mference-0.2.1.zip"}]},
+            "commits": {"v0.2.1": HEAD, HEAD: HEAD},
+        })
+        self.assertEqual(result.returncode, 0, result.stderr)
+        upload = self.find(calls, "release", "upload", "v0.2.1")
+        self.assertEqual(len(upload), 1)
+        self.assertTrue(any(a.endswith("/Mference.dmg") for a in upload[0]))
+        self.assertFalse(any(a.endswith(".zip") for a in upload[0]), upload[0])
+        self.assertIn("kept the published Mference-0.2.1.zip", result.stdout + result.stderr)
+
+    def test_a_failed_zip_lookup_on_a_published_release_uploads_nothing(self):
+        # Fails closed: a rate limit must never let the signed zip be replaced.
+        (self.assets / "Mference-0.2.1.zip").write_bytes(b"a rebuilt zip")
+        result, calls = self.run_publish({
+            "release": {"isDraft": False, "isPrerelease": False},
+            "commits": {"v0.2.1": HEAD, HEAD: HEAD},
+            "assets_view_error": "HTTP 403: API rate limit exceeded",
+        })
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not list", result.stderr)
+        self.assert_nothing_changed(calls)
+
+    def test_an_old_sparkle_zip_is_reported_when_none_is_uploaded(self):
+        # A DMG rebuilt without its zip leaves the old build's zip attached.
+        result, _ = self.run_publish({
+            "release": {"isDraft": False, "isPrerelease": False,
+                        "assets": [{"name": "Mference.dmg"}, {"name": "Mference.dmg.sha256"},
+                                   {"name": "Mference-0.2.1.zip"}]},
+            "commits": {"v0.2.1": HEAD, HEAD: HEAD},
+        })
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("also has Mference-0.2.1.zip attached", result.stdout + result.stderr)
+
+    def test_without_a_sparkle_zip_only_the_dmg_is_uploaded(self):
+        result, calls = self.run_publish({"commits": {HEAD: HEAD}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        upload = self.find(calls, "release", "upload", "v0.2.1")
+        self.assertEqual(len(upload), 1)
+        self.assertFalse(any(a.endswith(".zip") for a in upload[0]), upload[0])
 
     def test_published_release_on_the_built_commit_has_no_warning(self):
         result, calls = self.run_publish({

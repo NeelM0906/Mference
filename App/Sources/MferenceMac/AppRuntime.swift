@@ -56,9 +56,18 @@ final class AppRuntime {
         let engine = services.engine
         let voice = voice
         let find = services.find
+        let updates = services.updates
+        // A chat answer is "generating" from send to finish, tool calls
+        // included; the engine is idle while a web or file tool runs.
+        let chatModel = chat
+        updates.addActivity { [weak chatModel] in chatModel?.isGenerating == true ? [.generating] : [] }
         // Spec 6.1: voice (dictation, the speech service, the meeting's save),
-        // then web, then Find, then the engine.
+        // then web, then Find, then the engine; a waiting update relaunch is
+        // dropped before all of them.
         shutdownSteps = [
+            // First: a relaunch waiting for an update is dropped, so the
+            // steps below stopping work never set it off mid-quit.
+            { updates.shutdown() },
             // Dictation's last phrase, then the speech service's quick
             // shutdown (meetings finish at the next launch), then the meeting
             // session saves: all inside the quit deadline.

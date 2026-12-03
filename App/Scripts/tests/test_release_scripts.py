@@ -155,6 +155,147 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertIn("not 999.0.0", result.stderr)
 
 
+class ReleaseSparkleTests(unittest.TestCase):
+    """The Sparkle half of release.sh: flags and the appcast step's guards."""
+
+    def channel(self, *args):
+        result = run(RELEASE, *args, env={"MFERENCE_RELEASE_PRINT_CHANNEL": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def test_stable_releases_roll_out_in_phases(self):
+        self.assertEqual(self.channel("0.3.0"), "[--phased-rollout-interval][86400]")
+
+    def test_prereleases_go_to_the_beta_channel(self):
+        self.assertEqual(self.channel("0.3.0-beta.1"), "[--channel][beta]")
+
+    def test_critical_skips_the_phases_for_every_older_version(self):
+        # An empty argument, not two quote characters.
+        self.assertEqual(self.channel("0.3.1", "--critical"), "[--critical-update-version][]")
+
+    def test_help_names_the_appcast_steps(self):
+        result = run(RELEASE, "--help")
+        self.assertIn("--install-appcast", result.stdout)
+        self.assertIn("generate_keys", result.stdout)
+        self.assertIn("Mference-<version>.zip", result.stdout)
+
+    def test_critical_is_refused_for_a_prerelease(self):
+        # A critical item has no channel: a beta would reach every copy.
+        result = run(RELEASE, "0.3.0-beta.1", "--critical", env={"MFERENCE_RELEASE_PRINT_CHANNEL": "1"})
+        self.assertEqual(result.returncode, 64)
+        self.assertIn("--critical is for stable versions", result.stderr)
+
+    def test_install_appcast_needs_a_built_release(self):
+        version = plist_version()
+        out = APP_DIR / "build" / "release" / version / "appcast.xml"
+        if out.exists():
+            self.skipTest("a release of this version is built here")
+        result = run(RELEASE, version, "--install-appcast")
+        self.assertEqual(result.returncode, 66)
+        self.assertIn("build the release first", result.stderr)
+
+    def test_script_refuses_an_unsigned_appcast_item(self):
+        text = RELEASE.read_text()
+        self.assertIn('sparkle:edSignature="', text)
+        self.assertIn("--maximum-deltas 0", text)
+
+
+class InfoPlistSparkleTests(unittest.TestCase):
+    def info(self):
+        with open(APP_DIR / "Resources" / "Info.plist", "rb") as handle:
+            return plistlib.load(handle)
+
+    def test_feed_and_quiet_defaults(self):
+        info = self.info()
+        self.assertEqual(info["SUFeedURL"], "https://neelm0906.github.io/Mference/appcast.xml")
+        self.assertIs(info["SUEnableAutomaticChecks"], False)
+        self.assertIs(info["SUEnableSystemProfiling"], False)
+        self.assertIs(info["SUAutomaticallyUpdate"], False)
+        self.assertIs(info["SUVerifyUpdateBeforeExtraction"], True)
+        self.assertRegex(info["CFBundleVersion"], r"^[0-9]+$")
+
+    def test_public_ed_key_is_an_ed25519_key(self):
+        # Without it every update is refused; 32 bytes, base64.
+        import base64
+        key = self.info()["SUPublicEDKey"]
+        self.assertEqual(len(base64.b64decode(key, validate=True)), 32)
+
+
+class InstallAppcastTests(unittest.TestCase):
+    """--install-appcast in a throwaway repository with a fake curl serving
+    the "hosted" zip: nothing reaches GitHub."""
+
+    def setUp(self):
+        import hashlib
+        import shutil
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp(prefix="mference-appcast-test."))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        root = self.tmp / "repo"
+        (root / "App" / "Scripts").mkdir(parents=True)
+        shutil.copy(RELEASE, root / "App" / "Scripts" / "release.sh")
+        (root / "App" / "Resources").mkdir()
+        shutil.copy(APP_DIR / "Resources" / "Info.plist", root / "App" / "Resources" / "Info.plist")
+        (root / "site").mkdir()
+        self.site = root / "site" / "appcast.xml"
+        self.site.write_text("<rss><channel></channel></rss>\n")
+        self.version = plist_version()
+        out = root / "App" / "build" / "release" / self.version
+        out.mkdir(parents=True)
+        zip_url = f"https://github.com/NeelM0906/Mference/releases/download/v{self.version}/Mference-{self.version}.zip"
+        self.new_feed = f'<rss><channel><item><enclosure url="{zip_url}" sparkle:edSignature="x"/></item></channel></rss>\n'
+        (out / "appcast.xml").write_text(self.new_feed)
+        built_zip = b"the zip this build signed"
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        (out / "RELEASE.txt").write_text(
+            f"fresh_build=1\nsparkle_zip_sha256={sha(built_zip)}\nsite_appcast_sha256={sha(self.site.read_bytes())}\n")
+        self.release_txt = out / "RELEASE.txt"
+        self.hosted = self.tmp / "hosted.zip"
+        self.hosted.write_bytes(built_zip)
+        self.script = root / "App" / "Scripts" / "release.sh"
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "curl").write_text(
+            '#!/bin/sh\nout=""\nwhile [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; *) shift ;; esac; done\n'
+            f'[ -z "$out" ] || [ "$out" = /dev/null ] || cat "{self.hosted}" > "$out"\nprintf 200\n')
+        (bin_dir / "curl").chmod(0o755)
+        self.path = f"{bin_dir}:{os.environ['PATH']}"
+
+    def install(self):
+        return subprocess.run(["/bin/bash", str(self.script), self.version, "--install-appcast"],
+                              env=dict(os.environ, PATH=self.path), capture_output=True, text=True, timeout=60)
+
+    def test_matching_zip_and_unchanged_feed_install_the_appcast(self):
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.site.read_text(), self.new_feed)
+
+    def test_a_hosted_zip_from_another_build_is_refused(self):
+        self.hosted.write_bytes(b"a zip from an earlier --publish")
+        old = self.site.read_text()
+        result = self.install()
+        self.assertEqual(result.returncode, 65)
+        self.assertIn("is not the one this appcast signs", result.stderr)
+        self.assertEqual(self.site.read_text(), old)
+
+    def test_a_no_build_release_never_reaches_installed_copies(self):
+        # --no-build packages whatever binary .build holds, from any commit.
+        self.release_txt.write_text(self.release_txt.read_text().replace("fresh_build=1", "fresh_build=0"))
+        old = self.site.read_text()
+        result = self.install()
+        self.assertEqual(result.returncode, 65)
+        self.assertIn("--no-build", result.stderr)
+        self.assertEqual(self.site.read_text(), old)
+
+    def test_a_feed_changed_since_the_build_is_not_overwritten(self):
+        pulled = "<rss><channel><!-- 0.3.0 pulled --></channel></rss>\n"
+        self.site.write_text(pulled)
+        result = self.install()
+        self.assertEqual(result.returncode, 65)
+        self.assertIn("site/appcast.xml changed since", result.stderr)
+        self.assertEqual(self.site.read_text(), pulled)
+
+
 class ReleaseBuildTests(unittest.TestCase):
     """release.sh in a throwaway repository with a fake bundle.sh, codesign,
     security and xcrun: nothing is built, signed or sent to Apple."""
@@ -171,7 +312,24 @@ class ReleaseBuildTests(unittest.TestCase):
         (self.root / "App" / "Resources").mkdir()
         shutil.copy(APP_DIR / "Resources" / "Info.plist", self.root / "App" / "Resources" / "Info.plist")
         (self.root / "NOTES").write_text("one\n")
-        (self.root / ".gitignore").write_text("App/build/\n")
+        (self.root / ".gitignore").write_text("App/build/\nApp/.build/\n")
+        # Sparkle's tools, as `swift package resolve` leaves them; the
+        # keychain's key is the one the fixture's Info.plist carries.
+        self.sparkle_key = "A" * 43 + "="
+        subprocess.run(["/usr/libexec/PlistBuddy", "-c", "Delete :SUPublicEDKey",
+                        str(self.root / "App/Resources/Info.plist")], capture_output=True)
+        subprocess.run(["/usr/libexec/PlistBuddy", "-c", f"Add :SUPublicEDKey string {self.sparkle_key}",
+                        str(self.root / "App/Resources/Info.plist")], check=True)
+        sparkle_bin = self.root / "App/.build/artifacts/sparkle/Sparkle/bin"
+        sparkle_bin.mkdir(parents=True)
+        self.keychain_key = sparkle_bin / "keychain_key"
+        self.keychain_key.write_text(self.sparkle_key + "\n")
+        for name, text in {
+            "generate_keys": f'#!/bin/sh\n[ "$1" = -p ] && cat "{self.keychain_key}"\n',
+            "generate_appcast": "#!/bin/sh\nexit 1\n",
+        }.items():
+            (sparkle_bin / name).write_text(text)
+            (sparkle_bin / name).chmod(0o755)
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         self.xcrun_log = self.tmp / "xcrun.log"
@@ -222,6 +380,14 @@ cp "$app_dir/Resources/Info.plist" "$app_dir/build/Mference.app/Contents/Info.pl
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("changed during the build", result.stderr)
         self.assertNotIn("submit", self.xcrun_log.read_text())
+
+    def test_a_key_other_than_the_keychains_stops_before_building(self):
+        self.commit_fixture("#!/bin/bash\nset -eu\n" + self.MAKE_APP)
+        self.keychain_key.write_text("B" * 43 + "=\n")
+        result = self.run_release()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("installed copies would refuse this update", result.stderr)
+        self.assertFalse((self.root / "App/build/Mference.app").exists())
 
 
 class BundleDeveloperIDTests(unittest.TestCase):

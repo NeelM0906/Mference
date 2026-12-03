@@ -1,5 +1,6 @@
 import Foundation
 import MferenceAppCore
+import MferenceEngine
 @testable import MferenceAppUI
 @testable import MferenceMac
 import Testing
@@ -20,6 +21,33 @@ import Testing
         #expect(ObjectIdentifier(chatEngine) == ObjectIdentifier(servicesEngine))
         #expect(runtime.screenModels.library != nil && runtime.screenModels.memory != nil
                 && runtime.screenModels.settings != nil)
+    }
+
+    /// Quitting while an update's relaunch waits for an answer: the quit
+    /// steps stop the answer, and that must not set the relaunch off.
+    @MainActor
+    @Test func quitDropsAWaitingUpdateRelaunch() async throws {
+        let reached = FakeEngineLatch()
+        let gate = FakeEngineLatch()
+        let script = FakeEngineScript(events: [.content("a"), .content("b")], holdAfterEvents: 1,
+                                      holdReached: reached, holdGate: gate)
+        let services = AppServices.preview(scripts: [AppModel.quick.modelID: script], updater: FakeUpdaterDriver())
+        let runtime = AppRuntime(services: services, web: WebAnswers(settings: services.settings, runtime: nil, legacyStore: InMemorySettingsStore()))
+        let engine = services.engine
+        let answer = Task {
+            for try await _ in engine.generate(model: .quick, turns: [ChatTurn(role: .user, content: "hi")],
+                                               options: GenerationOptions()) {}
+        }
+        try await reached.wait()
+        var installed = false
+        #expect(services.updates.updaterShouldPostponeRelaunch(version: "0.3.1") { installed = true })
+
+        await runtime.shutdown()
+        gate.open()
+        _ = try? await answer.value
+        services.updates.recheckPendingInstall()
+        services.updates.installNow()
+        #expect(!installed && services.updates.pendingInstall == nil)
     }
 
     /// The app target builds its engine only through `AppServices.live()`.

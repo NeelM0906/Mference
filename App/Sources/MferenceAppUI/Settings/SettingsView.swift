@@ -8,7 +8,7 @@ import SwiftUI
 /// payments, other mail providers, iPhone) are shown as "Later".
 public struct SettingsView: View {
     public enum Pane: String, CaseIterable, Identifiable, Hashable, Comparable, Sendable {
-        case models, find, memory, privacy, connections, speech, shortcuts, iPhone
+        case models, find, memory, privacy, connections, speech, shortcuts, updates, iPhone
 
         public var id: String { rawValue }
 
@@ -26,6 +26,7 @@ public struct SettingsView: View {
             case .connections: "Connections"
             case .speech: "Speech"
             case .shortcuts: "Shortcuts"
+            case .updates: "Updates"
             case .iPhone: "iPhone"
             }
         }
@@ -34,6 +35,8 @@ public struct SettingsView: View {
     let library: (any ModelLibraryModel)?
     let memory: (any MemoryListModel)?
     let settings: (any AppSettingsModel)?
+    /// Settings › Updates; nil shows the pane's "not available" state.
+    let updates: (any UpdateServicing)?
 
     @State var showsLibrary: Bool
     @State private var position: ScrollPosition
@@ -51,10 +54,12 @@ public struct SettingsView: View {
 
     /// A nil input shows that section's honest "not available yet" state.
     public init(library: (any ModelLibraryModel)? = nil, memory: (any MemoryListModel)? = nil,
-                settings: (any AppSettingsModel)? = nil, pane: Pane = .models, showsLibrary: Bool = false) {
+                settings: (any AppSettingsModel)? = nil, updates: (any UpdateServicing)? = nil,
+                pane: Pane = .models, showsLibrary: Bool = false) {
         self.library = library
         self.memory = memory
         self.settings = settings
+        self.updates = updates
         _position = State(initialValue: ScrollPosition(id: pane, anchor: .top))
         initialPane = pane
         _showsLibrary = State(initialValue: showsLibrary)
@@ -207,6 +212,7 @@ public struct SettingsView: View {
             if first <= .connections { connectionsSection.id(Pane.connections) }
             if first <= .speech { speechSection.id(Pane.speech) }
             if first <= .shortcuts { shortcutsSection.id(Pane.shortcuts) }
+            if first <= .updates { updatesSection.id(Pane.updates) }
             iPhoneSection.id(Pane.iPhone)
         }
         .scrollTargetLayout()
@@ -419,7 +425,7 @@ public struct SettingsView: View {
     // MARK: Privacy
 
     private var privacySection: some View {
-        section("Privacy", "No account and no usage reporting. Runs on this Mac. Nothing leaves it except web searches you turn on and model downloads.") {
+        section("Privacy", "No account and no usage reporting. Runs on this Mac. Nothing leaves it except web searches and update checks you turn on, and model downloads.") {
             MFCard {
                 MFListRow("Web search through SearXNG",
                           subtitle: offline
@@ -428,7 +434,7 @@ public struct SettingsView: View {
                     settingToggle("Web search through SearXNG", .webSearchEnabled)
                 }
                 MFListRow("Offline mode",
-                          subtitle: "Turns off web search and every model download. Chat, scanning and Find keep working with what's on this Mac. Apple Mail and Calendar keep syncing on their own.") {
+                          subtitle: "Turns off web search, update checks and every model download. Chat, scanning and Find keep working with what's on this Mac. Apple Mail and Calendar keep syncing on their own.") {
                     settingToggle("Offline mode", .offlineMode)
                 }
                 MFListRow("Block remote images and trackers in mail",
@@ -558,6 +564,85 @@ public struct SettingsView: View {
                 }
                 MFListRow("Search") { MFKeycap("⌘K") }
             }
+        }
+    }
+
+    // MARK: Updates
+
+    /// Settings › Updates (App/docs/UPDATES.md section 2): the person's
+    /// choices, Check Now, the last check, a waiting update, and what a check
+    /// sends.
+    private var updatesSection: some View {
+        section("Updates", "Signed releases of Mference update themselves. You choose when it checks.") {
+            MFCard {
+                if let updates {
+                    if case .unavailable(let reason) = updates.status {
+                        MFListRow("Updates", subtitle: reason) {
+                            MFBadge(.custom("Not available", .neutral))
+                        }
+                    } else {
+                        updateRows(updates)
+                    }
+                    MFListRow("What a check sends", subtitle: UpdatePrivacy.note)
+                } else {
+                    MFListRow("Updates", subtitle: "Not available in this build yet.")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func updateRows(_ updates: any UpdateServicing) -> some View {
+        MFListRow("Check for updates automatically",
+                  subtitle: "Once a day, never while offline mode is on.") {
+            Toggle("Check for updates automatically", isOn: Binding(
+                get: { updates.automaticallyChecks }, set: { updates.automaticallyChecks = $0 }))
+                .toggleStyle(.mf)
+        }
+        MFListRow("Download updates automatically",
+                  subtitle: "A new version downloads in the background and installs when you quit Mference. When off, Mference asks first.") {
+            Toggle("Download updates automatically", isOn: Binding(
+                get: { updates.automaticallyChecks && updates.automaticallyDownloads },
+                set: { updates.automaticallyDownloads = $0 }))
+                .toggleStyle(.mf)
+                .disabled(!updates.automaticallyChecks)
+        }
+        MFListRow("Beta versions",
+                  subtitle: "Also offer versions before their release. They may have rough edges.") {
+            Toggle("Beta versions", isOn: Binding(
+                get: { updates.includesBetaUpdates }, set: { updates.includesBetaUpdates = $0 }))
+                .toggleStyle(.mf)
+        }
+        if let pending = updates.pendingInstall {
+            MFListRow("Update ready", subtitle: pending.message) {
+                if !pending.installsAtQuit && !pending.noticeDismissed {
+                    Button("Later") { updates.installLater() }
+                        .buttonStyle(.mfSecondary)
+                }
+                Button("Install Now") { updates.installNow() }
+                    .buttonStyle(.mfPrimary)
+                    .accessibilityLabel("Install Mference \(pending.version) now")
+            }
+        }
+        MFListRow("Check now", subtitle: Self.updateStatusLine(updates)) {
+            Button("Check Now") { updates.checkNow() }
+                .buttonStyle(.mfSecondary)
+                .disabled(updates.checkBlockedReason != nil || updates.status == .checking)
+                .help(updates.checkBlockedReason ?? "Check for a new version of Mference")
+        }
+    }
+
+    /// The Check Now row's line: why it cannot run, else the last result.
+    static func updateStatusLine(_ updates: any UpdateServicing) -> String {
+        if let reason = updates.checkBlockedReason { return reason }
+        let last = updates.lastCheck.map { "Last checked \($0.formatted(.relative(presentation: .named)))." }
+            ?? "Not checked yet."
+        switch updates.status {
+        case .checking: return "Checking…"
+        case .upToDate: return "You have the newest version. " + last
+        case .available(let version): return "Mference \(version) is available."
+        case .failed(let message): return message
+        case .idle, .unavailable: return last
         }
     }
 

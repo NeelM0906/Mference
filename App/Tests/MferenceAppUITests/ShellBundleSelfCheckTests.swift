@@ -53,4 +53,33 @@ import Testing
         #expect(failures.count == 2)
         #expect(failures.allSatisfy { $0.contains("does not load") })
     }
+
+    /// Lays out `<root>/Contents/Frameworks/<name>.framework` with an Info.plist, unsigned.
+    static func makeFramework(_ name: String, in app: URL) throws {
+        let resources = app.appendingPathComponent("Contents/Frameworks/\(name).framework/Versions/B/Resources")
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        let info: [String: Any] = ["CFBundleIdentifier": "test.\(name)", "CFBundlePackageType": "FMWK"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: resources.appendingPathComponent("Info.plist"))
+        let framework = resources.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        try FileManager.default.createSymbolicLink(atPath: framework.appendingPathComponent("Versions/Current").path,
+                                                   withDestinationPath: "B")
+        try FileManager.default.createSymbolicLink(atPath: framework.appendingPathComponent("Resources").path,
+                                                   withDestinationPath: "Versions/Current/Resources")
+    }
+
+    @Test func missingSparkleIsReported() throws {
+        let root = try Self.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let failures = BundleSelfCheck.runFrameworks(bundleURL: root)
+        #expect(failures == ["Sparkle.framework is missing from Contents/Frameworks"])
+    }
+
+    @Test func unsignedSparkleIsReported() throws {
+        let root = try Self.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Self.makeFramework("Sparkle", in: root)
+        let failures = BundleSelfCheck.runFrameworks(bundleURL: root)
+        #expect(failures == ["Sparkle.framework is not validly signed"])
+    }
 }

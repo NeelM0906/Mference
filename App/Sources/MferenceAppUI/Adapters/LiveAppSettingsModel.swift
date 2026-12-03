@@ -227,6 +227,7 @@ extension ScreenModels {
                                            downloads: services.downloads),
             memory: LiveMemoryListModel(store: MemoryStore(context: services.modelContainer.mainContext)),
             settings: LiveAppSettingsModel(settings: services.settings, connections: connections),
-            notes: NotesModel(services: services))
+            notes: NotesModel(services: services),
+            updates: services.updates)
     }
 }

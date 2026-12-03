@@ -56,6 +56,12 @@ public final class AppServices {
     /// Find: content search over the person's folders; nil only in tests
     /// that build `AppServices` by hand.
     public let find: FindService?
+    /// The app's own updates (App/docs/UPDATES.md): Sparkle in a signed
+    /// release, unavailable everywhere else. Its relaunch waits for an
+    /// answer, a recording or a model download.
+    public let updates: UpdateService
+    /// Whether a model download or install is moving bytes (for `updates`).
+    @ObservationIgnored private let transfers: ModelTransferActivity
     /// Set when the on-disk store could not be opened and the app runs on an
     /// in-memory store: nothing is saved this session. The UI says so.
     public let storeError: String?
@@ -78,6 +84,7 @@ public final class AppServices {
                 meetingWriter: (any MeetingNoteWriting)? = nil,
                 find: FindService? = nil,
                 appleChat: (any AppleChatModeling)? = nil,
+                updater: (any UpdaterDriving)? = nil,
                 storeError: String? = nil,
                 idleUnload: IdleUnloadControl? = nil) {
         self.engine = engine
@@ -111,7 +118,8 @@ public final class AppServices {
         }
         let speechPreferences = speechPreferences ?? SpeechPreferences(store: InMemorySettingsStore())
         self.speechPreferences = speechPreferences
-        dictation = DictationController(speech: speech, permissions: permissions, preferences: speechPreferences)
+        let dictation = DictationController(speech: speech, permissions: permissions, preferences: speechPreferences)
+        self.dictation = dictation
         // Meeting and file notes write through the one Notes store (its
         // context, its revision), so an open editor takes their writes in.
         let writer = meetingWriter ?? notes
@@ -131,11 +139,39 @@ public final class AppServices {
         self.summaries = summaries
         self.files = files
         self.find = find
+        // The relaunch of a downloaded update waits while any of these runs.
+        let transfers = ModelTransferActivity()
+        for manager in [downloads, imageDownloads].compactMap({ $0 }) {
+            transfers.watch { await manager.updates() }
+        }
+        if let installs { transfers.watch { await installs.updates() } }
+        self.transfers = transfers
+        let appleRouting = chatEngine as? AppleChatRouting
+        let appleJobs = apple?.assistant
+        let speechStatus = { [speech] in speech.status }
+        updates = UpdateService(driver: updater ?? UnavailableUpdaterDriver(), settings: settings,
+                                activity: { [weak meetings, weak dictation, weak find] in
+                                    var holds: [UpdateHold] = []
+                                    let status = engine.status
+                                    if status.isGenerating || status.queuedRequests > 0
+                                        || appleRouting?.isAnsweringWithApple == true
+                                        || appleJobs?.isRunningOnApple == true {
+                                        holds.append(.generating)
+                                    }
+                                    if meetings?.isActive == true || dictation?.isActive == true { holds.append(.recording) }
+                                    let speech = speechStatus()
+                                    if transfers.isActive || find?.isFetchingModel == true
+                                        || Self.isDownloading(speech.speech) || Self.isDownloading(speech.speakerLabels) {
+                                        holds.append(.installingModel)
+                                    }
+                                    return holds
+                                })
         self.settings = settings
         self.permissions = permissions
         self.modelContainer = modelContainer
         self.storeError = storeError
         self.idleUnload = idleUnload
+        updates.start()
         if let idleUnload {
             idleUnload.setDelay(settings.idleUnloadDelay)
             settings.onIdleUnloadChange = { idleUnload.setDelay($0) }
@@ -215,6 +251,7 @@ public final class AppServices {
                                                           permissions: permissions,
                                                           isOffline: { settings.offlineMode }),
                                    appleChat: FoundationChatModel(),
+                                   updater: SparkleUpdaterDriver(),
                                    storeError: storeError,
                                    idleUnload: idleUnload)
         // Close meetings and re-queue files the app quit in first; only then
@@ -256,6 +293,13 @@ public final class AppServices {
     /// Previews and tests: an in-memory store and settings, fake permissions,
     /// and the real `EngineService` over `FakeEngineBackend`s with `installed`
     /// discovered. Nothing touches the disk, the network, TCC or a model.
+    /// Updates are unavailable unless `updater` (a `FakeUpdaterDriver`) is given.
+    /// A speech package moving bytes (paused ones wait for Resume anyway).
+    nonisolated static func isDownloading(_ state: SpeechModelState) -> Bool {
+        if case .downloading = state { return true }
+        return false
+    }
+
     public static func preview(installed: [AppModel] = AppModel.engineModels,
                                scripts: [String: FakeEngineScript] = [:],
                                journal: FakeEngineJournal = FakeEngineJournal(),
@@ -264,7 +308,9 @@ public final class AppServices {
                                speech: any SpeechServicing = FakeSpeechService(),
                                seeing: [AppModel] = [],
                                idleUnload: IdleUnloadControl = IdleUnloadControl(delay: nil),
-                               physicalMemory: UInt64 = fakePhysicalMemory) -> AppServices {
+                               physicalMemory: UInt64 = fakePhysicalMemory,
+                               appleChat: (any AppleChatModeling)? = nil,
+                               updater: (any UpdaterDriving)? = nil) -> AppServices {
         let settings = settings ?? AppSettings(store: InMemorySettingsStore())
         let engine = fakeEngine(installed: installed, seeing: seeing, scripts: scripts, journal: journal,
                                 idleUnload: idleUnload, physicalMemory: physicalMemory)
@@ -291,6 +337,8 @@ public final class AppServices {
                            apple: AppleServices.preview(engine: engine, container: container),
                            speech: speech,
                            find: FindService.preview(settings: FindSettings(store: InMemorySettingsStore())),
+                           appleChat: appleChat,
+                           updater: updater,
                            idleUnload: idleUnload)
     }
 

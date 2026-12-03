@@ -69,7 +69,7 @@ struct MferenceMacApp: App {
         .defaultSize(MFLayout.defaultWindow)
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
-            ShellCommands(model: shell)
+            ShellCommands(model: shell, updates: delegate.runtime.services.updates)
             VoiceCommands(voice: delegate.runtime.voice, shell: shell)
         }
 

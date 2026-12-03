@@ -1,3 +1,4 @@
+import MferenceAppCore
 import Observation
 import SwiftUI
 
@@ -13,12 +14,17 @@ public final class ScreenModels {
     public var settings: (any AppSettingsModel)?
     /// The Notes screen (N1); nil shows Notes' starting state.
     public var notes: NotesModel?
+    /// The app's own updates: Settings › Updates, first run, the app menu.
+    /// Nil shows Updates as not available.
+    public var updates: (any UpdateServicing)?
 
     public init(library: (any ModelLibraryModel)? = nil, memory: (any MemoryListModel)? = nil,
-                settings: (any AppSettingsModel)? = nil, notes: NotesModel? = nil) {
+                settings: (any AppSettingsModel)? = nil, notes: NotesModel? = nil,
+                updates: (any UpdateServicing)? = nil) {
         self.library = library
         self.memory = memory
         self.settings = settings
         self.notes = notes
+        self.updates = updates
     }
 }

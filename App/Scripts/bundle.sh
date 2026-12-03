@@ -21,10 +21,23 @@
 #      Contents/Resources/AppIcon.icns         App/Resources/AppIcon.icns (the
 #                                              Dock icon and the in-app mark)
 #      Contents/Resources/SearXNG              App/Resources/SearXNG (see hook)
-# 3. Signs with App/Resources/Mference.entitlements (no App Sandbox),
-#    verifies the signature, and runs `Mference --verify-bundle`, which loads
-#    both engine resource bundles the way their `Bundle.module` accessors do
-#    and checks their files. The signing identity (P4, as changed 2026-11-19):
+#      Contents/Frameworks/Sparkle.framework   the in-app updater SwiftPM built
+#                                              next to the executable (pinned in
+#                                              Package.swift), without
+#                                              Downloader.xpc, which only
+#                                              sandboxed apps use; the executable
+#                                              gets the
+#                                              @executable_path/../Frameworks
+#                                              rpath
+#    Only --developer-id builds keep SUFeedURL in Info.plist: a build from
+#    source never offers to replace itself with a downloaded release.
+# 3. Signs inside out, never --deep: SearXNG's Mach-O files, then
+#    Sparkle.framework (Installer.xpc, Autoupdate, Updater.app, the
+#    framework), then the app with App/Resources/Mference.entitlements (no
+#    App Sandbox). Verifies the signature, and runs `Mference --verify-bundle`,
+#    which loads both engine resource bundles the way their `Bundle.module`
+#    accessors do and checks their files, and checks that Sparkle.framework
+#    is there, validly signed and by the app's team. The signing identity (P4, as changed 2026-11-19):
 #      - MFERENCE_SIGN_IDENTITY when set ("-" forces ad hoc);
 #      - else the first identity `security find-identity -p codesigning`
 #        lists whose name starts with "Mference Local Signing" (any case,
@@ -161,6 +174,10 @@ EXECUTABLE="$BIN_DIR/MferenceMac"
 for required in Mference_Mference Mference_LlamaCpp; do
     [[ -d "$BIN_DIR/$required.bundle" ]] || { echo "bundle.sh: $BIN_DIR/$required.bundle not found" >&2; exit 1; }
 done
+# The executable loads Sparkle at launch (@rpath/Sparkle.framework): no
+# bundle without it.
+SPARKLE_SRC="$BIN_DIR/Sparkle.framework"
+[[ -d "$SPARKLE_SRC" ]] || { echo "bundle.sh: $SPARKLE_SRC not found; build first" >&2; exit 1; }
 
 # SearXNG (U3): prepare.sh builds App/Resources/SearXNG/runtime from its
 # hash-verified cache only (--offline, also its default). It never downloads
@@ -187,6 +204,10 @@ mkdir -p "$STAGING/Contents/MacOS" "$STAGING/Contents/Resources"
 
 cp "$EXECUTABLE" "$STAGING/Contents/MacOS/Mference"
 cp "$RESOURCES_SRC/Info.plist" "$STAGING/Contents/Info.plist"
+# Update checks belong to signed releases only (see the header).
+if [[ "$developer_id" != 1 ]]; then
+    /usr/libexec/PlistBuddy -c 'Delete :SUFeedURL' "$STAGING/Contents/Info.plist" 2>/dev/null || true
+fi
 printf 'APPL????' > "$STAGING/Contents/PkgInfo"
 
 shopt -s nullglob
@@ -215,12 +236,36 @@ if [[ -d "$RESOURCES_SRC/SearXNG" ]]; then
     done < <(find "$STAGING/Contents/Resources/SearXNG" -type f -print0)
 fi
 
+# Sparkle (App/docs/UPDATES.md section 1): copied with its symlinks, then
+# signed inside out with the app's identity and flags (the hardened runtime
+# and a secure timestamp under --developer-id). Downloader.xpc is only for
+# sandboxed apps, and this app is not sandboxed.
+FRAMEWORKS="$STAGING/Contents/Frameworks"
+mkdir -p "$FRAMEWORKS"
+ditto --norsrc --noextattr "$SPARKLE_SRC" "$FRAMEWORKS/Sparkle.framework"
+SPARKLE="$FRAMEWORKS/Sparkle.framework"
+SPARKLE_VERSION="$SPARKLE/Versions/$(readlink "$SPARKLE/Versions/Current")"
+rm -rf "$SPARKLE_VERSION/XPCServices/Downloader.xpc"
+for nested in "$SPARKLE_VERSION/XPCServices/Installer.xpc" "$SPARKLE_VERSION/Autoupdate" "$SPARKLE_VERSION/Updater.app"; do
+    [[ -e "$nested" ]] || { echo "bundle.sh: $nested is missing from the Sparkle build" >&2; exit 1; }
+    codesign --force --sign "$SIGN_IDENTITY" "${SIGN_FLAGS[@]}" "$nested"
+done
+codesign --force --sign "$SIGN_IDENTITY" "${SIGN_FLAGS[@]}" "$SPARKLE"
+# SwiftPM links the executable with an @loader_path rpath only; in the app
+# the framework sits in Contents/Frameworks. (The app is signed again below.)
+if ! otool -l "$STAGING/Contents/MacOS/Mference" | grep -A2 LC_RPATH | grep -q '@executable_path/../Frameworks'; then
+    # (Its only output is the warning that the linker's signature is now stale.)
+    install_name_tool -add_rpath @executable_path/../Frameworks "$STAGING/Contents/MacOS/Mference" 2>/dev/null \
+        || { echo "bundle.sh: could not add the Frameworks rpath to the executable" >&2; exit 1; }
+fi
+
 # Extended attributes (quarantine, Finder info) break the seal.
 xattr -cr "$STAGING"
 codesign --force --sign "$SIGN_IDENTITY" "${SIGN_FLAGS[@]}" \
     --entitlements "$RESOURCES_SRC/Mference.entitlements" \
     "$STAGING"
 codesign --verify --strict --verbose=1 "$STAGING"
+codesign --verify --strict --verbose=1 "$SPARKLE"
 # The designated requirement TCC keys grants on: certificate-based with the
 # local identity, a cdhash when ad hoc.
 # (Ad hoc prints it as a comment: "# designated => cdhash ...".)

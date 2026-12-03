@@ -52,10 +52,15 @@ public struct RootView: View {
     }
 
     public var body: some View {
+        content.modifier(UpdateReadyNotice(updates: screenModels?.updates))
+    }
+
+    @ViewBuilder
+    private var content: some View {
         if showsOnboarding, let library = screenModels?.library {
             // The first-run window keeps its close and minimise buttons; the
             // left panel runs under them, as in the mockup.
-            OnboardingView(library: library) { model.completeOnboarding() }
+            OnboardingView(library: library, updates: screenModels?.updates) { model.completeOnboarding() }
                 .ignoresSafeArea(edges: .top)
                 .frame(minWidth: MFLayout.minimumWindow.width, minHeight: MFLayout.minimumWindow.height)
                 .toolbar(removing: .title)
@@ -162,7 +167,8 @@ struct SectionContent: View {
             case .scan: ScanView()
             case .settings:
                 SettingsView(library: screenModels?.library, memory: screenModels?.memory,
-                             settings: screenModels?.settings, pane: shell?.settingsPane ?? .models,
+                             settings: screenModels?.settings, updates: screenModels?.updates,
+                             pane: shell?.settingsPane ?? .models,
                              showsLibrary: shell?.settingsShowsLibrary ?? false)
             case .notes: NotesRootView()
             case .errands: ComingLaterView(section: section)
@@ -213,12 +219,20 @@ struct SectionContent: View {
 /// on ⌘, and search on ⌘K. They drive the same `ShellModel` as the pills.
 public struct ShellCommands: Commands {
     let model: ShellModel
+    let updates: (any UpdateServicing)?
 
-    public init(model: ShellModel) { self.model = model }
+    public init(model: ShellModel, updates: (any UpdateServicing)? = nil) {
+        self.model = model
+        self.updates = updates
+    }
 
     public var body: some Commands {
         CommandGroup(replacing: .appInfo) {
             Button("About Mference") { AboutPanel.show() }
+            if let updates {
+                Button("Check for Updates…") { Self.checkForUpdates(updates, shell: model) }
+                    .disabled(updates.status == .checking)
+            }
         }
         CommandGroup(replacing: .help) {
             Link("Mference Website", destination: MferenceLinks.website)
@@ -235,6 +249,43 @@ public struct ShellCommands: Commands {
             Divider()
             Button("Search…") { model.isSearchPresented = true }
                 .keyboardShortcut("k", modifiers: .command)
+        }
+    }
+}
+
+extension ShellCommands {
+    /// The app menu's "Check for Updates…": Sparkle's window shows the
+    /// result. When a check cannot run (offline mode, a copy built from
+    /// source), Settings › Updates opens and says why.
+    static func checkForUpdates(_ updates: any UpdateServicing, shell: ShellModel) {
+        if updates.checkBlockedReason != nil {
+            shell.openSettings(.updates)
+        } else {
+            updates.checkNow()
+        }
+    }
+}
+
+/// "Update ready": shown when Sparkle's relaunch waits for an answer, a
+/// recording or a model download (App/docs/UPDATES.md section 2). Install
+/// Now quits through the normal quit steps and reopens; Later hides the
+/// notice, and the relaunch still goes on when the work ends.
+struct UpdateReadyNotice: ViewModifier {
+    let updates: (any UpdateServicing)?
+
+    static func shows(_ updates: (any UpdateServicing)?) -> Bool {
+        guard let pending = updates?.pendingInstall else { return false }
+        return !pending.installsAtQuit && !pending.noticeDismissed
+    }
+
+    func body(content: Content) -> some View {
+        content.alert("Update ready",
+                      isPresented: Binding(get: { Self.shows(updates) }, set: { _ in }),
+                      presenting: updates?.pendingInstall) { pending in
+            Button("Install Now") { updates?.installNow() }
+            Button("Later", role: .cancel) { updates?.installLater() }
+        } message: { pending in
+            Text(pending.message + " Install Now quits and reopens Mference.")
         }
     }
 }
