@@ -438,11 +438,59 @@ import Testing
         #expect(installed && services.updates.pendingInstall == nil)
     }
 
+    /// A speech package download holds the relaunch: the person would have
+    /// to press Resume after it.
+    @Test func aSpeechDownloadHoldsTheRelaunch() {
+        let speech = FakeSpeechService()
+        speech.setStatus(SpeechStatus(speech: .downloading(progress: 0.3)))
+        let services = AppServices.preview(speech: speech, updater: FakeUpdaterDriver())
+        var installed = false
+        #expect(services.updates.updaterShouldPostponeRelaunch(version: "0.3.1") { installed = true })
+        #expect(services.updates.pendingInstall?.waitingFor == [.installingModel])
+        speech.setStatus(SpeechStatus(speech: .ready))
+        services.updates.recheckPendingInstall()
+        #expect(installed)
+    }
+
     @Test func servicesBuiltByHandDoNotUpdate() {
         let services = AppServices.preview()
         guard case .unavailable = services.updates.status else {
             Issue.record("a preview must never start an updater")
             return
         }
+    }
+}
+
+/// Apple's model also fills scans, titles meetings and suggests events from
+/// mail, outside the chat: `isRunningOnApple` covers each job, so an update
+/// relaunch waits for it (AppServices' hold).
+@Suite struct AppleModelActivityTests {
+    final class HoldingTextModel: AssistantTextModel, @unchecked Sendable {
+        private let lock = NSLock()
+        private var started = false
+        private var released = false
+        var hasStarted: Bool { lock.withLock { started } }
+        func release() { lock.withLock { released = true } }
+
+        var kind: AssistantModelKind { .appleOnDevice }
+        func availability() async -> AssistantAvailability { .available }
+        func complete(_ request: AssistantRequest) async throws -> String {
+            lock.withLock { started = true }
+            while !lock.withLock({ released }) { try await Task.sleep(for: .milliseconds(5)) }
+            return "A title"
+        }
+    }
+
+    @Test func aJobOnApplesModelIsCounted() async throws {
+        let model = HoldingTextModel()
+        let service = AppleModelService(primary: model, fallback: nil)
+        #expect(!service.isRunningOnApple)
+        let job = Task { try await service.title(for: "Notes from the planning meeting") }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !model.hasStarted, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(service.isRunningOnApple)
+        model.release()
+        _ = try await job.value
+        #expect(!service.isRunningOnApple)
     }
 }

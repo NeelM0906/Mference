@@ -56,9 +56,12 @@ reference; this page says how the pieces fit.
   and the next launch keeps the choice.
 - **Relaunch waits.** These hold the relaunch:
   - a chat answer, from send to finish (tool calls included), and any
-    other generation by the engine or by Apple's on-device model;
+    other generation by the engine;
+  - a job on Apple's on-device model: a chat answer, a scan's fields, a
+    meeting title, a mail's event;
   - a recording;
-  - a model download.
+  - a model download: chat and image models, native installs, speech
+    packages and Find's search models.
 
   "Update ready" offers Install Now or Later. Later only hides the notice.
   The service re-asks every 2 s and relaunches once nothing holds it.
@@ -166,8 +169,8 @@ All model-free:
   - the channel flags and the appcast guards;
   - `--install-appcast`: a matching zip, a zip from another build and a feed
     changed since the build;
-  - a published release's zip, which an upload never replaces (in
-    `test_install_script.py`);
+  - a published release's zip, which an upload never replaces, even when
+    listing the release fails (in `test_install_script.py`);
   - the Info.plist keys;
   - a key that does not match the keychain's, which stops the release before
     anything is built.

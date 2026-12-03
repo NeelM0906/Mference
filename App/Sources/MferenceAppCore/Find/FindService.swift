@@ -427,6 +427,10 @@ public final class FindService: ChatFilesProviding {
         }
     }
 
+    /// Whether a search model is downloading or being checked (an update's
+    /// relaunch waits for it).
+    public var isFetchingModel: Bool { Self.isFetching(modelState) || Self.isFetching(mediaModelState) }
+
     private static func isFetching(_ state: FindModelState) -> Bool {
         switch state {
         case .downloading, .verifying: true

@@ -147,16 +147,23 @@ public final class AppServices {
         if let installs { transfers.watch { await installs.updates() } }
         self.transfers = transfers
         let appleRouting = chatEngine as? AppleChatRouting
+        let appleJobs = apple?.assistant
+        let speechStatus = { [speech] in speech.status }
         updates = UpdateService(driver: updater ?? UnavailableUpdaterDriver(), settings: settings,
-                                activity: { [weak meetings, weak dictation] in
+                                activity: { [weak meetings, weak dictation, weak find] in
                                     var holds: [UpdateHold] = []
                                     let status = engine.status
                                     if status.isGenerating || status.queuedRequests > 0
-                                        || appleRouting?.isAnsweringWithApple == true {
+                                        || appleRouting?.isAnsweringWithApple == true
+                                        || appleJobs?.isRunningOnApple == true {
                                         holds.append(.generating)
                                     }
                                     if meetings?.isActive == true || dictation?.isActive == true { holds.append(.recording) }
-                                    if transfers.isActive { holds.append(.installingModel) }
+                                    let speech = speechStatus()
+                                    if transfers.isActive || find?.isFetchingModel == true
+                                        || Self.isDownloading(speech.speech) || Self.isDownloading(speech.speakerLabels) {
+                                        holds.append(.installingModel)
+                                    }
                                     return holds
                                 })
         self.settings = settings
@@ -287,6 +294,12 @@ public final class AppServices {
     /// and the real `EngineService` over `FakeEngineBackend`s with `installed`
     /// discovered. Nothing touches the disk, the network, TCC or a model.
     /// Updates are unavailable unless `updater` (a `FakeUpdaterDriver`) is given.
+    /// A speech package moving bytes (paused ones wait for Resume anyway).
+    nonisolated static func isDownloading(_ state: SpeechModelState) -> Bool {
+        if case .downloading = state { return true }
+        return false
+    }
+
     public static func preview(installed: [AppModel] = AppModel.engineModels,
                                scripts: [String: FakeEngineScript] = [:],
                                journal: FakeEngineJournal = FakeEngineJournal(),

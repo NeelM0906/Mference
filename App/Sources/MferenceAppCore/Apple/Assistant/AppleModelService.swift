@@ -58,13 +58,19 @@ public struct AppleModelService: AppleModelServicing {
     /// a change applies at once. Off skips `primary`; Quick still runs where
     /// a fallback is allowed.
     private let isPrimaryEnabled: @Sendable () async -> Bool
+    private let primaryJobs = ActiveCount()
 
     public init(primary: any AssistantTextModel, fallback: (any AssistantTextModel)?,
                 isPrimaryEnabled: @escaping @Sendable () async -> Bool = { true }) {
-        self.primary = primary
+        self.primary = CountedTextModel(base: primary, jobs: primaryJobs)
         self.fallback = fallback
         self.isPrimaryEnabled = isPrimaryEnabled
     }
+
+    /// Whether a job (a scan's fields, a meeting title, a mail's event) is on
+    /// Apple's model now. Quick's jobs show in the engine's status; these do
+    /// not, and an update's relaunch must wait for them too.
+    public var isRunningOnApple: Bool { primaryJobs.isActive }
 
     /// The production service over the app's engine. `useAppleModel` is the
     /// person's Settings switch for Apple's on-device model.
@@ -259,5 +265,19 @@ extension AppleModelServicing {
     public func sortMail(_ messages: [MailSortItem], into buckets: [MailSortBucket]) async throws
         -> AssistantResult<[String: String]> {
         try await sortMail(messages, into: buckets, allowFallback: true)
+    }
+}
+
+/// A text model whose answers are counted while they run.
+struct CountedTextModel: AssistantTextModel {
+    let base: any AssistantTextModel
+    let jobs: ActiveCount
+
+    var kind: AssistantModelKind { base.kind }
+    func availability() async -> AssistantAvailability { await base.availability() }
+    func complete(_ request: AssistantRequest) async throws -> String {
+        jobs.begin()
+        defer { jobs.end() }
+        return try await base.complete(request)
     }
 }

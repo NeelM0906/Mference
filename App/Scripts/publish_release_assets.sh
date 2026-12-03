@@ -145,10 +145,16 @@ else
     # The live appcast signs the zip already published: new bytes under its
     # name would fail every installed copy's update. The DMG is replaced;
     # the zip stays.
-    if [[ ${#extra_files[@]} -gt 0 ]] \
-        && gh release view "$tag" --repo "$REPO_SLUG" --json assets --jq '.assets[].name' | grep -qxF "$zip_name"; then
-        extra_files=()
-        kept_zip=1
+    # A failed lookup stops here: it must never pass for "no zip yet".
+    if [[ ${#extra_files[@]} -gt 0 ]]; then
+        published_assets="$(gh release view "$tag" --repo "$REPO_SLUG" --json assets --jq '.assets[].name' 2>"$work/assets.err")" || {
+            cat "$work/assets.err" >&2
+            refuse "could not list the files on $tag, so it cannot tell whether its Sparkle zip is published"
+        }
+        if grep -qxF "$zip_name" <<<"$published_assets"; then
+            extra_files=()
+            kept_zip=1
+        fi
     fi
 fi
 
