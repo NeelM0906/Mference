@@ -33,17 +33,26 @@ set -euo pipefail
 mference_work=""
 mference_staging=""
 
+# Whether something is mounted at $1. The mount table is read whole, not
+# piped, so an early exit cannot make a mounted image look unmounted; if it
+# cannot be read, the answer is yes, the safe one for the cleanup below.
+mference_mounted() {
+    local table
+    table="$(mount)" || return 0
+    [[ "$table" == *" on $1 ("* ]]
+}
+
 # Removes a half-copied new app, unmounts the disk image, then removes the
 # work folder, but never while the image is still mounted inside it.
 mference_cleanup() {
     if [[ -n "$mference_staging" ]]; then rm -rf "$mference_staging"; fi
     [[ -n "$mference_work" ]] || return 0
     local mnt="$mference_work/mnt"
-    if mount | grep -qF " on $mnt ("; then
+    if mference_mounted "$mnt"; then
         hdiutil detach -quiet "$mnt" >/dev/null 2>&1 \
             || hdiutil detach -quiet -force "$mnt" >/dev/null 2>&1 || true
     fi
-    if mount | grep -qF " on $mnt ("; then
+    if mference_mounted "$mnt"; then
         printf 'mference: could not unmount %s; eject it in Finder, then delete %s\n' "$mnt" "$mference_work" >&2
         return 0
     fi
@@ -95,6 +104,9 @@ main() {
     mkdir -p "$dest"
     [[ -w "$dest" ]] || fail "cannot write to $dest."
     local target="$dest/$app_name"
+    if [[ -z "${MFERENCE_INSTALL_DIR:-}" && "$dest" != "/Applications" && -e "/Applications/$app_name" ]]; then
+        say "note: /Applications/$app_name is not writable for you and stays as it is; open the copy in $dest, or ask an administrator to remove the old one"
+    fi
     if pgrep -f "$target/Contents/MacOS/" >/dev/null 2>&1; then
         fail "Mference is running from $target. Quit it (⌘Q) and run this again."
     fi
@@ -132,14 +144,19 @@ main() {
     ditto "$work/mnt/$app_name" "$mference_staging" \
         || fail "could not copy $app_name to $dest; nothing was installed."
     hdiutil detach -quiet "$work/mnt" >/dev/null 2>&1 || true
+    # From here the staged copy is kept on every exit: once the old copy is
+    # in the Trash, it is the only one.
+    local staged="$mference_staging"
+    mference_staging=""
     if [[ -e "$target" ]]; then
-        mference_trash "$target" \
-            || fail "could not move the old $target to the Trash; it is still installed, and nothing changed."
+        if ! mference_trash "$target"; then
+            rm -rf "$staged"
+            fail "could not move the old $target to the Trash; it is still installed, and nothing changed."
+        fi
         say "moved the old copy to the Trash"
     fi
-    mv "$mference_staging" "$target" \
-        || fail "could not move the new copy into $target; the old copy is in the Trash."
-    mference_staging=""
+    mv "$staged" "$target" \
+        || fail "could not move the new copy into place; it is at $staged: rename it to $target."
 
     local version
     version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$target/Contents/Info.plist" 2>/dev/null || echo unknown)"

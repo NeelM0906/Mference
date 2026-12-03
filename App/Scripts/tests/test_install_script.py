@@ -12,6 +12,8 @@ with:
     python3 App/Scripts/tests/test_install_script.py
 """
 
+from __future__ import annotations
+
 import hashlib
 import json
 import os
@@ -223,8 +225,10 @@ class ReleaseUnsignedArgumentTests(unittest.TestCase):
 PUBLISH = REPO / "App" / "Scripts" / "publish_release_assets.sh"
 
 # A stand-in for the GitHub CLI. It logs each call as one JSON line and
-# answers from state.json: "release" (absent = no release) with isDraft and
-# isPrerelease, and "commits", the SHAs GitHub knows, by name or SHA.
+# answers from state.json: "release" (absent = no release) with isDraft,
+# isPrerelease, targetCommitish and assets; "view_error", a failure of
+# `release view` other than a missing release; and "commits", the SHAs GitHub
+# knows, by tag name or SHA. Like GitHub, a draft has no tag in "commits".
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
 state_dir = os.environ["FAKE_GH_STATE"]
@@ -235,12 +239,19 @@ state = json.load(open(os.path.join(state_dir, "state.json")))
 def jq(value, args):
     if "--jq" in args:
         key = args[args.index("--jq") + 1].lstrip(".")
+        if key == "assets[].name":
+            for asset in value.get("assets", []):
+                print(asset["name"])
+            return
         value = value[key]
     print(json.dumps(value) if not isinstance(value, str) else value)
 if args[:2] == ["release", "view"]:
+    if "view_error" in state:
+        print(state["view_error"], file=sys.stderr); sys.exit(1)
     if "release" not in state:
         print("release not found", file=sys.stderr); sys.exit(1)
-    jq(state["release"], args); sys.exit(0)
+    release = {"targetCommitish": "main", "assets": [], **state["release"]}
+    jq(release, args); sys.exit(0)
 if args[0] == "api" and args[1].startswith("repos/"):
     ref = args[1].rsplit("/", 1)[1]
     if ref not in state.get("commits", {}):
@@ -285,10 +296,23 @@ class PublishReleaseAssetsTests(unittest.TestCase):
     def find(calls: list, *prefix: str) -> list:
         return [c for c in calls if c[:len(prefix)] == list(prefix)]
 
-    def test_existing_release_gets_new_notes_and_reports_why_links_would_404(self):
+    def assert_nothing_changed(self, calls: list) -> None:
+        for verb in ("create", "upload", "edit"):
+            self.assertEqual(self.find(calls, "release", verb), [], verb)
+
+    def test_published_release_on_another_commit_is_refused_before_upload(self):
         result, calls = self.run_publish({
             "release": {"isDraft": False, "isPrerelease": True},
             "commits": {"v0.2.1": OTHER, HEAD: HEAD},
+        })
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(OTHER[:12], result.stderr)
+        self.assert_nothing_changed(calls)
+
+    def test_published_prerelease_on_the_built_commit_gets_new_files_and_a_warning(self):
+        result, calls = self.run_publish({
+            "release": {"isDraft": False, "isPrerelease": True},
+            "commits": {"v0.2.1": HEAD, HEAD: HEAD},
         })
         self.assertEqual(result.returncode, 0, result.stderr)
         upload = self.find(calls, "release", "upload", "v0.2.1")
@@ -303,18 +327,63 @@ class PublishReleaseAssetsTests(unittest.TestCase):
         out = result.stdout + result.stderr
         self.assertIn("pre-release", out)
         self.assertIn("releases/latest", out)
-        self.assertIn(OTHER[:12], out)
         self.assertEqual(self.find(calls, "release", "create"), [])
 
-    def test_existing_draft_is_reported_and_stays_a_draft(self):
+    def test_published_release_on_the_built_commit_has_no_warning(self):
         result, calls = self.run_publish({
-            "release": {"isDraft": True, "isPrerelease": False},
+            "release": {"isDraft": False, "isPrerelease": False,
+                        "assets": [{"name": "Mference.dmg"}, {"name": "Mference.dmg.sha256"}]},
             "commits": {"v0.2.1": HEAD, HEAD: HEAD},
         })
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("draft", result.stdout + result.stderr)
+        self.assertNotIn("WARNING", result.stdout + result.stderr)
+        self.assertEqual(len(self.find(calls, "release", "upload", "v0.2.1")), 1)
+
+    def test_other_assets_on_the_release_are_reported(self):
+        result, _ = self.run_publish({
+            "release": {"isDraft": False, "isPrerelease": False,
+                        "assets": [{"name": "Mference.dmg"}, {"name": "Mference.zip"}]},
+            "commits": {"v0.2.1": HEAD, HEAD: HEAD},
+        })
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Mference.zip", result.stdout + result.stderr)
+
+    def test_draft_is_moved_to_the_built_commit_and_stays_a_draft(self):
+        # GitHub makes no tag for a draft, so "commits" has none.
+        result, calls = self.run_publish({
+            "release": {"isDraft": True, "isPrerelease": False, "targetCommitish": OTHER},
+            "commits": {HEAD: HEAD},
+        })
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = result.stdout + result.stderr
+        self.assertIn("draft", out)
+        self.assertNotIn("unknown", out)
+        edit = self.find(calls, "release", "edit", "v0.2.1")
+        self.assertEqual(len(edit), 1)
+        self.assertEqual(edit[0][edit[0].index("--target") + 1], HEAD)
         for call in calls:
             self.assertNotIn("--draft=false", call)
+
+    def test_draft_needs_the_commit_on_github(self):
+        result, calls = self.run_publish({
+            "release": {"isDraft": True, "isPrerelease": False, "targetCommitish": OTHER},
+            "commits": {},
+        })
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("push", result.stderr)
+        self.assert_nothing_changed(calls)
+
+    def test_unreadable_release_is_not_taken_for_a_missing_one(self):
+        result, calls = self.run_publish({"view_error": "HTTP 401: Bad credentials", "commits": {HEAD: HEAD}})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("401", result.stderr)
+        self.assert_nothing_changed(calls)
+
+    def test_new_release_refuses_a_tag_already_on_another_commit(self):
+        result, calls = self.run_publish({"commits": {"v0.2.1": OTHER, HEAD: HEAD}})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(OTHER[:12], result.stderr)
+        self.assert_nothing_changed(calls)
 
     def test_new_release_needs_the_commit_on_github(self):
         result, calls = self.run_publish({"commits": {}})
