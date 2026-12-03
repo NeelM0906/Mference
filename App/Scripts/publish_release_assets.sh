@@ -6,7 +6,9 @@
 #   <version>  the release is v<version>
 #   <commit>   the full SHA the files in <dir> were built from
 #   <dir>      holds Mference.dmg, Mference.dmg.sha256 and RELEASE_NOTES.md
-#              (App/Scripts/release_unsigned.sh writes them and calls this)
+#              (App/Scripts/release.sh writes them and calls this), and
+#              optionally RELEASE_TITLE, one line; the title is
+#              "Mference <version>" without it
 #
 # Every check runs before anything is uploaded, so a refusal changes nothing:
 #
@@ -49,6 +51,11 @@ for file in Mference.dmg Mference.dmg.sha256 RELEASE_NOTES.md; do
     [[ -f "$dir/$file" ]] || { echo "publish_release_assets.sh: $dir/$file is missing" >&2; exit 65; }
 done
 command -v gh >/dev/null || { echo "publish_release_assets.sh: needs the GitHub CLI (gh)" >&2; exit 65; }
+title="Mference $version"
+if [[ -f "$dir/RELEASE_TITLE" ]]; then
+    IFS= read -r title < "$dir/RELEASE_TITLE" || true
+    [[ -n "$title" ]] || { echo "publish_release_assets.sh: $dir/RELEASE_TITLE is empty" >&2; exit 65; }
+fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/mference-publish.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
@@ -105,7 +112,7 @@ if ! is_draft="$(gh release view "$tag" --repo "$REPO_SLUG" --json isDraft --jq 
     require_commit_on_github
     require_tag_on_commit_if_any
     gh release create "$tag" --repo "$REPO_SLUG" --draft --target "$commit" \
-        --title "Mference $version (unsigned preview)" --notes-file "$dir/RELEASE_NOTES.md"
+        --title "$title" --notes-file "$dir/RELEASE_NOTES.md"
     upload_files
     say "created draft release $tag on $commit and uploaded Mference.dmg; publish the draft on GitHub when ready"
     exit 0
@@ -131,7 +138,7 @@ fi
 # 3. Replace the files and the notes. GitHub cannot swap a file in place:
 # --clobber removes the old one first, so the download link is briefly gone.
 upload_files
-gh release edit "$tag" --repo "$REPO_SLUG" --notes-file "$dir/RELEASE_NOTES.md" >/dev/null || {
+gh release edit "$tag" --repo "$REPO_SLUG" --title "$title" --notes-file "$dir/RELEASE_NOTES.md" >/dev/null || {
     echo "publish_release_assets.sh: the files on $tag are new, but its notes still describe the old files: run it again, or set the notes from $dir/RELEASE_NOTES.md" >&2
     exit 1
 }

@@ -1,0 +1,239 @@
+"""Argument and prerequisite checks of App/Scripts/release.sh and bundle.sh's
+--developer-id mode. Every case stops before anything is built, signed,
+notarized or uploaded, and none touches the network. Stdlib only:
+
+    python3 App/Scripts/tests/test_release_scripts.py
+"""
+
+import os
+import plistlib
+import subprocess
+import unittest
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parents[2]
+RELEASE = APP_DIR / "Scripts" / "release.sh"
+BUNDLE = APP_DIR / "Scripts" / "bundle.sh"
+
+
+def run(script, *args, env=None):
+    return subprocess.run(
+        [str(script), *args],
+        capture_output=True,
+        text=True,
+        env={**{k: v for k, v in os.environ.items()
+                 if k not in ("MFERENCE_SIGN_IDENTITY", "MFERENCE_TEAM_ID")}, **(env or {})},
+        timeout=60,
+    )
+
+
+def plist_version():
+    with open(APP_DIR / "Resources" / "Info.plist", "rb") as handle:
+        return plistlib.load(handle)["CFBundleShortVersionString"]
+
+
+class ReleaseScriptTests(unittest.TestCase):
+    def test_help_names_the_stable_download(self):
+        result = run(RELEASE, "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("releases/latest/download/Mference.dmg", result.stdout)
+
+    def test_needs_a_version(self):
+        self.assertEqual(run(RELEASE).returncode, 64)
+
+    def test_refuses_a_malformed_version(self):
+        result = run(RELEASE, "three", "--check")
+        self.assertEqual(result.returncode, 64)
+        self.assertIn("version must look like", result.stderr)
+
+    def test_refuses_an_unknown_flag(self):
+        self.assertEqual(run(RELEASE, "0.3.0", "--sign-anything").returncode, 64)
+
+    def test_refuses_two_versions(self):
+        self.assertEqual(run(RELEASE, "0.3.0", "0.3.1").returncode, 64)
+
+    def test_version_must_match_info_plist_before_any_keychain_check(self):
+        current = plist_version()
+        other = "999.0.0" if current != "999.0.0" else "998.0.0"
+        result = run(RELEASE, other, "--check")
+        self.assertEqual(result.returncode, 65)
+        self.assertIn(f"Info.plist says {current}, not {other}", result.stderr)
+        # Stopped before the signing identity and notary checks.
+        self.assertNotIn("signing identity", result.stdout + result.stderr)
+        self.assertNotIn("notarytool", result.stdout + result.stderr)
+
+    def test_publish_refuses_an_existing_build(self):
+        result = run(RELEASE, plist_version(), "--no-build", "--publish")
+        self.assertEqual(result.returncode, 64)
+        self.assertIn("--publish needs a fresh build", result.stderr)
+
+    def test_team_is_not_taken_from_the_environment(self):
+        env = self._fake_tools(
+            '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '
+            '"Developer ID Application: Someone Else (6R6VK2SXMK)"\n'
+            '     1 valid identities found')
+        env["MFERENCE_TEAM_ID"] = "6R6VK2SXMK"
+        result = run(RELEASE, plist_version(), "--check", env=env)
+        self.assertEqual(result.returncode, 78)
+        self.assertIn("(WJG99LR2KK)", result.stderr)
+        self.assertNotIn("✓ signing identity", result.stdout)
+
+    def _fake_tools(self, identities):
+        """A PATH whose `security` lists `identities` and whose `xcrun`
+        fails, so no check reaches the keychain or Apple."""
+        import tempfile
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(tmp)]))
+        (tmp / "security").write_text(
+            "#!/bin/sh\ncat <<'EOF'\n" + identities + "\nEOF\n")
+        (tmp / "xcrun").write_text("#!/bin/sh\nexit 1\n")
+        for tool in ("security", "xcrun"):
+            (tmp / tool).chmod(0o755)
+        return {"PATH": f"{tmp}:{os.environ['PATH']}"}
+
+    def test_refuses_a_developer_id_of_another_team(self):
+        env = self._fake_tools(
+            '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '
+            '"Developer ID Application: Someone Else (6R6VK2SXMK)"\n'
+            '     1 valid identities found')
+        result = run(RELEASE, plist_version(), "--check", env=env)
+        self.assertEqual(result.returncode, 78)
+        self.assertIn("(WJG99LR2KK)", result.stderr)
+        self.assertNotIn("✓ signing identity", result.stdout)
+
+    def test_refuses_an_explicit_identity_of_another_team(self):
+        env = self._fake_tools(
+            '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '
+            '"Developer ID Application: Someone Else (6R6VK2SXMK)"\n'
+            '  2) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB '
+            '"Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"\n'
+            '     2 valid identities found')
+        env["MFERENCE_SIGN_IDENTITY"] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        result = run(RELEASE, plist_version(), "--check", env=env)
+        self.assertEqual(result.returncode, 78)
+        self.assertIn("MFERENCE_SIGN_IDENTITY", result.stderr)
+        self.assertNotIn("✓ signing identity", result.stdout)
+
+    def test_identity_by_name_is_refused_even_a_matching_fragment(self):
+        env = self._fake_tools(
+            '  1) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB '
+            '"Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"\n'
+            '     1 valid identities found')
+        for value in ("Mitra", "Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"):
+            env["MFERENCE_SIGN_IDENTITY"] = value
+            result = run(RELEASE, plist_version(), "--check", env=env)
+            self.assertEqual(result.returncode, 78, value)
+            self.assertIn("not the SHA-1", result.stderr)
+            self.assertNotIn("✓ signing identity", result.stdout)
+
+    def test_identity_by_lowercase_sha1_is_accepted(self):
+        env = self._fake_tools(
+            '  1) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB '
+            '"Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"\n'
+            '     1 valid identities found')
+        env["MFERENCE_SIGN_IDENTITY"] = "b" * 40
+        result = run(RELEASE, plist_version(), "--check", env=env)
+        self.assertIn("✓ signing identity Developer ID Application: Neelanjan Mitra (WJG99LR2KK)", result.stdout)
+
+    def test_picks_the_mference_team_identity(self):
+        env = self._fake_tools(
+            '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '
+            '"Developer ID Application: Someone Else (6R6VK2SXMK)"\n'
+            '  2) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB '
+            '"Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"\n'
+            '     2 valid identities found')
+        result = run(RELEASE, plist_version(), "--check", env=env)
+        self.assertIn("✓ signing identity Developer ID Application: Neelanjan Mitra (WJG99LR2KK)",
+                      result.stdout)
+        # The fake xcrun fails, so the notary check stops the run.
+        self.assertEqual(result.returncode, 78)
+        self.assertIn("notarytool profile", result.stderr)
+
+    def test_leading_v_is_accepted(self):
+        result = run(RELEASE, "v999.0.0", "--check")
+        self.assertEqual(result.returncode, 65)
+        self.assertIn("not 999.0.0", result.stderr)
+
+
+class ReleaseBuildTests(unittest.TestCase):
+    """release.sh in a throwaway repository with a fake bundle.sh, codesign,
+    security and xcrun: nothing is built, signed or sent to Apple."""
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp(prefix="mference-release-test."))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.root = self.tmp / "repo"
+        scripts = self.root / "App" / "Scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy(RELEASE, scripts / "release.sh")
+        (self.root / "App" / "Resources").mkdir()
+        shutil.copy(APP_DIR / "Resources" / "Info.plist", self.root / "App" / "Resources" / "Info.plist")
+        (self.root / "NOTES").write_text("one\n")
+        (self.root / ".gitignore").write_text("App/build/\n")
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.xcrun_log = self.tmp / "xcrun.log"
+        tools = {
+            "security": '#!/bin/sh\necho \'  1) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB '
+                        '"Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"\'\n',
+            "xcrun": f'#!/bin/sh\necho "$@" >> "{self.xcrun_log}"\nexit 0\n',
+            "codesign": '#!/bin/sh\ncase "$1" in -dvv) echo TeamIdentifier=WJG99LR2KK >&2 ;; esac\nexit 0\n',
+        }
+        for name, text in tools.items():
+            (self.bin / name).write_text(text)
+            (self.bin / name).chmod(0o755)
+
+    def commit_fixture(self, bundle_script):
+        bundle = self.root / "App" / "Scripts" / "bundle.sh"
+        bundle.write_text(bundle_script)
+        bundle.chmod(0o755)
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith("GIT_") and k not in ("MFERENCE_SIGN_IDENTITY", "MFERENCE_TEAM_ID")}
+        self.git = ["git", "-C", str(self.root), "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                    "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True, env=self.env)
+        subprocess.run([*self.git, "add", "-A"], check=True, env=self.env)
+        subprocess.run([*self.git, "commit", "-q", "-m", "fixture"], check=True, env=self.env)
+
+    MAKE_APP = """app_dir="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p "$app_dir/build/Mference.app/Contents"
+cp "$app_dir/Resources/Info.plist" "$app_dir/build/Mference.app/Contents/Info.plist"
+"""
+
+    def run_release(self):
+        return subprocess.run(["/bin/bash", str(self.root / "App/Scripts/release.sh"), plist_version()],
+                              env=dict(self.env, PATH=f"{self.bin}:{os.environ['PATH']}"),
+                              capture_output=True, text=True, timeout=120)
+
+    def test_tree_edited_during_the_build_stops_before_notarizing(self):
+        self.commit_fixture("#!/bin/bash\nset -eu\n" + self.MAKE_APP + 'echo two >> "$app_dir/../NOTES"\n')
+        result = self.run_release()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("changed during the build", result.stderr)
+        self.assertNotIn("submit", self.xcrun_log.read_text())
+
+    def test_commit_made_during_the_build_stops_before_notarizing(self):
+        self.commit_fixture("#!/bin/bash\nset -eu\n" + self.MAKE_APP
+                            + 'cd "$app_dir/.." && echo two >> NOTES && git -c user.name=t -c user.email=t@e.invalid '
+                              '-c commit.gpgsign=false commit -qam during\n')
+        result = self.run_release()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("changed during the build", result.stderr)
+        self.assertNotIn("submit", self.xcrun_log.read_text())
+
+
+class BundleDeveloperIDTests(unittest.TestCase):
+    def test_developer_id_refuses_ad_hoc_before_building(self):
+        result = run(BUNDLE, "--developer-id", env={"MFERENCE_SIGN_IDENTITY": "-"})
+        self.assertEqual(result.returncode, 78)
+        self.assertIn("Developer ID Application", result.stderr)
+        self.assertNotIn("Compiling", result.stdout + result.stderr)
+
+    def test_unknown_flag(self):
+        self.assertEqual(run(BUNDLE, "--notarize").returncode, 64)
+
+
+if __name__ == "__main__":
+    unittest.main()

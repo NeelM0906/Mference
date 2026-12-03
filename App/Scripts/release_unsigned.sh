@@ -1,33 +1,21 @@
 #!/usr/bin/env bash
-# Package Mference.app as an unsigned preview download, until a Developer ID
-# signed and notarized build exists.
+# Package Mference.app as an unsigned preview DMG on this Mac, for testing
+# the download and install.sh without Apple's notary service. Releases
+# themselves are signed and notarized by App/Scripts/release.sh.
 #
 #   App/Scripts/release_unsigned.sh <version> [--no-build] [--publish]
 #
 #   <version>   must match CFBundleShortVersionString in App/Resources/Info.plist
-#   --no-build  package the existing App/build/Mference.app as it is: its
-#               version and signature are checked, but not that it was built
-#               from HEAD, which the notes name; so not with --publish
-#   --publish   upload Mference.dmg, its checksum and the notes to the
-#               v<version> GitHub release through
-#               App/Scripts/publish_release_assets.sh, which creates a
-#               missing release as a draft (not a pre-release: releases/latest,
-#               which install.sh uses, skips both) and reports a draft, a
-#               pre-release or a tag on another commit; it never publishes,
-#               clears the pre-release flag or moves a tag (a draft's target
-#               moves to HEAD).
-#               Only a build whose signing certificate is named
-#               "Mference Local Signing..." (any case, as bundle.sh matches
-#               it) is published: updating to an ad hoc build, or one signed
-#               under another name, would cost users their Calendar, Mail and
-#               file permissions. The name is what is checked, so a
-#               recreated certificate of that name passes; keep the one the
-#               last release was signed with
+#   --no-build  package the existing App/build/Mference.app as it is
+#   --publish   refused: releases are Developer ID signed and notarized from
+#               0.2.2 on and go out through App/Scripts/release.sh. An
+#               unsigned upload would replace the notarized Mference.dmg on
+#               the same release, so this script only packages locally.
 #
 # Steps: prerequisites (version, clean tree) → App/Scripts/bundle.sh (signs
 # with the "Mference Local Signing" identity when the keychain has it, so
 # macOS keeps Calendar, Mail and file permissions across updates; ad hoc
-# otherwise) → App/build/release/Mference.dmg (the app beside an
+# otherwise) → App/build/release-unsigned/Mference.dmg (the app beside an
 # Applications link, compressed APFS, the same layout and name the signed
 # release uses) → Mference.dmg.sha256 ("<sha256>  Mference.dmg", the form
 # install.sh and `shasum -c` read) → RELEASE_NOTES.md.
@@ -46,7 +34,7 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_DIR="$(cd "$APP_DIR/.." && pwd)"
 APP_BUNDLE="$APP_DIR/build/Mference.app"
-OUT_DIR="$APP_DIR/build/release"
+OUT_DIR="$APP_DIR/build/release-unsigned"  # never release.sh's build/release/<version>/
 REPO_SLUG="NeelM0906/Mference"
 
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
@@ -66,8 +54,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 [[ -n "$version" ]] || { usage >&2; exit 64; }
-if [[ "$publish" == 1 && "$build" == 0 ]]; then
-    echo "release_unsigned.sh: --publish builds from HEAD; it does not take --no-build, which cannot prove the bundle came from HEAD" >&2
+if [[ "$publish" == 1 ]]; then
+    echo "release_unsigned.sh: --publish is retired: releases are signed and notarized, so publish with App/Scripts/release.sh <version> --publish" >&2
     exit 64
 fi
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release_unsigned.sh: version must look like 1.2.3, not $version" >&2; exit 64; }
@@ -82,9 +70,6 @@ plist_version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "
     echo "release_unsigned.sh: the working tree has uncommitted changes; a release is built from a commit" >&2
     exit 65
 }
-if [[ "$publish" == 1 ]]; then
-    command -v gh >/dev/null || { echo "release_unsigned.sh: --publish needs the GitHub CLI (gh)" >&2; exit 65; }
-fi
 commit="$(git -C "$REPO_DIR" rev-parse HEAD)"
 
 # 2. Build and bundle.
@@ -98,14 +83,6 @@ built_version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "
 codesign --verify --strict "$APP_BUNDLE"
 authority="$(codesign -dv --verbose=2 "$APP_BUNDLE" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
 signed_with="${authority:-ad hoc}"
-if [[ "$publish" == 1 ]]; then
-    case "$(tr '[:upper:]' '[:lower:]' <<<"$authority")" in
-        "mference local signing"*) ;;
-        *)
-            echo "release_unsigned.sh: the build is signed with: $signed_with; publish only a build signed with the Mference Local Signing identity (bundle.sh uses it when the keychain has it and MFERENCE_SIGN_IDENTITY is unset)" >&2
-            exit 65 ;;
-    esac
-fi
 
 # 3. Disk image, checksum, notes.
 rm -rf "$OUT_DIR"
@@ -123,7 +100,7 @@ sha="$(awk '{ print $1 }' "$OUT_DIR/Mference.dmg.sha256")"
 cat > "$OUT_DIR/RELEASE_NOTES.md" <<EOF
 Mference $version, an unsigned preview for Apple silicon Macs on macOS 26 or later.
 
-This build is not signed with an Apple Developer ID or notarized yet; a signed download comes later. Until then there are three ways to install it.
+This local test build is not signed with Mference's Developer ID or notarized; the published releases are. There are three ways to install it.
 
 **One line in Terminal** (no Gatekeeper warning; [read the script first](https://github.com/$REPO_SLUG/blob/main/install.sh)):
 
@@ -142,8 +119,3 @@ EOF
 echo "release_unsigned.sh: $OUT_DIR/Mference.dmg"
 echo "release_unsigned.sh: sha256 $sha"
 echo "release_unsigned.sh: signed with: $signed_with"
-
-# 4. Upload.
-if [[ "$publish" == 1 ]]; then
-    "$APP_DIR/Scripts/publish_release_assets.sh" "$version" "$commit" "$OUT_DIR"
-fi

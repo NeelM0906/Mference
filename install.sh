@@ -12,9 +12,9 @@
 # nothing changes. Your chats, settings and models live outside the app and
 # are not touched.
 #
-# Until the app is signed with a Developer ID, this is the way to install it
-# without the Gatekeeper warning: a file curl downloads is not marked as
-# downloaded from the internet, so macOS opens it directly. Read this script
+# The same Mference.dmg the Download button serves (signed with Developer ID
+# and notarized from 0.2.2 on), installed from Terminal: it checks the
+# SHA-256 and replaces an older copy for you. Read this script
 # before you pipe it to bash; it does nothing beyond what is written here.
 #
 # Environment (for testing a release before it is published):

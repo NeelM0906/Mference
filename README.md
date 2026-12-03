@@ -14,8 +14,8 @@
 
 <p align="center">
   <a href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg"><img src="https://img.shields.io/badge/Download_for_Mac-Mference.dmg-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Mference for Mac" height="44"></a><br>
-  <sub>Apple Silicon, macOS 26 or later. Open the download and drag Mference to Applications.
-  First launch: <a href="#get-started">Open Anyway</a> once.</sub>
+  <sub>Apple Silicon, macOS 26 or later. Signed with a Developer ID and notarized by Apple: open the
+  download and drag Mference to Applications.</sub>
 </p>
 
 <p align="center">
@@ -131,19 +131,16 @@ every layer.
 
 ## Get started
 
-Mference runs on Apple Silicon Macs with macOS 26 or later. It is pre-release
-and not yet signed with an Apple Developer ID, so for now there are three ways
-to install it; a signed download comes later.
+Mference runs on Apple Silicon Macs with macOS 26 or later. It is pre-release,
+signed with an Apple Developer ID and notarized by Apple. There are three ways
+to install it.
 
 **Download the app.**
 [**Download Mference.dmg**](https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg)
-(the latest release), open it and drag Mference to Applications. The first
-time you open it, macOS says it cannot verify the app: click Done, then in
-System Settings > Privacy & Security click Open Anyway next to "Mference was
-blocked", and confirm. You do this once.
+(the latest release), open it and drag Mference to Applications.
 
 **One line in Terminal.** Downloads the latest release, checks its SHA-256 and
-puts Mference in Applications, with no Gatekeeper warning. An older copy goes to
+puts Mference in Applications. An older copy goes to
 the Trash; your chats and models stay. [Read the script](install.sh) before you
 run it:
 
