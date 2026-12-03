@@ -30,8 +30,9 @@
 #   - the SearXNG cache (bundle.sh runs `prepare.sh --offline`).
 #
 # The first Developer ID release replaces the "Mference Local Signing" builds,
-# so macOS asks once more for Calendar, Reminders, Mail and file access after
-# that update; later Developer ID builds keep the grants.
+# so macOS asks once more for the permissions people gave it (calendars,
+# reminders, mail, files and the rest) after that update; later Developer ID
+# builds keep the grants.
 #
 # Steps: bundle.sh --developer-id (hardened runtime, secure timestamps, the
 # bundled-Python check) → notarize the app → staple → a DMG holding the app
@@ -121,13 +122,17 @@ identity="${MFERENCE_SIGN_IDENTITY:-}"
 if [[ -z "$identity" ]]; then
     identity_line="$(grep -F "\"Developer ID Application: " <<<"$identities" | grep -m1 -F "($TEAM_ID)\"" || true)"
 else
-    identity_line="$(grep -m1 -F " $identity " <<<"$identities" || true)"
+    # By SHA-1 only, any case: a name could match part of another line.
+    want="$(tr '[:lower:]' '[:upper:]' <<<"$identity")"
+    identity_line=""
+    [[ "$want" =~ ^[0-9A-F]{40}$ ]] \
+        && identity_line="$(awk -v want="$want" '$2 == want { print; exit }' <<<"$identities")"
 fi
 identity="$(awk '{ print $2 }' <<<"$identity_line")"
 if [[ -n "$identity" && "$identity_line" == *"\"Developer ID Application: "*"($TEAM_ID)\""* ]]; then
     ok "signing identity $(sed -E 's/.*"(.*)"/\1/' <<<"$identity_line")"
 elif [[ -n "${MFERENCE_SIGN_IDENTITY:-}" ]]; then
-    problem "MFERENCE_SIGN_IDENTITY=$MFERENCE_SIGN_IDENTITY is not a valid \"Developer ID Application: ... ($TEAM_ID)\" identity in the keychain"
+    problem "MFERENCE_SIGN_IDENTITY=$MFERENCE_SIGN_IDENTITY is not the SHA-1 of a valid \"Developer ID Application: ... ($TEAM_ID)\" identity in the keychain"
 else
     problem "no valid \"Developer ID Application: ... ($TEAM_ID)\" certificate in the keychain (developer.apple.com > Certificates > + > Developer ID Application)"
 fi
@@ -152,7 +157,7 @@ APP="$APP_DIR/build/Mference.app"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$OUT"
-rm -f "$OUT/Mference.dmg" "$OUT/Mference.dmg.sha256" "$OUT/RELEASE.txt"
+rm -f "$OUT/Mference.dmg" "$OUT/Mference.dmg.sha256" "$OUT/RELEASE.txt" "$OUT/RELEASE_NOTES.md"
 
 # Submit one file and wait. Prints the submission ID; on any status but
 # Accepted, prints Apple's log and stops.
@@ -214,7 +219,7 @@ Mference $version for Apple silicon Macs on macOS 26 or later, signed with Devel
 curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPO/main/install.sh | bash
 \`\`\`
 
-Coming from an earlier preview build: macOS asks once more for access to your calendars, reminders, mail and files, because this build is signed with Mference's Developer ID. Your chats and models stay.
+Coming from an earlier preview build: macOS asks once more for the permissions you gave Mference (calendars, reminders, mail, files and the rest), because this build is signed with Mference's Developer ID. Your chats and models stay.
 
 - SHA-256 of Mference.dmg: \`$sha\`
 - Built from: $commit

@@ -107,6 +107,27 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertIn("MFERENCE_SIGN_IDENTITY", result.stderr)
         self.assertNotIn("✓ signing identity", result.stdout)
 
+    def test_identity_by_name_is_refused_even_a_matching_fragment(self):
+        env = self._fake_tools(
+            '  1) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB '
+            '"Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"\n'
+            '     1 valid identities found')
+        for value in ("Mitra", "Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"):
+            env["MFERENCE_SIGN_IDENTITY"] = value
+            result = run(RELEASE, plist_version(), "--check", env=env)
+            self.assertEqual(result.returncode, 78, value)
+            self.assertIn("not the SHA-1", result.stderr)
+            self.assertNotIn("✓ signing identity", result.stdout)
+
+    def test_identity_by_lowercase_sha1_is_accepted(self):
+        env = self._fake_tools(
+            '  1) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB '
+            '"Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"\n'
+            '     1 valid identities found')
+        env["MFERENCE_SIGN_IDENTITY"] = "b" * 40
+        result = run(RELEASE, plist_version(), "--check", env=env)
+        self.assertIn("✓ signing identity Developer ID Application: Neelanjan Mitra (WJG99LR2KK)", result.stdout)
+
     def test_picks_the_mference_team_identity(self):
         env = self._fake_tools(
             '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '
