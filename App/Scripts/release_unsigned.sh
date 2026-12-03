@@ -119,4 +119,3 @@ EOF
 echo "release_unsigned.sh: $OUT_DIR/Mference.dmg"
 echo "release_unsigned.sh: sha256 $sha"
 echo "release_unsigned.sh: signed with: $signed_with"
-
