@@ -531,6 +531,17 @@ class PublishReleaseAssetsTests(unittest.TestCase):
         self.assertIn(str(self.assets / "Mference-0.2.1.zip"), upload[0])
         self.assertNotIn("WARNING", result.stdout + result.stderr)
 
+    def test_an_old_sparkle_zip_is_reported_when_none_is_uploaded(self):
+        # A DMG rebuilt without its zip leaves the old build's zip attached.
+        result, _ = self.run_publish({
+            "release": {"isDraft": False, "isPrerelease": False,
+                        "assets": [{"name": "Mference.dmg"}, {"name": "Mference.dmg.sha256"},
+                                   {"name": "Mference-0.2.1.zip"}]},
+            "commits": {"v0.2.1": HEAD, HEAD: HEAD},
+        })
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("also has Mference-0.2.1.zip attached", result.stdout + result.stderr)
+
     def test_without_a_sparkle_zip_only_the_dmg_is_uploaded(self):
         result, calls = self.run_publish({"commits": {HEAD: HEAD}})
         self.assertEqual(result.returncode, 0, result.stderr)

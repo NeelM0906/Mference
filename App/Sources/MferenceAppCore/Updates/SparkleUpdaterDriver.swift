@@ -119,18 +119,16 @@ public final class SparkleUpdaterDriver: NSObject, UpdaterDriving, SPUUpdaterDel
 
     public func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                         immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
-        let handler = MainThreadBlock(run: immediateInstallHandler)
-        return takeInstallOnQuit(version: item.displayVersionString) { handler.run() }
+        takeInstallOnQuit(version: item.displayVersionString)
     }
 
-    /// Hands an automatically downloaded update to Settings' Install Now.
-    /// Sparkle's block works only when the delegate returns true
-    /// (SPUUpdaterDelegate.h); either way Sparkle installs it as the app
-    /// terminates.
-    func takeInstallOnQuit(version: String, installNow: @escaping @MainActor () -> Void) -> Bool {
-        guard let events else { return false }
-        events.updaterWillInstallOnQuit(version: version, installNow: installNow)
-        return true
+    /// Reports an automatically downloaded update to Settings and returns
+    /// false: taking Sparkle's block (true) would stall every later cycle, a
+    /// critical release's included (SPUUpdaterDelegate.h). Sparkle installs
+    /// it as the app terminates, and shows it again if the app runs long.
+    func takeInstallOnQuit(version: String) -> Bool {
+        events?.updaterWillInstallOnQuit(version: version)
+        return false
     }
 }
 

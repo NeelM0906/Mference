@@ -169,12 +169,14 @@ import Testing
         harness.service.installNow()
         #expect(installed == 2 && harness.service.pendingInstall == nil)
 
-        // An automatically downloaded update installs at quit, or now on request.
-        var immediate = false
-        harness.service.updaterWillInstallOnQuit(version: "0.3.2") { immediate = true }
+        // An automatically downloaded update installs at quit; Install Now
+        // asks Sparkle to show it, ready to install, in its own window.
+        harness.service.updaterWillInstallOnQuit(version: "0.3.2")
         #expect(harness.service.pendingInstall == PendingUpdate(version: "0.3.2", waitingFor: [], installsAtQuit: true))
+        let checks = harness.driver.checkCount
         harness.service.installNow()
-        #expect(immediate)
+        #expect(harness.driver.checkCount == checks + 1)
+        #expect(harness.service.pendingInstall?.installsAtQuit == true, "still installs at quit until Sparkle does")
     }
 
     /// Quitting while a relaunch waits never relaunches: the first quit step
@@ -195,7 +197,7 @@ import Testing
         // Nothing is postponed or recorded after the quit began.
         harness.holds = [.generating]
         #expect(service.updaterShouldPostponeRelaunch(version: "0.3.2") { installed = true }, "held, never run")
-        service.updaterWillInstallOnQuit(version: "0.3.2") { installed = true }
+        service.updaterWillInstallOnQuit(version: "0.3.2")
         #expect(service.pendingInstall == nil)
     }
 
@@ -232,11 +234,38 @@ import Testing
         harness.service.installNow()
         #expect(!installed)
 
-        harness.service.updaterWillInstallOnQuit(version: "0.3.2") { installed = true }
+        harness.holds = [.recording]
+        #expect(harness.service.updaterShouldPostponeRelaunch(version: "0.3.1") { installed = true })
         harness.service.updaterDidFail("The installer failed.")
         #expect(harness.service.pendingInstall == nil)
         harness.service.installNow()
         #expect(!installed)
+
+        // A download waiting for the quit outlives later cycles: Sparkle
+        // installs it as the app terminates whatever they find.
+        harness.service.updaterWillInstallOnQuit(version: "0.3.2")
+        harness.service.updaterDidFinishCycle()
+        harness.service.updaterDidFail("The network connection was lost.")
+        #expect(harness.service.pendingInstall?.installsAtQuit == true)
+    }
+
+    /// Sparkle's own update window has an "automatically download and
+    /// install" checkbox that writes Sparkle's setting directly. Every way
+    /// out of that window reports back, so Settings shows Sparkle's value and
+    /// the next launch does not undo it.
+    @Test func choicesMadeInSparklesWindowAreKept() {
+        let harness = Harness()
+        harness.driver.automaticallyDownloadsUpdates = true
+        harness.driver.automaticallyChecksForUpdates = true
+        harness.service.updaterDidFinishCycle()
+        #expect(harness.service.automaticallyDownloads && harness.service.automaticallyChecks)
+        #expect(AppSettings(store: harness.store).automaticUpdateDownloads)
+
+        // Install Update: the relaunch comes next, before any cycle ends.
+        let other = Harness()
+        other.driver.automaticallyDownloadsUpdates = true
+        _ = other.service.updaterShouldPostponeRelaunch(version: "0.3.1") {}
+        #expect(AppSettings(store: other.store).automaticUpdateDownloads)
     }
 
     @Test func pollingProceedsOnceWorkEnds() async throws {
@@ -298,18 +327,16 @@ import Testing
                                                         "SUPublicEDKey": "key"])))
     }
 
-    /// Sparkle's install-at-quit block works only when the delegate returns
-    /// true (SPUUpdaterDelegate.h): Install Now must not be offered otherwise.
-    @Test func sparkleHandsInstallOnQuitToTheService() {
+    /// Taking Sparkle's install-at-quit block (returning true) stalls every
+    /// later cycle, a critical release's included (SPUUpdaterDelegate.h):
+    /// the driver only reports it and leaves the cycle running.
+    @Test func sparkleKeepsCheckingAfterAnInstallAtQuit() {
         let driver = SparkleUpdaterDriver(bundle: Bundle(for: FakeUpdaterDriver.self))
-        var ran = false
-        #expect(!driver.takeInstallOnQuit(version: "0.3.2") { ran = true }, "nobody listens: Sparkle keeps it")
+        #expect(!driver.takeInstallOnQuit(version: "0.3.2"))
         let harness = Harness()
         driver.events = harness.service
-        #expect(driver.takeInstallOnQuit(version: "0.3.2") { ran = true })
+        #expect(!driver.takeInstallOnQuit(version: "0.3.2"))
         #expect(harness.service.pendingInstall?.installsAtQuit == true)
-        harness.service.installNow()
-        #expect(ran)
     }
 
     /// The shipped Info.plist: automatic checks and downloads off, no system

@@ -85,7 +85,8 @@ remote_commit() {
 }
 release_field() { gh release view "$tag" --repo "$REPO_SLUG" --json "$1" --jq ".$1"; }
 
-# Replaces both files; on a failure, says what the release may hold now.
+# Replaces the DMG and its checksum (and the Sparkle zip when there is one);
+# on a failure, says what the release may hold now.
 moved_note=""
 upload_files() {
     gh release upload "$tag" --repo "$REPO_SLUG" --clobber "$dir/Mference.dmg" "$dir/Mference.dmg.sha256" ${extra_files[@]+"${extra_files[@]}"} || {
@@ -159,7 +160,10 @@ if [[ "$is_prerelease" == "true" ]]; then
 fi
 while IFS= read -r asset; do
     case "$asset" in
-        ''|Mference.dmg|Mference.dmg.sha256|"$zip_name") ;;
+        ''|Mference.dmg|Mference.dmg.sha256) ;;
+        # Uploaded now, so it matches; otherwise an older build's.
+        "$zip_name") [[ ${#extra_files[@]} -eq 0 ]] || continue
+            warn "$tag also has $asset attached from an earlier build, and no Sparkle zip was uploaded with this DMG; remove it with \`gh release delete-asset $tag $asset\` or upload this build's" ;;
         *) warn "$tag also has $asset attached, which the notes do not describe; remove it with \`gh release delete-asset $tag $asset\` if it is stale" ;;
     esac
 done < <(gh release view "$tag" --repo "$REPO_SLUG" --json assets --jq '.assets[].name')

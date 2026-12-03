@@ -36,9 +36,9 @@ public protocol UpdaterEvents: AnyObject {
     func updaterDidFinishCycle()
     /// Return true to postpone the relaunch; `install` goes on with it.
     func updaterShouldPostponeRelaunch(version: String, install: @escaping @MainActor () -> Void) -> Bool
-    /// An automatically downloaded update installs at quit; `installNow`
-    /// installs and relaunches at once.
-    func updaterWillInstallOnQuit(version: String, installNow: @escaping @MainActor () -> Void)
+    /// An automatically downloaded update installs as the app terminates
+    /// (Sparkle does it).
+    func updaterWillInstallOnQuit(version: String)
 }
 
 /// This copy does not update itself; `reason` is shown in Settings.
@@ -176,13 +176,18 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
     // MARK: Installing
 
     public func installNow() {
-        guard pendingInstall != nil else { return }
-        proceed()
+        guard let pending = pendingInstall else { return }
+        if pending.installsAtQuit {
+            // Sparkle shows the downloaded update, ready to install, in its
+            // window; it keeps installing at quit otherwise.
+            driver.checkForUpdates()
+        } else {
+            proceed()
+        }
     }
 
     /// Hides the notice; the relaunch still waits for the work and goes on
-    /// when it ends. (Sparkle has no install-at-quit for a relaunch it was
-    /// asked to postpone.)
+    /// when it ends.
     public func installLater() {
         guard var pending = pendingInstall, !pending.installsAtQuit else { return }
         pending.noticeDismissed = true
@@ -190,18 +195,37 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
     }
 
     /// The first quit step: a waiting relaunch is dropped, so work stopping
-    /// for the quit never looks like work ending (Sparkle offers the update
-    /// again later). An automatically downloaded update still installs as
-    /// the app terminates; Sparkle does that itself.
+    /// for the quit never looks like work ending and the app never relaunches
+    /// mid-quit. Sparkle may still install a ready update as the app
+    /// terminates (SPUUserDriver.h), without relaunching it.
     public func shutdown() {
         quitting = true
-        dropPendingInstall()
-    }
-
-    private func dropPendingInstall() {
         stopPolling()
         install = nil
         pendingInstall = nil
+    }
+
+    /// Drops a relaunch waiting on a finished session. A download waiting
+    /// for the quit stays: Sparkle installs it as the app terminates.
+    private func dropWaitingRelaunch() {
+        guard pendingInstall?.installsAtQuit != true else { return }
+        stopPolling()
+        install = nil
+        pendingInstall = nil
+    }
+
+    /// Sparkle's own window can change its settings (the "automatically
+    /// download and install" checkbox writes Sparkle's defaults directly).
+    /// Read back on every way out of that window, so Settings shows them and
+    /// the next launch's `start()` does not undo them.
+    private func adoptDriverChoices() {
+        guard isAvailable else { return }
+        if settings.automaticUpdateChecks != driver.automaticallyChecksForUpdates {
+            settings.automaticUpdateChecks = driver.automaticallyChecksForUpdates
+        }
+        if settings.automaticUpdateDownloads != driver.automaticallyDownloadsUpdates {
+            settings.automaticUpdateDownloads = driver.automaticallyDownloadsUpdates
+        }
     }
 
     /// Re-asks what is running: the relaunch goes on once nothing is.
@@ -263,14 +287,14 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
 
     public func updaterDidFail(_ message: String) {
         status = .failed(message)
-        dropPendingInstall()
+        dropWaitingRelaunch()
     }
 
     /// A cycle ends after its install or once it stops, so a waiting
-    /// install block belongs to a finished session: it is dropped, and
-    /// Sparkle offers the update again later.
+    /// relaunch belongs to a finished session: it is dropped.
     public func updaterDidFinishCycle() {
-        dropPendingInstall()
+        adoptDriverChoices()
+        dropWaitingRelaunch()
         lastCheck = driver.lastUpdateCheckDate ?? lastCheck
         switch status {
         // An offered update the person dismissed or skipped is no longer
@@ -281,6 +305,7 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
     }
 
     public func updaterShouldPostponeRelaunch(version: String, install: @escaping @MainActor () -> Void) -> Bool {
+        adoptDriverChoices()
         // Quitting: held, and never run.
         guard !quitting else { return true }
         let holds = activity()
@@ -291,9 +316,9 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
         return true
     }
 
-    public func updaterWillInstallOnQuit(version: String, installNow: @escaping @MainActor () -> Void) {
+    public func updaterWillInstallOnQuit(version: String) {
+        adoptDriverChoices()
         guard !quitting else { return }
-        install = installNow
         pendingInstall = PendingUpdate(version: version, waitingFor: [], installsAtQuit: true)
     }
 }

@@ -177,6 +177,9 @@ DOWNLOAD_PREFIX="https://github.com/$GITHUB_REPO/releases/download/v$version/"
 if [[ "$install_appcast" == 1 ]]; then
     [[ -f "$OUT/appcast.xml" ]] || die 66 "no $OUT/appcast.xml: build the release first"
     [[ -f "$OUT/RELEASE.txt" ]] || die 66 "no $OUT/RELEASE.txt: build the release first"
+    # --no-build packages whatever binary .build holds, from any commit.
+    [[ "$(sed -n 's/^fresh_build=//p' "$OUT/RELEASE.txt")" == 1 ]] \
+        || die 65 "$version was packaged with --no-build, from whatever binary .build held; build it fresh before installed copies get it"
     grep -qF "${DOWNLOAD_PREFIX}${ZIP_NAME}" "$OUT/appcast.xml" \
         || die 65 "$OUT/appcast.xml has no item for ${DOWNLOAD_PREFIX}${ZIP_NAME}"
     built_zip="$(sed -n 's/^sparkle_zip_sha256=//p' "$OUT/RELEASE.txt")"
@@ -390,6 +393,7 @@ enclosure="$(grep -F "${DOWNLOAD_PREFIX}${ZIP_NAME}" "$OUT/appcast.xml" || true)
     echo "version=$version"
     echo "build=$build_number"
     echo "commit=$commit"
+    echo "fresh_build=$build"
     echo "identity=$(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=\(Developer ID Application:.*\)/\1/p')"
     echo "app_notarization=$app_submission"
     echo "dmg_notarization=$dmg_submission"

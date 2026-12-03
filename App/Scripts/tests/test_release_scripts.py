@@ -248,7 +248,8 @@ class InstallAppcastTests(unittest.TestCase):
         built_zip = b"the zip this build signed"
         sha = lambda data: hashlib.sha256(data).hexdigest()
         (out / "RELEASE.txt").write_text(
-            f"sparkle_zip_sha256={sha(built_zip)}\nsite_appcast_sha256={sha(self.site.read_bytes())}\n")
+            f"fresh_build=1\nsparkle_zip_sha256={sha(built_zip)}\nsite_appcast_sha256={sha(self.site.read_bytes())}\n")
+        self.release_txt = out / "RELEASE.txt"
         self.hosted = self.tmp / "hosted.zip"
         self.hosted.write_bytes(built_zip)
         self.script = root / "App" / "Scripts" / "release.sh"
@@ -275,6 +276,15 @@ class InstallAppcastTests(unittest.TestCase):
         result = self.install()
         self.assertEqual(result.returncode, 65)
         self.assertIn("is not the one this appcast signs", result.stderr)
+        self.assertEqual(self.site.read_text(), old)
+
+    def test_a_no_build_release_never_reaches_installed_copies(self):
+        # --no-build packages whatever binary .build holds, from any commit.
+        self.release_txt.write_text(self.release_txt.read_text().replace("fresh_build=1", "fresh_build=0"))
+        old = self.site.read_text()
+        result = self.install()
+        self.assertEqual(result.returncode, 65)
+        self.assertIn("--no-build", result.stderr)
         self.assertEqual(self.site.read_text(), old)
 
     def test_a_feed_changed_since_the_build_is_not_overwritten(self):

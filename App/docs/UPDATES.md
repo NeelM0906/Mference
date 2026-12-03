@@ -47,7 +47,13 @@ reference; this page says how the pieces fit.
     has Check Now and the time of the last check.
   - The app menu has "Check for Updates…".
 - **Offline mode** refuses every check, scheduled or asked for, and Check Now
-  says why.
+  says why. Sparkle has no way to stop a session from outside, so an update
+  already downloading when offline mode turns on finishes, and one already
+  shown in Sparkle's window can still be installed.
+- **Sparkle's own window** has an "automatically download and install"
+  checkbox that writes Sparkle's setting directly. The service reads both
+  settings back whenever that window closes, so Settings › Updates matches
+  and the next launch keeps the choice.
 - **Relaunch waits.** These hold the relaunch:
   - an answer being generated, by the engine or by Apple's on-device model;
   - a recording;
@@ -60,11 +66,14 @@ reference; this page says how the pieces fit.
 - **A session that ends** (an install error, the person cancelling) drops
   its waiting install, so no stale "Update ready" stays.
 - **Quitting** drops a relaunch that is still waiting. It is the first quit
-  step, so work stopping for the quit never sets the relaunch off, and
-  Sparkle offers the update again later.
+  step, so work stopping for the quit never sets the relaunch off. Sparkle
+  may still install the ready update as the app terminates, without
+  relaunching it.
 - **Automatic downloads.** An update downloaded in the background installs
-  when Mference quits; Sparkle does that itself. Settings offers Install Now
-  for it.
+  when Mference quits; Sparkle does that itself. The driver returns false
+  from `willInstallUpdateOnQuit`, because taking that block would stall
+  every later check, a critical release's included. Settings' Install Now
+  asks Sparkle to show the downloaded update in its window.
 - An update never starts a model download.
 
 ## 3. Releasing an update
@@ -91,8 +100,12 @@ reference; this page says how the pieces fit.
    key and the keychain's differ.
 4. **Publish.** `publish_release_assets.sh` uploads the zip with the DMG to a
    draft. Publish the draft on GitHub.
-5. **Then the feed.** Run `App/Scripts/release.sh <version> --install-appcast`.
-   It checks three things, then copies the appcast to `site/appcast.xml`:
+5. **Then the feed, promptly.** Run
+   `App/Scripts/release.sh <version> --install-appcast`. The phased rollout
+   counts from the item's date, set when it was built, so a feed installed
+   days later reaches everyone at once. It checks four things, then copies
+   the appcast to `site/appcast.xml`:
+   - the release was a fresh build, not `--no-build`;
    - the DMG downloads;
    - the hosted zip is the one this build signed;
    - `site/appcast.xml` has not changed since the build.
