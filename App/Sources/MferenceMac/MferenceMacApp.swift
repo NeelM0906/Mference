@@ -13,6 +13,8 @@ struct MferenceMacApp: App {
     @State private var shell = ShellModel(
         selection: ProcessInfo.processInfo.environment[WindowCapture.sectionVariable]
             .flatMap(AppSection.init(rawValue:)) ?? .chat)
+    /// The recording menu bar label's once-a-second clock.
+    @State private var recordingClock = RecordingMenuClock()
 
     init() {
         // Before the first view renders, so MFFont resolves to Geist.
@@ -88,7 +90,7 @@ struct MferenceMacApp: App {
             }
         } label: {
             if let live = delegate.runtime.voice.liveMeeting {
-                RecordingMenuLabel(live: live)
+                RecordingMenuLabel(live: live, clock: recordingClock)
             }
         }
 

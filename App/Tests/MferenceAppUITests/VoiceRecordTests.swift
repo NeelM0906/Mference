@@ -158,6 +158,33 @@ final class FakeRecordingControls: LiveRecordingControls {
                 "paused time stands still")
     }
 
+    /// A TimelineView in a MenuBarExtra label redraws the status item without
+    /// pause: the app pegged a core and grew to 10 GB as soon as a meeting
+    /// started recording. The label must tick from its own clock instead.
+    @Test func recordingMenuLabelHasNoTimelineView() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        let live = LiveSessionStatus(kind: .meeting, noteID: UUID(), startedAt: start, recordedTime: 60,
+                                     updatedAt: start)
+        let clock = RecordingMenuClock(now: start.addingTimeInterval(708.4))
+        let label = RecordingMenuLabel(live: live, clock: clock)
+        #expect(!String(reflecting: type(of: label.body)).contains("TimelineView"))
+        #expect(RecordingMenuLabel.text(live, at: clock.now) == "12:48")
+        var paused = live
+        paused.isPaused = true
+        #expect(RecordingMenuLabel.text(paused, at: clock.now) == "01:00", "paused time stands still")
+    }
+
+    @Test func recordingMenuClockTicksInPhaseWithTheStatus() {
+        let anchor = Date(timeIntervalSince1970: 1_000.25)
+        #expect(RecordingMenuClock.nextTick(after: anchor, anchoredAt: anchor)
+                == anchor.addingTimeInterval(1.01))
+        #expect(RecordingMenuClock.nextTick(after: anchor.addingTimeInterval(4.6), anchoredAt: anchor)
+                == anchor.addingTimeInterval(5.01))
+        // A clock read just before the status's update still waits a whole second.
+        #expect(RecordingMenuClock.nextTick(after: anchor.addingTimeInterval(-0.5), anchoredAt: anchor)
+                == anchor.addingTimeInterval(1.01))
+    }
+
     @Test func quitAsksWhileRecordingOrFinishing() async throws {
         let models = voice(FakeSpeechService())
         #expect(!models.isMeetingActive)
