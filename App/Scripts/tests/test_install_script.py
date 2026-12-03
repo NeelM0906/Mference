@@ -1,8 +1,8 @@
 """Tests for install.sh, the one-line curl | bash installer, and for the
 prerequisite checks of App/Scripts/release_unsigned.sh.
 
-Model-free and offline: each test builds a fake Mference.app, zips it with
-ditto, serves it through a file:// base URL, and installs into a temporary
+Model-free and offline: each test builds a fake Mference.app, puts it in a
+disk image with hdiutil, serves it through a file:// base URL, and installs into a temporary
 directory with a temporary HOME (for the Trash). Run with:
 
     python3 App/Scripts/tests/test_install_script.py
@@ -48,15 +48,20 @@ class InstallScriptTests(unittest.TestCase):
         self.home = self.tmp / "home"
         self.home.mkdir()
 
+    def publish_folder(self, folder: pathlib.Path, checksum: str | None = None) -> None:
+        dmg_path = self.release / "Mference.dmg"
+        dmg_path.unlink(missing_ok=True)
+        subprocess.run(["hdiutil", "create", "-quiet", "-volname", "Mference", "-srcfolder", str(folder),
+                        "-fs", "APFS", "-format", "ULFO", "-ov", str(dmg_path)], check=True)
+        digest = checksum or hashlib.sha256(dmg_path.read_bytes()).hexdigest()
+        (self.release / "Mference.dmg.sha256").write_text(f"{digest}  Mference.dmg\n")
+
     def publish(self, version: str, checksum: str | None = None) -> None:
         src = self.tmp / f"src-{version}"
         src.mkdir()
-        app = make_app(src, version)
-        zip_path = self.release / "Mference.zip"
-        zip_path.unlink(missing_ok=True)
-        subprocess.run(["ditto", "-c", "-k", "--keepParent", str(app), str(zip_path)], check=True)
-        digest = checksum or hashlib.sha256(zip_path.read_bytes()).hexdigest()
-        (self.release / "Mference.zip.sha256").write_text(f"{digest}  Mference.zip\n")
+        make_app(src, version)
+        (src / "Applications").symlink_to("/Applications")
+        self.publish_folder(src, checksum)
 
     def run_install(self, piped: bool = False) -> subprocess.CompletedProcess:
         env = dict(os.environ)
@@ -112,18 +117,22 @@ class InstallScriptTests(unittest.TestCase):
         self.assertIn("download failed", result.stderr)
         self.assertFalse((self.apps / "Mference.app").exists())
 
-    def test_zip_without_the_app_installs_nothing(self):
+    def test_disk_image_without_the_app_installs_nothing(self):
         other = self.tmp / "other"
         other.mkdir()
         (other / "README").write_text("not an app\n")
-        zip_path = self.release / "Mference.zip"
-        subprocess.run(["ditto", "-c", "-k", "--keepParent", str(other), str(zip_path)], check=True)
-        digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
-        (self.release / "Mference.zip.sha256").write_text(f"{digest}  Mference.zip\n")
+        self.publish_folder(other)
         result = self.run_install()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not hold Mference.app", result.stderr)
         self.assertFalse((self.apps / "Mference.app").exists())
+
+    def test_disk_image_is_unmounted_afterwards(self):
+        self.publish("0.2.1")
+        self.assertEqual(self.run_install().returncode, 0)
+        mounts = subprocess.run(["mount"], capture_output=True, text=True, check=True).stdout
+        self.assertNotIn(str(self.tmp), mounts)
+        self.assertNotIn("mference-install.", mounts)
 
 
 RELEASE = REPO / "App" / "Scripts" / "release_unsigned.sh"

@@ -6,7 +6,7 @@
 #
 #   <version>   must match CFBundleShortVersionString in App/Resources/Info.plist
 #   --no-build  package the existing App/build/Mference.app (still checked)
-#   --publish   upload Mference.zip and Mference.zip.sha256 to the
+#   --publish   upload Mference.dmg and Mference.dmg.sha256 to the
 #               v<version> GitHub release, creating it as a draft when it
 #               does not exist; never publishes the draft. Not marked
 #               pre-release: releases/latest skips pre-releases, and
@@ -15,12 +15,13 @@
 # Steps: prerequisites (version, clean tree) → App/Scripts/bundle.sh (signs
 # with the "Mference Local Signing" identity when the keychain has it, so
 # macOS keeps Calendar, Mail and file permissions across updates; ad hoc
-# otherwise) → App/build/release/Mference.zip (ditto, so symlinks and modes
-# survive) → Mference.zip.sha256 ("<sha256>  Mference.zip", the form
+# otherwise) → App/build/release/Mference.dmg (the app beside an
+# Applications link, compressed APFS, the same layout and name the signed
+# release uses) → Mference.dmg.sha256 ("<sha256>  Mference.dmg", the form
 # install.sh and `shasum -c` read) → RELEASE_NOTES.md.
 #
 # The asset names stay the same in every release, so
-# releases/latest/download/Mference.zip is a stable link for install.sh and
+# releases/latest/download/Mference.dmg is a stable link for install.sh and
 # the README. Not notarized: a browser download shows the Gatekeeper warning
 # until it is opened once through System Settings > Privacy & Security >
 # Open Anyway; the curl | bash installer does not, because curl does not mark
@@ -82,12 +83,18 @@ codesign --verify --strict "$APP_BUNDLE"
 authority="$(codesign -dv --verbose=2 "$APP_BUNDLE" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
 signed_with="${authority:-ad hoc}"
 
-# 3. Zip, checksum, notes.
+# 3. Disk image, checksum, notes.
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
-ditto -c -k --keepParent "$APP_BUNDLE" "$OUT_DIR/Mference.zip"
-(cd "$OUT_DIR" && shasum -a 256 Mference.zip > Mference.zip.sha256 && shasum -a 256 -c Mference.zip.sha256 >/dev/null)
-sha="$(awk '{ print $1 }' "$OUT_DIR/Mference.zip.sha256")"
+dmg_root="$(mktemp -d "${TMPDIR:-/tmp}/mference-dmg.XXXXXX")"
+trap 'rm -rf "$dmg_root"' EXIT
+ditto "$APP_BUNDLE" "$dmg_root/Mference.app"
+ln -s /Applications "$dmg_root/Applications"
+hdiutil create -volname "Mference $version" -srcfolder "$dmg_root" \
+    -fs APFS -format ULFO -ov "$OUT_DIR/Mference.dmg" >/dev/null
+hdiutil verify "$OUT_DIR/Mference.dmg" >/dev/null
+(cd "$OUT_DIR" && shasum -a 256 Mference.dmg > Mference.dmg.sha256 && shasum -a 256 -c Mference.dmg.sha256 >/dev/null)
+sha="$(awk '{ print $1 }' "$OUT_DIR/Mference.dmg.sha256")"
 
 cat > "$OUT_DIR/RELEASE_NOTES.md" <<EOF
 Mference $version, an unsigned preview for Apple silicon Macs on macOS 26 or later.
@@ -100,15 +107,15 @@ This build is not signed with an Apple Developer ID or notarized yet; a signed d
 curl -fsSL https://raw.githubusercontent.com/$REPO_SLUG/main/install.sh | bash
 \`\`\`
 
-**Download the app:** get \`Mference.zip\` below, unzip it and drag Mference to Applications. The first time you open it macOS says it cannot verify the app: click Done, open System Settings > Privacy & Security, scroll to "Mference was blocked", click Open Anyway and confirm. You do this once.
+**Download the app:** get \`Mference.dmg\` below, open it and drag Mference to Applications. The first time you open it macOS says it cannot verify the app: click Done, open System Settings > Privacy & Security, scroll to "Mference was blocked", click Open Anyway and confirm. You do this once.
 
 **Build from source** with Xcode 26: see [Get started](https://github.com/$REPO_SLUG#get-started).
 
-SHA-256 of \`Mference.zip\`: \`$sha\`
+SHA-256 of \`Mference.dmg\`: \`$sha\`
 Built from $commit. Signed with: $signed_with
 EOF
 
-echo "release_unsigned.sh: $OUT_DIR/Mference.zip"
+echo "release_unsigned.sh: $OUT_DIR/Mference.dmg"
 echo "release_unsigned.sh: sha256 $sha"
 echo "release_unsigned.sh: signed with: $signed_with"
 
@@ -120,6 +127,6 @@ if [[ "$publish" == 1 ]]; then
             --title "Mference $version (unsigned preview)" --notes-file "$OUT_DIR/RELEASE_NOTES.md"
         echo "release_unsigned.sh: created draft release $tag"
     fi
-    gh release upload "$tag" --repo "$REPO_SLUG" --clobber "$OUT_DIR/Mference.zip" "$OUT_DIR/Mference.zip.sha256"
+    gh release upload "$tag" --repo "$REPO_SLUG" --clobber "$OUT_DIR/Mference.dmg" "$OUT_DIR/Mference.dmg.sha256"
     echo "release_unsigned.sh: uploaded to $tag; publish the draft on GitHub when ready"
 fi

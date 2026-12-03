@@ -139,8 +139,8 @@ curl -fsSL https://raw.githubusercontent.com/NeelM0906/Mference/main/install.sh 
 ```
 
 **Download the app.** Get
-[Mference.zip](https://github.com/NeelM0906/Mference/releases/latest/download/Mference.zip)
-from the latest release, unzip it and drag Mference to Applications. The first
+[Mference.dmg](https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg)
+from the latest release, open it and drag Mference to Applications. The first
 time you open it, macOS says it cannot verify the app: click Done, then in
 System Settings > Privacy & Security click Open Anyway next to "Mference was
 blocked", and confirm. You do this once.
