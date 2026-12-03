@@ -105,7 +105,7 @@ curl -fsSL https://raw.githubusercontent.com/$REPO_SLUG/main/install.sh | bash
 **Build from source** with Xcode 26: see [Get started](https://github.com/$REPO_SLUG#get-started).
 
 SHA-256 of \`Mference.zip\`: \`$sha\`
-Built from $commit, signed with: $signed_with.
+Built from $commit. Signed with: $signed_with
 EOF
 
 echo "release_unsigned.sh: $OUT_DIR/Mference.zip"
