@@ -13,6 +13,12 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg"><img src="https://img.shields.io/badge/Download_for_Mac-Mference.dmg-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Mference for Mac" height="44"></a><br>
+  <sub>Apple Silicon, macOS 26 or later. Open the download and drag Mference to Applications.
+  First launch: <a href="#get-started">Open Anyway</a> once.</sub>
+</p>
+
+<p align="center">
   <a href="https://neelm0906.github.io/Mference/"><b>neelm0906.github.io/Mference</b></a>
 </p>
 
@@ -129,6 +135,13 @@ Mference runs on Apple Silicon Macs with macOS 26 or later. It is pre-release
 and not yet signed with an Apple Developer ID, so for now there are three ways
 to install it; a signed download comes later.
 
+**Download the app.**
+[**Download Mference.dmg**](https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg)
+(the latest release), open it and drag Mference to Applications. The first
+time you open it, macOS says it cannot verify the app: click Done, then in
+System Settings > Privacy & Security click Open Anyway next to "Mference was
+blocked", and confirm. You do this once.
+
 **One line in Terminal.** Downloads the latest release, checks its SHA-256 and
 puts Mference in Applications, with no Gatekeeper warning. An older copy goes to
 the Trash; your chats and models stay. [Read the script](install.sh) before you
@@ -137,13 +150,6 @@ run it:
 ```sh
 curl -fsSL https://raw.githubusercontent.com/NeelM0906/Mference/main/install.sh | bash
 ```
-
-**Download the app.** Get
-[Mference.dmg](https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg)
-from the latest release, open it and drag Mference to Applications. The first
-time you open it, macOS says it cannot verify the app: click Done, then in
-System Settings > Privacy & Security click Open Anyway next to "Mference was
-blocked", and confirm. You do this once.
 
 **Build from source.** You need Xcode 26: the app does not build with the
 Command Line Tools alone, because SwiftData's `@Model` macro ships only with
