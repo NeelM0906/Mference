@@ -14,11 +14,13 @@
 #               missing release as a draft (not a pre-release: releases/latest,
 #               which install.sh uses, skips both) and reports a draft, a
 #               pre-release or a tag on another commit; it never changes them.
-#               Only a build signed with the "Mference Local Signing"
-#               identity is published (any case, as bundle.sh matches it):
-#               updating to an ad hoc build, or one signed with another
-#               certificate, would cost users their Calendar, Mail and file
-#               permissions
+#               Only a build whose signing certificate is named
+#               "Mference Local Signing..." (any case, as bundle.sh matches
+#               it) is published: updating to an ad hoc build, or one signed
+#               under another name, would cost users their Calendar, Mail and
+#               file permissions. The name is what is checked, so a
+#               recreated certificate of that name passes; keep the one the
+#               last release was signed with
 #
 # Steps: prerequisites (version, clean tree) → App/Scripts/bundle.sh (signs
 # with the "Mference Local Signing" identity when the keychain has it, so

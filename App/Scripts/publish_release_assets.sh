@@ -17,7 +17,9 @@
 #
 # A draft: GitHub makes its tag only when it is published, so its target is
 # moved to <commit>, which must be on GitHub, before any file is uploaded; a
-# tag that already exists must point at <commit>.
+# tag that already exists must point at <commit>. The move comes after every
+# check, so a refusal still changes nothing; an upload that fails after it
+# leaves the draft on <commit> with the old files, and says so.
 #
 # A published release: its tag must point at <commit>. A release people may
 # already be downloading is never given files built from another commit;
@@ -71,9 +73,10 @@ remote_commit() {
 release_field() { gh release view "$tag" --repo "$REPO_SLUG" --json "$1" --jq ".$1"; }
 
 # Replaces both files; on a failure, says what the release may hold now.
+moved_note=""
 upload_files() {
     gh release upload "$tag" --repo "$REPO_SLUG" --clobber "$dir/Mference.dmg" "$dir/Mference.dmg.sha256" || {
-        echo "publish_release_assets.sh: the upload to $tag failed, after --clobber may have removed the old files: $tag may have no Mference.dmg, or a checksum that does not match it, until you run it again" >&2
+        echo "publish_release_assets.sh: the upload to $tag failed, after --clobber may have removed the old files: $tag may have no Mference.dmg, or a checksum that does not match it,${moved_note} until you run it again" >&2
         exit 1
     }
 }
@@ -117,6 +120,7 @@ if [[ "$is_draft" == "true" ]]; then
     # to a draft on another commit.
     gh release edit "$tag" --repo "$REPO_SLUG" --target "$commit" >/dev/null \
         || refuse "could not move the draft $tag to ${commit:0:12}"
+    moved_note=" and the draft now targets ${commit:0:12} while its notes describe the old files,"
 else
     tag_commit="$(remote_commit "$tag")"
     tag_shown="${tag_commit:0:12}"

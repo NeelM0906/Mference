@@ -252,6 +252,21 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(self.installed_version(), "0.2.1")
         self.assertEqual(self.leftover_staging(), [])
 
+    def test_stopped_while_the_old_copy_is_trashed_gives_no_mv_into_it(self):
+        # Ctrl-C (here SIGTERM) while the old copy is going to the Trash: it
+        # is still installed, so the message must not offer an mv that would
+        # put the new copy inside it.
+        self.publish("0.2.0")
+        self.assertEqual(self.run_install().returncode, 0)
+        self.trash_cmd.write_text("#!/bin/bash\nkill -TERM $PPID\nsleep 1\nexit 1\n")
+        self.publish("0.2.1")
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("run: mv", result.stderr)
+        self.assertIn("still installed", result.stderr)
+        self.assertEqual(self.installed_version(), "0.2.0")
+        self.assertNotIn("mference-install.", self.mounts())
+
     def test_cleanup_unmounts_even_when_the_half_copy_cannot_be_removed(self):
         # A copy that fails partway and leaves a read-only folder behind, so
         # the cleanup's rm -rf of the staged copy fails too.
@@ -366,11 +381,12 @@ class ReleaseUnsignedPublishTests(unittest.TestCase):
         make_app(self.tmp / "plist-src", "0.2.1")
         shutil.copy(self.tmp / "plist-src" / "Mference.app" / "Contents" / "Info.plist", resources / "Info.plist")
         (self.root / ".gitignore").write_text("App/build/\n")
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         git = ["git", "-C", str(self.root), "-c", "user.name=test", "-c", "user.email=test@example.invalid",
                "-c", "commit.gpgsign=false"]
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        subprocess.run([*git, "add", "-A"], check=True)
-        subprocess.run([*git, "commit", "-q", "-m", "fixture"], check=True)
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True, env=self.env)
+        subprocess.run([*git, "add", "-A"], check=True, env=self.env)
+        subprocess.run([*git, "commit", "-q", "-m", "fixture"], check=True, env=self.env)
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         for name, text in (("codesign", FAKE_CODESIGN), ("gh", "#!/bin/bash\nexit 0\n")):
@@ -379,7 +395,7 @@ class ReleaseUnsignedPublishTests(unittest.TestCase):
         self.publish_log = self.tmp / "publish.log"
 
     def run_release(self, authority: str | None) -> subprocess.CompletedProcess:
-        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", FAKE_PUBLISH_LOG=str(self.publish_log))
+        env = dict(self.env, PATH=f"{self.bin}:{os.environ['PATH']}", FAKE_PUBLISH_LOG=str(self.publish_log))
         env.pop("FAKE_AUTHORITY", None)
         if authority is not None:
             env["FAKE_AUTHORITY"] = authority
@@ -593,6 +609,17 @@ class PublishReleaseAssetsTests(unittest.TestCase):
         })
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("may have no Mference.dmg", result.stderr)
+        self.assertIn("run it again", result.stderr)
+
+    def test_failed_upload_to_a_moved_draft_says_it_was_moved(self):
+        result, calls = self.run_publish({
+            "release": {"isDraft": True, "isPrerelease": False, "targetCommitish": OTHER},
+            "commits": {HEAD: HEAD},
+            "fail": ["upload"],
+        })
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue([c for c in self.find(calls, "release", "edit") if "--target" in c])
+        self.assertIn(f"now targets {HEAD[:12]}", result.stderr)
         self.assertIn("run it again", result.stderr)
 
     def test_failed_notes_edit_says_the_notes_are_stale(self):
