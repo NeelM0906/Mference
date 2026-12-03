@@ -146,11 +146,15 @@ public final class AppServices {
         }
         if let installs { transfers.watch { await installs.updates() } }
         self.transfers = transfers
+        let appleRouting = chatEngine as? AppleChatRouting
         updates = UpdateService(driver: updater ?? UnavailableUpdaterDriver(), settings: settings,
                                 activity: { [weak meetings, weak dictation] in
                                     var holds: [UpdateHold] = []
                                     let status = engine.status
-                                    if status.isGenerating || status.queuedRequests > 0 { holds.append(.generating) }
+                                    if status.isGenerating || status.queuedRequests > 0
+                                        || appleRouting?.isAnsweringWithApple == true {
+                                        holds.append(.generating)
+                                    }
                                     if meetings?.isActive == true || dictation?.isActive == true { holds.append(.recording) }
                                     if transfers.isActive { holds.append(.installingModel) }
                                     return holds
@@ -292,6 +296,7 @@ public final class AppServices {
                                seeing: [AppModel] = [],
                                idleUnload: IdleUnloadControl = IdleUnloadControl(delay: nil),
                                physicalMemory: UInt64 = fakePhysicalMemory,
+                               appleChat: (any AppleChatModeling)? = nil,
                                updater: (any UpdaterDriving)? = nil) -> AppServices {
         let settings = settings ?? AppSettings(store: InMemorySettingsStore())
         let engine = fakeEngine(installed: installed, seeing: seeing, scripts: scripts, journal: journal,
@@ -319,6 +324,7 @@ public final class AppServices {
                            apple: AppleServices.preview(engine: engine, container: container),
                            speech: speech,
                            find: FindService.preview(settings: FindSettings(store: InMemorySettingsStore())),
+                           appleChat: appleChat,
                            updater: updater,
                            idleUnload: idleUnload)
     }

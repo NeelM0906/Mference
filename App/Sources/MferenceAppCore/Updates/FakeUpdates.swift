@@ -14,6 +14,7 @@ public final class FakeUpdaterDriver: UpdaterDriving {
     public var automaticallyChecksForUpdates = false
     public var automaticallyDownloadsUpdates = false
     public var lastUpdateCheckDate: Date?
+    public var canCheckForUpdates = true
 
     public init(startError: (any Error)? = nil) {
         self.startError = startError
@@ -71,6 +72,7 @@ public final class FakeUpdateService: UpdateServicing {
     }
 
     public func installLater() {
-        pendingInstall?.installsAtQuit = true
+        guard pendingInstall?.installsAtQuit == false else { return }
+        pendingInstall?.noticeDismissed = true
     }
 }

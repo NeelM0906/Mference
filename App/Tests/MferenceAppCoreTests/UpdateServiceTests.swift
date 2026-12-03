@@ -153,14 +153,21 @@ import Testing
         harness.holds = [.generating]
         var installed = 0
         _ = harness.service.updaterShouldPostponeRelaunch(version: "0.3.1") { installed += 1 }
+        // Later only hides the notice: the relaunch still waits for the
+        // answer, and nothing promises an install at quit.
         harness.service.installLater()
-        #expect(harness.service.pendingInstall?.installsAtQuit == true)
-        #expect(harness.service.pendingInstall?.message == "Mference 0.3.1 installs when you quit Mference.")
+        #expect(harness.service.pendingInstall?.noticeDismissed == true)
+        #expect(harness.service.pendingInstall?.installsAtQuit == false)
+        #expect(harness.service.pendingInstall?.message == "Mference 0.3.1 installs when an answer finishes.")
+        #expect(installed == 0)
         harness.holds = []
         harness.service.recheckPendingInstall()
-        #expect(installed == 0, "Later waits for the quit even once nothing runs")
+        #expect(installed == 1 && harness.service.pendingInstall == nil, "Later still relaunches once work ends")
+
+        harness.holds = [.recording]
+        _ = harness.service.updaterShouldPostponeRelaunch(version: "0.3.1") { installed += 1 }
         harness.service.installNow()
-        #expect(installed == 1 && harness.service.pendingInstall == nil)
+        #expect(installed == 2 && harness.service.pendingInstall == nil)
 
         // An automatically downloaded update installs at quit, or now on request.
         var immediate = false
@@ -168,6 +175,46 @@ import Testing
         #expect(harness.service.pendingInstall == PendingUpdate(version: "0.3.2", waitingFor: [], installsAtQuit: true))
         harness.service.installNow()
         #expect(immediate)
+    }
+
+    /// Quitting while a relaunch waits never relaunches: the first quit step
+    /// drops the wait, so the engine stopping cannot look like work ending.
+    @Test func quitDropsAWaitingRelaunch() async throws {
+        let harness = Harness(pollInterval: .milliseconds(5))
+        harness.holds = [.generating]
+        let service = harness.service!
+        var installed = false
+        #expect(service.updaterShouldPostponeRelaunch(version: "0.3.1") { installed = true })
+        service.shutdown()
+        #expect(service.pendingInstall == nil)
+        harness.holds = []
+        try await Task.sleep(for: .milliseconds(50))
+        service.recheckPendingInstall()
+        service.installNow()
+        #expect(!installed)
+        // Nothing is postponed or recorded after the quit began.
+        harness.holds = [.generating]
+        #expect(service.updaterShouldPostponeRelaunch(version: "0.3.2") { installed = true }, "held, never run")
+        service.updaterWillInstallOnQuit(version: "0.3.2") { installed = true }
+        #expect(service.pendingInstall == nil)
+    }
+
+    /// While Sparkle's session is open (a found update in its window, a
+    /// postponed relaunch), a check only brings its window forward and no
+    /// cycle ends: the status must not stick at "checking".
+    @Test func checkDuringAnOpenSessionDoesNotStick() {
+        let harness = Harness()
+        harness.driver.canCheckForUpdates = false
+        harness.service.checkNow()
+        #expect(harness.driver.checkCount == 1, "Sparkle's window comes forward")
+        #expect(harness.service.status == .idle)
+
+        harness.driver.canCheckForUpdates = true
+        harness.service.checkNow()
+        harness.service.updaterDidFindUpdate(version: "0.3.1")
+        #expect(harness.service.status == .available(version: "0.3.1"))
+        harness.service.updaterDidFinishCycle()
+        #expect(harness.service.status == .idle, "dismissed or skipped: no longer offered")
     }
 
     @Test func pollingProceedsOnceWorkEnds() async throws {
@@ -229,6 +276,20 @@ import Testing
                                                         "SUPublicEDKey": "key"])))
     }
 
+    /// Sparkle's install-at-quit block works only when the delegate returns
+    /// true (SPUUpdaterDelegate.h): Install Now must not be offered otherwise.
+    @Test func sparkleHandsInstallOnQuitToTheService() {
+        let driver = SparkleUpdaterDriver(bundle: Bundle(for: FakeUpdaterDriver.self))
+        var ran = false
+        #expect(!driver.takeInstallOnQuit(version: "0.3.2") { ran = true }, "nobody listens: Sparkle keeps it")
+        let harness = Harness()
+        driver.events = harness.service
+        #expect(driver.takeInstallOnQuit(version: "0.3.2") { ran = true })
+        #expect(harness.service.pendingInstall?.installsAtQuit == true)
+        harness.service.installNow()
+        #expect(ran)
+    }
+
     /// The shipped Info.plist: automatic checks and downloads off, no system
     /// profile, the archive checked before it is extracted, the feed on the
     /// project's GitHub Pages, and the EdDSA public key.
@@ -278,6 +339,30 @@ import Testing
         while services.engine.status.isGenerating, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
+        services.updates.recheckPendingInstall()
+        #expect(installed && services.updates.pendingInstall == nil)
+    }
+
+    /// An answer from Apple's on-device model holds the relaunch too: it
+    /// streams outside the engine, so the engine's status never shows it.
+    @Test func anAppleAnswerHoldsTheRelaunch() async throws {
+        let apple = HoldingAppleChatModel()
+        let services = AppServices.preview(appleChat: apple, updater: FakeUpdaterDriver())
+        services.settings.useAppleModel = true
+        let chat = services.chatEngine
+        let answer = Task {
+            for try await _ in chat.generate(model: .apple, turns: [ChatTurn(role: .user, content: "hi")],
+                                             options: GenerationOptions()) {}
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !apple.started, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(apple.started)
+        var installed = false
+        #expect(services.updates.updaterShouldPostponeRelaunch(version: "0.3.1") { installed = true })
+        #expect(services.updates.pendingInstall?.waitingFor == [.generating])
+
+        apple.release()
+        try await answer.value
         services.updates.recheckPendingInstall()
         #expect(installed && services.updates.pendingInstall == nil)
     }

@@ -615,7 +615,7 @@ public struct SettingsView: View {
         }
         if let pending = updates.pendingInstall {
             MFListRow("Update ready", subtitle: pending.message) {
-                if !pending.installsAtQuit {
+                if !pending.installsAtQuit && !pending.noticeDismissed {
                     Button("Later") { updates.installLater() }
                         .buttonStyle(.mfSecondary)
                 }

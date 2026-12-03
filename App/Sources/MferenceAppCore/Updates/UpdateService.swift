@@ -15,6 +15,9 @@ public protocol UpdaterDriving: AnyObject {
     var automaticallyChecksForUpdates: Bool { get set }
     var automaticallyDownloadsUpdates: Bool { get set }
     var lastUpdateCheckDate: Date? { get }
+    /// False while a session is open (an update in Sparkle's window, a
+    /// relaunch waiting): a check then only brings that window forward.
+    var canCheckForUpdates: Bool { get }
     /// A check the person asked for: the updater shows what it finds.
     func checkForUpdates()
 }
@@ -57,6 +60,7 @@ public final class UnavailableUpdaterDriver: UpdaterDriving {
     public var automaticallyChecksForUpdates = false
     public var automaticallyDownloadsUpdates = false
     public var lastUpdateCheckDate: Date? { nil }
+    public var canCheckForUpdates: Bool { false }
 
     public init(_ reason: UpdaterUnavailable = .notASignedRelease) { self.reason = reason }
 
@@ -82,6 +86,8 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
     @ObservationIgnored private var install: (@MainActor () -> Void)?
     @ObservationIgnored private var poll: Task<Void, Never>?
     @ObservationIgnored private var started = false
+    /// The app is quitting: nothing relaunches from here on.
+    @ObservationIgnored private var quitting = false
 
     /// `activity` says what is running now; a pending relaunch re-asks every
     /// `pollInterval` (nil: only `recheckPendingInstall()` re-asks).
@@ -159,8 +165,10 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
     }
 
     public func checkNow() {
-        guard isAvailable, checkBlockedReason == nil else { return }
-        status = .checking
+        guard isAvailable, checkBlockedReason == nil, !quitting else { return }
+        // With a session open, Sparkle only brings its window forward and
+        // no cycle ends, so the status would stay "checking".
+        if driver.canCheckForUpdates { status = .checking }
         driver.checkForUpdates()
     }
 
@@ -171,15 +179,27 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
         proceed()
     }
 
+    /// Hides the notice; the relaunch still waits for the work and goes on
+    /// when it ends. (Sparkle has no install-at-quit for a relaunch it was
+    /// asked to postpone.)
     public func installLater() {
-        guard var pending = pendingInstall else { return }
-        pending.installsAtQuit = true
+        guard var pending = pendingInstall, !pending.installsAtQuit else { return }
+        pending.noticeDismissed = true
         pendingInstall = pending
-        stopPolling()
     }
 
-    /// Re-asks what is running: the relaunch goes on once nothing is,
-    /// unless the person chose Later.
+    /// The first quit step: a waiting relaunch is dropped, so work stopping
+    /// for the quit never looks like work ending (Sparkle offers the update
+    /// again later). An automatically downloaded update still installs as
+    /// the app terminates; Sparkle does that itself.
+    public func shutdown() {
+        quitting = true
+        stopPolling()
+        install = nil
+        pendingInstall = nil
+    }
+
+    /// Re-asks what is running: the relaunch goes on once nothing is.
     public func recheckPendingInstall() {
         guard var pending = pendingInstall, !pending.installsAtQuit else {
             stopPolling()
@@ -242,10 +262,17 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
 
     public func updaterDidFinishCycle() {
         lastCheck = driver.lastUpdateCheckDate ?? lastCheck
-        if status == .checking { status = .idle }
+        switch status {
+        // An offered update the person dismissed or skipped is no longer
+        // offered once the cycle ends.
+        case .checking, .available: status = .idle
+        default: break
+        }
     }
 
     public func updaterShouldPostponeRelaunch(version: String, install: @escaping @MainActor () -> Void) -> Bool {
+        // Quitting: held, and never run.
+        guard !quitting else { return true }
         let holds = activity()
         guard !holds.isEmpty else { return false }
         self.install = install
@@ -255,6 +282,7 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
     }
 
     public func updaterWillInstallOnQuit(version: String, installNow: @escaping @MainActor () -> Void) {
+        guard !quitting else { return }
         install = installNow
         pendingInstall = PendingUpdate(version: version, waitingFor: [], installsAtQuit: true)
     }

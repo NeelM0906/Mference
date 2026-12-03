@@ -35,13 +35,18 @@ public struct PendingUpdate: Sendable, Hashable {
     public var version: String
     /// What it waits for; empty once nothing runs.
     public var waitingFor: [UpdateHold]
-    /// The person chose Later: it installs when Mference quits.
+    /// Downloaded automatically: Sparkle installs it as Mference quits.
     public var installsAtQuit: Bool
+    /// The person chose Later on the notice: the relaunch still waits for
+    /// the work and goes on when it ends.
+    public var noticeDismissed: Bool
 
-    public init(version: String, waitingFor: [UpdateHold], installsAtQuit: Bool = false) {
+    public init(version: String, waitingFor: [UpdateHold], installsAtQuit: Bool = false,
+                noticeDismissed: Bool = false) {
         self.version = version
         self.waitingFor = waitingFor
         self.installsAtQuit = installsAtQuit
+        self.noticeDismissed = noticeDismissed
     }
 
     /// "Mference 0.3.1 installs when an answer and a model download finish."
@@ -86,12 +91,13 @@ public protocol UpdateServicing: AnyObject, Observable {
     /// Installs the pending update now: the app quits through its normal
     /// quit steps and reopens.
     func installNow()
-    /// Leaves the pending update for the next quit.
+    /// Hides the "Update ready" notice; the relaunch still waits for the
+    /// work and goes on when it ends.
     func installLater()
 }
 
 /// The plain words on what an update check sends (spec 2, "What a check
 /// sends"), for the first-run card and Settings › Updates.
 public enum UpdatePrivacy {
-    public static let note = "A check downloads the list of versions from the Mference website on GitHub Pages; an update downloads from GitHub Releases. The request carries only the app's and Sparkle's version numbers, and GitHub sees your IP address. Nothing about you or this Mac is sent."
+    public static let note = "A check downloads the list of versions from the Mference website on GitHub Pages; an update downloads from GitHub Releases. Like any web request, it carries the app's and Sparkle's version numbers and your preferred languages, and GitHub sees your IP address. Nothing else about you or this Mac is sent."
 }

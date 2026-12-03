@@ -62,6 +62,8 @@ public final class SparkleUpdaterDriver: NSObject, UpdaterDriving, SPUUpdaterDel
 
     public var lastUpdateCheckDate: Date? { updater?.lastUpdateCheckDate }
 
+    public var canCheckForUpdates: Bool { updater?.canCheckForUpdates ?? false }
+
     public func checkForUpdates() {
         updater?.checkForUpdates()
     }
@@ -115,12 +117,20 @@ public final class SparkleUpdaterDriver: NSObject, UpdaterDriving, SPUUpdaterDel
             ?? false
     }
 
-    /// Records the update for Settings; Sparkle's own notice still shows.
     public func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                         immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
         let handler = MainThreadBlock(run: immediateInstallHandler)
-        events?.updaterWillInstallOnQuit(version: item.displayVersionString, installNow: { handler.run() })
-        return false
+        return takeInstallOnQuit(version: item.displayVersionString) { handler.run() }
+    }
+
+    /// Hands an automatically downloaded update to Settings' Install Now.
+    /// Sparkle's block works only when the delegate returns true
+    /// (SPUUpdaterDelegate.h); either way Sparkle installs it as the app
+    /// terminates.
+    func takeInstallOnQuit(version: String, installNow: @escaping @MainActor () -> Void) -> Bool {
+        guard let events else { return false }
+        events.updaterWillInstallOnQuit(version: version, installNow: installNow)
+        return true
     }
 }
 

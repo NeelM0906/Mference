@@ -21,11 +21,13 @@
 #   --critical  a security fix: Sparkle marks it critical, with no phased
 #               rollout (otherwise a release reaches everyone over about a
 #               week, and a version like 0.3.0-beta.1 goes to the beta
-#               channel only)
+#               channel only); refused for a prerelease
 #   --install-appcast
 #               after the release is published on GitHub: checks that its
-#               Mference.dmg and Mference-<version>.zip download, then copies
-#               the new appcast to site/appcast.xml for a commit; pages.yml
+#               Mference.dmg downloads, that the hosted
+#               Mference-<version>.zip is the one this build signed, and
+#               that site/appcast.xml has not changed since the build, then
+#               copies the new appcast there for a commit; pages.yml
 #               publishes it once merged. Never the other way round: an
 #               appcast that points at a missing zip fails every client.
 #
@@ -88,6 +90,8 @@ SPARKLE_BIN="$APP_DIR/.build/artifacts/sparkle/Sparkle/bin"
 
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 die() { local code="$1"; shift; echo "release.sh: $*" >&2; exit "$code"; }
+# A file's SHA-256, or "none" when it is not there.
+file_sha256() { if [[ -f "$1" ]]; then shasum -a 256 "$1" | awk '{ print $1 }'; else echo none; fi; }
 
 version=""
 check_only=0
@@ -119,6 +123,9 @@ TEAM_ID="WJG99LR2KK"
 version="${version#v}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
     || die 64 "version must look like 0.3.0 or 0.3.0-beta.1, not $version"
+if [[ "$critical" == 1 && "$version" == *-* ]]; then
+    die 64 "--critical is for stable versions: a critical item has no channel, so a prerelease would reach every copy"
+fi
 
 # The appcast flags for a version: a prerelease (0.3.0-beta.1) goes to the
 # beta channel only; --critical skips the phased rollout and marks the item
@@ -162,16 +169,32 @@ OUT="$APP_DIR/build/release/$version"
 ZIP_NAME="Mference-$version.zip"
 DOWNLOAD_PREFIX="https://github.com/$GITHUB_REPO/releases/download/v$version/"
 
-# --install-appcast: the last step, after the release is public.
+# --install-appcast: the last step, after the release is public. The
+# appcast's signature and length describe the zip built here, and it was made
+# from site/appcast.xml as it stood then: refuse a hosted zip from another
+# build (a rebuild after --publish) and a feed that changed since (an item
+# added or pulled, which the copy would undo).
 if [[ "$install_appcast" == 1 ]]; then
     [[ -f "$OUT/appcast.xml" ]] || die 66 "no $OUT/appcast.xml: build the release first"
+    [[ -f "$OUT/RELEASE.txt" ]] || die 66 "no $OUT/RELEASE.txt: build the release first"
     grep -qF "${DOWNLOAD_PREFIX}${ZIP_NAME}" "$OUT/appcast.xml" \
         || die 65 "$OUT/appcast.xml has no item for ${DOWNLOAD_PREFIX}${ZIP_NAME}"
-    for asset in Mference.dmg "$ZIP_NAME"; do
-        code="$(curl -sSL -o /dev/null -w '%{http_code}' --head "${DOWNLOAD_PREFIX}${asset}" || echo 000)"
-        [[ "$code" == 200 ]] || die 69 "${DOWNLOAD_PREFIX}${asset} answers $code; publish the release on GitHub first"
-        echo "release.sh: ${asset} downloads"
-    done
+    built_zip="$(sed -n 's/^sparkle_zip_sha256=//p' "$OUT/RELEASE.txt")"
+    built_feed="$(sed -n 's/^site_appcast_sha256=//p' "$OUT/RELEASE.txt")"
+    [[ -n "$built_zip" && -n "$built_feed" ]] || die 65 "$OUT/RELEASE.txt does not record the Sparkle zip and the feed it was built from: rebuild"
+    [[ "$(file_sha256 "$SITE_APPCAST")" == "$built_feed" ]] \
+        || die 65 "site/appcast.xml changed since $version was built; rebuild it from the current feed, or the copy would undo that change"
+    code="$(curl -sSL -o /dev/null -w '%{http_code}' --head "${DOWNLOAD_PREFIX}Mference.dmg" || echo 000)"
+    [[ "$code" == 200 ]] || die 69 "${DOWNLOAD_PREFIX}Mference.dmg answers $code; publish the release on GitHub first"
+    echo "release.sh: Mference.dmg downloads"
+    hosted="$(mktemp "${TMPDIR:-/tmp}/mference-hosted-zip.XXXXXX")"
+    code="$(curl -sSL -o "$hosted" -w '%{http_code}' "${DOWNLOAD_PREFIX}${ZIP_NAME}" || echo 000)"
+    hosted_sha="$(file_sha256 "$hosted")"
+    rm -f "$hosted"
+    [[ "$code" == 200 ]] || die 69 "${DOWNLOAD_PREFIX}${ZIP_NAME} answers $code; publish the release on GitHub first"
+    [[ "$hosted_sha" == "$built_zip" ]] \
+        || die 65 "the hosted $ZIP_NAME is not the one this appcast signs (built ${built_zip:0:12}, hosted ${hosted_sha:0:12}); upload this build's zip, or rebuild and publish"
+    echo "release.sh: ${ZIP_NAME} downloads and matches this build"
     cp "$OUT/appcast.xml" "$SITE_APPCAST"
     echo "release.sh: copied to site/appcast.xml; commit it and merge, and pages.yml publishes it"
     exit 0
@@ -349,6 +372,7 @@ EOF
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/$ZIP_NAME"
 APPCAST_DIR="$WORK/appcast"
 mkdir -p "$APPCAST_DIR"
+site_appcast_sha256="$(file_sha256 "$SITE_APPCAST")"
 [[ ! -f "$SITE_APPCAST" ]] || cp "$SITE_APPCAST" "$APPCAST_DIR/appcast.xml"
 cp "$OUT/$ZIP_NAME" "$APPCAST_DIR/"
 appcast_args=(--download-url-prefix "$DOWNLOAD_PREFIX" --maximum-deltas 0
@@ -372,6 +396,7 @@ enclosure="$(grep -F "${DOWNLOAD_PREFIX}${ZIP_NAME}" "$OUT/appcast.xml" || true)
     echo "sha256=$(awk '{ print $1 }' "$OUT/Mference.dmg.sha256")"
     echo "sparkle_zip_sha256=$(shasum -a 256 "$OUT/$ZIP_NAME" | awk '{ print $1 }')"
     echo "sparkle_channel=$CHANNEL"
+    echo "site_appcast_sha256=$site_appcast_sha256"
     echo "bytes=$(stat -f %z "$OUT/Mference.dmg")"
     echo "built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$OUT/RELEASE.txt"

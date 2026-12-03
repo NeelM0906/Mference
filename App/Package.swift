@@ -48,8 +48,9 @@ let package = Package(
         .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.4",
                  traits: ["Diarizer"]),
         // In-app updates (App/docs/UPDATES.md section 2). Pinned exactly: a
-        // prebuilt, signed Sparkle.framework (a binary target checked by its
-        // SHA-256 in Package.resolved). Only MferenceAppCore/Updates imports
+        // prebuilt, signed Sparkle.framework (a binary target; Package.resolved
+        // pins the revision, and Sparkle's own manifest carries the
+        // framework's checksum). Only MferenceAppCore/Updates imports
         // it; Scripts/bundle.sh copies the framework into Contents/Frameworks
         // and signs it inside out.
         .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.10.1"),

@@ -268,14 +268,14 @@ extension ShellCommands {
 
 /// "Update ready": shown when Sparkle's relaunch waits for an answer, a
 /// recording or a model download (App/docs/UPDATES.md section 2). Install
-/// Now quits through the normal quit steps and reopens; Later leaves it for
-/// the next quit.
+/// Now quits through the normal quit steps and reopens; Later hides the
+/// notice, and the relaunch still goes on when the work ends.
 struct UpdateReadyNotice: ViewModifier {
     let updates: (any UpdateServicing)?
 
     static func shows(_ updates: (any UpdateServicing)?) -> Bool {
         guard let pending = updates?.pendingInstall else { return false }
-        return !pending.installsAtQuit
+        return !pending.installsAtQuit && !pending.noticeDismissed
     }
 
     func body(content: Content) -> some View {

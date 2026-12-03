@@ -41,7 +41,8 @@ import Testing
         let waiting = FakeUpdateService(pendingInstall: PendingUpdate(version: "0.3.1", waitingFor: [.generating]))
         #expect(UpdateReadyNotice.shows(waiting))
         waiting.installLater()
-        #expect(!UpdateReadyNotice.shows(waiting), "Later leaves it for the quit")
+        #expect(!UpdateReadyNotice.shows(waiting), "Later hides the notice")
+        #expect(waiting.pendingInstall?.noticeDismissed == true, "the relaunch still waits for the answer")
         waiting.installNow()
         #expect(waiting.installs == 1 && waiting.pendingInstall == nil)
     }

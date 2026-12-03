@@ -179,6 +179,12 @@ class ReleaseSparkleTests(unittest.TestCase):
         self.assertIn("generate_keys", result.stdout)
         self.assertIn("Mference-<version>.zip", result.stdout)
 
+    def test_critical_is_refused_for_a_prerelease(self):
+        # A critical item has no channel: a beta would reach every copy.
+        result = run(RELEASE, "0.3.0-beta.1", "--critical", env={"MFERENCE_RELEASE_PRINT_CHANNEL": "1"})
+        self.assertEqual(result.returncode, 64)
+        self.assertIn("--critical is for stable versions", result.stderr)
+
     def test_install_appcast_needs_a_built_release(self):
         version = plist_version()
         out = APP_DIR / "build" / "release" / version / "appcast.xml"
@@ -213,6 +219,71 @@ class InfoPlistSparkleTests(unittest.TestCase):
         import base64
         key = self.info()["SUPublicEDKey"]
         self.assertEqual(len(base64.b64decode(key, validate=True)), 32)
+
+
+class InstallAppcastTests(unittest.TestCase):
+    """--install-appcast in a throwaway repository with a fake curl serving
+    the "hosted" zip: nothing reaches GitHub."""
+
+    def setUp(self):
+        import hashlib
+        import shutil
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp(prefix="mference-appcast-test."))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        root = self.tmp / "repo"
+        (root / "App" / "Scripts").mkdir(parents=True)
+        shutil.copy(RELEASE, root / "App" / "Scripts" / "release.sh")
+        (root / "App" / "Resources").mkdir()
+        shutil.copy(APP_DIR / "Resources" / "Info.plist", root / "App" / "Resources" / "Info.plist")
+        (root / "site").mkdir()
+        self.site = root / "site" / "appcast.xml"
+        self.site.write_text("<rss><channel></channel></rss>\n")
+        self.version = plist_version()
+        out = root / "App" / "build" / "release" / self.version
+        out.mkdir(parents=True)
+        zip_url = f"https://github.com/NeelM0906/Mference/releases/download/v{self.version}/Mference-{self.version}.zip"
+        self.new_feed = f'<rss><channel><item><enclosure url="{zip_url}" sparkle:edSignature="x"/></item></channel></rss>\n'
+        (out / "appcast.xml").write_text(self.new_feed)
+        built_zip = b"the zip this build signed"
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        (out / "RELEASE.txt").write_text(
+            f"sparkle_zip_sha256={sha(built_zip)}\nsite_appcast_sha256={sha(self.site.read_bytes())}\n")
+        self.hosted = self.tmp / "hosted.zip"
+        self.hosted.write_bytes(built_zip)
+        self.script = root / "App" / "Scripts" / "release.sh"
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "curl").write_text(
+            '#!/bin/sh\nout=""\nwhile [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; *) shift ;; esac; done\n'
+            f'[ -z "$out" ] || [ "$out" = /dev/null ] || cat "{self.hosted}" > "$out"\nprintf 200\n')
+        (bin_dir / "curl").chmod(0o755)
+        self.path = f"{bin_dir}:{os.environ['PATH']}"
+
+    def install(self):
+        return subprocess.run(["/bin/bash", str(self.script), self.version, "--install-appcast"],
+                              env=dict(os.environ, PATH=self.path), capture_output=True, text=True, timeout=60)
+
+    def test_matching_zip_and_unchanged_feed_install_the_appcast(self):
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.site.read_text(), self.new_feed)
+
+    def test_a_hosted_zip_from_another_build_is_refused(self):
+        self.hosted.write_bytes(b"a zip from an earlier --publish")
+        old = self.site.read_text()
+        result = self.install()
+        self.assertEqual(result.returncode, 65)
+        self.assertIn("is not the one this appcast signs", result.stderr)
+        self.assertEqual(self.site.read_text(), old)
+
+    def test_a_feed_changed_since_the_build_is_not_overwritten(self):
+        pulled = "<rss><channel><!-- 0.3.0 pulled --></channel></rss>\n"
+        self.site.write_text(pulled)
+        result = self.install()
+        self.assertEqual(result.returncode, 65)
+        self.assertIn("site/appcast.xml changed since", result.stderr)
+        self.assertEqual(self.site.read_text(), pulled)
 
 
 class ReleaseBuildTests(unittest.TestCase):

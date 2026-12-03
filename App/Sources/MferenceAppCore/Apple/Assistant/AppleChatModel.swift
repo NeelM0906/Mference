@@ -97,6 +97,7 @@ public final class AppleChatRouting: EngineServicing, @unchecked Sendable {
     private let isEnabled: @Sendable () async -> Bool
     private let lock = NSLock()
     private var nudges: [UUID: AsyncStream<EngineServiceStatus>.Continuation] = [:]
+    private let appleAnswers = ActiveCount()
 
     /// `isEnabled` reads the Settings switch; it is read on every call so a
     /// change applies at once.
@@ -183,9 +184,14 @@ public final class AppleChatRouting: EngineServicing, @unchecked Sendable {
         guard model == .apple else { return engine.generate(model: model, turns: turns, options: options) }
         let apple = self.apple
         let isEnabled = self.isEnabled
+        let answers = appleAnswers
         return GenerationStream { continuation in
-            Task {
+            // Counted from the request's start until just before it finishes,
+            // so a caller that saw the stream end sees the count drop too.
+            answers.begin()
+            return Task {
                 guard await isEnabled() else {
+                    answers.end()
                     continuation.finish(throwing: AssistantModelError.noModelAvailable(reason: Self.switchedOffReason))
                     return
                 }
@@ -193,13 +199,20 @@ public final class AppleChatRouting: EngineServicing, @unchecked Sendable {
                     for try await update in apple.generate(turns: turns, options: options) {
                         continuation.yield(update)
                     }
+                    answers.end()
                     continuation.finish()
                 } catch {
+                    answers.end()
                     continuation.finish(throwing: error)
                 }
             }
         }
     }
+
+    /// Whether an answer from Apple's model is streaming. The engine's
+    /// status never shows these, and an update's relaunch must wait for them
+    /// too (App/docs/UPDATES.md section 2).
+    public var isAnsweringWithApple: Bool { appleAnswers.isActive }
 
     public func cancelActiveGeneration() async { await engine.cancelActiveGeneration() }
 
@@ -207,6 +220,16 @@ public final class AppleChatRouting: EngineServicing, @unchecked Sendable {
         for continuation in lock.withLock({ Array(nudges.values) }) { continuation.finish() }
         await engine.shutdown()
     }
+}
+
+/// How many requests are running, from any thread.
+final class ActiveCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func begin() { lock.withLock { count += 1 } }
+    func end() { lock.withLock { count -= 1 } }
+    var isActive: Bool { lock.withLock { count > 0 } }
 }
 
 /// Fits a chat into a context budget: instructions stay, the newest

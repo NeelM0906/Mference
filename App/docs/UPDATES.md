@@ -48,11 +48,22 @@ reference; this page says how the pieces fit.
   - The app menu has "Check for Updates…".
 - **Offline mode** refuses every check, scheduled or asked for, and Check Now
   says why.
-- **Relaunch waits.** An answer being generated, a recording or a model
-  download holds the relaunch: "Update ready" offers Install Now or Later,
-  and the service re-asks every 2 s until nothing holds it. Installing goes
-  through the normal quit path, so `AppRuntime` shuts down in order. An
-  update never starts a model download.
+- **Relaunch waits.** These hold the relaunch:
+  - an answer being generated, by the engine or by Apple's on-device model;
+  - a recording;
+  - a model download.
+
+  "Update ready" offers Install Now or Later. Later only hides the notice.
+  The service re-asks every 2 s and relaunches once nothing holds it.
+  Installing goes through the normal quit path, so `AppRuntime` shuts down
+  in order.
+- **Quitting** drops a relaunch that is still waiting. It is the first quit
+  step, so work stopping for the quit never sets the relaunch off, and
+  Sparkle offers the update again later.
+- **Automatic downloads.** An update downloaded in the background installs
+  when Mference quits; Sparkle does that itself. Settings offers Install Now
+  for it.
+- An update never starts a model download.
 
 ## 3. Releasing an update
 
@@ -69,7 +80,8 @@ reference; this page says how the pieces fit.
    `generate_appcast` over a copy of `site/appcast.xml`:
    - stable versions roll out in phases (`--phased-rollout-interval 86400`);
    - a prerelease version goes to the `beta` channel;
-   - `--critical` marks a security fix critical for every older version;
+   - `--critical` marks a security fix critical for every older version
+     (refused for a prerelease, whose item would then have no channel);
    - deltas are off.
 
    The script stops if the new item has no `sparkle:edSignature`.
@@ -78,9 +90,13 @@ reference; this page says how the pieces fit.
 4. **Publish.** `publish_release_assets.sh` uploads the zip with the DMG to a
    draft. Publish the draft on GitHub.
 5. **Then the feed.** Run `App/Scripts/release.sh <version> --install-appcast`.
-   It checks that both download URLs answer, then copies the appcast to
-   `site/appcast.xml`. Commit it and merge; `pages.yml` publishes it. The
-   reverse order would point installed copies at a 404.
+   It checks three things, then copies the appcast to `site/appcast.xml`:
+   - the DMG downloads;
+   - the hosted zip is the one this build signed;
+   - `site/appcast.xml` has not changed since the build.
+
+   Commit the copy and merge it; `pages.yml` publishes it. The reverse order
+   would point installed copies at a 404.
 
 ## 4. The EdDSA key
 
@@ -88,9 +104,10 @@ reference; this page says how the pieces fit.
   login keychain, and a backup (`generate_keys -x`) is kept offline. The
   public half is `SUPublicEDKey`.
 - The private key never goes into the repo, CI or a command line.
-- Sparkle accepts a changed `SUPublicEDKey` only from an update signed with
-  the same Developer ID. Losing both the key and the Developer ID strands
-  every installed copy.
+- Keep the backup: every installed copy checks each update against this
+  key, and `SUVerifyUpdateBeforeExtraction` checks it before anything else.
+  Without the private key, installed copies refuse every later update, and
+  people have to download the next version by hand.
 
 ## 5. Pulling a bad release
 
@@ -101,9 +118,15 @@ group small.
 ## 6. What a check sends
 
 A check fetches `appcast.xml` from GitHub Pages; an update downloads from
-GitHub Releases. Each request carries the app and Sparkle versions in its
-User-Agent, and GitHub sees the IP address. System profiling is off, so
-nothing else is sent. `site/privacy.html` says the same in plain words.
+GitHub Releases (which redirects to GitHub's download host). Each request
+carries:
+- the app and Sparkle versions, in its User-Agent;
+- the preferred languages, in `Accept-Language`, like any request from the
+  system's URL loading.
+
+GitHub sees the IP address. System profiling is off, so nothing else is
+sent. `site/privacy.html` and the first-run card say the same in plain
+words.
 
 ## 7. Tests
 
@@ -114,14 +137,19 @@ All model-free:
   - the first-run choice;
   - offline mode;
   - channels;
-  - a relaunch held by running work, then released;
+  - a relaunch held by running work, including an Apple-model answer, then
+    released;
   - Install Now and Later;
+  - quitting, which drops a waiting relaunch (also in `ShellRuntimeTests`);
+  - a check while Sparkle's window is open;
   - that Sparkle starts only in a signed release;
   - the shipped Info.plist keys.
 - `UpdatesViewTests` cover Settings › Updates and the "Update ready" notice.
 - `ShellBundleSelfCheckTests` cover the bundle check, Sparkle included.
 - `App/Scripts/tests/test_release_scripts.py` covers:
   - the channel flags and the appcast guards;
+  - `--install-appcast`: a matching zip, a zip from another build and a feed
+    changed since the build;
   - the Info.plist keys;
   - a key that does not match the keychain's, which stops the release before
     anything is built.
