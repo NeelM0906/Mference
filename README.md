@@ -14,8 +14,8 @@
 
 <p align="center">
   <a href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg"><img src="https://img.shields.io/badge/Download_for_Mac-Mference.dmg-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Mference for Mac" height="44"></a><br>
-  <sub>Apple Silicon, macOS 26 or later. Signed and notarized by Apple: open the download and drag
-  Mference to Applications.</sub>
+  <sub>Apple Silicon, macOS 26 or later. Signed with a Developer ID and notarized by Apple: open the
+  download and drag Mference to Applications.</sub>
 </p>
 
 <p align="center">

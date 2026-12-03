@@ -341,103 +341,17 @@ class ReleaseUnsignedArgumentTests(unittest.TestCase):
         self.assertEqual(result.returncode, 65)
         self.assertIn("not 99.0.0", result.stderr)
 
-    def test_publish_refuses_an_existing_build(self):
-        # --no-build cannot prove the bundle came from HEAD, which the notes
-        # and the tag would claim.
-        result = self.run_release("0.2.1", "--no-build", "--publish")
-        self.assertEqual(result.returncode, 64)
-        self.assertIn("--no-build", result.stderr)
+    def test_publish_is_retired_for_signed_releases(self):
+        # Releases are Developer ID signed from 0.2.2 on (release.sh); an
+        # unsigned upload would replace a notarized DMG on the same release.
+        for args in (("--publish",), ("--no-build", "--publish")):
+            result = self.run_release("0.2.1", *args)
+            self.assertEqual(result.returncode, 64, args)
+            self.assertIn("release.sh", result.stderr)
 
     def test_unknown_flag_is_refused(self):
         result = self.run_release("0.2.1", "--sign")
         self.assertEqual(result.returncode, 64)
-
-
-# Stands in for bundle.sh: makes App/build/Mference.app at the version in
-# App/Resources/Info.plist, without building or signing anything.
-FAKE_BUNDLE = """#!/bin/bash
-set -eu
-app_dir="$(cd "$(dirname "$0")/.." && pwd)"
-mkdir -p "$app_dir/build/Mference.app/Contents/MacOS"
-printf '#!/bin/sh\\nexit 0\\n' > "$app_dir/build/Mference.app/Contents/MacOS/Mference"
-chmod 755 "$app_dir/build/Mference.app/Contents/MacOS/Mference"
-cp "$app_dir/Resources/Info.plist" "$app_dir/build/Mference.app/Contents/Info.plist"
-"""
-
-# Stands in for codesign: verification passes, and `-dv` reports
-# FAKE_AUTHORITY as the first Authority line, or an ad hoc signature.
-FAKE_CODESIGN = """#!/bin/bash
-if [[ "$1" == "--verify" ]]; then exit 0; fi
-if [[ -n "${FAKE_AUTHORITY:-}" ]]; then
-    echo "Authority=$FAKE_AUTHORITY" >&2
-    echo "Authority=Some Root CA" >&2
-else
-    echo "Signature=adhoc" >&2
-fi
-"""
-
-
-class ReleaseUnsignedPublishTests(unittest.TestCase):
-    """--publish takes only a build signed with the Mference Local Signing
-    identity. Runs the script in a throwaway repository with fake bundle.sh,
-    codesign, gh and publish_release_assets.sh, so nothing is built, signed
-    or uploaded."""
-
-    def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="mference-release-test."))
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.root = self.tmp / "repo"
-        scripts = self.root / "App" / "Scripts"
-        scripts.mkdir(parents=True)
-        shutil.copy(RELEASE, scripts / "release_unsigned.sh")
-        for name, text in (("bundle.sh", FAKE_BUNDLE),
-                           ("publish_release_assets.sh", '#!/bin/bash\necho "$@" > "$FAKE_PUBLISH_LOG"\n')):
-            (scripts / name).write_text(text)
-            (scripts / name).chmod(0o755)
-        resources = self.root / "App" / "Resources"
-        resources.mkdir()
-        make_app(self.tmp / "plist-src", "0.2.1")
-        shutil.copy(self.tmp / "plist-src" / "Mference.app" / "Contents" / "Info.plist", resources / "Info.plist")
-        (self.root / ".gitignore").write_text("App/build/\n")
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        git = ["git", "-C", str(self.root), "-c", "user.name=test", "-c", "user.email=test@example.invalid",
-               "-c", "commit.gpgsign=false"]
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True, env=self.env)
-        subprocess.run([*git, "add", "-A"], check=True, env=self.env)
-        subprocess.run([*git, "commit", "-q", "-m", "fixture"], check=True, env=self.env)
-        self.bin = self.tmp / "bin"
-        self.bin.mkdir()
-        for name, text in (("codesign", FAKE_CODESIGN), ("gh", "#!/bin/bash\nexit 0\n")):
-            (self.bin / name).write_text(text)
-            (self.bin / name).chmod(0o755)
-        self.publish_log = self.tmp / "publish.log"
-
-    def run_release(self, authority: str | None) -> subprocess.CompletedProcess:
-        env = dict(self.env, PATH=f"{self.bin}:{os.environ['PATH']}", FAKE_PUBLISH_LOG=str(self.publish_log))
-        env.pop("FAKE_AUTHORITY", None)
-        if authority is not None:
-            env["FAKE_AUTHORITY"] = authority
-        return subprocess.run(["/bin/bash", str(self.root / "App/Scripts/release_unsigned.sh"), "0.2.1", "--publish"],
-                              env=env, capture_output=True, text=True)
-
-    def test_ad_hoc_build_is_not_published(self):
-        result = self.run_release(None)
-        self.assertEqual(result.returncode, 65, result.stderr)
-        self.assertIn("Mference Local Signing", result.stderr)
-        self.assertFalse(self.publish_log.exists())
-
-    def test_build_signed_with_another_certificate_is_not_published(self):
-        result = self.run_release("Developer ID Application: Someone Else (ABCDE12345)")
-        self.assertEqual(result.returncode, 65, result.stderr)
-        self.assertIn("Mference Local Signing", result.stderr)
-        self.assertFalse(self.publish_log.exists())
-
-    def test_build_signed_with_the_local_identity_is_published(self):
-        # Any case, as bundle.sh matches it.
-        result = self.run_release("mference local signing.")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(self.publish_log.exists())
-        self.assertTrue(self.publish_log.read_text().startswith("0.2.1 "))
 
 
 PUBLISH = REPO / "App" / "Scripts" / "publish_release_assets.sh"
@@ -680,6 +594,28 @@ class PublishReleaseAssetsTests(unittest.TestCase):
         self.assertNotIn("--prerelease", create[0])
         self.assertEqual(create[0][create[0].index("--target") + 1], HEAD)
         self.assertEqual(len(self.find(calls, "release", "upload", "v0.2.1")), 1)
+
+    def test_new_release_title_is_plain_unless_the_folder_names_one(self):
+        result, calls = self.run_publish({"commits": {HEAD: HEAD}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        create = self.find(calls, "release", "create", "v0.2.1")[0]
+        self.assertEqual(create[create.index("--title") + 1], "Mference 0.2.1")
+
+    def test_title_from_the_folder_is_set_on_a_new_and_an_existing_release(self):
+        (self.assets / "RELEASE_TITLE").write_text("Mference 0.2.1 (unsigned preview)\n")
+        result, calls = self.run_publish({"commits": {HEAD: HEAD}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        create = self.find(calls, "release", "create", "v0.2.1")[0]
+        self.assertEqual(create[create.index("--title") + 1], "Mference 0.2.1 (unsigned preview)")
+        (self.assets / "RELEASE_TITLE").unlink()
+        (self.tmp / "calls.jsonl").unlink()
+        result, calls = self.run_publish({"release": {"isDraft": False, "isPrerelease": False,
+                                                      "targetCommitish": "main", "assets": []},
+                                          "commits": {"v0.2.1": HEAD, HEAD: HEAD}})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        titled = [c for c in self.find(calls, "release", "edit", "v0.2.1") if "--title" in c]
+        self.assertEqual(len(titled), 1, calls)
+        self.assertEqual(titled[0][titled[0].index("--title") + 1], "Mference 0.2.1")
 
 
 if __name__ == "__main__":
