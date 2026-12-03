@@ -55,7 +55,8 @@ reference; this page says how the pieces fit.
   settings back whenever that window closes, so Settings › Updates matches
   and the next launch keeps the choice.
 - **Relaunch waits.** These hold the relaunch:
-  - an answer being generated, by the engine or by Apple's on-device model;
+  - a chat answer, from send to finish (tool calls included), and any
+    other generation by the engine or by Apple's on-device model;
   - a recording;
   - a model download.
 
@@ -165,6 +166,8 @@ All model-free:
   - the channel flags and the appcast guards;
   - `--install-appcast`: a matching zip, a zip from another build and a feed
     changed since the build;
+  - a published release's zip, which an upload never replaces (in
+    `test_install_script.py`);
   - the Info.plist keys;
   - a key that does not match the keychain's, which stops the release before
     anything is built.

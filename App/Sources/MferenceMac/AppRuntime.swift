@@ -57,6 +57,10 @@ final class AppRuntime {
         let voice = voice
         let find = services.find
         let updates = services.updates
+        // A chat answer is "generating" from send to finish, tool calls
+        // included; the engine is idle while a web or file tool runs.
+        let chatModel = chat
+        updates.addActivity { [weak chatModel] in chatModel?.isGenerating == true ? [.generating] : [] }
         // Spec 6.1: voice (dictation, the speech service, the meeting's save),
         // then web, then Find, then the engine; a waiting update relaunch is
         // dropped before all of them.

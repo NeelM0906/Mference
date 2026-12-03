@@ -268,6 +268,28 @@ import Testing
         #expect(AppSettings(store: other.store).automaticUpdateDownloads)
     }
 
+    /// Work the composition root cannot see (a chat answer running a web or
+    /// file tool between generations, when the engine is idle) holds the
+    /// relaunch through a source added later; holds are not repeated.
+    @Test func anAddedActivitySourceHoldsTheRelaunch() {
+        let harness = Harness()
+        @MainActor final class Answer { var running = true }
+        let answer = Answer()
+        harness.service.addActivity { answer.running ? [.generating] : [] }
+        var installed = false
+        #expect(harness.service.updaterShouldPostponeRelaunch(version: "0.3.1") { installed = true })
+        #expect(harness.service.pendingInstall?.waitingFor == [.generating])
+        harness.holds = [.generating, .recording]
+        harness.service.recheckPendingInstall()
+        #expect(harness.service.pendingInstall?.waitingFor == [.generating, .recording])
+        harness.holds = []
+        harness.service.recheckPendingInstall()
+        #expect(!installed, "the tool is still running")
+        answer.running = false
+        harness.service.recheckPendingInstall()
+        #expect(installed)
+    }
+
     @Test func pollingProceedsOnceWorkEnds() async throws {
         let harness = Harness(pollInterval: .milliseconds(5))
         harness.holds = [.recording]

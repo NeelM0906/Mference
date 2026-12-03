@@ -520,6 +520,22 @@ class PublishReleaseAssetsTests(unittest.TestCase):
     def test_sparkle_zip_is_uploaded_with_the_dmg_and_not_reported_stale(self):
         (self.assets / "Mference-0.2.1.zip").write_bytes(b"zip")
         result, calls = self.run_publish({
+            "release": {"isDraft": True, "isPrerelease": False,
+                        "assets": [{"name": "Mference.dmg"}, {"name": "Mference.dmg.sha256"},
+                                   {"name": "Mference-0.2.1.zip"}]},
+            "commits": {HEAD: HEAD},
+        })
+        self.assertEqual(result.returncode, 0, result.stderr)
+        upload = self.find(calls, "release", "upload", "v0.2.1")
+        self.assertEqual(len(upload), 1)
+        self.assertIn(str(self.assets / "Mference-0.2.1.zip"), upload[0])
+        self.assertNotIn("also has", result.stdout + result.stderr)
+
+    def test_a_published_sparkle_zip_is_never_replaced(self):
+        # The live appcast signs the zip already published; new bytes under
+        # the same name would fail every installed copy's update.
+        (self.assets / "Mference-0.2.1.zip").write_bytes(b"a rebuilt zip")
+        result, calls = self.run_publish({
             "release": {"isDraft": False, "isPrerelease": False,
                         "assets": [{"name": "Mference.dmg"}, {"name": "Mference.dmg.sha256"},
                                    {"name": "Mference-0.2.1.zip"}]},
@@ -528,8 +544,9 @@ class PublishReleaseAssetsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         upload = self.find(calls, "release", "upload", "v0.2.1")
         self.assertEqual(len(upload), 1)
-        self.assertIn(str(self.assets / "Mference-0.2.1.zip"), upload[0])
-        self.assertNotIn("WARNING", result.stdout + result.stderr)
+        self.assertTrue(any(a.endswith("/Mference.dmg") for a in upload[0]))
+        self.assertFalse(any(a.endswith(".zip") for a in upload[0]), upload[0])
+        self.assertIn("kept the published Mference-0.2.1.zip", result.stdout + result.stderr)
 
     def test_an_old_sparkle_zip_is_reported_when_none_is_uploaded(self):
         # A DMG rebuilt without its zip leaves the old build's zip attached.

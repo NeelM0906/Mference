@@ -82,7 +82,7 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
 
     @ObservationIgnored private let driver: any UpdaterDriving
     @ObservationIgnored private let settings: AppSettings
-    @ObservationIgnored private let activity: @MainActor () -> [UpdateHold]
+    @ObservationIgnored private var activitySources: [@MainActor () -> [UpdateHold]]
     @ObservationIgnored private let pollInterval: Duration?
     @ObservationIgnored private var install: (@MainActor () -> Void)?
     @ObservationIgnored private var poll: Task<Void, Never>?
@@ -97,7 +97,7 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
                 pollInterval: Duration? = .seconds(2)) {
         self.driver = driver
         self.settings = settings
-        self.activity = activity
+        activitySources = [activity]
         self.pollInterval = pollInterval
     }
 
@@ -184,6 +184,21 @@ public final class UpdateService: UpdateServicing, UpdaterEvents {
         } else {
             proceed()
         }
+    }
+
+    /// Adds work the composition root cannot see, such as a chat answer
+    /// running a tool between generations (`AppRuntime` adds the chat).
+    public func addActivity(_ source: @escaping @MainActor () -> [UpdateHold]) {
+        activitySources.append(source)
+    }
+
+    /// Every source's holds, each once, in order.
+    private func activity() -> [UpdateHold] {
+        var holds: [UpdateHold] = []
+        for hold in activitySources.flatMap({ $0() }) where !holds.contains(hold) {
+            holds.append(hold)
+        }
+        return holds
     }
 
     /// Hides the notice; the relaunch still waits for the work and goes on

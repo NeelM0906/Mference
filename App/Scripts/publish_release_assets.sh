@@ -27,7 +27,8 @@
 #
 # A published release: its tag must point at <commit>. A release people may
 # already be downloading is never given files built from another commit;
-# rebuild from the tag's commit, or release a new version.
+# rebuild from the tag's commit, or release a new version. Its Sparkle zip,
+# once attached, is never replaced: the live appcast signs those bytes.
 #
 # Then it replaces both files and the notes, so the SHA-256 and "Built from"
 # lines describe the files attached, and reports what keeps the download
@@ -56,6 +57,7 @@ command -v gh >/dev/null || { echo "publish_release_assets.sh: needs the GitHub 
 title="Mference $version"
 # The Sparkle update, when release.sh built one: uploaded with the DMG.
 extra_files=()
+kept_zip=0
 zip_name="Mference-$version.zip"
 [[ ! -f "$dir/$zip_name" ]] || extra_files+=("$dir/$zip_name")
 if [[ -f "$dir/RELEASE_TITLE" ]]; then
@@ -140,6 +142,14 @@ else
     tag_shown="${tag_commit:0:12}"
     [[ "$tag_commit" == "$commit" ]] \
         || refuse "$tag is published with its tag on ${tag_shown:-a commit GitHub did not return}, but these files were built from ${commit:0:12}; build from that commit or release a new version"
+    # The live appcast signs the zip already published: new bytes under its
+    # name would fail every installed copy's update. The DMG is replaced;
+    # the zip stays.
+    if [[ ${#extra_files[@]} -gt 0 ]] \
+        && gh release view "$tag" --repo "$REPO_SLUG" --json assets --jq '.assets[].name' | grep -qxF "$zip_name"; then
+        extra_files=()
+        kept_zip=1
+    fi
 fi
 
 # 3. Replace the files and the notes. GitHub cannot swap a file in place:
@@ -150,6 +160,9 @@ gh release edit "$tag" --repo "$REPO_SLUG" --title "$title" --notes-file "$dir/R
     exit 1
 }
 say "replaced Mference.dmg, its checksum and the notes on $tag"
+if [[ "$kept_zip" == 1 ]]; then
+    warn "kept the published $zip_name: installed copies check it against the live appcast's signature, so it is never replaced; this build's zip does not match that appcast, so do not run --install-appcast for it"
+fi
 
 # 4. Report what keeps the links from serving them.
 if [[ "$is_draft" == "true" ]]; then
@@ -162,7 +175,7 @@ while IFS= read -r asset; do
     case "$asset" in
         ''|Mference.dmg|Mference.dmg.sha256) ;;
         # Uploaded now, so it matches; otherwise an older build's.
-        "$zip_name") [[ ${#extra_files[@]} -eq 0 ]] || continue
+        "$zip_name") [[ ${#extra_files[@]} -eq 0 && "$kept_zip" == 0 ]] || continue
             warn "$tag also has $asset attached from an earlier build, and no Sparkle zip was uploaded with this DMG; remove it with \`gh release delete-asset $tag $asset\` or upload this build's" ;;
         *) warn "$tag also has $asset attached, which the notes do not describe; remove it with \`gh release delete-asset $tag $asset\` if it is stale" ;;
     esac
