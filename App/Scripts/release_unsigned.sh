@@ -79,7 +79,7 @@ fi
 built_version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist")"
 [[ "$built_version" == "$version" ]] || { echo "release_unsigned.sh: $APP_BUNDLE is $built_version, not $version" >&2; exit 1; }
 codesign --verify --strict "$APP_BUNDLE"
-authority="$(codesign -dv "$APP_BUNDLE" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
+authority="$(codesign -dv --verbose=2 "$APP_BUNDLE" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
 signed_with="${authority:-ad hoc}"
 
 # 3. Zip, checksum, notes.
