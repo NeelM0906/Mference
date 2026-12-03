@@ -16,8 +16,10 @@
 # on <commit> and uploads both files.
 #
 # A draft: GitHub makes its tag only when it is published, so its target is
-# set to <commit>, which must be on GitHub; a tag that already exists must
-# point at <commit>.
+# moved to <commit>, which must be on GitHub, before any file is uploaded; a
+# tag that already exists must point at <commit>. The move comes after every
+# check, so a refusal still changes nothing; an upload that fails after it
+# leaves the draft on <commit> with the old files or none, and says so.
 #
 # A published release: its tag must point at <commit>. A release people may
 # already be downloading is never given files built from another commit;
@@ -71,9 +73,10 @@ remote_commit() {
 release_field() { gh release view "$tag" --repo "$REPO_SLUG" --json "$1" --jq ".$1"; }
 
 # Replaces both files; on a failure, says what the release may hold now.
+moved_note=""
 upload_files() {
     gh release upload "$tag" --repo "$REPO_SLUG" --clobber "$dir/Mference.dmg" "$dir/Mference.dmg.sha256" || {
-        echo "publish_release_assets.sh: the upload to $tag failed, after --clobber may have removed the old files: $tag may have no Mference.dmg, or a checksum that does not match it, until you run it again" >&2
+        echo "publish_release_assets.sh: the upload to $tag failed, after --clobber may have removed the old files: $tag may have no Mference.dmg, or a checksum that does not match it,${moved_note} until you run it again" >&2
         exit 1
     }
 }
@@ -110,21 +113,25 @@ fi
 
 # 2b. An existing release: check everything first.
 is_prerelease="$(release_field isPrerelease)"
-edit_args=(--notes-file "$dir/RELEASE_NOTES.md")
 if [[ "$is_draft" == "true" ]]; then
     require_commit_on_github
     require_tag_on_commit_if_any
-    edit_args+=(--target "$commit")
+    # Its own edit, before the upload, so the new files are never attached
+    # to a draft on another commit.
+    gh release edit "$tag" --repo "$REPO_SLUG" --target "$commit" >/dev/null \
+        || refuse "could not move the draft $tag to ${commit:0:12}"
+    moved_note=" and the draft now targets ${commit:0:12} while its notes describe the old files,"
 else
     tag_commit="$(remote_commit "$tag")"
+    tag_shown="${tag_commit:0:12}"
     [[ "$tag_commit" == "$commit" ]] \
-        || refuse "$tag is published with its tag on ${tag_commit:+${tag_commit:0:12}}${tag_commit:-a commit GitHub did not return}, but these files were built from ${commit:0:12}; build from that commit or release a new version"
+        || refuse "$tag is published with its tag on ${tag_shown:-a commit GitHub did not return}, but these files were built from ${commit:0:12}; build from that commit or release a new version"
 fi
 
 # 3. Replace the files and the notes. GitHub cannot swap a file in place:
 # --clobber removes the old one first, so the download link is briefly gone.
 upload_files
-gh release edit "$tag" --repo "$REPO_SLUG" "${edit_args[@]}" >/dev/null || {
+gh release edit "$tag" --repo "$REPO_SLUG" --notes-file "$dir/RELEASE_NOTES.md" >/dev/null || {
     echo "publish_release_assets.sh: the files on $tag are new, but its notes still describe the old files: run it again, or set the notes from $dir/RELEASE_NOTES.md" >&2
     exit 1
 }

@@ -44,11 +44,30 @@ mference_mounted() {
 }
 
 # Removes a half-copied new app, unmounts the disk image, then removes the
-# work folder, but never while the image is still mounted inside it.
+# work folder, but never while the image is still mounted inside it. A step
+# that fails does not stop the ones after it.
 mference_cleanup() {
-    if [[ -n "$mference_staging" ]]; then rm -rf "$mference_staging"; fi
+    set +e
+    if [[ -n "$mference_staging" ]] && ! rm -rf "$mference_staging"; then
+        printf 'mference: could not remove the half-copied %s; delete it\n' "$mference_staging" >&2
+    fi
     if [[ -n "$mference_kept" && -e "$mference_kept" ]]; then
-        printf 'mference: the new copy is at %s: rename it to Mference.app\n' "$mference_kept" >&2
+        local kept_target="${mference_kept%/*}/Mference.app"
+        if [[ -e "$kept_target" ]]; then
+            # Stopped before the old copy left: it stays as it was, so the
+            # hidden new copy goes, as when the Trash refuses the old one.
+            if rm -rf "$mference_kept"; then
+                printf 'mference: %s is still installed as it was; nothing changed\n' "$kept_target" >&2
+            else
+                printf 'mference: %s is still installed as it was; remove the unused new copy with: rm -rf %q\n' \
+                    "$kept_target" "$mference_kept" >&2
+            fi
+        else
+            # The staged copy is hidden in Finder, so give the command that
+            # finishes the install.
+            printf 'mference: the new copy is kept at %s; to finish the install, run: mv %q %q\n' \
+                "$mference_kept" "$mference_kept" "$kept_target" >&2
+        fi
     fi
     # Only ever a folder this script made, whatever went wrong before.
     [[ "$mference_work" == */mference-install.?????? && -d "$mference_work" ]] || return 0
@@ -91,7 +110,11 @@ main() {
 
     # 1. This Mac: Apple silicon, macOS 26 or later.
     [[ "$(uname -s)" == "Darwin" ]] || fail "Mference runs on macOS only."
-    [[ "$(uname -m)" == "arm64" ]] || fail "Mference needs a Mac with Apple silicon (M1 or later)."
+    # The hardware, not `uname -m`, which says x86_64 in a Terminal running
+    # under Rosetta.
+    local sysctl_cmd
+    sysctl_cmd="$(command -v sysctl || echo /usr/sbin/sysctl)"
+    [[ "$("$sysctl_cmd" -n hw.optional.arm64 2>/dev/null)" == "1" ]] || fail "Mference needs a Mac with Apple silicon (M1 or later)."
     local macos major
     macos="$(sw_vers -productVersion)"
     major="${macos%%.*}"
@@ -119,6 +142,12 @@ main() {
     # 3. Download and check. The physical path, so `mount` lists the image
     # under the same name the cleanup looks for.
     trap mference_cleanup EXIT
+    # Without these, bash 3.2 runs the EXIT trap on SIGTERM or SIGHUP (a
+    # closed Terminal window) without waiting for the running command, so the
+    # cleanup could judge the old copy still installed while the Trash is
+    # still moving it. With them it waits, then exits through the trap.
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
     local made
     made="$(mktemp -d "${TMPDIR:-/tmp}/mference-install.XXXXXX")" \
         || fail "could not make a temporary folder in ${TMPDIR:-/tmp}; nothing was installed."

@@ -63,7 +63,8 @@ class InstallScriptTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.release = self.tmp / "release"
         self.release.mkdir()
-        self.apps = self.tmp / "Applications"
+        # A space, so a command the installer prints must quote the path.
+        self.apps = self.tmp / "My Applications"
         self.home = self.tmp / "home"
         self.home.mkdir()
         self.cwd = self.tmp / "cwd"
@@ -71,6 +72,14 @@ class InstallScriptTests(unittest.TestCase):
         self.trash_cmd = self.tmp / "fake-trash"
         self.trash_cmd.write_text(FAKE_TRASH)
         self.trash_cmd.chmod(0o755)
+        self.bin = self.tmp / "bin"
+
+    def fake_tool(self, name: str, script: str) -> None:
+        """Puts an executable `name` first on the installer's PATH."""
+        self.bin.mkdir(exist_ok=True)
+        tool = self.bin / name
+        tool.write_text(script)
+        tool.chmod(0o755)
 
     def publish_folder(self, folder: pathlib.Path, checksum: str | None = None) -> None:
         dmg_path = self.release / "Mference.dmg"
@@ -98,6 +107,8 @@ class InstallScriptTests(unittest.TestCase):
             MFERENCE_INSTALL_TRASH_CMD=str(self.trash_cmd),
             **extra_env,
         )
+        if self.bin.exists():
+            env["PATH"] = f"{self.bin}:{env['PATH']}"
         if piped:
             return subprocess.run(["/bin/bash"], input=INSTALL.read_text(), env=env, cwd=self.cwd,
                                   capture_output=True, text=True)
@@ -208,6 +219,104 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(self.run_install().returncode, 0)
         self.assertNotIn("mference-install.", self.mounts())
 
+    def test_rosetta_terminal_on_apple_silicon_installs(self):
+        # A Terminal running under Rosetta reports x86_64 from `uname -m`;
+        # the hardware is still Apple silicon.
+        self.fake_tool("uname", '#!/bin/bash\nif [[ "$1" == "-m" ]]; then echo x86_64; else exec /usr/bin/uname "$@"; fi\n')
+        self.publish("0.2.1")
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.installed_version(), "0.2.1")
+
+    def test_intel_mac_is_refused(self):
+        self.fake_tool("sysctl", '#!/bin/bash\nif [[ "$*" == *hw.optional.arm64* ]]; then echo 0; else exec /usr/sbin/sysctl "$@"; fi\n')
+        self.publish("0.2.1")
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Apple silicon", result.stderr)
+        self.assertFalse((self.apps / "Mference.app").exists())
+
+    def test_kept_copy_message_gives_a_command_that_finishes_the_install(self):
+        self.publish("0.2.0")
+        self.assertEqual(self.run_install().returncode, 0)
+        # The old copy goes to the Trash, then the final rename fails.
+        self.fake_tool("mv", '#!/bin/bash\ncase "$1" in *.installing.*) echo "mv: denied" >&2; exit 1;; esac\nexec /bin/mv "$@"\n')
+        self.publish("0.2.1")
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        lines = [line for line in result.stderr.splitlines() if "run: mv " in line]
+        self.assertEqual(len(lines), 1, result.stderr)
+        command = lines[0].split("run: ", 1)[1]
+        self.assertIn(".Mference.app.installing.", command)
+        finished = subprocess.run(["/bin/bash", "-c", command], capture_output=True, text=True)
+        self.assertEqual(finished.returncode, 0, finished.stderr)
+        self.assertEqual(self.installed_version(), "0.2.1")
+        self.assertEqual(self.leftover_staging(), [])
+
+    def test_stopped_while_the_old_copy_is_trashed_gives_no_mv_into_it(self):
+        # Ctrl-C (here SIGTERM) while the old copy is going to the Trash: it
+        # is still installed, so the message must not offer an mv that would
+        # put the new copy inside it.
+        self.publish("0.2.0")
+        self.assertEqual(self.run_install().returncode, 0)
+        self.trash_cmd.write_text("#!/bin/bash\nkill -TERM $PPID\nsleep 1\nexit 1\n")
+        self.publish("0.2.1")
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("run: mv", result.stderr)
+        self.assertIn("still installed", result.stderr)
+        self.assertEqual(self.installed_version(), "0.2.0")
+        # The old copy is intact, so the hidden new one is not left behind.
+        self.assertEqual(self.leftover_staging(), [])
+        self.assertNotIn("mference-install.", self.mounts())
+
+    def test_terminal_closed_while_the_old_copy_is_trashed_keeps_the_new_one(self):
+        # SIGTERM (or SIGHUP, a closed Terminal window) arrives while the
+        # Trash is still moving the old copy, which then leaves. The cleanup
+        # must wait for it, and keep the new copy with the command that
+        # finishes the install, not delete it as if the old one had stayed.
+        self.publish("0.2.0")
+        self.assertEqual(self.run_install().returncode, 0)
+        self.trash_cmd.write_text("#!/bin/bash\nkill -TERM $PPID\nsleep 1\n" + FAKE_TRASH.split("\n", 1)[1])
+        self.publish("0.2.1")
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(list((self.home / ".Trash").glob("Mference*.app"))), 1)
+        self.assertEqual(len(self.leftover_staging()), 1, result.stderr)
+        self.assertIn("run: mv", result.stderr)
+
+    def test_cleanup_unmounts_even_when_the_half_copy_cannot_be_removed(self):
+        # A copy that fails partway and leaves a read-only folder behind, so
+        # the cleanup's rm -rf of the staged copy fails too.
+        self.fake_tool("ditto", (
+            '#!/bin/bash\n/usr/bin/ditto "$@" || exit 1\n'
+            'mkdir -p "$2/Contents/locked" && touch "$2/Contents/locked/file" && chmod 555 "$2/Contents/locked"\n'
+            'echo "ditto: copy failed" >&2; exit 1\n'
+        ))
+        work_tmp = self.tmp / "work-tmp"
+        work_tmp.mkdir()
+        self.addCleanup(self.force_detach_under, work_tmp)
+        self.addCleanup(self.unlock_under, self.apps)
+        self.publish("0.2.1")
+        result = self.run_install(TMPDIR=str(work_tmp))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not copy", result.stderr)
+        self.assertNotIn("mference-install.", self.mounts())
+        self.assertEqual(list(work_tmp.iterdir()), [], "the work folder was left behind")
+
+    @staticmethod
+    def unlock_under(root: pathlib.Path) -> None:
+        if root.exists():
+            subprocess.run(["chmod", "-R", "u+w", str(root)], check=False)
+
+    @classmethod
+    def force_detach_under(cls, root: pathlib.Path) -> None:
+        physical = str(root.resolve())
+        for line in cls.mounts().splitlines():
+            if " on " in line and physical in line:
+                point = line.split(" on ", 1)[1].rsplit(" (", 1)[0]
+                subprocess.run(["hdiutil", "detach", "-force", "-quiet", point], check=False)
+
     @staticmethod
     def mounts() -> str:
         return subprocess.run(["mount"], capture_output=True, text=True, check=True).stdout
@@ -242,6 +351,93 @@ class ReleaseUnsignedArgumentTests(unittest.TestCase):
     def test_unknown_flag_is_refused(self):
         result = self.run_release("0.2.1", "--sign")
         self.assertEqual(result.returncode, 64)
+
+
+# Stands in for bundle.sh: makes App/build/Mference.app at the version in
+# App/Resources/Info.plist, without building or signing anything.
+FAKE_BUNDLE = """#!/bin/bash
+set -eu
+app_dir="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p "$app_dir/build/Mference.app/Contents/MacOS"
+printf '#!/bin/sh\\nexit 0\\n' > "$app_dir/build/Mference.app/Contents/MacOS/Mference"
+chmod 755 "$app_dir/build/Mference.app/Contents/MacOS/Mference"
+cp "$app_dir/Resources/Info.plist" "$app_dir/build/Mference.app/Contents/Info.plist"
+"""
+
+# Stands in for codesign: verification passes, and `-dv` reports
+# FAKE_AUTHORITY as the first Authority line, or an ad hoc signature.
+FAKE_CODESIGN = """#!/bin/bash
+if [[ "$1" == "--verify" ]]; then exit 0; fi
+if [[ -n "${FAKE_AUTHORITY:-}" ]]; then
+    echo "Authority=$FAKE_AUTHORITY" >&2
+    echo "Authority=Some Root CA" >&2
+else
+    echo "Signature=adhoc" >&2
+fi
+"""
+
+
+class ReleaseUnsignedPublishTests(unittest.TestCase):
+    """--publish takes only a build signed with the Mference Local Signing
+    identity. Runs the script in a throwaway repository with fake bundle.sh,
+    codesign, gh and publish_release_assets.sh, so nothing is built, signed
+    or uploaded."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="mference-release-test."))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.root = self.tmp / "repo"
+        scripts = self.root / "App" / "Scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy(RELEASE, scripts / "release_unsigned.sh")
+        for name, text in (("bundle.sh", FAKE_BUNDLE),
+                           ("publish_release_assets.sh", '#!/bin/bash\necho "$@" > "$FAKE_PUBLISH_LOG"\n')):
+            (scripts / name).write_text(text)
+            (scripts / name).chmod(0o755)
+        resources = self.root / "App" / "Resources"
+        resources.mkdir()
+        make_app(self.tmp / "plist-src", "0.2.1")
+        shutil.copy(self.tmp / "plist-src" / "Mference.app" / "Contents" / "Info.plist", resources / "Info.plist")
+        (self.root / ".gitignore").write_text("App/build/\n")
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        git = ["git", "-C", str(self.root), "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+               "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True, env=self.env)
+        subprocess.run([*git, "add", "-A"], check=True, env=self.env)
+        subprocess.run([*git, "commit", "-q", "-m", "fixture"], check=True, env=self.env)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        for name, text in (("codesign", FAKE_CODESIGN), ("gh", "#!/bin/bash\nexit 0\n")):
+            (self.bin / name).write_text(text)
+            (self.bin / name).chmod(0o755)
+        self.publish_log = self.tmp / "publish.log"
+
+    def run_release(self, authority: str | None) -> subprocess.CompletedProcess:
+        env = dict(self.env, PATH=f"{self.bin}:{os.environ['PATH']}", FAKE_PUBLISH_LOG=str(self.publish_log))
+        env.pop("FAKE_AUTHORITY", None)
+        if authority is not None:
+            env["FAKE_AUTHORITY"] = authority
+        return subprocess.run(["/bin/bash", str(self.root / "App/Scripts/release_unsigned.sh"), "0.2.1", "--publish"],
+                              env=env, capture_output=True, text=True)
+
+    def test_ad_hoc_build_is_not_published(self):
+        result = self.run_release(None)
+        self.assertEqual(result.returncode, 65, result.stderr)
+        self.assertIn("Mference Local Signing", result.stderr)
+        self.assertFalse(self.publish_log.exists())
+
+    def test_build_signed_with_another_certificate_is_not_published(self):
+        result = self.run_release("Developer ID Application: Someone Else (ABCDE12345)")
+        self.assertEqual(result.returncode, 65, result.stderr)
+        self.assertIn("Mference Local Signing", result.stderr)
+        self.assertFalse(self.publish_log.exists())
+
+    def test_build_signed_with_the_local_identity_is_published(self):
+        # Any case, as bundle.sh matches it.
+        result = self.run_release("mference local signing.")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.publish_log.exists())
+        self.assertTrue(self.publish_log.read_text().startswith("0.2.1 "))
 
 
 PUBLISH = REPO / "App" / "Scripts" / "publish_release_assets.sh"
@@ -314,7 +510,7 @@ class PublishReleaseAssetsTests(unittest.TestCase):
     def run_publish(self, state: dict) -> tuple:
         (self.tmp / "state.json").write_text(json.dumps(state))
         env = dict(os.environ, PATH=self.path, FAKE_GH_STATE=str(self.tmp))
-        result = subprocess.run(["bash", str(PUBLISH), "0.2.1", HEAD, str(self.assets)],
+        result = subprocess.run(["/bin/bash", str(PUBLISH), "0.2.1", HEAD, str(self.assets)],
                                 env=env, capture_output=True, text=True)
         log = self.tmp / "calls.jsonl"
         calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
@@ -335,6 +531,7 @@ class PublishReleaseAssetsTests(unittest.TestCase):
         })
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(OTHER[:12], result.stderr)
+        self.assertNotIn(OTHER, result.stderr)
         self.assert_nothing_changed(calls)
 
     def test_published_prerelease_on_the_built_commit_gets_new_files_and_a_warning(self):
@@ -386,11 +583,26 @@ class PublishReleaseAssetsTests(unittest.TestCase):
         out = result.stdout + result.stderr
         self.assertIn("draft", out)
         self.assertNotIn("unknown", out)
-        edit = self.find(calls, "release", "edit", "v0.2.1")
-        self.assertEqual(len(edit), 1)
-        self.assertEqual(edit[0][edit[0].index("--target") + 1], HEAD)
+        retarget = [c for c in self.find(calls, "release", "edit", "v0.2.1") if "--target" in c]
+        self.assertEqual(len(retarget), 1)
+        self.assertEqual(retarget[0][retarget[0].index("--target") + 1], HEAD)
+        # The target moves before the new files go up, so they are never
+        # attached to a draft on another commit.
+        upload = self.find(calls, "release", "upload", "v0.2.1")
+        self.assertEqual(len(upload), 1)
+        self.assertLess(calls.index(retarget[0]), calls.index(upload[0]))
         for call in calls:
             self.assertNotIn("--draft=false", call)
+
+    def test_draft_that_cannot_be_moved_gets_no_files(self):
+        result, calls = self.run_publish({
+            "release": {"isDraft": True, "isPrerelease": False, "targetCommitish": OTHER},
+            "commits": {HEAD: HEAD},
+            "fail": ["edit"],
+        })
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("nothing was uploaded", result.stderr)
+        self.assertEqual(self.find(calls, "release", "upload"), [])
 
     def test_draft_needs_the_commit_on_github(self):
         result, calls = self.run_publish({
@@ -415,6 +627,17 @@ class PublishReleaseAssetsTests(unittest.TestCase):
         })
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("may have no Mference.dmg", result.stderr)
+        self.assertIn("run it again", result.stderr)
+
+    def test_failed_upload_to_a_moved_draft_says_it_was_moved(self):
+        result, calls = self.run_publish({
+            "release": {"isDraft": True, "isPrerelease": False, "targetCommitish": OTHER},
+            "commits": {HEAD: HEAD},
+            "fail": ["upload"],
+        })
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue([c for c in self.find(calls, "release", "edit") if "--target" in c])
+        self.assertIn(f"now targets {HEAD[:12]}", result.stderr)
         self.assertIn("run it again", result.stderr)
 
     def test_failed_notes_edit_says_the_notes_are_stale(self):
