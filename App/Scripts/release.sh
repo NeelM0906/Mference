@@ -7,22 +7,31 @@
 #   <version>   must equal CFBundleShortVersionString in App/Resources/Info.plist
 #               (bump it, and CFBundleVersion, in a commit first)
 #   --check     check the prerequisites below and stop; builds nothing
-#   --no-build  reuse the last release build of MferenceMac
-#   --publish   upload the DMG and its checksum to the GitHub release
-#               v<version>; when there is none, create it as a DRAFT on this
-#               commit, which the maintainer publishes on GitHub
+#   --no-build  reuse the last release build of MferenceMac; not with
+#               --publish, because the notes name HEAD as the commit built
+#   --publish   upload Mference.dmg, its checksum and the notes to the GitHub
+#               release v<version> through App/Scripts/publish_release_assets.sh,
+#               which runs every check before uploading, creates a missing
+#               release as a draft, and never publishes it, clears the
+#               pre-release flag or moves a tag
 #
 # Prerequisites, all on the maintainer's Mac (the keychain never leaves it):
 #   - a clean tree, whose commit is pushed when --publish is given;
-#   - a "Developer ID Application" certificate in the login keychain
-#     (Xcode > Settings > Accounts > Manage Certificates > +), or its SHA-1
-#     or name in MFERENCE_SIGN_IDENTITY;
+#   - a "Developer ID Application" certificate of the Mference team
+#     (MFERENCE_TEAM_ID, default WJG99LR2KK) in the login keychain, or its
+#     SHA-1 in MFERENCE_SIGN_IDENTITY; a certificate of any other team is
+#     refused, and so is a build whose TeamIdentifier is not that team;
 #   - a notarytool keychain profile, MFERENCE_NOTARY_PROFILE (default
-#     "mference-notary"), made once with
+#     "mference-notary"), made once with an App Store Connect API key
 #       xcrun notarytool store-credentials mference-notary \
-#         --apple-id <Apple ID> --team-id <team ID>
-#     which asks for an app-specific password from account.apple.com;
+#         --key AuthKey_<key ID>.p8 --key-id <key ID> --issuer <issuer ID>
+#     or with --apple-id <Apple ID> --team-id <team ID> and an app-specific
+#     password from account.apple.com;
 #   - the SearXNG cache (bundle.sh runs `prepare.sh --offline`).
+#
+# The first Developer ID release replaces the "Mference Local Signing" builds,
+# so macOS asks once more for Calendar, Reminders, Mail and file access after
+# that update; later Developer ID builds keep the grants.
 #
 # Steps: bundle.sh --developer-id (hardened runtime, secure timestamps, the
 # bundled-Python check) → notarize the app → staple → a DMG holding the app
@@ -32,6 +41,7 @@
 #                         https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg
 #                         always serves the newest one
 #   Mference.dmg.sha256   `shasum -a 256` line
+#   RELEASE_NOTES.md      the GitHub release notes
 #   RELEASE.txt           version, commit, identity, notarization IDs
 #
 # Never loads a model. Builds go through bundle.sh, so MFERENCE_LOCK applies.
@@ -62,6 +72,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 [[ -n "$version" ]] || { usage >&2; exit 64; }
+if [[ "$publish" == 1 && "$build" == 0 ]]; then
+    die 64 "--publish needs a fresh build: the notes name HEAD as the commit the files were built from"
+fi
+TEAM_ID="${MFERENCE_TEAM_ID:-WJG99LR2KK}"
+[[ "$TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || die 64 "MFERENCE_TEAM_ID must be a 10-character team ID, not $TEAM_ID"
 version="${version#v}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
     || die 64 "version must look like 0.3.0 or 0.3.0-beta.1, not $version"
@@ -100,25 +115,28 @@ if [[ "$publish" == 1 ]]; then
     fi
 fi
 
+# `  1) <SHA-1> "Developer ID Application: Name (TEAMID)"`, valid identities only.
+identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
 identity="${MFERENCE_SIGN_IDENTITY:-}"
-identity_line=""
 if [[ -z "$identity" ]]; then
-    identity_line="$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 '"Developer ID Application: ' || true)"
-    identity="$(awk '{ print $2 }' <<<"$identity_line")"
-fi
-if [[ -n "$identity" && "$identity" != "-" ]]; then
-    identity_name="$identity"
-    [[ -z "$identity_line" ]] || identity_name="$(sed -E 's/.*"(.*)"/\1/' <<<"$identity_line")"
-    ok "signing identity $identity_name"
+    identity_line="$(grep -F "\"Developer ID Application: " <<<"$identities" | grep -m1 -F "($TEAM_ID)\"" || true)"
 else
-    problem "no \"Developer ID Application\" certificate in the keychain (Xcode > Settings > Accounts > Manage Certificates > + > Developer ID Application)"
+    identity_line="$(grep -m1 -F " $identity " <<<"$identities" || true)"
+fi
+identity="$(awk '{ print $2 }' <<<"$identity_line")"
+if [[ -n "$identity" && "$identity_line" == *"\"Developer ID Application: "*"($TEAM_ID)\""* ]]; then
+    ok "signing identity $(sed -E 's/.*"(.*)"/\1/' <<<"$identity_line")"
+elif [[ -n "${MFERENCE_SIGN_IDENTITY:-}" ]]; then
+    problem "MFERENCE_SIGN_IDENTITY=$MFERENCE_SIGN_IDENTITY is not a valid \"Developer ID Application: ... ($TEAM_ID)\" identity in the keychain"
+else
+    problem "no valid \"Developer ID Application: ... ($TEAM_ID)\" certificate in the keychain (developer.apple.com > Certificates > + > Developer ID Application)"
 fi
 
 profile="${MFERENCE_NOTARY_PROFILE:-mference-notary}"
 if xcrun notarytool history --keychain-profile "$profile" >/dev/null 2>&1; then
     ok "notarytool profile \"$profile\" signs in"
 else
-    problem "notarytool profile \"$profile\" is missing or cannot sign in: xcrun notarytool store-credentials $profile --apple-id <Apple ID> --team-id <team ID>"
+    problem "notarytool profile \"$profile\" is missing or cannot sign in: xcrun notarytool store-credentials $profile --key <AuthKey .p8> --key-id <key ID> --issuer <issuer ID>"
 fi
 
 if [[ "$problems" -gt 0 ]]; then
@@ -159,6 +177,9 @@ bundle_args=(--developer-id)
 MFERENCE_SIGN_IDENTITY="$identity" "$APP_DIR/Scripts/bundle.sh" "${bundle_args[@]}"
 built_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 [[ "$built_version" == "$version" ]] || die 1 "the built app says $built_version, not $version"
+built_team="$(codesign -dvv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+[[ "$built_team" == "$TEAM_ID" ]] || die 1 "the built app is signed for team ${built_team:-none}, not $TEAM_ID"
+codesign --verify --deep --strict "$APP"
 
 ditto -c -k --keepParent "$APP" "$WORK/Mference.zip"
 app_submission="$(notarize "$WORK/Mference.zip")"
@@ -179,7 +200,25 @@ xcrun stapler staple "$OUT/Mference.dmg"
 xcrun stapler validate "$OUT/Mference.dmg"
 spctl --assess --type open --context context:primary-signature --verbose=2 "$OUT/Mference.dmg"
 
-(cd "$OUT" && shasum -a 256 Mference.dmg > Mference.dmg.sha256)
+hdiutil verify "$OUT/Mference.dmg" >/dev/null
+(cd "$OUT" && shasum -a 256 Mference.dmg > Mference.dmg.sha256 && shasum -a 256 -c Mference.dmg.sha256 >/dev/null)
+sha="$(awk '{ print $1 }' "$OUT/Mference.dmg.sha256")"
+cat > "$OUT/RELEASE_NOTES.md" <<EOF
+Mference $version for Apple silicon Macs on macOS 26 or later, signed with Developer ID and notarized by Apple.
+
+**Download the app:** get \`Mference.dmg\` below, open it and drag Mference to Applications.
+
+**Or one line in Terminal** ([read the script first](https://github.com/$GITHUB_REPO/blob/main/install.sh)):
+
+\`\`\`sh
+curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPO/main/install.sh | bash
+\`\`\`
+
+Coming from an earlier preview build: macOS asks once more for access to your calendars, reminders, mail and files, because this build is signed with Mference's Developer ID. Your chats and models stay.
+
+- SHA-256 of Mference.dmg: \`$sha\`
+- Built from: $commit
+EOF
 {
     echo "version=$version"
     echo "build=$build_number"
@@ -193,20 +232,7 @@ spctl --assess --type open --context context:primary-signature --verbose=2 "$OUT
 } > "$OUT/RELEASE.txt"
 echo "release.sh: $OUT/Mference.dmg ($(du -h "$OUT/Mference.dmg" | awk '{ print $1 }'))"
 
-# 4. Optional: attach to the GitHub release, never replacing an asset.
+# 4. Optional: upload through the shared, checked uploader.
 if [[ "$publish" == 1 ]]; then
-    tag="v$version"
-    if gh release view "$tag" --repo "$GITHUB_REPO" >/dev/null 2>&1; then
-        if gh release view "$tag" --repo "$GITHUB_REPO" --json assets --jq '.assets[].name' | grep -qx 'Mference.dmg'; then
-            die 1 "release $tag already has a Mference.dmg; delete it on GitHub first if it should be replaced"
-        fi
-        gh release upload "$tag" --repo "$GITHUB_REPO" "$OUT/Mference.dmg" "$OUT/Mference.dmg.sha256"
-        echo "release.sh: uploaded to $tag"
-    else
-        gh release create "$tag" --repo "$GITHUB_REPO" --draft --target "$commit" \
-            --title "Mference $version" \
-            --notes "Download **Mference.dmg**, open it and drag Mference to Applications. Apple Silicon, macOS 26 or later. Signed with Developer ID and notarized by Apple." \
-            "$OUT/Mference.dmg" "$OUT/Mference.dmg.sha256"
-        echo "release.sh: created DRAFT release $tag; review and publish it on GitHub"
-    fi
+    "$APP_DIR/Scripts/publish_release_assets.sh" "$version" "$commit" "$OUT"
 fi

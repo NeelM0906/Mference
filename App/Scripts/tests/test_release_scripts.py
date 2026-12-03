@@ -61,6 +61,66 @@ class ReleaseScriptTests(unittest.TestCase):
         self.assertNotIn("signing identity", result.stdout + result.stderr)
         self.assertNotIn("notarytool", result.stdout + result.stderr)
 
+    def test_publish_refuses_an_existing_build(self):
+        result = run(RELEASE, plist_version(), "--no-build", "--publish")
+        self.assertEqual(result.returncode, 64)
+        self.assertIn("--publish needs a fresh build", result.stderr)
+
+    def test_refuses_a_malformed_team_id(self):
+        result = run(RELEASE, plist_version(), "--check", env={"MFERENCE_TEAM_ID": "ACME"})
+        self.assertEqual(result.returncode, 64)
+        self.assertIn("10-character team ID", result.stderr)
+
+    def _fake_tools(self, identities):
+        """A PATH whose `security` lists `identities` and whose `xcrun`
+        fails, so no check reaches the keychain or Apple."""
+        import tempfile
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(tmp)]))
+        (tmp / "security").write_text(
+            "#!/bin/sh\ncat <<'EOF'\n" + identities + "\nEOF\n")
+        (tmp / "xcrun").write_text("#!/bin/sh\nexit 1\n")
+        for tool in ("security", "xcrun"):
+            (tmp / tool).chmod(0o755)
+        return {"PATH": f"{tmp}:{os.environ['PATH']}"}
+
+    def test_refuses_a_developer_id_of_another_team(self):
+        env = self._fake_tools(
+            '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '
+            '"Developer ID Application: Someone Else (6R6VK2SXMK)"\n'
+            '     1 valid identities found')
+        result = run(RELEASE, plist_version(), "--check", env=env)
+        self.assertEqual(result.returncode, 78)
+        self.assertIn("(WJG99LR2KK)", result.stderr)
+        self.assertNotIn("✓ signing identity", result.stdout)
+
+    def test_refuses_an_explicit_identity_of_another_team(self):
+        env = self._fake_tools(
+            '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '
+            '"Developer ID Application: Someone Else (6R6VK2SXMK)"\n'
+            '  2) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB '
+            '"Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"\n'
+            '     2 valid identities found')
+        env["MFERENCE_SIGN_IDENTITY"] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        result = run(RELEASE, plist_version(), "--check", env=env)
+        self.assertEqual(result.returncode, 78)
+        self.assertIn("MFERENCE_SIGN_IDENTITY", result.stderr)
+        self.assertNotIn("✓ signing identity", result.stdout)
+
+    def test_picks_the_mference_team_identity(self):
+        env = self._fake_tools(
+            '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '
+            '"Developer ID Application: Someone Else (6R6VK2SXMK)"\n'
+            '  2) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB '
+            '"Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"\n'
+            '     2 valid identities found')
+        result = run(RELEASE, plist_version(), "--check", env=env)
+        self.assertIn("✓ signing identity Developer ID Application: Neelanjan Mitra (WJG99LR2KK)",
+                      result.stdout)
+        # The fake xcrun fails, so the notary check stops the run.
+        self.assertEqual(result.returncode, 78)
+        self.assertIn("notarytool profile", result.stderr)
+
     def test_leading_v_is_accepted(self):
         result = run(RELEASE, "v999.0.0", "--check")
         self.assertEqual(result.returncode, 65)
