@@ -4,7 +4,7 @@
 #include <string>
 
 int LLAMA_BUILD_NUMBER = 0;
-char const * LLAMA_COMMIT = "b1b770d9";
+char const * LLAMA_COMMIT = "74e7f446";
 char const * LLAMA_COMPILER = "clang";
 char const * LLAMA_BUILD_TARGET = "arm64-apple-darwin-metal";
 
