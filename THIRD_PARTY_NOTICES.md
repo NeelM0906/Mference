@@ -43,7 +43,7 @@ also use the MIT license; see [`LICENSE-MLX`](LICENSE-MLX).
 ## ggml (llama.cpp)
 
 The `LlamaCpp` target (`Sources/LlamaCpp`) vendors source files of llama.cpp
-at commit `b1b770d90d94cad9e9ea5b993bdbc383a522fb28`, byte-identical to upstream and relocated only (public
+at commit `74e7f44650e264c311e777cd894e24f9847dc050`, byte-identical to upstream and relocated only (public
 headers gathered into `include/`): ggml's core, CPU (Apple arm64) and Metal
 backends with the Metal kernel sources, libllama, and the part of `common/`
 that speculative decoding links against. `Sources/LlamaCpp/vendoring/vendor.sh`
