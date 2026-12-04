@@ -68,12 +68,12 @@ App/Scripts/run.sh</pre>
     <div class="reveal">
       <p class="kicker">More models</p>
       <h2 class="h2" style="margin-top:12px;font-size:clamp(32px,3.8vw,48px)">Or install from the terminal.</h2>
-      <p class="lede" style="margin-top:20px;font-size:17px">Qwen 3.6, MiniCPM5 (2B and 1B), Maple and Inkling 2 Mini install from inside the app, and the same installer runs from the terminal too. It streams each pinned checkpoint without staging the whole source, and the app finds the result in <code>~/llm-models</code> on its own.</p>
+      <p class="lede" style="margin-top:20px;font-size:17px">MiniCPM5 (2B and 1B), Maple and Inkling 2 Mini install from inside the app, and the same installer runs from the terminal too. It streams each pinned checkpoint without staging the whole source, and the app finds the result in <code>~/llm-models</code> on its own.</p>
     </div>
     <div class="copy-wrap reveal">
-<pre class="code" id="repack"><span class="c"># or --model minicpm5 / minicpm5-1b / maple / inkling2mini</span>
+<pre class="code" id="repack"><span class="c"># or --model minicpm5 / minicpm5-1b / inkling2mini</span>
 swift run -c release MferenceRepack \
-  --model qwen36 --output ~/llm-models/qwen36.gturbo
+  --model maple --output ~/llm-models/maple.gturbo
 <span class="c"># add --resume to continue an interrupted install</span></pre>
       <button class="copy-btn" type="button" data-copy="repack">Copy</button>
     </div>
@@ -100,7 +100,7 @@ swift run -c release MferenceRepack \
     <div class="copy-wrap reveal">
 <pre class="code" id="server">swift build -c release --product MferenceServer
 .build/release/MferenceServer \
-  --model ~/llm-models/qwen36.gturbo \
+  --model ~/llm-models/maple.gturbo \
   --port 8080 --max-context 16384
 
 <span class="c"># then, from any client</span>

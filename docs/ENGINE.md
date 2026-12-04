@@ -23,9 +23,10 @@ behaviour is in [OPENAI_SERVER.md](OPENAI_SERVER.md).
 
 ## Models and identifiers
 
-The product offers ten models, and the catalog lists only these by default.
-The app has no download for Qwen4 yet: put both of its GGUF parts in
-`~/llm-models/gguf`.
+The product catalog has ten models and lists only these by default. The app
+offers nine of them: Qwen 4 replaced Qwen 3.6 there, which the engine and
+`MferenceServer --library` still serve. The app downloads both of Qwen4's GGUF
+parts into `~/llm-models/gguf`, the second part first.
 
 | Slot | ID | Engine | On disk |
 | --- | --- | --- | --- |

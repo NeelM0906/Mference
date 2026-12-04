@@ -422,7 +422,7 @@ template in the GGUF file:
   tokens in a batch differs numerically from single-token decode (8 of 10
   server outputs matched in validation; see [the engine](ENGINE.md)). While
   MTP is on, Deep reuses no prompt prefix (see Prompt reuse).
-- Qwen4 (`qwen4-35b-a3b`, also in the app) reads
+- Qwen4 (`qwen4-35b-a3b`, also in the app, where it replaced Qwen 3.6) reads
   `enable_thinking` and `reasoning_effort` from its own template, whose levels
   are `xhigh`, `high`, `low` and `off`. Omitted controls, or
   `enable_thinking: true` alone, render its default: `high` with thinking on,
