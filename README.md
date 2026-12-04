@@ -15,7 +15,7 @@
 <p align="center">
   <a href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg"><img src="https://img.shields.io/badge/Download_for_Mac-Mference.dmg-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Mference for Mac" height="44"></a><br>
   <sub>Apple Silicon, macOS 26 or later. Signed with a Developer ID and notarized by Apple: open the
-  download and drag Mference to Applications.</sub>
+  download and drag Mference to Applications. It can update itself: turn that on in Settings.</sub>
 </p>
 
 <p align="center">
@@ -137,7 +137,8 @@ to install it.
 
 **Download the app.**
 [**Download Mference.dmg**](https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg)
-(the latest release), open it and drag Mference to Applications.
+(the latest release), open it and drag Mference to Applications. To get
+updates inside the app, turn on automatic checks in Settings › Updates.
 
 **One line in Terminal.** Downloads the latest release, checks its SHA-256 and
 puts Mference in Applications. An older copy goes to
