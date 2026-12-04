@@ -87,6 +87,16 @@ struct LlamaBackendTests {
         #expect(try render(qwen4, .low) == "low")
         #expect(try render(qwen4, nil) == "high")
         #expect(try render(qwen38, .medium) == "medium")
+
+        // `enable_thinking: true` alone (the server marks its effort as from
+        // the switch) sends no level, as llama-server does: Qwen4 renders its
+        // own default, `high`, where an explicit xhigh renders `xhigh`.
+        let byswitch = LlamaChatTemplate.keywordArguments(
+            reasoningEffort: .xhigh, preserveThinking: false, readsEnableThinking: true,
+            readsReasoningEffort: true, mediumEffortName: "high", effortFromThinkingSwitch: true)
+        #expect(byswitch["enable_thinking"] as? Bool == true)
+        #expect(byswitch["reasoning_effort"] == nil)
+        #expect(try qwen4.render(messages: messages, tools: [], keywordArguments: byswitch) == "high")
     }
 
     @Test func defaultRenderOfQuickClosesThinking() throws {
