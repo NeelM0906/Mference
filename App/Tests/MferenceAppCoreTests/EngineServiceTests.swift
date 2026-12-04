@@ -33,7 +33,12 @@ import Testing
             let expected: EngineKind = model.engineLabel == "llama.cpp" ? .llamaCpp : .mference
             #expect(slot?.engine == expected)
         }
-        #expect(AppModel.engineModels.count == EngineProductSlot.allCases.count)
+        // Every engine slot has an app model, except those served by the engine
+        // and `MferenceServer --library` only until the app adds them.
+        let engineOnly: Set<EngineProductSlot> = [.qwen4]
+        let offered = Set(AppModel.engineModels.compactMap { EngineProductSlot(modelID: $0.modelID) })
+        #expect(offered == Set(EngineProductSlot.allCases).subtracting(engineOnly))
+        #expect(AppModel.engineModels.count == offered.count)
     }
 
     /// The two MiniCPM5 sizes are separate models the picker tells apart.
