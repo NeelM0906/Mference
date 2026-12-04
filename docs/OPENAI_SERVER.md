@@ -233,8 +233,9 @@ product models among them through the [engine](ENGINE.md) (`EngineCatalog` and
   `MferenceRepack` are skipped, and every skip is logged once on stderr with
   its reason.
 - `--catalog product` (the default) lists only the product models, under their
-  stable identifiers: `qwen3.5-4b` (Quick) and `qwen3.8-27b` (Deep) through
-  llama.cpp, and `qwen3.6-35b-a3b`, `minicpm5-2b-int4g64`,
+  stable identifiers: `qwen3.5-4b` (Quick), `qwen3.8-27b` (Deep),
+  `bonsai-2.5-27b-q2_0` (Bonsai) and `qwen4-35b-a3b` (Qwen4, on Macs with 32 GB
+  or more) through llama.cpp, and `qwen3.6-35b-a3b`, `minicpm5-2b-int4g64`,
   `minicpm5-1b-mlx-4bit`, `maple-preview-2bit-mlx` and `inkling-2-mini-ud-q4_k_xl` (on Macs with
   32 GB or more) through the native runtime. A request for any other
   runnable install gets `400 model_not_runnable`. `--catalog all` is a

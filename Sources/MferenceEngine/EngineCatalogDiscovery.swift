@@ -160,7 +160,7 @@ public enum EngineCatalogDiscovery {
     /// A product model with a memory floor
     /// (`EngineProductSlot.minimumPhysicalMemory`), native or GGUF, is
     /// skipped, in either scope, on a Mac with less `physicalMemory`, with
-    /// the slot's reason under its identifier.
+    /// the slot's reason under its identifier, ahead of any other reason.
     public static func discover(roots: [URL],
                                 ggufDirectories: [URL],
                                 scope: EngineCatalogScope = .product,
@@ -300,6 +300,13 @@ public enum EngineCatalogDiscovery {
                     modelID: reserved ? nil : id))
                 continue
             }
+            // A product below its memory floor is skipped first, as on the
+            // native path: that is the reason a request gets, whatever else
+            // the install lacks.
+            if let slot, let reason = slot.memoryFloorReason(physicalMemory: physicalMemory) {
+                skipped.append(EngineCatalogSkip(location: file, reason: reason, modelID: id))
+                continue
+            }
             // Only a product split file is served, from its first part, and
             // only when every other part is beside it: llama.cpp opens them
             // by name from the first.
@@ -326,10 +333,6 @@ public enum EngineCatalogDiscovery {
             if let slot, let winner = ggufWinners[slot] {
                 skipped.append(EngineCatalogSkip(
                     location: file, reason: "another copy of \(id) is served from \(winner.path)"))
-                continue
-            }
-            if let slot, let reason = slot.memoryFloorReason(physicalMemory: physicalMemory) {
-                skipped.append(EngineCatalogSkip(location: file, reason: reason, modelID: id))
                 continue
             }
             if slot == nil, usedIDs.contains(id) {
