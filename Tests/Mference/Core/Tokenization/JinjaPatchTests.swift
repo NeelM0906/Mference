@@ -1,9 +1,11 @@
 import Jinja
 import Testing
 
-/// The two local swift-jinja patches (`Vendor/swift-jinja`): literal braces keep
-/// their whitespace-control behaviour, and the `nullOutput` policy renders
-/// `none` as Python does while leaving null tests and omitted `else` alone.
+/// The local swift-jinja patches (`Vendor/swift-jinja`): literal braces keep
+/// their whitespace-control behaviour, the `nullOutput` policy renders `none`
+/// as Python does while leaving null tests and omitted `else` alone, `tojson`
+/// takes `separators` and `sort_keys`, and block keywords are plain names
+/// outside statement position.
 @Suite("Jinja local patches: null output and literal-brace whitespace")
 struct JinjaPatchTests {
     @Test func pythonNullOutputIsScopedAndPreservesNullTests() throws {
@@ -41,5 +43,25 @@ struct JinjaPatchTests {
     @Test func quotedDelimitersAreData() throws {
         #expect(try Template("{{ 'a -}} b' }}").render([:]) == "a -}} b")
         #expect(try Template("{{ 'a {%- b' }}").render([:]) == "a {%- b")
+    }
+
+    @Test func blockKeywordsAreNamesOutsideStatementPosition() throws {
+        // Jinja reserves `call`, `filter`, `macro` and the other block words
+        // only where a statement starts; Qwen4's chat template loops
+        // `for call in message.get('tool_calls')`.
+        let context: [String: Value] = [
+            "calls": [["id": "a"], ["id": "b"]],
+            "filter": "f", "macro": "m", "generation": "g",
+        ]
+        let loop = #"{%- for call in calls -%}{%- if call is mapping -%}{{ call.id }}{%- endif -%}{%- endfor -%}"#
+        #expect(try Template(loop).render(context) == "ab")
+        let set = #"{%- set call = calls[1] -%}{{ call['id'] }}|{{ [call.id, filter, macro, generation] | join(',') }}"#
+        #expect(try Template(set).render(context) == "b|b,f,m,g")
+        let names = #"{%- for endcall, endfilter in [[1, 2]] -%}{{ endcall + endfilter }}{%- endfor -%}"#
+        #expect(try Template(names).render(context) == "3")
+        // The statements themselves still parse as blocks.
+        let block = #"{%- macro m() -%}<{{ caller() }}>{%- endmacro -%}{%- call m() -%}x{%- endcall -%}"#
+            + #"{%- filter upper -%}y{%- endfilter -%}"#
+        #expect(try Template(block).render(context) == "<x>Y")
     }
 }
