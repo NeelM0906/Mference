@@ -48,6 +48,12 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
     /// `Inkling-2-Mini-UD-Q4_K_XL`, copied byte for byte by `MferenceRepack
     /// --model inkling2mini`. Offered on Macs with 32 GB or more.
     case inkling2Mini
+    /// Qwen4 35B-A3B: `unsloth/Qwen4-35B-A3B-GGUF` at revision `baa46a43`,
+    /// `UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-0000{1,2}-of-00002.gguf`. A split
+    /// GGUF: the first file is the model (with its MTP head), the second
+    /// holds only the n-gram table (`per_layer_token_embd`, IQ4_NL), which
+    /// llama.cpp reads lazily. Offered on Macs with 32 GB or more.
+    case qwen4
 
     public var modelID: String {
         switch self {
@@ -59,6 +65,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
         case .minicpm5_1b: "minicpm5-1b-mlx-4bit"
         case .maple: "maple-preview-2bit-mlx"
         case .inkling2Mini: "inkling-2-mini-ud-q4_k_xl"
+        case .qwen4: "qwen4-35b-a3b"
         }
     }
 
@@ -72,12 +79,13 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
         case .minicpm5_1b: "MiniCPM5 1B"
         case .maple: "Maple Preview"
         case .inkling2Mini: "Inkling 2 Mini"
+        case .qwen4: "Qwen4 35B-A3B"
         }
     }
 
     public var engine: EngineKind {
         switch self {
-        case .quick, .deep, .bonsai27b: .llamaCpp
+        case .quick, .deep, .bonsai27b, .qwen4: .llamaCpp
         case .qwen36, .minicpm5, .minicpm5_1b, .maple, .inkling2Mini: .mference
         }
     }
@@ -88,17 +96,18 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
     /// than 16 GB, is the app's: it is still offered there with approval.)
     public var minimumPhysicalMemory: UInt64? {
         switch self {
-        case .inkling2Mini: 32 << 30
+        case .inkling2Mini, .qwen4: 32 << 30
         case .quick, .deep, .bonsai27b, .qwen36, .minicpm5, .minicpm5_1b, .maple: nil
         }
     }
 
     /// Whether the slot is served only from a file with an MTP (nextn) head:
-    /// the GGUF models whose product file is an `-mtp` file.
+    /// the GGUF models whose product file is an `-mtp` file. Qwen4's pinned
+    /// file carries its head without the name, so it is not checked here.
     public var requiresMTP: Bool {
         switch self {
         case .deep, .bonsai27b: true
-        case .quick, .qwen36, .minicpm5, .minicpm5_1b, .maple, .inkling2Mini: false
+        case .quick, .qwen36, .minicpm5, .minicpm5_1b, .maple, .inkling2Mini, .qwen4: false
         }
     }
 
@@ -116,7 +125,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
         case .inkling2Mini:
             Inkling2MemoryFootprint.estimate(installBytes: installBytes, physicalMemory: physicalMemory)?
                 .bytes(contextTokens: contextTokens)
-        case .quick, .deep, .bonsai27b, .qwen36, .minicpm5, .minicpm5_1b, .maple: nil
+        case .quick, .deep, .bonsai27b, .qwen36, .minicpm5, .minicpm5_1b, .maple, .qwen4: nil
         }
     }
 
