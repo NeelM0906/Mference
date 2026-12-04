@@ -207,6 +207,8 @@ class ReleaseSparkleTests(unittest.TestCase):
         self.assertIn('"$APPCAST_DIR/${ZIP_NAME%.zip}.html"', text)
         self.assertIn("--embed-release-notes", text)
         self.assertIn("has no release notes", text)
+        # Checked in the new item only: earlier items carry notes of their own.
+        self.assertIn('grep -q "<description" <<<"$new_item"', text)
 
     def test_this_version_has_release_notes_for_sparkle(self):
         # Sparkle's update window shows them as what's new: an HTML fragment,

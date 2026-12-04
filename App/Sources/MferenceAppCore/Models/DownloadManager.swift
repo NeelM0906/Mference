@@ -224,7 +224,9 @@ public actor DownloadManager {
         for task in active.values { task.cancel() }
     }
 
-    /// Stops the download and removes the partial file.
+    /// Stops the download and removes the partial file. Until the main file
+    /// is in place, a split file's finished other parts go too: they are part
+    /// of the same unfinished download.
     public func discard(_ model: AppModel) async {
         if let task = active[model] {
             task.cancel()
@@ -233,8 +235,12 @@ public actor DownloadManager {
         guard let source = sources[model] else { return }
         try? FileManager.default.removeItem(at: partURL(source))
         try? FileManager.default.removeItem(at: partSourceURL(source))
+        let unfinished = !FileManager.default.fileExists(atPath: finalURL(source).path)
         for part in source.parts {
-            try? FileManager.default.removeItem(at: pinnedFile(part).partURL)
+            let file = pinnedFile(part)
+            try? FileManager.default.removeItem(at: file.partURL)
+            try? FileManager.default.removeItem(at: partTagURL(part))
+            if unfinished { try? FileManager.default.removeItem(at: file.destination) }
         }
         states[model] = nil
         setState(state(of: model), for: model)
@@ -313,11 +319,24 @@ public actor DownloadManager {
         source.parts.reduce(0) { $0 + partBytes($1) }
     }
 
-    /// Bytes of one other part on disk: all of it once it has its name.
+    /// Bytes of one other part on disk: all of it once it has its name, and
+    /// its partial bytes only when they are of this pin.
     private func partBytes(_ part: DownloadSource.Part) -> UInt64 {
         let file = pinnedFile(part)
         let done = Self.fileSize(file.destination)
-        return done == part.sizeBytes ? done : min(Self.fileSize(file.partURL), part.sizeBytes)
+        if done == part.sizeBytes { return done }
+        return partIsOfThisPin(part) ? min(Self.fileSize(file.partURL), part.sizeBytes) : 0
+    }
+
+    /// Names the pin a part's partial file belongs to (its SHA-256), as
+    /// `partSourceURL` does for the main file.
+    private func partTagURL(_ part: DownloadSource.Part) -> URL {
+        destination.appending(path: part.localFileName + ".part.sha256")
+    }
+
+    private func partIsOfThisPin(_ part: DownloadSource.Part) -> Bool {
+        let recorded = try? String(contentsOf: partTagURL(part), encoding: .utf8)
+        return recorded?.trimmingCharacters(in: .whitespacesAndNewlines) == part.sha256
     }
 
     /// Bytes of a partial download of this source, 0 when none or another one.
@@ -423,11 +442,25 @@ public actor DownloadManager {
         for part in source.parts {
             let file = pinnedFile(part)
             let base = done
+            let manager = FileManager.default
+            if Self.fileSize(file.destination) != part.sizeBytes {
+                // Bytes of another pin of this part start over.
+                if manager.fileExists(atPath: file.partURL.path), !partIsOfThisPin(part) {
+                    try? manager.removeItem(at: file.partURL)
+                }
+                do {
+                    try manager.createDirectory(at: destination, withIntermediateDirectories: true)
+                    try Data(part.sha256.utf8).write(to: partTagURL(part), options: .atomic)
+                } catch {
+                    throw DownloadError.file(error.localizedDescription)
+                }
+            }
             setState(.downloading(receivedBytes: base + partBytes(part), totalBytes: total), for: model)
             try await Self.fetchPinned(file, allowedHosts: allowedHosts, configuration: sessionConfiguration,
                                        progress: { received in
                 Task { await self.reportProgress(model: model, received: base + received, total: total) }
             })
+            try? manager.removeItem(at: partTagURL(part))
             done += part.sizeBytes
         }
     }

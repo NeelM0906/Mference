@@ -309,6 +309,60 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         #expect(server.requests.filter { $0.path == "/main" }.count == 2)
     }
 
+    static func splitSource(main: Data, table: Data, server: LoopbackHTTPServer) -> DownloadSource {
+        DownloadSource(
+            model: .qwen4, repository: "test/test", revision: "abc", fileName: "dir/s-00001-of-00002.gguf",
+            sizeBytes: UInt64(main.count), sha256: sha256Hex(main), licence: "Apache 2.0", url: server.url("/main"),
+            localFileName: "s-00001-of-00002.gguf",
+            parts: [.init(repository: "test/test", revision: "abc", fileName: "dir/s-00002-of-00002.gguf",
+                          sizeBytes: UInt64(table.count), sha256: sha256Hex(table), url: server.url("/table"))])
+    }
+
+    /// Cancel (discard) removes everything a split download left, a finished
+    /// other part included, as its prompt says; the row starts over.
+    @Test func discardingASplitDownloadRemovesItsFinishedParts() async throws {
+        let main = fakeModelBytes(300_000, seed: 3)
+        let table = fakeModelBytes(200_000, seed: 5)
+        let hold = FakeEngineLatch()
+        let server = try await LoopbackHTTPServer(routes: [
+            "/main": .init(body: main, holdAfter: 100_000, hold: hold), "/table": .init(body: table),
+        ])
+        defer { hold.open() }
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let src = Self.splitSource(main: main, table: table, server: server)
+        let downloads = manager([src], destination: destination)
+        let running = Task { try await downloads.download(DownloadApproval(confirming: src)) }
+        let part = destination.appending(path: "s-00001-of-00002.gguf.part")
+        let deadline = ContinuousClock.now + .seconds(10)
+        while DownloadManager.fileSize(part) < 100_000, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(FileManager.default.fileExists(atPath: destination.appending(path: "s-00002-of-00002.gguf").path))
+        await downloads.discard(.qwen4)
+        _ = try? await running.value
+        #expect(await downloads.state(of: .qwen4) == .notStarted)
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: destination.path)) ?? []
+        #expect(left.isEmpty, "left behind: \(left)")
+    }
+
+    /// Bytes of another revision of a part (no tag of this pin beside them)
+    /// are never resumed or counted: the part starts over.
+    @Test func aPartFromAnotherPinStartsOver() async throws {
+        let main = fakeModelBytes(30_000, seed: 3)
+        let table = fakeModelBytes(20_000, seed: 5)
+        let server = try await LoopbackHTTPServer(routes: ["/main": .init(body: main), "/table": .init(body: table)])
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let src = Self.splitSource(main: main, table: table, server: server)
+        try fakeModelBytes(5_000, seed: 9).write(to: destination.appending(path: "s-00002-of-00002.gguf.part"))
+        let downloads = manager([src], destination: destination)
+        #expect(await downloads.state(of: .qwen4) == .notStarted)
+        _ = try await downloads.download(DownloadApproval(confirming: src))
+        #expect(try Data(contentsOf: destination.appending(path: "s-00002-of-00002.gguf")) == table)
+        #expect(server.requests.first { $0.path == "/table" }?.rangeStart == nil)
+    }
+
     @Test func serverIgnoringTheRangeStartsOver() async throws {
         let body = fakeModelBytes(200_000)
         let server = try await LoopbackHTTPServer(routes: ["/q": .init(body: body, ignoresRange: true)])

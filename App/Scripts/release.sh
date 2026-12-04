@@ -400,7 +400,12 @@ enclosure="$(grep -F "${DOWNLOAD_PREFIX}${ZIP_NAME}" "$OUT/appcast.xml" || true)
 [[ -n "$enclosure" ]] || die 1 "generate_appcast added no item for $ZIP_NAME"
 [[ "$enclosure" == *'sparkle:edSignature="'* ]] || die 1 "the appcast item for $ZIP_NAME has no EdDSA signature"
 if [[ -f "$RELEASE_NOTES_HTML" ]]; then
-    grep -q "<description>" "$OUT/appcast.xml" \
+    # The new item only: earlier items carry notes of their own.
+    new_item="$(awk -v url="${DOWNLOAD_PREFIX}${ZIP_NAME}" '
+        /<item>/ { block = ""; inside = 1 }
+        inside { block = block $0 "\n" }
+        /<\/item>/ { if (index(block, url)) printf "%s", block; inside = 0 }' "$OUT/appcast.xml")"
+    grep -q "<description" <<<"$new_item" \
         || die 1 "the appcast item for $ZIP_NAME has no release notes, though $RELEASE_NOTES_HTML is there"
 fi
 
