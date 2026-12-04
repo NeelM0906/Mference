@@ -97,6 +97,13 @@ struct LlamaBackendTests {
         #expect(byswitch["enable_thinking"] as? Bool == true)
         #expect(byswitch["reasoning_effort"] == nil)
         #expect(try qwen4.render(messages: messages, tools: [], keywordArguments: byswitch) == "high")
+        // A template without the switch keeps the level: dropping it would
+        // leave such a template with no thinking request at all.
+        let effortOnly = LlamaChatTemplate.keywordArguments(
+            reasoningEffort: .xhigh, preserveThinking: false, readsEnableThinking: false,
+            readsReasoningEffort: true, effortFromThinkingSwitch: true)
+        #expect(effortOnly["reasoning_effort"] as? String == "xhigh")
+        #expect(effortOnly["enable_thinking"] == nil)
     }
 
     @Test func defaultRenderOfQuickClosesThinking() throws {

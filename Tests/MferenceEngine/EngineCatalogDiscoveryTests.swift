@@ -238,6 +238,16 @@ struct EngineCatalogDiscoveryTests {
         let catalog = EngineCatalogDiscovery.discover(roots: [], ggufDirectories: [Self.gguf],
                                                       fileSystem: disk, physicalMemory: 32 << 30)
         #expect(catalog.models.map(\.id) == ["qwen4-35b-a3b"])
+        // Below the floor the floor is the reason, even with a part missing:
+        // fetching the part would not make the model available.
+        let partial = Self.fileSystem(children: [:], probes: [:], ggufFiles: ["/lib/gguf": [Self.qwen4File.path]],
+                                      headers: [Self.qwen4File.path: .success(Self.meta(mtp: true))])
+        let small = EngineCatalogDiscovery.discover(roots: [], ggufDirectories: [Self.gguf],
+                                                    fileSystem: partial, physicalMemory: 24 << 30)
+        #expect(small.unavailableReason(for: "qwen4-35b-a3b") == "Needs a Mac with 32 GB of memory or more.")
+        let large = EngineCatalogDiscovery.discover(roots: [], ggufDirectories: [Self.gguf],
+                                                    fileSystem: partial, physicalMemory: 32 << 30)
+        #expect(large.unavailableReason(for: "qwen4-35b-a3b")?.hasPrefix("incomplete split GGUF") == true)
     }
 
     @Test func theFirstCopyOfAProductGGUFWins() {

@@ -24,7 +24,8 @@ source template is unmodified.
 wherever a statement does not start, as Jinja does. Qwen4's chat template loops
 `for call in message.get('tool_calls')`, which upstream 2.5.1 refuses to parse.
 
-`Sources/Jinja/Lexer.swift`, `Sources/Jinja/Interpreter.swift` and
+`Sources/Jinja/Lexer.swift`, `Sources/Jinja/Interpreter.swift`,
+`Sources/Jinja/Filters.swift` (`tojson` takes `separators` and `sort_keys`) and
 `Sources/Jinja/Parser.swift` differ from the upstream source snapshot.
 Mference's `JinjaPatchTests` covers these changes with inline templates. The
 Gemma template-oracle suites that also compared canonical prompt bytes and IDs
