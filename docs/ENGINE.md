@@ -23,7 +23,9 @@ behaviour is in [OPENAI_SERVER.md](OPENAI_SERVER.md).
 
 ## Models and identifiers
 
-The product offers eight models, and the catalog lists only these by default.
+The product offers eight models; the catalog lists these and Qwen4 35B-A3B
+by default. Qwen4 is served by the engine and `MferenceServer --library`, and
+is not in the app yet.
 
 | Slot | ID | Engine | On disk |
 | --- | --- | --- | --- |
@@ -35,6 +37,7 @@ The product offers eight models, and the catalog lists only these by default.
 | MiniCPM5 1B | `minicpm5-1b-mlx-4bit` | `mference` | `minicpm5-1b.gturbo` |
 | Maple | `maple-preview-2bit-mlx` | `mference` | `maple.gturbo` |
 | Inkling 2 Mini | `inkling-2-mini-ud-q4_k_xl` | `mference` | `inkling2mini.gturbo` (32 GB of memory and up) |
+| Qwen4 | `qwen4-35b-a3b` | `llama.cpp` | `~/llm-models/gguf/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf` and its `-00002-of-00002` part (carries MTP tensors; 32 GB of memory and up) |
 
 Bonsai is PrismML's ternary Qwen3.8-27B in llama.cpp's stock `Q2_0` type,
 stored in a blockwise Hadamard basis (`prism.hadamard` metadata); the vendored
@@ -271,8 +274,11 @@ a weight file or a tensor.
   `~/llm-models/gguf` (a symlinked file counts). `EngineGGUFReader` parses
   only the header, through a 1 MiB read window: the
   architecture, `general.name`, `<arch>.context_length`, the tensor count,
-  and the `blk.N.nextn.*` tensors of an MTP head. Split GGUFs
-  (`-00001-of-0000N`) are skipped.
+  and the `blk.N.nextn.*` tensors of an MTP head. A split GGUF
+  (`-00001-of-0000N`) is served only as a product file, from its first part,
+  when every other part is in the same directory (llama.cpp opens them by
+  name), and its size is the parts' sum; its later parts are not listed.
+  Other split GGUFs are skipped.
 - **Vision projectors** are the `.gguf` files with `mmproj` in their name.
   They are never listed as models. Each GGUF model is paired with a projector
   in its own directory whose header has a vision encoder and a
@@ -297,8 +303,9 @@ product models are listed:
   then the one labelled `qwen36`, `minicpm5`, `minicpm5-1b`, `maple`, or
   `inkling2mini`,
   then path order. The others are skipped, and the skip names the winner.
-- A native product model with a memory floor
-  (`EngineProductSlot.minimumPhysicalMemory`, 32 GB for Inkling 2 Mini) is
+- A product model with a memory floor
+  (`EngineProductSlot.minimumPhysicalMemory`, 32 GB for Inkling 2 Mini and
+  Qwen4), native or GGUF, is
   skipped in either scope on a Mac with less physical memory, with the reason
   under its identifier ("Needs a Mac with 32 GB of memory or more.").
   `discover` takes the memory as a parameter, for tests.
