@@ -63,7 +63,8 @@ actor LlamaModel: EngineModel {
                 preserveThinking: request.preserveThinking,
                 readsEnableThinking: template.readsEnableThinking,
                 readsReasoningEffort: template.readsReasoningEffort,
-                mediumEffortName: template.mediumEffortName),
+                mediumEffortName: template.mediumEffortName,
+                effortFromThinkingSwitch: request.effortFromThinkingSwitch),
             mediaCounts: request.media.mapValues(\.count).filter { $0.value > 0 },
             mediaMarker: mediaMarker)
         return template.strippingImplicitSpecialTokens(rendered, addsBOS: vocabulary.addsBOS,

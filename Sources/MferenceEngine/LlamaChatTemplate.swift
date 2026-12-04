@@ -59,17 +59,19 @@ struct LlamaChatTemplate: Sendable {
     /// omitted effort sets nothing, so the template's own default holds;
     /// `none` turns thinking off; any other effort turns it on and, for a
     /// template that reads it, names the level (`medium` by the template's own
-    /// name for it, `mediumEffortName`).
+    /// name for it, `mediumEffortName`). An effort that only stands for
+    /// `enable_thinking: true` names no level, so the template's default holds.
     static func keywordArguments(reasoningEffort: QwenReasoningEffort?,
                                  preserveThinking: Bool,
                                  readsEnableThinking: Bool,
                                  readsReasoningEffort: Bool = false,
-                                 mediumEffortName: String = "medium") -> [String: any Sendable] {
+                                 mediumEffortName: String = "medium",
+                                 effortFromThinkingSwitch: Bool = false) -> [String: any Sendable] {
         var kwargs: [String: any Sendable] = [:]
         if readsEnableThinking, let reasoningEffort {
             kwargs["enable_thinking"] = reasoningEffort != .off
         }
-        if readsReasoningEffort, let reasoningEffort, reasoningEffort != .off {
+        if readsReasoningEffort, !effortFromThinkingSwitch, let reasoningEffort, reasoningEffort != .off {
             kwargs["reasoning_effort"] = reasoningEffort == .medium ? mediumEffortName : reasoningEffort.rawValue
         }
         if preserveThinking { kwargs["preserve_thinking"] = true }

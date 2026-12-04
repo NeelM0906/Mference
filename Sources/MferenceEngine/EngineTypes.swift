@@ -424,6 +424,12 @@ public struct EngineRequest: Sendable {
     /// Inkling 2's own effort names beyond the four `reasoningEffort` has
     /// (`minimal`, `high`, `max`); used by that dialect only.
     public var inkling2Effort: MFTokenizer.Inkling2Effort?
+    /// `reasoningEffort` stands for a bare "thinking on" (the server's
+    /// `enable_thinking: true` with no effort named), not a chosen level. A
+    /// GGUF template is then rendered as llama-server renders it: with
+    /// `enable_thinking` only, so the template applies its own default
+    /// effort (Qwen4's `high`). Native models ignore it.
+    public var effortFromThinkingSwitch: Bool
     /// Images by the index in `messages` of the user message they belong to,
     /// in order; they come before that message's text in the prompt, as
     /// llama.cpp's server places an `image_url` part ahead of the text.
@@ -437,6 +443,7 @@ public struct EngineRequest: Sendable {
                 reasoningEffort: QwenReasoningEffort? = nil,
                 preserveThinking: Bool = false,
                 inkling2Effort: MFTokenizer.Inkling2Effort? = nil,
+                effortFromThinkingSwitch: Bool = false,
                 media: [Int: [EngineMedia]] = [:]) {
         self.messages = messages
         self.tools = tools
@@ -445,6 +452,7 @@ public struct EngineRequest: Sendable {
         self.reasoningEffort = reasoningEffort
         self.preserveThinking = preserveThinking
         self.inkling2Effort = inkling2Effort
+        self.effortFromThinkingSwitch = effortFromThinkingSwitch
         self.media = media
     }
 
