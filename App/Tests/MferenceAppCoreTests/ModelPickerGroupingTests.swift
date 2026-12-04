@@ -16,7 +16,7 @@ import Testing
         #expect(sections.map(\.title) == ["Small", "Large", "Mixture of experts"])
         #expect(sections.map(\.models) == [[.quick, .minicpm5, .minicpm5_1b, .apple],
                                            [.deep, .bonsai27b],
-                                           [.qwen36, .inkling2Mini, .maple]])
+                                           [.qwen36, .qwen4, .inkling2Mini, .maple]])
         // Inkling keeps much of itself resident: no SSD claim on its section.
         #expect(sections[2].hint == nil)
     }
@@ -24,7 +24,7 @@ import Testing
     @Test func byFamilyGroupsTheQwenModelsTogether() {
         let sections = ModelPickerGrouping.family.sections(for: AppModel.allCases)
         #expect(sections.map(\.title) == ["Qwen", "MiniCPM", "Inkling", "Bonsai", "Maple", "Apple"])
-        #expect(sections[0].models == [.quick, .deep, .qwen36])
+        #expect(sections[0].models == [.quick, .deep, .qwen36, .qwen4])
         #expect(sections[1].models == [.minicpm5, .minicpm5_1b])
     }
 

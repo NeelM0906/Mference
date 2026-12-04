@@ -54,6 +54,10 @@ public struct MemoryFit: Sendable, Hashable {
         case .bonsai27b: (1.0, 2_560 << 20)
         case .inkling2Mini: (1.0, 2_048 << 20)
         case .qwen36: (0.3, 2_048 << 20)
+        // Part 1 of the two-part GGUF (the trunk and the MTP head, 61% of
+        // the install) stays resident; part 2 holds only the per-layer token
+        // embeddings, read a row per token.
+        case .qwen4: (0.62, 2_560 << 20)
         case .minicpm5: (1.0, 1_024 << 20)
         // Fully resident like the 2B; 24 layers of the same KV width, so a
         // little over half the 2B's KV at the same context.
