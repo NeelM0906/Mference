@@ -205,6 +205,12 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
             toolTokens = tokens
             return []
         }
+        return visibleContent(delta)
+    }
+
+    /// Visible text, without the `\n`s that frame the turn after `</think>`
+    /// when reasoning is reported separately (`afterThoughtFraming`).
+    private func visibleContent(_ delta: String) -> [StructuredAssistantEvent] {
         guard afterThoughtFraming else {
             return delta.isEmpty ? [] : [.content(delta)]
         }
@@ -236,11 +242,13 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
     }
 
     /// MiniCPM transitions: `<think>`…`</think>` (ids 8 / 9, added tokens
-    /// that are not flagged special but still arrive as single ids) suppress
-    /// thought text, and `<function`…`</function>` (special tokens) buffer
-    /// the XML tool-call body for `MiniCPMToolCallParser`. The `<param`
-    /// special token inside the body decodes to its text and is parsed as
-    /// part of the XML.
+    /// that are not flagged special but still arrive as single ids) keep
+    /// thought text out of content and hand it to `onReasoning`, as ChatML
+    /// does; the `\n\n` after `</think>` is then framing, not content (the
+    /// vendor templates strip it on re-render). `<function`…`</function>`
+    /// (special tokens) buffer the XML tool-call body for
+    /// `MiniCPMToolCallParser`. The `<param` special token inside the body
+    /// decodes to its text and is parsed as part of the XML.
     private func consumeMiniCPM(tokenID: Int32, delta: String) throws -> [StructuredAssistantEvent] {
         if tokenID == tokenizer.toolCallStartID {
             guard toolTokens == nil else {
@@ -282,10 +290,14 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
         }
         if tokenID == tokenizer.thinkEndID {
             channel = .visible
+            afterThoughtFraming = onReasoning != nil
             return []
         }
-        guard channel != .thought else { return [] }
-        return delta.isEmpty ? [] : [.content(delta)]
+        if channel == .thought {
+            if !delta.isEmpty { onReasoning?(delta) }
+            return []
+        }
+        return visibleContent(delta)
     }
 
     /// Inkling 2 transitions. A turn is a list of blocks,

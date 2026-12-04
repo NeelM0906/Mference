@@ -234,8 +234,9 @@ product models among them through the [engine](ENGINE.md) (`EngineCatalog` and
   its reason.
 - `--catalog product` (the default) lists only the product models, under their
   stable identifiers: `qwen3.5-4b` (Quick), `qwen3.8-27b` (Deep),
-  `bonsai-2.5-27b-q2_0` (Bonsai) and `qwen4-35b-a3b` (Qwen4, on Macs with 32 GB
-  or more) through llama.cpp, and `qwen3.6-35b-a3b`, `minicpm5-2b-int4g64`,
+  `bonsai-2.5-27b-q2_0` (Bonsai), `minicpm5-15b-a2.5b-q4_k_m` (MiniCPM5 15B) and
+  `qwen4-35b-a3b` (Qwen4, on Macs with 32 GB or more) through llama.cpp, and
+  `qwen3.6-35b-a3b`, `minicpm5-2b-int4g64`,
   `minicpm5-1b-mlx-4bit`, `maple-preview-2bit-mlx` and `inkling-2-mini-ud-q4_k_xl` (on Macs with
   32 GB or more) through the native runtime. A request for any other
   runnable install gets `400 model_not_runnable`. `--catalog all` is a
@@ -433,6 +434,12 @@ template in the GGUF file:
   greedy output equivalent to decoding without MTP but not guaranteed
   byte-identical (3 of 5 server outputs matched in validation), and no prompt
   prefix reuse while MTP is on.
+- MiniCPM5 15B (`minicpm5-15b-a2.5b-q4_k_m`) reads only `enable_thinking`,
+  and its template thinks unless that is false: omitted controls think,
+  `none` (or `enable_thinking: false`) does not, and the other efforts think.
+  Its thinking is returned as `reasoning_content`; replay it in history.
+  With thinking off, the model may answer a request that offers tools without
+  calling one (seen in the real-model check); leave thinking on for tool use.
 
 Qwen 3.6 opts into its source thinking template with
 `chat_template_kwargs: {"enable_thinking": true}` or an explicit
@@ -446,6 +453,12 @@ template history always preserves reasoning. Thinking requests without an
 explicit completion cap default to 32,768 tokens, subject to available context.
 Other models, apart from the GGUF models above and Inkling 2 Mini (below),
 reject explicit thinking controls. Sampling and MTP defaults remain unchanged.
+
+The native MiniCPM5 2B and 1B think on every turn (their templates' default)
+and return that thinking as `reasoning_content`, without the blank lines that
+follow `</think>` in the answer. Replay it in history: both templates read
+`reasoning_content` back (the 1B keeps it only for turns after the last user
+message, as its template does).
 
 Inkling 2 Mini always reasons in its own thinking blocks, which stream as
 `reasoning_content`; replay them in history. `reasoning_effort` takes any name

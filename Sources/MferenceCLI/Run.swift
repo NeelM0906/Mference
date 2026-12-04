@@ -612,7 +612,7 @@ private func streamChatTurn(promptIds: [Int32],
         reply += text
     }
     if tokenizer.usesSourceTemplate(reasoningEffort: reasoningEffort)
-        || tokenizer.dialect == .inkling2 {
+        || tokenizer.dialect == .inkling2 || tokenizer.dialect == .minicpm {
         decoder?.onReasoning = { text in
             reasoning += text
             if showReasoning { stderr.write(Data(echo.reasoning(text).utf8)) }

@@ -53,7 +53,8 @@ resident; there is no SSD streaming on this path. It has no MTP head and no
 vision projector. Its tokenizer carries MiniCPM's `<function` token, so it
 uses the `minicpm` chat dialect and the same XML tool-call parsing as the
 native MiniCPM5 installs; its template thinks unless `enable_thinking` is
-false.
+false. Like the native MiniCPM5 installs, it reports that thinking as
+reasoning, apart from the answer.
 
 Deep decodes with its MTP head: `LlamaBackend` loads the GGUF's nextn
 layer and drafts with llama.cpp's own `draft-mtp` (`common_speculative`, up

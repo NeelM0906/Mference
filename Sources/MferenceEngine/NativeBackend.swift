@@ -498,9 +498,10 @@ public actor NativeEngineModel: EngineModel {
         var content = ""
         var reasoning = ""
         // Inkling 2 always frames its thinking in blocks the template renders
-        // back, so its reasoning is reported like the source templates'.
+        // back, and MiniCPM's templates read `reasoning_content` back, so
+        // their reasoning is reported like the source templates'.
         if tokenizer.usesSourceTemplate(reasoningEffort: request.reasoningEffort)
-            || tokenizer.dialect == .inkling2 {
+            || tokenizer.dialect == .inkling2 || tokenizer.dialect == .minicpm {
             decoder?.onReasoning = { text in
                 reasoning += text
                 onEvent(.reasoning(text))

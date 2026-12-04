@@ -2,9 +2,10 @@ import Foundation
 import Testing
 @testable import Mference
 
-/// StructuredAssistantDecoder in minicpm mode: `<think>` suppression keyed on
-/// the non-special think ids, and `<function`…`</function>` buffering into
-/// `MiniCPMToolCallParser`, driven by the fixture tokenizer's special ids.
+/// StructuredAssistantDecoder in minicpm mode: `<think>` spans keyed on the
+/// non-special think ids (kept out of content, and reported to `onReasoning`
+/// when a caller asks for reasoning), and `<function`…`</function>` buffering
+/// into `MiniCPMToolCallParser`, driven by the fixture tokenizer's special ids.
 @Suite("MiniCPM5 decoder")
 struct MiniCPM5DecoderTests {
     let tok: MFTokenizer
@@ -68,6 +69,54 @@ struct MiniCPM5DecoderTests {
         let text = visibleText(events)
         #expect(!text.contains("still thinking"))
         #expect(text.contains("now visible"))
+    }
+
+    @Test("With a reasoning channel, thought text is reported and the </think> framing is not content")
+    func reasoningIsReported() throws {
+        let d = decoder()
+        var reasoning = ""
+        d.onReasoning = { reasoning += $0 }
+        let events = try feed("<think>\nweigh the options\n</think>\n\nvisible answer", into: d)
+        #expect(reasoning == "\nweigh the options\n")
+        #expect(visibleText(events) == "visible answer")
+        _ = try d.finish()
+    }
+
+    @Test("A generation that starts in thought reports its reasoning; only the framing after </think> is dropped")
+    func startsInThoughtReportsReasoning() throws {
+        let d = decoder(startsInThought: true)
+        var reasoning = ""
+        d.onReasoning = { reasoning += $0 }
+        let events = try feed("still thinking\n</think>\n\nnow visible\n\nmore", into: d)
+        #expect(reasoning == "still thinking\n")
+        #expect(visibleText(events) == "now visible\n\nmore")
+    }
+
+    @Test("Reasoning before a tool call: reported, no framing newlines as content, the call parsed")
+    func reasoningThenToolCall() throws {
+        let d = decoder(startsInThought: true)
+        var reasoning = ""
+        d.onReasoning = { reasoning += $0 }
+        let events = try feed(
+            "Need the weather.\n</think>\n\n<function name=\"get_weather\"><param name=\"city\">Paris</param></function>",
+            into: d)
+        #expect(reasoning == "Need the weather.\n")
+        #expect(visibleText(events) == "")
+        #expect(calls(events).map(\.name) == ["get_weather"])
+        _ = try d.finish()
+        #expect(d.hasToolCalls)
+    }
+
+    @Test("Payload counts do not depend on whether reasoning is reported")
+    func payloadCountsUnchanged() throws {
+        let text = "<think>\nweigh the options\n</think>\n\nvisible answer"
+        let silent = decoder()
+        _ = try feed(text, into: silent)
+        let reporting = decoder()
+        reporting.onReasoning = { _ in }
+        _ = try feed(text, into: reporting)
+        #expect(silent.payloadTokenCounts == reporting.payloadTokenCounts)
+        #expect((reporting.payloadTokenCounts?.reasoning ?? 0) > 0)
     }
 
     @Test("An XML function call buffers and emits a parsed call")
