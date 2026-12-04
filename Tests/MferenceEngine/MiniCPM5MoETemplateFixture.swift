@@ -2,8 +2,11 @@
 // `chat_template.jinja`, unchanged; SHA-256
 // f921403fdf57b3c8ee5bfef4c8ede0260a80c89e1e4f51b2bf13f5fbdf707a55. The
 // product GGUF (bartowski/MiniCPM5-15B-A2.5B-GGUF Q4_K_M, revision 8af4eab0)
-// is converted from the vendor's files; whether its tokenizer.chat_template
-// metadata is this exact template is checked when the real model is run.
+// is converted from the vendor's files; its tokenizer.chat_template metadata
+// was read from the downloaded file on 2026-12-04 and is this exact template.
+// Three lines of the template hold only spaces; their last space is written
+// `\##u{20}` so the source has no trailing whitespace. The SHA-256 test
+// confirms the bytes are unchanged.
 
 enum MiniCPM5MoETemplateFixture {
     static let sha256 = "f921403fdf57b3c8ee5bfef4c8ede0260a80c89e1e4f51b2bf13f5fbdf707a55"
@@ -18,7 +21,7 @@ enum MiniCPM5MoETemplateFixture {
         {%- endfor %}
         {{- '\n</tools>\n\nTool usage guidelines:\n- You may call zero or more functions. If no function calls are needed, just answer normally and do not include any <function ... </function>.\n- When calling a function, return an XML object within <function ... </function> using:\n<function name="function-name"><param name="param-name">param-value</param></function>\n- param-value may be multi-line. If it contains <, & or newline characters, wrap it in a CDATA block: <param name="param-name"><![CDATA[...multi-line value...]]></param>' }}
     {%- endset %}
-    
+   \##u{20}
     {{- '<|im_start|>system\n' }}
     {%- if messages[0].role == 'system' %}
         {%- if '<tool_def_sep>' in messages[0].content %}
@@ -61,7 +64,7 @@ enum MiniCPM5MoETemplateFixture {
                 {%- set content = content.split('</think>')[-1].lstrip('\n') %}
             {%- endif %}
         {%- endif %}
-        
+       \##u{20}
         {%- if reasoning_content %}
             {{- '<|im_start|>' + message.role + '\n<think>\n' + reasoning_content.strip('\n') + '\n</think>\n\n' + content.lstrip('\n') }}
         {%- elif '<think>' not in content and '</think>' not in content %}
@@ -69,7 +72,7 @@ enum MiniCPM5MoETemplateFixture {
         {%- else %}
             {{- '<|im_start|>' + message.role + '\n' + content }}
         {%- endif %}
-        
+       \##u{20}
         {%- if message.tool_calls %}
             {%- for tool_call in message.tool_calls %}
                 {%- if (loop.first and content) or (not loop.first) %}
