@@ -33,11 +33,9 @@ import Testing
             let expected: EngineKind = model.engineLabel == "llama.cpp" ? .llamaCpp : .mference
             #expect(slot?.engine == expected)
         }
-        // Every engine slot has an app model, except those served by the engine
-        // and `MferenceServer --library` only until the app adds them.
-        let engineOnly: Set<EngineProductSlot> = [.qwen4]
+        // Every engine slot has an app model.
         let offered = Set(AppModel.engineModels.compactMap { EngineProductSlot(modelID: $0.modelID) })
-        #expect(offered == Set(EngineProductSlot.allCases).subtracting(engineOnly))
+        #expect(offered == Set(EngineProductSlot.allCases))
         #expect(AppModel.engineModels.count == offered.count)
     }
 

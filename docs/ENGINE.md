@@ -23,9 +23,9 @@ behaviour is in [OPENAI_SERVER.md](OPENAI_SERVER.md).
 
 ## Models and identifiers
 
-The product offers eight models; the catalog lists these and Qwen4 35B-A3B
-by default. Qwen4 is served by the engine and `MferenceServer --library`, and
-is not in the app yet.
+The product offers nine models, and the catalog lists them by default. The
+app has no download for Qwen4 yet: put both of its GGUF parts in
+`~/llm-models/gguf`.
 
 | Slot | ID | Engine | On disk |
 | --- | --- | --- | --- |
@@ -295,7 +295,7 @@ a weight file or a tensor.
 
 ### Product allowlist
 
-With the default scope (`EngineCatalogScope.product`), only the eight
+With the default scope (`EngineCatalogScope.product`), only the nine
 product models are listed:
 
 - A native product model is the install whose family identifier is the
