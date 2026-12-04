@@ -57,7 +57,17 @@ public struct DownloadSource: Sendable, Hashable {
         sha256: "b0f83de8481c3200c529aef5fb495dbfedf2a4a3f017f7a3ea0a69c67be1d306",
         licence: "Apache 2.0")
 
-    public static let product: [AppModel: DownloadSource] = [.quick: quick, .deep: deep, .bonsai27b: bonsai27b]
+    /// MiniCPM5 15B-A2.5B: bartowski's imatrix Q4_K_M of OpenBMB's MoE.
+    public static let minicpm5_15b = DownloadSource(
+        model: .minicpm5_15b, repository: "bartowski/MiniCPM5-15B-A2.5B-GGUF",
+        revision: "8af4eab0f09d09d81cfcaaa5b6e6b85be3ee128a",
+        fileName: "MiniCPM5-15B-A2.5B-Q4_K_M.gguf", sizeBytes: 9_775_936_800,
+        sha256: "ccf8adba767a0a9ab9314379fb6f0d73ccb099e65491879b9f7386a7f6100b27",
+        licence: "Apache 2.0")
+
+    public static let product: [AppModel: DownloadSource] = [
+        .quick: quick, .deep: deep, .bonsai27b: bonsai27b, .minicpm5_15b: minicpm5_15b,
+    ]
 
     /// Quick's image understanding: the vision projector of the same
     /// revision (`mmproj-F16.gguf`), saved under a name of its own so it can

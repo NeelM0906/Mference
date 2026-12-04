@@ -58,6 +58,9 @@ public struct MemoryFit: Sendable, Hashable {
         // the install) stays resident; part 2 holds only the per-layer token
         // embeddings, read a row per token.
         case .qwen4: (0.62, 2_560 << 20)
+        // Fully resident; 28 layers with 2 KV heads of 128, about 0.9 GB of
+        // KV at 32K, plus llama.cpp's compute buffers.
+        case .minicpm5_15b: (1.0, 1_536 << 20)
         case .minicpm5: (1.0, 1_024 << 20)
         // Fully resident like the 2B; 24 layers of the same KV width, so a
         // little over half the 2B's KV at the same context.

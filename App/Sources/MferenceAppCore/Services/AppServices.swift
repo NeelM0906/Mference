@@ -395,6 +395,7 @@ public final class AppServices {
         case .qwen4: 29_810_000_000
         case .minicpm5: 1_400_000_000
         case .minicpm5_1b: 620_000_000
+        case .minicpm5_15b: 9_780_000_000
         case .maple: 7_600_000_000
         case .apple: 0
         }

@@ -187,6 +187,7 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         case .qwen4: "35B-A3B"
         case .minicpm5: "2B"
         case .minicpm5_1b: "1B"
+        case .minicpm5_15b: "15B-A2.5B"
         case .maple, .apple: ""
         }
     }
@@ -201,6 +202,7 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         case .qwen4: "Unsloth UD-IQ3_S with MTP, two files"
         case .minicpm5: "Mference install, 4-bit"
         case .minicpm5_1b: "Mference install, 4-bit"
+        case .minicpm5_15b: "bartowski imatrix Q4_K_M"
         case .maple: "Mference install, 2-bit"
         case .apple: "Built into macOS"
         }

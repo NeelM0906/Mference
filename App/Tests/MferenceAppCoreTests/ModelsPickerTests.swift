@@ -9,8 +9,10 @@ import Testing
         let picker = ModelPickerModel(engine: engine, selected: .quick, physicalMemory: 32 << 30)
         await picker.refresh()
         #expect(picker.recommended.map(\.model) == [.quick, .deep])
-        #expect(picker.alsoOnThisMac.map(\.model) == [.bonsai27b, .inkling2Mini, .qwen36, .qwen4, .minicpm5, .minicpm5_1b, .maple])
+        #expect(picker.alsoOnThisMac.map(\.model) == [.bonsai27b, .inkling2Mini, .qwen36, .qwen4, .minicpm5_15b,
+                                                       .minicpm5, .minicpm5_1b, .maple])
         #expect(picker.row(for: .bonsai27b)?.statusText == "Not installed")
+        #expect(picker.row(for: .minicpm5_15b)?.statusText == "Not installed")
         #expect(picker.row(for: .quick)?.statusText == "Ready")
         #expect(picker.row(for: .quick)?.isSelected == true)
         #expect(picker.row(for: .deep)?.statusText == "Not installed")

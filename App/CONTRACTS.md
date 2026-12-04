@@ -164,3 +164,14 @@ experts; the default) or by family, from `ModelPickerGrouping` in
 `group == .recommended` now draws a Recommended tag on Quick and Deep inside
 their picker section. `AppModel.isPreview` is Maple only, and Inkling 2 Mini's
 `detail` is "Looped MoE" (it was "Mini").
+
+## AppModel: MiniCPM5 15B-A2.5B (2026-12-04)
+
+`AppModel.minicpm5_15b` (`minicpm5-15b-a2.5b-q4_k_m`,
+`EngineProductSlot.minicpm5_15b`): OpenBMB's MiniCPM5 15B-A2.5B mixture of
+experts, bartowski's imatrix Q4_K_M run by llama.cpp (`minicpm5_moe`), in the
+"Also on this Mac" group and the picker's Mixture of experts and MiniCPM
+sections. No gate of its own: it is fully resident, so `MemoryFit` offers it
+where the file and its KV fit (16 GB and up), downloaded from
+`DownloadSource.minicpm5_15b`. Text only, no MTP head; the thinking switch
+applies (its template reads `enable_thinking`).

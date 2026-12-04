@@ -490,6 +490,18 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         #expect(MemoryFit(physicalMemory: 8 << 30).isOffered(.quick))
     }
 
+    /// MiniCPM5 15B has no gate of its own: it is fully resident, so its
+    /// Q4_K_M file plus KV fits a 16 GB Mac and not an 8 GB one.
+    @Test func miniCPM5MoEFitsSixteenGigabytesNotEight() {
+        let size = DownloadSource.minicpm5_15b.sizeBytes
+        #expect(MemoryFit(physicalMemory: 8 << 30).isOffered(.minicpm5_15b))
+        #expect(MemoryFit(physicalMemory: 8 << 30).verdict(for: .minicpm5_15b, sizeBytes: size) == .tooLarge)
+        #expect(MemoryFit(physicalMemory: 16 << 30).verdict(for: .minicpm5_15b, sizeBytes: size) == .fits)
+        #expect(AppModel.minicpm5_15b.engineLabel == "llama.cpp")
+        #expect(AppModel.minicpm5_15b.supportsThinking && !AppModel.minicpm5_15b.supportsImageUnderstanding)
+        #expect(AppModel.minicpm5_15b.modelID == EngineProductSlot.minicpm5_15b.modelID)
+    }
+
     @Test func verdictsFollowSize() {
         let eight = MemoryFit(physicalMemory: 8 << 30)
         #expect(eight.verdict(for: .quick, sizeBytes: DownloadSource.quick.sizeBytes) == .fits)
