@@ -16,6 +16,7 @@ struct EngineCatalogDiscoveryTests {
     static let bonsaiFile = file("/lib/gguf/Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf")
     static let qwen4File = file("/lib/gguf/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf")
     static let qwen4TableFile = file("/lib/gguf/Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf")
+    static let miniCPM15File = file("/lib/gguf/MiniCPM5-15B-A2.5B-Q4_K_M.gguf")
 
     static func meta(mtp: Bool, context: Int? = 262_144) -> EngineGGUFMetadata {
         EngineGGUFMetadata(architecture: "qwen35", name: "x", contextLength: context,
@@ -52,13 +53,14 @@ struct EngineCatalogDiscoveryTests {
                  "/lib/maple.gturbo": .complete(family: .maple),
                  "/lib/qwen38.gturbo": .complete(family: .qwen38),
                  "/lib/half.gturbo": .partial("receipt missing")],
-        ggufFiles: ["/lib/gguf": [quickFile.path, deepFile.path, bonsaiFile.path,
+        ggufFiles: ["/lib/gguf": [quickFile.path, deepFile.path, bonsaiFile.path, miniCPM15File.path,
                                   qwen4File.path, qwen4TableFile.path,
                                   "/lib/gguf/Other-Model.Q8_0.gguf"]],
         headers: [quickFile.path: .success(meta(mtp: false)),
                   deepFile.path: .success(meta(mtp: true)),
                   bonsaiFile.path: .success(meta(mtp: true)),
                   qwen4File.path: .success(meta(mtp: true, context: 1_048_576)),
+                  miniCPM15File.path: .success(meta(mtp: false)),
                   "/lib/gguf/Other-Model.Q8_0.gguf": .success(meta(mtp: false, context: 8_192))])
 
     /// A Mac above every product model's memory floor.
@@ -68,8 +70,9 @@ struct EngineCatalogDiscoveryTests {
         let catalog = EngineCatalogDiscovery.discover(roots: [Self.library], ggufDirectories: [Self.gguf],
                                                       fileSystem: Self.standardDisk, physicalMemory: Self.roomy)
         #expect(catalog.models.map(\.id) == [
-            "bonsai-2.5-27b-q2_0", "inkling-2-mini-ud-q4_k_xl", "maple-preview-2bit-mlx", "minicpm5-1b-mlx-4bit",
-            "minicpm5-2b-int4g64", "qwen3.5-4b", "qwen3.6-35b-a3b", "qwen3.8-27b", "qwen4-35b-a3b",
+            "bonsai-2.5-27b-q2_0", "inkling-2-mini-ud-q4_k_xl", "maple-preview-2bit-mlx",
+            "minicpm5-15b-a2.5b-q4_k_m", "minicpm5-1b-mlx-4bit", "minicpm5-2b-int4g64", "qwen3.5-4b",
+            "qwen3.6-35b-a3b", "qwen3.8-27b", "qwen4-35b-a3b",
         ])
         #expect(Set(catalog.models.compactMap(\.product)) == Set(EngineProductSlot.allCases))
         // The two MiniCPM5 sizes are separate product models side by side.
@@ -96,6 +99,10 @@ struct EngineCatalogDiscoveryTests {
         #expect(qwen4.sizeBytes == 84)
         #expect(qwen4.contextLength == 1_048_576)
         #expect(!catalog.skipped.contains { $0.location == Self.qwen4TableFile })
+        // MiniCPM5 15B needs no MTP head: its file is listed without one.
+        let miniCPM15 = try #require(catalog.descriptor(for: "minicpm5-15b-a2.5b-q4_k_m"))
+        #expect(miniCPM15.product == .minicpm5_15b && miniCPM15.engine == .llamaCpp)
+        #expect(miniCPM15.location == Self.miniCPM15File)
         let qwen36 = try #require(catalog.descriptor(for: "qwen3.6-35b-a3b"))
         #expect(qwen36.engine == .mference)
         #expect(qwen36.format == .gturbo(family: .qwen36, checkpointID: nil))
@@ -134,8 +141,8 @@ struct EngineCatalogDiscoveryTests {
                                                       scope: .all, fileSystem: Self.standardDisk,
                                                       physicalMemory: Self.roomy)
         #expect(catalog.models.map(\.id) == [
-            "bonsai-2.5-27b-q2_0", "inkling-2-mini-ud-q4_k_xl", "maple-preview-2bit-mlx", "minicpm5-1b-mlx-4bit",
-            "minicpm5-2b-int4g64", "other-model.q8_0", "qwen3.5-4b",
+            "bonsai-2.5-27b-q2_0", "inkling-2-mini-ud-q4_k_xl", "maple-preview-2bit-mlx",
+            "minicpm5-15b-a2.5b-q4_k_m", "minicpm5-1b-mlx-4bit", "minicpm5-2b-int4g64", "other-model.q8_0", "qwen3.5-4b",
             "qwen3.6-35b-a3b", "qwen3.8-27b", "qwen3.8-27b-4bit", "qwen4-35b-a3b",
         ])
         let other = try #require(catalog.descriptor(for: "other-model.q8_0"))

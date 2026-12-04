@@ -18,6 +18,7 @@ public enum EngineCatalogDiscovery {
         "Qwen3.5-4B-UD-Q4_K_XL.gguf": .quick,
         "Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf": .deep,
         "Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf": .bonsai27b,
+        "MiniCPM5-15B-A2.5B-Q4_K_M.gguf": .minicpm5_15b,
         // A split file, named by its first part; its other parts must sit beside it.
         "Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf": .qwen4,
     ]
@@ -48,7 +49,7 @@ public enum EngineCatalogDiscovery {
         case .minicpm5_1b: "minicpm5-1b"
         case .maple: "maple"
         case .inkling2Mini: "inkling2mini"
-        case .quick, .deep, .bonsai27b, .qwen4: nil
+        case .quick, .deep, .bonsai27b, .minicpm5_15b, .qwen4: nil
         }
     }
 

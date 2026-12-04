@@ -34,6 +34,10 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
     /// `Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf` (ternary Qwen3.8-27B in
     /// llama.cpp's stock `Q2_0`, Hadamard-rotated), decoded with MTP.
     case bonsai27b
+    /// MiniCPM5 15B-A2.5B: `bartowski/MiniCPM5-15B-A2.5B-GGUF`,
+    /// `MiniCPM5-15B-A2.5B-Q4_K_M.gguf` (OpenBMB's sparse MoE, 2.5B active,
+    /// llama.cpp's `minicpm5_moe` architecture). Text only, no MTP head.
+    case minicpm5_15b
     /// Native Qwen 3.6 35B-A3B install.
     case qwen36
     /// Native MiniCPM5-2B install.
@@ -60,6 +64,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
         case .quick: "qwen3.5-4b"
         case .deep: "qwen3.8-27b"
         case .bonsai27b: "bonsai-2.5-27b-q2_0"
+        case .minicpm5_15b: "minicpm5-15b-a2.5b-q4_k_m"
         case .qwen36: "qwen3.6-35b-a3b"
         case .minicpm5: "minicpm5-2b-int4g64"
         case .minicpm5_1b: "minicpm5-1b-mlx-4bit"
@@ -74,6 +79,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
         case .quick: "Quick (Qwen3.5 4B)"
         case .deep: "Deep (Qwen3.8 27B)"
         case .bonsai27b: "Bonsai 2.5 27B (ternary Qwen3.8 27B)"
+        case .minicpm5_15b: "MiniCPM5 15B-A2.5B"
         case .qwen36: "Qwen 3.6 35B-A3B"
         case .minicpm5: "MiniCPM5 2B"
         case .minicpm5_1b: "MiniCPM5 1B"
@@ -85,7 +91,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
 
     public var engine: EngineKind {
         switch self {
-        case .quick, .deep, .bonsai27b, .qwen4: .llamaCpp
+        case .quick, .deep, .bonsai27b, .minicpm5_15b, .qwen4: .llamaCpp
         case .qwen36, .minicpm5, .minicpm5_1b, .maple, .inkling2Mini: .mference
         }
     }
@@ -97,7 +103,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
     public var minimumPhysicalMemory: UInt64? {
         switch self {
         case .inkling2Mini, .qwen4: 32 << 30
-        case .quick, .deep, .bonsai27b, .qwen36, .minicpm5, .minicpm5_1b, .maple: nil
+        case .quick, .deep, .bonsai27b, .minicpm5_15b, .qwen36, .minicpm5, .minicpm5_1b, .maple: nil
         }
     }
 
@@ -107,7 +113,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
     public var requiresMTP: Bool {
         switch self {
         case .deep, .bonsai27b: true
-        case .quick, .qwen36, .minicpm5, .minicpm5_1b, .maple, .inkling2Mini, .qwen4: false
+        case .quick, .minicpm5_15b, .qwen36, .minicpm5, .minicpm5_1b, .maple, .inkling2Mini, .qwen4: false
         }
     }
 
@@ -125,7 +131,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
         case .inkling2Mini:
             Inkling2MemoryFootprint.estimate(installBytes: installBytes, physicalMemory: physicalMemory)?
                 .bytes(contextTokens: contextTokens)
-        case .quick, .deep, .bonsai27b, .qwen36, .minicpm5, .minicpm5_1b, .maple, .qwen4: nil
+        case .quick, .deep, .bonsai27b, .minicpm5_15b, .qwen36, .minicpm5, .minicpm5_1b, .maple, .qwen4: nil
         }
     }
 

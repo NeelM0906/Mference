@@ -23,8 +23,8 @@ behaviour is in [OPENAI_SERVER.md](OPENAI_SERVER.md).
 
 ## Models and identifiers
 
-The product offers nine models, and the catalog lists them by default. The
-app has no download for Qwen4 yet: put both of its GGUF parts in
+The product offers ten models, and the catalog lists only these by default.
+The app has no download for Qwen4 yet: put both of its GGUF parts in
 `~/llm-models/gguf`.
 
 | Slot | ID | Engine | On disk |
@@ -32,6 +32,7 @@ app has no download for Qwen4 yet: put both of its GGUF parts in
 | Quick | `qwen3.5-4b` | `llama.cpp` | `~/llm-models/gguf/Qwen3.5-4B-UD-Q4_K_XL.gguf` |
 | Deep | `qwen3.8-27b` | `llama.cpp` | `~/llm-models/gguf/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf` (carries MTP tensors) |
 | Bonsai | `bonsai-2.5-27b-q2_0` | `llama.cpp` | `~/llm-models/gguf/Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf` (carries MTP tensors) |
+| MiniCPM5 15B | `minicpm5-15b-a2.5b-q4_k_m` | `llama.cpp` | `~/llm-models/gguf/MiniCPM5-15B-A2.5B-Q4_K_M.gguf` |
 | Qwen 3.6 | `qwen3.6-35b-a3b` | `mference` | `qwen36.gturbo` |
 | MiniCPM5 | `minicpm5-2b-int4g64` | `mference` | `minicpm5.gturbo` |
 | MiniCPM5 1B | `minicpm5-1b-mlx-4bit` | `mference` | `minicpm5-1b.gturbo` |
@@ -44,6 +45,15 @@ stored in a blockwise Hadamard basis (`prism.hadamard` metadata); the vendored
 llama.cpp applies the matching activation transform (FWHT). PrismML's
 `PTQ1_0` and `PQ2_0` packings need their fork and are not supported. Bonsai
 follows Deep in everything below: MTP, the catalog's MTP check, vision.
+
+MiniCPM5 15B is OpenBMB's sparse mixture of experts (15B, 2.5B active: 160
+routed experts, 16 per token, one shared), llama.cpp's `minicpm5_moe`
+architecture from the `74e7f446` pin on. llama.cpp keeps every expert
+resident; there is no SSD streaming on this path. It has no MTP head and no
+vision projector. Its tokenizer carries MiniCPM's `<function` token, so it
+uses the `minicpm` chat dialect and the same XML tool-call parsing as the
+native MiniCPM5 installs; its template thinks unless `enable_thinking` is
+false.
 
 Deep decodes with its MTP head: `LlamaBackend` loads the GGUF's nextn
 layer and drafts with llama.cpp's own `draft-mtp` (`common_speculative`, up
