@@ -655,7 +655,7 @@ public struct Parser: Sendable {
             advance()
             return .identifier(String(token.value))
         // Handle context-specific keywords that can be used as identifiers in expressions
-        case .if, .for, .in, .and, .or, .not, .is, .else, .set, .break, .continue:
+        case let kind where Token.Kind.allowedAsIdentifier.contains(kind):
             advance()
             return .identifier(String(token.value))
         case .multiply:
@@ -767,8 +767,14 @@ public struct Parser: Sendable {
 // MARK: -
 
 extension Token.Kind {
+    /// Keywords that are names wherever a statement does not start. Jinja
+    /// reserves the block words (`call`, `filter`, `macro`, ...) only in
+    /// statement position, and chat templates use them as variables (Qwen4's
+    /// template loops `for call in message.tool_calls`).
     fileprivate static let allowedAsIdentifier: Set<Token.Kind> = [
         .identifier, .if, .for, .in, .and, .or, .not, .is, .else, .set, .break, .continue,
+        .endset, .macro, .endmacro, .call, .endcall, .filter, .endfilter,
+        .generation, .endgeneration,
     ]
 
     fileprivate static let primaryExpressionStarters: Set<Token.Kind> = [
