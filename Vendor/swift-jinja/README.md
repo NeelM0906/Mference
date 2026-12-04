@@ -19,8 +19,15 @@ Gemma QAT uses that policy to emit Python Jinja2's `None` for null tool
 arguments. Other checkpoints retain the existing empty null output. The QAT
 source template is unmodified.
 
-`Sources/Jinja/Lexer.swift` and `Sources/Jinja/Interpreter.swift` differ from the upstream source snapshot.
-Mference's `JinjaPatchTests` covers both changes with inline templates. The
+`Sources/Jinja/Parser.swift` lets the block keywords (`call`, `filter`,
+`macro`, `generation` and their `end` forms, and `endset`) be plain names
+wherever a statement does not start, as Jinja does. Qwen4's chat template loops
+`for call in message.get('tool_calls')`, which upstream 2.5.1 refuses to parse.
+
+`Sources/Jinja/Lexer.swift`, `Sources/Jinja/Interpreter.swift`,
+`Sources/Jinja/Filters.swift` (`tojson` takes `separators` and `sort_keys`) and
+`Sources/Jinja/Parser.swift` differ from the upstream source snapshot.
+Mference's `JinjaPatchTests` covers these changes with inline templates. The
 Gemma template-oracle suites that also compared canonical prompt bytes and IDs
 were removed with the rest of the Gemma tests. The root package's
 `JinjaCompatibilityTests` target runs the unmodified upstream tests through

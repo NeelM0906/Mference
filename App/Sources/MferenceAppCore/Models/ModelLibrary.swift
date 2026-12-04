@@ -58,6 +58,7 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
         case .bonsai27b: "Bonsai 2.5 · 27B"
         case .inkling2Mini: "Inkling 2 · Mini"
         case .qwen36: "Qwen 3.6 · 35B-A3B"
+        case .qwen4: "Qwen 4 · 35B-A3B"
         case .minicpm5: "MiniCPM5 · 2B"
         case .minicpm5_1b: "MiniCPM5 · 1B"
         case .maple: "Maple · Preview"

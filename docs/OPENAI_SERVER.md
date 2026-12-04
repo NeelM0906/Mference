@@ -233,8 +233,9 @@ product models among them through the [engine](ENGINE.md) (`EngineCatalog` and
   `MferenceRepack` are skipped, and every skip is logged once on stderr with
   its reason.
 - `--catalog product` (the default) lists only the product models, under their
-  stable identifiers: `qwen3.5-4b` (Quick) and `qwen3.8-27b` (Deep) through
-  llama.cpp, and `qwen3.6-35b-a3b`, `minicpm5-2b-int4g64`,
+  stable identifiers: `qwen3.5-4b` (Quick), `qwen3.8-27b` (Deep),
+  `bonsai-2.5-27b-q2_0` (Bonsai) and `qwen4-35b-a3b` (Qwen4, on Macs with 32 GB
+  or more) through llama.cpp, and `qwen3.6-35b-a3b`, `minicpm5-2b-int4g64`,
   `minicpm5-1b-mlx-4bit`, `maple-preview-2bit-mlx` and `inkling-2-mini-ud-q4_k_xl` (on Macs with
   32 GB or more) through the native runtime. A request for any other
   runnable install gets `400 model_not_runnable`. `--catalog all` is a
@@ -420,6 +421,18 @@ template in the GGUF file:
   tokens in a batch differs numerically from single-token decode (8 of 10
   server outputs matched in validation; see [the engine](ENGINE.md)). While
   MTP is on, Deep reuses no prompt prefix (see Prompt reuse).
+- Qwen4 (`qwen4-35b-a3b`, also in the app) reads
+  `enable_thinking` and `reasoning_effort` from its own template, whose levels
+  are `xhigh`, `high`, `low` and `off`. Omitted controls, or
+  `enable_thinking: true` alone, render its default: `high` with thinking on,
+  as llama-server renders it. `xhigh` and `low` pass through, `medium` renders
+  as `high`, and `none` (or `enable_thinking: false`) renders `off`; the
+  template's own names `high` and `off` are not accepted as `reasoning_effort`.
+  A request with a thinking control rejects `developer` messages, as Deep's
+  does. Qwen4 is served with MTP draft decoding on the same terms as Deep:
+  greedy output equivalent to decoding without MTP but not guaranteed
+  byte-identical (3 of 5 server outputs matched in validation), and no prompt
+  prefix reuse while MTP is on.
 
 Qwen 3.6 opts into its source thinking template with
 `chat_template_kwargs: {"enable_thinking": true}` or an explicit
@@ -431,8 +444,8 @@ the cached generated turn with a verified source-template suffix, including
 tool-result rounds. `preserve_thinking` is accepted for compatibility; source
 template history always preserves reasoning. Thinking requests without an
 explicit completion cap default to 32,768 tokens, subject to available context.
-Other models, apart from Inkling 2 Mini (below), reject explicit thinking
-controls. Sampling and MTP defaults remain unchanged.
+Other models, apart from the GGUF models above and Inkling 2 Mini (below),
+reject explicit thinking controls. Sampling and MTP defaults remain unchanged.
 
 Inkling 2 Mini always reasons in its own thinking blocks, which stream as
 `reasoning_content`; replay them in history. `reasoning_effort` takes any name

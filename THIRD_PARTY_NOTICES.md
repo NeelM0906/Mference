@@ -43,7 +43,7 @@ also use the MIT license; see [`LICENSE-MLX`](LICENSE-MLX).
 ## ggml (llama.cpp)
 
 The `LlamaCpp` target (`Sources/LlamaCpp`) vendors source files of llama.cpp
-at commit `b1b770d90d94cad9e9ea5b993bdbc383a522fb28`, byte-identical to upstream and relocated only (public
+at commit `74e7f44650e264c311e777cd894e24f9847dc050`, byte-identical to upstream and relocated only (public
 headers gathered into `include/`): ggml's core, CPU (Apple arm64) and Metal
 backends with the Metal kernel sources, libllama, and the part of `common/`
 that speculative decoding links against. `Sources/LlamaCpp/vendoring/vendor.sh`
@@ -203,6 +203,18 @@ whose model card declares `license: apache-2.0`, together with that template's
 renders by llama.cpp at commit `b1b770d90d94cad9e9ea5b993bdbc383a522fb28`.
 Model weights are not bundled with Mference.
 
+## Qwen4 GGUF chat template test fixture
+
+`Tests/MferenceEngine/Qwen4TemplateFixtures.swift` embeds the chat template
+stored in the `tokenizer.chat_template` metadata of
+`UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf`, revision
+`baa46a43ed24a6d0a8f058087cab2cae7f4e84cd` of
+[`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF),
+whose model card declares `license: apache-2.0`, together with that template's
+renders by Hugging Face transformers' template compiler
+(`Scripts/qwen4_template_oracle.py`). Model weights are not bundled with
+Mference.
+
 ## Swift-Qwen template test fixture
 
 `Tests/Mference/Core/Tokenization/Fixtures/SwiftQwenTemplate/chat_template.jinja`
@@ -261,7 +273,7 @@ the local Jinja snapshot records its revision and patch in
 | Package | Version | License in locked checkout |
 | --- | --- | --- |
 | [swift-transformers](https://github.com/huggingface/swift-transformers) | 1.3.3 | Apache-2.0 |
-| [swift-jinja](https://github.com/huggingface/swift-jinja) | Local 2.5.1 snapshot with whitespace and null-rendering fixes | [Apache-2.0](Vendor/swift-jinja/LICENSE) |
+| [swift-jinja](https://github.com/huggingface/swift-jinja) | Local 2.5.1 snapshot with whitespace, null-rendering and keyword-name fixes | [Apache-2.0](Vendor/swift-jinja/LICENSE) |
 | [swift-huggingface](https://github.com/huggingface/swift-huggingface) | 0.9.0 | Apache-2.0 |
 | [EventSource](https://github.com/mattt/EventSource) | 1.4.1 | MIT |
 | [swift-nio](https://github.com/apple/swift-nio) | 2.99.0 | Apache-2.0; upstream NOTICE applies |
