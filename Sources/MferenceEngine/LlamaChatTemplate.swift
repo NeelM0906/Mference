@@ -10,7 +10,8 @@ import Mference
 /// `add_generation_prompt`, `bos_token` / `eos_token`, plus keyword
 /// arguments), and messages are converted exactly as `MFTokenizer` converts
 /// them, so the native and llama.cpp paths agree. The rendered bytes are
-/// checked against llama.cpp's own renderer at the pin by committed fixtures.
+/// checked by committed fixtures: Quick's against llama.cpp's own renderer at
+/// the pin, Qwen4's against Hugging Face transformers' template compiler.
 struct LlamaChatTemplate: Sendable {
     let source: String
     private let template: Template
@@ -71,7 +72,9 @@ struct LlamaChatTemplate: Sendable {
         if readsEnableThinking, let reasoningEffort {
             kwargs["enable_thinking"] = reasoningEffort != .off
         }
-        if readsReasoningEffort, !effortFromThinkingSwitch, let reasoningEffort, reasoningEffort != .off {
+        // A bare switch names no level only where the template has the switch.
+        let namesLevel = !(effortFromThinkingSwitch && readsEnableThinking)
+        if readsReasoningEffort, namesLevel, let reasoningEffort, reasoningEffort != .off {
             kwargs["reasoning_effort"] = reasoningEffort == .medium ? mediumEffortName : reasoningEffort.rawValue
         }
         if preserveThinking { kwargs["preserve_thinking"] = true }

@@ -203,6 +203,18 @@ whose model card declares `license: apache-2.0`, together with that template's
 renders by llama.cpp at commit `b1b770d90d94cad9e9ea5b993bdbc383a522fb28`.
 Model weights are not bundled with Mference.
 
+## Qwen4 GGUF chat template test fixture
+
+`Tests/MferenceEngine/Qwen4TemplateFixtures.swift` embeds the chat template
+stored in the `tokenizer.chat_template` metadata of
+`UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf`, revision
+`baa46a43ed24a6d0a8f058087cab2cae7f4e84cd` of
+[`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF),
+whose model card declares `license: apache-2.0`, together with that template's
+renders by Hugging Face transformers' template compiler
+(`Scripts/qwen4_template_oracle.py`). Model weights are not bundled with
+Mference.
+
 ## Swift-Qwen template test fixture
 
 `Tests/Mference/Core/Tokenization/Fixtures/SwiftQwenTemplate/chat_template.jinja`
