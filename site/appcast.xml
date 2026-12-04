@@ -1,6 +1,17 @@
-<?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
     <channel>
         <title>Mference</title>
+        <item>
+            <title>0.2.3</title>
+            <pubDate>Thu, 03 Dec 2026 20:56:22 -0500</pubDate>
+            <link>https://neelm0906.github.io/Mference/</link>
+            <sparkle:phasedRolloutInterval>86400</sparkle:phasedRolloutInterval>
+            <sparkle:version>5</sparkle:version>
+            <sparkle:shortVersionString>0.2.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/NeelM0906/Mference/releases/download/v0.2.3/Mference-0.2.3.zip" length="96875843" type="application/octet-stream" sparkle:edSignature="AAcMNv5n2NT2UGLW2Y0mCtS8lnQFnq5zgxxK0P0Aap9MRJf1xdK2/BS5OidG31M0rJiTQsbLAFq8q96NaJOYAA=="/>
+        </item>
     </channel>
 </rss>
