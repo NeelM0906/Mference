@@ -60,6 +60,35 @@ struct LlamaBackendTests {
         #expect(effort(.xhigh) == "xhigh")
     }
 
+    @Test func mediumEffortTakesTheTemplatesOwnName() throws {
+        // Qwen 3.8's source template names xhigh, medium and low; Qwen4's names
+        // xhigh, high, low and off and raises on any other level.
+        let qwen38 = try LlamaChatTemplate(
+            source: "{%- if reasoning_effort not in ('xhigh', 'medium', 'low') %}{{ raise_exception('bad') }}{% endif %}{{ reasoning_effort }}",
+            bosToken: nil, eosToken: nil)
+        let qwen4 = try LlamaChatTemplate(
+            source: "{%- set reasoning_effort = reasoning_effort | default(none) -%}"
+                + "{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}"
+                + "{{- raise_exception('Unexpected reasoning effort') -}}{%- endif -%}"
+                + "{{ reasoning_effort if reasoning_effort is not none else 'high' }}",
+            bosToken: nil, eosToken: nil)
+        #expect(qwen38.mediumEffortName == "medium")
+        #expect(qwen4.mediumEffortName == "high")
+        let messages = [MFTokenizer.Message(role: .user, content: "hi")]
+        func render(_ template: LlamaChatTemplate, _ effort: QwenReasoningEffort?) throws -> String {
+            try template.render(messages: messages, tools: [], keywordArguments: LlamaChatTemplate.keywordArguments(
+                reasoningEffort: effort, preserveThinking: false,
+                readsEnableThinking: template.readsEnableThinking,
+                readsReasoningEffort: template.readsReasoningEffort,
+                mediumEffortName: template.mediumEffortName))
+        }
+        #expect(try render(qwen4, .medium) == "high")
+        #expect(try render(qwen4, .xhigh) == "xhigh")
+        #expect(try render(qwen4, .low) == "low")
+        #expect(try render(qwen4, nil) == "high")
+        #expect(try render(qwen38, .medium) == "medium")
+    }
+
     @Test func defaultRenderOfQuickClosesThinking() throws {
         let template = try LlamaChatTemplate(source: LlamaChatTemplateFixtures.quickTemplate,
                                              bosToken: nil, eosToken: "<|im_end|>")

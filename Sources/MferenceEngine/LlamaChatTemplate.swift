@@ -50,20 +50,27 @@ struct LlamaChatTemplate: Sendable {
     /// template: `xhigh`, `medium`, `low`).
     var readsReasoningEffort: Bool { source.contains("reasoning_effort") }
 
+    /// What this template calls the engine's `medium` effort: `medium` where it
+    /// names that level (Qwen 3.8's source template), else `high`. Qwen4's
+    /// template takes xhigh, high, low and off and raises on any other level.
+    var mediumEffortName: String { source.contains("medium") ? "medium" : "high" }
+
     /// The template kwargs for a request, as llama-server passes them: an
     /// omitted effort sets nothing, so the template's own default holds;
     /// `none` turns thinking off; any other effort turns it on and, for a
-    /// template that reads it, names the level.
+    /// template that reads it, names the level (`medium` by the template's own
+    /// name for it, `mediumEffortName`).
     static func keywordArguments(reasoningEffort: QwenReasoningEffort?,
                                  preserveThinking: Bool,
                                  readsEnableThinking: Bool,
-                                 readsReasoningEffort: Bool = false) -> [String: any Sendable] {
+                                 readsReasoningEffort: Bool = false,
+                                 mediumEffortName: String = "medium") -> [String: any Sendable] {
         var kwargs: [String: any Sendable] = [:]
         if readsEnableThinking, let reasoningEffort {
             kwargs["enable_thinking"] = reasoningEffort != .off
         }
         if readsReasoningEffort, let reasoningEffort, reasoningEffort != .off {
-            kwargs["reasoning_effort"] = reasoningEffort.rawValue
+            kwargs["reasoning_effort"] = reasoningEffort == .medium ? mediumEffortName : reasoningEffort.rawValue
         }
         if preserveThinking { kwargs["preserve_thinking"] = true }
         return kwargs
