@@ -57,7 +57,6 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
         case .deep: "Deep · Qwen3.8 27B"
         case .bonsai27b: "Bonsai 2.5 · 27B"
         case .inkling2Mini: "Inkling 2 · Mini"
-        case .qwen36: "Qwen 3.6 · 35B-A3B"
         case .qwen4: "Qwen 4 · 35B-A3B"
         case .minicpm5: "MiniCPM5 · 2B"
         case .minicpm5_1b: "MiniCPM5 · 1B"
@@ -259,7 +258,7 @@ public final class ModelLibrary {
             let install = source == nil && engineSkipReason(model, option: option) == nil
                 ? installs?.source(for: model) : nil
             let isInstalled: Bool = if case .notInstalled? = option?.availability { false } else { option != nil }
-            let size = isInstalled ? (option?.sizeBytes ?? 0) : (source?.sizeBytes ?? install?.installedBytes ?? 0)
+            let size = isInstalled ? (option?.sizeBytes ?? 0) : (source?.totalBytes ?? install?.installedBytes ?? 0)
             let state: ModelLibraryRow.State
             if isInstalled {
                 state = .installed

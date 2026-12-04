@@ -16,7 +16,7 @@ import Testing
         #expect(AppModel(modelID: "inkling-2-mini-ud-q4_k_xl") == .inkling2Mini)
         #expect(model.isEngineModel && AppModel.engineModels.contains(model))
         #expect(model.group == .alsoOnThisMac)
-        #expect(AppModel.allCases.filter { $0.group == .alsoOnThisMac } == [.bonsai27b, .inkling2Mini, .qwen36, .qwen4, .minicpm5_15b, .minicpm5, .minicpm5_1b, .maple])
+        #expect(AppModel.allCases.filter { $0.group == .alsoOnThisMac } == [.bonsai27b, .inkling2Mini, .qwen4, .minicpm5_15b, .minicpm5, .minicpm5_1b, .maple])
         #expect(AppModel.allCases.filter { $0.group == .recommended } == [.quick, .deep])
         // Not a preview (only Maple is), and no stray "Mini" after its name.
         #expect(model.engineLabel == "Mference" && !model.isPreview && model.supportsThinking)
@@ -53,11 +53,11 @@ import Testing
         let at48 = MemoryFit(physicalMemory: 48 << 30).estimatedResidentBytes(.inkling2Mini, sizeBytes: Self.installSize)
         #expect(at48 > 19_800_000_000 && at48 < 20_300_000_000)
         // Every other model keeps the app's own profile.
-        #expect(EngineService.runtimeResidentEstimate(.qwen36, sizeBytes: 1 << 30, physicalMemory: 32 << 30) == nil)
-        #expect(MemoryFit(physicalMemory: 32 << 30).estimatedResidentBytes(.qwen36, sizeBytes: 10_000_000_000)
-                == 3_000_000_000 + (2_048 << 20))
+        #expect(EngineService.runtimeResidentEstimate(.minicpm5, sizeBytes: 1 << 30, physicalMemory: 32 << 30) == nil)
+        #expect(MemoryFit(physicalMemory: 32 << 30).estimatedResidentBytes(.minicpm5, sizeBytes: 10_000_000_000)
+                == 10_000_000_000 + (1_024 << 20))
         // The other models' gates are unchanged.
-        #expect(EngineService.memoryGateReason(.qwen36, physicalMemory: 8 << 30) == nil)
+        #expect(EngineService.memoryGateReason(.minicpm5, physicalMemory: 8 << 30) == nil)
         #expect(EngineService.memoryGateReason(.maple, physicalMemory: 8 << 30) == nil)
         #expect(EngineService.memoryGateReason(.deep, physicalMemory: 24 << 30) == nil)
         #expect(EngineService.memoryGateReason(.deep, physicalMemory: 16 << 30) != nil)
@@ -80,7 +80,7 @@ import Testing
         let rows = EngineService.options(catalog: EngineCatalog(models: []), status: EngineHostStatus(),
                                          physicalMemory: 32 << 30)
         guard case .notInstalled(let reason)? = rows.first(where: { $0.model == .inkling2Mini })?.availability,
-              case .notInstalled(let other)? = rows.first(where: { $0.model == .qwen36 })?.availability else {
+              case .notInstalled(let other)? = rows.first(where: { $0.model == .maple })?.availability else {
             Issue.record("expected both rows not installed"); return
         }
         // The app installs both itself now (Settings > Models).

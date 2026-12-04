@@ -175,3 +175,15 @@ sections. No gate of its own: it is fully resident, so `MemoryFit` offers it
 where the file and its KV fit (16 GB and up), downloaded from
 `DownloadSource.minicpm5_15b`. Text only, no MTP head; the thinking switch
 applies (its template reads `enable_thinking`).
+
+## AppModel: Qwen 4 replaces Qwen 3.6 (2026-12-04)
+
+`AppModel.qwen4` (`qwen4-35b-a3b`, `EngineProductSlot.qwen4`): Unsloth's
+UD-IQ3_S of Qwen4 35B-A3B, run by llama.cpp with MTP, in the "Also on this
+Mac" group and the picker's Mixture of experts and Qwen sections, offered on
+Macs with 32 GB or more. `DownloadSource.qwen4` downloads both parts of the
+split GGUF (`DownloadSource.parts`): part 2 first, then part 1, the file the
+engine lists the model by. `AppModel.qwen36` is removed, with its native
+install: a chat or default that named it opens on Quick, and an existing
+`qwen36.gturbo` is left on disk, unlisted by the app. The engine and
+`MferenceServer --library` still serve the `qwen36` slot.

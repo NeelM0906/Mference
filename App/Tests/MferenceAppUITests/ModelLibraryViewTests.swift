@@ -85,20 +85,20 @@ import Testing
     /// say), a fresh install, and every GGUF download still need it.
     @Test func aFailedNativeInstallRetriesWithoutTheWholeSizeFree() throws {
         let library = FixtureModelLibrary(freeDiskGB: 3)
-        let index = try #require(library.entries.firstIndex { $0.id == AppModel.qwen36.modelID })
+        let index = try #require(library.entries.firstIndex { $0.id == AppModel.maple.modelID })
         library.entries[index].state = .downloadFailed("The download stopped.")
         library.entries[index].installsNatively = true
         library.entries[index].hasSavedInstall = true
-        let qwen = library.entries[index]
-        #expect(ModelLibraryView.canRetry(qwen, on: library.machine, downloadsAllowed: true))
-        #expect(!ModelLibraryView.canRetry(qwen, on: library.machine, downloadsAllowed: false))
-        #expect(ModelLibraryView.approveDownload(qwen, in: library))
-        #expect(library.downloads == [AppModel.qwen36.modelID])
+        let maple = library.entries[index]
+        #expect(ModelLibraryView.canRetry(maple, on: library.machine, downloadsAllowed: true))
+        #expect(!ModelLibraryView.canRetry(maple, on: library.machine, downloadsAllowed: false))
+        #expect(ModelLibraryView.approveDownload(maple, in: library))
+        #expect(library.downloads == [AppModel.maple.modelID])
 
-        var fresh = qwen
+        var fresh = maple
         fresh.state = .notInstalled
         #expect(!ModelLibraryView.canRetry(fresh, on: library.machine, downloadsAllowed: true))
-        var nothingSaved = qwen
+        var nothingSaved = maple
         nothingSaved.hasSavedInstall = false
         #expect(!ModelLibraryView.canRetry(nothingSaved, on: library.machine, downloadsAllowed: true))
         #expect(!ModelLibraryView.approveDownload(nothingSaved, in: library))

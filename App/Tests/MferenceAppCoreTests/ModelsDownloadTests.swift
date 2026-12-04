@@ -251,6 +251,64 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         #expect(server.requests.last?.rangeStart == 150_000)
     }
 
+    /// A split GGUF (Qwen4): the other part is fetched and verified first and
+    /// the main file, the one the engine lists the model by, last. Progress,
+    /// a pause and a relaunch count both files, and the model is installed
+    /// only while both are there.
+    @Test func aSplitFileFetchesItsOtherPartBeforeTheMainFile() async throws {
+        let main = fakeModelBytes(300_000, seed: 3)
+        let table = fakeModelBytes(200_000, seed: 5)
+        let hold = FakeEngineLatch()
+        let server = try await LoopbackHTTPServer(routes: [
+            "/main": .init(body: main, holdAfter: 100_000, hold: hold), "/table": .init(body: table),
+        ])
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let src = DownloadSource(
+            model: .qwen4, repository: "test/test", revision: "abc", fileName: "dir/s-00001-of-00002.gguf",
+            sizeBytes: 300_000, sha256: sha256Hex(main), licence: "Apache 2.0", url: server.url("/main"),
+            localFileName: "s-00001-of-00002.gguf",
+            parts: [.init(repository: "test/test", revision: "abc", fileName: "dir/s-00002-of-00002.gguf",
+                          sizeBytes: 200_000, sha256: sha256Hex(table), url: server.url("/table"))])
+        #expect(src.totalBytes == 500_000)
+        #expect(src.parts.map(\.localFileName) == ["s-00002-of-00002.gguf"])
+        let mainFile = destination.appending(path: "s-00001-of-00002.gguf")
+        let tableFile = destination.appending(path: "s-00002-of-00002.gguf")
+        let downloads = manager([src], destination: destination)
+
+        let first = Task { try await downloads.download(DownloadApproval(confirming: src)) }
+        let part = destination.appending(path: "s-00001-of-00002.gguf.part")
+        let deadline = ContinuousClock.now + .seconds(10)
+        while DownloadManager.fileSize(part) < 100_000, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // The table part is complete and in place; the main file is not.
+        #expect(try Data(contentsOf: tableFile) == table)
+        #expect(!FileManager.default.fileExists(atPath: mainFile.path))
+        #expect(server.requests.map(\.path).first == "/table")
+        await downloads.pause(.qwen4)
+        await #expect(throws: CancellationError.self) { _ = try await first.value }
+        #expect(await downloads.state(of: .qwen4) == .paused(receivedBytes: 300_000, totalBytes: 500_000))
+        hold.open()
+
+        let relaunched = manager([src], destination: destination)
+        #expect(await relaunched.state(of: .qwen4) == .paused(receivedBytes: 300_000, totalBytes: 500_000))
+        let url = try await relaunched.download(DownloadApproval(confirming: src))
+        #expect(url == mainFile)
+        #expect(try Data(contentsOf: mainFile) == main)
+        #expect(await relaunched.state(of: .qwen4) == .installed(mainFile))
+        #expect(server.requests.filter { $0.path == "/table" }.count == 1, "a finished part is not fetched again")
+
+        // The main file alone is not an installed model, and a new download
+        // fetches only the missing part.
+        try FileManager.default.removeItem(at: tableFile)
+        let third = manager([src], destination: destination)
+        #expect(await third.state(of: .qwen4) == .notStarted)
+        #expect(try await third.download(DownloadApproval(confirming: src)) == mainFile)
+        #expect(try Data(contentsOf: tableFile) == table)
+        #expect(server.requests.filter { $0.path == "/main" }.count == 2)
+    }
+
     @Test func serverIgnoringTheRangeStartsOver() async throws {
         let body = fakeModelBytes(200_000)
         let server = try await LoopbackHTTPServer(routes: ["/q": .init(body: body, ignoresRange: true)])
@@ -473,6 +531,11 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
             #expect(DownloadSource.isAllowed(host: source.url.host(), allowedHosts: DownloadSource.allowedHosts))
             // The engine lists the downloaded file under the same model.
             #expect(EngineCatalogDiscovery.productGGUFFiles[source.localFileName]?.modelID == source.model.modelID)
+            for part in source.parts {
+                #expect(part.url.path().contains("/\(source.repository)/resolve/\(source.revision)/"))
+                #expect(part.sha256.count == 64)
+                #expect(part.url.path().hasSuffix("/" + part.localFileName))
+            }
         }
         #expect(DownloadSource.isAllowed(host: "cas-bridge.xethub.hf.co", allowedHosts: DownloadSource.allowedHosts))
         #expect(!DownloadSource.isAllowed(host: "evilhuggingface.co", allowedHosts: DownloadSource.allowedHosts))
@@ -508,8 +571,6 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         #expect(eight.verdict(for: .deep, sizeBytes: DownloadSource.deep.sizeBytes) == .tooLarge)
         let thirtyTwo = MemoryFit(physicalMemory: 32 << 30)
         #expect(thirtyTwo.verdict(for: .deep, sizeBytes: DownloadSource.deep.sizeBytes) == .fits)
-        // Qwen 3.6 streams experts, so its install may exceed memory.
-        #expect(MemoryFit(physicalMemory: 16 << 30).verdict(for: .qwen36, sizeBytes: 20_000_000_000) == .fits)
         #expect(thirtyTwo.memoryText == "32 GB")
     }
 }
@@ -524,7 +585,7 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
             .write(to: destination.appending(path: DownloadSource.deep.fileName + ".part.sha256"))
         let downloads = DownloadManager(destination: destination, allowedHosts: [])
         let settings = AppSettings(store: InMemorySettingsStore())
-        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick, .qwen36]),
+        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick, .minicpm5]),
                                    downloads: downloads, settings: settings,
                                    memoryFit: MemoryFit(physicalMemory: 32 << 30), chipName: "Apple M1 Max")
         await library.refresh()

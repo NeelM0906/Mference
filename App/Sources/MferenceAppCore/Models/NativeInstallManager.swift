@@ -1,7 +1,7 @@
 import Foundation
 
-/// A native model the app installs with Mference's own installer (Qwen 3.6,
-/// MiniCPM5 2B and 1B, Maple, Inkling 2 Mini): the installer streams the
+/// A native model the app installs with Mference's own installer (MiniCPM5 2B
+/// and 1B, Maple, Inkling 2 Mini): the installer streams the
 /// pinned Hugging Face checkpoint into a `.gturbo` folder. The pins, sizes
 /// and the transform live in the installer (`NativeInstallSource.product`
 /// reads them from it); the app adds only where the folder goes.
@@ -22,7 +22,7 @@ public struct NativeInstallSource: Sendable, Hashable {
         self.installedBytes = installedBytes
     }
 
-    /// `qwen36.gturbo`, the name `MferenceRepack` installs use.
+    /// `maple.gturbo`, the name `MferenceRepack` installs use.
     public var directoryName: String { installerName + ".gturbo" }
 
     /// Where the app puts native installs: `~/llm-models`, a folder the

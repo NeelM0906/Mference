@@ -41,6 +41,34 @@ import Testing
         #expect(Self.visibleFiles(destination) == [source.fileName], "no staging file is left")
     }
 
+    /// Either part of a split GGUF (Qwen4) can be added, each under its own
+    /// saved name, not the repository path.
+    @Test func bothPartsOfASplitFileAreAddedUnderTheirOwnNames() async throws {
+        let first = Data("GGUF".utf8) + fakeModelBytes(40_000, seed: 11)
+        let second = Data("GGUF".utf8) + fakeModelBytes(30_000, seed: 12)
+        let source = DownloadSource(
+            model: .qwen4, repository: "test/test", revision: "abc", fileName: "dir/s-00001-of-00002.gguf",
+            sizeBytes: UInt64(first.count), sha256: sha256Hex(first), licence: "Apache 2.0",
+            localFileName: "s-00001-of-00002.gguf",
+            parts: [.init(repository: "test/test", revision: "abc", fileName: "dir/s-00002-of-00002.gguf",
+                          sizeBytes: UInt64(second.count), sha256: sha256Hex(second))])
+        let picked = temporaryDirectory()
+        let destination = temporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: picked)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let one = picked.appending(path: "one.gguf")
+        let two = picked.appending(path: "two.gguf")
+        try first.write(to: one)
+        try second.write(to: two)
+        let importer = Self.importer(destination, [source])
+        #expect(try await importer.importFile(at: two) == .qwen4)
+        #expect(try await importer.importFile(at: one) == .qwen4)
+        #expect(Self.visibleFiles(destination) == ["s-00001-of-00002.gguf", "s-00002-of-00002.gguf"])
+        #expect(try Data(contentsOf: destination.appending(path: "s-00002-of-00002.gguf")) == second)
+    }
+
     @Test func notAGGUFIsRefused() async throws {
         let (_, source) = Self.fixture()
         let picked = temporaryDirectory()

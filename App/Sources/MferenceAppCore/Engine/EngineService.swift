@@ -96,7 +96,7 @@ public actor EngineService: EngineServicing {
     /// (`NativeInstallManager`), so the row says where.
     static func notInstalledReason(_ model: AppModel) -> String {
         switch model {
-        case .inkling2Mini, .qwen36, .minicpm5, .minicpm5_1b, .maple: "Not installed. Install it in Settings > Models."
+        case .inkling2Mini, .minicpm5, .minicpm5_1b, .maple: "Not installed. Install it in Settings > Models."
         default: "Not installed on this Mac."
         }
     }

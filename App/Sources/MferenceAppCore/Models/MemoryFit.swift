@@ -43,8 +43,7 @@ public struct MemoryFit: Sendable, Hashable {
 
     /// The share of the install that stays resident, and the headroom for
     /// KV cache and runtime, for the models the runtime does not size itself.
-    /// Qwen 3.6 streams its routed experts from the SSD, so most of its
-    /// install is not resident. Inkling 2 Mini's figure comes from the
+    /// Inkling 2 Mini's figure comes from the
     /// runtime (`EngineService.runtimeResidentEstimate`, following its expert
     /// residency plan); its row here is only a fallback.
     static func profile(_ model: AppModel) -> (residentShare: Double, headroom: UInt64) {
@@ -53,7 +52,6 @@ public struct MemoryFit: Sendable, Hashable {
         case .deep: (1.0, 2_560 << 20)
         case .bonsai27b: (1.0, 2_560 << 20)
         case .inkling2Mini: (1.0, 2_048 << 20)
-        case .qwen36: (0.3, 2_048 << 20)
         // Part 1 of the two-part GGUF (the trunk and the MTP head, 61% of
         // the install) stays resident; part 2 holds only the per-layer token
         // embeddings, read a row per token.

@@ -4,10 +4,9 @@ import MferenceEngine
 import Testing
 
 /// Qwen4 35B-A3B in the app: a llama.cpp model in Also on this Mac, offered
-/// from 32 GB up (the engine slot's floor). Its GGUF comes in two parts and
-/// the app has no download for it yet, so a missing install reads "Not
-/// installed on this Mac." with no Download button. Model-free: fake
-/// catalogs only.
+/// from 32 GB up (the engine slot's floor), in Qwen 3.6's place. Its GGUF
+/// comes in two parts, and the app downloads both. Model-free: fake catalogs
+/// only.
 @Suite struct Qwen4AppModelTests {
     static let reason32 = "Needs a Mac with 32 GB of memory or more."
     /// Both UD-IQ3_S parts on disk (18,288,935,008 + 11,520,258,240 bytes).
@@ -46,11 +45,34 @@ import Testing
         #expect(!row.isSelectable)
     }
 
-    @Test func itHasNoInAppDownloadOrNativeInstall() {
-        #expect(DownloadSource.product[.qwen4] == nil)
+    @Test func itDownloadsBothPartsAndReplacesQwen36() throws {
+        let source = try #require(DownloadSource.product[.qwen4])
+        #expect(source.localFileName == "Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf")
+        #expect(source.parts.map(\.localFileName) == ["Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf"])
+        #expect(source.totalBytes == Self.installSize)
+        #expect(source.url.absoluteString.hasSuffix(
+            "/resolve/baa46a43ed24a6d0a8f058087cab2cae7f4e84cd/UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf"))
+        #expect(source.parts[0].url.absoluteString.hasSuffix(
+            "/resolve/baa46a43ed24a6d0a8f058087cab2cae7f4e84cd/UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf"))
+        // The engine lists it by part 1 and wants every other part beside it.
+        #expect(EngineCatalogDiscovery.productGGUFFiles[source.localFileName] == .qwen4)
         #expect(DownloadSource.imageUnderstanding[.qwen4] == nil)
         #expect(NativeInstallSource.product[.qwen4] == nil)
         #expect(EngineService.notInstalledReason(.qwen4) == "Not installed on this Mac.")
+        // Qwen 3.6 is gone from the app: no model, no install, no download.
+        #expect(AppModel(rawValue: "qwen36") == nil)
+        #expect(AppModel(modelID: "qwen3.6-35b-a3b") == nil)
+    }
+
+    @Test @MainActor func theLibraryOffersItsDownloadAtThirtyTwoGigabytes() async {
+        let settings = AppSettings(store: InMemorySettingsStore())
+        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick]),
+                                   downloads: DownloadManager(destination: temporaryDirectory(), allowedHosts: []),
+                                   settings: settings, memoryFit: MemoryFit(physicalMemory: 32 << 30))
+        await library.refresh()
+        #expect(library.row(for: .qwen4)?.state == .downloadable)
+        #expect(library.row(for: .qwen4)?.sizeBytes == Self.installSize)
+        #expect(library.downloadSource(for: .qwen4) == DownloadSource.qwen4)
     }
 
     @Test @MainActor func theLibraryShowsItInstalledOrPlainlyMissing() async {

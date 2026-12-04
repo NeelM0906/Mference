@@ -43,7 +43,7 @@ public struct ChatMessageItem: Sendable, Hashable, Identifiable {
 
     /// The chip over an answer: "Thinking…" while reasoning streams ahead of
     /// the answer, then `stepsTitle`. Nil when there is nothing to disclose,
-    /// so a model that answers without reasoning (Quick, Qwen 3.6) shows no
+    /// so a model that answers without reasoning (Maple) shows no
     /// chip while it reads the prompt, only the progress indicator.
     public var disclosureTitle: String? {
         guard let title = stepsTitle else { return nil }
@@ -951,7 +951,7 @@ public final class ImageUnderstandingDownloads: ImageUnderstandingOffering {
 
     public func downloadBytes(for model: AppModel) -> UInt64? {
         guard memoryFit.isOffered(model) else { return nil }
-        return downloads.source(for: model)?.sizeBytes
+        return downloads.source(for: model)?.totalBytes
     }
 
     public func download(_ model: AppModel) {

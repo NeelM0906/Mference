@@ -10,7 +10,7 @@ import Foundation
 public enum ModelGroup: String, Sendable, Hashable, Codable, CaseIterable {
     /// Quick, Deep, Auto.
     case recommended
-    /// Bonsai 2.5 27B, Inkling 2 Mini, Qwen 3.6, Qwen 4, MiniCPM5, Maple.
+    /// Bonsai 2.5 27B, Inkling 2 Mini, Qwen 4, MiniCPM5, Maple.
     case alsoOnThisMac
     /// Apple's on-device model (FoundationModels), shown only while
     /// Settings > Models > Apple Intelligence model is on.
@@ -19,7 +19,7 @@ public enum ModelGroup: String, Sendable, Hashable, Codable, CaseIterable {
 
 /// The product models the app offers (decision L1), in picker order.
 public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identifiable {
-    case quick, deep, bonsai27b, inkling2Mini, qwen36, qwen4, minicpm5_15b, minicpm5, minicpm5_1b, maple
+    case quick, deep, bonsai27b, inkling2Mini, qwen4, minicpm5_15b, minicpm5, minicpm5_1b, maple
     /// Apple's on-device model. Not an engine model: chat routes it to
     /// FoundationModels (`AppleChatRouting`), and the engine, the model
     /// library and downloads never list it (`engineModels`).
@@ -32,7 +32,6 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         case .deep: "qwen3.8-27b"
         case .bonsai27b: "bonsai-2.5-27b-q2_0"
         case .inkling2Mini: "inkling-2-mini-ud-q4_k_xl"
-        case .qwen36: "qwen3.6-35b-a3b"
         case .qwen4: "qwen4-35b-a3b"
         case .minicpm5_15b: "minicpm5-15b-a2.5b-q4_k_m"
         case .minicpm5: "minicpm5-2b-int4g64"
@@ -58,7 +57,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     public var group: ModelGroup {
         switch self {
         case .quick, .deep: .recommended
-        case .bonsai27b, .inkling2Mini, .qwen36, .qwen4, .minicpm5_15b, .minicpm5, .minicpm5_1b, .maple: .alsoOnThisMac
+        case .bonsai27b, .inkling2Mini, .qwen4, .minicpm5_15b, .minicpm5, .minicpm5_1b, .maple: .alsoOnThisMac
         case .apple: .builtIntoMacOS
         }
     }
@@ -70,7 +69,6 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         case .deep: "Deep"
         case .bonsai27b: "Bonsai 2.5"
         case .inkling2Mini: "Inkling 2 Mini"
-        case .qwen36: "Qwen 3.6"
         case .qwen4: "Qwen 4"
         case .minicpm5: "MiniCPM5"
         case .minicpm5_1b: "MiniCPM5"
@@ -87,7 +85,6 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         case .deep: "Deep 27B"
         case .bonsai27b: "Bonsai 27B"
         case .inkling2Mini: "Inkling 2"
-        case .qwen36: "Qwen 3.6"
         case .qwen4: "Qwen 4"
         case .minicpm5: "MiniCPM5"
         case .minicpm5_1b: "MiniCPM5 1B"
@@ -104,7 +101,6 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         case .deep: "Qwen3.8 27B · MTP"
         case .bonsai27b: "Ternary Qwen3.8 27B · MTP"
         case .inkling2Mini: "Looped MoE"
-        case .qwen36: "35B-A3B"
         case .qwen4: "35B-A3B · MTP"
         case .minicpm5: "2B"
         case .minicpm5_1b: "1B"
@@ -121,7 +117,6 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         case .deep: "Harder reasoning and long documents. Drafts several tokens at once."
         case .bonsai27b: "Deep-tier model in ternary weights, tuned for tool use. A third smaller than Deep."
         case .inkling2Mini: "Deep-tier mixture-of-experts model."
-        case .qwen36: "Large mixture-of-experts. Experts stream from the SSD."
         case .qwen4: "Mixture-of-experts model. Drafts several tokens at once."
         case .minicpm5: "Very small and quick. Good for short replies."
         case .minicpm5_1b: "The smallest and fastest. Good for quick, short replies."
@@ -135,7 +130,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     public var engineLabel: String {
         switch self {
         case .quick, .deep, .bonsai27b, .qwen4, .minicpm5_15b: "llama.cpp"
-        case .inkling2Mini, .qwen36, .minicpm5, .minicpm5_1b, .maple: "Mference"
+        case .inkling2Mini, .minicpm5, .minicpm5_1b, .maple: "Mference"
         case .apple: "Apple"
         }
     }
@@ -150,14 +145,14 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     public var supportsImageUnderstanding: Bool {
         switch self {
         case .quick, .deep, .bonsai27b: true
-        case .inkling2Mini, .qwen36, .qwen4, .minicpm5_15b, .minicpm5, .minicpm5_1b, .maple, .apple: false
+        case .inkling2Mini, .qwen4, .minicpm5_15b, .minicpm5, .minicpm5_1b, .maple, .apple: false
         }
     }
 
     /// Whether the model reasons before answering by default (steps disclosure).
     public var supportsThinking: Bool {
         switch self {
-        case .quick, .deep, .bonsai27b, .inkling2Mini, .qwen36, .qwen4, .minicpm5_15b: true
+        case .quick, .deep, .bonsai27b, .inkling2Mini, .qwen4, .minicpm5_15b: true
         case .minicpm5, .minicpm5_1b, .maple, .apple: false
         }
     }

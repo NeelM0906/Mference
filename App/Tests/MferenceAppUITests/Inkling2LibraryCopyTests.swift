@@ -14,7 +14,5 @@ import Testing
         for text in [LiveModelLibraryModel.formatDetail(.inkling2Mini), AppModel.inkling2Mini.summary] {
             #expect(!text.contains("SSD"))
         }
-        // Qwen 3.6 does stream its experts, and still says so.
-        #expect(LiveModelLibraryModel.formatDetail(.qwen36) == "Mference install, experts stream from the SSD")
     }
 }

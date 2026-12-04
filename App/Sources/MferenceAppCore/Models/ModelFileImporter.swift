@@ -37,7 +37,8 @@ public enum ModelImportError: Error, Sendable, Hashable, LocalizedError {
 /// Adds a model file the person picked ("Add a model file" in the library).
 ///
 /// The file must be a GGUF whose size and SHA-256 match one of the pinned
-/// product files (Quick or Deep), so the engine never sees a file Mference
+/// product files (a GGUF model's file, or another part of a split one such as
+/// Qwen4's), so the engine never sees a file Mference
 /// did not validate. It is copied into the destination (the app passes
 /// `~/llm-models/gguf`; tests pass a temporary directory) under the product
 /// file name: first to a temporary name in that directory, where the copy
@@ -75,7 +76,7 @@ public struct ModelFileImporter: Sendable {
     func run(_ url: URL) throws -> AppModel {
         let size = try Self.size(of: url)
         guard try Self.hasGGUFMagic(url) else { throw ModelImportError.notGGUF }
-        let candidates = sources.filter { $0.sizeBytes == size }
+        let candidates = Self.files(of: sources).filter { $0.sizeBytes == size }
         guard !candidates.isEmpty else { throw ModelImportError.notAProductModel }
 
         let manager = FileManager.default
@@ -108,7 +109,7 @@ public struct ModelFileImporter: Sendable {
             throw ModelImportError.notAProductModel
         }
 
-        let final = destination.appending(path: source.fileName)
+        let final = destination.appending(path: source.localFileName)
         if manager.fileExists(atPath: final.path) {
             // Already there and identical: nothing to publish.
             if (try? Self.size(of: final)) == size, (try? Self.sha256(of: final, length: size)) == digest {
@@ -124,6 +125,26 @@ public struct ModelFileImporter: Sendable {
             throw ModelImportError.file(String(cString: strerror(errno)))
         }
         return source.model
+    }
+
+    /// One pinned file a person may add: a product model's main file or
+    /// another part of a split one (Qwen4), each under its saved name.
+    struct PinnedFile {
+        let model: AppModel
+        let localFileName: String
+        let sizeBytes: UInt64
+        let sha256: String
+    }
+
+    static func files(of sources: [DownloadSource]) -> [PinnedFile] {
+        sources.flatMap { source in
+            [PinnedFile(model: source.model, localFileName: source.localFileName, sizeBytes: source.sizeBytes,
+                        sha256: source.sha256)]
+                + source.parts.map {
+                    PinnedFile(model: source.model, localFileName: $0.localFileName, sizeBytes: $0.sizeBytes,
+                               sha256: $0.sha256)
+                }
+        }
     }
 
     // MARK: Files

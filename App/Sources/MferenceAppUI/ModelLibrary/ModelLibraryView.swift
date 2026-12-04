@@ -597,7 +597,7 @@ struct DownloadBanner: View {
     /// Asks before removing what was saved (the library's confirmation).
     var onCancel: (() -> Void)?
 
-    /// "Installing Qwen 3.6 · 35B-A3B" (a native install), "Downloading
+    /// "Installing Maple · Preview" (a native install), "Downloading
     /// Deep · Qwen3.8 27B", or "Paused ...".
     var title: String {
         "\(paused ? "Paused" : entry.installsNatively ? "Installing" : "Downloading") \(entry.title)"
