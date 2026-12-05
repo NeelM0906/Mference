@@ -75,7 +75,10 @@
 #                         publish_release_assets.sh reads a RELEASE_TITLE
 #                         file instead when one is there, so it is cleared)
 #   Mference-<version>.zip  the Sparkle update archive
-#   appcast.xml           site/appcast.xml with this version added
+#   appcast.xml           site/appcast.xml with this version added; when
+#                         App/ReleaseNotes/<version>.html is there (an HTML
+#                         fragment), its item embeds it, and Sparkle's update
+#                         window shows it as what's new
 #   RELEASE.txt           version, commit, identity, notarization IDs
 #
 # Never loads a model. Builds go through bundle.sh, so MFERENCE_LOCK applies.
@@ -87,6 +90,7 @@ PLIST="$APP_DIR/Resources/Info.plist"
 GITHUB_REPO="NeelM0906/Mference"
 SITE_APPCAST="$REPO_DIR/site/appcast.xml"
 SPARKLE_BIN="$APP_DIR/.build/artifacts/sparkle/Sparkle/bin"
+RELEASE_NOTES_DIR="$APP_DIR/ReleaseNotes"
 
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 die() { local code="$1"; shift; echo "release.sh: $*" >&2; exit "$code"; }
@@ -167,6 +171,7 @@ fi
 
 OUT="$APP_DIR/build/release/$version"
 ZIP_NAME="Mference-$version.zip"
+RELEASE_NOTES_HTML="$RELEASE_NOTES_DIR/$version.html"
 DOWNLOAD_PREFIX="https://github.com/$GITHUB_REPO/releases/download/v$version/"
 
 # --install-appcast: the last step, after the release is public. The
@@ -381,6 +386,12 @@ cp "$OUT/$ZIP_NAME" "$APPCAST_DIR/"
 appcast_args=(--download-url-prefix "$DOWNLOAD_PREFIX" --maximum-deltas 0
               --link "https://neelm0906.github.io/Mference/")
 appcast_args+=("${CHANNEL_ARGS[@]}")
+# What's new, for Sparkle's window: an HTML file named like the zip is the
+# item's release notes, embedded in the feed (no file to host).
+if [[ -f "$RELEASE_NOTES_HTML" ]]; then
+    cp "$RELEASE_NOTES_HTML" "$APPCAST_DIR/${ZIP_NAME%.zip}.html"
+    appcast_args+=(--embed-release-notes)
+fi
 "$SPARKLE_BIN/generate_appcast" "${appcast_args[@]}" "$APPCAST_DIR"
 cp "$APPCAST_DIR/appcast.xml" "$OUT/appcast.xml"
 # generate_appcast writes an unsigned item, without a word, when the app in
@@ -388,6 +399,15 @@ cp "$APPCAST_DIR/appcast.xml" "$OUT/appcast.xml"
 enclosure="$(grep -F "${DOWNLOAD_PREFIX}${ZIP_NAME}" "$OUT/appcast.xml" || true)"
 [[ -n "$enclosure" ]] || die 1 "generate_appcast added no item for $ZIP_NAME"
 [[ "$enclosure" == *'sparkle:edSignature="'* ]] || die 1 "the appcast item for $ZIP_NAME has no EdDSA signature"
+if [[ -f "$RELEASE_NOTES_HTML" ]]; then
+    # The new item only: earlier items carry notes of their own.
+    new_item="$(awk -v url="${DOWNLOAD_PREFIX}${ZIP_NAME}" '
+        /<item>/ { block = ""; inside = 1 }
+        inside { block = block $0 "\n" }
+        /<\/item>/ { if (index(block, url)) printf "%s", block; inside = 0 }' "$OUT/appcast.xml")"
+    grep -q "<description" <<<"$new_item" \
+        || die 1 "the appcast item for $ZIP_NAME has no release notes, though $RELEASE_NOTES_HTML is there"
+fi
 
 {
     echo "version=$version"

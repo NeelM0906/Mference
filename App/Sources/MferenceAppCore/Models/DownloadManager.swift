@@ -71,6 +71,9 @@ public enum DownloadError: Error, Sendable, Hashable {
 /// - **Verified.** Size and SHA-256 are checked before the file is moved to
 ///   its final name, so the engine never sees a partial or wrong file; a
 ///   mismatch removes it.
+/// - **Split files last part first.** A split GGUF's other parts download
+///   (each verified) before its main file, the part the engine lists the
+///   model by, so the engine only sees the model once every part is there.
 /// - **Bounded memory.** Bytes stream to disk and into the hash as they
 ///   arrive; existing bytes are hashed in fixed-size chunks.
 /// - **Allowed hosts only.** Redirects to any host outside `allowedHosts`
@@ -129,11 +132,11 @@ public actor DownloadManager {
     public func state(of model: AppModel) -> DownloadState {
         if let state = states[model] { return state }
         guard let source = sources[model] else { return .notStarted }
-        if FileManager.default.fileExists(atPath: finalURL(source).path) {
+        if isComplete(source) {
             return .installed(finalURL(source))
         }
         let partial = partialBytes(source)
-        return partial > 0 ? .paused(receivedBytes: partial, totalBytes: source.sizeBytes) : .notStarted
+        return partial > 0 ? .paused(receivedBytes: partial, totalBytes: source.totalBytes) : .notStarted
     }
 
     /// Every downloadable model's state; yields the current states first.
@@ -192,7 +195,7 @@ public actor DownloadManager {
         } catch is CancellationError {
             if case .failed = states[model] {} else {
                 let received = partialBytes(source)
-                setState(received > 0 ? .paused(receivedBytes: received, totalBytes: source.sizeBytes)
+                setState(received > 0 ? .paused(receivedBytes: received, totalBytes: source.totalBytes)
                                       : .notStarted, for: model)
             }
             throw CancellationError()
@@ -221,7 +224,9 @@ public actor DownloadManager {
         for task in active.values { task.cancel() }
     }
 
-    /// Stops the download and removes the partial file.
+    /// Stops the download and removes the partial file. Until the main file
+    /// is in place, a split file's finished other parts go too: they are part
+    /// of the same unfinished download.
     public func discard(_ model: AppModel) async {
         if let task = active[model] {
             task.cancel()
@@ -230,6 +235,13 @@ public actor DownloadManager {
         guard let source = sources[model] else { return }
         try? FileManager.default.removeItem(at: partURL(source))
         try? FileManager.default.removeItem(at: partSourceURL(source))
+        let unfinished = !FileManager.default.fileExists(atPath: finalURL(source).path)
+        for part in source.parts {
+            let file = pinnedFile(part)
+            try? FileManager.default.removeItem(at: file.partURL)
+            try? FileManager.default.removeItem(at: partTagURL(part))
+            if unfinished { try? FileManager.default.removeItem(at: file.destination) }
+        }
         states[model] = nil
         setState(state(of: model), for: model)
     }
@@ -247,7 +259,10 @@ public actor DownloadManager {
             throw DownloadError.file("\(paired.lastPathComponent) is outside the Mference models folder")
         }
         let file = paired ?? finalURL(source)
-        if FileManager.default.fileExists(atPath: file.path) {
+        // The main file first, so the engine never lists a model whose other
+        // parts are already gone.
+        for file in [file] + source.parts.map({ pinnedFile($0).destination })
+        where FileManager.default.fileExists(atPath: file.path) {
             do {
                 try FileManager.default.removeItem(at: file)
             } catch {
@@ -286,16 +301,62 @@ public actor DownloadManager {
         return recorded?.trimmingCharacters(in: .whitespacesAndNewlines) == source.sha256
     }
 
-    /// Bytes of a partial file of this source, 0 when none or another one.
+    /// A split file's other part as a pinned file in `destination`.
+    private func pinnedFile(_ part: DownloadSource.Part) -> PinnedFile {
+        PinnedFile(url: part.url, destination: destination.appending(path: part.localFileName),
+                   size: part.sizeBytes, sha256: part.sha256)
+    }
+
+    /// The main file and every other part are in place.
+    private func isComplete(_ source: DownloadSource) -> Bool {
+        let manager = FileManager.default
+        return manager.fileExists(atPath: finalURL(source).path)
+            && source.parts.allSatisfy { manager.fileExists(atPath: pinnedFile($0).destination.path) }
+    }
+
+    /// Bytes of the other parts already on disk, finished or partial.
+    private func partsBytes(_ source: DownloadSource) -> UInt64 {
+        source.parts.reduce(0) { $0 + partBytes($1) }
+    }
+
+    /// Bytes of one other part on disk: all of it once it has its name, and
+    /// its partial bytes only when they are of this pin.
+    private func partBytes(_ part: DownloadSource.Part) -> UInt64 {
+        let file = pinnedFile(part)
+        let done = Self.fileSize(file.destination)
+        if done == part.sizeBytes { return done }
+        return partIsOfThisPin(part) ? min(Self.fileSize(file.partURL), part.sizeBytes) : 0
+    }
+
+    /// Names the pin a part's partial file belongs to (its SHA-256), as
+    /// `partSourceURL` does for the main file.
+    private func partTagURL(_ part: DownloadSource.Part) -> URL {
+        destination.appending(path: part.localFileName + ".part.sha256")
+    }
+
+    private func partIsOfThisPin(_ part: DownloadSource.Part) -> Bool {
+        let recorded = try? String(contentsOf: partTagURL(part), encoding: .utf8)
+        return recorded?.trimmingCharacters(in: .whitespacesAndNewlines) == part.sha256
+    }
+
+    /// Bytes of a partial download of this source, 0 when none or another one.
     private func partialBytes(_ source: DownloadSource) -> UInt64 {
-        partBelongs(to: source) ? Self.fileSize(partURL(source)) : 0
+        let main = partBelongs(to: source) ? Self.fileSize(partURL(source)) : 0
+        return main + partsBytes(source)
     }
 
     private func run(_ source: DownloadSource) async throws -> URL {
         let final = finalURL(source)
         let part = partURL(source)
         let manager = FileManager.default
-        if manager.fileExists(atPath: final.path) { return final }
+        if isComplete(source) { return final }
+        if !source.parts.isEmpty {
+            let finished = manager.fileExists(atPath: final.path) ? Self.fileSize(final) : 0
+            let have = min(source.totalBytes, partialBytes(source) + finished)
+            try checkDisk(needed: source.totalBytes - have + Self.diskMarginBytes)
+            try await fetchParts(source)
+            if manager.fileExists(atPath: final.path) { return final }
+        }
         do {
             try manager.createDirectory(at: destination, withIntermediateDirectories: true)
             // Bytes left by another revision of this file start over.
@@ -320,12 +381,10 @@ public actor DownloadManager {
             _ = manager.createFile(atPath: part.path, contents: nil)
             existing = 0
         }
-        let needed = source.sizeBytes - existing + Self.diskMarginBytes
-        if let available = availableBytes(destination), available < needed {
-            throw DownloadError.insufficientDisk(neededBytes: needed, availableBytes: available)
-        }
+        try checkDisk(needed: source.sizeBytes - existing + Self.diskMarginBytes)
 
-        setState(.downloading(receivedBytes: existing, totalBytes: source.sizeBytes), for: source.model)
+        let before = partsBytes(source)
+        setState(.downloading(receivedBytes: before + existing, totalBytes: source.totalBytes), for: source.model)
         // Hash what is already on disk off the actor, so pause and status
         // stay responsive while a large partial file is read back.
         let resumeLength = existing
@@ -342,12 +401,12 @@ public actor DownloadManager {
         try Task.checkCancellation()
 
         let model = source.model
-        let total = source.sizeBytes
+        let total = source.totalBytes
         let outcome = try await RangeDownload.run(
             url: source.url, file: part, offset: existing, hasher: hasher,
             allowedHosts: allowedHosts, configuration: sessionConfiguration,
             progress: { received in
-                Task { await self.reportProgress(model: model, received: received, total: total) }
+                Task { await self.reportProgress(model: model, received: before + received, total: total) }
             })
 
         setState(.verifying, for: source.model)
@@ -366,6 +425,44 @@ public actor DownloadManager {
         }
         try? manager.removeItem(at: partSourceURL(source))
         return final
+    }
+
+    private func checkDisk(needed: UInt64) throws {
+        if let available = availableBytes(destination), available < needed {
+            throw DownloadError.insufficientDisk(neededBytes: needed, availableBytes: available)
+        }
+    }
+
+    /// Fetches the other parts of a split file, in order, each resumed from
+    /// its `.part` file and verified before it takes its name.
+    private func fetchParts(_ source: DownloadSource) async throws {
+        let model = source.model
+        let total = source.totalBytes
+        var done: UInt64 = 0
+        for part in source.parts {
+            let file = pinnedFile(part)
+            let base = done
+            let manager = FileManager.default
+            if Self.fileSize(file.destination) != part.sizeBytes {
+                // Bytes of another pin of this part start over.
+                if manager.fileExists(atPath: file.partURL.path), !partIsOfThisPin(part) {
+                    try? manager.removeItem(at: file.partURL)
+                }
+                do {
+                    try manager.createDirectory(at: destination, withIntermediateDirectories: true)
+                    try Data(part.sha256.utf8).write(to: partTagURL(part), options: .atomic)
+                } catch {
+                    throw DownloadError.file(error.localizedDescription)
+                }
+            }
+            setState(.downloading(receivedBytes: base + partBytes(part), totalBytes: total), for: model)
+            try await Self.fetchPinned(file, allowedHosts: allowedHosts, configuration: sessionConfiguration,
+                                       progress: { received in
+                Task { await self.reportProgress(model: model, received: base + received, total: total) }
+            })
+            try? manager.removeItem(at: partTagURL(part))
+            done += part.sizeBytes
+        }
     }
 
     private func reportProgress(model: AppModel, received: UInt64, total: UInt64) {

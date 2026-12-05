@@ -39,10 +39,10 @@ public enum ModelPickerGrouping: String, Sendable, Hashable, CaseIterable, Ident
         case .size:
             [("Small", "up to 4B", [.quick, .minicpm5, .minicpm5_1b, .apple]),
              ("Large", "27B dense", [.deep, .bonsai27b]),
-             ("Mixture of experts", nil, [.qwen36, .inkling2Mini, .maple])]
+             ("Mixture of experts", nil, [.qwen4, .minicpm5_15b, .inkling2Mini, .maple])]
         case .family:
-            [("Qwen", nil, [.quick, .deep, .qwen36]),
-             ("MiniCPM", nil, [.minicpm5, .minicpm5_1b]),
+            [("Qwen", nil, [.quick, .deep, .qwen4]),
+             ("MiniCPM", nil, [.minicpm5_15b, .minicpm5, .minicpm5_1b]),
              ("Inkling", nil, [.inkling2Mini]),
              ("Bonsai", "built on Qwen3.8", [.bonsai27b]),
              ("Maple", nil, [.maple]),

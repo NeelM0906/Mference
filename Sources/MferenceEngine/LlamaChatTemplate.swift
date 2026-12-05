@@ -10,7 +10,8 @@ import Mference
 /// `add_generation_prompt`, `bos_token` / `eos_token`, plus keyword
 /// arguments), and messages are converted exactly as `MFTokenizer` converts
 /// them, so the native and llama.cpp paths agree. The rendered bytes are
-/// checked against llama.cpp's own renderer at the pin by committed fixtures.
+/// checked by committed fixtures: Quick's against llama.cpp's own renderer at
+/// the pin, Qwen4's against Hugging Face transformers' template compiler.
 struct LlamaChatTemplate: Sendable {
     let source: String
     private let template: Template
@@ -50,20 +51,31 @@ struct LlamaChatTemplate: Sendable {
     /// template: `xhigh`, `medium`, `low`).
     var readsReasoningEffort: Bool { source.contains("reasoning_effort") }
 
+    /// What this template calls the engine's `medium` effort: `medium` where it
+    /// names that level (Qwen 3.8's source template), else `high`. Qwen4's
+    /// template takes xhigh, high, low and off and raises on any other level.
+    var mediumEffortName: String { source.contains("medium") ? "medium" : "high" }
+
     /// The template kwargs for a request, as llama-server passes them: an
     /// omitted effort sets nothing, so the template's own default holds;
     /// `none` turns thinking off; any other effort turns it on and, for a
-    /// template that reads it, names the level.
+    /// template that reads it, names the level (`medium` by the template's own
+    /// name for it, `mediumEffortName`). An effort that only stands for
+    /// `enable_thinking: true` names no level, so the template's default holds.
     static func keywordArguments(reasoningEffort: QwenReasoningEffort?,
                                  preserveThinking: Bool,
                                  readsEnableThinking: Bool,
-                                 readsReasoningEffort: Bool = false) -> [String: any Sendable] {
+                                 readsReasoningEffort: Bool = false,
+                                 mediumEffortName: String = "medium",
+                                 effortFromThinkingSwitch: Bool = false) -> [String: any Sendable] {
         var kwargs: [String: any Sendable] = [:]
         if readsEnableThinking, let reasoningEffort {
             kwargs["enable_thinking"] = reasoningEffort != .off
         }
-        if readsReasoningEffort, let reasoningEffort, reasoningEffort != .off {
-            kwargs["reasoning_effort"] = reasoningEffort.rawValue
+        // A bare switch names no level only where the template has the switch.
+        let namesLevel = !(effortFromThinkingSwitch && readsEnableThinking)
+        if readsReasoningEffort, namesLevel, let reasoningEffort, reasoningEffort != .off {
+            kwargs["reasoning_effort"] = reasoningEffort == .medium ? mediumEffortName : reasoningEffort.rawValue
         }
         if preserveThinking { kwargs["preserve_thinking"] = true }
         return kwargs

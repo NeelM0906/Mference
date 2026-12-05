@@ -103,8 +103,9 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         library.discardDownload(model)
     }
 
-    /// "Add a model file": validates the GGUF against the pinned Quick and
-    /// Deep files, copies it into ~/llm-models/gguf (atomic rename; the
+    /// "Add a model file": validates the GGUF against the pinned files of
+    /// every model the app downloads (either part of a split one such as
+    /// Qwen 4's), copies it into ~/llm-models/gguf (atomic rename; the
     /// original stays where it is) and refreshes the catalog.
     public func addModelFile(at url: URL) async throws {
         let scoped = url.startAccessingSecurityScopedResource()
@@ -169,7 +170,7 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         // that could not start anything. The chat picker keeps the reason.
         if case .notInstalled(let reason) = row.state { return .tooLarge(reason) }
         switch row.fit {
-        case .tooLarge: return .tooLarge("Needs more memory than this Mac has.")
+        case .tooLarge: return .tooLarge(MemoryFit.tooLargeReason)
         case .fits, .tight:
             // Deep and Bonsai are offered only above 16 GB and only after approval (L4).
             return (row.model == .deep || row.model == .bonsai27b) && row.state != .installed
@@ -183,9 +184,10 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         case .deep: "Qwen3.8 27B"
         case .bonsai27b: "Ternary Qwen3.8 27B"
         case .inkling2Mini: "Looped MoE"
-        case .qwen36: "35B-A3B"
+        case .qwen4: "35B-A3B"
         case .minicpm5: "2B"
         case .minicpm5_1b: "1B"
+        case .minicpm5_15b: "15B-A2.5B"
         case .maple, .apple: ""
         }
     }
@@ -196,9 +198,10 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         case .deep: "ISTA GSQ-RCO IQ3_S with MTP"
         case .bonsai27b: "PrismML ternary Q2_0 with MTP"
         case .inkling2Mini: "Mference install of Unsloth UD-Q4_K_XL"
-        case .qwen36: "Mference install, experts stream from the SSD"
+        case .qwen4: "Unsloth UD-IQ3_S with MTP, two files"
         case .minicpm5: "Mference install, 4-bit"
         case .minicpm5_1b: "Mference install, 4-bit"
+        case .minicpm5_15b: "bartowski imatrix Q4_K_M"
         case .maple: "Mference install, 2-bit"
         case .apple: "Built into macOS"
         }

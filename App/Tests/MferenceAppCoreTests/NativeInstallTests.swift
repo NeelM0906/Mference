@@ -126,7 +126,7 @@ final class InstallStates {
 }
 
 @Suite @MainActor struct NativeInstallManagerTests {
-    static let qwen = NativeInstallSource.product[.qwen36]!
+    static let qwen = NativeInstallSource.product[.minicpm5]!
 
     static func manager(_ installer: ScriptedNativeInstaller, destination: URL = temporaryDirectory(),
                         offline: Bool = false, memory: UInt64 = 32 << 30, available: UInt64? = 1 << 40,
@@ -148,15 +148,15 @@ final class InstallStates {
         defer { states.stop() }
         let install = Task { try await manager.install(NativeInstallApproval(confirming: Self.qwen)) }
         await waitUntil("the copy progress") {
-            states.latest[.qwen36] == .downloading(receivedBytes: 40, totalBytes: 100)
+            states.latest[.minicpm5] == .downloading(receivedBytes: 40, totalBytes: 100)
         }
         await waitUntil("the held install") { installer.isHeld }
         installer.release()
         let folder = try await install.value
-        #expect(folder == destination.appending(path: "qwen36.gturbo", directoryHint: .isDirectory))
-        #expect(installer.calls == [.init(model: .qwen36, resume: false)])
-        #expect(installed.all == [.qwen36])
-        #expect(await manager.state(of: .qwen36) == .installed(folder))
+        #expect(folder == destination.appending(path: "minicpm5.gturbo", directoryHint: .isDirectory))
+        #expect(installer.calls == [.init(model: .minicpm5, resume: false)])
+        #expect(installed.all == [.minicpm5])
+        #expect(await manager.state(of: .minicpm5) == .installed(folder))
     }
 
     @Test func pauseKeepsWhatWasSavedAndTheNextInstallResumes() async throws {
@@ -165,18 +165,18 @@ final class InstallStates {
         let manager = Self.manager(installer)
         let install = Task { try await manager.install(NativeInstallApproval(confirming: Self.qwen)) }
         await waitUntil("the held install") { installer.isHeld }
-        await manager.pause(.qwen36)
+        await manager.pause(.minicpm5)
         await #expect(throws: CancellationError.self) { try await install.value }
-        #expect(await manager.state(of: .qwen36) == .paused(receivedBytes: 40, totalBytes: 100))
+        #expect(await manager.state(of: .minicpm5) == .paused(receivedBytes: 40, totalBytes: 100))
 
         let again = Task { try await manager.install(NativeInstallApproval(confirming: Self.qwen)) }
         await waitUntil("the resumed install") { installer.isHeld }
         // It continues from the saved bytes, not from zero: the resumed run
         // has reported no copy progress yet, so only the saved state says 40.
-        #expect(await manager.state(of: .qwen36) == .downloading(receivedBytes: 40, totalBytes: 100))
+        #expect(await manager.state(of: .minicpm5) == .downloading(receivedBytes: 40, totalBytes: 100))
         installer.release()
         _ = try await again.value
-        #expect(installer.calls == [.init(model: .qwen36, resume: false), .init(model: .qwen36, resume: true)])
+        #expect(installer.calls == [.init(model: .minicpm5, resume: false), .init(model: .minicpm5, resume: true)])
     }
 
     @Test func offlineModeAndTheMemoryGateRefuseBeforeTheInstallerRuns() async throws {
@@ -185,7 +185,7 @@ final class InstallStates {
         await #expect(throws: DownloadError.offline) {
             try await offline.install(NativeInstallApproval(confirming: Self.qwen))
         }
-        #expect(await offline.state(of: .qwen36) == .failed(DownloadError.offline.userMessage))
+        #expect(await offline.state(of: .minicpm5) == .failed(DownloadError.offline.userMessage))
 
         let small = Self.manager(installer, memory: 16 << 30)
         let inkling = try #require(NativeInstallSource.product[.inkling2Mini])
@@ -205,9 +205,9 @@ final class InstallStates {
             try await tight.install(NativeInstallApproval(confirming: Self.qwen))
         }
         #expect(installer.calls.isEmpty)
-        installer.setSaved(SavedNativeInstall(completedBytes: 10, totalBytes: 100), for: .qwen36)
+        installer.setSaved(SavedNativeInstall(completedBytes: 10, totalBytes: 100), for: .minicpm5)
         _ = try await tight.install(NativeInstallApproval(confirming: Self.qwen))
-        #expect(installer.calls == [.init(model: .qwen36, resume: true)])
+        #expect(installer.calls == [.init(model: .minicpm5, resume: true)])
     }
 
     @Test func whatAnEarlierSessionSavedShowsAsPausedAndDiscardRemovesIt() async throws {
@@ -247,9 +247,9 @@ final class InstallStates {
         await #expect(throws: NativeInstallError.self) {
             try await manager.install(NativeInstallApproval(confirming: Self.qwen))
         }
-        #expect(await manager.state(of: .qwen36) == .failed("The download server answered 503. Try again later."))
+        #expect(await manager.state(of: .minicpm5) == .failed("The download server answered 503. Try again later."))
 
-        let forged = NativeInstallSource(model: .qwen36, installerName: "qwen36original",
+        let forged = NativeInstallSource(model: .minicpm5, installerName: "qwen36original",
                                          downloadBytes: 1, installedBytes: 1)
         await #expect(throws: DownloadError.approvalMismatch) {
             try await manager.install(NativeInstallApproval(confirming: forged))
@@ -258,15 +258,15 @@ final class InstallStates {
         await #expect(throws: DownloadError.noSource(.quick)) {
             try await manager.install(NativeInstallApproval(confirming: quick))
         }
-        #expect(installer.calls == [.init(model: .qwen36, resume: false)])
+        #expect(installer.calls == [.init(model: .minicpm5, resume: false)])
     }
 }
 
 @Suite struct RepackNativeInstallerTests {
-    @Test func theAppInstallsTheFiveNativeModelsWithTheInstallersOwnPins() throws {
+    @Test func theAppInstallsTheFourNativeModelsWithTheInstallersOwnPins() throws {
         let product = NativeInstallSource.product
-        #expect(Set(product.keys) == [.qwen36, .minicpm5, .minicpm5_1b, .maple, .inkling2Mini])
-        let names: [AppModel: String] = [.qwen36: "qwen36", .minicpm5: "minicpm5", .minicpm5_1b: "minicpm5-1b",
+        #expect(Set(product.keys) == [.minicpm5, .minicpm5_1b, .maple, .inkling2Mini])
+        let names: [AppModel: String] = [.minicpm5: "minicpm5", .minicpm5_1b: "minicpm5-1b",
                                          .maple: "maple", .inkling2Mini: "inkling2mini"]
         for (model, source) in product {
             let supported = try #require(SupportedModelSource.named(source.installerName))
@@ -439,7 +439,7 @@ final class InstallStates {
     @Test func nativeModelsAreInstallableRowsWithBothSizes() async throws {
         let library = Self.library(memory: 32 << 30)
         await library.refresh()
-        for model in [AppModel.qwen36, .minicpm5, .minicpm5_1b, .maple, .inkling2Mini] {
+        for model in [AppModel.minicpm5, .minicpm5_1b, .maple, .inkling2Mini] {
             let source = try #require(NativeInstallSource.product[model])
             let row = try #require(library.row(for: model))
             #expect(row.state == .downloadable, "\(model)")
@@ -468,9 +468,9 @@ final class InstallStates {
     /// a second copy of a model the person already has.
     @Test func anInstallTheEngineSkippedKeepsItsReasonInsteadOfOfferingASecondCopy() async throws {
         let fit = MemoryFit(physicalMemory: 32 << 30)
-        let skipped = EngineCatalogSkip(location: URL(fileURLWithPath: "/lib/qwen36.gturbo"),
-                                        reason: "not runnable (qwen36): manifest arch mismatch",
-                                        modelID: AppModel.qwen36.modelID)
+        let skipped = EngineCatalogSkip(location: URL(fileURLWithPath: "/lib/minicpm5.gturbo"),
+                                        reason: "not runnable (minicpm5): manifest arch mismatch",
+                                        modelID: AppModel.minicpm5.modelID)
         let catalog = EngineCatalog(models: AppServices.fakeCatalog([.quick]).models, skipped: [skipped])
         let engine = EngineService(discover: { catalog }, makeHost: { catalog, observer in
             EngineHost(catalog: catalog, backends: [FakeEngineBackend(engine: .llamaCpp)], observer: observer)
@@ -481,11 +481,30 @@ final class InstallStates {
         let library = ModelLibrary(engine: engine, downloads: nil, installs: installs,
                                    settings: AppSettings(store: InMemorySettingsStore()), memoryFit: fit, chipName: nil)
         await library.refresh()
-        #expect(library.row(for: .qwen36)?.state == .notInstalled(reason: "not runnable (qwen36): manifest arch mismatch"))
-        #expect(library.installSource(for: .qwen36) == nil)
+        #expect(library.row(for: .minicpm5)?.state == .notInstalled(reason: "not runnable (minicpm5): manifest arch mismatch"))
+        #expect(library.installSource(for: .minicpm5) == nil)
         // A model that is simply missing still installs.
         #expect(library.row(for: .maple)?.state == .downloadable)
         #expect(library.installSource(for: .maple) != nil)
+    }
+
+    /// Below a native model's floor the picker gives the memory reason; the
+    /// library still knows the install (its size), and does not offer it.
+    @Test @MainActor func aNativeModelBelowItsFloorKeepsItsInstallSize() async throws {
+        let fit = MemoryFit(physicalMemory: 24 << 30)
+        let installs = NativeInstallManager(destination: temporaryDirectory(), sources: NativeInstallSource.product,
+                                            installer: ScriptedNativeInstaller(holds: 0),
+                                            policy: DownloadManager.Policy(memoryFit: fit))
+        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick], physicalMemory: 24 << 30),
+                                   downloads: nil, installs: installs,
+                                   settings: AppSettings(store: InMemorySettingsStore()), memoryFit: fit, chipName: nil)
+        await library.refresh()
+        let source = try #require(NativeInstallSource.product[.inkling2Mini])
+        let row = try #require(library.row(for: .inkling2Mini))
+        guard case .notOffered = row.state else { Issue.record("expected not offered: \(row.state)"); return }
+        #expect(row.sizeBytes == source.installedBytes)
+        #expect(row.isNativeInstall)
+        #expect(library.installSource(for: .inkling2Mini) == nil)
     }
 
     /// Rows know which models install natively, and whether a failed
@@ -500,18 +519,18 @@ final class InstallStates {
                                    downloads: DownloadManager(destination: temporaryDirectory(), allowedHosts: []),
                                    installs: installs, settings: AppSettings(store: InMemorySettingsStore()),
                                    memoryFit: fit, chipName: nil)
-        // Both installs fail; only qwen36 left something to resume.
-        installer.setSaved(SavedNativeInstall(completedBytes: 30, totalBytes: 60), for: .qwen36)
-        for model in [AppModel.qwen36, .maple] {
+        // Both installs fail; only MiniCPM5 left something to resume.
+        installer.setSaved(SavedNativeInstall(completedBytes: 30, totalBytes: 60), for: .minicpm5)
+        for model in [AppModel.minicpm5, .maple] {
             _ = try? await installs.install(NativeInstallApproval(confirming: NativeInstallSource.product[model]!))
         }
         await library.refresh()
-        guard case .failed? = library.row(for: .qwen36)?.state, case .failed? = library.row(for: .maple)?.state else {
+        guard case .failed? = library.row(for: .minicpm5)?.state, case .failed? = library.row(for: .maple)?.state else {
             Issue.record("both installs should show failed"); return
         }
         #expect(library.row(for: .maple)?.isNativeInstall == true)
         #expect(library.row(for: .deep)?.isNativeInstall == false)
-        #expect(library.row(for: .qwen36)?.hasSavedInstall == true)
+        #expect(library.row(for: .minicpm5)?.hasSavedInstall == true)
         #expect(library.row(for: .maple)?.hasSavedInstall == false)
     }
 

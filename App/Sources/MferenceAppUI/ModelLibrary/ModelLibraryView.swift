@@ -211,13 +211,13 @@ public struct ModelLibraryView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             Button("Add a model file") { importing = true }
                 .buttonStyle(.mfSecondary)
-                .help("Add a GGUF model file from this Mac.")
+                .help("Add a model file you already have: the file a model's row downloads, or either part of a model in two parts.")
             browseMenu
         }
     }
 
-    /// Only Quick and Deep download in this version (Deep from Settings >
-    /// Models); browsing other models comes later.
+    /// Every offered model downloads or installs from its own row; browsing
+    /// models beyond those comes later.
     private var browseMenu: some View {
         HStack(spacing: MFSpacing.s) {
             Button("Browse models") {}
@@ -597,7 +597,7 @@ struct DownloadBanner: View {
     /// Asks before removing what was saved (the library's confirmation).
     var onCancel: (() -> Void)?
 
-    /// "Installing Qwen 3.6 · 35B-A3B" (a native install), "Downloading
+    /// "Installing Maple · Preview" (a native install), "Downloading
     /// Deep · Qwen3.8 27B", or "Paused ...".
     var title: String {
         "\(paused ? "Paused" : entry.installsNatively ? "Installing" : "Downloading") \(entry.title)"

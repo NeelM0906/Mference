@@ -57,9 +57,10 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
         case .deep: "Deep · Qwen3.8 27B"
         case .bonsai27b: "Bonsai 2.5 · 27B"
         case .inkling2Mini: "Inkling 2 · Mini"
-        case .qwen36: "Qwen 3.6 · 35B-A3B"
+        case .qwen4: "Qwen 4 · 35B-A3B"
         case .minicpm5: "MiniCPM5 · 2B"
         case .minicpm5_1b: "MiniCPM5 · 1B"
+        case .minicpm5_15b: "MiniCPM5 · 15B-A2.5B"
         case .maple: "Maple · Preview"
         case .apple: "Apple Intelligence"
         }
@@ -257,7 +258,7 @@ public final class ModelLibrary {
             let install = source == nil && engineSkipReason(model, option: option) == nil
                 ? installs?.source(for: model) : nil
             let isInstalled: Bool = if case .notInstalled? = option?.availability { false } else { option != nil }
-            let size = isInstalled ? (option?.sizeBytes ?? 0) : (source?.sizeBytes ?? install?.installedBytes ?? 0)
+            let size = isInstalled ? (option?.sizeBytes ?? 0) : (source?.totalBytes ?? install?.installedBytes ?? 0)
             let state: ModelLibraryRow.State
             if isInstalled {
                 state = .installed
@@ -351,10 +352,12 @@ public final class ModelLibrary {
 
     /// The engine's reason when it lists `model` as not installed for a
     /// reason of its own (an install it skipped), rather than because it is
-    /// simply missing.
+    /// simply missing or not offered for memory.
     private func engineSkipReason(_ model: AppModel, option: ModelOption?) -> String? {
         guard case .notInstalled(let reason)? = option?.availability,
-              reason != EngineService.notInstalledReason(model) else { return nil }
+              reason != EngineService.notInstalledReason(model),
+              reason != memoryFit.missingModelReason(model)
+        else { return nil }
         return reason
     }
 
@@ -375,7 +378,11 @@ public final class ModelLibrary {
         guard let downloads else { throw ModelImportError.file("model files cannot be added here") }
         let destination = downloads.destination
         let sources = AppModel.engineModels.compactMap { downloads.source(for: $0) }
-        let model = try await ModelFileImporter(destination: destination, sources: sources).importFile(at: url)
+        // A model Settings > Models does not offer here is refused before
+        // anything is copied: no row would show the file, or remove it.
+        let fit = memoryFit
+        let model = try await ModelFileImporter(destination: destination, sources: sources,
+                                                notOffered: { fit.missingModelReason($0) }).importFile(at: url)
         await engine.refreshCatalog()
         await refreshOptions()
         return model

@@ -11,7 +11,6 @@ extension NativeInstallSource {
     /// names are the ones `MferenceRepack --model` takes; the sizes are the
     /// installer's own.
     static let installerSources: [AppModel: SupportedModelSource] = [
-        .qwen36: .qwen36,
         .minicpm5: .minicpm5,
         .minicpm5_1b: .minicpm51B,
         .maple: .maple,

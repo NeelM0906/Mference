@@ -17,7 +17,9 @@ public struct QuickTextModel: AssistantTextModel {
         case .loaded, .ready, .loading, .unloading:
             return .available
         case .notInstalled(let reason):
-            return .unavailable(reason: "Apple Intelligence is off and Quick is not installed. \(reason)")
+            // The picker's reason starts "Not installed." too; say it once.
+            let detail = reason.hasPrefix("Not installed. ") ? String(reason.dropFirst("Not installed. ".count)) : reason
+            return .unavailable(reason: "Apple Intelligence is off and Quick is not installed. \(detail)")
         case nil:
             return .unavailable(reason: "Apple Intelligence is off and Quick is not installed.")
         }

@@ -25,8 +25,8 @@ public final class AppServices {
     /// The image-understanding add-ons of Quick and Deep (their vision
     /// projectors), into the same folder; nil where none are offered.
     public let imageDownloads: DownloadManager?
-    /// Native model installs (Qwen 3.6, MiniCPM5 2B and 1B, Maple, Inkling 2
-    /// Mini) into `~/llm-models`; nil in tests that build this by hand.
+    /// Native model installs (MiniCPM5 2B and 1B, Maple, Inkling 2 Mini)
+    /// into `~/llm-models`; nil in tests that build this by hand.
     public let installs: NativeInstallManager?
     /// U4's Apple surfaces (Scan, Calendar, Mail, Connections); nil only in
     /// tests that build `AppServices` by hand.
@@ -391,9 +391,10 @@ public final class AppServices {
         case .deep: 12_100_000_000
         case .bonsai27b: 7_910_000_000
         case .inkling2Mini: 17_650_000_000
-        case .qwen36: 19_800_000_000
+        case .qwen4: 29_810_000_000
         case .minicpm5: 1_400_000_000
         case .minicpm5_1b: 620_000_000
+        case .minicpm5_15b: 9_780_000_000
         case .maple: 7_600_000_000
         case .apple: 0
         }

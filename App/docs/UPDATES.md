@@ -97,7 +97,10 @@ reference; this page says how the pieces fit.
    - a prerelease version goes to the `beta` channel;
    - `--critical` marks a security fix critical for every older version
      (refused for a prerelease, whose item would then have no channel);
-   - deltas are off.
+   - deltas are off;
+   - `App/ReleaseNotes/<version>.html`, an HTML fragment, is embedded as the
+     item's release notes, which Sparkle's update window shows as what's
+     new. The script stops if the item lacks them while the file is there.
 
    The script stops if the new item has no `sparkle:edSignature`.
    `generate_appcast` writes an unsigned item without a word when the app's

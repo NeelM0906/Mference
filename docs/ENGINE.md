@@ -23,24 +23,39 @@ behaviour is in [OPENAI_SERVER.md](OPENAI_SERVER.md).
 
 ## Models and identifiers
 
-The product offers eight models, and the catalog lists only these by default.
+The product catalog has ten models and lists only these by default. The app
+offers nine of them: Qwen 4 replaced Qwen 3.6 there, which the engine and
+`MferenceServer --library` still serve. The app downloads both of Qwen4's GGUF
+parts into `~/llm-models/gguf`, the second part first.
 
 | Slot | ID | Engine | On disk |
 | --- | --- | --- | --- |
 | Quick | `qwen3.5-4b` | `llama.cpp` | `~/llm-models/gguf/Qwen3.5-4B-UD-Q4_K_XL.gguf` |
 | Deep | `qwen3.8-27b` | `llama.cpp` | `~/llm-models/gguf/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf` (carries MTP tensors) |
 | Bonsai | `bonsai-2.5-27b-q2_0` | `llama.cpp` | `~/llm-models/gguf/Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf` (carries MTP tensors) |
+| MiniCPM5 15B | `minicpm5-15b-a2.5b-q4_k_m` | `llama.cpp` | `~/llm-models/gguf/MiniCPM5-15B-A2.5B-Q4_K_M.gguf` |
 | Qwen 3.6 | `qwen3.6-35b-a3b` | `mference` | `qwen36.gturbo` |
 | MiniCPM5 | `minicpm5-2b-int4g64` | `mference` | `minicpm5.gturbo` |
 | MiniCPM5 1B | `minicpm5-1b-mlx-4bit` | `mference` | `minicpm5-1b.gturbo` |
 | Maple | `maple-preview-2bit-mlx` | `mference` | `maple.gturbo` |
 | Inkling 2 Mini | `inkling-2-mini-ud-q4_k_xl` | `mference` | `inkling2mini.gturbo` (32 GB of memory and up) |
+| Qwen4 | `qwen4-35b-a3b` | `llama.cpp` | `~/llm-models/gguf/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf` and its `-00002-of-00002` part (carries MTP tensors; 32 GB of memory and up) |
 
 Bonsai is PrismML's ternary Qwen3.8-27B in llama.cpp's stock `Q2_0` type,
 stored in a blockwise Hadamard basis (`prism.hadamard` metadata); the vendored
 llama.cpp applies the matching activation transform (FWHT). PrismML's
 `PTQ1_0` and `PQ2_0` packings need their fork and are not supported. Bonsai
 follows Deep in everything below: MTP, the catalog's MTP check, vision.
+
+MiniCPM5 15B is OpenBMB's sparse mixture of experts (15B, 2.5B active: 160
+routed experts, 16 per token, one shared), llama.cpp's `minicpm5_moe`
+architecture from the `74e7f446` pin on. llama.cpp keeps every expert
+resident; there is no SSD streaming on this path. It has no MTP head and no
+vision projector. Its tokenizer carries MiniCPM's `<function` token, so it
+uses the `minicpm` chat dialect and the same XML tool-call parsing as the
+native MiniCPM5 installs; its template thinks unless `enable_thinking` is
+false. Like the native MiniCPM5 installs, it reports that thinking as
+reasoning, apart from the answer.
 
 Deep decodes with its MTP head: `LlamaBackend` loads the GGUF's nextn
 layer and drafts with llama.cpp's own `draft-mtp` (`common_speculative`, up
@@ -271,8 +286,11 @@ a weight file or a tensor.
   `~/llm-models/gguf` (a symlinked file counts). `EngineGGUFReader` parses
   only the header, through a 1 MiB read window: the
   architecture, `general.name`, `<arch>.context_length`, the tensor count,
-  and the `blk.N.nextn.*` tensors of an MTP head. Split GGUFs
-  (`-00001-of-0000N`) are skipped.
+  and the `blk.N.nextn.*` tensors of an MTP head. A split GGUF
+  (`-00001-of-0000N`) is served only as a product file, from its first part,
+  when every other part is in the same directory (llama.cpp opens them by
+  name), and its size is the parts' sum; its later parts are not listed.
+  Other split GGUFs are skipped.
 - **Vision projectors** are the `.gguf` files with `mmproj` in their name.
   They are never listed as models. Each GGUF model is paired with a projector
   in its own directory whose header has a vision encoder and a
@@ -289,7 +307,7 @@ a weight file or a tensor.
 
 ### Product allowlist
 
-With the default scope (`EngineCatalogScope.product`), only the eight
+With the default scope (`EngineCatalogScope.product`), only the nine
 product models are listed:
 
 - A native product model is the install whose family identifier is the
@@ -297,8 +315,9 @@ product models are listed:
   then the one labelled `qwen36`, `minicpm5`, `minicpm5-1b`, `maple`, or
   `inkling2mini`,
   then path order. The others are skipped, and the skip names the winner.
-- A native product model with a memory floor
-  (`EngineProductSlot.minimumPhysicalMemory`, 32 GB for Inkling 2 Mini) is
+- A product model with a memory floor
+  (`EngineProductSlot.minimumPhysicalMemory`, 32 GB for Inkling 2 Mini and
+  Qwen4), native or GGUF, is
   skipped in either scope on a Mac with less physical memory, with the reason
   under its identifier ("Needs a Mac with 32 GB of memory or more.").
   `discover` takes the memory as a parameter, for tests.

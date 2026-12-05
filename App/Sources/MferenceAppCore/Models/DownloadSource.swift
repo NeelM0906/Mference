@@ -2,15 +2,17 @@ import Foundation
 
 /// Where a downloadable product model comes from: one pinned file with its
 /// size and SHA-256 (the Hugging Face LFS object id), as recorded in
-/// THIRD_PARTY_NOTICES.md. Only the GGUF product models download from
-/// the app; native installs come from `MferenceRepack`.
+/// THIRD_PARTY_NOTICES.md, plus the other parts of a split GGUF (Qwen4).
+/// Only the GGUF product models download from the app; native installs come
+/// from `MferenceRepack`.
 public struct DownloadSource: Sendable, Hashable {
     public let model: AppModel
     public let repository: String
     public let revision: String
     public let fileName: String
     /// The name the file is saved under; the repository's `fileName` unless
-    /// that name is too generic to share a folder (Quick's projector).
+    /// that name is too generic to share a folder (Quick's projector) or the
+    /// file sits in a folder of the repository (Qwen4).
     public let localFileName: String
     public let sizeBytes: UInt64
     /// Lowercase hex.
@@ -18,9 +20,37 @@ public struct DownloadSource: Sendable, Hashable {
     public let licence: String
     /// The file's URL; `resolve` URLs redirect to Hugging Face's CDN.
     public let url: URL
+    /// The other parts of a split GGUF (llama.cpp's `-0000N-of-0000M`
+    /// names), saved beside the main file. The main file is part 1, the one
+    /// the engine lists the model by, so the download writes it last.
+    public let parts: [Part]
+
+    /// One more pinned file of a split GGUF, from the same repository and
+    /// revision.
+    public struct Part: Sendable, Hashable {
+        /// The path in the repository.
+        public let fileName: String
+        /// The name it is saved under: the path's last component.
+        public let localFileName: String
+        public let sizeBytes: UInt64
+        /// Lowercase hex.
+        public let sha256: String
+        public let url: URL
+
+        public init(repository: String, revision: String, fileName: String, sizeBytes: UInt64, sha256: String,
+                    url: URL? = nil) {
+            self.fileName = fileName
+            self.localFileName = String(fileName.split(separator: "/").last ?? Substring(fileName))
+            self.sizeBytes = sizeBytes
+            self.sha256 = sha256.lowercased()
+            self.url = url ?? DownloadSource.resolveURL(repository: repository, revision: revision,
+                                                        fileName: fileName)
+        }
+    }
 
     public init(model: AppModel, repository: String, revision: String, fileName: String, sizeBytes: UInt64,
-                sha256: String, licence: String, url: URL? = nil, localFileName: String? = nil) {
+                sha256: String, licence: String, url: URL? = nil, localFileName: String? = nil,
+                parts: [Part] = []) {
         self.model = model
         self.repository = repository
         self.revision = revision
@@ -29,8 +59,16 @@ public struct DownloadSource: Sendable, Hashable {
         self.sizeBytes = sizeBytes
         self.sha256 = sha256.lowercased()
         self.licence = licence
-        self.url = url ?? URL(string: "https://huggingface.co/\(repository)/resolve/\(revision)/\(fileName)")!
+        self.url = url ?? Self.resolveURL(repository: repository, revision: revision, fileName: fileName)
+        self.parts = parts
     }
+
+    static func resolveURL(repository: String, revision: String, fileName: String) -> URL {
+        URL(string: "https://huggingface.co/\(repository)/resolve/\(revision)/\(fileName)")!
+    }
+
+    /// Every byte the download fetches: the main file and its parts.
+    public var totalBytes: UInt64 { parts.reduce(sizeBytes) { $0 + $1.sizeBytes } }
 
     /// Quick: unsloth Qwen3.5-4B UD-Q4_K_XL (L1).
     public static let quick = DownloadSource(
@@ -57,7 +95,30 @@ public struct DownloadSource: Sendable, Hashable {
         sha256: "b0f83de8481c3200c529aef5fb495dbfedf2a4a3f017f7a3ea0a69c67be1d306",
         licence: "Apache 2.0")
 
-    public static let product: [AppModel: DownloadSource] = [.quick: quick, .deep: deep, .bonsai27b: bonsai27b]
+    /// MiniCPM5 15B-A2.5B: bartowski's imatrix Q4_K_M of OpenBMB's MoE.
+    public static let minicpm5_15b = DownloadSource(
+        model: .minicpm5_15b, repository: "bartowski/MiniCPM5-15B-A2.5B-GGUF",
+        revision: "8af4eab0f09d09d81cfcaaa5b6e6b85be3ee128a",
+        fileName: "MiniCPM5-15B-A2.5B-Q4_K_M.gguf", sizeBytes: 9_775_936_800,
+        sha256: "ccf8adba767a0a9ab9314379fb6f0d73ccb099e65491879b9f7386a7f6100b27",
+        licence: "Apache 2.0")
+
+    /// Qwen4 35B-A3B: Unsloth's UD-IQ3_S in two parts, the trunk with its
+    /// MTP head (part 1) and the per-layer token embedding table (part 2).
+    public static let qwen4 = DownloadSource(
+        model: .qwen4, repository: "unsloth/Qwen4-35B-A3B-GGUF",
+        revision: "baa46a43ed24a6d0a8f058087cab2cae7f4e84cd",
+        fileName: "UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf", sizeBytes: 18_288_935_008,
+        sha256: "63ad2e3c3a7c34cc35d68f94e57a9de3b809831f869510fc2a31663874f21f74",
+        licence: "Apache 2.0", localFileName: "Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf",
+        parts: [Part(repository: "unsloth/Qwen4-35B-A3B-GGUF",
+                     revision: "baa46a43ed24a6d0a8f058087cab2cae7f4e84cd",
+                     fileName: "UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf", sizeBytes: 11_520_258_240,
+                     sha256: "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4")])
+
+    public static let product: [AppModel: DownloadSource] = [
+        .quick: quick, .deep: deep, .bonsai27b: bonsai27b, .minicpm5_15b: minicpm5_15b, .qwen4: qwen4,
+    ]
 
     /// Quick's image understanding: the vision projector of the same
     /// revision (`mmproj-F16.gguf`), saved under a name of its own so it can

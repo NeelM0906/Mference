@@ -10,7 +10,7 @@ import Testing
     static let options: [ModelOption] = [
         ModelOption(model: .quick, availability: .loaded, sizeBytes: 2_910_000_000),
         ModelOption(model: .deep, availability: .ready, sizeBytes: 12_120_000_000),
-        ModelOption(model: .qwen36, availability: .ready, sizeBytes: 19_550_000_000),
+        ModelOption(model: .bonsai27b, availability: .ready, sizeBytes: 7_910_000_000),
         ModelOption(model: .minicpm5, availability: .ready, sizeBytes: 1_430_000_000),
         ModelOption(model: .maple, availability: .notInstalled(reason: "Not installed.")),
     ]
@@ -74,7 +74,7 @@ import Testing
         #expect(row(.quick)?.isResident == true)
         #expect(row(.quick)?.isEnabled == false, "already resident")
         #expect(row(.deep)?.detail == "Fits · 14.8 GB")
-        #expect(row(.qwen36)?.detail == "Fits · 8.0 GB")
+        #expect(row(.bonsai27b)?.detail == "Fits · 10.6 GB")
         #expect(row(.maple)?.detail == "Not installed")
         #expect(row(.maple)?.isEnabled == false)
 

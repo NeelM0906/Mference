@@ -199,6 +199,27 @@ class ReleaseSparkleTests(unittest.TestCase):
         self.assertIn('sparkle:edSignature="', text)
         self.assertIn("--maximum-deltas 0", text)
 
+    def test_release_notes_are_embedded_in_the_appcast_item(self):
+        # An HTML file named like the zip is the item's release notes;
+        # embedding them leaves no file to host beside the zip.
+        text = RELEASE.read_text()
+        self.assertIn('RELEASE_NOTES_HTML="$RELEASE_NOTES_DIR/$version.html"', text)
+        self.assertIn('"$APPCAST_DIR/${ZIP_NAME%.zip}.html"', text)
+        self.assertIn("--embed-release-notes", text)
+        self.assertIn("has no release notes", text)
+        # Checked in the new item only: earlier items carry notes of their own.
+        self.assertIn('grep -q "<description" <<<"$new_item"', text)
+
+    def test_this_version_has_release_notes_for_sparkle(self):
+        # Sparkle's update window shows them as what's new: an HTML fragment,
+        # which generate_appcast embeds only without DOCTYPE or <body>.
+        notes = APP_DIR / "ReleaseNotes" / f"{plist_version()}.html"
+        self.assertTrue(notes.is_file(), f"{notes} is missing")
+        html = notes.read_text()
+        self.assertNotIn("<!doctype", html.lower())
+        self.assertNotIn("<body", html.lower())
+        self.assertIn("<li>", html)
+
 
 class InfoPlistSparkleTests(unittest.TestCase):
     def info(self):

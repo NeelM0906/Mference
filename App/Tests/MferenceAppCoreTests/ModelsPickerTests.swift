@@ -5,12 +5,14 @@ import Testing
 
 @Suite struct ModelsPickerTests {
     @Test @MainActor func rowsAreGroupedAndShowInstallState() async {
-        let engine = AppServices.fakeEngine(installed: [.quick, .qwen36, .maple])
+        let engine = AppServices.fakeEngine(installed: [.quick, .maple])
         let picker = ModelPickerModel(engine: engine, selected: .quick, physicalMemory: 32 << 30)
         await picker.refresh()
         #expect(picker.recommended.map(\.model) == [.quick, .deep])
-        #expect(picker.alsoOnThisMac.map(\.model) == [.bonsai27b, .inkling2Mini, .qwen36, .minicpm5, .minicpm5_1b, .maple])
+        #expect(picker.alsoOnThisMac.map(\.model) == [.bonsai27b, .inkling2Mini, .qwen4, .minicpm5_15b,
+                                                       .minicpm5, .minicpm5_1b, .maple])
         #expect(picker.row(for: .bonsai27b)?.statusText == "Not installed")
+        #expect(picker.row(for: .minicpm5_15b)?.statusText == "Not installed")
         #expect(picker.row(for: .quick)?.statusText == "Ready")
         #expect(picker.row(for: .quick)?.isSelected == true)
         #expect(picker.row(for: .deep)?.statusText == "Not installed")
@@ -55,14 +57,14 @@ import Testing
         let started = FakeEngineLatch()
         let gate = FakeEngineLatch()
         let journal = FakeEngineJournal()
-        let engine = AppServices.fakeEngine(scripts: [AppModel.qwen36.modelID: FakeEngineScript(loadStarted: started,
-                                                                                                loadGate: gate)],
+        let engine = AppServices.fakeEngine(scripts: [AppModel.minicpm5_1b.modelID: FakeEngineScript(loadStarted: started,
+                                                                                                     loadGate: gate)],
                                             journal: journal)
         let picker = ModelPickerModel(engine: engine, selected: .quick)
         await picker.refresh()
-        picker.select(.qwen36)
+        picker.select(.minicpm5_1b)
         try await started.wait()
-        // Two more picks while Qwen 3.6 loads; only the last one matters.
+        // Two more picks while MiniCPM5 1B loads; only the last one matters.
         picker.select(.maple)
         picker.select(.minicpm5)
         gate.open()

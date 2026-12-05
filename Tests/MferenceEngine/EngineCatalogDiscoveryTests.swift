@@ -14,6 +14,9 @@ struct EngineCatalogDiscoveryTests {
     static let quickFile = file("/lib/gguf/Qwen3.5-4B-UD-Q4_K_XL.gguf")
     static let deepFile = file("/lib/gguf/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf")
     static let bonsaiFile = file("/lib/gguf/Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf")
+    static let qwen4File = file("/lib/gguf/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf")
+    static let qwen4TableFile = file("/lib/gguf/Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf")
+    static let miniCPM15File = file("/lib/gguf/MiniCPM5-15B-A2.5B-Q4_K_M.gguf")
 
     static func meta(mtp: Bool, context: Int? = 262_144) -> EngineGGUFMetadata {
         EngineGGUFMetadata(architecture: "qwen35", name: "x", contextLength: context,
@@ -50,11 +53,14 @@ struct EngineCatalogDiscoveryTests {
                  "/lib/maple.gturbo": .complete(family: .maple),
                  "/lib/qwen38.gturbo": .complete(family: .qwen38),
                  "/lib/half.gturbo": .partial("receipt missing")],
-        ggufFiles: ["/lib/gguf": [quickFile.path, deepFile.path, bonsaiFile.path,
+        ggufFiles: ["/lib/gguf": [quickFile.path, deepFile.path, bonsaiFile.path, miniCPM15File.path,
+                                  qwen4File.path, qwen4TableFile.path,
                                   "/lib/gguf/Other-Model.Q8_0.gguf"]],
         headers: [quickFile.path: .success(meta(mtp: false)),
                   deepFile.path: .success(meta(mtp: true)),
                   bonsaiFile.path: .success(meta(mtp: true)),
+                  qwen4File.path: .success(meta(mtp: true, context: 1_048_576)),
+                  miniCPM15File.path: .success(meta(mtp: false)),
                   "/lib/gguf/Other-Model.Q8_0.gguf": .success(meta(mtp: false, context: 8_192))])
 
     /// A Mac above every product model's memory floor.
@@ -64,8 +70,9 @@ struct EngineCatalogDiscoveryTests {
         let catalog = EngineCatalogDiscovery.discover(roots: [Self.library], ggufDirectories: [Self.gguf],
                                                       fileSystem: Self.standardDisk, physicalMemory: Self.roomy)
         #expect(catalog.models.map(\.id) == [
-            "bonsai-2.5-27b-q2_0", "inkling-2-mini-ud-q4_k_xl", "maple-preview-2bit-mlx", "minicpm5-1b-mlx-4bit",
-            "minicpm5-2b-int4g64", "qwen3.5-4b", "qwen3.6-35b-a3b", "qwen3.8-27b",
+            "bonsai-2.5-27b-q2_0", "inkling-2-mini-ud-q4_k_xl", "maple-preview-2bit-mlx",
+            "minicpm5-15b-a2.5b-q4_k_m", "minicpm5-1b-mlx-4bit", "minicpm5-2b-int4g64", "qwen3.5-4b",
+            "qwen3.6-35b-a3b", "qwen3.8-27b", "qwen4-35b-a3b",
         ])
         #expect(Set(catalog.models.compactMap(\.product)) == Set(EngineProductSlot.allCases))
         // The two MiniCPM5 sizes are separate product models side by side.
@@ -84,6 +91,18 @@ struct EngineCatalogDiscoveryTests {
         let bonsai = try #require(catalog.descriptor(for: "bonsai-2.5-27b-q2_0"))
         #expect(bonsai.product == .bonsai27b && bonsai.engine == .llamaCpp)
         #expect(bonsai.location == Self.bonsaiFile)
+        // Qwen4 is a split GGUF: served from its first part, sized as both,
+        // and its table part is neither a model nor a skip.
+        let qwen4 = try #require(catalog.descriptor(for: "qwen4-35b-a3b"))
+        #expect(qwen4.product == .qwen4 && qwen4.engine == .llamaCpp)
+        #expect(qwen4.location == Self.qwen4File)
+        #expect(qwen4.sizeBytes == 84)
+        #expect(qwen4.contextLength == 1_048_576)
+        #expect(!catalog.skipped.contains { $0.location == Self.qwen4TableFile })
+        // MiniCPM5 15B needs no MTP head: its file is listed without one.
+        let miniCPM15 = try #require(catalog.descriptor(for: "minicpm5-15b-a2.5b-q4_k_m"))
+        #expect(miniCPM15.product == .minicpm5_15b && miniCPM15.engine == .llamaCpp)
+        #expect(miniCPM15.location == Self.miniCPM15File)
         let qwen36 = try #require(catalog.descriptor(for: "qwen3.6-35b-a3b"))
         #expect(qwen36.engine == .mference)
         #expect(qwen36.format == .gturbo(family: .qwen36, checkpointID: nil))
@@ -122,9 +141,9 @@ struct EngineCatalogDiscoveryTests {
                                                       scope: .all, fileSystem: Self.standardDisk,
                                                       physicalMemory: Self.roomy)
         #expect(catalog.models.map(\.id) == [
-            "bonsai-2.5-27b-q2_0", "inkling-2-mini-ud-q4_k_xl", "maple-preview-2bit-mlx", "minicpm5-1b-mlx-4bit",
-            "minicpm5-2b-int4g64", "other-model.q8_0", "qwen3.5-4b",
-            "qwen3.6-35b-a3b", "qwen3.8-27b", "qwen3.8-27b-4bit",
+            "bonsai-2.5-27b-q2_0", "inkling-2-mini-ud-q4_k_xl", "maple-preview-2bit-mlx",
+            "minicpm5-15b-a2.5b-q4_k_m", "minicpm5-1b-mlx-4bit", "minicpm5-2b-int4g64", "other-model.q8_0", "qwen3.5-4b",
+            "qwen3.6-35b-a3b", "qwen3.8-27b", "qwen3.8-27b-4bit", "qwen4-35b-a3b",
         ])
         let other = try #require(catalog.descriptor(for: "other-model.q8_0"))
         #expect(other.product == nil)
@@ -179,6 +198,63 @@ struct EngineCatalogDiscoveryTests {
         #expect(catalog.models.isEmpty)
         #expect(catalog.unavailableReason(for: "qwen3.5-4b")?.contains("context length") == true)
         #expect(catalog.unavailableReason(for: "big-00001-of-00003")?.contains("split") == true)
+    }
+
+    @Test func splitShardNamesParseAndRebuild() {
+        let shard = EngineCatalogDiscovery.splitShard("Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf")
+        #expect(shard?.prefix == "Qwen4-35B-A3B-UD-IQ3_S" && shard?.index == 2 && shard?.count == 2)
+        #expect(EngineCatalogDiscovery.splitShardName(prefix: "a-b", index: 1, count: 12)
+                == "a-b-00001-of-00012.gguf")
+        #expect(EngineCatalogDiscovery.splitShard("big-00001-of-00003.GGUF")?.count == 3)
+        #expect(EngineCatalogDiscovery.splitShard("Qwen3.5-4B-UD-Q4_K_XL.gguf") == nil)
+        #expect(EngineCatalogDiscovery.splitShard("x-00003-of-00002.gguf") == nil)
+        #expect(EngineCatalogDiscovery.splitShard("x-00000-of-00002.gguf") == nil)
+    }
+
+    /// The product split file is refused, under its identifier, while a part
+    /// is missing; a lone later part is never listed.
+    @Test func aProductSplitGGUFNeedsEveryPart() {
+        let first = Self.qwen4File.path, second = Self.qwen4TableFile.path
+        for (files, served) in [([first, second], true), ([first], false), ([second], false)] {
+            let disk = Self.fileSystem(children: [:], probes: [:], ggufFiles: ["/lib/gguf": files],
+                                       headers: [first: .success(Self.meta(mtp: true))])
+            for scope in EngineCatalogScope.allCases {
+                let catalog = EngineCatalogDiscovery.discover(roots: [], ggufDirectories: [Self.gguf], scope: scope,
+                                                              fileSystem: disk, physicalMemory: Self.roomy)
+                #expect(catalog.models.map(\.id) == (served ? ["qwen4-35b-a3b"] : []), "\(files) \(scope)")
+                if files == [first] {
+                    #expect(catalog.unavailableReason(for: "qwen4-35b-a3b")
+                        == "incomplete split GGUF: Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf is missing")
+                }
+                if files == [second] { #expect(catalog.skipped.isEmpty, "\(scope)") }
+            }
+        }
+    }
+
+    /// The memory floor applies to a GGUF product model as to a native one.
+    @Test func qwen4IsNotOfferedBelow32GB() {
+        let files = [Self.qwen4File.path, Self.qwen4TableFile.path]
+        let disk = Self.fileSystem(children: [:], probes: [:], ggufFiles: ["/lib/gguf": files],
+                                   headers: [Self.qwen4File.path: .success(Self.meta(mtp: true))])
+        for memory: UInt64 in [16 << 30, 24 << 30, (32 << 30) - 1] {
+            let catalog = EngineCatalogDiscovery.discover(roots: [], ggufDirectories: [Self.gguf],
+                                                          fileSystem: disk, physicalMemory: memory)
+            #expect(catalog.models.isEmpty)
+            #expect(catalog.unavailableReason(for: "qwen4-35b-a3b") == "Needs a Mac with 32 GB of memory or more.")
+        }
+        let catalog = EngineCatalogDiscovery.discover(roots: [], ggufDirectories: [Self.gguf],
+                                                      fileSystem: disk, physicalMemory: 32 << 30)
+        #expect(catalog.models.map(\.id) == ["qwen4-35b-a3b"])
+        // Below the floor the floor is the reason, even with a part missing:
+        // fetching the part would not make the model available.
+        let partial = Self.fileSystem(children: [:], probes: [:], ggufFiles: ["/lib/gguf": [Self.qwen4File.path]],
+                                      headers: [Self.qwen4File.path: .success(Self.meta(mtp: true))])
+        let small = EngineCatalogDiscovery.discover(roots: [], ggufDirectories: [Self.gguf],
+                                                    fileSystem: partial, physicalMemory: 24 << 30)
+        #expect(small.unavailableReason(for: "qwen4-35b-a3b") == "Needs a Mac with 32 GB of memory or more.")
+        let large = EngineCatalogDiscovery.discover(roots: [], ggufDirectories: [Self.gguf],
+                                                    fileSystem: partial, physicalMemory: 32 << 30)
+        #expect(large.unavailableReason(for: "qwen4-35b-a3b")?.hasPrefix("incomplete split GGUF") == true)
     }
 
     @Test func theFirstCopyOfAProductGGUFWins() {
@@ -253,8 +329,8 @@ struct EngineCatalogDiscoveryTests {
         #expect(EngineProductSlot.allCases.filter {
             $0.estimatedResidentBytes(installBytes: 1 << 30, physicalMemory: 64 << 30) != nil
         } == [.inkling2Mini])
-        // Only this slot has a floor of the engine's own.
-        #expect(EngineProductSlot.allCases.filter { $0.minimumPhysicalMemory != nil } == [.inkling2Mini])
+        // Only these slots have a floor of the engine's own.
+        #expect(EngineProductSlot.allCases.filter { $0.minimumPhysicalMemory != nil } == [.inkling2Mini, .qwen4])
         #expect(EngineProductSlot.inkling2Mini.memoryFloorReason(physicalMemory: 32 << 30) == nil)
         #expect(EngineProductSlot.deep.memoryFloorReason(physicalMemory: 8 << 30) == nil)
     }

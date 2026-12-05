@@ -10,6 +10,8 @@ public enum ModelImportError: Error, Sendable, Hashable, LocalizedError {
     /// A different file already has the product name; it is left untouched
     /// (it may be the person's own build). `existing` is for Show in Finder.
     case nameTaken(existing: URL)
+    /// One of the product files, but of a model this Mac does not offer.
+    case notOfferedHere(model: String, reason: String)
     case file(String)
 
     /// The file to reveal in Finder for this error, if any.
@@ -23,12 +25,14 @@ public enum ModelImportError: Error, Sendable, Hashable, LocalizedError {
         case .unreadable(let message): "The file could not be read: \(message)"
         case .notGGUF: "This is not a GGUF model file."
         case .notAProductModel:
-            "This file is not one of the models Mference offers. Add the exact Quick or Deep file."
+            "This file is not one of the models Mference offers. Add the exact file a model's row in "
+                + "Settings > Models downloads (either part, for a model in two parts)."
         case .insufficientDisk(let needed, let available):
             "Not enough free space: \(DownloadError.gigabytes(needed)) needed, \(DownloadError.gigabytes(available)) free."
         case .nameTaken(let existing):
             "Another file already uses this name in \(existing.deletingLastPathComponent().path). "
                 + "It was left as it is; move or rename it, then add the model again."
+        case .notOfferedHere(let model, let reason): "\(model) is not offered on this Mac. \(reason)"
         case .file(let message): "The file could not be added: \(message)"
         }
     }
@@ -37,7 +41,8 @@ public enum ModelImportError: Error, Sendable, Hashable, LocalizedError {
 /// Adds a model file the person picked ("Add a model file" in the library).
 ///
 /// The file must be a GGUF whose size and SHA-256 match one of the pinned
-/// product files (Quick or Deep), so the engine never sees a file Mference
+/// product files (a GGUF model's file, or another part of a split one such as
+/// Qwen4's), so the engine never sees a file Mference
 /// did not validate. It is copied into the destination (the app passes
 /// `~/llm-models/gguf`; tests pass a temporary directory) under the product
 /// file name: first to a temporary name in that directory, where the copy
@@ -49,13 +54,18 @@ public enum ModelImportError: Error, Sendable, Hashable, LocalizedError {
 public struct ModelFileImporter: Sendable {
     public let destination: URL
     public let sources: [DownloadSource]
+    /// Why a model is not offered on this Mac, nil when it is: its file is
+    /// then refused before it is copied.
+    private let notOffered: @Sendable (AppModel) -> String?
     private let availableBytes: @Sendable (URL) -> UInt64?
 
     public init(destination: URL,
                 sources: [DownloadSource] = Array(DownloadSource.product.values),
+                notOffered: @escaping @Sendable (AppModel) -> String? = { _ in nil },
                 availableBytes: @escaping @Sendable (URL) -> UInt64? = DownloadManager.availableCapacity) {
         self.destination = destination
         self.sources = sources
+        self.notOffered = notOffered
         self.availableBytes = availableBytes
     }
 
@@ -75,8 +85,12 @@ public struct ModelFileImporter: Sendable {
     func run(_ url: URL) throws -> AppModel {
         let size = try Self.size(of: url)
         guard try Self.hasGGUFMagic(url) else { throw ModelImportError.notGGUF }
-        let candidates = sources.filter { $0.sizeBytes == size }
-        guard !candidates.isEmpty else { throw ModelImportError.notAProductModel }
+        let sized = Self.files(of: sources).filter { $0.sizeBytes == size }
+        guard let first = sized.first else { throw ModelImportError.notAProductModel }
+        let candidates = sized.filter { notOffered($0.model) == nil }
+        if candidates.isEmpty, let reason = notOffered(first.model) {
+            throw ModelImportError.notOfferedHere(model: first.model.name, reason: reason)
+        }
 
         let manager = FileManager.default
         do {
@@ -108,7 +122,7 @@ public struct ModelFileImporter: Sendable {
             throw ModelImportError.notAProductModel
         }
 
-        let final = destination.appending(path: source.fileName)
+        let final = destination.appending(path: source.localFileName)
         if manager.fileExists(atPath: final.path) {
             // Already there and identical: nothing to publish.
             if (try? Self.size(of: final)) == size, (try? Self.sha256(of: final, length: size)) == digest {
@@ -124,6 +138,26 @@ public struct ModelFileImporter: Sendable {
             throw ModelImportError.file(String(cString: strerror(errno)))
         }
         return source.model
+    }
+
+    /// One pinned file a person may add: a product model's main file or
+    /// another part of a split one (Qwen4), each under its saved name.
+    struct PinnedFile {
+        let model: AppModel
+        let localFileName: String
+        let sizeBytes: UInt64
+        let sha256: String
+    }
+
+    static func files(of sources: [DownloadSource]) -> [PinnedFile] {
+        sources.flatMap { source in
+            [PinnedFile(model: source.model, localFileName: source.localFileName, sizeBytes: source.sizeBytes,
+                        sha256: source.sha256)]
+                + source.parts.map {
+                    PinnedFile(model: source.model, localFileName: $0.localFileName, sizeBytes: $0.sizeBytes,
+                               sha256: $0.sha256)
+                }
+        }
     }
 
     // MARK: Files

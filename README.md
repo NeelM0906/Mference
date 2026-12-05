@@ -115,19 +115,20 @@ tokens per step (MTP) and check them, so they answer faster.
 | [Qwen3.8-27B GSQ-RCO](https://huggingface.co/ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF) IQ3_S | 12.1 GB | 85 / 17 | 3.1 GB + 12.1 GB mapped |
 | [Ternary Bonsai 2.5 27B](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) Q2_0 | 7.9 GB | 95 / 22 | 3.2 GB + 7.9 GB mapped |
 
-**Streamed mixture-of-experts.** Large models that keep only their shared
-weights in memory and read the experts each token needs from the SSD.
+**Mixture-of-experts.** Large models that use a few billion parameters per
+token. Maple reads the experts each token needs from the SSD; Qwen 4 and
+MiniCPM5 15B run through llama.cpp.
 
 | Model | On disk | Prefill / decode (tok/s) | Peak memory |
 | --- | ---: | --- | ---: |
-| [Qwen 3.6 35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) | 19.6 GB | 258 / 29 | 8.3 GB |
+| [Qwen 4 35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) UD-IQ3_S with MTP, 32 GB Macs and up | 29.8 GB | not yet measured | not yet measured |
+| [MiniCPM5 15B-A2.5B](https://huggingface.co/bartowski/MiniCPM5-15B-A2.5B-GGUF) Q4_K_M | 9.8 GB | not yet measured | not yet measured |
 | [Maple Preview](https://huggingface.co/deepgrove/maple-preview-2bit-mlx) 20B-A1B | 6.6 GB | 44 / 33 | 0.7 GB |
 | [Inkling 2 Mini](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) UD-Q4_K_XL (looped), 32 GB Macs and up | 17.7 GB | 229 / 26 | 14.4 GB |
 
-Qwen 3.6 also runs in about 1.5 GB with a smaller expert cache. Inkling 2 Mini
-is the exception to streaming: on 32 to 47 GB Macs it keeps the experts of its
-looped core in memory and reads the rest ahead of use, and from 48 GB it keeps
-every layer.
+Qwen 4 replaced Qwen 3.6 in the app in 0.2.4. Inkling 2 Mini keeps the experts
+of its looped core in memory on 32 to 47 GB Macs and reads the rest ahead of
+use, and from 48 GB it keeps every layer.
 
 ## Get started
 
@@ -166,14 +167,15 @@ takes about six minutes on an M1 Max, with little output for long stretches;
 it has not hung. Later builds reuse that work and are much faster.
 
 On first run the app helps you pick a model, and every model installs from
-inside the app, in Settings > Models: Qwen3.5-4B, Qwen3.8-27B and Bonsai
-download into `~/llm-models/gguf/`, and Mference's installer puts the other
-five into `~/llm-models`. Installs can be paused and continued later. The same
-five also install from the terminal, and the app finds them on its own:
+inside the app, in Settings > Models: Qwen3.5-4B, Qwen3.8-27B, Bonsai,
+MiniCPM5 15B and Qwen 4 download into `~/llm-models/gguf/`, and Mference's
+installer puts the other four into `~/llm-models`. Installs can be paused and
+continued later. The same four also install from the terminal, and the app
+finds them on its own:
 
 ```sh
-swift run -c release MferenceRepack --model qwen36 --output ~/llm-models/qwen36.gturbo
-# or --model minicpm5 / minicpm5-1b / maple / inkling2mini; resume an interrupted install with --resume
+swift run -c release MferenceRepack --model maple --output ~/llm-models/maple.gturbo
+# or --model minicpm5 / minicpm5-1b / inkling2mini; resume an interrupted install with --resume
 ```
 
 ## For developers

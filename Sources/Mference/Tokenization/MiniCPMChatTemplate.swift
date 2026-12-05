@@ -18,7 +18,8 @@ import Foundation
 ///    does, followed by every call in order. `has_tool_sep` is never defined,
 ///    so `not has_tool_sep` is always true.
 /// 2. **An assistant turn without a think block is re-rendered with an empty
-///    one** (`<think>\n\n</think>\n\n`); an inline `<think>…</think>` becomes
+///    one** (`<think>\n\n</think>\n\n`); a `reasoning_content` string, or else
+///    an inline `<think>…</think>`, becomes
 ///    `<think>\n{reasoning}\n</think>\n\n{content}` with `\n`-stripping on both
 ///    parts; a `<think>` with no closing tag is rendered verbatim.
 /// 3. **Consecutive tool results share one `user` turn**, each wrapped in
@@ -107,7 +108,8 @@ extension MFTokenizer {
                 }
             case .assistant:
                 s += try Self.miniCPMAssistantTurn(
-                    content: content, calls: message.toolCalls, variant: variant,
+                    content: content, reasoningContent: message.reasoningContent,
+                    calls: message.toolCalls, variant: variant,
                     afterLastQuery: index > lastQueryIndex)
             case .tool:
                 let previousIsTool = index > 0 && messages[index - 1].role == .tool
@@ -147,12 +149,17 @@ extension MFTokenizer {
     }
 
     private static func miniCPMAssistantTurn(content raw: String,
+                                             reasoningContent: String?,
                                              calls: [HistoricalToolCall],
                                              variant: MiniCPMTemplateVariant,
                                              afterLastQuery: Bool) throws -> String {
         var content = raw
         var reasoning = ""
-        if let close = content.range(of: "</think>") {
+        if let reasoningContent {
+            // `message.reasoning_content is string` wins, and the content is
+            // then taken as it is: no inline <think> is split out of it.
+            reasoning = reasoningContent
+        } else if let close = content.range(of: "</think>") {
             // reasoning = content.split('</think>')[0].rstrip('\n').split('<think>')[-1].lstrip('\n')
             var head = String(content[..<close.lowerBound])
             head = pythonRstripNewlines(head)

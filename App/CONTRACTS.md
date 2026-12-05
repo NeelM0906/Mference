@@ -164,3 +164,40 @@ experts; the default) or by family, from `ModelPickerGrouping` in
 `group == .recommended` now draws a Recommended tag on Quick and Deep inside
 their picker section. `AppModel.isPreview` is Maple only, and Inkling 2 Mini's
 `detail` is "Looped MoE" (it was "Mini").
+
+## AppModel: MiniCPM5 15B-A2.5B (2026-12-04)
+
+`AppModel.minicpm5_15b` (`minicpm5-15b-a2.5b-q4_k_m`,
+`EngineProductSlot.minicpm5_15b`): OpenBMB's MiniCPM5 15B-A2.5B mixture of
+experts, bartowski's imatrix Q4_K_M run by llama.cpp (`minicpm5_moe`), in the
+"Also on this Mac" group and the picker's Mixture of experts and MiniCPM
+sections. No gate of its own: it is fully resident, so `MemoryFit` offers it
+where the file and its KV fit (16 GB and up), downloaded from
+`DownloadSource.minicpm5_15b`. Text only, no MTP head; the thinking switch
+applies (its template reads `enable_thinking`).
+
+## AppModel: Qwen 4 replaces Qwen 3.6 (2026-12-04)
+
+`AppModel.qwen4` (`qwen4-35b-a3b`, `EngineProductSlot.qwen4`): Unsloth's
+UD-IQ3_S of Qwen4 35B-A3B, run by llama.cpp with MTP, in the "Also on this
+Mac" group and the picker's Mixture of experts and Qwen sections, offered on
+Macs with 32 GB or more. `DownloadSource.qwen4` downloads both parts of the
+split GGUF (`DownloadSource.parts`): part 2 first, then part 1, the file the
+engine lists the model by. `AppModel.qwen36` is removed, with its native
+install: a chat or default that named it opens on Quick, and an existing
+`qwen36.gturbo` is left on disk, unlisted by the app. The engine and
+`MferenceServer --library` still serve the `qwen36` slot.
+
+Every switch over `AppModel` handles `.qwen4` and has no `.qwen36` case;
+`AppModel(rawValue: "qwen36")` is `nil`. A picker row for a missing model
+that Settings > Models does not offer on this Mac (below its memory floor, or
+too large for its memory: `MemoryFit.missingModelReason`) gives the memory
+reason; otherwise it says
+where the model comes from: "Download it in Settings > Models" for a model in
+`DownloadSource.product`, "Install it in Settings > Models" for one in
+`NativeInstallSource.product`. With only part 1 of Qwen 4 on disk, the
+engine's "incomplete split GGUF" reason reads instead that one of its two
+files is missing and to download it in Settings > Models. "Add a model
+file" accepts either part of Qwen 4 and saves it under its own name, and
+refuses before copying the file of a model this Mac does not offer
+(`ModelImportError.notOfferedHere`).

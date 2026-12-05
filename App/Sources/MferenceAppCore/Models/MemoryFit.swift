@@ -41,10 +41,22 @@ public struct MemoryFit: Sendable, Hashable {
         EngineService.memoryGateReason(model, physicalMemory: physicalMemory)
     }
 
+    /// What a row says for a model too large for this Mac's memory.
+    public static let tooLargeReason = "Needs more memory than this Mac has."
+
+    /// Why Settings > Models does not offer a model that is not on this Mac:
+    /// its memory floor, or its download or install too large for this
+    /// Mac's memory (the row is then hidden). nil when it is offered.
+    public func missingModelReason(_ model: AppModel) -> String? {
+        if let reason = notOfferedReason(model) { return reason }
+        guard let size = DownloadSource.product[model]?.totalBytes
+                ?? NativeInstallSource.product[model]?.installedBytes else { return nil }
+        return verdict(for: model, sizeBytes: size) == .tooLarge ? Self.tooLargeReason : nil
+    }
+
     /// The share of the install that stays resident, and the headroom for
     /// KV cache and runtime, for the models the runtime does not size itself.
-    /// Qwen 3.6 streams its routed experts from the SSD, so most of its
-    /// install is not resident. Inkling 2 Mini's figure comes from the
+    /// Inkling 2 Mini's figure comes from the
     /// runtime (`EngineService.runtimeResidentEstimate`, following its expert
     /// residency plan); its row here is only a fallback.
     static func profile(_ model: AppModel) -> (residentShare: Double, headroom: UInt64) {
@@ -53,7 +65,13 @@ public struct MemoryFit: Sendable, Hashable {
         case .deep: (1.0, 2_560 << 20)
         case .bonsai27b: (1.0, 2_560 << 20)
         case .inkling2Mini: (1.0, 2_048 << 20)
-        case .qwen36: (0.3, 2_048 << 20)
+        // Part 1 of the two-part GGUF (the trunk and the MTP head, 61% of
+        // the install) stays resident; part 2 holds only the per-layer token
+        // embeddings, read a row per token.
+        case .qwen4: (0.62, 2_560 << 20)
+        // Fully resident; 28 layers with 2 KV heads of 128, about 0.9 GB of
+        // KV at 32K, plus llama.cpp's compute buffers.
+        case .minicpm5_15b: (1.0, 1_536 << 20)
         case .minicpm5: (1.0, 1_024 << 20)
         // Fully resident like the 2B; 24 layers of the same KV width, so a
         // little over half the 2B's KV at the same context.

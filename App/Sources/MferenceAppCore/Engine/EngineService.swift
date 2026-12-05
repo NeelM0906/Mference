@@ -75,7 +75,7 @@ public actor EngineService: EngineServicing {
 
     /// Deep and Bonsai need more than 16 GB of memory (L4), and a model with an engine
     /// memory floor needs that much (`EngineProductSlot.minimumPhysicalMemory`:
-    /// Inkling 2 Mini, 32 GB); the reason when `model` may not run on a Mac
+    /// Inkling 2 Mini and Qwen 4, 32 GB); the reason when `model` may not run on a Mac
     /// with `physicalMemory`, else nil.
     public static func memoryGateReason(_ model: AppModel, physicalMemory: UInt64) -> String? {
         if (model == .deep || model == .bonsai27b) && physicalMemory <= 16 << 30 { return "Needs a Mac with more than 16 GB of memory." }
@@ -92,13 +92,23 @@ public actor EngineService: EngineServicing {
     }
 
     /// What a picker row says when `model` is not installed and the catalog
-    /// gives no reason: the native models install from Settings > Models
-    /// (`NativeInstallManager`), so the row says where.
+    /// gives no reason: GGUF models download and native models install from
+    /// Settings > Models (`DownloadManager`, `NativeInstallManager`), so the
+    /// row says where.
     static func notInstalledReason(_ model: AppModel) -> String {
-        switch model {
-        case .inkling2Mini, .qwen36, .minicpm5, .minicpm5_1b, .maple: "Not installed. Install it in Settings > Models."
-        default: "Not installed on this Mac."
-        }
+        if DownloadSource.product[model] != nil { return "Not installed. Download it in Settings > Models." }
+        if NativeInstallSource.product[model] != nil { return "Not installed. Install it in Settings > Models." }
+        return "Not installed on this Mac."
+    }
+
+    /// The catalog's reason for skipping `model`, in the picker's words where
+    /// the person can fix it: a split GGUF with a part missing (part 1 alone)
+    /// downloads from Settings > Models, which fetches only the parts not
+    /// already in place. Any other reason passes through unchanged.
+    static func unavailableReason(_ engineReason: String, for model: AppModel) -> String {
+        guard engineReason.hasPrefix("incomplete split GGUF") else { return engineReason }
+        let files = (DownloadSource.product[model]?.parts.count ?? 0) + 1
+        return "One of its \(files == 2 ? "two " : "")files is missing. Download it in Settings > Models."
     }
 
     // MARK: Catalog
@@ -135,7 +145,12 @@ public actor EngineService: EngineServicing {
                         physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> [ModelOption] {
         AppModel.engineModels.map { model in
             guard let descriptor = catalog.descriptor(for: model.modelID) else {
-                let reason = catalog.unavailableReason(for: model.modelID) ?? notInstalledReason(model)
+                // Where Settings > Models does not offer it (below its floor,
+                // or too large for this Mac), the memory reason comes first,
+                // not a pointer to a row that is not there.
+                let reason = MemoryFit(physicalMemory: physicalMemory).missingModelReason(model)
+                    ?? catalog.unavailableReason(for: model.modelID).map { unavailableReason($0, for: model) }
+                    ?? notInstalledReason(model)
                 return ModelOption(model: model, availability: .notInstalled(reason: reason))
             }
             if let reason = memoryGateReason(model, physicalMemory: physicalMemory) {

@@ -43,7 +43,7 @@ also use the MIT license; see [`LICENSE-MLX`](LICENSE-MLX).
 ## ggml (llama.cpp)
 
 The `LlamaCpp` target (`Sources/LlamaCpp`) vendors source files of llama.cpp
-at commit `b1b770d90d94cad9e9ea5b993bdbc383a522fb28`, byte-identical to upstream and relocated only (public
+at commit `74e7f44650e264c311e777cd894e24f9847dc050`, byte-identical to upstream and relocated only (public
 headers gathered into `include/`): ggml's core, CPU (Apple arm64) and Metal
 backends with the Metal kernel sources, libllama, and the part of `common/`
 that speculative decoding links against. `Sources/LlamaCpp/vendoring/vendor.sh`
@@ -130,9 +130,9 @@ is the vendor's template from that revision, unchanged; no reference code was
 imported.
 
 GGUF models run through the `LlamaCpp` target are not installed by
-`MferenceRepack`; they are single files read in place. Three are product
+`MferenceRepack`; they are single files read in place. Four are product
 models, checked against the Hugging Face LFS object ids (SHA-256) on
-2026-11-18 (Bonsai on 2026-11-25):
+2026-11-18 (Bonsai on 2026-11-25, MiniCPM5 15B on 2026-12-04):
 
 - Quick: `Qwen3.5-4B-UD-Q4_K_XL.gguf` from revision
   `e87f176479d0855a907a41277aca2f8ee7a09523` of
@@ -156,6 +156,18 @@ models, checked against the Hugging Face LFS object ids (SHA-256) on
   model card declares `license: apache-2.0` (with a `NOTICE.txt` on the
   provenance of its draft head), PrismML's ternary model built from Alibaba's
   [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B).
+- MiniCPM5 15B: `MiniCPM5-15B-A2.5B-Q4_K_M.gguf` from revision
+  `8af4eab0f09d09d81cfcaaa5b6e6b85be3ee128a` of
+  [`bartowski/MiniCPM5-15B-A2.5B-GGUF`](https://huggingface.co/bartowski/MiniCPM5-15B-A2.5B-GGUF),
+  9,775,936,800 bytes, SHA-256
+  `ccf8adba767a0a9ab9314379fb6f0d73ccb099e65491879b9f7386a7f6100b27`. Its
+  model card declares `license: apache-2.0`, an imatrix quantization of
+  OpenBMB's [MiniCPM5-15B-A2.5B](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B).
+  Its chat-template test fixture
+  (`Tests/MferenceEngine/MiniCPM5MoETemplateFixture.swift`) is the vendor's
+  `chat_template.jinja` from revision
+  `7fb38b9e63b56bf2bf9558a961bccca65fc2d2b6` of `openbmb/MiniCPM5-15B-A2.5B`,
+  unchanged.
 
 Each has an optional vision projector, downloaded only when the person adds
 image understanding, read by llama.cpp's `mtmd` from the same revision of the
@@ -202,6 +214,18 @@ template stored in the `tokenizer.chat_template` metadata of
 whose model card declares `license: apache-2.0`, together with that template's
 renders by llama.cpp at commit `b1b770d90d94cad9e9ea5b993bdbc383a522fb28`.
 Model weights are not bundled with Mference.
+
+## Qwen4 GGUF chat template test fixture
+
+`Tests/MferenceEngine/Qwen4TemplateFixtures.swift` embeds the chat template
+stored in the `tokenizer.chat_template` metadata of
+`UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf`, revision
+`baa46a43ed24a6d0a8f058087cab2cae7f4e84cd` of
+[`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF),
+whose model card declares `license: apache-2.0`, together with that template's
+renders by Hugging Face transformers' template compiler
+(`Scripts/qwen4_template_oracle.py`). Model weights are not bundled with
+Mference.
 
 ## Swift-Qwen template test fixture
 
@@ -261,7 +285,7 @@ the local Jinja snapshot records its revision and patch in
 | Package | Version | License in locked checkout |
 | --- | --- | --- |
 | [swift-transformers](https://github.com/huggingface/swift-transformers) | 1.3.3 | Apache-2.0 |
-| [swift-jinja](https://github.com/huggingface/swift-jinja) | Local 2.5.1 snapshot with whitespace and null-rendering fixes | [Apache-2.0](Vendor/swift-jinja/LICENSE) |
+| [swift-jinja](https://github.com/huggingface/swift-jinja) | Local 2.5.1 snapshot with whitespace, null-rendering and keyword-name fixes | [Apache-2.0](Vendor/swift-jinja/LICENSE) |
 | [swift-huggingface](https://github.com/huggingface/swift-huggingface) | 0.9.0 | Apache-2.0 |
 | [EventSource](https://github.com/mattt/EventSource) | 1.4.1 | MIT |
 | [swift-nio](https://github.com/apple/swift-nio) | 2.99.0 | Apache-2.0; upstream NOTICE applies |

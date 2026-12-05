@@ -36,7 +36,7 @@ public struct ModelPickerRow: Sendable, Hashable, Identifiable {
         case .needsMoreMemory:
             switch model {
             case .deep, .bonsai27b: "Needs more than 16 GB"
-            case .inkling2Mini: "Needs 32 GB or more"
+            case .inkling2Mini, .qwen4: "Needs 32 GB or more"
             default: "Needs more memory"
             }
         }

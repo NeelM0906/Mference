@@ -23,7 +23,7 @@ func eventually(_ condition: () -> Bool) async -> Bool {
     }
 
     @Test func libraryEntriesCarryValuesOnly() async throws {
-        let services = AppServices.preview(installed: [.quick, .qwen36])
+        let services = AppServices.preview(installed: [.quick, .maple])
         let library = Self.library(services)
         await library.refresh()
         let model = LiveModelLibraryModel(library: library, settings: services.settings,
@@ -60,10 +60,10 @@ func eventually(_ condition: () -> Bool) async -> Bool {
     /// found but skipped, with its reason) is not offered, so Settings shows
     /// no Download button for it; the chat picker keeps the engine's reason.
     @Test func aRowThatCannotBeFetchedIsNotOffered() {
-        let row = ModelLibraryRow(model: .qwen36, state: .notInstalled(reason: "not runnable (qwen36): arch mismatch"),
+        let row = ModelLibraryRow(model: .minicpm5, state: .notInstalled(reason: "not runnable (minicpm5): arch mismatch"),
                                   sizeBytes: 0, isDefault: false, fit: .fits)
         let entry = LiveModelLibraryModel.entry(row)
-        #expect(entry.fit == .tooLarge("not runnable (qwen36): arch mismatch"))
+        #expect(entry.fit == .tooLarge("not runnable (minicpm5): arch mismatch"))
         #expect(!entry.isOffered(on: MachineSummary(chipName: "", physicalMemoryBytes: 32 << 30, freeDiskBytes: nil)))
         // A model the app can fetch stays offered.
         let maple = ModelLibraryRow(model: .maple, state: .downloadable, sizeBytes: 6, isDefault: false, fit: .fits)
@@ -121,10 +121,10 @@ func eventually(_ condition: () -> Bool) async -> Bool {
     }
 
     /// A row with a "Download…" button (an offered, not-installed entry) must
-    /// start something when the person approves it. The five native models
+    /// start something when the person approves it. The four native models
     /// have no `DownloadSource`, so this holds for them only once the app can
     /// install them, or once their rows stop offering a download.
-    @Test(arguments: [AppModel.qwen36, .minicpm5, .minicpm5_1b, .maple, .inkling2Mini])
+    @Test(arguments: [AppModel.minicpm5, .minicpm5_1b, .maple, .inkling2Mini])
     func approvingAnOfferedDownloadStartsIt(_ native: AppModel) async throws {
         let services = AppServices.preview(installed: [.quick])
         let library = Self.library(services)
