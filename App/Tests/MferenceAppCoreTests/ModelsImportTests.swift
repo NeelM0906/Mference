@@ -109,6 +109,17 @@ import Testing
         #expect(Self.visibleFiles(destination).isEmpty)
     }
 
+    /// The refusal names every model whose file can be added, not only
+    /// Quick and Deep, and says either part of a split file will do.
+    @Test func theRefusalNamesEveryModelWhoseFileCanBeAdded() throws {
+        let message = try #require(ModelImportError.notAProductModel.errorDescription)
+        for name in ["Quick", "Deep", "Bonsai 2.5", "MiniCPM5 15B", "Qwen 4"] {
+            #expect(message.contains(name), "\(name)")
+        }
+        #expect(message.contains("either of its two parts"))
+        #expect(!message.contains("Quick or Deep file"))
+    }
+
     @Test func identicalFileInPlaceIsLeftAlone() async throws {
         let (data, source) = Self.fixture()
         let picked = temporaryDirectory()

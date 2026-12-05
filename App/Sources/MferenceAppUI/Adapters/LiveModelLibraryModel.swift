@@ -103,8 +103,9 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         library.discardDownload(model)
     }
 
-    /// "Add a model file": validates the GGUF against the pinned Quick and
-    /// Deep files, copies it into ~/llm-models/gguf (atomic rename; the
+    /// "Add a model file": validates the GGUF against the pinned files of
+    /// every model the app downloads (either part of a split one such as
+    /// Qwen 4's), copies it into ~/llm-models/gguf (atomic rename; the
     /// original stays where it is) and refreshes the catalog.
     public func addModelFile(at url: URL) async throws {
         let scoped = url.startAccessingSecurityScopedResource()

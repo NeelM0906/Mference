@@ -187,3 +187,12 @@ engine lists the model by. `AppModel.qwen36` is removed, with its native
 install: a chat or default that named it opens on Quick, and an existing
 `qwen36.gturbo` is left on disk, unlisted by the app. The engine and
 `MferenceServer --library` still serve the `qwen36` slot.
+
+Every switch over `AppModel` handles `.qwen4` and has no `.qwen36` case;
+`AppModel(rawValue: "qwen36")` is `nil`. A picker row for a missing model
+says where it comes from: "Download it in Settings > Models" for a model in
+`DownloadSource.product`, "Install it in Settings > Models" for one in
+`NativeInstallSource.product`. With only part 1 of Qwen 4 on disk, the
+engine's "incomplete split GGUF" reason reads instead that one of its two
+files is missing and the download finishes in Settings > Models. "Add a model
+file" accepts either part of Qwen 4 and saves it under its own name.

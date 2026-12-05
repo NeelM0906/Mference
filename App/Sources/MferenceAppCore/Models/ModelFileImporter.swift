@@ -23,7 +23,8 @@ public enum ModelImportError: Error, Sendable, Hashable, LocalizedError {
         case .unreadable(let message): "The file could not be read: \(message)"
         case .notGGUF: "This is not a GGUF model file."
         case .notAProductModel:
-            "This file is not one of the models Mference offers. Add the exact Quick or Deep file."
+            "This file is not one of the models Mference offers. Add the exact file Settings > Models "
+                + "downloads for Quick, Deep, Bonsai 2.5, MiniCPM5 15B or Qwen 4 (either of its two parts)."
         case .insufficientDisk(let needed, let available):
             "Not enough free space: \(DownloadError.gigabytes(needed)) needed, \(DownloadError.gigabytes(available)) free."
         case .nameTaken(let existing):

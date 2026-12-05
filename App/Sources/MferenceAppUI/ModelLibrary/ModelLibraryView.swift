@@ -211,13 +211,13 @@ public struct ModelLibraryView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             Button("Add a model file") { importing = true }
                 .buttonStyle(.mfSecondary)
-                .help("Add a GGUF model file from this Mac.")
+                .help("Add a model file you already have: Quick, Deep, Bonsai 2.5, MiniCPM5 15B, or either part of Qwen 4.")
             browseMenu
         }
     }
 
-    /// Only Quick and Deep download in this version (Deep from Settings >
-    /// Models); browsing other models comes later.
+    /// Every offered model downloads or installs from its own row; browsing
+    /// models beyond those comes later.
     private var browseMenu: some View {
         HStack(spacing: MFSpacing.s) {
             Button("Browse models") {}

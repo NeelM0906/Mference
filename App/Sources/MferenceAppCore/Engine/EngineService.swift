@@ -92,13 +92,23 @@ public actor EngineService: EngineServicing {
     }
 
     /// What a picker row says when `model` is not installed and the catalog
-    /// gives no reason: the native models install from Settings > Models
-    /// (`NativeInstallManager`), so the row says where.
+    /// gives no reason: GGUF models download and native models install from
+    /// Settings > Models (`DownloadManager`, `NativeInstallManager`), so the
+    /// row says where.
     static func notInstalledReason(_ model: AppModel) -> String {
-        switch model {
-        case .inkling2Mini, .minicpm5, .minicpm5_1b, .maple: "Not installed. Install it in Settings > Models."
-        default: "Not installed on this Mac."
-        }
+        if DownloadSource.product[model] != nil { return "Not installed. Download it in Settings > Models." }
+        if NativeInstallSource.product[model] != nil { return "Not installed. Install it in Settings > Models." }
+        return "Not installed on this Mac."
+    }
+
+    /// The catalog's reason for skipping `model`, in the picker's words where
+    /// the person can fix it: a split GGUF with a part missing (part 1 alone)
+    /// finishes downloading in Settings > Models, which fetches only the
+    /// missing part. Any other reason passes through unchanged.
+    static func unavailableReason(_ engineReason: String, for model: AppModel) -> String {
+        guard engineReason.hasPrefix("incomplete split GGUF") else { return engineReason }
+        let files = (DownloadSource.product[model]?.parts.count ?? 0) + 1
+        return "One of its \(files == 2 ? "two " : "")files is missing. Finish the download in Settings > Models."
     }
 
     // MARK: Catalog
@@ -135,7 +145,8 @@ public actor EngineService: EngineServicing {
                         physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> [ModelOption] {
         AppModel.engineModels.map { model in
             guard let descriptor = catalog.descriptor(for: model.modelID) else {
-                let reason = catalog.unavailableReason(for: model.modelID) ?? notInstalledReason(model)
+                let reason = catalog.unavailableReason(for: model.modelID).map { unavailableReason($0, for: model) }
+                    ?? notInstalledReason(model)
                 return ModelOption(model: model, availability: .notInstalled(reason: reason))
             }
             if let reason = memoryGateReason(model, physicalMemory: physicalMemory) {

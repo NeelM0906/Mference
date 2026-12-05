@@ -58,7 +58,7 @@ import Testing
         #expect(EngineCatalogDiscovery.productGGUFFiles[source.localFileName] == .qwen4)
         #expect(DownloadSource.imageUnderstanding[.qwen4] == nil)
         #expect(NativeInstallSource.product[.qwen4] == nil)
-        #expect(EngineService.notInstalledReason(.qwen4) == "Not installed on this Mac.")
+        #expect(EngineService.notInstalledReason(.qwen4) == "Not installed. Download it in Settings > Models.")
         // Qwen 3.6 is gone from the app: no model, no install, no download.
         #expect(AppModel(rawValue: "qwen36") == nil)
         #expect(AppModel(modelID: "qwen3.6-35b-a3b") == nil)
@@ -75,12 +75,39 @@ import Testing
         #expect(library.downloadSource(for: .qwen4) == DownloadSource.qwen4)
     }
 
+    /// The picker says where each missing model comes from: a download or a
+    /// native install in Settings > Models. Only a model with neither says
+    /// plainly that it is not on this Mac.
+    @Test func thePickerSaysWhereAMissingModelComesFrom() {
+        for model in AppModel.engineModels {
+            let reason = EngineService.notInstalledReason(model)
+            if DownloadSource.product[model] != nil {
+                #expect(reason == "Not installed. Download it in Settings > Models.", "\(model)")
+            } else if NativeInstallSource.product[model] != nil {
+                #expect(reason == "Not installed. Install it in Settings > Models.", "\(model)")
+            } else {
+                #expect(reason == "Not installed on this Mac.", "\(model)")
+            }
+        }
+    }
+
+    /// Part 1 alone: the engine skips the model with its own wording, and the
+    /// picker says instead that a file is missing and where to finish it.
+    @Test func withOnlyPartOneThePickerSaysToFinishTheDownload() throws {
+        let engineReason = "incomplete split GGUF: Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf is missing"
+        let reason = EngineService.unavailableReason(engineReason, for: .qwen4)
+        #expect(reason == "One of its two files is missing. Finish the download in Settings > Models.")
+        #expect(!reason.contains("GGUF"))
+        // Any other engine reason passes through unchanged.
+        #expect(EngineService.unavailableReason("arch mismatch", for: .qwen4) == "arch mismatch")
+    }
+
     @Test @MainActor func theLibraryShowsItInstalledOrPlainlyMissing() async {
         let settings = AppSettings(store: InMemorySettingsStore())
         let missing = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick]), downloads: nil,
                                    settings: settings, memoryFit: MemoryFit(physicalMemory: 32 << 30))
         await missing.refresh()
-        #expect(missing.row(for: .qwen4)?.state == .notInstalled(reason: "Not installed on this Mac."))
+        #expect(missing.row(for: .qwen4)?.state == .notInstalled(reason: "Not installed. Download it in Settings > Models."))
         let installed = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick, .qwen4]), downloads: nil,
                                      settings: settings, memoryFit: MemoryFit(physicalMemory: 32 << 30))
         await installed.refresh()
