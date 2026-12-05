@@ -76,19 +76,39 @@ import Testing
     }
 
     /// The picker says where each missing model comes from: a download or a
-    /// native install in Settings > Models. Only a model with neither says
-    /// plainly that it is not on this Mac.
+    /// native install in Settings > Models.
     @Test func thePickerSaysWhereAMissingModelComesFrom() {
-        for model in AppModel.engineModels {
-            let reason = EngineService.notInstalledReason(model)
-            if DownloadSource.product[model] != nil {
-                #expect(reason == "Not installed. Download it in Settings > Models.", "\(model)")
-            } else if NativeInstallSource.product[model] != nil {
-                #expect(reason == "Not installed. Install it in Settings > Models.", "\(model)")
-            } else {
-                #expect(reason == "Not installed on this Mac.", "\(model)")
-            }
+        let download = "Not installed. Download it in Settings > Models."
+        let install = "Not installed. Install it in Settings > Models."
+        let expected: [AppModel: String] = [
+            .quick: download, .deep: download, .bonsai27b: download, .minicpm5_15b: download, .qwen4: download,
+            .inkling2Mini: install, .minicpm5: install, .minicpm5_1b: install, .maple: install,
+        ]
+        #expect(Set(expected.keys) == Set(AppModel.engineModels))
+        let rows = EngineService.options(catalog: EngineCatalog(models: []), status: EngineHostStatus(),
+                                         physicalMemory: 64 << 30)
+        for (model, reason) in expected {
+            #expect(rows.first { $0.model == model }?.availability == .notInstalled(reason: reason), "\(model)")
         }
+    }
+
+    /// A Mac below a model's floor: Settings > Models does not offer it, so
+    /// the picker gives the memory reason, not a pointer to a missing row.
+    @Test func aMissingModelBelowItsFloorSaysWhyNotWhereToGetIt() {
+        let empty = EngineCatalog(models: [])
+        let at24 = EngineService.options(catalog: empty, status: EngineHostStatus(), physicalMemory: 24 << 30)
+        for model: AppModel in [.qwen4, .inkling2Mini] {
+            #expect(at24.first { $0.model == model }?.availability == .notInstalled(reason: Self.reason32), "\(model)")
+        }
+        let at16 = EngineService.options(catalog: empty, status: EngineHostStatus(), physicalMemory: 16 << 30)
+        for model: AppModel in [.deep, .bonsai27b] {
+            #expect(at16.first { $0.model == model }?.availability
+                == .notInstalled(reason: "Needs a Mac with more than 16 GB of memory."), "\(model)")
+        }
+        // Above the floor the same empty catalog says where to download it.
+        #expect(EngineService.options(catalog: empty, status: EngineHostStatus(), physicalMemory: 32 << 30)
+            .first { $0.model == .qwen4 }?.availability
+            == .notInstalled(reason: "Not installed. Download it in Settings > Models."))
     }
 
     /// Part 1 alone: the engine skips the model with its own wording, and the
@@ -100,6 +120,12 @@ import Testing
         #expect(!reason.contains("GGUF"))
         // Any other engine reason passes through unchanged.
         #expect(EngineService.unavailableReason("arch mismatch", for: .qwen4) == "arch mismatch")
+        // The picker's options go through it.
+        let catalog = EngineCatalog(models: [], skipped: [EngineCatalogSkip(
+            location: URL(fileURLWithPath: "/lib/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf"),
+            reason: engineReason, modelID: EngineProductSlot.qwen4.modelID)])
+        let rows = EngineService.options(catalog: catalog, status: EngineHostStatus(), physicalMemory: 32 << 30)
+        #expect(rows.first { $0.model == .qwen4 }?.availability == .notInstalled(reason: reason))
     }
 
     @Test @MainActor func theLibraryShowsItInstalledOrPlainlyMissing() async {

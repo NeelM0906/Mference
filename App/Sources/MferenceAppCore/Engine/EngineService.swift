@@ -145,7 +145,11 @@ public actor EngineService: EngineServicing {
                         physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> [ModelOption] {
         AppModel.engineModels.map { model in
             guard let descriptor = catalog.descriptor(for: model.modelID) else {
-                let reason = catalog.unavailableReason(for: model.modelID).map { unavailableReason($0, for: model) }
+                // Below the model's floor Settings > Models does not offer it,
+                // so the memory reason comes first, not a pointer to a row
+                // that is not there.
+                let reason = memoryGateReason(model, physicalMemory: physicalMemory)
+                    ?? catalog.unavailableReason(for: model.modelID).map { unavailableReason($0, for: model) }
                     ?? notInstalledReason(model)
                 return ModelOption(model: model, availability: .notInstalled(reason: reason))
             }

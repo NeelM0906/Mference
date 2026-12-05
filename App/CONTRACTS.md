@@ -190,7 +190,8 @@ install: a chat or default that named it opens on Quick, and an existing
 
 Every switch over `AppModel` handles `.qwen4` and has no `.qwen36` case;
 `AppModel(rawValue: "qwen36")` is `nil`. A picker row for a missing model
-says where it comes from: "Download it in Settings > Models" for a model in
+on a Mac below its memory floor gives the memory reason; otherwise it says
+where the model comes from: "Download it in Settings > Models" for a model in
 `DownloadSource.product`, "Install it in Settings > Models" for one in
 `NativeInstallSource.product`. With only part 1 of Qwen 4 on disk, the
 engine's "incomplete split GGUF" reason reads instead that one of its two
