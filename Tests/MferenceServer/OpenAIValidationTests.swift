@@ -2,7 +2,6 @@ import Foundation
 import Testing
 @testable import Mference
 @testable import MferenceServerCore
-import MferenceEngine
 
 @Suite("OpenAI request validation")
 struct OpenAIValidationTests {
@@ -130,29 +129,6 @@ struct OpenAIValidationTests {
          "chat_template_kwargs":{"enable_thinking":true},"temperature":1.0,
          "top_p":0.95,"top_k":20,"repetition_penalty":1.0\(extra)}
         """.utf8))
-    }
-
-    @Test func thinkingSwitchIsMarkedApartFromAnExplicitEffort() throws {
-        // `enable_thinking: true` alone means the template's own default
-        // effort (Qwen4's is `high`); an explicit `xhigh` names that level.
-        func validated(_ fields: String) throws -> ValidatedChatRequest {
-            let json = #"{"model":"m","messages":[{"role":"user","content":"Hi"}],"# + fields + "}"
-            let decoded = try JSONDecoder().decode(OpenAIChatRequest.self, from: Data(json.utf8))
-            return try OpenAIRequestValidator.validate(decoded, modelID: "m", acceptsReasoningEffort: true,
-                                                       qwenReasoning: true)
-        }
-        let byswitch = try validated(#""chat_template_kwargs":{"enable_thinking":true}"#)
-        #expect(byswitch.reasoningEffort == .xhigh)
-        #expect(byswitch.effortFromThinkingSwitch)
-        #expect(EngineRequest(byswitch).effortFromThinkingSwitch)
-        #expect(ValidatedChatRequest(EngineRequest(byswitch)).effortFromThinkingSwitch)
-        for fields in [#""reasoning_effort":"xhigh""#,
-                       #""reasoning_effort":"xhigh","chat_template_kwargs":{"enable_thinking":true}"#,
-                       #""chat_template_kwargs":{"enable_thinking":false}"#] {
-            let request = try validated(fields)
-            #expect(!request.effortFromThinkingSwitch, "\(fields)")
-            #expect(!EngineRequest(request).effortFromThinkingSwitch, "\(fields)")
-        }
     }
 
     @Test func capturedOpenCodeInitialRequestValidates() throws {

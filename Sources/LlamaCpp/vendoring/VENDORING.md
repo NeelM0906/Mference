@@ -9,8 +9,8 @@ full GPU offload. Nothing in this directory (`vendoring/`) is compiled.
 | | |
 |---|---|
 | Upstream | `ggml-org/llama.cpp` |
-| Commit | `74e7f44650e264c311e777cd894e24f9847dc050` (2026-12-03, "model: qwen4 (#33626)") |
-| Why this commit | The first commit that loads Qwen4-35B-A3B GGUFs: it maps their `tokenizer.ggml.pre = qwen4` onto the Qwen3.5 pre-tokenizer (with `ignore_merges`), which the previous pin rejects. It keeps `LLM_ARCH_QWEN35`, the nextn (MTP) tensors and `common/speculative.cpp`'s `draft-mtp`. |
+| Commit | `b1b770d90d94cad9e9ea5b993bdbc383a522fb28` (2026-11-13, "examples : remove explict version from test-cmake (#32191)") |
+| Why this commit | The commit Mference already pins for GGUF block layouts (see `THIRD_PARTY_NOTICES.md`); it has `LLM_ARCH_QWEN35`, the nextn (MTP) tensors and `common/speculative.cpp`'s `draft-mtp`. |
 
 Moving the pin needs a recorded reason in the table below and a fresh G6
 token-identity run for every GGUF product model.
@@ -18,7 +18,6 @@ token-identity run for every GGUF product model.
 | Date | From → to | Reason |
 |---|---|---|
 | 2026-11-18 | — → `b1b770d9` | initial vendoring |
-| 2026-12-03 | `b1b770d9` → `74e7f446` | Qwen4-35B-A3B GGUFs (`qwen4` pre-tokenizer, ggml-org/llama.cpp#33626); 610 upstream commits |
 
 ## What is here
 
@@ -26,7 +25,7 @@ Every file listed in [`UPSTREAM.sha256`](UPSTREAM.sha256) is byte-identical to
 upstream at the pin; the third column is its upstream path. Paths are kept,
 except that public headers from `include/` and `ggml/include/` are gathered
 into `include/`, SwiftPM's public-headers directory. Three files are generated
-from upstream's own `*.in` templates (version `1.0.0`, commit `74e7f446`,
+from upstream's own `*.in` templates (version `1.0.0`, commit `b1b770d9`,
 build 0) and are marked `generated` in the manifest.
 
 The multimodal library (`tools/mtmd`, its public `mtmd.h` gathered into

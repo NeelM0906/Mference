@@ -185,18 +185,6 @@ class ModelListTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             ev.model("flashnext")
 
-    def test_gguf_keys_outside_the_product_order(self):
-        # Selectable with --models, but not in the models/swap phases.
-        self.assertEqual(ev.model("bonsai")["id"], "bonsai-2.5-27b-q2_0")
-        qwen4 = ev.model("qwen4")
-        self.assertEqual((qwen4["id"], qwen4["engine"], qwen4["kind"]), ("qwen4-35b-a3b", "llama.cpp", "gguf"))
-        self.assertTrue(qwen4["path"].endswith("-00001-of-00002.gguf"))
-        self.assertNotIn("bonsai", ev.PRODUCT_ORDER)
-        self.assertNotIn("qwen4", ev.PRODUCT_ORDER)
-        with self.assertRaises(KeyError) as raised:
-            ev.model("nope")
-        self.assertIn("qwen4", str(raised.exception))
-
 
 class PromptSetTests(unittest.TestCase):
     def test_ledger_is_deterministic(self):

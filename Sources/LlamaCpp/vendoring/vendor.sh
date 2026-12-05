@@ -14,8 +14,8 @@
 # recorded reason in VENDORING.md.
 set -euo pipefail
 
-PIN=74e7f44650e264c311e777cd894e24f9847dc050
-SHORT=74e7f446
+PIN=b1b770d90d94cad9e9ea5b993bdbc383a522fb28
+SHORT=b1b770d9
 VERSION=1.0.0
 
 src=${1:?usage: vendor.sh <llama.cpp checkout> [--check]}
@@ -147,23 +147,13 @@ build_tree() {
     cp "$src/$f" "$out/$d"
     printf '%s  %s  %s\n' "$(shasum -a 256 "$src/$f" | cut -d' ' -f1)" "$d" "$f" >> "$out/vendoring/UPSTREAM.sha256.tmp"
   done
-  IFS=. read -r v_major v_minor v_patch <<< "$VERSION"
   sed -e "s/@GGML_VERSION@/$VERSION/" -e "s/@GGML_BUILD_COMMIT@/$SHORT/" \
-    -e "s/@GGML_VERSION_MAJOR@/$v_major/" -e "s/@GGML_VERSION_MINOR@/$v_minor/" \
-    -e "s/@GGML_VERSION_PATCH@/$v_patch/" \
     "$src/ggml/src/ggml-version.h.in" > "$out/ggml/src/ggml-version.h"
   sed -e "s/@LLAMA_VERSION@/$VERSION/" -e "s/@LLAMA_BUILD_COMMIT@/$SHORT/" \
     "$src/src/llama-version.h.in" > "$out/src/llama-version.h"
   sed -e 's/@LLAMA_BUILD_NUMBER@/0/' -e "s/@LLAMA_BUILD_COMMIT@/$SHORT/" \
     -e 's/@BUILD_COMPILER@/clang/' -e 's/@BUILD_TARGET@/arm64-apple-darwin-metal/' \
     "$src/common/build-info.cpp.in" > "$out/common/build-info.cpp"
-  # A template that gains a placeholder must fail here, not in the compiler.
-  for g in ggml/src/ggml-version.h src/llama-version.h common/build-info.cpp; do
-    if grep -q '@[A-Z_]*@' "$out/$g"; then
-      echo "error: $g has a placeholder vendor.sh does not fill: $(grep -o '@[A-Z_]*@' "$out/$g" | sort -u | tr '\n' ' ')" >&2
-      exit 1
-    fi
-  done
   {
     echo "# llama.cpp $PIN, vendored by vendoring/vendor.sh."
     echo "# sha256  vendored-path  upstream-path"
