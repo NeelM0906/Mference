@@ -340,8 +340,12 @@ public actor DownloadManager {
     }
 
     /// Bytes of a partial download of this source, 0 when none or another one.
+    /// A split file's main part already in place (added by hand, its other
+    /// parts missing) counts in full: only the other parts remain.
     private func partialBytes(_ source: DownloadSource) -> UInt64 {
-        let main = partBelongs(to: source) ? Self.fileSize(partURL(source)) : 0
+        let finishedMain = !source.parts.isEmpty && Self.fileSize(finalURL(source)) == source.sizeBytes
+        let main = finishedMain ? source.sizeBytes
+            : partBelongs(to: source) ? Self.fileSize(partURL(source)) : 0
         return main + partsBytes(source)
     }
 
@@ -351,8 +355,7 @@ public actor DownloadManager {
         let manager = FileManager.default
         if isComplete(source) { return final }
         if !source.parts.isEmpty {
-            let finished = manager.fileExists(atPath: final.path) ? Self.fileSize(final) : 0
-            let have = min(source.totalBytes, partialBytes(source) + finished)
+            let have = min(source.totalBytes, partialBytes(source))
             try checkDisk(needed: source.totalBytes - have + Self.diskMarginBytes)
             try await fetchParts(source)
             if manager.fileExists(atPath: final.path) { return final }

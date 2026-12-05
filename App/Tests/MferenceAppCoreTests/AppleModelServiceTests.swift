@@ -97,7 +97,7 @@ import Testing
         guard case .failure(.noModelAvailable(let reason)) = await service.activeModel() else {
             Issue.record("expected no model"); return
         }
-        #expect(reason.hasPrefix("Apple Intelligence is off and Quick is not installed."))
+        #expect(reason == "Apple Intelligence is off and Quick is not installed. Download it in Settings > Models.")
         await #expect(throws: AssistantModelError.self) { try await service.title(for: "x") }
         await engine.shutdown()
     }
