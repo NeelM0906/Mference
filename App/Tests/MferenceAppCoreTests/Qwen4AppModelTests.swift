@@ -111,9 +111,43 @@ import Testing
             == .notInstalled(reason: "Not installed. Download it in Settings > Models."))
     }
 
+    /// On every Mac size, a missing model's picker row points to Settings >
+    /// Models exactly when Settings > Models offers it there (a row it shows,
+    /// not one hidden for memory); otherwise it gives the memory reason.
+    @Test @MainActor func thePickerPointsToSettingsOnlyWhereSettingsOffersTheModel() async {
+        for gigabytes: UInt64 in [8, 16, 24, 32, 64] {
+            let fit = MemoryFit(physicalMemory: gigabytes << 30)
+            let installs = NativeInstallManager(destination: temporaryDirectory(),
+                                                sources: NativeInstallSource.product,
+                                                installer: ScriptedNativeInstaller(holds: 0),
+                                                policy: DownloadManager.Policy(memoryFit: fit))
+            let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [], physicalMemory: gigabytes << 30),
+                                       downloads: DownloadManager(destination: temporaryDirectory(), allowedHosts: []),
+                                       installs: installs, settings: AppSettings(store: InMemorySettingsStore()),
+                                       memoryFit: fit, chipName: nil)
+            await library.refresh()
+            let options = EngineService.options(catalog: EngineCatalog(models: []), status: EngineHostStatus(),
+                                                physicalMemory: gigabytes << 30)
+            for model in AppModel.engineModels {
+                guard let row = library.row(for: model),
+                      case .notInstalled(let reason)? = options.first(where: { $0.model == model })?.availability
+                else { Issue.record("\(model) at \(gigabytes) GB: no row or option"); continue }
+                let offered = row.state == .downloadable && row.fit != .tooLarge
+                #expect(reason.hasSuffix("in Settings > Models.") == offered,
+                        "\(model) at \(gigabytes) GB: \(reason), row \(row.state) \(row.fit)")
+            }
+        }
+        // On 8 GB, MiniCPM5 15B and Maple are too large to offer.
+        let at8 = EngineService.options(catalog: EngineCatalog(models: []), status: EngineHostStatus(),
+                                        physicalMemory: 8 << 30)
+        for model: AppModel in [.minicpm5_15b, .maple] {
+            #expect(at8.first { $0.model == model }?.availability == .notInstalled(reason: MemoryFit.tooLargeReason))
+        }
+    }
+
     /// Part 1 alone: the engine skips the model with its own wording, and the
     /// picker says instead that a file is missing and where to download it.
-    @Test func withOnlyPartOneThePickerSaysToFinishTheDownload() throws {
+    @Test func withOnlyPartOneThePickerSaysAFileIsMissing() throws {
         let engineReason = "incomplete split GGUF: Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf is missing"
         let reason = EngineService.unavailableReason(engineReason, for: .qwen4)
         #expect(reason == "One of its two files is missing. Download it in Settings > Models.")

@@ -41,6 +41,19 @@ public struct MemoryFit: Sendable, Hashable {
         EngineService.memoryGateReason(model, physicalMemory: physicalMemory)
     }
 
+    /// What a row says for a model too large for this Mac's memory.
+    public static let tooLargeReason = "Needs more memory than this Mac has."
+
+    /// Why Settings > Models does not offer a model that is not on this Mac:
+    /// its memory floor, or its download or install too large for this
+    /// Mac's memory (the row is then hidden). nil when it is offered.
+    public func missingModelReason(_ model: AppModel) -> String? {
+        if let reason = notOfferedReason(model) { return reason }
+        guard let size = DownloadSource.product[model]?.totalBytes
+                ?? NativeInstallSource.product[model]?.installedBytes else { return nil }
+        return verdict(for: model, sizeBytes: size) == .tooLarge ? Self.tooLargeReason : nil
+    }
+
     /// The share of the install that stays resident, and the headroom for
     /// KV cache and runtime, for the models the runtime does not size itself.
     /// Inkling 2 Mini's figure comes from the

@@ -211,7 +211,7 @@ public struct ModelLibraryView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             Button("Add a model file") { importing = true }
                 .buttonStyle(.mfSecondary)
-                .help("Add a model file you already have: Quick, Deep, Bonsai 2.5, MiniCPM5 15B, or either part of Qwen 4.")
+                .help("Add a model file you already have: the file a model's row downloads, or either part of a model in two parts.")
             browseMenu
         }
     }

@@ -109,15 +109,51 @@ import Testing
         #expect(Self.visibleFiles(destination).isEmpty)
     }
 
-    /// The refusal names every model whose file can be added, not only
-    /// Quick and Deep, and says either part of a split file will do.
-    @Test func theRefusalNamesEveryModelWhoseFileCanBeAdded() throws {
+    /// The refusal says which file to add for any model, not only Quick or
+    /// Deep: the one its row downloads, either part of a split one. It names
+    /// no models, so it never offers one this Mac does not.
+    @Test func theRefusalSaysWhichFileToAddForAnyModel() throws {
         let message = try #require(ModelImportError.notAProductModel.errorDescription)
-        for name in ["Quick", "Deep", "Bonsai 2.5", "MiniCPM5 15B", "Qwen 4"] {
-            #expect(message.contains(name), "\(name)")
+        #expect(message.contains("Settings > Models"))
+        #expect(message.contains("either part"))
+        for model in AppModel.engineModels {
+            #expect(!message.contains(model.name), "\(model)")
         }
-        #expect(message.contains("either of its two parts"))
-        #expect(!message.contains("Quick or Deep file"))
+    }
+
+    /// A file of a model this Mac does not offer (Deep on 16 GB) is refused
+    /// with the memory reason before anything is copied: no row would show
+    /// it, or remove it.
+    @Test @MainActor func aModelThisMacDoesNotOfferIsRefusedBeforeCopying() async throws {
+        let (data, source) = Self.fixture(.deep)
+        let picked = temporaryDirectory()
+        let destination = temporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: picked)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let original = picked.appending(path: "deep.gguf")
+        try data.write(to: original)
+        let fit = MemoryFit(physicalMemory: 16 << 30)
+        let downloads = DownloadManager(destination: destination, sources: [.deep: source], allowedHosts: [],
+                                        policy: .init(memoryFit: fit), availableBytes: { _ in 1 << 40 })
+        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick]), downloads: downloads,
+                                   settings: AppSettings(store: InMemorySettingsStore()), memoryFit: fit, chipName: nil)
+        let reason = try #require(fit.missingModelReason(.deep))
+        await #expect(throws: ModelImportError.notOfferedHere(model: "Deep", reason: reason)) {
+            try await library.importModelFile(at: original)
+        }
+        #expect(Self.visibleFiles(destination).isEmpty)
+        #expect(ModelImportError.notOfferedHere(model: "Deep", reason: reason).errorDescription
+            == "Deep is not offered on this Mac. \(reason)")
+        // On a Mac that offers it, the same file is added.
+        let big = MemoryFit(physicalMemory: 64 << 30)
+        let bigLibrary = ModelLibrary(
+            engine: AppServices.fakeEngine(installed: [.quick]),
+            downloads: DownloadManager(destination: destination, sources: [.deep: source], allowedHosts: [],
+                                       policy: .init(memoryFit: big), availableBytes: { _ in 1 << 40 }),
+            settings: AppSettings(store: InMemorySettingsStore()), memoryFit: big, chipName: nil)
+        #expect(try await bigLibrary.importModelFile(at: original) == .deep)
     }
 
     @Test func identicalFileInPlaceIsLeftAlone() async throws {

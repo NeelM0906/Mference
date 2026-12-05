@@ -170,7 +170,7 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         // that could not start anything. The chat picker keeps the reason.
         if case .notInstalled(let reason) = row.state { return .tooLarge(reason) }
         switch row.fit {
-        case .tooLarge: return .tooLarge("Needs more memory than this Mac has.")
+        case .tooLarge: return .tooLarge(MemoryFit.tooLargeReason)
         case .fits, .tight:
             // Deep and Bonsai are offered only above 16 GB and only after approval (L4).
             return (row.model == .deep || row.model == .bonsai27b) && row.state != .installed

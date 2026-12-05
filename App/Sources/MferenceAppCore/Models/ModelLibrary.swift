@@ -352,11 +352,11 @@ public final class ModelLibrary {
 
     /// The engine's reason when it lists `model` as not installed for a
     /// reason of its own (an install it skipped), rather than because it is
-    /// simply missing or below its memory floor.
+    /// simply missing or not offered for memory.
     private func engineSkipReason(_ model: AppModel, option: ModelOption?) -> String? {
         guard case .notInstalled(let reason)? = option?.availability,
               reason != EngineService.notInstalledReason(model),
-              reason != EngineService.memoryGateReason(model, physicalMemory: memoryFit.physicalMemory)
+              reason != memoryFit.missingModelReason(model)
         else { return nil }
         return reason
     }
@@ -378,7 +378,11 @@ public final class ModelLibrary {
         guard let downloads else { throw ModelImportError.file("model files cannot be added here") }
         let destination = downloads.destination
         let sources = AppModel.engineModels.compactMap { downloads.source(for: $0) }
-        let model = try await ModelFileImporter(destination: destination, sources: sources).importFile(at: url)
+        // A model Settings > Models does not offer here is refused before
+        // anything is copied: no row would show the file, or remove it.
+        let fit = memoryFit
+        let model = try await ModelFileImporter(destination: destination, sources: sources,
+                                                notOffered: { fit.missingModelReason($0) }).importFile(at: url)
         await engine.refreshCatalog()
         await refreshOptions()
         return model
