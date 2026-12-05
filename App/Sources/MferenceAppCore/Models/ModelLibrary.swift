@@ -352,10 +352,12 @@ public final class ModelLibrary {
 
     /// The engine's reason when it lists `model` as not installed for a
     /// reason of its own (an install it skipped), rather than because it is
-    /// simply missing.
+    /// simply missing or below its memory floor.
     private func engineSkipReason(_ model: AppModel, option: ModelOption?) -> String? {
         guard case .notInstalled(let reason)? = option?.availability,
-              reason != EngineService.notInstalledReason(model) else { return nil }
+              reason != EngineService.notInstalledReason(model),
+              reason != EngineService.memoryGateReason(model, physicalMemory: memoryFit.physicalMemory)
+        else { return nil }
         return reason
     }
 

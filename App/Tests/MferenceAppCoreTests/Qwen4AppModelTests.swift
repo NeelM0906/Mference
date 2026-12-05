@@ -112,11 +112,11 @@ import Testing
     }
 
     /// Part 1 alone: the engine skips the model with its own wording, and the
-    /// picker says instead that a file is missing and where to finish it.
+    /// picker says instead that a file is missing and where to download it.
     @Test func withOnlyPartOneThePickerSaysToFinishTheDownload() throws {
         let engineReason = "incomplete split GGUF: Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf is missing"
         let reason = EngineService.unavailableReason(engineReason, for: .qwen4)
-        #expect(reason == "One of its two files is missing. Finish the download in Settings > Models.")
+        #expect(reason == "One of its two files is missing. Download it in Settings > Models.")
         #expect(!reason.contains("GGUF"))
         // Any other engine reason passes through unchanged.
         #expect(EngineService.unavailableReason("arch mismatch", for: .qwen4) == "arch mismatch")

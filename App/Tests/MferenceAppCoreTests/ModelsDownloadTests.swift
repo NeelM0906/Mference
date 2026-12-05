@@ -299,12 +299,11 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         #expect(await relaunched.state(of: .qwen4) == .installed(mainFile))
         #expect(server.requests.filter { $0.path == "/table" }.count == 1, "a finished part is not fetched again")
 
-        // The main file alone is not an installed model: it reads as paused
-        // with the main part received, and a new download fetches only the
-        // missing part.
+        // The main file alone is not an installed model, and a new download
+        // fetches only the missing part.
         try FileManager.default.removeItem(at: tableFile)
         let third = manager([src], destination: destination)
-        #expect(await third.state(of: .qwen4) == .paused(receivedBytes: 300_000, totalBytes: 500_000))
+        #expect(await third.state(of: .qwen4) == .notStarted)
         #expect(try await third.download(DownloadApproval(confirming: src)) == mainFile)
         #expect(try Data(contentsOf: tableFile) == table)
         #expect(server.requests.filter { $0.path == "/main" }.count == 2)
@@ -317,25 +316,6 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
             localFileName: "s-00001-of-00002.gguf",
             parts: [.init(repository: "test/test", revision: "abc", fileName: "dir/s-00002-of-00002.gguf",
                           sizeBytes: UInt64(table.count), sha256: sha256Hex(table), url: server.url("/table"))])
-    }
-
-    /// Part 1 added by hand without part 2 (the picker says to finish the
-    /// download): the row reads paused with part 1 received, not a fresh
-    /// download of both, and finishing fetches only the other part.
-    @Test func aMainPartAddedByHandCountsAsReceived() async throws {
-        let main = fakeModelBytes(30_000, seed: 3)
-        let table = fakeModelBytes(20_000, seed: 5)
-        let server = try await LoopbackHTTPServer(routes: ["/main": .init(body: main), "/table": .init(body: table)])
-        let destination = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: destination) }
-        let src = Self.splitSource(main: main, table: table, server: server)
-        try main.write(to: destination.appending(path: "s-00001-of-00002.gguf"))
-        let downloads = manager([src], destination: destination)
-        #expect(await downloads.state(of: .qwen4) == .paused(receivedBytes: 30_000, totalBytes: 50_000))
-        _ = try await downloads.download(DownloadApproval(confirming: src))
-        #expect(server.requests.map(\.path) == ["/table"])
-        #expect(try Data(contentsOf: destination.appending(path: "s-00002-of-00002.gguf")) == table)
-        #expect(await downloads.state(of: .qwen4) == .installed(destination.appending(path: "s-00001-of-00002.gguf")))
     }
 
     /// Cancel (discard) removes everything a split download left, a finished

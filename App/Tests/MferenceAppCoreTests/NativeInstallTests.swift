@@ -488,6 +488,25 @@ final class InstallStates {
         #expect(library.installSource(for: .maple) != nil)
     }
 
+    /// Below a native model's floor the picker gives the memory reason; the
+    /// library still knows the install (its size), and does not offer it.
+    @Test @MainActor func aNativeModelBelowItsFloorKeepsItsInstallSize() async throws {
+        let fit = MemoryFit(physicalMemory: 24 << 30)
+        let installs = NativeInstallManager(destination: temporaryDirectory(), sources: NativeInstallSource.product,
+                                            installer: ScriptedNativeInstaller(holds: 0),
+                                            policy: DownloadManager.Policy(memoryFit: fit))
+        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick], physicalMemory: 24 << 30),
+                                   downloads: nil, installs: installs,
+                                   settings: AppSettings(store: InMemorySettingsStore()), memoryFit: fit, chipName: nil)
+        await library.refresh()
+        let source = try #require(NativeInstallSource.product[.inkling2Mini])
+        let row = try #require(library.row(for: .inkling2Mini))
+        guard case .notOffered = row.state else { Issue.record("expected not offered: \(row.state)"); return }
+        #expect(row.sizeBytes == source.installedBytes)
+        #expect(row.isNativeInstall)
+        #expect(library.installSource(for: .inkling2Mini) == nil)
+    }
+
     /// Rows know which models install natively, and whether a failed
     /// install left something to resume (Retry's disk check depends on it).
     @Test func rowsCarryTheNativeInstallAndResumableFlags() async throws {

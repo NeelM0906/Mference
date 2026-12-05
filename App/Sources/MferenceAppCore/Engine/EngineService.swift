@@ -103,12 +103,12 @@ public actor EngineService: EngineServicing {
 
     /// The catalog's reason for skipping `model`, in the picker's words where
     /// the person can fix it: a split GGUF with a part missing (part 1 alone)
-    /// finishes downloading in Settings > Models, which fetches only the
-    /// missing part. Any other reason passes through unchanged.
+    /// downloads from Settings > Models, which fetches only the parts not
+    /// already in place. Any other reason passes through unchanged.
     static func unavailableReason(_ engineReason: String, for model: AppModel) -> String {
         guard engineReason.hasPrefix("incomplete split GGUF") else { return engineReason }
         let files = (DownloadSource.product[model]?.parts.count ?? 0) + 1
-        return "One of its \(files == 2 ? "two " : "")files is missing. Finish the download in Settings > Models."
+        return "One of its \(files == 2 ? "two " : "")files is missing. Download it in Settings > Models."
     }
 
     // MARK: Catalog
