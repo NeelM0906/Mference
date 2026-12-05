@@ -13,7 +13,7 @@ struct LlamaCppSmokeTests {
 
     @Test func reportsPinnedVersion() {
         #expect(String(cString: ggml_version()) == "1.0.0")
-        #expect(String(cString: ggml_commit()) == "74e7f446")
+        #expect(String(cString: ggml_commit()) == "b1b770d9")
         #expect(llama_supports_mmap())
         #expect(llama_supports_gpu_offload())
         #expect(!String(cString: llama_print_system_info()).isEmpty)

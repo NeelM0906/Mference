@@ -26,8 +26,7 @@ extension EngineRequest {
                   maximumCompletionTokens: request.maximumCompletionTokens,
                   reasoningEffort: request.reasoningEffort,
                   preserveThinking: request.preserveThinking,
-                  inkling2Effort: request.inkling2Effort,
-                  effortFromThinkingSwitch: request.effortFromThinkingSwitch)
+                  inkling2Effort: request.inkling2Effort)
     }
 }
 
@@ -39,7 +38,6 @@ extension ValidatedChatRequest {
         self.init(reasoningEffort: request.reasoningEffort,
                   preserveThinking: request.preserveThinking,
                   inkling2Effort: request.inkling2Effort,
-                  effortFromThinkingSwitch: request.effortFromThinkingSwitch,
                   messages: request.messages,
                   tools: request.tools,
                   stream: false,

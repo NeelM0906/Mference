@@ -64,24 +64,6 @@ MODELS = {
         "path": "~/llm-models/gguf/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf",
         "bytes": 12120016960,
     },
-    # Not in PRODUCT_ORDER (the `models` and `swap` phases): pick them with
-    # --models, for example for readings and traces after a llama.cpp re-pin.
-    "bonsai": {
-        "id": "bonsai-2.5-27b-q2_0",
-        "engine": "llama.cpp",
-        "kind": "gguf",
-        "path": "~/llm-models/gguf/Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf",
-        "bytes": 7912178944,
-    },
-    # A split GGUF: `path` is its first part; the second part (the n-gram
-    # table, 11,520,258,240 bytes) sits beside it.
-    "qwen4": {
-        "id": "qwen4-35b-a3b",
-        "engine": "llama.cpp",
-        "kind": "gguf",
-        "path": "~/llm-models/gguf/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf",
-        "bytes": 18288935008,
-    },
     "qwen36": {
         "id": "qwen3.6-35b-a3b",
         "engine": "mference",
@@ -112,7 +94,7 @@ FORBIDDEN_IDS = {"qwen3.8-flash-next-int4g64", "unsloth-qwen3.8-flash-next-ud-iq
 
 def model(key, environ=os.environ):
     if key not in MODELS:
-        raise KeyError(f"unknown model key {key!r}; known: {', '.join(MODELS)}")
+        raise KeyError(f"unknown model key {key!r}; known: {', '.join(PRODUCT_ORDER)}")
     entry = dict(MODELS[key])
     for field in list(entry):
         override = environ.get(f"ENGINE_VALIDATE_{key.upper()}_{field.upper()}")

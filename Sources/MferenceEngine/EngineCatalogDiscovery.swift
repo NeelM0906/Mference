@@ -18,8 +18,6 @@ public enum EngineCatalogDiscovery {
         "Qwen3.5-4B-UD-Q4_K_XL.gguf": .quick,
         "Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf": .deep,
         "Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf": .bonsai27b,
-        // A split file, named by its first part; its other parts must sit beside it.
-        "Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf": .qwen4,
     ]
 
     /// The vision projector files of the GGUF product models, by the names
@@ -48,7 +46,7 @@ public enum EngineCatalogDiscovery {
         case .minicpm5_1b: "minicpm5-1b"
         case .maple: "maple"
         case .inkling2Mini: "inkling2mini"
-        case .quick, .deep, .bonsai27b, .qwen4: nil
+        case .quick, .deep, .bonsai27b: nil
         }
     }
 
@@ -149,18 +147,16 @@ public enum EngineCatalogDiscovery {
     /// GGUF files: a product file is recognized by its exact name and must
     /// have a readable header with a context length; Deep must carry its MTP
     /// tensors. With scope `.all`, any other single-file GGUF is listed as
-    /// its lowercased file name without the extension. A split GGUF is served
-    /// only as a product file (Qwen4), named by its first part, when every
-    /// other part is beside it; its size is the parts' sum. Other split
-    /// GGUFs are skipped.
+    /// its lowercased file name without the extension. Split GGUFs are
+    /// skipped.
     ///
     /// `explicitModel` (a `--model` passed with `--library`) is considered
     /// first, ahead of every root.
     ///
-    /// A product model with a memory floor
-    /// (`EngineProductSlot.minimumPhysicalMemory`), native or GGUF, is
-    /// skipped, in either scope, on a Mac with less `physicalMemory`, with
-    /// the slot's reason under its identifier, ahead of any other reason.
+    /// A native product model with a memory floor
+    /// (`EngineProductSlot.minimumPhysicalMemory`) is skipped, in either
+    /// scope, on a Mac with less `physicalMemory`, with the slot's reason
+    /// under its identifier.
     public static func discover(roots: [URL],
                                 ggufDirectories: [URL],
                                 scope: EngineCatalogScope = .product,
@@ -282,11 +278,6 @@ public enum EngineCatalogDiscovery {
             let name = file.lastPathComponent
             // A projector is paired with the model beside it below.
             if isProjectorFileName(name), productGGUFFiles[name] == nil { continue }
-            // A later part of a product split file is served with its first part.
-            if let shard = splitShard(name), shard.index > 1,
-               productGGUFFiles[splitShardName(prefix: shard.prefix, index: 1, count: shard.count)] != nil {
-                continue
-            }
             let slot = productGGUFFiles[name]
             let id = slot?.modelID ?? ggufModelID(fileName: name)
             if slot == nil, scope == .product {
@@ -300,35 +291,10 @@ public enum EngineCatalogDiscovery {
                     modelID: reserved ? nil : id))
                 continue
             }
-            // A product below its memory floor is skipped first, as on the
-            // native path: that is the reason a request gets, whatever else
-            // the install lacks.
-            if let slot, let reason = slot.memoryFloorReason(physicalMemory: physicalMemory) {
-                skipped.append(EngineCatalogSkip(location: file, reason: reason, modelID: id))
+            if isSplitShard(name) {
+                skipped.append(EngineCatalogSkip(location: file,
+                                                 reason: "split GGUF files are not supported", modelID: id))
                 continue
-            }
-            // Only a product split file is served, from its first part, and
-            // only when every other part is beside it: llama.cpp opens them
-            // by name from the first.
-            var parts = [file]
-            if let shard = splitShard(name) {
-                guard slot != nil, shard.index == 1 else {
-                    skipped.append(EngineCatalogSkip(location: file,
-                                                     reason: "split GGUF files are not supported", modelID: id))
-                    continue
-                }
-                let directory = file.deletingLastPathComponent()
-                let present = Set(fileSystem.ggufFiles(directory).map(\.lastPathComponent))
-                let others = shard.count > 1
-                    ? (2...shard.count).map { splitShardName(prefix: shard.prefix, index: $0, count: shard.count) }
-                    : []
-                if let missing = others.first(where: { !present.contains($0) }) {
-                    skipped.append(EngineCatalogSkip(location: file,
-                                                     reason: "incomplete split GGUF: \(missing) is missing",
-                                                     modelID: id))
-                    continue
-                }
-                parts += others.map { directory.appendingPathComponent($0) }
             }
             if let slot, let winner = ggufWinners[slot] {
                 skipped.append(EngineCatalogSkip(
@@ -365,7 +331,7 @@ public enum EngineCatalogDiscovery {
                 engine: .llamaCpp,
                 format: .gguf(metadata),
                 location: file,
-                sizeBytes: parts.reduce(0) { $0 + fileSystem.size($1) },
+                sizeBytes: fileSystem.size(file),
                 contextLength: context,
                 product: slot))
             usedIDs.insert(id)
@@ -514,19 +480,9 @@ public enum EngineCatalogDiscovery {
         return base.lowercased()
     }
 
-    /// llama.cpp's split naming, `<name>-00001-of-00003.gguf`, parsed into
-    /// `<name>`, the part's 1-based index and the part count; nil for any
-    /// other name.
-    static func splitShard(_ fileName: String) -> (prefix: String, index: Int, count: Int)? {
-        guard let match = fileName.firstMatch(of: /^(.+)-(\d{5})-of-(\d{5})\.(?i:gguf)$/),
-              let index = Int(match.2), let count = Int(match.3),
-              index >= 1, index <= count else { return nil }
-        return (String(match.1), index, count)
-    }
-
-    /// The file name of part `index` of `count` of a split GGUF.
-    static func splitShardName(prefix: String, index: Int, count: Int) -> String {
-        "\(prefix)-\(String(format: "%05d", index))-of-\(String(format: "%05d", count)).gguf"
+    /// llama.cpp's split naming, `<name>-00001-of-00003.gguf`.
+    static func isSplitShard(_ fileName: String) -> Bool {
+        fileName.range(of: #"-\d{5}-of-\d{5}\.gguf$"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     private static func unique(_ urls: [URL]) -> [URL] {

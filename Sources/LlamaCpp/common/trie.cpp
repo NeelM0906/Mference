@@ -4,46 +4,26 @@
 
 #include <deque>
 
-common_trie::step common_trie::next(std::string_view sv, const std::vector<int32_t> & token_map, size_t pos) const {
-    if (!tokens.empty() && pos < token_map.size()) {
-        const int32_t id = token_map[pos];
-        if (id >= 0 && tokens.find(id) != tokens.end()) {
-            size_t end = pos + 1;
-            while (end < token_map.size() && token_map[end] < 0) {
-                ++end;
-            }
-            return { utf8_parse_result::SUCCESS, symbol::token(id), end - pos };
-        }
-    }
-
-    auto result = common_parse_utf8_codepoint(sv, pos);
-    return { result.status, symbol::codepoint(result.codepoint), result.bytes_consumed };
-}
-
 common_trie::match_result common_trie::check_at(std::string_view sv, size_t start_pos) const {
-    return check_at(sv, {}, start_pos);
-}
-
-common_trie::match_result common_trie::check_at(std::string_view sv, const std::vector<int32_t> & token_map, size_t start_pos) const {
     size_t current = 0; // Start at root
     size_t pos = start_pos;
 
     // LOG_DBG("%s: checking at pos %zu, sv='%s'\n", __func__, start_pos, std::string(sv).c_str());
 
     while (pos < sv.size()) {
-        auto step = next(sv, token_map, pos);
-        if (step.status != utf8_parse_result::SUCCESS) {
+        auto result = common_parse_utf8_codepoint(sv, pos);
+        if (result.status != utf8_parse_result::SUCCESS) {
             break;
         }
 
-        auto it = nodes[current].children.find(step.symbol);
+        auto it = nodes[current].children.find(result.codepoint);
         if (it == nodes[current].children.end()) {
             // Can't continue matching
             return match_result{match_result::NO_MATCH};
         }
 
         current = it->second;
-        pos += step.bytes_consumed;
+        pos += result.bytes_consumed;
 
         // Check if we've matched a complete word
         if (nodes[current].pattern >= 0) {
@@ -62,7 +42,7 @@ common_trie::match_result common_trie::check_at(std::string_view sv, const std::
 }
 
 int32_t common_trie::insert(const std::string & word) {
-    std::vector<symbol> symbols;
+    std::vector<uint32_t> symbols;
     size_t pos = 0;
     while (pos < word.length()) {
         auto result = common_parse_utf8_codepoint(word, pos);
@@ -70,42 +50,28 @@ int32_t common_trie::insert(const std::string & word) {
             break;
         }
 
-        symbols.push_back(symbol::codepoint(result.codepoint));
+        symbols.push_back(result.codepoint);
         pos += result.bytes_consumed;
     }
     return insert(symbols);
 }
 
-int32_t common_trie::insert(const std::vector<symbol> & symbols) {
+int32_t common_trie::insert(const std::vector<uint32_t> & symbols) {
     size_t current = 0;
-    for (symbol ch : symbols) {
-        current = extend(current, ch);
+    for (uint32_t ch : symbols) {
+        auto it = nodes[current].children.find(ch);
+        if (it == nodes[current].children.end()) {
+            size_t child = create_node();
+            nodes[current].children[ch] = child;
+            current = child;
+        } else {
+            current = it->second;
+        }
     }
-    int32_t pattern = mark(current, n_patterns);
-    if (pattern == n_patterns) {
-        n_patterns++;
+    if (nodes[current].pattern < 0) {
+        nodes[current].pattern = n_patterns++;
     }
-    return pattern;
-}
-
-size_t common_trie::extend(size_t node, symbol ch) {
-    if (ch.is_token()) {
-        tokens.insert((int32_t) ch.value);
-    }
-    auto it = nodes[node].children.find(ch);
-    if (it != nodes[node].children.end()) {
-        return it->second;
-    }
-    size_t child = create_node();
-    nodes[node].children[ch] = child;
-    return child;
-}
-
-int32_t common_trie::mark(size_t node, int32_t value) {
-    if (nodes[node].pattern < 0) {
-        nodes[node].pattern = value;
-    }
-    return nodes[node].pattern;
+    return nodes[current].pattern;
 }
 
 common_aho_corasick::common_aho_corasick(common_trie trie) : t(std::move(trie)) {
@@ -147,7 +113,7 @@ common_aho_corasick::common_aho_corasick(common_trie trie) : t(std::move(trie)) 
     }
 }
 
-size_t common_aho_corasick::next(size_t state, common_trie::symbol ch) const {
+size_t common_aho_corasick::next(size_t state, uint32_t ch) const {
     const auto & nodes = t.nodes;
     while (state && nodes[state].children.find(ch) == nodes[state].children.end()) {
         state = fail[state];

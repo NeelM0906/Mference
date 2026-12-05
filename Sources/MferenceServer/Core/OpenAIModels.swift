@@ -314,10 +314,6 @@ public struct ValidatedChatRequest: Sendable {
     /// Inkling 2's own effort names beyond the four shared ones (`minimal`,
     /// `high`, `max`); set for that dialect only.
     public var inkling2Effort: MFTokenizer.Inkling2Effort? = nil
-    /// `reasoningEffort` came from `chat_template_kwargs.enable_thinking: true`
-    /// alone, which asks for the template's own default effort; see
-    /// `EngineRequest.effortFromThinkingSwitch`.
-    public var effortFromThinkingSwitch: Bool = false
     public let messages: [MFTokenizer.Message]
     public let tools: [MFTokenizer.FunctionDefinition]
     public let stream: Bool
@@ -474,8 +470,6 @@ public enum OpenAIRequestValidator {
         return ValidatedChatRequest(reasoningEffort: effort,
                                     preserveThinking: preserveThinking,
                                     inkling2Effort: inkling2Effort,
-                                    effortFromThinkingSwitch: explicitEffort == nil && inkling2Effort == nil
-                                        && thinkingSwitch == true,
                                     messages: messages,
                                     tools: tools,
                                     stream: request.stream ?? false,
