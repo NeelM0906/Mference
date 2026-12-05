@@ -73,7 +73,7 @@ class ReleaseScriptTests(unittest.TestCase):
             '"Developer ID Application: Someone Else (6R6VK2SXMK)"\n'
             '     1 valid identities found')
         env["MFERENCE_TEAM_ID"] = "6R6VK2SXMK"
-        result = run(RELEASE, plist_version(), "--check", env=env)
+        result = self._check(env)
         self.assertEqual(result.returncode, 78)
         self.assertIn("(WJG99LR2KK)", result.stderr)
         self.assertNotIn("✓ signing identity", result.stdout)
@@ -91,12 +91,65 @@ class ReleaseScriptTests(unittest.TestCase):
             (tmp / tool).chmod(0o755)
         return {"PATH": f"{tmp}:{os.environ['PATH']}"}
 
+    def _check(self, env, published_build=None):
+        """`release.sh <Info.plist version> --check` in a throwaway, committed
+        copy of the repository whose site/appcast.xml lists `published_build`
+        (default: one below Info.plist's CFBundleVersion). The live feed is
+        not used: right after each release it lists the build Info.plist
+        still carries, and the CFBundleVersion guard stops the run before
+        the checks a test is after."""
+        import shutil
+        import tempfile
+        tmp = Path(tempfile.mkdtemp(prefix="mference-check-test."))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        root = tmp / "repo"
+        (root / "App" / "Scripts").mkdir(parents=True)
+        shutil.copy(RELEASE, root / "App" / "Scripts" / "release.sh")
+        (root / "App" / "Resources").mkdir()
+        shutil.copy(APP_DIR / "Resources" / "Info.plist", root / "App" / "Resources" / "Info.plist")
+        with open(APP_DIR / "Resources" / "Info.plist", "rb") as handle:
+            build = int(plistlib.load(handle)["CFBundleVersion"])
+        if published_build is None:
+            published_build = build - 1
+        (root / "site").mkdir()
+        (root / "site" / "appcast.xml").write_text(
+            '<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item>\n'
+            f'<sparkle:version>{published_build}</sparkle:version>\n</item></channel></rss>\n')
+        git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        git = ["git", "-C", str(root), "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+               "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", "init", "-q", str(root)], check=True, env=git_env)
+        subprocess.run([*git, "add", "-A"], check=True, env=git_env)
+        subprocess.run([*git, "commit", "-q", "-m", "fixture"], check=True, env=git_env)
+        clean = {k: v for k, v in os.environ.items()
+                 if not k.startswith("GIT_") and k not in ("MFERENCE_SIGN_IDENTITY", "MFERENCE_TEAM_ID")}
+        return subprocess.run(["/bin/bash", str(root / "App" / "Scripts" / "release.sh"), plist_version(), "--check"],
+                              capture_output=True, text=True, timeout=60, env={**clean, **env})
+
+    def test_build_number_must_be_above_the_published_one(self):
+        env = self._fake_tools('     0 valid identities found')
+        with open(APP_DIR / "Resources" / "Info.plist", "rb") as handle:
+            build = int(plistlib.load(handle)["CFBundleVersion"])
+        result = self._check(env, published_build=build)
+        self.assertEqual(result.returncode, 65)
+        self.assertIn(f"CFBundleVersion {build} is not above {build}", result.stderr)
+        # Stopped before the git and keychain checks.
+        self.assertNotIn("clean tree", result.stdout)
+        self.assertNotIn("Developer ID Application", result.stderr)
+
+    def test_build_number_above_the_published_one_goes_on_to_the_keychain(self):
+        env = self._fake_tools('     0 valid identities found')
+        result = self._check(env)
+        self.assertEqual(result.returncode, 78)
+        self.assertNotIn("CFBundleVersion", result.stderr)
+        self.assertIn("Developer ID Application", result.stderr)
+
     def test_refuses_a_developer_id_of_another_team(self):
         env = self._fake_tools(
             '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA '
             '"Developer ID Application: Someone Else (6R6VK2SXMK)"\n'
             '     1 valid identities found')
-        result = run(RELEASE, plist_version(), "--check", env=env)
+        result = self._check(env)
         self.assertEqual(result.returncode, 78)
         self.assertIn("(WJG99LR2KK)", result.stderr)
         self.assertNotIn("✓ signing identity", result.stdout)
@@ -109,7 +162,7 @@ class ReleaseScriptTests(unittest.TestCase):
             '"Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"\n'
             '     2 valid identities found')
         env["MFERENCE_SIGN_IDENTITY"] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-        result = run(RELEASE, plist_version(), "--check", env=env)
+        result = self._check(env)
         self.assertEqual(result.returncode, 78)
         self.assertIn("MFERENCE_SIGN_IDENTITY", result.stderr)
         self.assertNotIn("✓ signing identity", result.stdout)
@@ -121,7 +174,7 @@ class ReleaseScriptTests(unittest.TestCase):
             '     1 valid identities found')
         for value in ("Mitra", "Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"):
             env["MFERENCE_SIGN_IDENTITY"] = value
-            result = run(RELEASE, plist_version(), "--check", env=env)
+            result = self._check(env)
             self.assertEqual(result.returncode, 78, value)
             self.assertIn("not the SHA-1", result.stderr)
             self.assertNotIn("✓ signing identity", result.stdout)
@@ -132,7 +185,7 @@ class ReleaseScriptTests(unittest.TestCase):
             '"Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"\n'
             '     1 valid identities found')
         env["MFERENCE_SIGN_IDENTITY"] = "b" * 40
-        result = run(RELEASE, plist_version(), "--check", env=env)
+        result = self._check(env)
         self.assertIn("✓ signing identity Developer ID Application: Neelanjan Mitra (WJG99LR2KK)", result.stdout)
 
     def test_picks_the_mference_team_identity(self):
@@ -142,7 +195,7 @@ class ReleaseScriptTests(unittest.TestCase):
             '  2) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB '
             '"Developer ID Application: Neelanjan Mitra (WJG99LR2KK)"\n'
             '     2 valid identities found')
-        result = run(RELEASE, plist_version(), "--check", env=env)
+        result = self._check(env)
         self.assertIn("✓ signing identity Developer ID Application: Neelanjan Mitra (WJG99LR2KK)",
                       result.stdout)
         # The fake xcrun fails, so the notary check stops the run.
