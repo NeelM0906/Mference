@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/chat.jpg" alt="Mference answering a question about GTA 6 from the web, with 23 numbered sources, using Qwen 3.6 on the Mac" width="820">
+  <img src="docs/assets/readme/chat.jpg" alt="Mference answering a question about GTA 6 from the web after five searches, with numbered sources, using Qwen 4 on the Mac" width="820">
 </p>
 
 <p align="center">
