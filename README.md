@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/chat.jpg" alt="Mference answering a question about GTA 6 from the web, with 23 numbered sources, using Qwen 3.6 on the Mac" width="820">
+  <img src="docs/assets/readme/chat.jpg" alt="Mference answering a question about GTA 6 from the web after five searches, with numbered sources, using Qwen 4 on the Mac" width="820">
 </p>
 
 <p align="center">
@@ -79,9 +79,8 @@ Every answer below was written with Offline mode on, by a different model.
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/assets/readme/offline-quick.jpg" alt="Quick 4B, offline, turning notes into a message to a landlord"><br><sub><b>Quick 4B</b>: notes into a message.</sub></td>
-    <td width="33%"><img src="docs/assets/readme/offline-qwen36.jpg" alt="Qwen 3.6, offline, planning a four-day Lisbon trip"><br><sub><b>Qwen 3.6</b>: a four-day trip plan.</sub></td>
-    <td width="33%"><img src="docs/assets/readme/offline-bonsai.jpg" alt="Bonsai 27B, offline, explaining a heat pump to a 10-year-old"><br><sub><b>Bonsai 27B</b>: a heat pump for a 10-year-old.</sub></td>
+    <td width="50%"><img src="docs/assets/readme/offline-quick.jpg" alt="Quick 4B, offline, turning notes into a message to a landlord"><br><sub><b>Quick 4B</b>: notes into a message.</sub></td>
+    <td width="50%"><img src="docs/assets/readme/offline-bonsai.jpg" alt="Bonsai 27B, offline, explaining a heat pump to a 10-year-old"><br><sub><b>Bonsai 27B</b>: a heat pump for a 10-year-old.</sub></td>
   </tr>
 </table>
 
@@ -121,14 +120,13 @@ MiniCPM5 15B run through llama.cpp.
 
 | Model | On disk | Prefill / decode (tok/s) | Peak memory |
 | --- | ---: | --- | ---: |
-| [Qwen 4 35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) UD-IQ3_S with MTP, 32 GB Macs and up | 29.8 GB | not yet measured | not yet measured |
+| [Qwen 4 35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) UD-IQ3_S with MTP, 32 GB Macs and up | 29.8 GB | 420 / 49 | 1.3 GB + 29.8 GB mapped |
 | [MiniCPM5 15B-A2.5B](https://huggingface.co/bartowski/MiniCPM5-15B-A2.5B-GGUF) Q4_K_M | 9.8 GB | not yet measured | not yet measured |
 | [Maple Preview](https://huggingface.co/deepgrove/maple-preview-2bit-mlx) 20B-A1B | 6.6 GB | 44 / 33 | 0.7 GB |
 | [Inkling 2 Mini](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) UD-Q4_K_XL (looped), 32 GB Macs and up | 17.7 GB | 229 / 26 | 14.4 GB |
 
-Qwen 4 replaced Qwen 3.6 in the app in 0.2.4. Inkling 2 Mini keeps the experts
-of its looped core in memory on 32 to 47 GB Macs and reads the rest ahead of
-use, and from 48 GB it keeps every layer.
+Inkling 2 Mini keeps the experts of its looped core in memory on 32 to 47 GB
+Macs and reads the rest ahead of use, and from 48 GB it keeps every layer.
 
 ## Get started
 
