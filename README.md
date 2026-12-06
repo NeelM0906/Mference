@@ -121,7 +121,7 @@ MiniCPM5 15B run through llama.cpp.
 | Model | On disk | Prefill / decode (tok/s) | Peak memory |
 | --- | ---: | --- | ---: |
 | [Qwen 4 35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) UD-IQ3_S with MTP, 32 GB Macs and up | 29.8 GB | 420 / 49 | 1.3 GB + 29.8 GB mapped |
-| [MiniCPM5 15B-A2.5B](https://huggingface.co/bartowski/MiniCPM5-15B-A2.5B-GGUF) Q4_K_M | 9.8 GB | not yet measured | not yet measured |
+| [MiniCPM5 15B-A2.5B](https://huggingface.co/bartowski/MiniCPM5-15B-A2.5B-GGUF) Q4_K_M | 9.8 GB | 904 / 71 | 1.1 GB + 9.8 GB mapped |
 | [Maple Preview](https://huggingface.co/deepgrove/maple-preview-2bit-mlx) 20B-A1B | 6.6 GB | 44 / 33 | 0.7 GB |
 | [Inkling 2 Mini](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) UD-Q4_K_XL (looped), 32 GB Macs and up | 17.7 GB | 229 / 26 | 14.4 GB |
 
