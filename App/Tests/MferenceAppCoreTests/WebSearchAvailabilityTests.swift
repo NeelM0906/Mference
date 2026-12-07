@@ -365,14 +365,78 @@ extension WebToolboxTests {
     /// Ask 2: source numbers with no source behind them are removed; real
     /// ones, links, code and indexes stay.
     @Test func markersWithoutASourceAreRemoved() {
-        #expect(CitationMarkers.removingUnknown("The latest is X [1]. More [2, 3] here.", valid: [])
+        #expect(CitationMarkers.removingUnknown("The latest is X [1]. More [3] here.", valid: [])
                 == "The latest is X. More here.")
         #expect(CitationMarkers.removingUnknown("Sale ends Sunday [2] and [5].", valid: [2])
                 == "Sale ends Sunday [2] and.")
+        #expect(CitationMarkers.removingUnknown("[1] First.\nParis ([2]) is big.", valid: [])
+                == "First.\nParis is big.")
+        // Line endings are kept as written.
+        #expect(CitationMarkers.removingUnknown("Line [1].\r\nNext.", valid: []) == "Line.\r\nNext.")
         let kept = "Use a[1] or `b[2]` or [link](https://a.example) [x]."
         #expect(CitationMarkers.removingUnknown(kept, valid: []) == kept)
         let fenced = "Code:\n```\nlet v = [1]\n```\nDone [1]."
         #expect(CitationMarkers.removingUnknown(fenced, valid: []) == "Code:\n```\nlet v = [1]\n```\nDone.")
+    }
+
+    /// R16-1: brackets that are not source numbers stay, with or without
+    /// sources: intervals, lists, years, signs, other fences, indented code,
+    /// reference definitions, CRLF text.
+    @Test func bracketedNumbersThatAreNotCitationsStay() {
+        for text in ["p is in [0, 1].", "It returns [1, 2, 3].", "Filed in [2024].", "Range [-1, 1].",
+                     "[1, 2] and [3, 4]", "~~~\nlet v = [1]\n~~~", "Code:\n    let v = [1]", "\tx = [2]",
+                     "[1]: https://a.example", "Paris[1] is a city.", "A list:\r\n```\r\nlet v = [1]\r\n```"] {
+            #expect(CitationMarkers.removingUnknown(text, valid: []) == text, "\(text)")
+            #expect(CitationMarkers.removingUnknown(text, valid: [1, 2, 3]) == text, "\(text)")
+        }
+    }
+
+    @Test func bracketedNumbersDoNotSendTheAnswerBack() async throws {
+        let service = ScriptedEngineService(replies: [.init(content: "A probability is in [0, 1].")])
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: WebSearchUnavailableChatTests.EndingToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "What range does a probability take?"
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(service.requests.count == 1)
+        #expect(chat.messages.last?.content == "A probability is in [0, 1].")
+    }
+
+    /// R16-2: Stop or an error before the second answer writes anything
+    /// keeps the first one (without its numbers), not nothing.
+    @Test func aStopDuringTheSecondTryKeepsTheFirstAnswer() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "The most recent one is X [1]."),
+            .init(content: "Searching", delay: .seconds(5)),
+        ])
+        let (chat, container) = try ChatViewModelTests.viewModel(service,
+                                                                 tools: WebSearchUnavailableChatTests.EndingToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "What is the most recent one?"
+        chat.send()
+        for _ in 0..<500 where service.requests.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(service.requests.count == 2)
+        chat.stop()
+        await chat.waitUntilIdle()
+        let stored = try ChatViewModelTests.storedMessages(container)
+        #expect(stored.map(\.role) == [.user, .assistant])
+        #expect(stored.last?.content == "The most recent one is X.")
+    }
+
+    @Test func anErrorDuringTheSecondTryKeepsTheFirstAnswer() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "The most recent one is X [1]."),
+            .init(content: "", error: .busy),
+        ])
+        let (chat, container) = try ChatViewModelTests.viewModel(service,
+                                                                 tools: WebSearchUnavailableChatTests.EndingToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "What is the most recent one?"
+        chat.send()
+        await chat.waitUntilIdle()
+        let stored = try ChatViewModelTests.storedMessages(container)
+        #expect(stored.map(\.role) == [.user, .assistant])
+        #expect(stored.last?.content == "The most recent one is X.")
     }
 
     /// Ask 2: with web search offered, an answer that cites sources without

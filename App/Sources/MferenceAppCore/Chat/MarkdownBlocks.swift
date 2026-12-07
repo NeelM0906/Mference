@@ -156,50 +156,90 @@ public enum CitationMarkers {
         case citation(Int)
     }
 
-    /// `text` without source markers ("[1]", "[2, 3]") whose numbers are not
-    /// all in `valid`: a model that wrote "[1]" with no source behind it.
-    /// Links, code (fenced or in backticks) and indexes ("a[1]") are kept.
+    /// `text` without single source markers ("[1]" to "[99]") that have no
+    /// source in `valid`: a model that wrote "[1]" with nothing behind it.
+    /// Lists, intervals and years ("[1, 2]", "[0, 1]", "[2024]"), links and
+    /// reference definitions, indexes ("a[1]"), and code (fenced, indented
+    /// or in backticks) are kept; line endings stay as written.
     public static func removingUnknown(_ text: String, valid: Set<Int>) -> String {
-        var lines: [String] = []
-        var inFence = false
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                inFence.toggle()
-                lines.append(line)
+        var result = ""
+        var line = ""
+        var fence: String?
+        var changed = false
+        func finishLine() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let open = fence {
+                if trimmed.hasPrefix(open) { fence = nil }
+                result += line
+            } else if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                fence = String(trimmed.prefix(3))
+                result += line
+            } else if line.hasPrefix("    ") || line.hasPrefix("\t") {
+                result += line
             } else {
-                lines.append(inFence ? line : removingUnknown(inLine: line, valid: valid))
+                let cleaned = removingUnknown(inLine: line, valid: valid)
+                if cleaned != line { changed = true }
+                result += cleaned
+            }
+            line = ""
+        }
+        for character in text {
+            if character.isNewline {
+                finishLine()
+                result.append(character)
+            } else {
+                line.append(character)
             }
         }
-        return lines.joined(separator: "\n")
+        finishLine()
+        return changed ? result : text
     }
 
     private static func removingUnknown(inLine line: String, valid: Set<Int>) -> String {
+        let characters = Array(line)
         var result = ""
         var inCode = false
-        var index = line.startIndex
-        while index < line.endIndex {
-            let character = line[index]
+        var index = 0
+        while index < characters.count {
+            let character = characters[index]
             if character == "`" {
                 inCode.toggle()
-            } else if !inCode, character == "[", let close = line[index...].firstIndex(of: "]"),
-                      line.distance(from: index, to: close) <= 16 {
-                let inner = line[line.index(after: index)..<close]
-                let numbers = inner.split(separator: ",", omittingEmptySubsequences: false)
-                    .map { Int($0.trimmingCharacters(in: .whitespaces)) }
-                let next = line.index(after: close)
-                let isLink = next < line.endIndex && line[next] == "("
+            } else if !inCode, character == "[", let number = marker(in: characters, at: index),
+                      !valid.contains(number.value) {
                 let isIndex = result.last.map { $0.isLetter || $0.isNumber || "_])".contains($0) } ?? false
-                if !numbers.isEmpty, !isLink, !isIndex, numbers.allSatisfy({ $0 != nil }),
-                   !numbers.allSatisfy({ valid.contains($0 ?? -1) }) {
+                let next = number.end < characters.count ? characters[number.end] : nil
+                if !isIndex, next != "(", next != ":", next != "[" {
                     while result.last == " " { result.removeLast() }
-                    index = next
+                    index = number.end
+                    if result.last == "(", next == ")" {
+                        result.removeLast()
+                        index += 1
+                        while result.last == " " { result.removeLast() }
+                    }
+                    // At the start of a line or before a space, no double space.
+                    if (result.isEmpty || result.last == " "), index < characters.count, characters[index] == " " {
+                        index += 1
+                    }
                     continue
                 }
             }
             result.append(character)
-            index = line.index(after: index)
+            index += 1
         }
         return result
+    }
+
+    /// "[n]" with n from 1 to 99 at `start`: the number and the index after "]".
+    private static func marker(in characters: [Character], at start: Int) -> (value: Int, end: Int)? {
+        var index = start + 1
+        var digits = ""
+        while index < characters.count, characters[index].isASCII, characters[index].isNumber, digits.count < 3 {
+            digits.append(characters[index])
+            index += 1
+        }
+        guard index < characters.count, characters[index] == "]", let value = Int(digits), (1...99).contains(value),
+              !digits.hasPrefix("0") else { return nil }
+        return (value, index + 1)
     }
 
     /// Splits `text` into text and citations. Only numbers in `valid` become

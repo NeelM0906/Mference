@@ -41,16 +41,16 @@ public struct ChatMessageItem: Sendable, Hashable, Identifiable {
                                hasReasoning: !(reasoning ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
-    /// The chip over an answer: "Thinking…" while reasoning streams ahead of
-    /// the answer, then `stepsTitle`. Nil when there is nothing to disclose,
-    /// so a model that answers without reasoning (Maple) shows no
-    /// chip while it reads the prompt, only the progress indicator.
     /// Every search was refused and nothing was found: the answer says the
     /// web was not checked, whatever the model wrote.
     public var webNotice: String? {
         role == .assistant ? ChatStepsSummary.webUnavailableNotice(steps: steps) : nil
     }
 
+    /// The chip over an answer: "Thinking…" while reasoning streams ahead of
+    /// the answer, then `stepsTitle`. Nil when there is nothing to disclose,
+    /// so a model that answers without reasoning (Maple) shows no
+    /// chip while it reads the prompt, only the progress indicator.
     public var disclosureTitle: String? {
         guard let title = stepsTitle else { return nil }
         return isStreaming && content.isEmpty && steps.isEmpty ? "Thinking…" : title
@@ -176,13 +176,13 @@ public final class ChatViewModel {
     /// The tool result for a call that was not run because the person asked
     /// for the answer now or the time budget ran out.
     public static let notRunNote = "Not run: the answer is being written now from the results above."
-    /// The tool result for a call to a tool withdrawn earlier in the answer.
     /// Told to the model, once per answer, when it cited source numbers with
     /// web search offered and nothing searched (it answered from memory as
     /// if from pages); that answer is dropped and it writes again.
     public static let searchBeforeCitingNote = "You wrote source numbers, but nothing has been searched for this "
         + "answer, so they point to nothing. If the question needs current or specific facts, call web_search "
         + "first; otherwise answer without source numbers."
+    /// The tool result for a call to a tool withdrawn earlier in the answer.
     public static let toolNoLongerAvailableNote = "Not run: this tool is no longer available for this answer; "
         + "do not call it again."
     @ObservationIgnored public var now: @MainActor () -> Date = { .now }
@@ -808,6 +808,9 @@ public final class ChatViewModel {
         var toolsStartedAt: Date?
         // Whether any tool call actually ran (not just "Not run").
         var ranTool = false
+        // The answer sent back to search first: kept if the second try is
+        // stopped or fails before it writes anything or runs a tool.
+        var firstTry: GenerationSummary?
         defer { finishGeneration(conversationID: conversation.id) }
 
         do {
@@ -918,6 +921,7 @@ public final class ChatViewModel {
                    offered(toolbox).contains(where: { $0.name == "web_search" }),
                    CitationMarkers.removingUnknown(summary.content, valid: []) != summary.content {
                     askedToSearch = true
+                    firstTry = summary
                     discardRound()
                     continue
                 }
@@ -941,7 +945,10 @@ public final class ChatViewModel {
         } catch {
             let cancelled = error is CancellationError || Task.isCancelled
             answerUnanswered(unanswered, in: conversation, with: cancelled ? "Stopped." : "Failed.")
-            savePartial(conversation: conversation, model: model, content: roundContent, reasoning: roundReasoning,
+            let first = firstTry.flatMap { roundContent.isEmpty && !ranTool ? $0 : nil }
+            savePartial(conversation: conversation, model: model,
+                        content: first.map { CitationMarkers.removingUnknown($0.content, valid: []) } ?? roundContent,
+                        reasoning: first?.reasoning ?? roundReasoning,
                         steps: withElapsed(steps, since: startedAt), citations: citations,
                         finish: cancelled ? .cancelled : .failed)
             if !cancelled, selectedID == conversation.id {

@@ -146,10 +146,10 @@ public final class WebToolbox: ChatToolbox {
     static let searchTool: Set<String> = ["web_search"]
     /// Searches that may all come back empty before searching stops.
     public static let maxEmptySearches = 2
-    /// Other tools (Files) may still be offered beside the web.
     /// The base prompt gives today's date; a blocked answer still opened
     /// with it (round 16).
     static let noDate = "Do not state today's date or the current year unless asked."
+    /// Other tools (Files) may still be offered beside the web.
     static let answerWithoutWeb = "Answer without the web (use your other tools if you have any, and what you "
         + "know), and say plainly that the web could not be checked. " + noDate
     static let answerWithNothingFound = "Answer without the web (use your other tools if you have any, and what "
