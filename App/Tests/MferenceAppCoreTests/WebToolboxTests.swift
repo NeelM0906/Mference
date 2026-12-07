@@ -136,7 +136,7 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
 
         // The search read the page itself (prompt v4); its text is in the
         // search result, in its own untrusted block.
-        #expect(search.content.contains(/Page \[1\]: https:\/\/oakline.example\/sale\n<<<WEB CONTENT [0-9a-f]{8}>>>\nOakline Duo sale/))
+        #expect(search.content.contains(/Page \[1\]:\n<<<WEB CONTENT [0-9a-f]{8}>>>\nhttps:\/\/oakline.example\/sale\nOakline Duo sale/))
         #expect(search.content.contains("The Oakline Duo is $499 through Sunday."))
         #expect(!search.content.contains("menu"))
         #expect(search.citations.first { $0.number == 1 }?.isRead == true)

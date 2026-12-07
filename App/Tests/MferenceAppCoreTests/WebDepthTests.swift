@@ -73,10 +73,14 @@ extension WebToolboxTests {
         #expect(outcome.content.contains("The ceremony was in March."))
         #expect(!outcome.content.contains("Never needed."))
         // Results first, then each page read, each in its own untrusted block.
-        let pageMarker = try #require(outcome.content.range(of: "Page [1]: https://one.example/a"))
+        let pageMarker = try #require(outcome.content.range(of: "Page [1]:"))
         let resultsEnd = try #require(outcome.content.range(of: "<<<END WEB CONTENT"))
         #expect(resultsEnd.lowerBound < pageMarker.lowerBound)
         #expect(outcome.content.components(separatedBy: "<<<END WEB CONTENT").count == 5)
+        // R3-3: the page's URL is inside its block.
+        let urlLine = try #require(outcome.content.range(of: "\nhttps://one.example/a\n", range: pageMarker.upperBound..<outcome.content.endIndex))
+        let blockStart = try #require(outcome.content.range(of: "<<<WEB CONTENT", range: pageMarker.upperBound..<outcome.content.endIndex))
+        #expect(blockStart.lowerBound < urlLine.lowerBound)
         #expect(outcome.steps.first == .search("best picture winner director", results: 4))
         #expect(outcome.steps.filter { $0.kind == .readPage }.compactMap { $0.url?.host() }
                 == ["one.example", "two.example", "three.example"])
@@ -315,6 +319,31 @@ extension WebToolboxTests {
         // The app's own numbers stay.
         #expect(outcome.content.contains("[1] Ref"))
         #expect(outcome.content.contains("Page [1]:"))
+    }
+
+    /// R3-2: removing footnotes cannot rebuild a marker's "<<<" or ">>>".
+    @Test func removingFootnotesCannotRebuildMarkers() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([("https://ref.example/", "Ref", "x <<[3]< y")]),
+            "https://ref.example/": Self.page("Ref", "a <<[1]< b >>[2]> c"),
+        ])
+        let toolbox = try Self.depthToolbox()
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "ref"]))
+        // Only the 2 blocks' own markers: 2 starts and 2 ends.
+        #expect(outcome.content.components(separatedBy: "<<<").count - 1 == 4)
+        #expect(outcome.content.components(separatedBy: ">>>").count - 1 == 4)
+    }
+
+    /// R3-4: results the app does not read (all skipped) bring no "could
+    /// not be read in time".
+    @Test func skippedResultsAreNotReportedAsUnreadable() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([("https://www.youtube.com/watch?v=1", "Video", "a video")]),
+        ])
+        let toolbox = try Self.depthToolbox()
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "video"]))
+        #expect(!outcome.content.contains("could be read in time"))
+        #expect(outcome.content.contains("a video"))
     }
 
     @Test func openingAPageAlreadyReadDoesNotFetchItAgain() async throws {

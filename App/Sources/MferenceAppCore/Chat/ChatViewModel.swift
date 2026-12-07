@@ -142,7 +142,9 @@ public final class ChatViewModel {
     /// in progress is cut short (keeping what it found), no further calls
     /// run, and the model writes from what it has (review #7).
     @ObservationIgnored public var toolTimeBudget: Duration = .seconds(60)
-    /// Told to the model, in the system turn, once its tools are withdrawn
+    /// Told to the model, at the end of the request's last turn (never stored,
+    /// and not in the system turn, which stays the same every round so the
+    /// engine reuses its prompt prefix), once its tools are withdrawn
     /// (Answer now, the time budget, the round cap).
     public static let toolsWithdrawnNote = "Tools are no longer available for this answer. Write the answer now "
         + "from what the tool results above say; where they do not cover something, say so."
@@ -781,8 +783,11 @@ public final class ChatViewModel {
                 let withdrawn: String? = toolbox != nil && !offerTools
                     ? (hasResults ? Self.toolsWithdrawnNote : Self.noToolResultsNote) : nil
                 let system = [ChatSystemPrompt.text(model: model, now: now()),
-                              toolbox?.systemPrompt(now: now()), withdrawn, memory].compactMap { $0 } + stored
+                              toolbox?.systemPrompt(now: now()), memory].compactMap { $0 } + stored
                 turns.insert(ChatTurn(role: .system, content: system.joined(separator: "\n\n")), at: 0)
+                if let withdrawn, let last = turns.indices.last {
+                    turns[last].content = [turns[last].content, withdrawn].compactMap { $0 }.joined(separator: "\n\n")
+                }
                 let options = GenerationOptions(tools: offerTools ? toolbox?.definitions ?? [] : [])
                 updateProgress { $0.canAnswerNow = offerTools; $0.isWriting = false; $0.activity = nil }
 
@@ -1077,8 +1082,14 @@ public final class ChatViewModel {
     // MARK: Helpers
 
     static func merge(_ new: [ChatCitation], into citations: inout [ChatCitation]) {
-        for citation in new where !citations.contains(where: { $0.number == citation.number }) {
-            citations.append(citation)
+        for citation in new {
+            guard let index = citations.firstIndex(where: { $0.number == citation.number }) else {
+                citations.append(citation)
+                continue
+            }
+            // The same source again: a later call may have read it.
+            if citation.isRead { citations[index].wasRead = true }
+            if citations[index].snippet == nil { citations[index].snippet = citation.snippet }
         }
         citations.sort { $0.number < $1.number }
     }

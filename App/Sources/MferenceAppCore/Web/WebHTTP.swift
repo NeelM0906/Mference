@@ -232,7 +232,10 @@ public final class WebHTTP: Sendable {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 once.set(continuation)
-                if Task.isCancelled { once.resume(with: .failure(CancellationError())) }
+                if Task.isCancelled {
+                    once.resume(with: .failure(CancellationError()))
+                    return
+                }
                 Task.detached {
                     do { once.resume(with: .success(try await operation())) } catch { once.resume(with: .failure(error)) }
                 }

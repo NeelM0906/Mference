@@ -219,7 +219,7 @@ public final class WebToolbox: ChatToolbox {
             lines.append("[\(citation.number)] \(Self.neutralize(result.title))")
             lines.append(result.url.absoluteString)
             if let snippet = result.content {
-                lines.append(Self.withoutFootnotes(Self.neutralize(String(snippet.prefix(300)))))
+                lines.append(Self.neutralize(Self.withoutFootnotes(String(snippet.prefix(300)))))
             }
         }
         lines.append(markers.end)
@@ -260,7 +260,8 @@ public final class WebToolbox: ChatToolbox {
             return (Array(fresh.prefix(Self.maxReadAttempts)), state.focus,
                     min(Self.autoReadPages, max(0, Self.maxPages - state.pagesRead)))
         }
-        guard wanted > 0, !candidates.isEmpty else { return ([], wanted, true) }
+        // Nothing to read (all skipped or already read): no "could not be read".
+        guard wanted > 0, !candidates.isEmpty else { return ([], 0, true) }
         let reader = self.reader
         let deadline = readDeadline
         var pages: [Int: ReadablePage] = [:]
@@ -351,8 +352,9 @@ public final class WebToolbox: ChatToolbox {
     static func pageBlock(citation: ChatCitation, url: URL, page: ReadablePage, fallbackTitle: String) -> String {
         let markers = markers()
         let label = page.isTruncated ? "Page [\(citation.number)] (excerpt)" : "Page [\(citation.number)]"
-        return "\(label): \(url.absoluteString)\n\(markers.start)\n"
-            + "\(neutralize(page.title ?? fallbackTitle))\n\n\(withoutFootnotes(neutralize(page.text)))\n\(markers.end)"
+        // The URL came from a search result: inside the block, like the results.
+        return "\(label):\n\(markers.start)\n\(neutralize(String(url.absoluteString.prefix(500))))\n"
+            + "\(neutralize(page.title ?? fallbackTitle))\n\n\(neutralize(withoutFootnotes(page.text)))\n\(markers.end)"
     }
 
     static func replace(_ citation: ChatCitation, in citations: inout [ChatCitation]) {

@@ -157,7 +157,9 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(service.requests.count == 2)
         let final = service.requests[1]
         #expect(final.options.tools.isEmpty)
-        #expect(final.turns.first?.content?.contains(ChatViewModel.toolsWithdrawnNote) == true)
+        #expect(final.turns.last?.content?.hasSuffix(ChatViewModel.toolsWithdrawnNote) == true)
+        // The system turn is the same every round (prompt-prefix reuse).
+        #expect(final.turns.first == service.requests[0].turns.first)
         #expect(chat.errorMessage == nil)
     }
 
@@ -220,7 +222,8 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(stored[2].content == "partial results")
         #expect(stored[3].content == "Within budget.")
         #expect(service.requests[1].options.tools.isEmpty)
-        #expect(service.requests[1].turns.first?.content?.contains(ChatViewModel.toolsWithdrawnNote) == true)
+        #expect(service.requests[1].turns.last?.content?.hasSuffix(ChatViewModel.toolsWithdrawnNote) == true)
+        #expect(service.requests[1].turns.first == service.requests[0].turns.first)
     }
 
     @Test func theBudgetCountsTimeAcrossRounds() async throws {
@@ -417,10 +420,11 @@ extension ChatProgressTests {
         chat.answerNow()
         await chat.waitUntilIdle()
 
-        let system = try #require(service.requests.last?.turns.first?.content)
+        let last = try #require(service.requests.last?.turns.last?.content)
         #expect(service.requests.last?.options.tools.isEmpty == true)
-        #expect(!system.contains(ChatViewModel.toolsWithdrawnNote))
-        #expect(system.contains(ChatViewModel.noToolResultsNote))
+        #expect(!last.contains(ChatViewModel.toolsWithdrawnNote))
+        #expect(last.hasSuffix(ChatViewModel.noToolResultsNote))
+        #expect(service.requests.last?.turns.first == service.requests[0].turns.first)
     }
 
     /// R1-6: a stop during the tool loop does not save the tool-call
@@ -449,5 +453,51 @@ extension ChatProgressTests {
         let stopped = try #require(chat.messages.last)
         #expect(stopped.content.isEmpty)
         #expect(stopped.isStoppedBeforeAnswering)
+    }
+}
+
+/// A search whose result is read by a later call, as `WebToolbox` numbers
+/// them: the same source number, first unread, then read.
+struct SearchThenReadToolbox: ChatToolbox, ChatToolboxProvider {
+    static let page = URL(string: "https://ref.example/bridge")!
+
+    func systemPrompt(now: Date) -> String? { nil }
+    var definitions: [ToolDefinition] { StubToolbox().definitions }
+
+    func run(_ call: ToolCall) async -> ToolOutcome {
+        if call.name == "open_page" {
+            return ToolOutcome(content: "Page [1]", steps: [.readPage(Self.page, title: "Bridge")],
+                               citations: [ChatCitation(number: 1, url: Self.page, title: "Bridge", isRead: true)])
+        }
+        return ToolOutcome(content: "[1] Bridge", steps: [.search("bridge", results: 1)],
+                           citations: [ChatCitation(number: 1, url: Self.page, title: "Bridge")])
+    }
+
+    func makeToolbox(webEnabled: Bool) -> (any ChatToolbox)? { self }
+    func webUsageChanged(enabled: Bool) {}
+    var needsWebConsent: Bool { false }
+    func grantWebConsent() {}
+}
+
+extension ChatProgressTests {
+    /// R3-1: a result read by a later call counts as read (its card shows,
+    /// and it is kept as a source without being cited).
+    @Test func aResultReadLaterIsMarkedRead() async throws {
+        let open = ToolCall(id: "call-2", name: "open_page",
+                            arguments: .object(["url": .string(SearchThenReadToolbox.page.absoluteString)]),
+                            argumentsJSON: "{}")
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.searchCall]),
+            .init(content: "", toolCalls: [open]),
+            .init(content: "It opened in 1932."),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: SearchThenReadToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "When did the bridge open?"
+        chat.send()
+        await chat.waitUntilIdle()
+        let answer = try #require(chat.messages.last)
+        #expect(answer.citations.map(\.number) == [1])
+        #expect(answer.citations.first?.isRead == true)
     }
 }
