@@ -509,4 +509,17 @@ extension WebToolboxTests {
         #expect(prompt.contains("<<<WEB CONTENT code>>>"))
         #expect(!prompt.contains("{{"))
     }
+
+    /// The coordinator's model check: answers opened with "As of <date>".
+    /// The web prompt names only the year, for reasoning and queries, and
+    /// says not to state it unless asked (the base prompt's wording).
+    @Test func v5UsesTheYearWithoutStatingIt() throws {
+        let spec = try WebAnswersSpec.load()
+        #expect(!spec.systemPromptTemplate.contains("{{date}}"))
+        #expect(!spec.systemPromptTemplate.contains("Today is"))
+        let prompt = spec.systemPrompt(now: WebToolboxTests.december2026)
+        #expect(prompt.contains("It is 2026 now: use it to reason about time and in search queries; "
+                                + "do not state it unless asked."))
+        #expect(prompt.contains("search for 2026 rather than a year you remember"))
+    }
 }

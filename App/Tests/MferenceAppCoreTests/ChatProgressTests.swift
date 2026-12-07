@@ -255,8 +255,6 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(last.contains(ChatViewModel.toolsWithdrawnNote))
         #expect(last.hasSuffix(ChatViewModel.shortAnswerNote))
         #expect(final.turns.first == service.requests[0].turns.first)
-        // A list the question asks for is not cut to "a few points".
-        #expect(ChatViewModel.shortAnswerNote.contains("a list the question asks for stays whole"))
     }
 
     @Test func theBudgetCountsTimeAcrossRounds() async throws {
@@ -460,6 +458,10 @@ extension ChatProgressTests {
         #expect(service.requests.last?.options.tools.isEmpty == true)
         #expect(!last.contains(ChatViewModel.toolsWithdrawnNote))
         #expect(last.hasSuffix(ChatViewModel.noToolResultsNote + " " + ChatViewModel.shortAnswerNote))
+        #expect(service.requests.last?.options.thinking == false)
+        // R8-1: with no results the short note asks for nothing from memory.
+        #expect(!ChatViewModel.shortAnswerNote.contains("stays whole"))
+        #expect(ChatViewModel.shortAnswerNote.contains("that the tool results give"))
         #expect(service.requests.last?.turns.first == service.requests[0].turns.first)
     }
 

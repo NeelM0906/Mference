@@ -157,7 +157,8 @@ public final class ChatViewModel {
     /// short, and thinking is turned off where the model allows it (Quick's
     /// template already answers without it; Inkling still thinks a little).
     public static let shortAnswerNote = "The person asked for the answer now, so keep it short: the answer in "
-        + "one sentence, then only the key points; a list the question asks for stays whole."
+        + "one sentence, then only the key points; keep every item of a list the question asks for that the "
+        + "tool results give."
     /// The tool result for a call that was not run because the person asked
     /// for the answer now or the time budget ran out.
     public static let notRunNote = "Not run: the answer is being written now from the results above."
