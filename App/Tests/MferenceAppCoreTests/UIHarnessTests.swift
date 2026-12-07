@@ -405,6 +405,37 @@ import Testing
         #expect(again.citations.first?.isRead == true)
     }
 
+    /// Answer now and Stop cut a harness web call short, as with the real
+    /// tools: it returns at once, with no step.
+    @Test func webToolsStopWhenCancelled() async throws {
+        let web = try JSONDecoder().decode(UIHarnessWeb.self, from: Data("""
+            {"delayMs": 5000,
+             "searches": [{"match": "lisbon", "results": [
+                {"title": "Forecast", "url": "https://w.example/lisbon", "snippet": "Mild"}]}],
+             "pages": [{"url": "https://w.example/lisbon", "title": "Forecast", "text": "17°C"}]}
+            """.utf8))
+        let toolbox = UIHarnessWebToolbox(web: web)
+        final class Log: Sendable {
+            let events = Mutex<[ToolProgress]>([])
+            var report: @Sendable (ToolProgress) -> Void { { event in self.events.withLock { $0.append(event) } } }
+        }
+        for (name, argument) in [("web_search", ["query": ToolJSON.string("Lisbon weather")]),
+                                 ("open_page", ["url": ToolJSON.string("https://w.example/lisbon")])] {
+            let log = Log()
+            let call = ToolCall(id: "c", name: name, arguments: .object(argument), argumentsJSON: "{}")
+            let clock = ContinuousClock()
+            let started = clock.now
+            let task = Task { await toolbox.run(call, progress: log.report) }
+            try await Task.sleep(for: .milliseconds(100))
+            task.cancel()
+            let outcome = await task.value
+            #expect(clock.now - started < .seconds(3), "\(name) ignored the cancel")
+            #expect(outcome.steps.isEmpty)
+            #expect(outcome.content.contains("Stopped"))
+            #expect(log.events.withLock { $0.count } == 1, "only the started event")
+        }
+    }
+
     // MARK: Review round 1
 
     /// R1-3: a set-but-blank variable is a harness launch whose fixture

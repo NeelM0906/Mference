@@ -435,7 +435,7 @@ public final class UIHarnessWebToolbox: ChatToolbox {
         case "web_search":
             let query = call.arguments[string: "query"] ?? ""
             progress(.started(.searching(query)))
-            try? await Task.sleep(for: .milliseconds(web.delayMs))
+            guard await pause() else { return ToolOutcome(content: "Stopped before the search returned.") }
             let results = web.results(for: query)
             progress(.finished(.search(query, results: results.count)))
             guard !results.isEmpty else {
@@ -456,7 +456,7 @@ public final class UIHarnessWebToolbox: ChatToolbox {
             let string = call.arguments[string: "url"]
             let url = string.flatMap { URL(string: $0) }
             if let url { progress(.started(.reading([url]))) }
-            try? await Task.sleep(for: .milliseconds(web.delayMs))
+            guard await pause() else { return ToolOutcome(content: "Stopped before the page was read.") }
             guard let string, let url, let page = web.page(url) else {
                 let message = "The page could not be opened (not in the UI harness's web.json)."
                 return ToolOutcome(content: message, steps: [ChatStep(kind: .failed, detail: message)])
@@ -470,6 +470,17 @@ public final class UIHarnessWebToolbox: ChatToolbox {
             try? await Task.sleep(for: .milliseconds(web.delayMs))
             let message = "There is no tool named \(call.name)."
             return ToolOutcome(content: message, steps: [ChatStep(kind: .failed, detail: message)])
+        }
+    }
+
+    /// The fixture's delay; false when the call was cancelled (Answer now,
+    /// Stop), which then returns at once with no step, like the real tools.
+    private func pause() async -> Bool {
+        do {
+            try await Task.sleep(for: .milliseconds(web.delayMs))
+            return !Task.isCancelled
+        } catch {
+            return false
         }
     }
 
