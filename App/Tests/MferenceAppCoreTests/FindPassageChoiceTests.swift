@@ -347,8 +347,33 @@ import Testing
     }
 
     @Test func oneWordNeverMovesAMeaningMatch() {
-        let holding: [Int64: Set<Int>] = [2: [0]]
-        #expect(FindSearcher.betterPage(than: 1, holding: holding, scores: [2: 3]) == nil)
+        let holding: [Int64: Set<Int>] = [1: [0], 2: [0]]
+        #expect(FindSearcher.betterPage(than: 1, holding: holding, scores: [1: 0.1, 2: 3]) == nil)
+    }
+
+    /// The index stems words its own way; a page moves only when the
+    /// passage matcher also finds the query on the page it leaves, so the
+    /// page given back has a match to centre its window on.
+    @Test func aMoveNeedsTheMatcherToFindTheQueryOnTheMeaningPage() {
+        #expect(FindSearcher.matcherFinds(in: "Refund for a cancelled ticket.", words: ["refund"]))
+        #expect(!FindSearcher.matcherFinds(in: "She runs every morning.", words: ["running"]))
+    }
+
+    /// The meaning page always comes back, even when its best sentence is
+    /// the one the chosen page shares through the chunks' overlap.
+    @Test func theMeaningPageComesBackEvenWhenItsBestSentenceRepeats() {
+        let shared = "Lost baggage cover pays essentials."
+        let result = FindResult(url: URL(filePath: "/r/P.pdf"), kind: .pdf, modified: .now, location: nil, before: "",
+                                hit: "", after: "", reasons: [.words], score: 1, passage: shared + " More.",
+                                matches: [FindPassageMatch(range: 0..<35, score: 2)], bestMatch: 0)
+        let near = FindOtherPassage(location: nil, text: "Earlier figure 300. " + shared,
+                                    matches: [FindPassageMatch(range: 20..<55, score: 2)], bestMatch: 0,
+                                    nearestInMeaning: true)
+        var plain = near
+        plain.nearestInMeaning = false
+        #expect(FindSearcher.repeats(plain, of: result))
+        #expect(FindSearcher.keeps(near, beside: result))
+        #expect(!FindSearcher.keeps(plain, beside: result))
     }
 
     @Test func aMovedResultAlwaysGetsItsMeaningPageBack() {

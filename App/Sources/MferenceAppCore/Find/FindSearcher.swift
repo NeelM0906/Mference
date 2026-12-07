@@ -126,6 +126,7 @@ public struct FindSearcher: Sendable {
         // without it the page nearest in meaning stands.
         var wordsInFile: [Int64: FindIndex.PageWords] = [:]
         var moved = Set<Int64>()
+        var proposed: [Int64: (from: Int64, to: Int64)] = [:]
         let distinctTop = Self.distinctFiles(top.map(\.fileID), files: files, limit: query.limit)
         // Documents only: a picture, video or recording keeps its own match.
         // Chat only: it gets the page nearest in meaning back as a second
@@ -140,21 +141,30 @@ public struct FindSearcher: Sendable {
         for item in top {
             let usesMeaning = (item.z ?? 0) >= Self.meaningGate
             if usesMeaning, let hit = meaning[item.fileID] {
-                var chosen = hit.chunkID
+                let chosen = hit.chunkID
                 // A broad page (an overview) can be nearest in meaning while
                 // another page holds the question's own, rarer words.
                 // Only off a page of plain text: a scanned page keeps its place.
                 if let found = wordsInFile[item.fileID], found.textPassages.contains(chosen) {
                     let scores = Self.pageScores(holding: found.holding, pages: found.passages)
                     if let better = Self.betterPage(than: chosen, holding: found.holding, scores: scores) {
-                        chosen = better
-                        moved.insert(item.fileID)
+                        proposed[item.fileID] = (from: chosen, to: better)
                     }
                 }
                 chunkFor[item.fileID] = chosen
             } else if let chunk = try await index.bestWordChunk(fileID: item.fileID, words: words,
                                                                lastIsPrefix: lastIsPrefix) {
                 chunkFor[item.fileID] = chunk
+            }
+        }
+        // A move stands only when the matcher finds the query on the page it
+        // leaves, so that page, given back, has a match to centre on.
+        if !proposed.isEmpty, !Task.isCancelled,
+           let left = try? await index.chunks(ids: proposed.values.map(\.from)) {
+            for (fileID, move) in proposed {
+                guard let page = left[move.from], Self.matcherFinds(in: page.text, words: words) else { continue }
+                chunkFor[fileID] = move.to
+                moved.insert(fileID)
             }
         }
         let chunks = try await index.chunks(ids: Array(chunkFor.values))
@@ -238,7 +248,7 @@ public struct FindSearcher: Sendable {
                     let other = FindOtherPassage(location: chunk.location, text: chunk.text, matches: found.matches,
                                                  bestMatch: found.best, nearestInMeaning: nearest)
                     // Chunks overlap: a passage whose best sentence is the first's adds nothing.
-                    guard !Self.repeats(other, of: results[pick.result]) else { continue }
+                    guard Self.keeps(other, beside: results[pick.result]) else { continue }
                     results[pick.result].otherPassages.append(other)
                     break
                 }
@@ -317,6 +327,18 @@ public struct FindSearcher: Sendable {
     static func secondPassageResults(eligible: [Int], moved: Set<Int>, limit: Int) -> [Int] {
         let first = Array(eligible.prefix(limit))
         return first + eligible.dropFirst(limit).filter { moved.contains($0) }
+    }
+
+    /// Whether the passage matcher finds a query word in `text` (the
+    /// index's stemmer can match a form the matcher does not).
+    static func matcherFinds(in text: String, words: [String]) -> Bool {
+        !FindText.passageMatches(in: text, queryWords: words).matches.isEmpty
+    }
+
+    /// Whether `other` is worth sending beside `result`: the page nearest in
+    /// meaning always is; another only when it does not repeat the first.
+    static func keeps(_ other: FindOtherPassage, beside result: FindResult) -> Bool {
+        other.nearestInMeaning || !repeats(other, of: result)
     }
 
     /// Whether `other`'s best sentence is the same text as `result`'s.
