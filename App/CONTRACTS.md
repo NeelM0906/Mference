@@ -71,9 +71,10 @@ Rules that follow from them:
 `detectedKindRawValue` (the kind a recording's transcript was detected as
 when its summary was written: meeting, talk, lecture or memo),
 `summaryKindRawValue` (the kind the person picked instead) and
-`summaryDigestRawValue` (the SHA-256, in hex, of the summary's text as Quick
-last wrote it; a kind switch rewrites at once only while the summary still
-matches it, and asks first otherwise). The V3 to V4 stage is lightweight;
+`summaryDigestRawValue` (the SHA-256, in hex, of the summary as Quick last
+wrote it: one canonical line per block, with its kind, tick, formatting and
+text, without the invisible end line; a kind switch rewrites at once only
+while the summary still matches it, and asks first otherwise). The V3 to V4 stage is lightweight;
 existing notes open with all three nil. A nil kind means "not detected yet":
 their summary stays as written until someone summarizes them again, and
 detection never runs on them by itself. A nil digest counts as changed, so a

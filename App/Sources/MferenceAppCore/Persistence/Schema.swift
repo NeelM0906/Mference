@@ -607,7 +607,7 @@ public enum MferenceMigrationPlan: SchemaMigrationPlan {
         [MferenceSchemaV1.self, MferenceSchemaV2.self, MferenceSchemaV3.self, MferenceSchemaV4.self]
     }
     /// V1 → V2 adds the note models only; V2 → V3 adds one optional
-    /// attribute, V3 → V4 two. All are lightweight.
+    /// attribute, V3 → V4 three. All are lightweight.
     public static var stages: [MigrationStage] {
         [.lightweight(fromVersion: MferenceSchemaV1.self, toVersion: MferenceSchemaV2.self),
          .lightweight(fromVersion: MferenceSchemaV2.self, toVersion: MferenceSchemaV3.self),
