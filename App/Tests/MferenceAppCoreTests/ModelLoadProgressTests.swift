@@ -199,6 +199,29 @@ import Testing
 }
 
 extension ModelLoadProgressTests {
+    /// Review R4-2: an answer on Quick waiting behind another model's load
+    /// (after "Use Quick instead") keeps that load's card, which says Quick
+    /// is waiting and offers no second switch.
+    @Test func quickWaitingBehindALoadKeepsTheCard() async throws {
+        let service = ScriptedEngineService(fallback: .init(content: "Hi there", delay: .milliseconds(300)))
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: try AppModelContainer.inMemory()))
+        chat.start()
+        for _ in 0..<500 where chat.option(for: .qwen4)?.availability != .ready { await Task.yield() }
+        #expect(chat.model == .quick)
+        service.setStatus(EngineServiceStatus(phase: .loading, targetModel: .qwen4))
+        for _ in 0..<500 where chat.loadProgress == nil { await Task.yield() }
+        #expect(chat.visibleLoad == nil, "nothing waits yet: another model's load is not this chat's")
+        chat.draft = "Hello"
+        chat.send()
+        try #require(chat.isGenerating)
+        #expect(chat.visibleLoad?.model == .qwen4, "the load that holds the answer up")
+        #expect(chat.modelWaitingBehindLoad == .quick)
+        #expect(!chat.canUseQuickInstead)
+        await chat.waitUntilIdle()
+        #expect(chat.modelWaitingBehindLoad == nil)
+        chat.stopObserving()
+    }
+
     /// Review R2-1: the Quick answer waiting behind a load is dropped when
     /// the chat stops (quit, or the view goes away); it never reaches an
     /// engine that is shutting down.

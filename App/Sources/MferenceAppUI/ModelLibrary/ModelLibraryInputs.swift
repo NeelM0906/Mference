@@ -209,7 +209,7 @@ nonisolated public protocol FileRevealingError: Error {
 public protocol ModelLibraryModel: AnyObject, Observable {
     var machine: MachineSummary { get }
     var entries: [ModelEntry] { get }
-    /// Used for new chats, mail drafts and scanning.
+    /// Used for mail drafts and scanning, and as the next new chat's model.
     var defaultModelID: String { get set }
     /// Idle unload after this many minutes (L13: 10).
     var idleUnloadMinutes: Int { get set }

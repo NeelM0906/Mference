@@ -37,6 +37,21 @@ import Testing
                             name: "chat-model-load-card", framing: .centered(width: 720), colorScheme: colorScheme)
     }
 
+    /// Review R4-1: new chats start on the model picked last, so Settings
+    /// no longer says the default is "used for new chats".
+    @Test func theDefaultModelRowSaysWhatItIsUsedFor() {
+        let subtitle = ModelLibraryView.defaultModelSubtitle
+        #expect(!subtitle.hasPrefix("Used for new chats"))
+        #expect(subtitle.contains("mail drafts") && subtitle.contains("picked last"))
+    }
+
+    /// Review R4-2: after "Use Quick instead" the card stays while Quick
+    /// waits behind the load, and says so.
+    @Test func theCardSaysQuickIsWaitingBehindTheLoad() {
+        #expect(ModelLoadCard.detail(waiting: true, behind: .quick).contains("\(AppModel.quick.shortName) answers once this load ends"))
+        #expect(ModelLoadCard.detail(waiting: true, behind: nil).contains("Your message sends"))
+    }
+
     @Test func anUnusableInstallKeepsItsReasonAndOffersReinstall() {
         let reason = UnusableInstall.prefix + "it was installed at ~/llm-models/maple.gturbo, then moved to ~/Models/maple.gturbo. Move it back to use it."
         var row = ModelLibraryRow(model: .maple, state: .notInstalled(reason: reason), sizeBytes: 0, isDefault: false,

@@ -55,11 +55,19 @@ public protocol ModelLoadTimes: AnyObject {
 }
 
 extension ChatViewModel {
-    /// The load to show in this chat: its own model's, while it loads.
+    /// The load to show in this chat: its own model's while it loads, or
+    /// whichever load holds up this chat's answer (Quick waiting behind
+    /// the load it was switched away from).
     public var visibleLoad: ModelLoadProgress? {
         guard let loadProgress else { return nil }
+        if isAnswerWaiting { return loadProgress }
         let chatModel = isGenerating && generatingConversationID == selectedID ? streaming?.model ?? model : model
         return loadProgress.model == chatModel ? loadProgress : nil
+    }
+
+    /// This chat's answer has started and nothing is written yet.
+    private var isAnswerWaiting: Bool {
+        isGenerating && generatingConversationID == selectedID && (streaming?.content.isEmpty ?? true)
     }
 
     /// A message in this chat (not another one) waits for the load.
@@ -67,10 +75,18 @@ extension ChatViewModel {
         visibleLoad != nil && isGenerating && generatingConversationID == selectedID
     }
 
+    /// The model of this chat's answer when it waits behind another
+    /// model's load ("Quick answers once this load ends"), else nil.
+    public var modelWaitingBehindLoad: AppModel? {
+        guard isAnswerWaiting, let load = loadProgress, let waiting = streaming?.model,
+              waiting != load.model else { return nil }
+        return waiting
+    }
+
     /// "Use Quick instead" is offered: another model is loading for this
     /// chat and Quick is installed.
     public var canUseQuickInstead: Bool {
-        guard let load = visibleLoad, load.model != .quick,
+        guard let load = visibleLoad, load.model != .quick, modelWaitingBehindLoad == nil,
               let quick = option(for: .quick)?.availability else { return false }
         if case .notInstalled = quick { return false }
         return true

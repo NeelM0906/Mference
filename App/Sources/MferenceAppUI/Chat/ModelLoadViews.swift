@@ -29,7 +29,7 @@ struct ModelLoadCard: View {
                     }
                 }
                 MFProgressBar(load.fraction(at: now), label: Self.title(load))
-                Text(Self.detail(waiting: model.isWaitingForLoad))
+                Text(Self.detail(waiting: model.isWaitingForLoad, behind: model.modelWaitingBehindLoad))
                     .font(MFFont.caption)
                     .foregroundStyle(MFColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -47,9 +47,12 @@ struct ModelLoadCard: View {
         return "Loading \(load.model.shortName)\(size)"
     }
 
-    static func detail(waiting: Bool) -> String {
-        waiting ? "Reading the model from disk. Your message sends as soon as it is ready."
-                : "Reading the model from disk. You can write now; it sends once the model is ready."
+    /// `behind`: this chat's answer is on another model, waiting for this
+    /// load to end (a load that started can't be stopped).
+    static func detail(waiting: Bool, behind: AppModel? = nil) -> String {
+        if let behind { return "A load that started can’t be stopped. \(behind.shortName) answers once this load ends." }
+        return waiting ? "Reading the model from disk. Your message sends as soon as it is ready."
+                       : "Reading the model from disk. You can write now; it sends once the model is ready."
     }
 }
 

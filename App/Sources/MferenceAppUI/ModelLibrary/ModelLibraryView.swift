@@ -270,11 +270,15 @@ public struct ModelLibraryView: View {
         }
     }
 
+    /// New chats start on the model picked last; choosing a default here
+    /// counts as that pick (issue #6).
+    static let defaultModelSubtitle = "Used for mail drafts and scanning. New chats start on the model you picked last, here or in a chat."
+
     private var behaviour: some View {
         let defaultTitle = library.entries.first { $0.id == library.defaultModelID }?.title ?? "None"
         let deepInstalled = library.entries.contains { $0.id == AppModel.deep.modelID && $0.state.isInstalled }
         return MFCard {
-            MFListRow("Default model", subtitle: "Used for new chats, mail drafts and scanning.") {
+            MFListRow("Default model", subtitle: Self.defaultModelSubtitle) {
                 Menu {
                     ForEach(library.entries.filter(\.state.isInstalled)) { entry in
                         Button(entry.title) { library.defaultModelID = entry.id }
