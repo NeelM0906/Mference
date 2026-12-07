@@ -231,6 +231,35 @@ extension WebToolboxTests {
         #expect(again.steps.isEmpty)
     }
 
+    /// R1-2: a search that failed can be tried again.
+    @Test func aFailedSearchCanBeRetried() async throws {
+        StubURLProtocol.reset([Self.searchKey: .init(status: 500)])
+        let toolbox = try Self.depthToolbox()
+        let failed = await toolbox.run(Self.call("web_search", ["query": "Oakline Duo"]))
+        #expect(failed.steps.first?.kind == .failed)
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([("https://one.example/", "One", "snippet one")]),
+            "https://one.example/": Self.page("One", "First."),
+        ])
+        let again = await toolbox.run(Self.call("web_search", ["query": "Oakline Duo"]))
+        #expect(!again.content.contains("already searched"))
+        #expect(again.content.contains("snippet one"))
+    }
+
+    /// R1-4: a search cut short (Answer now, the budget) records no failed step.
+    @Test func aSearchCutShortIsNotAFailure() async throws {
+        StubURLProtocol.reset([Self.searchKey: .init(hangs: true)])
+        let toolbox = try Self.depthToolbox()
+        let log = ProgressLog()
+        let task = Task { await toolbox.run(Self.call("web_search", ["query": "pages"]), progress: log.report) }
+        while log.all.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(50))
+        task.cancel()
+        let outcome = await task.value
+        #expect(outcome.steps.isEmpty)
+        #expect(outcome.content.contains("Stopped"))
+    }
+
     @Test func openingAPageAlreadyReadDoesNotFetchItAgain() async throws {
         StubURLProtocol.reset([
             Self.searchKey: Self.searchReply([("https://one.example/", "One", "")]),

@@ -198,6 +198,9 @@ public final class WebToolbox: ChatToolbox {
             http.allowlist.setSearchBase(base)
             results = try await client.search(query, base: base)
         } catch {
+            // Not searched after all: the model may try the same query again.
+            _ = state.withLock { $0.queries.remove(normalized) }
+            if Task.isCancelled { return ToolOutcome(content: "Stopped before the search returned.") }
             return failure(Self.message(error))
         }
         let searchStep = ChatStep.search(query, results: results.count)
@@ -223,7 +226,9 @@ public final class WebToolbox: ChatToolbox {
 
         let read = await readTopPages(of: results, progress: progress)
         if read.isEmpty {
-            if read.wanted > 0 {
+            if Task.isCancelled {
+                content += "\n\nStopped before any page was read; answer from the snippets above."
+            } else if read.wanted > 0 {
                 content += "\n\nNo page could be read in time; answer from the snippets above, or call open_page "
                     + "with the URL of one result."
             }
@@ -335,6 +340,7 @@ public final class WebToolbox: ChatToolbox {
                 state.pagesRead -= 1
                 state.readKeys.remove(key)
             }
+            if Task.isCancelled { return ToolOutcome(content: "Stopped before the page was read.") }
             return failure(Self.message(error))
         }
     }

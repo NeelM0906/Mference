@@ -376,3 +376,73 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(AnswerProgressText(steps: [], activity: .searchingFiles("tax")).active == "Searching your files: “tax”")
     }
 }
+
+/// Pre-PR review round 1.
+extension ChatProgressTests {
+    /// R1-1: the budget is for tool work. A slow first round (prefill and
+    /// reasoning) must not use it up before the first search runs.
+    @Test func aSlowFirstRoundStillRunsTheSearch() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", reasoning: String(repeating: "Mulling it over. ", count: 2), toolCalls: [Self.searchCall],
+                  chunk: 2, delay: .milliseconds(100)),
+            .init(content: "Found it [1]."),
+        ])
+        let (chat, container) = try ChatViewModelTests.viewModel(service, tools: StubToolbox())
+        // The first round alone takes about 1.7 s.
+        chat.toolTimeBudget = .seconds(1)
+        chat.setWebEnabled(true)
+        chat.draft = "Is the Oakline Duo on sale?"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        let stored = try ChatViewModelTests.storedMessages(container)
+        #expect(stored.map(\.role) == [.user, .assistant, .tool, .assistant])
+        #expect(stored[2].content != ChatViewModel.notRunNote)
+        #expect(stored[3].steps.contains(.search("oakline duo sale", results: 3)))
+    }
+
+    /// R1-1: Answer now before any tool ran does not tell the model to write
+    /// "from the tool results above".
+    @Test func answerNowBeforeAnyToolRunsSaysThereAreNoResults() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", reasoning: String(repeating: "Mulling it over. ", count: 20), toolCalls: [Self.searchCall],
+                  chunk: 2, delay: .milliseconds(50)),
+            .init(content: "From what I know."),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: StubToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "Is the Oakline Duo on sale?"
+        chat.send()
+        try await Self.eventually { chat.answerProgress != nil && service.requests.count == 1 }
+        chat.answerNow()
+        await chat.waitUntilIdle()
+
+        let system = try #require(service.requests.last?.turns.first?.content)
+        #expect(service.requests.last?.options.tools.isEmpty == true)
+        #expect(!system.contains(ChatViewModel.toolsWithdrawnNote))
+        #expect(system.contains(ChatViewModel.noToolResultsNote))
+    }
+
+    /// R1-6: a stop during the tool loop does not save the tool-call
+    /// round's preamble again as the stopped answer.
+    @Test func aStopDuringAToolKeepsNoStaleText() async throws {
+        let reading = FakeEngineLatch()
+        let gate = FakeEngineLatch()
+        let service = ScriptedEngineService(replies: [
+            .init(content: "Let me look that up.", toolCalls: [Self.searchCall]),
+            .init(content: "Never reached."),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: ProgressToolbox(reading: reading, gate: gate))
+        chat.setWebEnabled(true)
+        chat.draft = "Cheapest flights to Lisbon?"
+        chat.send()
+        try await reading.wait()
+        chat.stop()
+        gate.open()
+        await chat.waitUntilIdle()
+
+        let stopped = try #require(chat.messages.last)
+        #expect(stopped.content.isEmpty)
+        #expect(stopped.isStoppedBeforeAnswering)
+    }
+}

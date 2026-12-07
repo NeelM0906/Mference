@@ -137,7 +137,8 @@ public final class ChatViewModel {
     @ObservationIgnored public var flushInterval: Duration = .milliseconds(30)
     /// Tool rounds per answer before the model must answer without tools.
     @ObservationIgnored public var maxToolRounds = 6
-    /// Time for tool work per answer, from its start. After it, a tool call
+    /// Time for tool work per answer, from its first tool call (the model's
+    /// first round, prefill and reasoning, does not count). After it, a tool call
     /// in progress is cut short (keeping what it found), no further calls
     /// run, and the model writes from what it has (review #7).
     @ObservationIgnored public var toolTimeBudget: Duration = .seconds(60)
@@ -145,6 +146,10 @@ public final class ChatViewModel {
     /// (Answer now, the time budget, the round cap).
     public static let toolsWithdrawnNote = "Tools are no longer available for this answer. Write the answer now "
         + "from what the tool results above say; where they do not cover something, say so."
+    /// Told to the model instead when no tool ran before they were withdrawn
+    /// (Answer now while it was still deciding what to look up).
+    public static let noToolResultsNote = "Tools are no longer available for this answer, and none was used. "
+        + "Answer from what you know, and say what you could not check."
     /// The tool result for a call that was not run because the person asked
     /// for the answer now or the time budget ran out.
     public static let notRunNote = "Not run: the answer is being written now from the results above."
@@ -754,7 +759,8 @@ public final class ChatViewModel {
         // Calls the model made that have no tool result yet; a stop answers
         // them with "Stopped." so the history stays well formed.
         var unanswered: [ToolCall] = []
-        if toolbox != nil { startToolBudget() }
+        // When the first tool call ran: the time budget counts from here.
+        var toolsStartedAt: Date?
         defer { finishGeneration(conversationID: conversation.id) }
 
         do {
@@ -768,8 +774,10 @@ public final class ChatViewModel {
                 // the chat (Calendar's week).
                 let stored = turns.filter { $0.role == .system }.compactMap(\.content)
                 turns.removeAll { $0.role == .system }
-                let offerTools = toolbox != nil && !toolsWithdrawn(round: round, startedAt: startedAt)
-                let withdrawn: String? = toolbox != nil && !offerTools ? Self.toolsWithdrawnNote : nil
+                let offerTools = toolbox != nil && !toolsWithdrawn(round: round, toolsStartedAt: toolsStartedAt)
+                let hasResults = toolsStartedAt != nil || steps.contains { $0.kind != .elapsed }
+                let withdrawn: String? = toolbox != nil && !offerTools
+                    ? (hasResults ? Self.toolsWithdrawnNote : Self.noToolResultsNote) : nil
                 let system = [ChatSystemPrompt.text(model: model, now: now()),
                               toolbox?.systemPrompt(now: now()), withdrawn, memory].compactMap { $0 } + stored
                 turns.insert(ChatTurn(role: .system, content: system.joined(separator: "\n\n")), at: 0)
@@ -793,11 +801,18 @@ public final class ChatViewModel {
                         $0.toolCalls = summary.toolCalls
                         $0.finishRawValue = ChatFinish.toolCalls.rawValue
                     }
+                    // Stored with the calls: a stop from here on saves none of it again.
+                    roundContent = ""
+                    roundReasoning = ""
                     unanswered = summary.toolCalls
+                    if toolsStartedAt == nil {
+                        toolsStartedAt = now()
+                        startToolBudget()
+                    }
                     for call in summary.toolCalls {
                         try Task.checkCancellation()
                         // After Answer now or the budget, the rest are not run.
-                        let outcome = toolsWithdrawn(round: round, startedAt: startedAt)
+                        let outcome = toolsWithdrawn(round: round, toolsStartedAt: toolsStartedAt)
                             ? ToolOutcome(content: Self.notRunNote)
                             : await runTool(call, in: toolbox, after: steps)
                         try store.append(to: conversation, role: .tool, content: outcome.content, now: now()) {
@@ -843,9 +858,10 @@ public final class ChatViewModel {
     }
 
     /// Answer now, the time budget or the round cap has ended tool use.
-    private func toolsWithdrawn(round: Int, startedAt: Date) -> Bool {
-        answerNowRequested || budgetExpired || round >= maxToolRounds
-            || now().timeIntervalSince(startedAt) >= toolTimeBudget / .seconds(1)
+    private func toolsWithdrawn(round: Int, toolsStartedAt: Date?) -> Bool {
+        if answerNowRequested || budgetExpired || round >= maxToolRounds { return true }
+        guard let toolsStartedAt else { return false }
+        return now().timeIntervalSince(toolsStartedAt) >= toolTimeBudget / .seconds(1)
     }
 
     /// Steps plus how long the answer took, when it used tools.
