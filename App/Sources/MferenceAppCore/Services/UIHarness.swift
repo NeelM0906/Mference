@@ -11,10 +11,20 @@ public enum UIHarness {
     /// Set to a fixture directory to launch a debug build on the harness.
     public static let environmentVariable = "MFERENCE_UI_HARNESS"
 
-    /// The fixture directory `environment` names; nil when unset or empty.
+    /// The harness app's bundle ID (`Scripts/ui-harness.sh`). That bundle
+    /// never runs on the real services: launched without the variable, it stops.
+    public static let bundleIdentifier = "ai.mference.app.uiharness"
+
+    /// Stands for a variable that is set but blank: a harness launch whose
+    /// fixture cannot load, never a silent live launch.
+    static let blankFixture = URL(filePath: "/nonexistent/MFERENCE_UI_HARNESS-is-set-but-empty",
+                                  directoryHint: .isDirectory)
+
+    /// The fixture directory `environment` names; nil only when the variable is unset.
     public static func fixtureDirectory(environment: [String: String]) -> URL? {
-        guard let path = environment[environmentVariable]?.trimmingCharacters(in: .whitespaces),
-              !path.isEmpty else { return nil }
+        guard let raw = environment[environmentVariable] else { return nil }
+        let path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty else { return blankFixture }
         return URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL
     }
 
@@ -35,6 +45,27 @@ public enum UIHarness {
         } catch {
             throw FixtureError(file: name, reason: describe(error))
         }
+    }
+
+    /// Whether `phrase` is in `text` (case- and accent-insensitive) as whole
+    /// words: a letter or digit at either end of the phrase must not run on
+    /// into the text around it ("pto" is not in "laptop").
+    static func containsWords(_ phrase: String, in text: String) -> Bool {
+        guard !phrase.isEmpty else { return false }
+        func isWord(_ character: Character) -> Bool { character.isLetter || character.isNumber || character == "_" }
+        let wordStart = phrase.first.map(isWord) ?? false
+        let wordEnd = phrase.last.map(isWord) ?? false
+        var searchStart = text.startIndex
+        while searchStart < text.endIndex,
+              let found = text.range(of: phrase, options: [.caseInsensitive, .diacriticInsensitive],
+                                     range: searchStart..<text.endIndex) {
+            let startOK = !wordStart || found.lowerBound == text.startIndex
+                || !isWord(text[text.index(before: found.lowerBound)])
+            let endOK = !wordEnd || found.upperBound == text.endIndex || !isWord(text[found.upperBound])
+            if startOK, endOK { return true }
+            searchStart = text.index(after: found.lowerBound)
+        }
+        return false
     }
 
     static func describe(_ error: any Error) -> String {
@@ -212,7 +243,7 @@ public struct UIHarnessScript: Decodable, Sendable {
         }
 
         func matches(_ message: String) -> Bool {
-            match == "*" || message.range(of: match, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            match == "*" || UIHarness.containsWords(match, in: message)
         }
     }
 
@@ -248,22 +279,27 @@ public struct UIHarnessScript: Decodable, Sendable {
     }
 
     /// The round that answers `turns`: the first rule matching the last user
-    /// message, at the number of assistant turns since it. Past a rule's last
-    /// round, the last round repeats unless it calls tools (that would loop);
-    /// then, and when nothing matches, `fallback` answers.
-    public func round(for turns: [ChatTurn]) -> Round {
+    /// message, at the number of assistant turns since it. Rounds calling a
+    /// tool the request does not offer are skipped (a model only calls tools
+    /// it is given); nil `tools` offers every tool. Past a rule's last round,
+    /// the last round repeats unless it calls tools (that would loop); then,
+    /// and when nothing matches, `fallback` answers.
+    public func round(for turns: [ChatTurn], tools: Set<String>? = nil) -> Round {
         guard let userIndex = turns.lastIndex(where: { $0.role == .user }) else { return fallback }
         let message = turns[userIndex].content ?? ""
         guard let rule = rules.first(where: { $0.matches(message) }) else { return fallback }
+        let rounds = rule.rounds.filter { round in
+            tools.map { offered in round.toolCalls.allSatisfy { offered.contains($0.name) } } ?? true
+        }
+        guard let last = rounds.last else { return fallback }
         let index = turns[(userIndex + 1)...].filter { $0.role == .assistant }.count
-        if index < rule.rounds.count { return rule.rounds[index] }
-        let last = rule.rounds[rule.rounds.count - 1]
+        if index < rounds.count { return rounds[index] }
         return last.toolCalls.isEmpty ? last : fallback
     }
 
-    /// `round(for:)` as the scripted engine's reply.
-    public func reply(for turns: [ChatTurn]) -> ScriptedEngineService.Reply {
-        let round = round(for: turns)
+    /// `round(for:tools:)` as the scripted engine's reply.
+    public func reply(for turns: [ChatTurn], tools: Set<String>? = nil) -> ScriptedEngineService.Reply {
+        let round = round(for: turns, tools: tools)
         let calls = round.toolCalls.map { call in
             ToolCall(id: "call_" + UUID().uuidString.prefix(8).lowercased(), name: call.name,
                      arguments: call.arguments, argumentsJSON: HarnessJSON.text(call.arguments))

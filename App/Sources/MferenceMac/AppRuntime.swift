@@ -44,15 +44,20 @@ final class AppRuntime {
     /// services (App/docs/UI_HARNESS.md). A harness fixture that does not
     /// load stops the launch; it never falls back to the real services.
     static func launch(mode: AppLaunchMode = .current()) -> AppRuntime {
+        #if DEBUG
+        if let refusal = launchRefusal(mode: mode, bundleIdentifier: Bundle.main.bundleIdentifier) {
+            fatalError(refusal)
+        }
+        #endif
         switch mode {
         case .live:
             return AppRuntime()
         #if DEBUG
         case .uiHarness(let directory):
             do {
-                let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: directory))
+                let runtime = try harness(fixture: directory)
                 FileHandle.standardError.write(Data("ui-harness: fake services from \(directory.path)\n".utf8))
-                return AppRuntime(services: harness.services, web: harness.web, shutDownWeb: {})
+                return runtime
             } catch {
                 fatalError("ui-harness: \(error)")
             }
@@ -61,6 +66,23 @@ final class AppRuntime {
     }
 
     #if DEBUG
+    /// Why a launch must stop: the harness app's bundle (`ui-harness.sh`)
+    /// never runs on the real services, so started without the variable
+    /// (its Info.plist lost, a copied bundle) it stops rather than opening
+    /// the owner's store. Nil when the launch may go ahead.
+    static func launchRefusal(mode: AppLaunchMode, bundleIdentifier: String?) -> String? {
+        guard mode == .live, bundleIdentifier == UIHarness.bundleIdentifier else { return nil }
+        return "ui-harness: \(UIHarness.bundleIdentifier) started without \(UIHarness.environmentVariable); "
+            + "it never runs on the real services. Launch it with App/Scripts/ui-harness.sh."
+    }
+
+    /// The UI harness runtime over the fixture at `directory`; throws the
+    /// fixture's error instead of stopping the process.
+    static func harness(fixture directory: URL) throws -> AppRuntime {
+        let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: directory))
+        return AppRuntime(services: harness.services, web: harness.web, shutDownWeb: {})
+    }
+
     /// `ShellModel`'s first-run key (MferenceAppUI keeps it internal; a test
     /// checks the two match).
     static let shellOnboardingKey = "shell.onboardingCompleted"

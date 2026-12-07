@@ -3,6 +3,10 @@
   "chunkCharacters": 4,
   "rules": [
     {
+      "match": "[00:00]",
+      "reply": "{\"summary\": [\"The talk covered how small models run on a laptop.\", \"Memory, not compute, is the main limit.\"], \"decisions\": [], \"actionItems\": [{\"text\": \"Share the slides\", \"owner\": \"Dana\"}]}"
+    },
+    {
       "match": "hello",
       "thinking": "The person said hello. A short, friendly greeting is enough.",
       "reply": "Hello! I'm the UI harness's scripted model. Nothing here runs a real model: every answer comes from chat.json."
@@ -48,10 +52,6 @@
     {
       "match": "busy",
       "error": {"kind": "busy"}
-    },
-    {
-      "match": "[00:0",
-      "reply": "{\"summary\": [\"The talk covered how small models run on a laptop.\", \"Memory, not compute, is the main limit.\"], \"decisions\": [], \"actionItems\": [{\"text\": \"Share the slides\", \"owner\": \"Dana\"}]}"
     }
   ],
   "fallback": {

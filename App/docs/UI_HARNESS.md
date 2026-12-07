@@ -3,7 +3,9 @@
 The real Mac app UI over fake services, for driving the screens by hand or
 with computer use without loading a model. Debug builds only: release builds
 contain neither the switch nor the fakes, and `Scripts/bundle.sh` refuses a
-release executable that names `MFERENCE_UI_HARNESS`.
+release executable that names `MFERENCE_UI_HARNESS` or `UIHarness`
+(`Scripts/check-no-ui-harness.sh`, which also fails when it cannot read the
+executable).
 
 ```bash
 App/Scripts/ui-harness.sh                                  # default fixture
@@ -12,11 +14,16 @@ App/Scripts/ui-harness.sh --no-build -- -shell.appearance dark
 App/Scripts/ui-harness.sh --quit
 ```
 
-The script builds `MferenceMac` in debug through `lock.sh build --`,
+The script builds `MferenceMac` in debug through `lock.sh build --` (where
+the machine has its own build queue, build `swift build -j 4 --package-path
+App --product MferenceMac` through it and pass `--no-build`),
 assembles `App/build/ui-harness/Mference Harness.app` (bundle ID
 `ai.mference.app.uiharness`, ad hoc signed, no entitlements) and launches it
 with `MFERENCE_UI_HARNESS=<fixture dir>` and its home, `HOME` and `TMPDIR` in
-`App/build/ui-harness/home`. The home and the harness's defaults domain are
+`App/build/ui-harness/home`. The bundle's Info.plist carries the same
+environment (`LSEnvironment`), so opening it from Finder or with `open` is a
+harness launch too, and a debug build under the harness bundle ID that starts
+without the variable stops instead of opening the real services. The home and the harness's defaults domain are
 wiped at each launch (`--keep-home` keeps them). It never opens
 `/Applications/Mference.app` or the owner's data. Quit from the app's menu
 (Mference Harness > Quit Mference Harness) or with `--quit`; the log is
@@ -29,9 +36,12 @@ In harness mode the engine is a `ScriptedEngineService` answering from
 fixture); Find indexes the fixture's folder in memory with the hashing
 embedder; Mail, Calendar and speech are the in-memory fakes; downloads allow
 no host and installs fail at once; permissions are a `FakePermissionBroker`
-that never shows a system prompt. A fixture file that does not decode stops
-the launch with the file and the reason; the app never falls back to the
-real services.
+that never asks for a privacy permission. Launched from a shell, macOS may
+attribute the app's file access to the terminal, so the terminal's own grants
+apply; the harness itself reads only the fixture and its home. A fixture file
+that does not decode, a fixture value out of range, and a variable that is set
+but empty each stop the launch with the reason; the app never falls back to
+the real services. Keys a file does not know are ignored.
 
 ## Fixture directory
 
@@ -41,14 +51,14 @@ Every file is optional. `App/Fixtures/UIHarness/default` uses all of them.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `models` | every model ready | `[{"model": "quick", "state": "ready" \| "notInstalled", "reason": "...", "loadError": "..."}]`. Models left out are not installed. `loadError` makes the load fail with that message (an install that is there but broken). `model` is an `AppModel` raw value: `quick`, `deep`, `bonsai27b`, `inkling2Mini`, `qwen4`, `minicpm5_15b`, `minicpm5`, `minicpm5_1b`, `maple`. |
+| `models` | every model ready | `[{"model": "quick", "state": "ready" \| "notInstalled", "reason": "...", "loadError": "..."}]`. Models left out are not installed. `loadError` makes the load, and any generation, fail with that message (an install that is there but broken). `model` is an `AppModel` raw value: `quick`, `deep`, `bonsai27b`, `inkling2Mini`, `qwen4`, `minicpm5_15b`, `minicpm5`, `minicpm5_1b`, `maple`. |
 | `defaultModel` | Settings' default | The model new chats use. |
 | `calendar` | `filled` | `filled` (a week of sample events around today), `empty`, or `noAccess`. |
 | `mail` | `filled` | `filled` (six sample messages, two with bodies), `empty`, or `needsFullDiskAccess`. |
 | `firstRunDone` | `true` | `false` shows first run at launch. |
 | `webSearchEnabled` | `true` | Settings > Privacy > Web search. |
-| `findFolder` | none (Find off) | A folder inside the fixture for Find to index. |
-| `physicalMemoryGB` | 64 | The memory the install manager's fit check assumes. |
+| `findFolder` | none (Find off) | A folder inside the fixture for Find to index; a path that leaves the fixture is an error. |
+| `physicalMemoryGB` | 64 | The memory the install manager's fit check assumes, 1 to 4096. |
 
 ### `chat.json`: scripted replies
 
@@ -68,8 +78,11 @@ Every file is optional. `App/Fixtures/UIHarness/default` uses all of them.
 }
 ```
 
-- A rule answers when the **last user message** contains `match`
-  (case-insensitive; `"*"` matches anything). The first matching rule wins.
+- A rule answers when the **last user message** contains `match` as whole
+  words (case- and accent-insensitive: `pto` matches "PTO?" but not
+  "laptop"; a `match` that starts or ends with punctuation, like `[00:00]`,
+  needs no word break there; `"*"` matches anything). The first matching rule
+  wins.
 - `rounds[n]` answers the n-th generation since that user message, so a tool
   round (`toolCalls`) is followed by the next round once the app has run the
   tool. A rule without `rounds` is one round written inline. Past the last
@@ -79,14 +92,18 @@ Every file is optional. `App/Fixtures/UIHarness/default` uses all of them.
   its own `tokenDelayMs` and `chunkCharacters`. The reply streams in chunks of
   `chunkCharacters`, one every `tokenDelayMs`.
 - `toolCalls[].name` is a tool the app offers: `search_files` (Find, with
-  Files on), `web_search` and `open_page` (with Web on).
+  Files on), `web_search` and `open_page` (with Web on). A round calling a
+  tool the request does not offer is skipped, as a model would never call
+  it: with Files off, a `pto` rule's search round is passed over and its
+  answer comes first. A rule left with no round answers with `fallback`.
 - `error.kind` is an `EngineServiceError` case: `generationFailed`,
   `loadFailed`, `busy`, `requestTooLarge`, `invalidRequest`, `modelUnloaded`,
   `engineUnavailable`, `shuttingDown`; `message` fills the cases that take one.
   The reply, if any, streams first.
 - Every engine caller goes through these rules, not only chat: Notes'
-  summaries (the default fixture matches their `[00:0` transcript lines with
-  the JSON a summary needs), mail drafts, titles.
+  summaries, mail drafts, titles. The default fixture's first rule matches a
+  transcript's first line, `[00:00]`, with the JSON a summary needs, ahead of
+  the rules a transcript's words could match.
 
 ### `web.json`: the fake web
 
@@ -128,10 +145,10 @@ is unsummarized. No audio is kept.
 - Models: Quick, Deep, Bonsai, MiniCPM5 2B and 1B ready; Maple installed but
   fails to load; Inkling 2 Mini and Qwen 4 not installed (one with a memory
   reason).
-- Chat rules: `hello` (thinking + reply), `stream` (slow Markdown),
-  `think` (long thinking), `pto` and `lease` (a `search_files` round),
-  `lisbon` (`web_search`, `open_page`, cited answer; turn Web on first),
-  `error` (partial reply, then an error), `busy`, and Notes' summary JSON.
+- Chat rules: Notes' summary JSON (`[00:00]`), `hello` (thinking + reply),
+  `stream` (slow Markdown), `think` (long thinking), `pto` and `lease` (a
+  `search_files` round), `lisbon` (`web_search`, `open_page`, cited answer;
+  turn Web on first), `error` (partial reply, then an error), and `busy`.
 - Find (`Documents/`): an employee handbook with a PTO passage, a lease, a
   short trip list.
 - Notes: a three-speaker meeting with a written summary, a single-speaker talk

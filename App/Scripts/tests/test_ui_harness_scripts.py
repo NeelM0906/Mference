@@ -1,0 +1,74 @@
+"""Tests for the UI harness scripts: App/Scripts/check-no-ui-harness.sh (the
+release guard bundle.sh runs) and the argument checks of
+App/Scripts/ui-harness.sh. Model-free, offline, and they build nothing. Run
+with:
+
+    python3 App/Scripts/tests/test_ui_harness_scripts.py
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
+CHECK = SCRIPTS / "check-no-ui-harness.sh"
+HARNESS = SCRIPTS / "ui-harness.sh"
+
+
+class CheckNoUIHarnessTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def binary(self, name: str, marker: bytes | None, filler_lines: int = 0) -> pathlib.Path:
+        path = self.dir / name
+        with path.open("wb") as out:
+            out.write(b"\x00\x01header-string-one\x00")
+            if marker:
+                out.write(b"\x00" + marker + b"\x00")
+            # Plenty of strings after the marker: `grep -q` stops reading at
+            # the first match, so `strings` gets SIGPIPE on what is left.
+            for index in range(filler_lines):
+                out.write(b"\x00filler string number %d of the binary\x00" % index)
+        return path
+
+    def run_check(self, path: pathlib.Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", str(CHECK), str(path)], capture_output=True, text=True, timeout=60)
+
+    def test_clean_binary_passes(self) -> None:
+        self.assertEqual(self.run_check(self.binary("clean", None, 2_000)).returncode, 0)
+
+    def test_binary_naming_the_variable_fails(self) -> None:
+        self.assertEqual(self.run_check(self.binary("small", b"MFERENCE_UI_HARNESS")).returncode, 1)
+
+    def test_binary_with_harness_types_fails_even_when_grep_stops_early(self) -> None:
+        result = self.run_check(self.binary("large", b"$s15MferenceAppCore9UIHarnessO", 200_000))
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_unreadable_executable_is_an_error(self) -> None:
+        result = self.run_check(self.dir / "missing")
+        self.assertNotIn(result.returncode, (0, 1), "a missing executable must not pass or look like a find")
+
+
+class UIHarnessScriptArgumentTests(unittest.TestCase):
+    def run_harness(self, *args: str) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ, MFERENCE_LOCK="/nonexistent/lock.sh")
+        return subprocess.run(["bash", str(HARNESS), *args], capture_output=True, text=True, timeout=60, env=env)
+
+    def test_unknown_option_is_refused(self) -> None:
+        self.assertEqual(self.run_harness("--bogus").returncode, 64)
+
+    def test_missing_fixture_is_refused_before_building(self) -> None:
+        result = self.run_harness("--no-build", "/nonexistent/ui-harness-fixture")
+        self.assertEqual(result.returncode, 66, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

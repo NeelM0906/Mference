@@ -36,8 +36,6 @@ import Testing
 
     @Test func launchModeIsLiveWithoutTheVariable() {
         #expect(AppLaunchMode.current(environment: [:]) == .live)
-        #expect(AppLaunchMode.current(environment: ["MFERENCE_UI_HARNESS": ""]) == .live)
-        #expect(AppLaunchMode.current(environment: ["MFERENCE_UI_HARNESS": "  "]) == .live)
         #expect(AppLaunchMode.current(environment: ["MFERENCE_CAPTURE_SECTION": "/tmp/x"]) == .live)
     }
 
@@ -117,8 +115,13 @@ import Testing
             """)
         #expect(script.rules[0].rounds[0].error?.engineError == .generationFailed("boom"))
         #expect(script.rules[1].rounds[0].error?.engineError == .busy)
-        for kind in UIHarnessScript.ScriptedError.Kind.allCases {
-            _ = UIHarnessScript.ScriptedError(kind: kind).engineError
+        let expected: [UIHarnessScript.ScriptedError.Kind: EngineServiceError] = [
+            .generationFailed: .generationFailed("m"), .loadFailed: .loadFailed("m"), .busy: .busy,
+            .requestTooLarge: .requestTooLarge("m"), .invalidRequest: .invalidRequest("m"),
+            .modelUnloaded: .modelUnloaded, .engineUnavailable: .engineUnavailable, .shuttingDown: .shuttingDown]
+        #expect(Set(expected.keys) == Set(UIHarnessScript.ScriptedError.Kind.allCases))
+        for (kind, error) in expected {
+            #expect(UIHarnessScript.ScriptedError(kind: kind, message: "m").engineError == error)
         }
     }
 
@@ -366,6 +369,108 @@ import Testing
         #expect(missing.steps.first?.kind == .failed)
         settings.offlineMode = true
         #expect(provider.webUnavailableReason != nil && provider.makeToolbox(webEnabled: true) == nil)
+    }
+
+    // MARK: Review round 1
+
+    /// R1-3: a set-but-blank variable is a harness launch whose fixture
+    /// fails to load, never a silent live launch.
+    @Test func aBlankVariableIsAHarnessLaunchThatFails() {
+        for value in ["", "  "] {
+            let mode = AppLaunchMode.current(environment: ["MFERENCE_UI_HARNESS": value])
+            #expect(mode != .live, "MFERENCE_UI_HARNESS=\"\(value)\" must not run live")
+            if case .uiHarness(let fixture) = mode {
+                #expect(throws: UIHarness.FixtureError.self) { try UIHarnessFixture.load(from: fixture) }
+            }
+        }
+    }
+
+    /// R1-4: rules match whole words, so "pto" is not in "laptop" and
+    /// "lease" is not in "please".
+    @Test func rulesMatchWholeWords() throws {
+        let script = try Self.script("""
+            {"rules": [{"match": "pto", "reply": "pto"}, {"match": "lease", "reply": "lease"},
+                       {"match": "[00:00]", "reply": "transcript"}, {"match": "pto days", "reply": "phrase"}],
+             "fallback": {"reply": "fallback"}}
+            """)
+        #expect(script.round(for: [Self.user("My laptop is slow")]).reply == "fallback")
+        #expect(script.round(for: [Self.user("Could you please reply")]).reply == "fallback")
+        #expect(script.round(for: [Self.user("PTO?")]).reply == "pto")
+        #expect(script.round(for: [Self.user("my lease, renewed")]).reply == "lease")
+        #expect(script.round(for: [Self.user("[00:00] Dana: hi")]).reply == "transcript")
+        #expect(script.round(for: [Self.user("x[00:00]y")]).reply == "transcript")
+    }
+
+    /// R1-4: the default fixture answers Notes' summary request with the
+    /// summary JSON, even for a transcript with words other rules match.
+    @Test func defaultFixtureSummarizesTheTalk() throws {
+        let fixture = try UIHarnessFixture.load(from: Self.defaultFixture)
+        let transcript = "<untrusted>\n[00:00] Dana: on a laptop you stream the rest from the SSD; please lease\n</untrusted>"
+        let reply = fixture.script.round(for: [ChatTurn(role: .system, content: "You write the notes"),
+                                               Self.user(transcript)]).reply ?? ""
+        #expect(MeetingSummarizer.parse(reply) != nil, "got \(reply)")
+    }
+
+    /// R1-5: a request that offers no tools never gets a tool round (a
+    /// mail draft that mentions PTO, a chat with Files off).
+    @Test func toolRoundsNeedTheToolOffered() async throws {
+        let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: Self.defaultFixture))
+        let engine = harness.services.engine
+        try await engine.load(.quick)
+        var calls: [ToolCall] = []
+        var content = ""
+        for try await update in engine.generate(model: .quick, turns: [Self.user("Reply about the PTO policy")],
+                                                options: GenerationOptions()) {
+            if case .toolCall(let call) = update { calls.append(call) }
+            if case .content(let text) = update { content += text }
+        }
+        #expect(calls.isEmpty)
+        #expect(!content.isEmpty)
+    }
+
+    /// R1-5: only the rounds whose tools are offered play, in order.
+    @Test func roundsSkipToolsNotOffered() throws {
+        let script = try Self.script("""
+            {"rules": [{"match": "trip", "rounds": [
+               {"toolCalls": [{"name": "search_files", "arguments": {}}]},
+               {"toolCalls": [{"name": "web_search", "arguments": {}}]},
+               {"reply": "answer"}]},
+              {"match": "web only", "toolCalls": [{"name": "web_search", "arguments": {}}]}],
+             "fallback": {"reply": "fallback"}}
+            """)
+        let trip = [Self.user("plan a trip")]
+        #expect(script.round(for: trip).toolCalls.first?.name == "search_files")
+        #expect(script.round(for: trip, tools: ["web_search"]).toolCalls.first?.name == "web_search")
+        #expect(script.round(for: trip + [Self.assistant()], tools: ["web_search"]).reply == "answer")
+        #expect(script.round(for: trip, tools: []).reply == "answer")
+        #expect(script.round(for: [Self.user("web only")], tools: []).reply == "fallback")
+        #expect(script.round(for: [Self.user("web only")], tools: ["web_search"]).toolCalls.count == 1)
+    }
+
+    /// R1-6: an install that fails to load fails its generations too.
+    @Test func aModelThatFailsToLoadFailsToAnswer() async throws {
+        let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: Self.defaultFixture))
+        await #expect(throws: EngineServiceError.self) {
+            for try await _ in harness.services.engine.generate(model: .maple, turns: [Self.user("hello")],
+                                                                 options: GenerationOptions()) {}
+        }
+    }
+
+    /// R1-10: impossible values are fixture errors, not traps or reads
+    /// outside the fixture.
+    @Test func fixtureValuesAreChecked() throws {
+        let outside = try Self.fixture(["inside/a.txt": "a"])
+        defer { try? FileManager.default.removeItem(at: outside) }
+        for text in [#"{"physicalMemoryGB": -1}"#, #"{"physicalMemoryGB": 0}"#,
+                     #"{"findFolder": ".."}"#, #"{"findFolder": "/tmp"}"#, #"{"findFolder": "inside/../.."}"#] {
+            let directory = try Self.fixture(["harness.json": text, "inside/b.txt": "b"])
+            defer { try? FileManager.default.removeItem(at: directory) }
+            #expect(throws: UIHarness.FixtureError.self, "\(text)") { try UIHarnessFixture.load(from: directory) }
+        }
+        let ok = try Self.fixture(["harness.json": #"{"findFolder": "inside", "physicalMemoryGB": 16}"#,
+                                   "inside/b.txt": "b"])
+        defer { try? FileManager.default.removeItem(at: ok) }
+        #expect(try UIHarnessFixture.load(from: ok).settings.physicalMemoryGB == 16)
     }
 
     /// The harness code builds no URL session, no engine and no SearXNG.

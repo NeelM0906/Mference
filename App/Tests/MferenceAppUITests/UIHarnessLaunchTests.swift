@@ -12,8 +12,8 @@ import Testing
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appending(path: "Fixtures/UIHarness/default")
 
-    @Test func harnessModeBuildsTheRuntimeOverFakeServices() {
-        let runtime = AppRuntime.launch(mode: .uiHarness(fixture: Self.defaultFixture))
+    @Test func harnessModeBuildsTheRuntimeOverFakeServices() throws {
+        let runtime = try AppRuntime.harness(fixture: Self.defaultFixture)
         #expect(runtime.services.engine is ScriptedEngineService)
         #expect(runtime.web is UIHarnessWebAnswers)
         // Chat and every screen share the one scripted engine.
@@ -24,11 +24,38 @@ import Testing
 
     @Test func harnessDefaultsFollowTheFixture() throws {
         #expect(AppRuntime.shellOnboardingKey == ShellModel.onboardingKey)
-        let defaults = try #require(UserDefaults(suiteName: "ui-harness-launch-test-\(UUID().uuidString)"))
+        let suite = "ui-harness-launch-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         AppRuntime.prepareHarnessDefaults(mode: .live, defaults: defaults)
         #expect(defaults.object(forKey: AppRuntime.shellOnboardingKey) == nil, "live launches write nothing")
         AppRuntime.prepareHarnessDefaults(mode: .uiHarness(fixture: Self.defaultFixture), defaults: defaults)
-        #expect(defaults.bool(forKey: AppRuntime.shellOnboardingKey))
+        #expect(defaults.object(forKey: AppRuntime.shellOnboardingKey) as? Bool == true)
         #expect(ShellModel(defaults: defaults).needsOnboarding(hasLibrary: true) == false)
+
+        // A fixture with first run left to do sets the flag back.
+        let fixture = FileManager.default.temporaryDirectory.appending(path: "ui-harness-first-run-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        try Data(#"{"firstRunDone": false}"#.utf8).write(to: fixture.appending(path: "harness.json"))
+        AppRuntime.prepareHarnessDefaults(mode: .uiHarness(fixture: fixture), defaults: defaults)
+        #expect(defaults.object(forKey: AppRuntime.shellOnboardingKey) as? Bool == false)
+        #expect(ShellModel(defaults: defaults).needsOnboarding(hasLibrary: true))
+    }
+
+    /// R1-1: the harness bundle never runs live; any other bundle may.
+    @Test func theHarnessBundleRefusesALiveLaunch() {
+        #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: UIHarness.bundleIdentifier) != nil)
+        #expect(AppRuntime.launchRefusal(mode: .uiHarness(fixture: Self.defaultFixture),
+                                         bundleIdentifier: UIHarness.bundleIdentifier) == nil)
+        #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: "ai.mference.app") == nil)
+        #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: nil) == nil)
+    }
+
+    /// A fixture that does not load is an error the caller sees.
+    @Test func aBrokenFixtureIsAnError() {
+        #expect(throws: UIHarness.FixtureError.self) {
+            try AppRuntime.harness(fixture: URL(filePath: "/nonexistent/ui-harness-fixture"))
+        }
     }
 }

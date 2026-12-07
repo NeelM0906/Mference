@@ -12,12 +12,19 @@
 # 1. Builds `MferenceMac` in debug (-j 4) through `lock.sh build --` (the
 #    machine's build rules: exit 3 while the quiet flag is set; wait, don't
 #    loop). MFERENCE_LOCK names the lock.sh; by default the main checkout's
-#    scratch/program/lock.sh; without one it builds directly.
+#    scratch/program/lock.sh; without one it builds directly. Where the
+#    machine has its own build queue, build through that instead
+#    (`swift build -j 4 --package-path App --product MferenceMac`) and pass
+#    --no-build.
 # 2. Assembles App/build/ui-harness/Mference Harness.app: bundle ID
 #    ai.mference.app.uiharness (its own defaults domain and saved state, never
 #    ai.mference.app's), the resource bundles, fonts, icon and Sparkle, ad hoc
-#    signed with no entitlements (so it can never be granted Calendar, Photos
-#    or the microphone; the harness never asks).
+#    signed with no entitlements. Its Info.plist carries the harness
+#    environment (LSEnvironment), so opening it from Finder or `open` is a
+#    harness launch too, and the app refuses to run on the real services
+#    under this bundle ID. The harness never asks for a privacy permission
+#    (a fake broker answers); launched from a shell, macOS may attribute
+#    file access to the terminal, so the terminal's own grants apply.
 # 3. Launches it with MFERENCE_UI_HARNESS=<fixture-dir> and
 #    CFFIXED_USER_HOME, HOME and TMPDIR inside App/build/ui-harness/home,
 #    wiped at each launch unless --keep-home, as is the harness's defaults
@@ -60,12 +67,12 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-running() { pgrep -f "$APP_NAME.app/Contents/MacOS/" || true; }
+running() { pgrep -f "^/.*/$APP_NAME\.app/Contents/MacOS/Mference( |\$)" || true; }
 
 if [[ "$quit" == 1 ]]; then
     if [[ -z "$(running)" ]]; then echo "ui-harness.sh: not running"; exit 0; fi
     # The app's own quit (its shutdown steps run), by bundle ID: never the real app.
-    osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null
+    osascript -e "if application id \"$BUNDLE_ID\" is running then tell application id \"$BUNDLE_ID\" to quit" >/dev/null
     for _ in $(seq 1 30); do
         [[ -z "$(running)" ]] && { echo "ui-harness.sh: quit"; exit 0; }
         sleep 0.5
@@ -114,6 +121,14 @@ cp "$RESOURCES_SRC/Info.plist" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" \
     -c "Set :CFBundleName $APP_NAME" -c "Set :CFBundleDisplayName $APP_NAME" "$PLIST"
 /usr/libexec/PlistBuddy -c 'Delete :SUFeedURL' "$PLIST" 2>/dev/null || true
+# Opened by LaunchServices (Finder, `open`), the bundle gets the same
+# harness environment as the launch below.
+/usr/libexec/PlistBuddy -c 'Delete :LSEnvironment' "$PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c 'Add :LSEnvironment dict' \
+    -c "Add :LSEnvironment:MFERENCE_UI_HARNESS string $fixture" \
+    -c "Add :LSEnvironment:CFFIXED_USER_HOME string $HOME_DIR" \
+    -c "Add :LSEnvironment:HOME string $HOME_DIR" \
+    -c "Add :LSEnvironment:TMPDIR string $HOME_DIR/tmp/" "$PLIST"
 printf 'APPL????' > "$STAGING/Contents/PkgInfo"
 shopt -s nullglob
 for resource_bundle in "$BIN_DIR"/*.bundle; do

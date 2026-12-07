@@ -58,21 +58,26 @@ public final class ScriptedEngineService: EngineServicing {
     }
 
     private let state: Mutex<State>
-    /// Picks the reply from the request's history before the queue is used
-    /// (the UI harness matches on the last user message); nil falls through.
-    private let chooser: (@Sendable ([ChatTurn]) -> Reply?)?
+    /// Picks the reply from the request (history and options) before the
+    /// queue is used (the UI harness matches on the last user message); nil
+    /// falls through.
+    private let chooser: (@Sendable ([ChatTurn], GenerationOptions) -> Reply?)?
+    private let recordsRequests: Bool
 
     /// `options` defaults to every model ready; `replies` play in order, then
     /// `fallback` repeats. `chooser`, when given, answers first.
-    /// `loadFailures` makes those models' loads fail with the message.
+    /// `loadFailures` makes those models' loads, and their generations, fail
+    /// with the message. `recordsRequests: false` keeps no history of
+    /// requests (a long-running UI harness session).
     public init(options: [ModelOption]? = nil, status: EngineServiceStatus = .empty,
                 replies: [Reply] = [], fallback: Reply = Reply(content: "Hello from a scripted model."),
-                loadFailures: [AppModel: String] = [:],
-                chooser: (@Sendable ([ChatTurn]) -> Reply?)? = nil) {
+                loadFailures: [AppModel: String] = [:], recordsRequests: Bool = true,
+                chooser: (@Sendable ([ChatTurn], GenerationOptions) -> Reply?)? = nil) {
         let rows = options ?? AppModel.engineModels.map { ModelOption(model: $0, availability: .ready) }
         state = Mutex(State(options: rows, status: status, replies: replies, fallback: fallback,
                             loadFailures: loadFailures))
         self.chooser = chooser
+        self.recordsRequests = recordsRequests
     }
 
     /// Requests seen so far (tests).
@@ -146,14 +151,16 @@ public final class ScriptedEngineService: EngineServicing {
     public func generate(model: AppModel, turns: [ChatTurn],
                          options: GenerationOptions) -> GenerationStream {
         GenerationStream { [self] continuation in
-            let chosen = self.chooser?(turns)
-            let reply = self.state.withLock { s -> Reply in
-                s.requests.append((model, turns, options))
-                if let chosen { return chosen }
-                return s.replies.isEmpty ? s.fallback : s.replies.removeFirst()
+            let chosen = self.chooser?(turns, options)
+            let (reply, loadFailure) = self.state.withLock { s -> (Reply, String?) in
+                if self.recordsRequests { s.requests.append((model, turns, options)) }
+                if let failure = s.loadFailures[model] { return (s.fallback, failure) }
+                if let chosen { return (chosen, nil) }
+                return (s.replies.isEmpty ? s.fallback : s.replies.removeFirst(), nil)
             }
             return Task {
                 do {
+                    if let loadFailure { throw EngineServiceError.loadFailed(loadFailure) }
                     for update in reply.updates {
                         if reply.delay > .zero { try await Task.sleep(for: reply.delay) }
                         try Task.checkCancellation()
