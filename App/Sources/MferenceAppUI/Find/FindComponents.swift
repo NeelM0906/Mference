@@ -177,23 +177,26 @@ struct FindResultRow: View {
 struct FindPreview: View {
     let result: FindResult
     let askAbout: (URL) -> Void
+    /// The query the results are for.
+    var query = ""
     /// Finds where a match by meaning alone is in the passage.
     var focus: (FindResult) async -> FindResult = { $0 }
     @State private var thumbnail: NSImage?
-    /// Where a meaning-only match was found, for the passage it was found in.
-    @State private var focused: (key: FindPassageKey, matches: [FindPassageMatch], best: Int?)?
+    /// Where a meaning-only match was found, for the passage and query it
+    /// was found for.
+    @State private var focused: (key: FindPassageKey, query: String, matches: [FindPassageMatch], best: Int?)?
     /// The match stepped to with previous and next, for the passage shown.
     @State private var stepped: (key: FindPassageKey, index: Int)?
 
-    private var shown: FindResult { Self.applying(focused, to: result) }
+    private var shown: FindResult { Self.applying(focused, to: result, query: query) }
     /// The match shown (an index into `shown.matches`).
     private var current: Int? { Self.currentMatch(stepped: stepped, shown: shown) }
 
-    /// The result with a focus found for its passage; a focus found for
-    /// another passage (an earlier selection or query) is ignored.
-    static func applying(_ focus: (key: FindPassageKey, matches: [FindPassageMatch], best: Int?)?,
-                         to result: FindResult) -> FindResult {
-        guard let focus, focus.key == result.passageKey else { return result }
+    /// The result with a focus found for its passage and this query; a focus
+    /// found for another passage or query is ignored.
+    static func applying(_ focus: (key: FindPassageKey, query: String, matches: [FindPassageMatch], best: Int?)?,
+                         to result: FindResult, query: String) -> FindResult {
+        guard let focus, focus.key == result.passageKey, focus.query == query else { return result }
         var focused = result
         focused.matches = focus.matches
         focused.bestMatch = focus.best.flatMap { focus.matches.indices.contains($0) ? $0 : nil }
@@ -249,15 +252,26 @@ struct FindPreview: View {
             thumbnail = result.kind == .audio || (result.kind == .video && result.time != nil)
                 ? nil : await Self.thumbnail(for: result.url)
         }
-        .task(id: result.passageKey) {
+        .task(id: FocusRequest(key: result.passageKey, query: query)) {
             let key = result.passageKey
+            let query = query
+            // Arrowing through results or typing settles first, so a focus
+            // (an embedding) runs only for the result that stays shown.
+            try? await Task.sleep(for: Self.focusDelay)
+            guard !Task.isCancelled else { return }
             let focusedResult = await focus(result)
             guard !Task.isCancelled, focusedResult.passageKey != key else { return }
-            focused = (key, focusedResult.matches, focusedResult.bestMatch)
+            focused = (key, query, focusedResult.matches, focusedResult.bestMatch)
         }
     }
 
     static let matchID = "find-preview-match"
+    static let focusDelay = Duration.milliseconds(250)
+
+    private struct FocusRequest: Hashable {
+        let key: FindPassageKey
+        let query: String
+    }
 
     /// The passage, opened at the match shown, which is highlighted; the
     /// other matches are in ink, and previous and next step through them.

@@ -77,8 +77,33 @@ import Testing
         let matched = found.matches.map { String(chars[$0.range]) }
         #expect(matched == ["Work from home two days a week.", "Years 1-2: 15 days per year.",
                             "Years 3-5: 20 days per year."])
-        #expect(found.matches.map(\.score) == [1, 2, 2])
-        #expect(found.best == 1, "the first of the best-scoring sentences")
+        // "3" is a word of "3-5" to the index too, so the year-3 line wins.
+        #expect(found.matches.map(\.score) == [1, 2, 3])
+        #expect(found.best == 2)
+    }
+
+    /// The index matches plurals and splits on hyphens; the passage matcher
+    /// must find the same sentence, or the window falls back to the start.
+    @Test func wordFormsTheIndexMatchesFindTheirSentence() {
+        let filler = String(repeating: "Nothing in this part is relevant to anything asked. ", count: 25)
+        let text = filler + "Employees may carry over unused days under these policies. "
+            + "Bring a mask while COVID-19 rules apply. Leaves are approved by a manager."
+        let cases: [(query: String, sentence: String)] = [
+            ("employee policy", "Employees may carry over unused days under these policies."),
+            ("covid rule", "Bring a mask while COVID-19 rules apply."),
+            ("leave manager", "Leaves are approved by a manager."),
+        ]
+        for (query, sentence) in cases {
+            let found = FindText.passageMatches(in: text, queryWords: FindText.queryWords(query))
+            guard let best = found.best.map({ found.matches[$0] }) else {
+                Issue.record("no match for \(query)")
+                continue
+            }
+            #expect(String(Array(text)[best.range]) == sentence, "\(query)")
+            #expect(best.score == 2, "\(query)")
+            #expect(FindText.window(of: text, matches: found.matches, best: found.best).contains(sentence))
+        }
+        #expect(Array(filler).count > FindText.windowCharacters, "the sentences sit past the first window")
     }
 
     @Test func headingLinesAreTheirOwnSpans() {

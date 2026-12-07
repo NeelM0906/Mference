@@ -80,12 +80,14 @@ import Testing
         var meaning = plain
         meaning.matches = [FindPassageMatch(range: 15..<46, score: 0)]
         meaning.bestMatch = 0
-        let focus = (key: plain.passageKey, matches: meaning.matches, best: meaning.bestMatch)
+        let focus = (key: plain.passageKey, query: "pets allowed", matches: meaning.matches, best: meaning.bestMatch)
         let rescored = Self.result("/r/a.txt", score: 9)
-        let shown = FindPreview.applying(focus, to: rescored)
+        let shown = FindPreview.applying(focus, to: rescored, query: "pets allowed")
         #expect(shown.matches == meaning.matches && shown.bestMatch == 0)
         #expect(shown.score == 9, "the rest of the result is the latest")
-        #expect(FindPreview.applying(focus, to: Self.result("/r/b.txt")).matches == Self.matches)
+        #expect(FindPreview.applying(focus, to: Self.result("/r/b.txt"), query: "pets allowed").matches == Self.matches)
+        // A focus found for another query is not this query's closest span.
+        #expect(FindPreview.applying(focus, to: rescored, query: "lease end date").matches == Self.matches)
     }
 
     @Test func outOfRangeMatchesAreIgnored() {

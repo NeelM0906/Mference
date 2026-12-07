@@ -197,13 +197,17 @@ public enum FindText {
         -> (matches: [FindPassageMatch], best: Int?) {
         guard !queryWords.isEmpty, !text.isEmpty else { return ([], nil) }
         let chars = Array(text)
-        let stems = queryWords.map { stem($0) }
+        // Hyphenated query words count each part ("covid-19" is two words to the index).
+        var stems: [String] = []
+        for word in queryWords {
+            for term in matchTerms(word, whole: false) where !stems.contains(term) { stems.append(term) }
+        }
         let prefix = lastIsPrefix ? queryWords.last : nil
         var matches: [FindPassageMatch] = []
         var best: Int?
         for span in spans(chars) {
             let found = words(String(chars[span]))
-            let foundStems = Set(found.map { stem($0) })
+            let foundStems = Set(found.flatMap { matchTerms($0, whole: true) })
             var score = 0
             for (offset, wanted) in stems.enumerated() {
                 if foundStems.contains(wanted) {
@@ -306,6 +310,37 @@ public enum FindText {
         }
         if start < text.endIndex { ranges.append(start..<text.endIndex) }
         return ranges.filter { !text[$0].trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
+    /// A word as the passage matcher compares it: split at hyphens and
+    /// apostrophes the way the index's tokenizer splits it (plus the whole
+    /// word when `whole`), each part reduced by `matchStem`.
+    static func matchTerms(_ word: String, whole: Bool) -> [String] {
+        let parts = word.split(whereSeparator: { "-'’".contains($0) }).map(String.init)
+        var terms = parts.count > 1 && whole ? [word] : []
+        terms += parts.isEmpty ? [word] : parts
+        return terms.map(matchStem)
+    }
+
+    /// Closer to the index's porter stemmer than `stem`, so a sentence the
+    /// index matched is found again: "policies" and "policy", "employees"
+    /// and "employee", "leaves" and "leave", "ruled" and "rule" agree.
+    static func matchStem(_ word: String) -> String {
+        var word = word
+        if word.count > 4, word.hasSuffix("ies") {
+            word = String(word.dropLast(3)) + "y"
+        } else if word.hasSuffix("sses") {
+            word = String(word.dropLast(2))
+        } else if word.count > 3, word.hasSuffix("s"), !word.hasSuffix("ss"), !word.hasSuffix("us"),
+                  !word.hasSuffix("is") {
+            word = String(word.dropLast())
+        }
+        for suffix in ["ing", "ed"] where word.count > suffix.count + 2 && word.hasSuffix(suffix) {
+            word = String(word.dropLast(suffix.count))
+            break
+        }
+        if word.count > 3, word.hasSuffix("e") { word = String(word.dropLast()) }
+        return word
     }
 
     /// A crude English stem (plural and -ing/-ed), for matching query words
