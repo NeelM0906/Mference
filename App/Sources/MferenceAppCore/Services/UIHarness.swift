@@ -11,9 +11,42 @@ public enum UIHarness {
     /// Set to a fixture directory to launch a debug build on the harness.
     public static let environmentVariable = "MFERENCE_UI_HARNESS"
 
-    /// The harness app's bundle ID (`Scripts/ui-harness.sh`). That bundle
-    /// never runs on the real services: launched without the variable, it stops.
+    /// The harness app's bundle ID (`Scripts/ui-harness.sh`), one for every
+    /// checkout so computer use needs one grant. That bundle never runs on
+    /// the real services: launched without the variable, it stops.
     public static let bundleIdentifier = "ai.mference.app.uiharness"
+
+    /// Names the defaults suite the harness keeps its own preferences in
+    /// (the shell's appearance and first run, `@AppStorage`), one per
+    /// checkout: the bundle's own domain is shared by every checkout's
+    /// harness, and cfprefsd keeps it in the real ~/Library/Preferences
+    /// whatever the harness home is.
+    public static let defaultsSuiteVariable = "MFERENCE_UI_HARNESS_DEFAULTS"
+
+    /// Used when `defaultsSuiteVariable` is unset or not a harness suite.
+    public static let fallbackDefaultsSuite = bundleIdentifier + ".default"
+
+    /// The harness's preferences suite name: the one `environment` names when
+    /// it is a harness suite (`bundleIdentifier` + "."), else the fallback.
+    /// Never the bundle's own domain.
+    public static func defaultsSuiteName(environment: [String: String]) -> String {
+        guard let name = environment[defaultsSuiteVariable]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              name.hasPrefix(bundleIdentifier + "."), name.count > bundleIdentifier.count + 1 else {
+            return fallbackDefaultsSuite
+        }
+        return name
+    }
+
+    /// The harness's preferences (`defaultsSuiteName(environment:)`).
+    public static func defaults(environment: [String: String]) -> UserDefaults {
+        UserDefaults(suiteName: defaultsSuiteName(environment: environment)) ?? UserDefaults()
+    }
+
+    /// Whether `bundleIdentifier` is a harness app's.
+    public static func isHarnessBundle(_ identifier: String?) -> Bool {
+        guard let identifier else { return false }
+        return identifier == bundleIdentifier || identifier.hasPrefix(bundleIdentifier + ".")
+    }
 
     /// Stands for a variable that is set but blank: a harness launch whose
     /// fixture cannot load, never a silent live launch.
@@ -218,19 +251,30 @@ public struct UIHarnessScript: Decodable, Sendable {
     /// message, so a tool round can be followed by the answer.
     public struct Rule: Decodable, Sendable, Hashable {
         public var match: String
+        /// Tools the request must offer for the rule to match (a re-ask with
+        /// Web or Files newly on); nil matches whatever is offered.
+        public var tools: Set<String>?
         public var rounds: [Round]
 
-        public init(match: String, rounds: [Round]) {
+        public init(match: String, tools: Set<String>? = nil, rounds: [Round]) {
             self.match = match
+            self.tools = tools
             self.rounds = rounds
         }
 
-        enum CodingKeys: String, CodingKey { case match, rounds }
+        enum CodingKeys: String, CodingKey { case match, tools, rounds }
 
         /// Either `"rounds": [...]` or one round's fields inline.
         public init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             match = try container.decode(String.self, forKey: .match)
+            if let tools = try container.decodeIfPresent([String].self, forKey: .tools) {
+                guard !tools.isEmpty else {
+                    throw DecodingError.dataCorruptedError(forKey: .tools, in: container,
+                                                           debugDescription: "tools is empty")
+                }
+                self.tools = Set(tools)
+            }
             if let rounds = try container.decodeIfPresent([Round].self, forKey: .rounds) {
                 guard !rounds.isEmpty else {
                     throw DecodingError.dataCorruptedError(forKey: .rounds, in: container,
@@ -242,8 +286,10 @@ public struct UIHarnessScript: Decodable, Sendable {
             }
         }
 
-        func matches(_ message: String) -> Bool {
-            match == "*" || UIHarness.containsWords(match, in: message)
+        /// `offered` nil offers every tool.
+        func matches(_ message: String, offering offered: Set<String>? = nil) -> Bool {
+            if let tools, let offered, !tools.isSubset(of: offered) { return false }
+            return match == "*" || UIHarness.containsWords(match, in: message)
         }
     }
 
@@ -287,7 +333,7 @@ public struct UIHarnessScript: Decodable, Sendable {
     public func round(for turns: [ChatTurn], tools: Set<String>? = nil) -> Round {
         guard let userIndex = turns.lastIndex(where: { $0.role == .user }) else { return fallback }
         let message = turns[userIndex].content ?? ""
-        guard let rule = rules.first(where: { $0.matches(message) }) else { return fallback }
+        guard let rule = rules.first(where: { $0.matches(message, offering: tools) }) else { return fallback }
         let rounds = rule.rounds.filter { round in
             tools.map { offered in round.toolCalls.allSatisfy { offered.contains($0.name) } } ?? true
         }

@@ -447,6 +447,65 @@ import Testing
         #expect(script.round(for: [Self.user("web only")], tools: ["web_search"]).toolCalls.count == 1)
     }
 
+    /// R2: each checkout keeps its preferences in its own suite, never the
+    /// shared bundle domain or the app's.
+    @Test func harnessDefaultsUseTheCheckoutSuite() {
+        let key = UIHarness.defaultsSuiteVariable
+        #expect(UIHarness.defaultsSuiteName(environment: [key: "ai.mference.app.uiharness.4efa3120"])
+            == "ai.mference.app.uiharness.4efa3120")
+        for value in [nil, "", "  ", "ai.mference.app.uiharness", "ai.mference.app.uiharness.", "ai.mference.app",
+                      "com.example.other"] as [String?] {
+            let environment = value.map { [key: $0] } ?? [:]
+            #expect(UIHarness.defaultsSuiteName(environment: environment) == UIHarness.fallbackDefaultsSuite,
+                    "\(value ?? "unset")")
+        }
+        #expect(UIHarness.fallbackDefaultsSuite.hasPrefix(UIHarness.bundleIdentifier + "."))
+    }
+
+    /// A re-ask of the same message with a tool newly offered ("Search the
+    /// web for this", "Turn on Files and ask again") can get its own answer:
+    /// a rule with `tools` matches only when the request offers them all.
+    @Test func rulesCanRequireOfferedTools() throws {
+        let script = try Self.script("""
+            {"rules": [
+              {"match": "weather", "tools": ["web_search"], "rounds": [
+                 {"toolCalls": [{"name": "web_search", "arguments": {"query": "weather"}}]},
+                 {"reply": "Sunny [1]."}]},
+              {"match": "weather", "reply": "I can't check without the web."}],
+             "fallback": {"reply": "fallback"}}
+            """)
+        let ask = [Self.user("What's the weather?")]
+        #expect(script.round(for: ask, tools: []).reply == "I can't check without the web.")
+        #expect(script.round(for: ask, tools: ["search_files"]).reply == "I can't check without the web.")
+        #expect(script.round(for: ask, tools: ["web_search", "open_page"]).toolCalls.first?.name == "web_search")
+        #expect(script.round(for: ask + [Self.assistant()], tools: ["web_search"]).reply == "Sunny [1].")
+        // An empty list is a mistake, not a silent no-op.
+        #expect(throws: (any Error).self) {
+            try Self.script(#"{"rules": [{"match": "x", "tools": [], "reply": "r"}]}"#)
+        }
+    }
+
+    /// R3-1: the screens' preferences (Calendar's view mode) go to the
+    /// harness suite, not the process's standard domain (in the harness app,
+    /// the bundle domain every checkout shares).
+    @Test func harnessScreenPreferencesStayInItsSuite() async throws {
+        let name = UIHarness.bundleIdentifier + ".test-\(UUID().uuidString)"
+        let suite = try #require(UserDefaults(suiteName: name))
+        let key = "calendarViewMode"
+        let standardBefore = UserDefaults.standard.object(forKey: key)
+        defer {
+            suite.removePersistentDomain(forName: name)
+            UserDefaults.standard.set(standardBefore, forKey: key)
+        }
+        let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: Self.defaultFixture),
+                                                defaults: suite)
+        let calendar = try #require(harness.services.apple?.calendar)
+        let target: CalendarViewMode = (standardBefore as? String) == CalendarViewMode.month.rawValue ? .day : .month
+        await calendar.show(target)
+        #expect(suite.string(forKey: key) == target.rawValue)
+        #expect(UserDefaults.standard.string(forKey: key) == standardBefore as? String)
+    }
+
     /// R1-6: an install that fails to load fails its generations too.
     @Test func aModelThatFailsToLoadFailsToAnswer() async throws {
         let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: Self.defaultFixture))

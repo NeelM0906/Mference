@@ -12,7 +12,8 @@ struct MferenceMacApp: App {
     @Environment(\.openWindow) private var openWindow
     @State private var shell = ShellModel(
         selection: ProcessInfo.processInfo.environment[WindowCapture.sectionVariable]
-            .flatMap(AppSection.init(rawValue:)) ?? .chat)
+            .flatMap(AppSection.init(rawValue:)) ?? .chat,
+        defaults: AppRuntime.shellDefaults)
     /// The recording menu bar label's once-a-second clock.
     @State private var recordingClock = RecordingMenuClock()
 
@@ -24,6 +25,7 @@ struct MferenceMacApp: App {
     var body: some Scene {
         Window("Mference", id: "main") {
             RootView(model: shell)
+                .defaultAppStorage(AppRuntime.shellDefaults)
                 // ScreenModels, U4's Scan, Calendar and Mail models and the
                 // model container, in one call (U2's helper).
                 .mferenceEnvironment(services: delegate.runtime.services,
@@ -49,7 +51,7 @@ struct MferenceMacApp: App {
                         shell.openSettings(.connections)
                     }
                     // Find's quick panel on ⌥Space, from any app.
-                    if let find = delegate.runtime.services.find {
+                    if AppRuntime.globalShortcuts, let find = delegate.runtime.services.find {
                         let chat = delegate.runtime.chat
                         FindPanelController.shared.install(
                             find: find,

@@ -65,15 +65,50 @@ final class AppRuntime {
         }
     }
 
+    /// The defaults the shell and `@AppStorage` use: the app's own domain,
+    /// or in a debug build's UI harness its checkout's own suite, so
+    /// harnesses in two worktrees never share or wipe each other's.
+    static let shellDefaults: UserDefaults = {
+        #if DEBUG
+        if case .uiHarness = AppLaunchMode.current() {
+            return UIHarness.defaults(environment: ProcessInfo.processInfo.environment)
+        }
+        #endif
+        return .standard
+    }()
+
+    /// Whether the app takes its system-wide shortcuts (Find's ⌥Space). A
+    /// debug build's UI harness never does: first come, first served, it
+    /// would take the owner's shortcut from the real app.
+    static func installsGlobalShortcuts(mode: AppLaunchMode) -> Bool {
+        #if DEBUG
+        if case .uiHarness = mode { return false }
+        #endif
+        return true
+    }
+
+    static let globalShortcuts = installsGlobalShortcuts(mode: .current())
+
     #if DEBUG
     /// Why a launch must stop: the harness app's bundle (`ui-harness.sh`)
     /// never runs on the real services, so started without the variable
     /// (its Info.plist lost, a copied bundle) it stops rather than opening
     /// the owner's store. Nil when the launch may go ahead.
+    /// The mirror holds too: harness mode runs only in a harness bundle, so
+    /// its defaults never land in the app's domain or a bare `swift run`'s.
     static func launchRefusal(mode: AppLaunchMode, bundleIdentifier: String?) -> String? {
-        guard mode == .live, bundleIdentifier == UIHarness.bundleIdentifier else { return nil }
-        return "ui-harness: \(UIHarness.bundleIdentifier) started without \(UIHarness.environmentVariable); "
-            + "it never runs on the real services. Launch it with App/Scripts/ui-harness.sh."
+        let harnessBundle = UIHarness.isHarnessBundle(bundleIdentifier)
+        switch mode {
+        case .live where harnessBundle:
+            return "ui-harness: \(bundleIdentifier ?? UIHarness.bundleIdentifier) started without "
+                + "\(UIHarness.environmentVariable); it never runs on the real services. "
+                + "Launch it with App/Scripts/ui-harness.sh."
+        case .uiHarness where !harnessBundle:
+            return "ui-harness: \(UIHarness.environmentVariable) is set in \(bundleIdentifier ?? "an unbundled process"), "
+                + "not a harness bundle. Launch it with App/Scripts/ui-harness.sh."
+        default:
+            return nil
+        }
     }
 
     /// The UI harness runtime over the fixture at `directory`; throws the
@@ -89,10 +124,10 @@ final class AppRuntime {
 
     /// Before the scene builds (`main.swift`): in the UI harness, the shell's
     /// own first-run flag follows the fixture's `firstRunDone`. Written to
-    /// the harness app's defaults domain (`ai.mference.app.uiharness`, under
-    /// the harness home), never the app's.
-    static func prepareHarnessDefaults(mode: AppLaunchMode = .current(), defaults: UserDefaults = .standard) {
-        guard case .uiHarness(let directory) = mode,
+    /// the harness's own defaults suite (`shellDefaults`), never the app's.
+    static func prepareHarnessDefaults(mode: AppLaunchMode = .current(), defaults: UserDefaults = shellDefaults,
+                                       bundleIdentifier: String? = Bundle.main.bundleIdentifier) {
+        guard case .uiHarness(let directory) = mode, UIHarness.isHarnessBundle(bundleIdentifier),
               let fixture = try? UIHarnessFixture.load(from: directory) else { return }
         defaults.set(fixture.settings.firstRunDone, forKey: shellOnboardingKey)
     }

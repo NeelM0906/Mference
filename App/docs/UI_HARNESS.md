@@ -18,15 +18,27 @@ The script builds `MferenceMac` in debug through `lock.sh build --` (where
 the machine has its own build queue, build `swift build -j 4 --package-path
 App --product MferenceMac` through it and pass `--no-build`),
 assembles `App/build/ui-harness/Mference Harness.app` (bundle ID
-`ai.mference.app.uiharness`, ad hoc signed, no entitlements) and launches it
+`ai.mference.app.uiharness` in every checkout, so computer use needs one
+grant; ad hoc signed, no entitlements) and launches it
 with `MFERENCE_UI_HARNESS=<fixture dir>` and its home, `HOME` and `TMPDIR` in
-`App/build/ui-harness/home`. The bundle's Info.plist carries the same
+`App/build/ui-harness/home`. The shell's preferences (appearance, first run)
+go to the checkout's own defaults suite,
+`ai.mference.app.uiharness.<short hash of the App/ path>`
+(`MFERENCE_UI_HARNESS_DEFAULTS`; `--defaults-suite` prints it): cfprefsd keeps
+defaults in the real `~/Library/Preferences` whatever the home is, so the
+suite keeps two worktrees' harnesses apart. The bundle's Info.plist carries the same
 environment (`LSEnvironment`), so opening it from Finder or with `open` is a
 harness launch too, and a debug build under the harness bundle ID that starts
-without the variable stops instead of opening the real services. The home and the harness's defaults domain are
+without the variable stops instead of opening the real services. The reverse
+holds as well: harness mode runs only in a harness bundle (not a bare
+`swift run`), and the script refuses a debug build that does not carry the
+harness (a stale build with `--no-build`). The home and the checkout's defaults suite are
 wiped at each launch (`--keep-home` keeps them). It never opens
 `/Applications/Mference.app` or the owner's data. Quit from the app's menu
-(Mference Harness > Quit Mference Harness) or with `--quit`; the log is
+(Mference Harness > Quit Mference Harness) or with `--quit`, which stops only
+this checkout's harness app, never another worktree's (every checkout's
+harness has the same bundle ID, so computer use cannot tell two apart; a
+launch names any other one running); the log is
 `App/build/ui-harness/harness.log`. Arguments after `--` go to the app, so
 `-shell.appearance dark` (or `light`) sets the appearance, and the app's
 diagnostic `MFERENCE_CAPTURE_SECTION=notes` opens on a section.
@@ -36,7 +48,8 @@ In harness mode the engine is a `ScriptedEngineService` answering from
 fixture); Find indexes the fixture's folder in memory with the hashing
 embedder; Mail, Calendar and speech are the in-memory fakes; downloads allow
 no host and installs fail at once; permissions are a `FakePermissionBroker`
-that never asks for a privacy permission. Launched from a shell, macOS may
+that never asks for a privacy permission. The harness takes no system-wide
+shortcut (Find's ⌥Space stays the real app's). Launched from a shell, macOS may
 attribute the app's file access to the terminal, so the terminal's own grants
 apply; the harness itself reads only the fixture and its home. A fixture file
 that does not decode, a fixture value out of range, and a variable that is set
@@ -96,6 +109,11 @@ Every file is optional. `App/Fixtures/UIHarness/default` uses all of them.
   tool the request does not offer is skipped, as a model would never call
   it: with Files off, a `pto` rule's search round is passed over and its
   answer comes first. A rule left with no round answers with `fallback`.
+- A rule may list `tools` (`"tools": ["web_search"]`): it then matches only
+  when the request offers all of them. Rounds count from the last user
+  message, so a re-ask of the same message ("Search the web for this", "Turn
+  on Files and ask again") starts at round 0 again; give the re-ask its own
+  rule with `tools`, ahead of the plain rule for the first ask.
 - `error.kind` is an `EngineServiceError` case: `generationFailed`,
   `loadFailed`, `busy`, `requestTooLarge`, `invalidRequest`, `modelUnloaded`,
   `engineUnavailable`, `shuttingDown`; `message` fills the cases that take one.
@@ -117,7 +135,8 @@ Every file is optional. `App/Fixtures/UIHarness/default` uses all of them.
 }
 ```
 
-`web_search` answers with the first search whose `match` the query contains;
+`web_search` answers with the first search whose `match` the query contains
+(a plain case-insensitive substring, unlike `chat.json`'s whole words);
 `open_page` with the page of that exact URL, or a failed step. Each call
 waits `delayMs` so the step's progress shows. Nothing reaches the network:
 the harness gives chat its own web toolbox and never starts SearXNG.
@@ -152,9 +171,9 @@ is unsummarized. No audio is kept.
   reason).
 - Chat rules: Notes' summary JSON (the talk's first line, then `[00:00]` for
   the meeting), `hello` (thinking + reply), `stream` (slow Markdown), `think`
-  (long thinking), `pto` and `lease` (a `search_files` round), `lisbon`
-  (`web_search`, `open_page`, cited answer; turn Web on first), `error`
-  (partial reply, then an error), and `busy`.
+  (long thinking), `pto` and `lease` (a `search_files` round), `lisbon` (with
+  Web on, `web_search`, `open_page` and a cited answer; without, a reply
+  asking for Web), `error` (partial reply, then an error), and `busy`.
 - Find (`Documents/`): an employee handbook with a PTO passage, a lease, a
   short trip list.
 - Notes: a three-speaker meeting with a written summary, a single-speaker talk

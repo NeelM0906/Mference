@@ -46,11 +46,16 @@
     },
     {
       "match": "lisbon",
+      "tools": ["web_search", "open_page"],
       "rounds": [
         {"thinking": "I should look this up on the web.", "toolCalls": [{"name": "web_search", "arguments": {"query": "Lisbon weather this week"}}]},
         {"toolCalls": [{"name": "open_page", "arguments": {"url": "https://weather.example.com/lisbon"}}]},
         {"reply": "Lisbon this week is mild: highs around 17°C and lows near 10°C, with rain likely on Thursday [1]. Pack a light jacket and an umbrella [2]."}
       ]
+    },
+    {
+      "match": "lisbon",
+      "reply": "I can't look up this week's weather without the web. Turn on Web search for this chat, or use Search the web for this, and ask again."
     },
     {
       "match": "error",
