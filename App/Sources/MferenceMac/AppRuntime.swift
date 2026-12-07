@@ -9,7 +9,9 @@ import MferenceAppUI
 @MainActor
 final class AppRuntime {
     let services: AppServices
-    let web: WebAnswers
+    /// The chat's web tools: `WebAnswers` (SearXNG) in the app, canned
+    /// results in the UI harness.
+    let web: any ChatToolboxProvider
     let chat: ChatViewModel
     let screenModels: ScreenModels
     /// Team N3's voice models: the speech setup card and Settings › Speech.
@@ -29,12 +31,54 @@ final class AppRuntime {
     /// one engine host can hold a model. Chat goes through
     /// `services.chatEngine`, the same engine plus Apple's on-device model. Nothing here loads or warms a model;
     /// that happens only when the person picks a model or opens a chat.
-    init(services: AppServices = .live(presentPermissionReason: PermissionReasonAlert.present,
-                                       findHelper: Bundle.main.executableURL),
-         web: WebAnswers? = nil) {
-        self.services = services
+    convenience init(services: AppServices = .live(presentPermissionReason: PermissionReasonAlert.present,
+                                                   findHelper: Bundle.main.executableURL),
+                     web: WebAnswers? = nil) {
         // Web search follows Settings > Privacy (services.settings).
         let web = web ?? WebAnswers(settings: services.settings)
+        self.init(services: services, web: web, shutDownWeb: { await web.shutdown() })
+    }
+
+    /// The runtime the launch environment asks for: the app's, or in a debug
+    /// build with `MFERENCE_UI_HARNESS` set, the UI harness's over fake
+    /// services (App/docs/UI_HARNESS.md). A harness fixture that does not
+    /// load stops the launch; it never falls back to the real services.
+    static func launch(mode: AppLaunchMode = .current()) -> AppRuntime {
+        switch mode {
+        case .live:
+            return AppRuntime()
+        #if DEBUG
+        case .uiHarness(let directory):
+            do {
+                let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: directory))
+                FileHandle.standardError.write(Data("ui-harness: fake services from \(directory.path)\n".utf8))
+                return AppRuntime(services: harness.services, web: harness.web, shutDownWeb: {})
+            } catch {
+                fatalError("ui-harness: \(error)")
+            }
+        #endif
+        }
+    }
+
+    #if DEBUG
+    /// `ShellModel`'s first-run key (MferenceAppUI keeps it internal; a test
+    /// checks the two match).
+    static let shellOnboardingKey = "shell.onboardingCompleted"
+
+    /// Before the scene builds (`main.swift`): in the UI harness, the shell's
+    /// own first-run flag follows the fixture's `firstRunDone`. Written to
+    /// the harness app's defaults domain (`ai.mference.app.uiharness`, under
+    /// the harness home), never the app's.
+    static func prepareHarnessDefaults(mode: AppLaunchMode = .current(), defaults: UserDefaults = .standard) {
+        guard case .uiHarness(let directory) = mode,
+              let fixture = try? UIHarnessFixture.load(from: directory) else { return }
+        defaults.set(fixture.settings.firstRunDone, forKey: shellOnboardingKey)
+    }
+    #endif
+
+    private init(services: AppServices, web: any ChatToolboxProvider,
+                 shutDownWeb: @escaping @MainActor () async -> Void) {
+        self.services = services
         self.web = web
         chat = ChatViewModel(service: services.chatEngine,
                              store: ConversationStore(container: services.modelContainer),
@@ -75,7 +119,7 @@ final class AppRuntime {
                 await voice.shutDownForQuit()
                 voice.setup.stop()
             },
-            { await web.shutdown() },
+            { await shutDownWeb() },
             // Find frees its search model before the engine shuts down.
             { await find?.shutdown() },
             { await engine.shutdown() },
@@ -127,7 +171,7 @@ enum PermissionReasonAlert {
 /// than `shutdownDeadline`: a stalled step must not keep the app from
 /// quitting.
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let runtime = AppRuntime()
+    let runtime = AppRuntime.launch()
     static let shutdownDeadline: Duration = .seconds(10)
     private var terminating = false
     private var replied = false
