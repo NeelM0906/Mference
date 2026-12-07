@@ -50,6 +50,37 @@ import Testing
         #expect(!installed && services.updates.pendingInstall == nil)
     }
 
+    /// Quitting during an answer stops it, and waits for it to end, before
+    /// the web tools and the engine shut down: a tool call cannot restart
+    /// SearXNG, nor the answer keep writing, mid-quit (review R5-2).
+    @MainActor
+    @Test func quitStopsTheAnswerBeforeWebAndEngine() async throws {
+        @MainActor final class Probe {
+            var chat: ChatViewModel?
+            var generatingWhenWebStopped: Bool?
+        }
+        let reached = FakeEngineLatch()
+        let gate = FakeEngineLatch()
+        let script = FakeEngineScript(events: [.content("a"), .content("b")], holdAfterEvents: 1,
+                                      holdReached: reached, holdGate: gate)
+        let services = AppServices.preview(scripts: [AppModel.quick.modelID: script])
+        let probe = Probe()
+        let runtime = AppRuntime(services: services,
+                                 web: WebAnswers(settings: services.settings, runtime: nil,
+                                                 legacyStore: InMemorySettingsStore()),
+                                 shutDownWeb: { probe.generatingWhenWebStopped = probe.chat?.isGenerating })
+        probe.chat = runtime.chat
+        runtime.chat.draft = "hi"
+        runtime.chat.send()
+        try await reached.wait()
+        #expect(runtime.chat.isGenerating)
+
+        await runtime.shutdown()
+        gate.open()
+        #expect(probe.generatingWhenWebStopped == false)
+        #expect(!runtime.chat.isGenerating)
+    }
+
     /// The app target builds its engine only through `AppServices.live()`.
     @Test func appSourcesCreateNoOtherEngine() throws {
         let macSources = URL(fileURLWithPath: #filePath)

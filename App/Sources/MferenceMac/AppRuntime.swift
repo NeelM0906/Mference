@@ -133,8 +133,9 @@ final class AppRuntime {
     }
     #endif
 
-    private init(services: AppServices, web: any ChatToolboxProvider,
-                 shutDownWeb: @escaping @MainActor () async -> Void) {
+    /// `shutDownWeb` is the web step of quit (tests watch it).
+    init(services: AppServices, web: any ChatToolboxProvider,
+         shutDownWeb: @escaping @MainActor () async -> Void) {
         self.services = services
         self.web = web
         chat = ChatViewModel(service: services.chatEngine,
@@ -164,11 +165,23 @@ final class AppRuntime {
         updates.addActivity { [weak chatModel] in chatModel?.isGenerating == true ? [.generating] : [] }
         // Spec 6.1: voice (dictation, the speech service, the meeting's save),
         // then web, then Find, then the engine; a waiting update relaunch is
-        // dropped before all of them.
+        // dropped before all of them, then the chat answer is stopped.
         shutdownSteps = [
             // First: a relaunch waiting for an update is dropped, so the
             // steps below stopping work never set it off mid-quit.
             { updates.shutdown() },
+            // The chat answer stops, and quit waits for it to end, before
+            // the web tools and the engine shut down: a tool call must not
+            // restart SearXNG, nor the answer keep writing, mid-quit. The
+            // wait is bounded (a model load cannot be interrupted).
+            { [weak chatModel] in
+                guard let chatModel else { return }
+                chatModel.stopObserving()
+                let deadline = ContinuousClock.now + Self.chatStopWait
+                while chatModel.isGenerating, ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+            },
             // Dictation's last phrase, then the speech service's quick
             // shutdown (meetings finish at the next launch), then the meeting
             // session saves: all inside the quit deadline.
@@ -185,6 +198,10 @@ final class AppRuntime {
         Task { await find?.start() }
         menuBarTask = Task { await menuBar.run() }
     }
+
+    /// How long quit waits for a stopped chat answer to end (inside the
+    /// quit deadline).
+    static let chatStopWait: Duration = .seconds(3)
 
     /// Runs every quit step in order.
     func shutdown() async {
