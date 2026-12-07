@@ -152,6 +152,11 @@ public final class ChatViewModel {
     /// (Answer now while it was still deciding what to look up).
     public static let noToolResultsNote = "Tools are no longer available for this answer, and none was used. "
         + "Answer from what you know, and say what you could not check."
+    /// Added after the note above when the person pressed Answer now (or
+    /// Answer from what it read): they want the answer quickly, so it is
+    /// short, and the model does not think first.
+    public static let shortAnswerNote = "The person asked for the answer now, so keep it short: the answer in "
+        + "one sentence, then at most a few key points."
     /// The tool result for a call that was not run because the person asked
     /// for the answer now or the time budget ran out.
     public static let notRunNote = "Not run: the answer is being written now from the results above."
@@ -781,15 +786,19 @@ public final class ChatViewModel {
                 turns.removeAll { $0.role == .system }
                 let offerTools = toolbox != nil && !toolsWithdrawn(round: round, toolsStartedAt: toolsStartedAt)
                 let hasResults = ranTool || steps.contains { $0.kind != .elapsed }
-                let withdrawn: String? = toolbox != nil && !offerTools
+                var withdrawn: String? = toolbox != nil && !offerTools
                     ? (hasResults ? Self.toolsWithdrawnNote : Self.noToolResultsNote) : nil
+                // Answer now: a short answer, without thinking first.
+                let quickly = withdrawn != nil && answerNowRequested
+                if quickly, let note = withdrawn { withdrawn = note + " " + Self.shortAnswerNote }
                 let system = [ChatSystemPrompt.text(model: model, now: now()),
                               toolbox?.systemPrompt(now: now()), memory].compactMap { $0 } + stored
                 turns.insert(ChatTurn(role: .system, content: system.joined(separator: "\n\n")), at: 0)
                 if let withdrawn, let last = turns.indices.last {
                     turns[last].content = [turns[last].content, withdrawn].compactMap { $0 }.joined(separator: "\n\n")
                 }
-                let options = GenerationOptions(tools: offerTools ? toolbox?.definitions ?? [] : [])
+                let options = GenerationOptions(thinking: quickly && model.supportsThinking ? false : nil,
+                                                tools: offerTools ? toolbox?.definitions ?? [] : [])
                 updateProgress { $0.canAnswerNow = offerTools; $0.isWriting = false; $0.activity = nil }
 
                 let summary: GenerationSummary

@@ -455,9 +455,8 @@ extension WebToolboxTests {
 }
 
 @Suite struct WebAnswersV4Tests {
-    @Test func v4IsCurrentAndAsksForPagesAndSpecifics() throws {
-        #expect(WebAnswersSpec.currentVersion == 4)
-        let spec = try WebAnswersSpec.load()
+    @Test func v4AsksForPagesAndSpecifics() throws {
+        let spec = try WebAnswersSpec.load(version: 4)
         #expect(spec.version == 4)
         #expect(spec.tools.map(\.name) == ["web_search", "open_page"])
         let prompt = spec.systemPrompt(now: WebToolboxTests.december2026)
@@ -470,5 +469,39 @@ extension WebToolboxTests {
         #expect(prompt.contains("<<<WEB CONTENT code>>>"))
         // v3 stays loadable for the evaluation program.
         #expect(try WebAnswersSpec.load(version: 3).version == 3)
+    }
+}
+
+/// Round 2 of the model check: follow-ups, lists and the answer's first line.
+@Suite struct WebAnswersV5Tests {
+    @Test func v5IsCurrent() throws {
+        #expect(WebAnswersSpec.currentVersion == 5)
+        let spec = try WebAnswersSpec.load()
+        #expect(spec.version == 5)
+        #expect(spec.tools.map(\.name) == ["web_search", "open_page"])
+        #expect(try WebAnswersSpec.load(version: 4).version == 4)
+    }
+
+    /// Earlier answers' pages are not in the history (`ConversationStore.turns`),
+    /// so the prompt says so: a follow-up with a new need searches again, and
+    /// a source is credited only with what this answer's tool results say.
+    @Test func v5SaysEarlierPagesAreGoneAndOnlyReadTextIsCredited() throws {
+        let prompt = try WebAnswersSpec.load().systemPrompt(now: WebToolboxTests.december2026)
+        #expect(prompt.contains("pages read for earlier answers in this chat are no longer here"))
+        #expect(prompt.contains("search again for it"))
+        #expect(prompt.contains("Never say that a site, reviewer or source said something"))
+    }
+
+    @Test func v5TakesListsFromAPageAndLeadsWithOneSentence() throws {
+        let prompt = try WebAnswersSpec.load().systemPrompt(now: WebToolboxTests.december2026)
+        #expect(prompt.contains("search for a page that lists them"))
+        #expect(prompt.contains("do not fill in a list from memory"))
+        #expect(prompt.contains("Start every answer with a one-sentence answer"))
+        #expect(prompt.contains("arguments for and against"))
+        // What v4 already asked for stays.
+        #expect(prompt.contains("reads the top results"))
+        #expect(prompt.contains("2026"))
+        #expect(prompt.contains("<<<WEB CONTENT code>>>"))
+        #expect(!prompt.contains("{{"))
     }
 }

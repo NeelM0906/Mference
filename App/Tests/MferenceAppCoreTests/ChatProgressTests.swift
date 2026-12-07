@@ -157,7 +157,8 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(service.requests.count == 2)
         let final = service.requests[1]
         #expect(final.options.tools.isEmpty)
-        #expect(final.turns.last?.content?.hasSuffix(ChatViewModel.toolsWithdrawnNote) == true)
+        #expect(final.turns.last?.content?.hasSuffix(
+            ChatViewModel.toolsWithdrawnNote + " " + ChatViewModel.shortAnswerNote) == true)
         // The system turn is the same every round (prompt-prefix reuse).
         #expect(final.turns.first == service.requests[0].turns.first)
         #expect(chat.errorMessage == nil)
@@ -224,6 +225,36 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(service.requests[1].options.tools.isEmpty)
         #expect(service.requests[1].turns.last?.content?.hasSuffix(ChatViewModel.toolsWithdrawnNote) == true)
         #expect(service.requests[1].turns.first == service.requests[0].turns.first)
+        // Only the person's Answer now asks for a short, unthought answer.
+        #expect(service.requests[1].options.thinking == nil)
+        #expect(service.requests[1].turns.last?.content?.contains(ChatViewModel.shortAnswerNote) == false)
+    }
+
+    /// Round 2: after Answer now the reply is short and fast, so the model
+    /// does not think first and is asked for a brief answer.
+    @Test func answerNowAsksForAShortAnswerWithoutThinking() async throws {
+        let started = FakeEngineLatch()
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.searchCall]),
+            .init(content: "Briefly, from what it found."),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: CancellableToolbox(started: started))
+        chat.setWebEnabled(true)
+        chat.draft = "Search"
+        chat.send()
+        try await started.wait()
+        chat.answerNow()
+        await chat.waitUntilIdle()
+
+        #expect(service.requests.count == 2)
+        #expect(service.requests[0].model.supportsThinking)
+        #expect(service.requests[0].options.thinking == nil)
+        let final = service.requests[1]
+        #expect(final.options.thinking == false)
+        let last = try #require(final.turns.last?.content)
+        #expect(last.contains(ChatViewModel.toolsWithdrawnNote))
+        #expect(last.hasSuffix(ChatViewModel.shortAnswerNote))
+        #expect(final.turns.first == service.requests[0].turns.first)
     }
 
     @Test func theBudgetCountsTimeAcrossRounds() async throws {
@@ -423,7 +454,7 @@ extension ChatProgressTests {
         let last = try #require(service.requests.last?.turns.last?.content)
         #expect(service.requests.last?.options.tools.isEmpty == true)
         #expect(!last.contains(ChatViewModel.toolsWithdrawnNote))
-        #expect(last.hasSuffix(ChatViewModel.noToolResultsNote))
+        #expect(last.hasSuffix(ChatViewModel.noToolResultsNote + " " + ChatViewModel.shortAnswerNote))
         #expect(service.requests.last?.turns.first == service.requests[0].turns.first)
     }
 

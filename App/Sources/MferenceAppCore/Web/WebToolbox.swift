@@ -7,7 +7,7 @@ import Synchronization
 /// reply language) in the same system turn; an evaluation that reproduces
 /// what the app sends needs both.
 public struct WebAnswersSpec: Sendable {
-    public static let currentVersion = 4
+    public static let currentVersion = 5
 
     public let version: Int
     public let systemPromptTemplate: String
@@ -86,6 +86,8 @@ extension ToolJSON {
 /// From prompt v4 a search also reads the best few results itself, in
 /// parallel and within `readDeadline`, and hands the model excerpts around
 /// the question (review #3): a small model rarely chose to open a page.
+/// v5 adds follow-ups (earlier pages are gone, so search again), lists from a
+/// page, and a one-sentence lead for every answer.
 public final class WebToolbox: ChatToolbox {
     public let spec: WebAnswersSpec
     private let searchBase: (@Sendable () async throws -> URL)?
