@@ -110,6 +110,20 @@ public struct ChatStep: Sendable, Hashable, Codable {
 
 /// The one-line header of the steps disclosure.
 public enum ChatStepsSummary {
+    /// Shown in the answer itself (not only in the steps) when every search
+    /// was refused and nothing was found or read: the person learns the web
+    /// was not checked whatever the model wrote.
+    public static let webUnavailableNotice = "Web search was unavailable (the search providers are rate-limiting "
+        + "this Mac), so this answer was not checked against the web."
+
+    public static func webUnavailableNotice(steps: [ChatStep]) -> String? {
+        guard steps.contains(.webSearchUnavailable) else { return nil }
+        let foundSomething = steps.contains { step in
+            step.kind == .readPage || (step.kind == .search && (step.resultCount ?? 0) > 0)
+        }
+        return foundSomething ? nil : webUnavailableNotice
+    }
+
     /// "2 searches · read 3 pages · 1 min 12 s" (board 2, after it
     /// answers); "Searched your files" for Find alone; "Reasoning" when the
     /// model only thought; nil when there is nothing to disclose.

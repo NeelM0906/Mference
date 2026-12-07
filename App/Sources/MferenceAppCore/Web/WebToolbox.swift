@@ -147,16 +147,19 @@ public final class WebToolbox: ChatToolbox {
     /// Searches that may all come back empty before searching stops.
     public static let maxEmptySearches = 2
     /// Other tools (Files) may still be offered beside the web.
+    /// The base prompt gives today's date; a blocked answer still opened
+    /// with it (round 16).
+    static let noDate = "Do not state today's date or the current year unless asked."
     static let answerWithoutWeb = "Answer without the web (use your other tools if you have any, and what you "
-        + "know), and say plainly that the web could not be checked."
+        + "know), and say plainly that the web could not be checked. " + noDate
     static let answerWithNothingFound = "Answer without the web (use your other tools if you have any, and what "
-        + "you know), and say that the web had nothing on it."
+        + "you know), and say that the web had nothing on it. " + noDate
     static let unavailableNote = "Web search is temporarily unavailable: the search providers are refusing "
         + "requests from this Mac for now (rate limits). Searching again will not help. " + answerWithoutWeb
     /// After earlier searches found results: the answer comes from those.
     static let unavailableAfterResultsNote = "Web search is now unavailable: the search providers are refusing "
         + "requests from this Mac for now (rate limits). Do not search again. Answer from the results and pages "
-        + "above, and say plainly what the web could not be checked for."
+        + "above, and say plainly what the web could not be checked for. " + noDate
 
     /// `searchBase` returns the running SearXNG's base URL (starting it if
     /// needed); nil when this build has no SearXNG, and the tools say so.
@@ -224,7 +227,7 @@ public final class WebToolbox: ChatToolbox {
                                withdrawnTools: Self.webTools)
         case .blockedAfterResults:
             return ToolOutcome(content: "Web search is still unavailable; do not search again. Answer from the "
-                + "results and pages above, and say plainly what the web could not be checked for.",
+                + "results and pages above, and say plainly what the web could not be checked for. " + Self.noDate,
                 withdrawnTools: Self.searchTool)
         case .nothingFound:
             return ToolOutcome(content: "Searches are finding nothing; do not search again. "

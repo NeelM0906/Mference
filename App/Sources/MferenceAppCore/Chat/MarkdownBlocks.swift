@@ -156,6 +156,52 @@ public enum CitationMarkers {
         case citation(Int)
     }
 
+    /// `text` without source markers ("[1]", "[2, 3]") whose numbers are not
+    /// all in `valid`: a model that wrote "[1]" with no source behind it.
+    /// Links, code (fenced or in backticks) and indexes ("a[1]") are kept.
+    public static func removingUnknown(_ text: String, valid: Set<Int>) -> String {
+        var lines: [String] = []
+        var inFence = false
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                inFence.toggle()
+                lines.append(line)
+            } else {
+                lines.append(inFence ? line : removingUnknown(inLine: line, valid: valid))
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func removingUnknown(inLine line: String, valid: Set<Int>) -> String {
+        var result = ""
+        var inCode = false
+        var index = line.startIndex
+        while index < line.endIndex {
+            let character = line[index]
+            if character == "`" {
+                inCode.toggle()
+            } else if !inCode, character == "[", let close = line[index...].firstIndex(of: "]"),
+                      line.distance(from: index, to: close) <= 16 {
+                let inner = line[line.index(after: index)..<close]
+                let numbers = inner.split(separator: ",", omittingEmptySubsequences: false)
+                    .map { Int($0.trimmingCharacters(in: .whitespaces)) }
+                let next = line.index(after: close)
+                let isLink = next < line.endIndex && line[next] == "("
+                let isIndex = result.last.map { $0.isLetter || $0.isNumber || "_])".contains($0) } ?? false
+                if !numbers.isEmpty, !isLink, !isIndex, numbers.allSatisfy({ $0 != nil }),
+                   !numbers.allSatisfy({ valid.contains($0 ?? -1) }) {
+                    while result.last == " " { result.removeLast() }
+                    index = next
+                    continue
+                }
+            }
+            result.append(character)
+            index = line.index(after: index)
+        }
+        return result
+    }
+
     /// Splits `text` into text and citations. Only numbers in `valid` become
     /// citations (a model may write "[5]" for a source it never opened);
     /// others stay as text.

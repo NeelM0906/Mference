@@ -54,6 +54,8 @@ extension WebToolboxTests {
         #expect(outcome.content.contains("say plainly that the web could not be checked"))
         // R14-2: Files may still be offered beside the web.
         #expect(outcome.content.contains("use your other tools if you have any"))
+        // Round 16 ask 3: a blocked answer still stated today's date.
+        #expect(outcome.content.contains("Do not state today's date or the current year unless asked."))
         #expect(outcome.withdrawnTools == Self.webTools)
         #expect(outcome.steps == [.webSearchUnavailable])
         #expect(log.all.contains(.finished(.webSearchUnavailable)))
@@ -200,6 +202,7 @@ extension WebToolboxTests {
         #expect(blocked.steps == [.webSearchUnavailable])
         #expect(blocked.withdrawnTools == ["web_search"])
         #expect(blocked.content.contains("from the results and pages above"))
+        #expect(blocked.content.contains("Do not state today's date or the current year unless asked."))
         #expect(!blocked.content.contains("Answer from what you know"))
         let again = await toolbox.run(Self.call("web_search", ["query": "ferry prices"]))
         #expect(again.withdrawnTools == ["web_search"])
@@ -318,6 +321,105 @@ extension WebToolboxTests {
         // R12-7: beside a file search too.
         #expect(ChatStepsSummary.title(steps: [.webSearchUnavailable, .searchFiles("lease", results: 1)],
                                        hasReasoning: false) == "Searched your files · web search unavailable")
+    }
+}
+
+/// Round 16 (the model check after c1cdcda4): Quick did not always say that
+/// the web was blocked, and wrote "[1]" with no search behind it.
+@MainActor
+@Suite struct WebRound16Tests {
+    /// Ask 1: the app says so itself when every search was refused and no
+    /// page was read, whatever the model writes.
+    @Test func theAppSaysWhenTheWebWasNotChecked() {
+        let notice = ChatStepsSummary.webUnavailableNotice
+        #expect(ChatStepsSummary.webUnavailableNotice(steps: [.webSearchUnavailable, .elapsed(seconds: 4)]) == notice)
+        #expect(ChatStepsSummary.webUnavailableNotice(steps: [.search("ferry times", results: 0),
+                                                               .webSearchUnavailable]) == notice)
+        // Not when something was found or read before the refusal.
+        #expect(ChatStepsSummary.webUnavailableNotice(steps: [.search("ferry times", results: 4),
+                                                               .webSearchUnavailable]) == nil)
+        #expect(ChatStepsSummary.webUnavailableNotice(
+            steps: [.readPage(URL(string: "https://one.example/")!, title: "One"), .webSearchUnavailable]) == nil)
+        #expect(ChatStepsSummary.webUnavailableNotice(steps: [.search("ferry times", results: 0)]) == nil)
+        #expect(notice.contains("not checked against the web"))
+    }
+
+    @Test func aBlockedAnswerCarriesTheNotice() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [ChatProgressTests.searchCall]),
+            .init(content: "Ferries leave every hour."),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: WebSearchUnavailableChatTests.EndingToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "Ferry times?"
+        chat.send()
+        await chat.waitUntilIdle()
+        let answer = try #require(chat.messages.last)
+        #expect(answer.role == .assistant)
+        #expect(answer.webNotice == ChatStepsSummary.webUnavailableNotice)
+        // An answer that searched normally carries none.
+        #expect(ChatMessageItem(id: UUID(), role: .assistant, content: "x", steps: [.search("q", results: 3)])
+                    .webNotice == nil)
+    }
+
+    /// Ask 2: source numbers with no source behind them are removed; real
+    /// ones, links, code and indexes stay.
+    @Test func markersWithoutASourceAreRemoved() {
+        #expect(CitationMarkers.removingUnknown("The latest is X [1]. More [2, 3] here.", valid: [])
+                == "The latest is X. More here.")
+        #expect(CitationMarkers.removingUnknown("Sale ends Sunday [2] and [5].", valid: [2])
+                == "Sale ends Sunday [2] and.")
+        let kept = "Use a[1] or `b[2]` or [link](https://a.example) [x]."
+        #expect(CitationMarkers.removingUnknown(kept, valid: []) == kept)
+        let fenced = "Code:\n```\nlet v = [1]\n```\nDone [1]."
+        #expect(CitationMarkers.removingUnknown(fenced, valid: []) == "Code:\n```\nlet v = [1]\n```\nDone.")
+    }
+
+    /// Ask 2: with web search offered, an answer that cites sources without
+    /// having searched is sent back once to search first.
+    @Test func citingWithoutSearchingAsksForASearchOnce() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "The most recent one is X [1]."),
+            .init(content: "The most recent one I know of is X [1]."),
+        ])
+        let (chat, container) = try ChatViewModelTests.viewModel(service,
+                                                                 tools: WebSearchUnavailableChatTests.EndingToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "What is the most recent one?"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 2)
+        let retry = service.requests[1]
+        #expect(retry.options.tools.map(\.name) == ["web_search"])
+        #expect(retry.turns.last?.content?.hasSuffix(ChatViewModel.searchBeforeCitingNote) == true)
+        // The second answer is kept, without the number that has no source.
+        let stored = try ChatViewModelTests.storedMessages(container)
+        #expect(stored.map(\.role) == [.user, .assistant])
+        #expect(stored[1].content == "The most recent one I know of is X.")
+        #expect(chat.messages.last?.content == "The most recent one I know of is X.")
+    }
+
+    @Test func anAnswerWithoutMarkersIsNotSentBack() async throws {
+        let service = ScriptedEngineService(replies: [.init(content: "Hello there.")])
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: WebSearchUnavailableChatTests.EndingToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "Hi"
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(service.requests.count == 1)
+        #expect(chat.messages.last?.content == "Hello there.")
+    }
+
+    /// Without tools in the answer, brackets are the model's own text.
+    @Test func withoutToolsMarkersAreLeftAlone() async throws {
+        let service = ScriptedEngineService(replies: [.init(content: "See note [1].")])
+        let (chat, _) = try ChatViewModelTests.viewModel(service)
+        chat.draft = "Hi"
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(service.requests.count == 1)
+        #expect(chat.messages.last?.content == "See note [1].")
     }
 }
 

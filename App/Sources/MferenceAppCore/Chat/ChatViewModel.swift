@@ -45,6 +45,12 @@ public struct ChatMessageItem: Sendable, Hashable, Identifiable {
     /// the answer, then `stepsTitle`. Nil when there is nothing to disclose,
     /// so a model that answers without reasoning (Maple) shows no
     /// chip while it reads the prompt, only the progress indicator.
+    /// Every search was refused and nothing was found: the answer says the
+    /// web was not checked, whatever the model wrote.
+    public var webNotice: String? {
+        role == .assistant ? ChatStepsSummary.webUnavailableNotice(steps: steps) : nil
+    }
+
     public var disclosureTitle: String? {
         guard let title = stepsTitle else { return nil }
         return isStreaming && content.isEmpty && steps.isEmpty ? "Thinking…" : title
@@ -171,6 +177,12 @@ public final class ChatViewModel {
     /// for the answer now or the time budget ran out.
     public static let notRunNote = "Not run: the answer is being written now from the results above."
     /// The tool result for a call to a tool withdrawn earlier in the answer.
+    /// Told to the model, once per answer, when it cited source numbers with
+    /// web search offered and nothing searched (it answered from memory as
+    /// if from pages); that answer is dropped and it writes again.
+    public static let searchBeforeCitingNote = "You wrote source numbers, but nothing has been searched for this "
+        + "answer, so they point to nothing. If the question needs current or specific facts, call web_search "
+        + "first; otherwise answer without source numbers."
     public static let toolNoLongerAvailableNote = "Not run: this tool is no longer available for this answer; "
         + "do not call it again."
     @ObservationIgnored public var now: @MainActor () -> Date = { .now }
@@ -249,6 +261,8 @@ public final class ChatViewModel {
     @ObservationIgnored private var toolUseEnded = false
     /// The result of the call that withdrew the last tools.
     @ObservationIgnored private var toolUseEndedBy = ""
+    /// The answer was sent back once to search before citing.
+    @ObservationIgnored private var askedToSearch = false
     @ObservationIgnored private var budgetTask: Task<Void, Never>?
     /// Cuts short the tool call in progress (it returns what it has).
     @ObservationIgnored private var cancelToolWork: (() -> Void)?
@@ -759,6 +773,7 @@ public final class ChatViewModel {
         budgetExpired = false
         toolUseEnded = false
         toolUseEndedBy = ""
+        askedToSearch = false
         withdrawnToolNames = []
         answerProgress = toolbox == nil ? nil : AnswerProgress(startedAt: now(), canAnswerNow: !withoutTools)
         generationTask = Task { [weak self] in
@@ -821,8 +836,10 @@ public final class ChatViewModel {
                 let system = [ChatSystemPrompt.text(model: model, now: now()),
                               toolbox?.systemPrompt(now: now()), memory].compactMap { $0 } + stored
                 turns.insert(ChatTurn(role: .system, content: system.joined(separator: "\n\n")), at: 0)
-                if let withdrawn, let last = turns.indices.last {
-                    turns[last].content = [turns[last].content, withdrawn].compactMap { $0 }.joined(separator: "\n\n")
+                // Sent back to search: said on this request only.
+                let searchNote = askedToSearch && offerTools && !ranTool ? Self.searchBeforeCitingNote : nil
+                if let note = withdrawn ?? searchNote, let last = turns.indices.last {
+                    turns[last].content = [turns[last].content, note].compactMap { $0 }.joined(separator: "\n\n")
                 }
                 let options = GenerationOptions(thinking: quickly && model.supportsThinking ? false : nil,
                                                 tools: offerTools ? offered(toolbox) : [])
@@ -895,9 +912,21 @@ public final class ChatViewModel {
                     continue
                 }
 
-                let sources = Self.shown(citations, in: summary.content)
+                // Source numbers with web search offered and nothing searched:
+                // once, the answer is dropped and the model searches first.
+                if offerTools, !askedToSearch, !ranTool, citations.isEmpty,
+                   offered(toolbox).contains(where: { $0.name == "web_search" }),
+                   CitationMarkers.removingUnknown(summary.content, valid: []) != summary.content {
+                    askedToSearch = true
+                    discardRound()
+                    continue
+                }
+                // With tools in this answer, numbers with no source are removed.
+                let content = toolbox == nil ? summary.content
+                    : CitationMarkers.removingUnknown(summary.content, valid: Set(citations.map(\.number)))
+                let sources = Self.shown(citations, in: content)
                 let finalSteps = withElapsed(steps, since: startedAt)
-                let saved = try store.append(to: conversation, role: .assistant, content: summary.content,
+                let saved = try store.append(to: conversation, role: .assistant, content: content,
                                              reasoning: summary.reasoning, model: model, now: now()) {
                     $0.steps = finalSteps
                     $0.citations = sources
@@ -1093,6 +1122,7 @@ public final class ChatViewModel {
         budgetExpired = false
         toolUseEnded = false
         toolUseEndedBy = ""
+        askedToSearch = false
         withdrawnToolNames = []
         answerProgress = nil
         streaming = nil

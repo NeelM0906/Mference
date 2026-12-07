@@ -164,6 +164,9 @@ struct MessageView: View {
                 StepsDisclosure(title: title, steps: message.steps, reasoning: message.reasoning,
                                 isExpanded: stepsExpanded)
             }
+            if let notice = message.webNotice {
+                WebNoticeLine(text: notice)
+            }
             if !message.content.isEmpty {
                 MarkdownView(text: message.content, citations: message.citations)
             }
@@ -233,5 +236,25 @@ struct QuietButton: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// The app's own line in an answer whose searches were all refused: shown
+/// whatever the model wrote.
+struct WebNoticeLine: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: MFSpacing.s) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(MFFont.caption.weight(.semibold))
+                .foregroundStyle(MFColor.preview)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(MFFont.caption)
+                .foregroundStyle(MFColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
