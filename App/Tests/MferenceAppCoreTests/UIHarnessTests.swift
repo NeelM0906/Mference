@@ -409,7 +409,7 @@ import Testing
     /// tools: it returns at once, with no step.
     @Test func webToolsStopWhenCancelled() async throws {
         let web = try JSONDecoder().decode(UIHarnessWeb.self, from: Data("""
-            {"delayMs": 5000,
+            {"delayMs": 30000,
              "searches": [{"match": "lisbon", "results": [
                 {"title": "Forecast", "url": "https://w.example/lisbon", "snippet": "Mild"}]}],
              "pages": [{"url": "https://w.example/lisbon", "title": "Forecast", "text": "17°C"}]}
@@ -423,13 +423,15 @@ import Testing
                                  ("open_page", ["url": ToolJSON.string("https://w.example/lisbon")])] {
             let log = Log()
             let call = ToolCall(id: "c", name: name, arguments: .object(argument), argumentsJSON: "{}")
-            let clock = ContinuousClock()
-            let started = clock.now
             let task = Task { await toolbox.run(call, progress: log.report) }
             try await Task.sleep(for: .milliseconds(100))
+            // Timed from the cancel, with room for a busy test run: a call
+            // that ignored it would take the whole 30 s delay.
+            let clock = ContinuousClock()
+            let cancelled = clock.now
             task.cancel()
             let outcome = await task.value
-            #expect(clock.now - started < .seconds(3), "\(name) ignored the cancel")
+            #expect(clock.now - cancelled < .seconds(10), "\(name) ignored the cancel")
             #expect(outcome.steps.isEmpty)
             #expect(outcome.content.contains("Stopped"))
             #expect(log.events.withLock { $0.count } == 1, "only the started event")
