@@ -90,10 +90,12 @@ public final class ScriptedEngineService: EngineServicing {
     }
 
     public func setStatus(_ status: EngineServiceStatus) {
-        state.withLock { s in
-            s.status = status
-            for continuation in s.subscribers.values { continuation.yield(status) }
-        }
+        state.withLock { Self.publish(status, in: &$0) }
+    }
+
+    private static func publish(_ status: EngineServiceStatus, in s: inout State) {
+        s.status = status
+        for continuation in s.subscribers.values { continuation.yield(status) }
     }
 
     public func models() async -> [ModelOption] {
@@ -147,17 +149,25 @@ public final class ScriptedEngineService: EngineServicing {
 
     /// A model with a load time that is not resident: `.loading` for that
     /// long, then `.ready`. A load of it already running is waited for.
+    /// Like the real engine's, a load once started finishes even when the
+    /// request that started it is cancelled; only the wait stops.
     private func loadIfSlow(_ model: AppModel) async throws {
+        let delay = state.withLock { s -> Duration? in
+            let loading = s.status.phase == .loading && s.status.targetModel == model
+            let resident = s.status.phase == .ready && s.status.residentModel == model
+            guard !loading, !resident, let delay = s.loadDelays[model] else { return nil }
+            Self.publish(EngineServiceStatus(phase: .loading, targetModel: model), in: &s)
+            return delay
+        }
+        if let delay {
+            Task { [self] in
+                try? await Task.sleep(for: delay)
+                setStatus(EngineServiceStatus(phase: .ready, residentModel: model))
+            }
+        }
         while state.withLock({ $0.status.phase == .loading && $0.status.targetModel == model }) {
             try await Task.sleep(for: .milliseconds(20))
         }
-        let delay = state.withLock { s -> Duration? in
-            s.status.residentModel == model && s.status.phase == .ready ? nil : s.loadDelays[model]
-        }
-        guard let delay else { return }
-        setStatus(EngineServiceStatus(phase: .loading, targetModel: model))
-        try await Task.sleep(for: delay)
-        setStatus(EngineServiceStatus(phase: .ready, residentModel: model))
     }
 
     public func unload() async throws {

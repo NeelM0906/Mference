@@ -147,12 +147,15 @@ public struct OnboardingView: View {
         ]
     }
 
+    static let welcomeBadge = "Runs on this Mac"
+    static let welcomeText = "Mference answers, searches what's on your Mac and summarises what you record. Nothing leaves this Mac unless you turn on Web."
+
     private var welcome: some View {
         VStack(alignment: .leading, spacing: MFSpacing.l) {
             VStack(alignment: .leading, spacing: MFSpacing.s) {
-                MFBadge(.custom("Everything runs on this Mac", .success))
+                MFBadge(.custom(Self.welcomeBadge, .success))
                 pageTitle("Your assistant, your files, your recordings")
-                pageText("Mference answers, searches what's on your Mac and summarises what you record, without sending any of it away.")
+                pageText(Self.welcomeText)
             }
             Grid(horizontalSpacing: MFSpacing.m, verticalSpacing: MFSpacing.m) {
                 let features = Self.features(quick: quick)

@@ -428,10 +428,11 @@ public final class ChatViewModel {
         return true
     }
 
-    /// Files for a new chat: as last switched, while Find can serve it.
+    /// Files for a new chat: as last switched, while Find can serve it on
+    /// the chat's model.
     private var newChatFilesEnabled: Bool {
-        guard let files, newChatDefaults?.filesInNewChats == true else { return false }
-        return files.filesUnavailableReason == nil
+        guard files != nil, newChatDefaults?.filesInNewChats == true else { return false }
+        return filesBlockedReason == nil
     }
 
     /// Puts a new chat on the default model (Quick when that one is gone
@@ -442,7 +443,9 @@ public final class ChatViewModel {
         let fallback = preferred != missing && isUsable(preferred) ? preferred : .quick
         model = fallback
         if missing != fallback, missing == newChatDefaults?.lastChatModel {
-            modelNote = Self.modelGoneNote(missing, fallback: fallback)
+            var reason: String?
+            if case .notInstalled(let why)? = option(for: missing)?.availability { reason = why }
+            modelNote = Self.modelGoneNote(missing, fallback: fallback, reason: reason)
         }
     }
 

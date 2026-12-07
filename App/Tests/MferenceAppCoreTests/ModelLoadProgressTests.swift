@@ -78,8 +78,10 @@ import Testing
 
         // Another chat's model loading is not this chat's card.
         service.setStatus(EngineServiceStatus(phase: .loading, targetModel: .maple))
-        for _ in 0..<50 { await Task.yield() }
+        for _ in 0..<500 where chat.loadProgress?.model != .maple { await Task.yield() }
+        #expect(chat.loadProgress?.model == .maple, "the status was seen")
         #expect(chat.visibleLoad == nil)
+        #expect(!chat.isWaitingForLoad)
         chat.stopObserving()
     }
 
@@ -113,9 +115,12 @@ import Testing
         #expect(chat.isGenerating)
         #expect(chat.visibleStreaming?.content.isEmpty == true, "nothing is answered before the model is ready")
 
+        #expect(chat.isWaitingForLoad)
         gate.open()
         await chat.waitUntilIdle()
+        for _ in 0..<2_000 where chat.visibleLoad != nil { await Task.yield() }
         #expect(chat.visibleLoad == nil)
+        #expect(!chat.isWaitingForLoad)
         #expect(chat.messages.last?.content == "Hello world")
         #expect(chat.messages.last?.model == .qwen4)
         chat.stopObserving()
@@ -151,6 +156,42 @@ import Testing
         #expect(answers.first?.model == .quick)
         #expect(chat.selectedConversation?.model == .quick)
         #expect(chat.messages.filter { $0.role == .user }.map(\.content) == ["Plan a week in Lisbon"])
+        chat.stopObserving()
+    }
+
+    /// Review R1-1: "Use Quick instead" answers only the chat it was asked
+    /// in, even when the person moves to another chat before Quick starts.
+    @Test func useQuickInsteadNeverAnswersAnotherChat() async throws {
+        let started = FakeEngineLatch()
+        let gate = FakeEngineLatch()
+        let journal = FakeEngineJournal()
+        let engine = AppServices.fakeEngine(scripts: [AppModel.qwen4.modelID: FakeEngineScript(loadStarted: started,
+                                                                                                loadGate: gate)],
+                                            journal: journal)
+        let chat = ChatViewModel(service: engine, store: ConversationStore(container: try AppModelContainer.inMemory()))
+        chat.start()
+        for _ in 0..<500 where chat.option(for: .qwen4)?.availability != .ready { await Task.yield() }
+        chat.draft = "First chat"
+        chat.send()
+        await chat.waitUntilIdle()
+        let first = try #require(chat.selectedID)
+        let firstMessages = chat.messages.map(\.id)
+        #expect(firstMessages.count == 2)
+
+        chat.newChat()
+        chat.selectModel(.qwen4)
+        chat.draft = "Second chat"
+        chat.send()
+        try await started.wait()
+        for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
+        chat.useQuickInstead()
+        chat.select(first)
+        gate.open()
+        await chat.waitUntilIdle()
+        for _ in 0..<500 { await Task.yield() }
+        await chat.waitUntilIdle()
+        #expect(chat.selectedID == first)
+        #expect(chat.messages.map(\.id) == firstMessages, "the other chat's answer is left alone")
         chat.stopObserving()
     }
 }
@@ -199,10 +240,38 @@ import Testing
         for _ in 0..<2_000 where chat.visibleLoad == nil { await Task.yield() }
         #expect(chat.visibleLoad?.model == .qwen4)
         await chat.waitUntilIdle()
+        for _ in 0..<2_000 where chat.visibleLoad != nil { await Task.yield() }
         #expect(chat.visibleLoad == nil)
         #expect(service.status.residentModel == .qwen4)
         #expect(chat.messages.last?.role == .assistant)
         chat.stopObserving()
+    }
+
+    /// Review R1-2: a load whose request is cancelled still finishes, like
+    /// the real engine's, so the model can be used again afterwards.
+    @Test func aCancelledSlowLoadStillFinishes() async throws {
+        let service = ScriptedEngineService(loadDelays: [.qwen4: .milliseconds(200)])
+        let turns = [ChatTurn(role: .user, content: "hi")]
+        let request = Task {
+            for try await _ in service.generate(model: .qwen4, turns: turns, options: GenerationOptions()) {}
+        }
+        for _ in 0..<150 where service.status.phase != .loading { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(service.status.phase == .loading)
+        request.cancel()
+        _ = await request.result
+        for _ in 0..<150 where service.status.residentModel != .qwen4 { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(service.status.residentModel == .qwen4, "the load finished after the cancel")
+        #expect(service.status.phase == .ready)
+
+        let again = Task {
+            var updates = 0
+            for try await _ in service.generate(model: .qwen4, turns: turns, options: GenerationOptions()) { updates += 1 }
+            return updates
+        }
+        let timeout = Task { try await Task.sleep(for: .seconds(5)); again.cancel() }
+        let updates = try await again.value
+        timeout.cancel()
+        #expect(updates > 0, "the next request is answered")
     }
 
     @Test func theModelsFixtureDecodes() throws {

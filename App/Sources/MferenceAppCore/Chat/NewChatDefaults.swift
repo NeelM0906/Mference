@@ -13,9 +13,17 @@ public protocol NewChatDefaults: AnyObject {
 }
 
 extension ChatViewModel {
-    /// The note a new chat shows when the model picked last is no longer
-    /// installed and the chat starts on `fallback` instead.
-    public static func modelGoneNote(_ missing: AppModel, fallback: AppModel) -> String {
-        "\(missing.shortName) isn’t installed on this Mac any more, so new chats use \(fallback.shortName)."
+    /// The note a new chat shows when the model picked last cannot be used
+    /// and the chat starts on `fallback` instead. `reason` is the picker's
+    /// reason for the model, when it has one.
+    public static func modelGoneNote(_ missing: AppModel, fallback: AppModel, reason: String? = nil) -> String {
+        if missing == .apple {
+            return "\(missing.shortName) isn’t available right now, so new chats use \(fallback.shortName)."
+        }
+        if let reason, UnusableInstall.isUnusable(reason) {
+            return "\(missing.shortName) can’t be used where it is now, so new chats use \(fallback.shortName). "
+                + "Settings › Models says why."
+        }
+        return "\(missing.shortName) isn’t installed on this Mac any more, so new chats use \(fallback.shortName)."
     }
 }

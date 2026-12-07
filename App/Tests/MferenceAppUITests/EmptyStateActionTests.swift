@@ -27,6 +27,9 @@ import Testing
             #expect(copy.title == "Ask about your week")
             #expect(action == "Allow Calendar access")
             #expect(copy.note == nil)
+            // Review R1-9: the button asks for Calendar only.
+            #expect(!copy.message.localizedCaseInsensitiveContains("reminders"))
+            #expect(!copy.message.localizedCaseInsensitiveContains("to-do"))
         case .blocked:
             #expect(action == "Open Privacy Settings")
             #expect(copy.note == "If you said no before, macOS won't ask again.")

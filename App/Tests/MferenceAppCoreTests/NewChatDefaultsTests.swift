@@ -118,6 +118,41 @@ import Testing
         chat.stopObserving()
     }
 
+    /// Review R1-6: Files needs Quick or Deep, so a new chat on Apple's
+    /// model starts with it off; the saved choice is kept.
+    @Test func filesStayOffForANewChatOnApplesModel() throws {
+        let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.filesInNewChats: true,
+                                                                 AppSettings.Key.lastChatModel: AppModel.apple.rawValue]))
+        let chat = try Self.chat(ScriptedEngineService(), settings: settings)
+        chat.newChat()
+        #expect(chat.model == .apple)
+        #expect(!chat.filesEnabled)
+        #expect(settings.filesInNewChats)
+    }
+
+    /// Review R1-5: the note says why the model is not used: Apple's model
+    /// is not "installed", and an install that cannot be used is still there.
+    @Test func theNoteSaysWhyTheModelIsNotUsed() async throws {
+        let apple = ChatViewModel.modelGoneNote(.apple, fallback: .quick)
+        #expect(!apple.contains("installed"))
+        #expect(apple.contains("Quick"))
+        #expect(ChatViewModel.modelGoneNote(.qwen4, fallback: .quick).contains("isn’t installed"))
+
+        let reason = UnusableInstall.prefix + "it was installed at /a/maple.gturbo, then moved to /b/maple.gturbo."
+        let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.lastChatModel: AppModel.maple.rawValue]))
+        let service = ScriptedEngineService(options: [
+            ModelOption(model: .quick, availability: .ready),
+            ModelOption(model: .maple, availability: .notInstalled(reason: reason)),
+        ])
+        let chat = try Self.chat(service, settings: settings)
+        chat.start()
+        for _ in 0..<500 where chat.model != .quick { await Task.yield() }
+        let note = try #require(chat.modelNote)
+        #expect(!note.contains("isn’t installed"), "\(note)")
+        #expect(note.contains("Settings › Models"), "\(note)")
+        chat.stopObserving()
+    }
+
     @Test func aDefaultChangedInSettingsIsTheNextModel() async throws {
         let settings = AppSettings(store: InMemorySettingsStore())
         let chat = try Self.chat(ScriptedEngineService(), settings: settings)

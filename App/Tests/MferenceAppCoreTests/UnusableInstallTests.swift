@@ -30,6 +30,16 @@ import Testing
         #expect(reason.contains("/Users/someone/llm-models/maple.gturbo"))
         #expect(reason.contains("moved"))
         #expect(!reason.contains("Not installed"))
+        #expect(reason.contains("Move it back"))
+    }
+
+    /// Review R1-3: the reason names no action the row may not offer;
+    /// Settings › Models adds Reinstall only where it can start one.
+    @Test(arguments: [movedReason, "incomplete install: packed_experts/layout.json is missing"])
+    func theReasonPromisesNoReinstall(engineReason: String) throws {
+        let folder = try Self.movedInstall(original: "/Users/someone/llm-models/maple.gturbo")
+        let reason = try #require(UnusableInstall.reason(for: .maple, location: folder, engineReason: engineReason))
+        #expect(!reason.lowercased().contains("reinstall"), "\(reason)")
     }
 
     @Test func aRenamedFolderIsMatchedByWhereItWasInstalled() throws {

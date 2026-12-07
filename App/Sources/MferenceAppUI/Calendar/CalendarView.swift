@@ -134,7 +134,7 @@ struct CalendarContent: View {
         case .granted: nil
         case .notAsked:
             EmptyStateCopy(systemImage: "calendar", title: "Ask about your week",
-                           message: "Let Mference see your calendars and reminders to plan your days, find free time and keep your to-dos. It stays on this Mac.",
+                           message: "Let Mference see your calendars to plan your days and find free time. It stays on this Mac.",
                            actionTitle: "Allow Calendar access")
         case .blocked:
             EmptyStateCopy(systemImage: "lock", title: "Calendar is turned off for Mference",

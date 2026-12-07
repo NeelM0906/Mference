@@ -62,6 +62,11 @@ extension ChatViewModel {
         return loadProgress.model == chatModel ? loadProgress : nil
     }
 
+    /// A message in this chat (not another one) waits for the load.
+    public var isWaitingForLoad: Bool {
+        visibleLoad != nil && isGenerating && generatingConversationID == selectedID
+    }
+
     /// "Use Quick instead" is offered: another model is loading for this
     /// chat and Quick is installed.
     public var canUseQuickInstead: Bool {
@@ -83,12 +88,15 @@ extension ChatViewModel {
             return
         }
         // Switch now, so the chat says Quick at once; answer once the
-        // cancelled request has finished saving.
+        // cancelled request has finished saving, and only in this chat:
+        // the person may have moved to another one meanwhile.
+        let conversationID = selectedID
         stop()
         selectModelWhileStopping(.quick)
         Task { [weak self] in
             await self?.waitUntilIdle()
-            self?.regenerate()
+            guard let self, self.selectedID == conversationID else { return }
+            self.regenerate()
         }
     }
 

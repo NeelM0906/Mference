@@ -38,7 +38,7 @@ import Testing
     }
 
     @Test func anUnusableInstallKeepsItsReasonAndOffersReinstall() {
-        let reason = UnusableInstall.prefix + "it was installed at ~/llm-models/maple.gturbo, then moved to ~/Models/maple.gturbo. Move it back, or reinstall it."
+        let reason = UnusableInstall.prefix + "it was installed at ~/llm-models/maple.gturbo, then moved to ~/Models/maple.gturbo. Move it back to use it."
         var row = ModelLibraryRow(model: .maple, state: .notInstalled(reason: reason), sizeBytes: 0, isDefault: false,
                                   fit: .fits, availability: .notInstalled(reason: reason))
         row.isNativeInstall = true
@@ -53,7 +53,7 @@ import Testing
     }
 
     @Test func anUnusableInstallThatCannotBeReinstalledHereOnlyExplains() {
-        let reason = UnusableInstall.prefix + "the install at ~/llm-models/maple.gturbo is incomplete. Reinstall it."
+        let reason = UnusableInstall.prefix + "the install at ~/llm-models/maple.gturbo is incomplete."
         let row = ModelLibraryRow(model: .maple, state: .notInstalled(reason: reason), sizeBytes: 0, isDefault: false,
                                   fit: .fits, availability: .notInstalled(reason: reason))
         let entry = LiveModelLibraryModel.entry(row)

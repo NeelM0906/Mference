@@ -8,7 +8,8 @@ import Foundation
 ///
 /// Re-binding the receipt to the new place ("Locate…") would need the
 /// engine to re-verify the files and write a new receipt; until it can,
-/// the reason names both places and Settings › Models offers Reinstall.
+/// the reason names both places, and Settings › Models offers Reinstall
+/// where it can start one. The reason itself never promises a reinstall.
 public enum UnusableInstall {
     /// Every reason this type writes starts so; the picker shows "Can’t use".
     public static let prefix = "Can’t use: "
@@ -27,15 +28,19 @@ public enum UnusableInstall {
         guard engineReason.hasPrefix("incomplete install:"),
               !engineReason.contains("install.lock is held"),
               !engineReason.contains("staging directory") else { return nil }
-        let original = originalPath(of: location)
-        let names = [location.lastPathComponent, original.map { URL(fileURLWithPath: $0).lastPathComponent }]
-        guard names.contains(source.directoryName) else { return nil }
+        // The receipt is read only for a mismatch, or for a folder whose
+        // own name is not this model's (renamed): this runs on every list.
+        let mismatch = engineReason.contains("model directory mismatch")
+        let named = location.lastPathComponent == source.directoryName
+        let original = mismatch || !named ? originalPath(of: location) : nil
+        guard named || original.map({ URL(fileURLWithPath: $0).lastPathComponent }) == source.directoryName
+        else { return nil }
         let here = display(location.standardizedFileURL.path)
-        if engineReason.contains("model directory mismatch"), let original {
+        if mismatch, let original {
             return prefix + "it was installed at \(display(original)), then moved to \(here). "
-                + "Move it back, or reinstall it."
+                + "Move it back to use it."
         }
-        return prefix + "the install at \(here) is incomplete. Reinstall it."
+        return prefix + "the install at \(here) is incomplete."
     }
 
     /// Where the receipt in `folder` says the install was made; nil without

@@ -29,7 +29,7 @@ struct ModelLoadCard: View {
                     }
                 }
                 MFProgressBar(load.fraction(at: now), label: Self.title(load))
-                Text(Self.detail(waiting: model.isGenerating))
+                Text(Self.detail(waiting: model.isWaitingForLoad))
                     .font(MFFont.caption)
                     .foregroundStyle(MFColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)

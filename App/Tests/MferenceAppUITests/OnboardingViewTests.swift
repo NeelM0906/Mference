@@ -129,6 +129,9 @@ import Testing
         #expect(OnboardingPicture.description(.welcome).contains("Find, Notes"))
         #expect(!OnboardingSidebar.promise.localizedCaseInsensitiveContains("scanning"))
         #expect(OnboardingView.finishTitle == "Start chatting")
+        // Review R1-4: Web sends searches away, so the promise says so.
+        #expect(OnboardingView.welcomeText.contains("unless you turn on Web"))
+        #expect(!OnboardingView.welcomeBadge.localizedCaseInsensitiveContains("everything"))
         // Five tiles fit inside the picture's screen.
         let tiles = CGFloat(OnboardingPictureMetrics.tiles.count)
         #expect(tiles * OnboardingPictureMetrics.tile.width + (tiles - 1) * MFSpacing.m
