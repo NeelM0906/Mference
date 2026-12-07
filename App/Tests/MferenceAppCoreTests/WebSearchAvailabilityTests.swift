@@ -52,6 +52,8 @@ extension WebToolboxTests {
 
         #expect(outcome.content.contains("Web search is temporarily unavailable"))
         #expect(outcome.content.contains("say plainly that the web could not be checked"))
+        // R14-2: Files may still be offered beside the web.
+        #expect(outcome.content.contains("use your other tools if you have any"))
         #expect(outcome.withdrawnTools == Self.webTools)
         #expect(outcome.steps == [.webSearchUnavailable])
         #expect(log.all.contains(.finished(.webSearchUnavailable)))
@@ -86,11 +88,31 @@ extension WebToolboxTests {
         let second = await toolbox.run(Self.call("web_search", ["query": "ferry timetable"]))
         #expect(second.withdrawnTools == Self.webTools)
         #expect(second.content.contains("\(WebToolbox.maxEmptySearches) searches found nothing"))
+        #expect(second.content.contains("say that the web had nothing on it"))
+        #expect(second.content.contains("use your other tools if you have any"))
         #expect(Self.searchRequests == 2)
         let third = await toolbox.run(Self.call("web_search", ["query": "ferry schedule"]))
         #expect(Self.searchRequests == 2)
         #expect(third.withdrawnTools == Self.webTools)
         #expect(third.steps.isEmpty)
+    }
+
+    /// R14-1: empty because every web engine failed (a timeout, a challenge
+    /// page, refusals mixed with errors) is not "the web had nothing on it".
+    @Test func emptyBecauseTheProvidersFailedIsNotNothingOnTheWeb() async throws {
+        StubURLProtocol.reset([Self.searchKey: Self.blockedReply([["brave", "too many requests"],
+                                                                   ["duckduckgo", "CAPTCHA"],
+                                                                   ["google cse", "timeout"]]),
+                               Self.configKey: Self.configReply()])
+        let toolbox = try Self.depthToolbox()
+        let first = await toolbox.run(Self.call("web_search", ["query": "ferry times"]))
+        #expect(first.content.hasPrefix("No results for"))
+        #expect(first.content.contains("the search providers did not answer"))
+        #expect(first.steps == [.search("ferry times", results: 0)])
+        let second = await toolbox.run(Self.call("web_search", ["query": "ferry timetable"]))
+        #expect(second.withdrawnTools == Self.webTools)
+        #expect(second.content.contains("say plainly that the web could not be checked"))
+        #expect(!second.content.contains("had nothing on it"))
     }
 
     /// The cap is for answers where every search came back empty.

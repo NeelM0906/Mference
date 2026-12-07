@@ -136,6 +136,8 @@ public final class WebToolbox: ChatToolbox {
         /// Searches that found nothing, and whether any found something.
         var emptySearches = 0
         var foundResults = false
+        /// An empty search came back with every web engine failing.
+        var providersFailed = false
     }
 
     /// The tools withdrawn when web search cannot help any more: both when
@@ -144,9 +146,13 @@ public final class WebToolbox: ChatToolbox {
     static let searchTool: Set<String> = ["web_search"]
     /// Searches that may all come back empty before searching stops.
     public static let maxEmptySearches = 2
+    /// Other tools (Files) may still be offered beside the web.
+    static let answerWithoutWeb = "Answer without the web (use your other tools if you have any, and what you "
+        + "know), and say plainly that the web could not be checked."
+    static let answerWithNothingFound = "Answer without the web (use your other tools if you have any, and what "
+        + "you know), and say that the web had nothing on it."
     static let unavailableNote = "Web search is temporarily unavailable: the search providers are refusing "
-        + "requests from this Mac for now (rate limits). Searching again will not help. Answer from what you "
-        + "know, and say plainly that the web could not be checked."
+        + "requests from this Mac for now (rate limits). Searching again will not help. " + answerWithoutWeb
     /// After earlier searches found results: the answer comes from those.
     static let unavailableAfterResultsNote = "Web search is now unavailable: the search providers are refusing "
         + "requests from this Mac for now (rate limits). Do not search again. Answer from the results and pages "
@@ -203,24 +209,29 @@ public final class WebToolbox: ChatToolbox {
         guard let searchBase else {
             return failure(WebError.searchUnavailable("it is not included in this build of Mference.").message)
         }
-        enum Refusal { case blocked, blockedAfterResults, nothingFound }
+        enum Refusal { case blocked, blockedAfterResults, nothingFound, providersFailed }
         let refusal = state.withLock { state -> Refusal? in
             if state.blocked { return state.foundResults ? .blockedAfterResults : .blocked }
-            if !state.foundResults, state.emptySearches >= Self.maxEmptySearches { return .nothingFound }
+            if !state.foundResults, state.emptySearches >= Self.maxEmptySearches {
+                return state.providersFailed ? .providersFailed : .nothingFound
+            }
             return nil
         }
         // No request: the answer is to be written without the web now.
         switch refusal {
         case .blocked:
-            return ToolOutcome(content: "Web search is still unavailable; do not search again. Answer from what "
-                + "you know, and say plainly that the web could not be checked.", withdrawnTools: Self.webTools)
+            return ToolOutcome(content: "Web search is still unavailable; do not search again. " + Self.answerWithoutWeb,
+                               withdrawnTools: Self.webTools)
         case .blockedAfterResults:
             return ToolOutcome(content: "Web search is still unavailable; do not search again. Answer from the "
                 + "results and pages above, and say plainly what the web could not be checked for.",
                 withdrawnTools: Self.searchTool)
         case .nothingFound:
-            return ToolOutcome(content: "Searches are finding nothing; do not search again. Answer from what you "
-                + "know, and say that the web had nothing on it.", withdrawnTools: Self.webTools)
+            return ToolOutcome(content: "Searches are finding nothing; do not search again. "
+                + Self.answerWithNothingFound, withdrawnTools: Self.webTools)
+        case .providersFailed:
+            return ToolOutcome(content: "Searches are coming back empty because the search providers did not "
+                + "answer; do not search again. " + Self.answerWithoutWeb, withdrawnTools: Self.webTools)
         case nil:
             break
         }
@@ -236,20 +247,24 @@ public final class WebToolbox: ChatToolbox {
         progress(.started(.searching(query)))
         let response: SearXNGResponse
         var blocked = false
+        var providersFailed = false
         do {
             // Starting SearXNG can take a while and ignores cancellation:
             // Answer now and Stop do not wait for it.
             let base = try await WebHTTP.returningOnCancel { try await searchBase() }
             http.allowlist.setSearchBase(base)
             response = try await client.searchResponse(query, base: base)
-            // An empty answer with suspended engines: blocked only if every
-            // engine a search uses is suspended (SearXNG's own list, read
-            // here; unreadable means not blocked).
-            if response.results.isEmpty, !response.refusingEngines.isEmpty {
+            // An empty answer with engines failing: blocked if every engine
+            // that searches the web refused, not answered if they all failed
+            // (SearXNG's engine list, read here; unreadable means neither).
+            if response.results.isEmpty, !response.unresponsiveEngines.isEmpty {
                 let web = try? await client.webEngines(base: base)
                 // Answer now or Stop while the engine list was read.
                 try Task.checkCancellation()
-                if let web { blocked = response.isBlocked(webEngines: web) }
+                if let web {
+                    blocked = response.isBlocked(webEngines: web)
+                    providersFailed = response.webEnginesFailed(web)
+                }
             }
         } catch {
             // Not searched after all: the model may try the same query again.
@@ -273,13 +288,18 @@ public final class WebToolbox: ChatToolbox {
         let searchStep = ChatStep.search(query, results: results.count)
         progress(.finished(searchStep))
         guard !results.isEmpty else {
-            let capped = state.withLock { state -> Bool in
+            let (capped, anyFailed) = state.withLock { state -> (Bool, Bool) in
                 state.emptySearches += 1
-                return !state.foundResults && state.emptySearches >= Self.maxEmptySearches
+                if providersFailed { state.providersFailed = true }
+                return (!state.foundResults && state.emptySearches >= Self.maxEmptySearches, state.providersFailed)
             }
-            guard capped else { return ToolOutcome(content: "No results for “\(query)”.", steps: [searchStep]) }
-            return ToolOutcome(content: "No results for “\(query)”. \(Self.maxEmptySearches) searches found nothing: do not search "
-                + "again. Answer from what you know, and say that the web had nothing on it.",
+            let empty = providersFailed
+                ? "No results for “\(query)”: the search providers did not answer this search."
+                : "No results for “\(query)”."
+            guard capped else { return ToolOutcome(content: empty, steps: [searchStep]) }
+            return ToolOutcome(content: empty + " \(Self.maxEmptySearches) searches found nothing"
+                + (anyFailed ? ", and the search providers did not answer: do not search again. " + Self.answerWithoutWeb
+                    : ": do not search again. " + Self.answerWithNothingFound),
                 steps: [searchStep], withdrawnTools: Self.webTools)
         }
         state.withLock { $0.foundResults = true }

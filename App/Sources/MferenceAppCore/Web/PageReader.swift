@@ -136,6 +136,13 @@ public struct SearXNGResponse: Sendable, Hashable {
     public func isBlocked(webEngines: Set<String>) -> Bool {
         results.isEmpty && !webEngines.isEmpty && webEngines.isSubset(of: refusingEngines)
     }
+
+    /// Nothing came back and every engine that searches the web failed,
+    /// refusals or not (a timeout, a challenge page): the web was not
+    /// checked, which is not the same as having nothing.
+    public func webEnginesFailed(_ webEngines: Set<String>) -> Bool {
+        results.isEmpty && !webEngines.isEmpty && webEngines.isSubset(of: Set(unresponsiveEngines.map(\.name)))
+    }
 }
 
 /// A page reduced to readable text.
