@@ -51,20 +51,23 @@ public struct SearXNGClient: Sendable {
         return SearXNGResponse(results: results, unresponsiveEngines: engines)
     }
 
-    /// The enabled engines a general search uses, from SearXNG's `/config`.
-    public func generalEngines(base: URL) async throws -> Set<String> {
+    /// The enabled engines that search the web, from SearXNG's `/config`.
+    public func webEngines(base: URL) async throws -> Set<String> {
         let (data, _) = try await http.get(base.appending(path: "config"), accept: "application/json")
-        return try Self.parseGeneralEngines(data)
+        return try Self.parseWebEngines(data)
     }
 
-    /// From SearXNG's `/config`: the enabled engines a general search uses.
-    public static func parseGeneralEngines(_ data: Data) throws -> Set<String> {
+    /// From SearXNG's `/config`: the enabled engines in both "general" and
+    /// "web". "General" alone also holds Wikipedia, Wikidata, and currency
+    /// and dictionary engines that run only for queries they match.
+    public static func parseWebEngines(_ data: Data) throws -> Set<String> {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let engines = root["engines"] as? [[String: Any]] else {
             throw WebError.searchUnavailable("SearXNG sent an unreadable configuration.")
         }
         return Set(engines.compactMap { engine -> String? in
-            guard engine["enabled"] as? Bool == true, (engine["categories"] as? [String])?.contains("general") == true
+            let categories = engine["categories"] as? [String] ?? []
+            guard engine["enabled"] as? Bool == true, categories.contains("general"), categories.contains("web")
             else { return nil }
             return engine["name"] as? String
         })
@@ -110,24 +113,28 @@ public struct SearXNGResponse: Sendable, Hashable {
     public var results: [WebSearchResult]
     public var unresponsiveEngines: [Engine]
 
-    /// Nothing came back and engines refused or failed: the search was
-    /// blocked, not merely empty.
-    /// The engines SearXNG has suspended (rate limits, a CAPTCHA, access
-    /// denied): SearXNG starts their reason with "Suspended". Timeouts and
-    /// network errors are not suspensions.
-    public var suspendedEngines: Set<String> {
+    /// SearXNG's error texts for a provider refusing this Mac.
+    static let refusals = ["captcha", "too many requests", "access denied"]
+
+    /// The engines whose provider refused this Mac (a rate limit, a
+    /// CAPTCHA, access denied). SearXNG reports the refusal itself, then
+    /// "Suspended: " and the same text while it holds the engine back; it
+    /// also holds engines back after a timeout or a network error
+    /// ("Suspended: timeout"), and those are not refusals.
+    public var refusingEngines: Set<String> {
         Set(unresponsiveEngines.filter { engine in
-            let reason = engine.reason.lowercased()
-            return reason.hasPrefix("suspended") || reason.contains("captcha")
-                || reason.contains("too many requests") || reason.contains("access denied")
+            var reason = Substring(engine.reason.lowercased())
+            if reason.hasPrefix("suspended:") { reason = reason.dropFirst("suspended:".count) }
+            let error = reason.trimmingCharacters(in: .whitespaces)
+            return Self.refusals.contains(error)
         }.map(\.name))
     }
 
-    /// Nothing came back because every engine a general search uses
-    /// (`generalEngines`, from SearXNG's `/config`) is suspended: the search
+    /// Nothing came back because every engine that searches the web
+    /// (`webEngines`, from SearXNG's `/config`) refused: the search
     /// providers are refusing this Mac, not merely finding nothing.
-    public func isBlocked(generalEngines: Set<String>) -> Bool {
-        results.isEmpty && !generalEngines.isEmpty && generalEngines.isSubset(of: suspendedEngines)
+    public func isBlocked(webEngines: Set<String>) -> Bool {
+        results.isEmpty && !webEngines.isEmpty && webEngines.isSubset(of: refusingEngines)
     }
 }
 

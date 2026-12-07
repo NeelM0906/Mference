@@ -128,6 +128,7 @@ public enum ChatStepsSummary {
             if fileSearches > 0 { parts.append("your files") }
         } else if fileSearches > 0 {
             parts.append(fileSearches == 1 ? "Searched your files" : "Searched your files · \(fileSearches) searches")
+            if unavailable { parts.append("web search unavailable") }
         } else if unavailable {
             parts.append("Web search unavailable")
         } else if !work.isEmpty {

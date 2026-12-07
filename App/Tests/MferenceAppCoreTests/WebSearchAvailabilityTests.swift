@@ -8,20 +8,30 @@ import Testing
 /// being told. An extension of the serialized `WebToolboxTests`: the stub
 /// transport's table is shared.
 extension WebToolboxTests {
+    /// As the held-out run saw it: every web engine refused (Wikipedia
+    /// answered with nothing; the currency and dictionary engines did not run).
     static func blockedReply(_ engines: [[String]] = [["brave", "Suspended: too many requests"],
                                                         ["duckduckgo", "Suspended: CAPTCHA"],
+                                                        ["google cse", "Suspended: too many requests"],
                                                         ["wikidata", "Suspended: access denied"]],
                              results: [[String: String]] = []) -> StubURLProtocol.Reply {
         let body: [String: Any] = ["query": "q", "results": results, "unresponsive_engines": engines]
         return .init(contentType: "application/json", body: try! JSONSerialization.data(withJSONObject: body))
     }
 
-    /// SearXNG's `/config`: the engines a general search uses are the
-    /// enabled ones in "general" (a disabled one and an image engine do not count).
-    static func configReply(general: [String] = ["brave", "duckduckgo", "wikidata"]) -> StubURLProtocol.Reply {
-        var engines: [[String: Any]] = general.map { ["name": $0, "categories": ["general", "web"], "enabled": true] }
-        engines.append(["name": "bing", "categories": ["general"], "enabled": false])
-        engines.append(["name": "flickr", "categories": ["images"], "enabled": true])
+    /// SearXNG's `/config` in the shape of the bundled defaults (R12-1):
+    /// "general" also holds Wikipedia, Wikidata and currency and dictionary
+    /// engines that run only for matching queries; the engines that search
+    /// the web are the enabled ones in both "general" and "web".
+    static func configReply(web: [String] = ["brave", "duckduckgo", "google cse"]) -> StubURLProtocol.Reply {
+        var engines: [[String: Any]] = web.map { ["name": $0, "categories": ["general", "web"], "enabled": true] }
+        engines += [["name": "wikipedia", "categories": ["general"], "enabled": true],
+                    ["name": "wikidata", "categories": ["general"], "enabled": true],
+                    ["name": "currency", "categories": ["currency", "general"], "enabled": true],
+                    ["name": "dictzone", "categories": ["general", "translate"], "enabled": true],
+                    ["name": "mymemory translated", "categories": ["general", "translate"], "enabled": true],
+                    ["name": "bing", "categories": ["general", "web"], "enabled": false],
+                    ["name": "brave.images", "categories": ["images", "web"], "enabled": true]]
         return .init(contentType: "application/json",
                      body: try! JSONSerialization.data(withJSONObject: ["engines": engines, "categories": ["general"]]))
     }
@@ -99,12 +109,16 @@ extension WebToolboxTests {
         #expect(Self.searchRequests == 2)
     }
 
-    /// R11-1: one suspended engine among healthy ones, timeouts, or a
-    /// network error are an empty search, not "rate-limiting this Mac".
-    @Test func onlyEveryGeneralEngineSuspendedIsABlock() async throws {
+    /// R11-1, R12-2: one refusing engine among healthy ones, timeouts, or
+    /// network errors are an empty search, not "rate-limiting this Mac",
+    /// also while SearXNG holds an engine back after one ("Suspended: timeout").
+    @Test func onlyEveryWebEngineRefusingIsABlock() async throws {
         for engines in [[["duckduckgo", "Suspended: CAPTCHA"]],
-                        [["brave", "timeout"], ["duckduckgo", "timeout"], ["wikidata", "timeout"]],
-                        [["brave", "HTTP error"], ["duckduckgo", "Suspended: CAPTCHA"], ["wikidata", "HTTP error"]]] {
+                        [["brave", "Suspended: CAPTCHA"], ["duckduckgo", "Suspended: CAPTCHA"]],
+                        [["brave", "timeout"], ["duckduckgo", "timeout"], ["google cse", "timeout"]],
+                        [["brave", "Suspended: timeout"], ["duckduckgo", "Suspended: HTTP connection error"],
+                         ["google cse", "Suspended: network error"]],
+                        [["brave", "HTTP error"], ["duckduckgo", "Suspended: CAPTCHA"], ["google cse", "HTTP error"]]] {
             StubURLProtocol.reset([Self.searchKey: Self.blockedReply(engines), Self.configKey: Self.configReply()])
             let outcome = try await Self.depthToolbox().run(Self.call("web_search", ["query": "ferry times"]))
             #expect(outcome.content.hasPrefix("No results for"), "\(engines)")
@@ -117,22 +131,75 @@ extension WebToolboxTests {
         #expect(unknown.content.hasPrefix("No results for"))
     }
 
+    /// The search that meets a refusal reports it without "Suspended: ";
+    /// later ones, while SearXNG holds the engine back, with it.
+    @Test func aRefusalIsABlockWithOrWithoutSuspended() async throws {
+        StubURLProtocol.reset([Self.searchKey: Self.blockedReply([["brave", "too many requests"],
+                                                                   ["duckduckgo", "CAPTCHA"],
+                                                                   ["google cse", "Suspended: access denied"]]),
+                               Self.configKey: Self.configReply()])
+        let outcome = try await Self.depthToolbox().run(Self.call("web_search", ["query": "ferry times"]))
+        #expect(outcome.steps == [.webSearchUnavailable])
+    }
+
     @Test func searXNGReportsItsEnginesAndTheirState() throws {
         let response = try SearXNGClient.parseResponse(Self.blockedReply().body, limit: 8)
         #expect(response.results.isEmpty)
-        #expect(response.unresponsiveEngines.map(\.name) == ["brave", "duckduckgo", "wikidata"])
+        #expect(response.unresponsiveEngines.map(\.name) == ["brave", "duckduckgo", "google cse", "wikidata"])
         #expect(response.unresponsiveEngines.first?.reason == "Suspended: too many requests")
-        #expect(response.suspendedEngines == ["brave", "duckduckgo", "wikidata"])
-        #expect(response.isBlocked(generalEngines: ["brave", "duckduckgo", "wikidata"]))
-        #expect(!response.isBlocked(generalEngines: ["brave", "duckduckgo", "wikidata", "mojeek"]))
-        #expect(!response.isBlocked(generalEngines: []))
-        // Results with every engine suspended but one: not blocked.
+        #expect(response.refusingEngines == ["brave", "duckduckgo", "google cse", "wikidata"])
+        #expect(response.isBlocked(webEngines: ["brave", "duckduckgo", "google cse"]))
+        #expect(!response.isBlocked(webEngines: ["brave", "duckduckgo", "google cse", "mojeek"]))
+        #expect(!response.isBlocked(webEngines: []))
+        // Results with every engine refusing but one: not blocked.
         let partial = try SearXNGClient.parseResponse(
             Self.blockedReply(results: [["url": "https://a.example/", "title": "A", "content": ""]]).body, limit: 8)
         #expect(partial.results.count == 1)
-        #expect(!partial.isBlocked(generalEngines: ["brave", "duckduckgo", "wikidata"]))
-        let general = try SearXNGClient.parseGeneralEngines(Self.configReply().body)
-        #expect(general == ["brave", "duckduckgo", "wikidata"])
+        #expect(!partial.isBlocked(webEngines: ["brave", "duckduckgo", "google cse"]))
+        // A held-back timeout is not a refusal.
+        let held = try SearXNGClient.parseResponse(
+            Self.blockedReply([["brave", "Suspended: timeout"], ["duckduckgo", "CAPTCHA"]]).body, limit: 8)
+        #expect(held.refusingEngines == ["duckduckgo"])
+        let web = try SearXNGClient.parseWebEngines(Self.configReply().body)
+        #expect(web == ["brave", "duckduckgo", "google cse"])
+    }
+
+    /// R12-3: refused after earlier searches found pages, the model answers
+    /// from those pages (open_page still reads them), not from memory.
+    @Test func aBlockAfterResultsKeepsWhatWasRead() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([("https://one.example/a", "One", "snippet")]),
+            "https://one.example/a": Self.page("One", "Ferries leave hourly."),
+        ])
+        let toolbox = try Self.depthToolbox()
+        _ = await toolbox.run(Self.call("web_search", ["query": "ferry times"]))
+        StubURLProtocol.reset([Self.searchKey: Self.blockedReply(), Self.configKey: Self.configReply()])
+        let blocked = await toolbox.run(Self.call("web_search", ["query": "ferry fares"]))
+        #expect(blocked.steps == [.webSearchUnavailable])
+        #expect(blocked.withdrawnTools == ["web_search"])
+        #expect(blocked.content.contains("from the results and pages above"))
+        #expect(!blocked.content.contains("Answer from what you know"))
+        let again = await toolbox.run(Self.call("web_search", ["query": "ferry prices"]))
+        #expect(again.withdrawnTools == ["web_search"])
+        #expect(again.content.contains("from the results and pages above"))
+    }
+
+    /// R12-5: Answer now while the engine list is read is a stop, not an
+    /// empty search.
+    @Test func aCancelWhileReadingTheEngineListIsAStop() async throws {
+        var slowConfig = Self.configReply()
+        slowConfig.hangs = true
+        StubURLProtocol.reset([Self.searchKey: Self.blockedReply(), Self.configKey: slowConfig])
+        let toolbox = try Self.depthToolbox()
+        let task = Task { await toolbox.run(Self.call("web_search", ["query": "ferry times"])) }
+        for _ in 0..<200 where !StubURLProtocol.requests.contains(where: { $0.path().hasSuffix("/config") }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(StubURLProtocol.requests.contains { $0.path().hasSuffix("/config") })
+        task.cancel()
+        let outcome = await task.value
+        #expect(outcome.content.contains("Stopped"))
+        #expect(outcome.steps.isEmpty)
     }
 }
 
@@ -174,12 +241,15 @@ extension WebToolboxTests {
         #expect(service.requests.count == 2)
         let final = service.requests[1]
         #expect(final.options.tools.isEmpty)
-        #expect(final.turns.last?.content?.hasSuffix(ChatViewModel.toolsWithdrawnNote) == true)
+        // R12-4: the last tool result says how to answer; the note does not
+        // contradict it with "from what the tool results above say".
+        #expect(final.turns.last?.content?.hasSuffix(ChatViewModel.toolsEndedNote) == true)
+        #expect(final.turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == false)
         // Not the person's Answer now: no short note, the model's own thinking.
         #expect(final.options.thinking == nil)
         let stored = try ChatViewModelTests.storedMessages(container)
         #expect(stored.map(\.role) == [.user, .assistant, .tool, .tool, .assistant])
-        #expect(stored[3].content == ChatViewModel.notRunNote)
+        #expect(stored[3].content == ChatViewModel.toolNoLongerAvailableNote)
         #expect(stored[4].steps.filter { $0.kind != .elapsed } == [.webSearchUnavailable])
     }
 
@@ -217,6 +287,9 @@ extension WebToolboxTests {
                                       activity: nil)
         #expect(text.done == ["Searched the web: “ferry times”", ChatStep.webSearchUnavailable.detail ?? ""])
         #expect(text.failedLines == [1])
+        // R12-7: beside a file search too.
+        #expect(ChatStepsSummary.title(steps: [.webSearchUnavailable, .searchFiles("lease", results: 1)],
+                                       hasReasoning: false) == "Searched your files · web search unavailable")
     }
 }
 

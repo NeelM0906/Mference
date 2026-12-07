@@ -148,6 +148,10 @@ public final class ChatViewModel {
     /// (Answer now, the time budget, the round cap).
     public static let toolsWithdrawnNote = "Tools are no longer available for this answer. Write the answer now "
         + "from what the tool results above say; where they do not cover something, say so."
+    /// Told to the model instead when a tool's own result withdrew the last
+    /// tools (web search unavailable): that result says how to answer.
+    public static let toolsEndedNote = "Tools are no longer available for this answer. Write the answer now, "
+        + "as the last tool result above says."
     /// Told to the model instead when no tool ran before they were withdrawn
     /// (Answer now while it was still deciding what to look up).
     public static let noToolResultsNote = "Tools are no longer available for this answer, and none was used. "
@@ -163,7 +167,8 @@ public final class ChatViewModel {
     /// for the answer now or the time budget ran out.
     public static let notRunNote = "Not run: the answer is being written now from the results above."
     /// The tool result for a call to a tool withdrawn earlier in the answer.
-    public static let toolNoLongerAvailableNote = "Not run: this tool is no longer available for this answer."
+    public static let toolNoLongerAvailableNote = "Not run: this tool is no longer available for this answer; "
+        + "do not call it again."
     @ObservationIgnored public var now: @MainActor () -> Date = { .now }
 
     // MARK: State
@@ -800,7 +805,8 @@ public final class ChatViewModel {
                 // from the tool results in the chat (Web or Offline mode may
                 // have changed since the stop).
                 var withdrawn: String? = (toolbox != nil && !offerTools) || (toolbox == nil && answerNowRequested)
-                    ? (hasResults ? Self.toolsWithdrawnNote : Self.noToolResultsNote) : nil
+                    ? (toolUseEnded ? Self.toolsEndedNote
+                        : hasResults ? Self.toolsWithdrawnNote : Self.noToolResultsNote) : nil
                 // Answer now: a short answer, with thinking off where the
                 // model allows it.
                 let quickly = withdrawn != nil && answerNowRequested
@@ -851,10 +857,10 @@ public final class ChatViewModel {
                         try Task.checkCancellation()
                         // After Answer now or the budget, the rest are not run.
                         let outcome: ToolOutcome
-                        if toolsWithdrawn(round: round, toolsStartedAt: toolsStartedAt) {
-                            outcome = ToolOutcome(content: Self.notRunNote)
-                        } else if withdrawnToolNames.contains(call.name) {
+                        if withdrawnToolNames.contains(call.name) {
                             outcome = ToolOutcome(content: Self.toolNoLongerAvailableNote)
+                        } else if toolsWithdrawn(round: round, toolsStartedAt: toolsStartedAt) {
+                            outcome = ToolOutcome(content: Self.notRunNote)
                         } else {
                             outcome = await runTool(call, in: toolbox, after: steps)
                             ranTool = true
