@@ -8,11 +8,15 @@ public struct ToolOutcome: Sendable, Hashable {
     public var steps: [ChatStep]
     /// Sources the answer may cite, numbered for this answer.
     public var citations: [ChatCitation]
+    /// Further tool calls cannot help (web search is unavailable, or keeps
+    /// finding nothing): the model is to answer now, without tools.
+    public var endsToolUse: Bool
 
-    public init(content: String, steps: [ChatStep] = [], citations: [ChatCitation] = []) {
+    public init(content: String, steps: [ChatStep] = [], citations: [ChatCitation] = [], endsToolUse: Bool = false) {
         self.content = content
         self.steps = steps
         self.citations = citations
+        self.endsToolUse = endsToolUse
     }
 }
 

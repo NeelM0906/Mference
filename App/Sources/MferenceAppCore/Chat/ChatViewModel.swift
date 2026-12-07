@@ -232,6 +232,8 @@ public final class ChatViewModel {
     @ObservationIgnored private var answerNowRequested = false
     /// The answer's tool time budget ran out.
     @ObservationIgnored private var budgetExpired = false
+    /// A tool said further calls cannot help (`ToolOutcome.endsToolUse`).
+    @ObservationIgnored private var toolUseEnded = false
     @ObservationIgnored private var budgetTask: Task<Void, Never>?
     /// Cuts short the tool call in progress (it returns what it has).
     @ObservationIgnored private var cancelToolWork: (() -> Void)?
@@ -740,6 +742,7 @@ public final class ChatViewModel {
         pendingReasoning = ""
         answerNowRequested = withoutTools
         budgetExpired = false
+        toolUseEnded = false
         answerProgress = toolbox == nil ? nil : AnswerProgress(startedAt: now(), canAnswerNow: !withoutTools)
         generationTask = Task { [weak self] in
             await self?.runAnswer(conversation: conversation, model: model, toolbox: toolbox,
@@ -831,7 +834,10 @@ public final class ChatViewModel {
                     // The step card again (a preamble had switched it to the
                     // text), with Answer now while the tools run.
                     updateStreaming { $0.content = "" }
-                    updateProgress { $0.isWriting = false; $0.canAnswerNow = !answerNowRequested && !budgetExpired }
+                    updateProgress {
+                        $0.isWriting = false
+                        $0.canAnswerNow = !answerNowRequested && !budgetExpired && !toolUseEnded
+                    }
                     if toolsStartedAt == nil, !toolsWithdrawn(round: round, toolsStartedAt: nil) {
                         toolsStartedAt = now()
                         startToolBudget()
@@ -845,6 +851,9 @@ public final class ChatViewModel {
                         } else {
                             outcome = await runTool(call, in: toolbox, after: steps)
                             ranTool = true
+                            // Web search is unavailable, or keeps finding
+                            // nothing: the model answers now.
+                            if outcome.endsToolUse { toolUseEnded = true }
                         }
                         try store.append(to: conversation, role: .tool, content: outcome.content, now: now()) {
                             $0.toolCallID = call.id
@@ -890,7 +899,7 @@ public final class ChatViewModel {
 
     /// Answer now, the time budget or the round cap has ended tool use.
     private func toolsWithdrawn(round: Int, toolsStartedAt: Date?) -> Bool {
-        if answerNowRequested || budgetExpired || round >= maxToolRounds { return true }
+        if answerNowRequested || budgetExpired || toolUseEnded || round >= maxToolRounds { return true }
         guard let toolsStartedAt else { return false }
         return now().timeIntervalSince(toolsStartedAt) >= toolTimeBudget / .seconds(1)
     }
@@ -1052,6 +1061,7 @@ public final class ChatViewModel {
         cancelToolRound = nil
         answerNowRequested = false
         budgetExpired = false
+        toolUseEnded = false
         answerProgress = nil
         streaming = nil
         isGenerating = false

@@ -16,8 +16,8 @@ struct AnswerProgressCard: View {
         VStack(alignment: .leading, spacing: MFSpacing.s + MFSpacing.xxs) {
             header
             VStack(alignment: .leading, spacing: MFSpacing.s) {
-                ForEach(Array(text.done.enumerated()), id: \.offset) { _, line in
-                    StepLine(text: line, isActive: false)
+                ForEach(Array(text.done.enumerated()), id: \.offset) { index, line in
+                    StepLine(text: line, isActive: false, isFailed: text.failedLines.contains(index))
                 }
                 StepLine(text: text.active, isActive: true)
             }
@@ -69,16 +69,22 @@ struct AnswerProgressCard: View {
     }
 }
 
-/// One line of the step list: a check when done, a spinner while it runs.
+/// One line of the step list: a check when done, a warning when it failed,
+/// a spinner while it runs.
 private struct StepLine: View {
     let text: String
     let isActive: Bool
+    var isFailed = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: MFSpacing.s + MFSpacing.xxs) {
             Group {
                 if isActive {
                     ProgressView().controlSize(.mini)
+                } else if isFailed {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(MFFont.caption.weight(.semibold))
+                        .foregroundStyle(MFColor.preview)
                 } else {
                     Image(systemName: "checkmark")
                         .font(MFFont.caption.weight(.semibold))
@@ -93,7 +99,7 @@ private struct StepLine: View {
                 .lineLimit(2)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityValue(isActive ? "In progress" : "Done")
+        .accessibilityValue(isActive ? "In progress" : isFailed ? "Did not work" : "Done")
     }
 }
 

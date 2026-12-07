@@ -22,6 +22,11 @@ public struct SearXNGClient: Sendable {
     }
 
     public func search(_ query: String, base: URL, limit: Int = 8) async throws -> [WebSearchResult] {
+        try await searchResponse(query, base: base, limit: limit).results
+    }
+
+    /// The results, and the engines that did not answer.
+    public func searchResponse(_ query: String, base: URL, limit: Int = 8) async throws -> SearXNGResponse {
         var components = URLComponents(url: base.appending(path: "search"), resolvingAgainstBaseURL: false)!
         components.queryItems = [
             URLQueryItem(name: "q", value: query),
@@ -31,7 +36,19 @@ public struct SearXNGClient: Sendable {
         ]
         guard let url = components.url else { throw WebError.searchUnavailable("bad query") }
         let (data, _) = try await http.get(url, accept: "application/json")
-        return try Self.parse(data, limit: limit)
+        return try Self.parseResponse(data, limit: limit)
+    }
+
+    /// SearXNG's answer: the results, and the engines that did not answer.
+    public static func parseResponse(_ data: Data, limit: Int) throws -> SearXNGResponse {
+        let results = try parse(data, limit: limit)
+        // `[[name, reason], ...]`; read leniently, it only explains an empty answer.
+        let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let engines = (root?["unresponsive_engines"] as? [Any] ?? []).compactMap { entry -> SearXNGResponse.Engine? in
+            guard let pair = entry as? [Any], let name = pair.first as? String else { return nil }
+            return SearXNGResponse.Engine(name: name, reason: pair.dropFirst().first as? String ?? "")
+        }
+        return SearXNGResponse(results: results, unresponsiveEngines: engines)
     }
 
     public static func parse(_ data: Data, limit: Int) throws -> [WebSearchResult] {
@@ -60,6 +77,23 @@ public struct SearXNGClient: Sendable {
         }
         return results
     }
+}
+
+/// One SearXNG search: its results, and the engines that did not answer
+/// (SearXNG's `unresponsive_engines`: suspended for too many requests, a
+/// CAPTCHA, access denied, a timeout).
+public struct SearXNGResponse: Sendable, Hashable {
+    public struct Engine: Sendable, Hashable {
+        public var name: String
+        public var reason: String
+    }
+
+    public var results: [WebSearchResult]
+    public var unresponsiveEngines: [Engine]
+
+    /// Nothing came back and engines refused or failed: the search was
+    /// blocked, not merely empty.
+    public var isBlocked: Bool { results.isEmpty && !unresponsiveEngines.isEmpty }
 }
 
 /// A page reduced to readable text.

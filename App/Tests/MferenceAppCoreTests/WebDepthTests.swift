@@ -520,7 +520,7 @@ extension WebToolboxTests {
         #expect(!spec.systemPromptTemplate.contains("Today is"))
         let prompt = spec.systemPrompt(now: WebToolboxTests.december2026)
         #expect(prompt.contains("It is 2026 now: use it to reason about time and in search queries; "
-                                + "do not state it unless asked."))
+                                + "do not state the current year unless asked."))
         #expect(prompt.contains("search for 2026 rather than a year you remember"))
     }
 }

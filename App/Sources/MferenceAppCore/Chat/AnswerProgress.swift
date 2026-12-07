@@ -26,6 +26,8 @@ public struct AnswerProgress: Sendable, Hashable {
 public struct AnswerProgressText: Sendable, Hashable {
     /// Finished steps, consecutive page reads on one line.
     public var done: [String]
+    /// Which lines of `done` are steps that failed (a warning, not a check).
+    public var failedLines: Set<Int> = []
     /// The step in progress ("Reading tap.pt"), or "Thinking…".
     public var active: String
     /// The note under the list.
@@ -52,6 +54,7 @@ public struct AnswerProgressText: Sendable, Hashable {
                 lines.append("Searched your files: “\(step.query ?? "")”")
             case .failed:
                 flushReads()
+                failedLines.insert(lines.count)
                 lines.append(step.detail ?? "A step failed.")
             case .elapsed:
                 break

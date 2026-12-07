@@ -131,7 +131,18 @@ public final class WebToolbox: ChatToolbox {
         var queries: Set<String> = []
         /// The words of the latest search, for `open_page` excerpts.
         var focus: [String] = []
+        /// The search providers refused this Mac: no more searches this answer.
+        var blocked = false
+        /// Searches that found nothing, and whether any found something.
+        var emptySearches = 0
+        var foundResults = false
     }
+
+    /// Searches that may all come back empty before searching stops.
+    public static let maxEmptySearches = 2
+    static let unavailableNote = "Web search is temporarily unavailable: the search providers are refusing "
+        + "requests from this Mac for now (rate limits). Searching again will not help. Answer from what you "
+        + "know, and say plainly that the web could not be checked."
 
     /// `searchBase` returns the running SearXNG's base URL (starting it if
     /// needed); nil when this build has no SearXNG, and the tools say so.
@@ -184,6 +195,23 @@ public final class WebToolbox: ChatToolbox {
         guard let searchBase else {
             return failure(WebError.searchUnavailable("it is not included in this build of Mference.").message)
         }
+        enum Refusal { case blocked, nothingFound }
+        let refusal = state.withLock { state -> Refusal? in
+            if state.blocked { return .blocked }
+            if !state.foundResults, state.emptySearches >= Self.maxEmptySearches { return .nothingFound }
+            return nil
+        }
+        // No request: the answer is to be written without the web now.
+        switch refusal {
+        case .blocked:
+            return ToolOutcome(content: "Web search is still unavailable; do not search again. Answer from what "
+                + "you know, and say plainly that the web could not be checked.", endsToolUse: true)
+        case .nothingFound:
+            return ToolOutcome(content: "Searches are finding nothing; do not search again. Answer from what you "
+                + "know, and say that the web had nothing on it.", endsToolUse: true)
+        case nil:
+            break
+        }
         let normalized = query.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let isNew = state.withLock { state -> Bool in
             state.focus = PageExcerpt.terms(from: query)
@@ -194,24 +222,38 @@ public final class WebToolbox: ChatToolbox {
                 + "Answer from them, or search for something different.")
         }
         progress(.started(.searching(query)))
-        let results: [WebSearchResult]
+        let response: SearXNGResponse
         do {
             // Starting SearXNG can take a while and ignores cancellation:
             // Answer now and Stop do not wait for it.
             let base = try await WebHTTP.returningOnCancel { try await searchBase() }
             http.allowlist.setSearchBase(base)
-            results = try await client.search(query, base: base)
+            response = try await client.searchResponse(query, base: base)
         } catch {
             // Not searched after all: the model may try the same query again.
             _ = state.withLock { $0.queries.remove(normalized) }
             if Task.isCancelled { return ToolOutcome(content: "Stopped before the search returned.") }
             return failure(Self.message(error))
         }
+        if response.isBlocked {
+            state.withLock { $0.blocked = true }
+            progress(.finished(.webSearchUnavailable))
+            return ToolOutcome(content: Self.unavailableNote, steps: [.webSearchUnavailable], endsToolUse: true)
+        }
+        let results = response.results
         let searchStep = ChatStep.search(query, results: results.count)
         progress(.finished(searchStep))
         guard !results.isEmpty else {
-            return ToolOutcome(content: "No results for “\(query)”.", steps: [searchStep])
+            let capped = state.withLock { state -> Bool in
+                state.emptySearches += 1
+                return !state.foundResults && state.emptySearches >= Self.maxEmptySearches
+            }
+            guard capped else { return ToolOutcome(content: "No results for “\(query)”.", steps: [searchStep]) }
+            return ToolOutcome(content: "No results for “\(query)”. Two searches found nothing: do not search "
+                + "again. Answer from what you know, and say that the web had nothing on it.",
+                steps: [searchStep], endsToolUse: true)
         }
+        state.withLock { $0.foundResults = true }
         let markers = Self.markers()
         var lines = ["Results for “\(query)”:", markers.start]
         var cited: [ChatCitation] = []

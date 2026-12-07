@@ -102,6 +102,10 @@ public struct ChatStep: Sendable, Hashable, Codable {
     public static func readPage(_ url: URL, title: String?) -> ChatStep {
         ChatStep(kind: .readPage, url: url, title: title)
     }
+
+    /// Every search provider refused this Mac (rate limits, a CAPTCHA).
+    public static let webSearchUnavailable = ChatStep(
+        kind: .failed, detail: "Web search is temporarily unavailable (the search providers are rate-limiting this Mac)")
 }
 
 /// The one-line header of the steps disclosure.
@@ -122,6 +126,8 @@ public enum ChatStepsSummary {
             if fileSearches > 0 { parts.append("your files") }
         } else if fileSearches > 0 {
             parts.append(fileSearches == 1 ? "Searched your files" : "Searched your files · \(fileSearches) searches")
+        } else if work.contains(.webSearchUnavailable) {
+            parts.append("Web search unavailable")
         } else if !work.isEmpty {
             parts.append("Tried the web")
         } else {
