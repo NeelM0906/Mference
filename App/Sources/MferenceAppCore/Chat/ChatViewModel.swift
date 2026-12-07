@@ -761,6 +761,8 @@ public final class ChatViewModel {
         var unanswered: [ToolCall] = []
         // When the first tool call ran: the time budget counts from here.
         var toolsStartedAt: Date?
+        // Whether any tool call actually ran (not just "Not run").
+        var ranTool = false
         defer { finishGeneration(conversationID: conversation.id) }
 
         do {
@@ -775,7 +777,7 @@ public final class ChatViewModel {
                 let stored = turns.filter { $0.role == .system }.compactMap(\.content)
                 turns.removeAll { $0.role == .system }
                 let offerTools = toolbox != nil && !toolsWithdrawn(round: round, toolsStartedAt: toolsStartedAt)
-                let hasResults = toolsStartedAt != nil || steps.contains { $0.kind != .elapsed }
+                let hasResults = ranTool || steps.contains { $0.kind != .elapsed }
                 let withdrawn: String? = toolbox != nil && !offerTools
                     ? (hasResults ? Self.toolsWithdrawnNote : Self.noToolResultsNote) : nil
                 let system = [ChatSystemPrompt.text(model: model, now: now()),
@@ -788,7 +790,7 @@ public final class ChatViewModel {
                 do {
                     summary = try await generateRound(model: model, turns: turns, options: options,
                                                       mayCallTools: offerTools)
-                } catch is CancellationError where answerNowRequested && !Task.isCancelled {
+                } catch is CancellationError where offerTools && answerNowRequested && !Task.isCancelled {
                     // Answer now while the model was deciding what to look
                     // up: drop that round and write the answer without tools.
                     discardRound()
@@ -805,16 +807,24 @@ public final class ChatViewModel {
                     roundContent = ""
                     roundReasoning = ""
                     unanswered = summary.toolCalls
-                    if toolsStartedAt == nil {
+                    // The step card again (a preamble had switched it to the
+                    // text), with Answer now while the tools run.
+                    updateStreaming { $0.content = "" }
+                    updateProgress { $0.isWriting = false; $0.canAnswerNow = !answerNowRequested && !budgetExpired }
+                    if toolsStartedAt == nil, !toolsWithdrawn(round: round, toolsStartedAt: nil) {
                         toolsStartedAt = now()
                         startToolBudget()
                     }
                     for call in summary.toolCalls {
                         try Task.checkCancellation()
                         // After Answer now or the budget, the rest are not run.
-                        let outcome = toolsWithdrawn(round: round, toolsStartedAt: toolsStartedAt)
-                            ? ToolOutcome(content: Self.notRunNote)
-                            : await runTool(call, in: toolbox, after: steps)
+                        let outcome: ToolOutcome
+                        if toolsWithdrawn(round: round, toolsStartedAt: toolsStartedAt) {
+                            outcome = ToolOutcome(content: Self.notRunNote)
+                        } else {
+                            outcome = await runTool(call, in: toolbox, after: steps)
+                            ranTool = true
+                        }
                         try store.append(to: conversation, role: .tool, content: outcome.content, now: now()) {
                             $0.toolCallID = call.id
                             $0.toolName = call.name

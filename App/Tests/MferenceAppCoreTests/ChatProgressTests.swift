@@ -437,6 +437,11 @@ extension ChatProgressTests {
         chat.draft = "Cheapest flights to Lisbon?"
         chat.send()
         try await reading.wait()
+        // R2-1: the preamble does not take Answer now away while tools run.
+        try await Self.eventually { chat.answerProgress?.activity == .reading([ProgressToolbox.page]) }
+        #expect(chat.answerProgress?.canAnswerNow == true)
+        #expect(chat.answerProgress?.isWriting == false)
+        #expect(chat.visibleAnswerProgress != nil)
         chat.stop()
         gate.open()
         await chat.waitUntilIdle()

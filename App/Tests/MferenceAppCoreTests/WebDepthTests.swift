@@ -10,10 +10,11 @@ extension WebToolboxTests {
     /// 7 December 2026, noon UTC.
     static let december2026 = Date(timeIntervalSince1970: 1_796_731_200)
 
-    static func depthToolbox(now: Date = december2026, readDeadline: Duration = .seconds(10)) throws -> WebToolbox {
+    static func depthToolbox(now: Date = december2026, readDeadline: Duration = .seconds(10),
+                             resolver: HostPolicy.Resolver? = nil) throws -> WebToolbox {
         let spec = try WebAnswersSpec.load()
         let http = WebHTTP(allowlist: WebAllowlist(), protocolClasses: [StubURLProtocol.self],
-                           resolver: FakeDNS().resolver, requiresConnectedAddress: false)
+                           resolver: resolver ?? FakeDNS().resolver, requiresConnectedAddress: false)
         return WebToolbox(spec: spec, http: http, searchBase: { base }, now: { now }, readDeadline: readDeadline)
     }
 
@@ -30,6 +31,16 @@ extension WebToolboxTests {
     /// Hosts of the page requests made (SearXNG left out), in order.
     static var pageHosts: [String] {
         StubURLProtocol.requests.compactMap { $0.host() }.filter { $0 != "127.0.0.1" }
+    }
+
+    /// Waits (bounded) until `condition` holds.
+    static func until(_ condition: () -> Bool) async throws {
+        for _ in 0..<2_000 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        Issue.record("condition never became true")
+        throw CancellationError()
     }
 
     /// Collects progress events from a tool run.
@@ -252,12 +263,58 @@ extension WebToolboxTests {
         let toolbox = try Self.depthToolbox()
         let log = ProgressLog()
         let task = Task { await toolbox.run(Self.call("web_search", ["query": "pages"]), progress: log.report) }
-        while log.all.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try await Self.until { !log.all.isEmpty }
         try await Task.sleep(for: .milliseconds(50))
         task.cancel()
         let outcome = await task.value
         #expect(outcome.steps.isEmpty)
         #expect(outcome.content.contains("Stopped"))
+    }
+
+    /// R2-2: a lookup that ignores cancellation (getaddrinfo) does not hold
+    /// the read past its deadline.
+    @Test func aStuckLookupDoesNotHoldTheReadDeadline() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([
+                ("https://stuck-dns.example/", "Stuck", "stuck snippet"),
+                ("https://fast.example/", "Fast", "fast snippet"),
+            ]),
+            "https://stuck-dns.example/": Self.page("Stuck", "Never read."),
+            "https://fast.example/": Self.page("Fast", "Fast page."),
+        ])
+        let resolver: HostPolicy.Resolver = { host in
+            if host == "stuck-dns.example" {
+                // Blocks for 8 s whatever happens to the task.
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 8) { continuation.resume() }
+                }
+            }
+            return [IPAddress("93.184.215.14")!]
+        }
+        let toolbox = try Self.depthToolbox(readDeadline: .seconds(1), resolver: resolver)
+        let clock = ContinuousClock()
+        let started = clock.now
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "pages"]))
+        #expect(clock.now - started < .seconds(5))
+        #expect(outcome.content.contains("Fast page."))
+        #expect(!outcome.content.contains("Never read."))
+    }
+
+    /// R2-3: a page's own footnote markers are not mistaken for source numbers.
+    @Test func pageFootnotesAreNotSourceNumbers() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([("https://ref.example/", "Ref", "A snippet.[7]")]),
+            "https://ref.example/": Self.page("Ref", "The bridge opened in 1932.[2] It is 1,149 m long.[13]"),
+        ])
+        let toolbox = try Self.depthToolbox()
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "bridge opened"]))
+        #expect(outcome.content.contains("The bridge opened in 1932. It is 1,149 m long."))
+        #expect(!outcome.content.contains("[2]"))
+        #expect(!outcome.content.contains("[13]"))
+        #expect(!outcome.content.contains("[7]"))
+        // The app's own numbers stay.
+        #expect(outcome.content.contains("[1] Ref"))
+        #expect(outcome.content.contains("Page [1]:"))
     }
 
     @Test func openingAPageAlreadyReadDoesNotFetchItAgain() async throws {
@@ -309,8 +366,8 @@ extension WebToolboxTests {
         let toolbox = try Self.depthToolbox()
         let log = ProgressLog()
         let task = Task { await toolbox.run(Self.call("web_search", ["query": "pages"]), progress: log.report) }
-        while !log.all.contains(where: { if case .finished(let step) = $0 { step.kind == .readPage } else { false } }) {
-            try await Task.sleep(for: .milliseconds(5))
+        try await Self.until {
+            log.all.contains { if case .finished(let step) = $0 { step.kind == .readPage } else { false } }
         }
         task.cancel()
         let outcome = await task.value

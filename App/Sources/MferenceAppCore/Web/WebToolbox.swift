@@ -218,7 +218,9 @@ public final class WebToolbox: ChatToolbox {
             lines.append("")
             lines.append("[\(citation.number)] \(Self.neutralize(result.title))")
             lines.append(result.url.absoluteString)
-            if let snippet = result.content { lines.append(Self.neutralize(String(snippet.prefix(300)))) }
+            if let snippet = result.content {
+                lines.append(Self.withoutFootnotes(Self.neutralize(String(snippet.prefix(300)))))
+            }
         }
         lines.append(markers.end)
         var content = lines.joined(separator: "\n")
@@ -350,7 +352,7 @@ public final class WebToolbox: ChatToolbox {
         let markers = markers()
         let label = page.isTruncated ? "Page [\(citation.number)] (excerpt)" : "Page [\(citation.number)]"
         return "\(label): \(url.absoluteString)\n\(markers.start)\n"
-            + "\(neutralize(page.title ?? fallbackTitle))\n\n\(neutralize(page.text))\n\(markers.end)"
+            + "\(neutralize(page.title ?? fallbackTitle))\n\n\(withoutFootnotes(neutralize(page.text)))\n\(markers.end)"
     }
 
     static func replace(_ citation: ChatCitation, in citations: inout [ChatCitation]) {
@@ -380,6 +382,12 @@ public final class WebToolbox: ChatToolbox {
             state.citations[number] = citation
             return citation
         }
+    }
+
+    /// A page's own footnote markers ("[2]") removed, so they are not read as
+    /// the app's source numbers (or renumbered as if they were).
+    static func withoutFootnotes(_ text: String) -> String {
+        text.replacing(/\[\d{1,4}\]/, with: "")
     }
 
     /// Page text cannot close the untrusted-content block early.
