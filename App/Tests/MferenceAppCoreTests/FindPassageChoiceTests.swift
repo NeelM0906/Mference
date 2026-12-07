@@ -32,6 +32,10 @@ import Testing
         "Worked example. A train ticket bought for 120 and cancelled by the operator earns a refund of 84 "
             + "after the 30 percent fee.",
     ]
+    static let memberGuide = [
+        "The plan pays covered care in full, less the amount of any copay, up to a maximum of $2,500 a year.",
+        "Personal copay amounts are printed on the schedule of benefits sent with your card.",
+    ]
     static let houseRules = [
         "Tenants may keep one cat or one small dog with written consent.",
         "Quiet hours start at ten. Guests are allowed for up to fourteen nights.",
@@ -39,20 +43,24 @@ import Testing
 
     /// A guide of four pages, house rules of two, and enough unrelated files
     /// for the meaning gate's z-score to have a spread.
-    static func corpus(meaning: String) async throws -> (index: FindIndex, embedder: MeaningAsEmbedder) {
+    static func corpus(meaning: String) async throws
+        -> (index: FindIndex, embedder: MeaningAsEmbedder, ids: [String: Int64]) {
         let index = try FindIndex(directory: nil)
         let embedder = MeaningAsEmbedder(meaning: meaning)
         var inode: Int64 = 1
+        var ids: [String: Int64] = [:]
         func add(_ name: String, _ pages: [String]) async throws {
             let id = try await index.upsertFile(path: "/r/\(name)", root: "/r", kind: .pdf, size: 1, modified: .now,
                                                 inode: inode, device: 1, lastUsed: nil)
             inode += 1
+            ids[name] = id
             try await index.storeText(fileID: id, name: name, chunks: pages.enumerated().map {
                 FindIndex.ChunkInput(location: "Page \($0.offset + 1)", text: $0.element)
             }, contentHash: name)
         }
         try await add("Travel claims guide.pdf", guidePages)
         try await add("House rules.pdf", houseRules)
+        try await add("Member guide.pdf", memberGuide)
         for number in 0..<60 {
             try await add("grocery \(number).pdf", ["Grocery list apples bread milk butter \(number)"])
         }
@@ -61,7 +69,7 @@ import Testing
         try await index.storeVectors(zip(pending, vectors).map {
             (chunkID: $0.chunkID, fileID: $0.fileID, vector: FindVectors.prepare($1))
         })
-        return (index, embedder)
+        return (index, embedder, ids)
     }
 
     static func call(_ query: String) -> ToolCall {
@@ -71,7 +79,7 @@ import Testing
     // MARK: Which page of a file
 
     @Test func thePageWithTheQuestionsOwnWordsBeatsAnOverviewPage() async throws {
-        let (index, embedder) = try await Self.corpus(meaning: Self.overview)
+        let (index, embedder, _) = try await Self.corpus(meaning: Self.overview)
         let results = try await FindSearcher(index: index, embedder: embedder)
             .search(FindQuery("worked example refund for a cancelled train ticket"))
         let first = try #require(results.strong.first)
@@ -82,7 +90,7 @@ import Testing
     }
 
     @Test func aMeaningPageKeepsItsPlaceAgainstOneSharedWord() async throws {
-        let (index, embedder) = try await Self.corpus(meaning: Self.houseRules[0])
+        let (index, embedder, _) = try await Self.corpus(meaning: Self.houseRules[0])
         let results = try await FindSearcher(index: index, embedder: embedder).search(FindQuery("pets allowed"))
         let first = try #require(results.strong.first)
         #expect(first.name == "House rules.pdf")
@@ -90,7 +98,7 @@ import Testing
     }
 
     @Test func chatGetsASecondPassageFromAnotherPage() async throws {
-        let (index, embedder) = try await Self.corpus(meaning: Self.overview)
+        let (index, embedder, _) = try await Self.corpus(meaning: Self.overview)
         let toolbox = FilesToolbox { text in
             try await FindSearcher(index: index, embedder: embedder, meaningFocus: 5, otherPassages: 5)
                 .search(FindQuery(text, limit: 10))
@@ -107,13 +115,38 @@ import Testing
     }
 
     @Test func noSecondPassageWithoutOtherPagesOrWhenNotAsked() async throws {
-        let (index, embedder) = try await Self.corpus(meaning: Self.overview)
+        let (index, embedder, _) = try await Self.corpus(meaning: Self.overview)
         let plain = try await FindSearcher(index: index, embedder: embedder)
             .search(FindQuery("worked example refund for a cancelled train ticket"))
         #expect(plain.strong.allSatisfy { $0.otherPassages.isEmpty }, "the Find window does not pay for chat's extras")
-        let asked = try await FindSearcher(index: index, embedder: embedder, otherPassages: 5)
+        let (groceries, grocer, _) = try await Self.corpus(meaning: "Grocery list apples bread milk butter 1")
+        let asked = try await FindSearcher(index: groceries, embedder: grocer, otherPassages: 5)
             .search(FindQuery("grocery apples"))
-        #expect(asked.results.allSatisfy { $0.otherPassages.isEmpty }, "one-page files have no other page")
+        #expect(!asked.strong.isEmpty)
+        #expect(asked.strong.allSatisfy { $0.otherPassages.isEmpty }, "one-page files have no other page")
+    }
+
+    @Test func aSecondPageMustAddSomething() {
+        // Every page holds the same words: none adds anything to the first.
+        let same: [Int64: Set<Int>] = [1: [0, 1], 2: [0, 1], 3: [0, 1]]
+        let scores = FindSearcher.pageScores(holding: same, pages: 3)
+        #expect(FindSearcher.otherPage(than: 2, holding: same, scores: scores) == nil)
+        // A page with a word the first lacks is worth reading.
+        let more: [Int64: Set<Int>] = [1: [0, 1], 2: [0, 2]]
+        #expect(FindSearcher.otherPage(than: 1, holding: more,
+                                       scores: FindSearcher.pageScores(holding: more, pages: 2)) == 2)
+    }
+
+    @Test func pageWordsAreFoundForManyFilesAtOnce() async throws {
+        let (index, _, ids) = try await Self.corpus(meaning: Self.overview)
+        let guide = try #require(ids["Travel claims guide.pdf"])
+        let rules = try #require(ids["House rules.pdf"])
+        let found = try await index.wordsByChunk(fileIDs: [guide, rules], words: ["train", "allowed", "refund"],
+                                                 lastIsPrefix: false)
+        #expect(found[guide]?.passages == 4)
+        #expect(found[rules]?.passages == 2)
+        #expect(found[guide]?.holding.values.map { $0.count }.sorted() == [1, 1, 1, 2], "refund on every page, train on one")
+        #expect(found[rules]?.holding.values.map { $0 } == [[1]], "allowed, on one page")
     }
 
     @Test func chosenPageScoresWordsByHowRareTheyAreInTheFile() {
@@ -131,36 +164,27 @@ import Testing
     // MARK: A figure for a different rule
 
     /// The asked-for amount is kept on a separate sheet; the only figure
-    /// near the term belongs to another limit. The tool can only send both;
-    /// the rule in the prompt is what keeps the model from reading the
-    /// limit as the answer.
+    /// near the term, on another page, belongs to a different limit. Chat
+    /// must read both pages; the rule in the prompt is what keeps the model
+    /// from reading the limit as the answer.
     @Test func aTermInsideAnotherLimitReachesTheModelWithItsPointer() async throws {
-        let folder = try FindTempFolder()
-        let filler = String(repeating: "This section describes the plan in general terms for every member. ", count: 4)
-        try folder.write("Member guide.txt", filler
-            + "Your personal copay amounts are printed on the schedule of benefits sent with your card. "
-            + "The plan pays covered care in full, less the amount of any copay, up to a maximum of $2,500 a year. "
-            + filler)
-        let indexer = FindIndexer(index: try FindIndex(directory: nil), extractor: InProcessFindExtractor(),
-                                  embedder: HashingTextEmbedder(),
-                                  configuration: .init(roots: [folder.url], rules: FindCrawlRules()))
-        try await indexer.syncAll()
-        await indexer.waitUntilIdle()
-        let index = await indexer.index
+        // Nearest in meaning is the limit; the pointer page holds more of the question.
+        let (index, embedder, _) = try await Self.corpus(meaning: Self.memberGuide[0])
         let toolbox = FilesToolbox { text in
-            try await FindSearcher(index: index, embedder: HashingTextEmbedder(), meaningFocus: 5, otherPassages: 5)
+            try await FindSearcher(index: index, embedder: embedder, meaningFocus: 5, otherPassages: 3)
                 .search(FindQuery(text, limit: 10))
         }
-        let outcome = await toolbox.run(Self.call("my copay amount"))
-        #expect(outcome.content.contains("up to a maximum of $2,500"))
-        #expect(outcome.content.contains("printed on the schedule of benefits"), "where the amount really is")
+        let outcome = await toolbox.run(Self.call("my personal copay amount"))
+        let content = outcome.content
+        let pointer = try #require(content.range(of: "printed on the schedule of benefits"), "\(content)")
+        let limit = try #require(content.range(of: "up to a maximum of $2,500"), "\(content)")
+        #expect(pointer.lowerBound < limit.lowerBound, "where the amount really is comes first")
     }
 
     @Test func filesPromptAnswersOnlyWithValuesStatedForWhatWasAsked() throws {
         let prompt = try #require(FilesToolbox { _ in FindResults(query: "", results: [], wordsOnly: true, seconds: 0) }
             .systemPrompt(now: .now))
-        #expect(prompt.contains("only when a passage gives it for exactly what was asked"))
-        #expect(prompt.contains("a different rule, limit or item"))
+        #expect(prompt.contains("only when a passage gives it for what was asked, not for a different rule, limit or item"))
         #expect(prompt.contains("say plainly when the files do not answer"))
         #expect(prompt.count < 1_000, "short enough for a small model to keep in mind")
         // Template-neutral: plain text that neither chat template treats as markup.
@@ -186,13 +210,17 @@ import Testing
         #expect(window.hasSuffix("Up to $2,000 per loss.…"), "the paragraph ends at the blank line: \(window)")
     }
 
-    @Test func windowTailStopsAtTheNextHeading() {
+    @Test func windowTailStopsAtTheNextHeading() throws {
         let filler = String(repeating: "Unrelated words fill this part of the page. ", count: 12)
-        let text = filler + "Baggage delay cover pays for essentials.\nUp to $40 per day.\nCLAIMS\n"
+        let text = filler + "Baggage delay cover pays for essentials.\nUSD 40 PER DAY.\nCLAIMS\n"
             + String(repeating: "Send every claim within thirty days. ", count: 12)
+        let chars = Array(text)
         let found = FindText.passageMatches(in: text, queryWords: FindText.queryWords("baggage delay"))
+        let matched = try #require(found.best.map { found.matches[$0].range })
+        let end = FindText.tailEnd(after: matched, chars: chars, sentences: FindText.spans(chars), budget: 400)
+        #expect(String(chars[matched.upperBound..<end]) == "\nUSD 40 PER DAY.",
+                "a figure in capitals is kept; the heading after it is not")
         let window = FindText.window(of: text, matches: found.matches, best: found.best, budget: 400)
-        #expect(window.contains("Up to $40 per day."))
-        #expect(window.contains("Baggage delay cover pays for essentials."))
+        #expect(window.contains("USD 40 PER DAY."))
     }
 }

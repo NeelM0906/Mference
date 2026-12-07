@@ -310,8 +310,10 @@ public enum FindText {
         var end = matched.upperBound
         for sentence in sentences where sentence.lowerBound >= matched.upperBound {
             if chars[end..<sentence.lowerBound].filter({ $0 == "\n" }).count >= 2 { break }
+            // A heading: capitals, no lowercase, no figures ("USD 40 PER DAY." is not one).
             let line = chars[sentence]
-            if line.contains(where: \.isUppercase) && !line.contains(where: \.isLowercase) { break }
+            if line.contains(where: \.isUppercase), !line.contains(where: \.isLowercase),
+               !line.contains(where: \.isNumber) { break }
             guard sentence.upperBound <= limit else {
                 // A long next sentence: as much of it as fits, cut at a word.
                 if end == matched.upperBound, sentence.lowerBound < limit {

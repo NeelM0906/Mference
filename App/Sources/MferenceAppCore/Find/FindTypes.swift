@@ -179,9 +179,11 @@ public struct FindResult: Sendable, Hashable, Identifiable {
     public var matches: [FindPassageMatch]
     /// The match to open at and to send to chat (an index into `matches`).
     public var bestMatch: Int?
-    /// Passages from other pages of the same file that also hold the
-    /// query's words, best first: chat reads them after `passage`. Empty
-    /// unless the search asked for them (`FindSearcher.otherPassages`).
+    /// Other passages of the same file (another page, or another part of a
+    /// file without pages): the one nearest in meaning when words chose
+    /// `passage`, else one holding a query word `passage` lacks. Chat reads
+    /// them after `passage`; empty unless the search asked for them
+    /// (`FindSearcher.otherPassages`).
     public var otherPassages: [FindOtherPassage] = []
 
     public var id: URL { url }

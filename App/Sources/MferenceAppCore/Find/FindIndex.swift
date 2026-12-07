@@ -595,21 +595,34 @@ public actor FindIndex {
         return best
     }
 
-    /// Which of `words` (by position) each passage of a file holds in its
-    /// text, for passages holding any; and how many passages the file has.
-    public func wordsByChunk(fileID: Int64, words: [String], lastIsPrefix: Bool) throws
-        -> (passages: Int, holding: [Int64: Set<Int>]) {
-        var holding: [Int64: Set<Int>] = [:]
-        for (offset, word) in words.enumerated() {
-            guard let expression = Self.matchExpression([word], lastIsPrefix: lastIsPrefix && offset == words.count - 1,
-                                                        column: "body") else { continue }
-            try db.query("""
-                SELECT chunk_fts.rowid FROM chunk_fts JOIN chunks c ON c.id = chunk_fts.rowid
-                WHERE chunk_fts MATCH ? AND c.file_id = ?
-                """, [.text(expression), .int(fileID)]) { holding[$0.int(0), default: []].insert(offset) }
+    /// For each of `fileIDs`: how many passages it has, and which of
+    /// `words` (by position) each of its passages holds in its text, for
+    /// passages holding any. One query per word for all the files.
+    public func wordsByChunk(fileIDs: [Int64], words: [String], lastIsPrefix: Bool) throws
+        -> [Int64: (passages: Int, holding: [Int64: Set<Int>])] {
+        let files = Array(Set(fileIDs))
+        guard !files.isEmpty else { return [:] }
+        var found: [Int64: (passages: Int, holding: [Int64: Set<Int>])] = [:]
+        for batch in stride(from: 0, to: files.count, by: 500) {
+            let slice = files[batch..<min(files.count, batch + 500)]
+            let marks = slice.map { _ in "?" }.joined(separator: ",")
+            let ids = slice.map { FindSQLite.Value.int($0) }
+            try db.query("SELECT file_id, count(*) FROM chunks WHERE file_id IN (\(marks)) GROUP BY file_id", ids) {
+                found[$0.int(0)] = (Int($0.int(1)), [:])
+            }
+            for (offset, word) in words.enumerated() {
+                guard let expression = Self.matchExpression([word],
+                                                            lastIsPrefix: lastIsPrefix && offset == words.count - 1,
+                                                            column: "body") else { continue }
+                try db.query("""
+                    SELECT chunk_fts.rowid, c.file_id FROM chunk_fts JOIN chunks c ON c.id = chunk_fts.rowid
+                    WHERE chunk_fts MATCH ? AND c.file_id IN (\(marks))
+                    """, [.text(expression)] + ids) {
+                    found[$0.int(1), default: (0, [:])].holding[$0.int(0), default: []].insert(offset)
+                }
+            }
         }
-        let passages = Int(try db.scalarInt("SELECT count(*) FROM chunks WHERE file_id=?", [.int(fileID)]) ?? 0)
-        return (passages, holding)
+        return found
     }
 
     public var hasVectors: Bool {
