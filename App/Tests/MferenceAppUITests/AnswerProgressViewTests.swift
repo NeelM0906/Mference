@@ -25,8 +25,18 @@ import Testing
         .elapsed(seconds: 38),
     ]
 
-    static func render(_ view: some View, width: CGFloat = 760) -> NSImage? {
-        let renderer = ImageRenderer(content: view.frame(width: width).environment(\.colorScheme, .light))
+    static func render(_ view: some View, width: CGFloat = 760, name: String? = nil,
+                       scheme: ColorScheme = .light) -> NSImage? {
+        let content = view.frame(width: width).padding(MFSpacing.xl).background(MFColor.canvas)
+            .environment(\.colorScheme, scheme)
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = 2
+        if let name, let dir = ProcessInfo.processInfo.environment["MFERENCE_APP_VISUAL_DIR"],
+           let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try? png.write(to: URL(fileURLWithPath: dir).appending(path: "\(name).png"))
+        }
         return renderer.nsImage
     }
 
@@ -36,14 +46,16 @@ import Testing
                                       canAnswerNow: true)
         let card = AnswerProgressCard(progress: progress, steps: Array(Self.steps.prefix(3)), onAnswerNow: {},
                                       onStop: {})
-        #expect(Self.render(card) != nil)
+        #expect(Self.render(card, name: "web-depth-progress-light") != nil)
+        #expect(Self.render(card, name: "web-depth-progress-dark", scheme: .dark) != nil)
         #expect(AnswerProgressCard.clock(41) == "0:41")
         #expect(AnswerProgressCard.clock(72) == "1:12")
         #expect(AnswerProgressCard.clock(-3) == "0:00")
     }
 
     @Test func stoppedCardAndSourcesRender() {
-        #expect(Self.render(StoppedBeforeAnsweringCard(steps: Self.steps, onAnswer: {}, onRetry: {})) != nil)
+        #expect(Self.render(StoppedBeforeAnsweringCard(steps: Self.steps, onAnswer: {}, onRetry: {}),
+                            name: "web-depth-stopped-dark", scheme: .dark) != nil)
         #expect(Self.render(SourcesSection(citations: Self.pages, steps: Self.steps)) != nil)
         #expect(ChatStepsSummary.skimmedNote(steps: Self.steps) == "5 more results were skimmed from their snippets only")
     }

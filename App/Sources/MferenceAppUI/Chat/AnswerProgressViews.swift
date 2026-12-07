@@ -170,6 +170,7 @@ struct SourcesSection: View {
                     .font(MFFont.caption)
                     .foregroundStyle(MFColor.tertiary)
             }
+            .padding(.top, MFSpacing.xs)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Sources")
         }
