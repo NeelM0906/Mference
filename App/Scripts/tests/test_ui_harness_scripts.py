@@ -70,6 +70,42 @@ class UIHarnessScriptArgumentTests(unittest.TestCase):
         result = self.run_harness("--no-build", "/nonexistent/ui-harness-fixture")
         self.assertEqual(result.returncode, 66, result.stderr)
 
+    def test_a_debug_binary_without_the_harness_is_refused(self) -> None:
+        # A stale build from before the harness would run the real services
+        # under the harness bundle: refused before anything is assembled.
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = pathlib.Path(tmp) / "debug"
+            bin_dir.mkdir()
+            exe = bin_dir / "MferenceMac"
+            exe.write_bytes(b"\x00a debug build from before the harness\x00")
+            exe.chmod(0o755)
+            env = dict(os.environ, MFERENCE_LOCK="/nonexistent/lock.sh", MFERENCE_UI_HARNESS_BIN_DIR=str(bin_dir))
+            result = subprocess.run(["bash", str(HARNESS), "--no-build"], capture_output=True, text=True,
+                                    timeout=60, env=env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("does not contain the UI harness", result.stderr)
+
+    def test_each_checkout_has_its_own_defaults_suite(self) -> None:
+        # One bundle ID everywhere (one computer-use grant); the defaults
+        # suite, wiped at launch, is the checkout's own.
+        self.assertIn('BUNDLE_ID="ai.mference.app.uiharness"\n', HARNESS.read_text())
+        suites = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("one", "two"):
+                scripts = pathlib.Path(tmp) / name / "App/Scripts"
+                scripts.mkdir(parents=True)
+                (scripts / "ui-harness.sh").write_bytes(HARNESS.read_bytes())
+                result = subprocess.run(["bash", str(scripts / "ui-harness.sh"), "--defaults-suite"],
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                suites.append(result.stdout.strip())
+        self.assertTrue(all(i.startswith("ai.mference.app.uiharness.") and len(i) > 27 for i in suites), suites)
+        self.assertNotEqual(suites[0], suites[1])
+        self.assertEqual(self.run_harness("--defaults-suite").stdout.strip(),
+                         self.run_harness("--defaults-suite").stdout.strip())
+        text = HARNESS.read_text()
+        self.assertIn('defaults delete "$DEFAULTS_SUITE"', text)
+        self.assertNotIn('defaults delete "$BUNDLE_ID"', text)
 
 class UIHarnessQuitScopeTests(unittest.TestCase):
     """`--quit` acts on this checkout's harness app only: another
@@ -82,14 +118,7 @@ class UIHarnessQuitScopeTests(unittest.TestCase):
         # bundle's executable path as its argv[0], so pgrep sees the same.
         exe = root / "other worktree/App/build/ui-harness/Mference Harness.app/Contents/MacOS/Mference"
         self.other = subprocess.Popen([str(exe), "60"], executable="/bin/sleep")
-        # osascript is stubbed: the test never sends a real quit to any app.
-        stubs = root / "stubs"
-        stubs.mkdir()
-        self.osascript_log = root / "osascript.log"
-        stub = stubs / "osascript"
-        stub.write_text(f'#!/bin/sh\necho "$@" >> "{self.osascript_log}"\n')
-        stub.chmod(0o755)
-        self.env = dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}", MFERENCE_LOCK="/nonexistent/lock.sh")
+        self.env = dict(os.environ, MFERENCE_LOCK="/nonexistent/lock.sh")
         time.sleep(0.2)
 
     def tearDown(self) -> None:
@@ -109,7 +138,23 @@ class UIHarnessQuitScopeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("not running", result.stdout)
         self.assertIsNone(self.other.poll(), "another worktree's harness was stopped")
-        self.assertFalse(self.osascript_log.exists(), "a quit was sent by bundle ID")
+        self.assertNotIn("tell application id", HARNESS.read_text(), "a quit by bundle ID reaches every checkout's harness")
+
+    def test_launch_warns_when_another_checkouts_harness_runs(self) -> None:
+        # Every checkout's harness shares one bundle ID, so computer use
+        # cannot tell them apart: a launch says which other one is running.
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = pathlib.Path(tmp) / "debug"
+            bin_dir.mkdir()
+            exe = bin_dir / "MferenceMac"
+            exe.write_bytes(b"\x00no harness here\x00")
+            exe.chmod(0o755)
+            env = dict(self.env, MFERENCE_UI_HARNESS_BIN_DIR=str(bin_dir))
+            result = subprocess.run(["bash", str(HARNESS), "--no-build"], capture_output=True, text=True,
+                                    timeout=60, env=env)
+        self.assertIn("another checkout's harness is running", result.stderr)
+        self.assertIn("other worktree/App/build/ui-harness", result.stderr)
+        self.assertIsNone(self.other.poll())
 
     def test_quit_stops_this_checkouts_harness(self) -> None:
         own_exe = HARNESS.parents[1] / "build/ui-harness/Mference Harness.app/Contents/MacOS/Mference"

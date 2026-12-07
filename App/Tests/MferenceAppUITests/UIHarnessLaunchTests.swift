@@ -12,7 +12,9 @@ import Testing
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appending(path: "Fixtures/UIHarness/default")
 
-    @Test func harnessModeBuildsTheRuntimeOverFakeServices() throws {
+    static let harnessBundle = UIHarness.bundleIdentifier + ".0123abcd"
+
+    @Test func harnessModeBuildsTheRuntimeOverFakeServices() async throws {
         let runtime = try AppRuntime.harness(fixture: Self.defaultFixture)
         #expect(runtime.services.engine is ScriptedEngineService)
         #expect(runtime.web is UIHarnessWebAnswers)
@@ -20,6 +22,7 @@ import Testing
         let chatEngine = runtime.chat.service as AnyObject
         let servicesEngine = runtime.services.engine as AnyObject
         #expect(ObjectIdentifier(chatEngine) == ObjectIdentifier(servicesEngine))
+        await runtime.shutdown()
     }
 
     @Test func harnessDefaultsFollowTheFixture() throws {
@@ -27,9 +30,13 @@ import Testing
         let suite = "ui-harness-launch-test-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        AppRuntime.prepareHarnessDefaults(mode: .live, defaults: defaults)
+        AppRuntime.prepareHarnessDefaults(mode: .live, defaults: defaults, bundleIdentifier: Self.harnessBundle)
         #expect(defaults.object(forKey: AppRuntime.shellOnboardingKey) == nil, "live launches write nothing")
-        AppRuntime.prepareHarnessDefaults(mode: .uiHarness(fixture: Self.defaultFixture), defaults: defaults)
+        AppRuntime.prepareHarnessDefaults(mode: .uiHarness(fixture: Self.defaultFixture), defaults: defaults,
+                                          bundleIdentifier: "ai.mference.app")
+        #expect(defaults.object(forKey: AppRuntime.shellOnboardingKey) == nil, "only a harness bundle writes")
+        AppRuntime.prepareHarnessDefaults(mode: .uiHarness(fixture: Self.defaultFixture), defaults: defaults,
+                                          bundleIdentifier: Self.harnessBundle)
         #expect(defaults.object(forKey: AppRuntime.shellOnboardingKey) as? Bool == true)
         #expect(ShellModel(defaults: defaults).needsOnboarding(hasLibrary: true) == false)
 
@@ -38,20 +45,33 @@ import Testing
         try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: fixture) }
         try Data(#"{"firstRunDone": false}"#.utf8).write(to: fixture.appending(path: "harness.json"))
-        AppRuntime.prepareHarnessDefaults(mode: .uiHarness(fixture: fixture), defaults: defaults)
+        AppRuntime.prepareHarnessDefaults(mode: .uiHarness(fixture: fixture), defaults: defaults,
+                                          bundleIdentifier: Self.harnessBundle)
         #expect(defaults.object(forKey: AppRuntime.shellOnboardingKey) as? Bool == false)
         #expect(ShellModel(defaults: defaults).needsOnboarding(hasLibrary: true))
     }
 
-    /// R1-1: the harness bundle never runs live; any other bundle may.
+    /// R1-1, R2-2: the harness bundle never runs live, and harness mode
+    /// runs only in a harness bundle.
     @Test func theHarnessBundleRefusesALiveLaunch() {
         #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: UIHarness.bundleIdentifier) != nil)
         #expect(AppRuntime.launchRefusal(mode: .uiHarness(fixture: Self.defaultFixture),
                                          bundleIdentifier: UIHarness.bundleIdentifier) == nil)
+        // Harness mode only in a harness bundle.
+        #expect(AppRuntime.launchRefusal(mode: .uiHarness(fixture: Self.defaultFixture),
+                                         bundleIdentifier: "ai.mference.app") != nil)
+        #expect(AppRuntime.launchRefusal(mode: .uiHarness(fixture: Self.defaultFixture),
+                                         bundleIdentifier: nil) != nil)
         #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: UIHarness.bundleIdentifier + ".1a2b3c4d") != nil)
         #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: "ai.mference.app") == nil)
         #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: "ai.mference.app.uiharnessx") == nil)
         #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: nil) == nil)
+    }
+
+    /// R3-6: the harness never takes the owner's ⌥Space from the real app.
+    @Test func theHarnessTakesNoGlobalShortcuts() {
+        #expect(AppRuntime.installsGlobalShortcuts(mode: .live))
+        #expect(!AppRuntime.installsGlobalShortcuts(mode: .uiHarness(fixture: Self.defaultFixture)))
     }
 
     /// A fixture that does not load is an error the caller sees.

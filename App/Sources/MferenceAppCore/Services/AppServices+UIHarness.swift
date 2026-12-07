@@ -210,7 +210,12 @@ extension AppServices {
     /// settings are in memory; Find reads the fixture's folder with the
     /// hashing embedder; Mail and Calendar are in memory; speech, downloads
     /// and installs never run. Nothing loads a model or reaches the network.
-    public static func uiHarness(fixture: UIHarnessFixture, now: Date = .now) throws -> UIHarnessRuntime {
+    /// `defaults` holds the screens' own preferences (Calendar's view mode,
+    /// Reminders sync): the checkout's harness suite, never the bundle's
+    /// shared domain.
+    public static func uiHarness(fixture: UIHarnessFixture, now: Date = .now,
+                                 defaults: UserDefaults = UIHarness.defaults(
+                                     environment: ProcessInfo.processInfo.environment)) throws -> UIHarnessRuntime {
         let settings = AppSettings(store: InMemorySettingsStore())
         settings.hasCompletedFirstRun = fixture.settings.firstRunDone
         settings.webSearchEnabled = fixture.settings.webSearchEnabled
@@ -254,7 +259,7 @@ extension AppServices {
                                    modelContainer: container,
                                    downloads: downloads, imageDownloads: imageDownloads, installs: installs,
                                    apple: AppleServices.preview(engine: engine, container: container,
-                                                                calendar: calendar, mail: mail),
+                                                                calendar: calendar, mail: mail, defaults: defaults),
                                    speech: FakeSpeechService(),
                                    noteAttachments: .temporary(),
                                    find: FindService.preview(settings: findSettings))
