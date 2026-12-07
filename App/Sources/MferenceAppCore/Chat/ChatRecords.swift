@@ -120,13 +120,15 @@ public enum ChatStepsSummary {
         let time = steps.last { $0.kind == .elapsed }?.seconds.flatMap(duration)
         let work = steps.filter { $0.kind != .elapsed }
         var parts: [String] = []
+        let unavailable = steps.contains(.webSearchUnavailable)
         if searches > 0 || pages > 0 {
             if searches > 0 { parts.append(searches == 1 ? "1 search" : "\(searches) searches") }
             if pages > 0 { parts.append(pages == 1 ? "read 1 page" : "read \(pages) pages") }
+            if unavailable { parts.append("web search unavailable") }
             if fileSearches > 0 { parts.append("your files") }
         } else if fileSearches > 0 {
             parts.append(fileSearches == 1 ? "Searched your files" : "Searched your files · \(fileSearches) searches")
-        } else if work.contains(.webSearchUnavailable) {
+        } else if unavailable {
             parts.append("Web search unavailable")
         } else if !work.isEmpty {
             parts.append("Tried the web")

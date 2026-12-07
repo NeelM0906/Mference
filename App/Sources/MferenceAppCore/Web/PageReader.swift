@@ -51,6 +51,25 @@ public struct SearXNGClient: Sendable {
         return SearXNGResponse(results: results, unresponsiveEngines: engines)
     }
 
+    /// The enabled engines a general search uses, from SearXNG's `/config`.
+    public func generalEngines(base: URL) async throws -> Set<String> {
+        let (data, _) = try await http.get(base.appending(path: "config"), accept: "application/json")
+        return try Self.parseGeneralEngines(data)
+    }
+
+    /// From SearXNG's `/config`: the enabled engines a general search uses.
+    public static func parseGeneralEngines(_ data: Data) throws -> Set<String> {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let engines = root["engines"] as? [[String: Any]] else {
+            throw WebError.searchUnavailable("SearXNG sent an unreadable configuration.")
+        }
+        return Set(engines.compactMap { engine -> String? in
+            guard engine["enabled"] as? Bool == true, (engine["categories"] as? [String])?.contains("general") == true
+            else { return nil }
+            return engine["name"] as? String
+        })
+    }
+
     public static func parse(_ data: Data, limit: Int) throws -> [WebSearchResult] {
         struct Response: Decodable {
             struct Item: Decodable {
@@ -93,7 +112,23 @@ public struct SearXNGResponse: Sendable, Hashable {
 
     /// Nothing came back and engines refused or failed: the search was
     /// blocked, not merely empty.
-    public var isBlocked: Bool { results.isEmpty && !unresponsiveEngines.isEmpty }
+    /// The engines SearXNG has suspended (rate limits, a CAPTCHA, access
+    /// denied): SearXNG starts their reason with "Suspended". Timeouts and
+    /// network errors are not suspensions.
+    public var suspendedEngines: Set<String> {
+        Set(unresponsiveEngines.filter { engine in
+            let reason = engine.reason.lowercased()
+            return reason.hasPrefix("suspended") || reason.contains("captcha")
+                || reason.contains("too many requests") || reason.contains("access denied")
+        }.map(\.name))
+    }
+
+    /// Nothing came back because every engine a general search uses
+    /// (`generalEngines`, from SearXNG's `/config`) is suspended: the search
+    /// providers are refusing this Mac, not merely finding nothing.
+    public func isBlocked(generalEngines: Set<String>) -> Bool {
+        results.isEmpty && !generalEngines.isEmpty && generalEngines.isSubset(of: suspendedEngines)
+    }
 }
 
 /// A page reduced to readable text.

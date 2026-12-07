@@ -138,6 +138,8 @@ public final class WebToolbox: ChatToolbox {
         var foundResults = false
     }
 
+    /// The tools withdrawn when web search cannot help any more.
+    static let webTools: Set<String> = ["web_search", "open_page"]
     /// Searches that may all come back empty before searching stops.
     public static let maxEmptySearches = 2
     static let unavailableNote = "Web search is temporarily unavailable: the search providers are refusing "
@@ -205,10 +207,10 @@ public final class WebToolbox: ChatToolbox {
         switch refusal {
         case .blocked:
             return ToolOutcome(content: "Web search is still unavailable; do not search again. Answer from what "
-                + "you know, and say plainly that the web could not be checked.", endsToolUse: true)
+                + "you know, and say plainly that the web could not be checked.", withdrawnTools: Self.webTools)
         case .nothingFound:
             return ToolOutcome(content: "Searches are finding nothing; do not search again. Answer from what you "
-                + "know, and say that the web had nothing on it.", endsToolUse: true)
+                + "know, and say that the web had nothing on it.", withdrawnTools: Self.webTools)
         case nil:
             break
         }
@@ -223,22 +225,30 @@ public final class WebToolbox: ChatToolbox {
         }
         progress(.started(.searching(query)))
         let response: SearXNGResponse
+        var blocked = false
         do {
             // Starting SearXNG can take a while and ignores cancellation:
             // Answer now and Stop do not wait for it.
             let base = try await WebHTTP.returningOnCancel { try await searchBase() }
             http.allowlist.setSearchBase(base)
             response = try await client.searchResponse(query, base: base)
+            // An empty answer with suspended engines: blocked only if every
+            // engine a search uses is suspended (SearXNG's own list, read
+            // here; unreadable means not blocked).
+            if response.results.isEmpty, !response.suspendedEngines.isEmpty,
+               let general = try? await client.generalEngines(base: base) {
+                blocked = response.isBlocked(generalEngines: general)
+            }
         } catch {
             // Not searched after all: the model may try the same query again.
             _ = state.withLock { $0.queries.remove(normalized) }
             if Task.isCancelled { return ToolOutcome(content: "Stopped before the search returned.") }
             return failure(Self.message(error))
         }
-        if response.isBlocked {
+        if blocked {
             state.withLock { $0.blocked = true }
             progress(.finished(.webSearchUnavailable))
-            return ToolOutcome(content: Self.unavailableNote, steps: [.webSearchUnavailable], endsToolUse: true)
+            return ToolOutcome(content: Self.unavailableNote, steps: [.webSearchUnavailable], withdrawnTools: Self.webTools)
         }
         let results = response.results
         let searchStep = ChatStep.search(query, results: results.count)
@@ -249,9 +259,9 @@ public final class WebToolbox: ChatToolbox {
                 return !state.foundResults && state.emptySearches >= Self.maxEmptySearches
             }
             guard capped else { return ToolOutcome(content: "No results for “\(query)”.", steps: [searchStep]) }
-            return ToolOutcome(content: "No results for “\(query)”. Two searches found nothing: do not search "
+            return ToolOutcome(content: "No results for “\(query)”. \(Self.maxEmptySearches) searches found nothing: do not search "
                 + "again. Answer from what you know, and say that the web had nothing on it.",
-                steps: [searchStep], endsToolUse: true)
+                steps: [searchStep], withdrawnTools: Self.webTools)
         }
         state.withLock { $0.foundResults = true }
         let markers = Self.markers()
