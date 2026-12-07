@@ -238,6 +238,7 @@ public final class ChatViewModel {
             guard let self else { return }
             self.applyOptions(await self.service.models())
         }
+        followFilesAvailability()
     }
 
     /// Stops following status; the generation, if any, is stopped too.
@@ -428,6 +429,20 @@ public final class ChatViewModel {
         return true
     }
 
+    /// Find opens after this screen is built (and may be turned off later):
+    /// a new chat takes the saved Files choice again whenever Files becomes
+    /// available or not. Stops with `stopObserving()`.
+    private func followFilesAvailability() {
+        guard let files else { return }
+        withObservationTracking { _ = files.filesUnavailableReason } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.statusTask != nil else { return }
+                if self.selectedID == nil { self.filesEnabled = self.newChatFilesEnabled }
+                self.followFilesAvailability()
+            }
+        }
+    }
+
     /// Files for a new chat: as last switched, while Find can serve it on
     /// the chat's model.
     private var newChatFilesEnabled: Bool {
@@ -442,6 +457,7 @@ public final class ChatViewModel {
         let preferred = defaultModel()
         let fallback = preferred != missing && isUsable(preferred) ? preferred : .quick
         model = fallback
+        filesEnabled = newChatFilesEnabled
         if missing != fallback, missing == newChatDefaults?.lastChatModel {
             var reason: String?
             if case .notInstalled(let why)? = option(for: missing)?.availability { reason = why }

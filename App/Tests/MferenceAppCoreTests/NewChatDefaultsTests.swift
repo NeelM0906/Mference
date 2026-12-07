@@ -1,5 +1,6 @@
 import Foundation
 import MferenceAppCore
+import Observation
 import SwiftData
 import Testing
 
@@ -11,6 +12,15 @@ import Testing
     var filesUnavailableReason: String? { unavailableReason }
     func filesEnabled(for conversation: UUID) -> Bool { enabled[conversation] ?? false }
     func setFilesEnabled(_ enabled: Bool, for conversation: UUID) { self.enabled[conversation] = enabled }
+    func makeFilesToolbox() -> (any ChatToolbox)? { nil }
+}
+
+/// Files whose availability changes like Find's (it opens after launch).
+@MainActor @Observable final class ObservableFiles: ChatFilesProviding {
+    var unavailableReason: String?
+    var filesUnavailableReason: String? { unavailableReason }
+    func filesEnabled(for conversation: UUID) -> Bool { false }
+    func setFilesEnabled(_ enabled: Bool, for conversation: UUID) {}
     func makeFilesToolbox() -> (any ChatToolbox)? { nil }
 }
 
@@ -150,6 +160,41 @@ import Testing
         let note = try #require(chat.modelNote)
         #expect(!note.contains("isn’t installed"), "\(note)")
         #expect(note.contains("Settings › Models"), "\(note)")
+        chat.stopObserving()
+    }
+
+    /// Review R3-6: Find opens after the chat screen is built, so a saved
+    /// Files choice takes effect in the new chat once Find is ready.
+    @Test func filesComeOnWhenFindOpensAfterLaunch() async throws {
+        let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.filesInNewChats: true]))
+        let files = ObservableFiles()
+        files.unavailableReason = "Turn on Find first"
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container),
+                                 files: files, defaultModel: { settings.defaultModel }, newChatDefaults: settings)
+        chat.start()
+        #expect(!chat.filesEnabled)
+        files.unavailableReason = nil
+        for _ in 0..<500 where !chat.filesEnabled { await Task.yield() }
+        #expect(chat.filesEnabled, "the saved choice applies once Find is open")
+        chat.stopObserving()
+    }
+
+    /// Review R3-7: a new chat moved off a model it cannot use takes the
+    /// Files choice again for the model it lands on.
+    @Test func filesFollowTheFallbackModel() async throws {
+        let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.filesInNewChats: true,
+                                                                 AppSettings.Key.lastChatModel: AppModel.apple.rawValue]))
+        let service = ScriptedEngineService(options: [
+            ModelOption(model: .quick, availability: .ready),
+            ModelOption(model: .apple, availability: .notInstalled(reason: "Turned off")),
+        ])
+        let chat = try Self.chat(service, settings: settings)
+        #expect(!chat.filesEnabled, "Files needs Quick or Deep")
+        chat.start()
+        for _ in 0..<500 where chat.model != .quick { await Task.yield() }
+        #expect(chat.model == .quick)
+        #expect(chat.filesEnabled)
         chat.stopObserving()
     }
 

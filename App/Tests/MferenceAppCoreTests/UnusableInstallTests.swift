@@ -62,6 +62,8 @@ import Testing
             #expect(reason.contains("incomplete"))
             // Review R2-8: says what to do even where Reinstall can't start.
             #expect(reason.contains("Remove that folder"))
+            // Review R3-9: the same skip covers an install from an older version.
+            #expect(reason.contains("older version"))
         }
     }
 
