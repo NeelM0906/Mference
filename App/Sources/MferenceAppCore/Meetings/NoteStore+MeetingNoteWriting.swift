@@ -229,19 +229,53 @@ enum MeetingBlocks {
         return result
     }
 
-    /// The checklist rows under "Action items" or "To-dos" as they stand now.
-    /// The written summary's blocks as sorted-key JSON (their text,
-    /// formatting and ticks), so the same summary gives the same text in
-    /// every launch; nil without a summary. If it can't be encoded the text
-    /// matches nothing, so a kind switch asks first.
+    /// The written summary, one line per block (its kind, indent, tick,
+    /// formatting and text, each length-prefixed), built by hand so the same
+    /// summary gives the same text in every launch and build; nil without a
+    /// summary. The end line and the invisible mark are left out: typing on
+    /// that line, or joining it to the last row, changes nothing a rewrite
+    /// would replace.
     static func summaryText(in blocks: [NoteDocument.Block]) -> String? {
         guard let range = sectionRange(in: blocks) else { return nil }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(Array(blocks[range])) else { return UUID().uuidString }
-        return String(decoding: data, as: UTF8.self)
+        return blocks[range].filter { !isEndMarker($0) }.map(canonicalLine).joined(separator: "\n")
     }
 
+    private static func canonicalLine(_ block: NoteDocument.Block) -> String {
+        func field(_ text: String) -> String { "\(text.utf8.count):\(text)" }
+        func runs(_ runs: [TextRun]) -> String {
+            // Without the mark, empty runs dropped and like runs joined, as an edit may split them.
+            var merged: [TextRun] = []
+            for var run in runs {
+                run.text = run.text.replacingOccurrences(of: generatedMark, with: "")
+                guard !run.text.isEmpty else { continue }
+                if let last = merged.last, last.bold == run.bold, last.italic == run.italic,
+                   last.underline == run.underline, last.strikethrough == run.strikethrough, last.link == run.link {
+                    merged[merged.count - 1].text += run.text
+                } else {
+                    merged.append(run)
+                }
+            }
+            return merged.map { run in
+                let flags = (run.bold ? "b" : "") + (run.italic ? "i" : "") + (run.underline ? "u" : "")
+                    + (run.strikethrough ? "s" : "")
+                return "[\(flags) \(field(run.link?.absoluteString ?? "")) \(field(run.text))]"
+            }.joined()
+        }
+        switch block {
+        case .heading(let level, let text): return "heading \(level.rawValue) " + runs(text)
+        case .paragraph(let text): return "paragraph " + runs(text)
+        case .bullet(let text, let indent): return "bullet \(indent) " + runs(text)
+        case .numbered(let text, let indent): return "numbered \(indent) " + runs(text)
+        case .check(let text, let done, let indent): return "check \(indent) \(done ? "done" : "open") " + runs(text)
+        case .image(let id): return "image " + field(id)
+        case .audio(let id): return "audio " + field(id)
+        case .transcriptAnchor(let segment): return "anchor " + segment.uuidString
+        case .marker(let time): return "marker \(time)"
+        case .unknown: return "unknown " + field(block.text)
+        }
+    }
+
+    /// The checklist rows under "Action items" or "To-dos" as they stand now.
     static func actionItems(in blocks: [NoteDocument.Block]) -> [MeetingActionItemRow] {
         guard let range = sectionRange(in: blocks) else { return [] }
         var inActionItems = false

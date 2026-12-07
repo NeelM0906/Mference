@@ -124,7 +124,8 @@ public protocol MeetingNoteWriting: AnyObject {
     /// The Action items checklist rows as they are now, in order.
     func actionItems(in noteID: UUID) -> [MeetingActionItemRow]
     /// The written summary as the body holds it now (its text, formatting
-    /// and ticks), the same in every launch; nil when the note has none.
+    /// and ticks, without its invisible end line), the same in every launch;
+    /// nil when the note has none.
     func summaryText(in noteID: UUID) -> String?
     /// What the person typed in the note (outside the title and the
     /// sections), sent with the transcript to the summary.

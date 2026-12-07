@@ -606,8 +606,17 @@ import Testing
         let text = try #require(MeetingBlocks.summaryText(in: blocks))
         #expect(MeetingBlocks.summaryText(in: MeetingBlocks.blocks(for: sections)) == text)
         #expect(MeetingBlocks.summaryText(in: blocks + [.paragraph(runs: [TextRun("Another.")])]) == text)
-        #expect(MeetingSummaryDigest.of(text) == MeetingSummaryDigest.of(text))
-        #expect(MeetingSummaryDigest.of(text).count == 64)
+        // The same in every launch and build: the text and its SHA-256 are
+        // pinned (the digest computed with shasum -a 256 on this text).
+        #expect(text == """
+            heading 2 [ 0: 13:What happened]
+            paragraph [ 0: 9:They met.]
+            heading 2 [ 0: 9:Decisions]
+            bullet 0 [ 0: 8:Ship it.]
+            heading 2 [ 0: 12:Action items]
+            check 0 open [ 0: 20:Send the menu \u{00B7} Sam]
+            """)
+        #expect(MeetingSummaryDigest.of(text) == "887a257c768af8c088f5b1eb54f00390cb94c0d6bcde7dcc12335bd69ea7b530")
 
         var edited = blocks
         let decision = try #require(edited.firstIndex { $0.text == "Ship it." })
@@ -620,7 +629,35 @@ import Testing
         ticked[row] = .check(runs: runs, done: true, indent: indent)
         #expect(MeetingBlocks.summaryText(in: ticked) != text)
 
+        var bold = blocks
+        bold[decision] = .bullet(runs: [TextRun("Ship it.", bold: true)], indent: 0)
+        #expect(MeetingBlocks.summaryText(in: bold) != text)
+
         #expect(MeetingBlocks.summaryText(in: [.paragraph(runs: [TextRun("Only my note.")])]) == nil)
+    }
+
+    /// The summary's end line looks empty: typing on it, or joining it to the
+    /// last row with Backspace, is not a change to the summary (the rewrite
+    /// keeps the typed line).
+    @Test func typingOnTheSummaryEndLineIsNotAChange() throws {
+        let sections = MeetingSections(kind: .meeting, overview: "They met.", decisions: ["Ship it."],
+                                       actionItems: [MeetingActionItem(text: "Send the menu", owner: "Sam")])
+        let blocks = MeetingBlocks.blocks(for: sections)
+        let text = try #require(MeetingBlocks.summaryText(in: blocks))
+        let end = try #require(blocks.lastIndex(of: MeetingBlocks.endMarker))
+
+        var typed = blocks
+        typed[end] = .paragraph(runs: [TextRun(MeetingBlocks.generatedMark + "My idea")])
+        #expect(MeetingBlocks.summaryText(in: typed) == text)
+
+        var joined = blocks
+        joined.remove(at: end)
+        guard case .check(let runs, let done, let indent) = joined[end - 1] else {
+            Issue.record("the last summary row is not a checklist row")
+            return
+        }
+        joined[end - 1] = .check(runs: runs + [TextRun(MeetingBlocks.generatedMark)], done: done, indent: indent)
+        #expect(MeetingBlocks.summaryText(in: joined) == text)
     }
 
     // MARK: Blocks per kind
@@ -767,6 +804,51 @@ import Testing
         transcript.rename(speakerID: SpeakerInfo.othersID, to: "Dr Lee")
         #expect(record.summaryDigestRawValue != before)
         #expect(MeetingSummaryDigest.isUnchanged(record, noteID: id, writer: notes))
+
+        // A summary the person changed stays changed after a rename.
+        let changed = String(repeating: "0", count: 64)
+        record.summaryDigestRawValue = changed
+        transcript.rename(speakerID: SpeakerInfo.othersID, to: "Prof Lee")
+        #expect(record.summaryDigestRawValue == changed)
+        #expect(!MeetingSummaryDigest.isUnchanged(record, noteID: id, writer: notes))
+    }
+
+    /// Through the Notes store: Quick writes the summary, the person types
+    /// on its end line, and a switch still rewrites at once.
+    @Test func aNotesStoreSummarySwitchesAtOnceAfterTypingBelowIt() async throws {
+        let container = try AppModelContainer.inMemory()
+        let notes = NoteStore(container: container, attachments: .temporary(), speech: FakeSpeechService())
+        let engine = ScriptedEngineService(replies: [.init(content: Self.meetingAnswer), .init(content: Self.talkAnswer)],
+                                           fallback: .init(content: Self.meetingAnswer))
+        let summaries = MeetingSummaries(engine: engine,
+                                         summarizer: MeetingSummarizer(engine: engine, prompt: try MeetingSummaryPrompt.load()),
+                                         assistant: nil, writer: notes, todos: nil)
+        let id = UUID()
+        try notes.createNote(id: id, kind: .file, title: "explainer.m4a", createdAt: Self.start)
+        let record = NoteRecording(startedAt: Self.start, sourceFileName: "explainer.m4a")
+        record.segments = Self.talk
+        record.speakers = RecordingSpeakers.fileNames([.others])
+        record.transcriptionState = .done
+        record.chosenKind = .meeting
+        container.mainContext.insert(record)
+        try notes.note(id: id)?.recording = record
+        try container.mainContext.save()
+        summaries.summarize(id)
+        await summaries.waitUntilIdle()
+        #expect(record.summaryState == .written)
+
+        let note = try #require(try notes.note(id: id))
+        var document = notes.document(of: note)
+        let end = try #require(document.blocks.lastIndex(of: MeetingBlocks.endMarker))
+        document.blocks[end] = .paragraph(runs: [TextRun(MeetingBlocks.generatedMark + "My idea")])
+        try notes.save(document, to: note)
+
+        summaries.setKind(.talk, for: id)
+        #expect(summaries.switchConfirmation == nil)
+        await summaries.waitUntilIdle()
+        let texts = notes.document(of: note).blocks.map(\.text)
+        #expect(texts.contains("Key ideas"))
+        #expect(texts.contains(MeetingBlocks.generatedMark + "My idea"))
     }
 
     // MARK: Schema
