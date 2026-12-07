@@ -305,6 +305,7 @@ public actor FindIndexer {
                 case .skipped(let reason):
                     try await index.markSkipped(fileID: file.id, reason: reason)
                 }
+                noteProgress()
                 if !Task.isCancelled, let file = next.next() {
                     group.addTask { (file, await extractor.extract(file.url, kind: file.kind, options: options)) }
                 }
@@ -411,6 +412,7 @@ public actor FindIndexer {
             try await index.storeVectors(stored)
         }
         try await index.dropPending(chunkIDs: failed)
+        noteProgress()
         return true
     }
 
@@ -419,6 +421,36 @@ public actor FindIndexer {
     private func setPhase(_ phase: FindIndexStatus.Phase, reason: String? = nil) {
         self.phase = phase
         pauseReason = reason
+    }
+
+    /// Least time between two progress updates while files are read or
+    /// learned (each is a count query on the index).
+    var progressInterval: Duration = .milliseconds(400)
+    private var nextProgress = ContinuousClock.now
+    private var progressPending = false
+
+    /// Tells `onStatus` how far reading and learning are, at most once per
+    /// `progressInterval`; a file done sooner is told at the end of it, so
+    /// the banner never stays on an old count while a slow file is open.
+    private func noteProgress() {
+        let now = ContinuousClock.now
+        if now >= nextProgress, !progressPending {
+            nextProgress = now + progressInterval
+            Task { await self.publish() }
+        } else if !progressPending {
+            progressPending = true
+            let due = nextProgress
+            Task {
+                try? await Task.sleep(until: due, clock: .continuous)
+                await self.publishDeferredProgress()
+            }
+        }
+    }
+
+    private func publishDeferredProgress() async {
+        progressPending = false
+        nextProgress = ContinuousClock.now + progressInterval
+        await publish()
     }
 
     /// The status now, and tells `onStatus`.

@@ -21,9 +21,15 @@ public struct FindSearcher: Sendable {
     /// A result under this fraction of the top score is folded away.
     public static let weakFraction = 0.5
 
-    public init(index: FindIndex, embedder: (any FindTextEmbedding)?) {
+    /// Strong meaning-only results (no query word in the passage) whose
+    /// closest span is found by embedding the passage's sentences: the chat
+    /// tool asks for it, so it reads the part that matched.
+    public var meaningFocus: Int
+
+    public init(index: FindIndex, embedder: (any FindTextEmbedding)?, meaningFocus: Int = 0) {
         self.index = index
         self.embedder = embedder
+        self.meaningFocus = meaningFocus
     }
 
     /// Words only, for each keystroke: the last word is matched as a prefix.
@@ -144,15 +150,68 @@ public struct FindSearcher: Sendable {
             let text = modality == .text ? chunk?.text ?? "" : Self.describe(chunk, kind: file.kind)
             let snippet = text.isEmpty || modality != .text
                 ? (before: "", hit: "", after: "") : FindText.snippet(of: text, queryWords: words)
+            let found: (matches: [FindPassageMatch], best: Int?) = modality == .text
+                ? FindText.passageMatches(in: text, queryWords: words, lastIsPrefix: lastIsPrefix) : ([], nil)
             if let hash = file.contentHash { seenHashes[hash] = results.count }
             results.append(FindResult(url: file.url, kind: file.kind, modified: file.modified,
                                       location: chunk?.location, before: snippet.before, hit: snippet.hit,
                                       after: snippet.after, reasons: reasons, score: item.score,
                                       isWeak: item.score < topScore * Self.weakFraction, passage: text,
-                                      time: modality == .text ? nil : chunk?.start))
+                                      time: modality == .text ? nil : chunk?.start,
+                                      matches: found.matches, bestMatch: found.best))
+        }
+        if meaningFocus > 0, let vector, let embedder {
+            var focused = 0
+            for offset in results.indices where focused < meaningFocus && !results[offset].isWeak {
+                guard Self.wantsMeaningFocus(results[offset]) else { continue }
+                focused += 1
+                if let match = try await Self.meaningMatch(in: results[offset].passage, query: vector,
+                                                           embedder: embedder) {
+                    results[offset].matches = [match]
+                    results[offset].bestMatch = 0
+                }
+            }
         }
         return FindResults(query: query.text, results: results, wordsOnly: vector == nil,
                            seconds: Date().timeIntervalSince(started))
+    }
+
+    /// Characters of a meaning span: about two sentences.
+    public static let meaningSpanCharacters = 300
+
+    /// A text result matched by meaning alone, too long to show or send
+    /// whole without knowing where the meaning is.
+    public static func wantsMeaningFocus(_ result: FindResult) -> Bool {
+        result.matches.isEmpty && result.time == nil && result.reasons.contains(.meaning)
+            && result.passage.count > meaningSpanCharacters * 2
+    }
+
+    /// The span of `passage` closest in meaning to the query: runs of whole
+    /// sentences up to `meaningSpanCharacters`, embedded and compared with
+    /// the query vector. Nil when none is closer than unrelated text.
+    public static func meaningMatch(in passage: String, query: [Float], embedder: any FindTextEmbedding)
+        async throws -> FindPassageMatch? {
+        let chars = Array(passage)
+        var groups: [Range<Int>] = []
+        for span in FindText.spans(chars) {
+            if let last = groups.last, span.upperBound - last.lowerBound <= meaningSpanCharacters {
+                groups[groups.count - 1] = last.lowerBound..<span.upperBound
+            } else {
+                groups.append(span)
+            }
+        }
+        guard groups.count > 1 else { return nil }
+        let vectors = try await embedder.embed(documents: groups.map {
+            FindEmbeddingInput(title: nil, text: String(chars[$0]))
+        })
+        guard vectors.count == groups.count else { return nil }
+        let wanted = FindVectors.prepare(query)
+        var best: (range: Range<Int>, cosine: Float)?
+        for (range, vector) in zip(groups, vectors) {
+            let cosine = zip(wanted, FindVectors.prepare(vector)).reduce(Float(0)) { $0 + $1.0 * $1.1 }
+            if cosine > (best?.cosine ?? 0) { best = (range, cosine) }
+        }
+        return best.map { FindPassageMatch(range: $0.range, score: 0) }
     }
 
     /// What a media match is, in words (the preview and chat's Files tool

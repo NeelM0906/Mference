@@ -150,6 +150,144 @@ public enum FindText {
                 hit, after.trimmingCharacters(in: .whitespaces).isEmpty ? "" : after)
     }
 
+    // MARK: Matches within a passage
+
+    /// Characters of a chunk the chat tool sends per file: a window around
+    /// the best match (a chunk is up to `chunkCharacters`).
+    public static let windowCharacters = 1_200
+
+    /// Sentence spans as character offsets, trimmed of whitespace. A span
+    /// ends at sentence punctuation before a space, at a blank line, or at
+    /// the end of a line with no lowercase letters (a heading).
+    static func spans(_ chars: [Character]) -> [Range<Int>] {
+        var spans: [Range<Int>] = []
+        var start = 0
+        var lineStart = 0
+        func close(_ end: Int) {
+            var lower = start, upper = end
+            while lower < upper, chars[lower].isWhitespace { lower += 1 }
+            while upper > lower, chars[upper - 1].isWhitespace { upper -= 1 }
+            if lower < upper { spans.append(lower..<upper) }
+            start = end
+        }
+        var index = 0
+        while index < chars.count {
+            let character = chars[index]
+            let next = index + 1
+            if ".!?。".contains(character), next == chars.count || chars[next].isWhitespace {
+                close(next)
+            } else if character == "\n" {
+                let line = chars[lineStart..<index]
+                let heading = line.contains(where: \.isLetter) && !line.contains(where: \.isLowercase)
+                if heading || (next < chars.count && chars[next] == "\n") { close(index) }
+                lineStart = next
+            }
+            index = next
+        }
+        close(chars.count)
+        return spans
+    }
+
+    /// The sentences of `text` that hold query words, in reading order, and
+    /// the best of them (most query words; the first on a tie). While typing
+    /// the last word also matches as a prefix.
+    public static func passageMatches(in text: String, queryWords: [String], lastIsPrefix: Bool = false)
+        -> (matches: [FindPassageMatch], best: Int?) {
+        guard !queryWords.isEmpty, !text.isEmpty else { return ([], nil) }
+        let chars = Array(text)
+        let stems = queryWords.map { stem($0) }
+        let prefix = lastIsPrefix ? queryWords.last : nil
+        var matches: [FindPassageMatch] = []
+        var best: Int?
+        for span in spans(chars) {
+            let found = words(String(chars[span]))
+            let foundStems = Set(found.map { stem($0) })
+            var score = 0
+            for (offset, wanted) in stems.enumerated() {
+                if foundStems.contains(wanted) {
+                    score += 1
+                } else if let prefix, offset == stems.count - 1, found.contains(where: { $0.hasPrefix(prefix) }) {
+                    score += 1
+                }
+            }
+            guard score > 0 else { continue }
+            if best.map({ score > matches[$0].score }) ?? true { best = matches.count }
+            matches.append(FindPassageMatch(range: span, score: score))
+        }
+        return (matches, best)
+    }
+
+    /// At most `budget` characters of `text` around its best match: the
+    /// window that holds the most matched words (the best match always in
+    /// it, nearer the middle on a tie), cut at sentence starts and ends where
+    /// it can and at words otherwise, with "…" where text was left out.
+    /// Without a match it is the start of the text.
+    public static func window(of text: String, matches: [FindPassageMatch], best: Int?,
+                              budget: Int = windowCharacters) -> String {
+        let chars = Array(text)
+        let count = chars.count
+        guard count > budget, budget > 0 else { return text }
+        let target = best.flatMap { matches.indices.contains($0) ? matches[$0].range : nil } ?? 0..<0
+        guard target.upperBound <= count else { return String(chars.prefix(budget)) + "…" }
+        var start: Int
+        if target.count >= budget {
+            start = target.lowerBound
+        } else {
+            let centred = target.lowerBound - (budget - target.count) / 2
+            let candidates = [centred] + matches.flatMap { [$0.range.lowerBound, $0.range.upperBound - budget] }
+            let middle = (target.lowerBound + target.upperBound) / 2
+            var chosen = (start: 0, total: -1, distance: Int.max)
+            for candidate in candidates {
+                let low = min(max(candidate, 0), count - budget)
+                let high = low + budget
+                guard low <= target.lowerBound, high >= target.upperBound else { continue }
+                let total = matches.filter { $0.range.lowerBound >= low && $0.range.upperBound <= high }
+                    .reduce(0) { $0 + max($1.score, 1) }
+                let distance = abs((low + high) / 2 - middle)
+                if total > chosen.total || (total == chosen.total && distance < chosen.distance) {
+                    chosen = (low, total, distance)
+                }
+            }
+            start = chosen.start
+        }
+        var end = min(count, start + budget)
+        // The matches inside bound how far the edges may move in.
+        let inside = matches.map(\.range).filter { $0.lowerBound >= start && $0.upperBound <= end } + [target]
+        let innerStart = max(start, min(end, inside.map(\.lowerBound).min() ?? start))
+        let innerEnd = min(end, max(innerStart, inside.map(\.upperBound).max() ?? end))
+        let sentences = spans(chars)
+        // An edge moves at most this far to a sentence boundary, else to a word.
+        let sentenceReach = 160
+        let reach = 40
+        if start > 0 {
+            let limit = min(innerStart, start + sentenceReach)
+            if let sentence = sentences.first(where: { $0.lowerBound >= start && $0.lowerBound <= limit }) {
+                start = sentence.lowerBound
+            } else {
+                var moved = start
+                while moved < min(end - 1, start + reach), !chars[moved - 1].isWhitespace { moved += 1 }
+                if chars[moved - 1].isWhitespace { start = moved }
+                while start < end - 1, chars[start].isWhitespace { start += 1 }
+            }
+        }
+        if end < count {
+            let limit = max(innerEnd, end - sentenceReach)
+            if let sentence = sentences.last(where: { $0.upperBound <= end && $0.upperBound >= limit }) {
+                end = sentence.upperBound
+            } else {
+                var moved = end
+                while moved > max(start + 1, end - reach), !chars[moved].isWhitespace { moved -= 1 }
+                if chars[moved].isWhitespace { end = moved }
+                while end > start + 1, chars[end - 1].isWhitespace { end -= 1 }
+            }
+        }
+        while start < end - 1, chars[start].isWhitespace { start += 1 }
+        while end > start + 1, chars[end - 1].isWhitespace { end -= 1 }
+        let cutBefore = chars[..<start].contains { !$0.isWhitespace }
+        let cutAfter = chars[end...].contains { !$0.isWhitespace }
+        return (cutBefore ? "…" : "") + String(chars[start..<end]) + (cutAfter ? "…" : "")
+    }
+
     static func sentenceRanges(_ text: String) -> [Range<String.Index>] {
         var ranges: [Range<String.Index>] = []
         var start = text.startIndex

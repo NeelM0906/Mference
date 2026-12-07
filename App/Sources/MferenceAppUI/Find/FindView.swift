@@ -55,7 +55,8 @@ struct FindSearchScreen: View {
                     results
                     if let selected = model.selected {
                         Rectangle().fill(MFColor.hairline).frame(width: MFLayout.hairline)
-                        FindPreview(result: selected, askAbout: openChat)
+                        FindPreview(result: selected, askAbout: openChat,
+                                    focus: { [find, query = model.query] in await find.focusedPassage($0, query: query) })
                             .padding(MFSpacing.l)
                             .frame(width: FindMetrics.previewWidth)
                             .frame(maxHeight: .infinity, alignment: .top)

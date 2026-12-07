@@ -174,13 +174,19 @@ public struct FindResult: Sendable, Hashable, Identifiable {
     /// Seconds into a video or audio file where the match is (a frame, or
     /// the start of a stretch of sound); the preview plays from there.
     public var time: Double?
+    /// Where in `passage` the query matched, in reading order: the
+    /// sentences holding query words, or the span closest in meaning.
+    public var matches: [FindPassageMatch]
+    /// The match to open at and to send to chat (an index into `matches`).
+    public var bestMatch: Int?
 
     public var id: URL { url }
     public var name: String { url.lastPathComponent }
 
     public init(url: URL, kind: FindKind, modified: Date, location: String?, before: String, hit: String,
                 after: String, reasons: [FindMatchReason], score: Double, isWeak: Bool = false, copies: Int = 0,
-                passage: String = "", time: Double? = nil) {
+                passage: String = "", time: Double? = nil, matches: [FindPassageMatch] = [],
+                bestMatch: Int? = nil) {
         self.url = url
         self.kind = kind
         self.modified = modified
@@ -193,7 +199,22 @@ public struct FindResult: Sendable, Hashable, Identifiable {
         self.isWeak = isWeak
         self.copies = copies
         self.passage = passage
+        self.matches = matches
+        self.bestMatch = bestMatch.flatMap { matches.indices.contains($0) ? $0 : nil }
         self.time = time
+    }
+}
+
+/// One span of a result's passage that matched the query.
+public struct FindPassageMatch: Sendable, Hashable {
+    /// Character offsets into the passage.
+    public var range: Range<Int>
+    /// Query words the span holds; 0 when it was chosen by meaning.
+    public var score: Int
+
+    public init(range: Range<Int>, score: Int) {
+        self.range = range
+        self.score = score
     }
 }
 
