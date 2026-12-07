@@ -16,8 +16,11 @@ public final class ScriptedEngineService: EngineServicing {
         /// Pause before each update (simulated decode speed).
         public var delay: Duration
 
+        /// `finish` nil: `.toolCalls` when there are calls, else `.stop`;
+        /// `.length` plays a generation that reached its token cap.
         public init(content: String, reasoning: String? = nil, toolCalls: [ToolCall] = [],
-                    chunk: Int = 6, delay: Duration = .zero, error: EngineServiceError? = nil) {
+                    chunk: Int = 6, delay: Duration = .zero, error: EngineServiceError? = nil,
+                    finish: GenerationFinish? = nil) {
             var updates: [GenerationUpdate] = [.prepared(promptTokens: 1)]
             if let reasoning { updates += Self.chunks(reasoning, size: chunk).map(GenerationUpdate.reasoning) }
             updates += Self.chunks(content, size: chunk).map(GenerationUpdate.content)
@@ -25,7 +28,7 @@ public final class ScriptedEngineService: EngineServicing {
             if error == nil {
                 updates.append(.completed(GenerationSummary(
                     content: content, reasoning: reasoning, toolCalls: toolCalls,
-                    finish: toolCalls.isEmpty ? .stop : .toolCalls,
+                    finish: finish ?? (toolCalls.isEmpty ? .stop : .toolCalls),
                     promptTokens: 1, completionTokens: updates.count)))
             }
             self.updates = updates

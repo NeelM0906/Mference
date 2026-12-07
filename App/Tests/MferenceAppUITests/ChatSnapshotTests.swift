@@ -123,6 +123,26 @@ import Testing
         #expect(model.messages.last?.citations.count == 3)
     }
 
+    /// An answer that reached the length limit while still thinking shows
+    /// what happened and "Answer now", never an empty answer.
+    @Test @MainActor func chatThinkingCutOff() async throws {
+        let (model, container) = try await Self.fixture()
+        let store = ConversationStore(container: container)
+        let conversation = try store.createConversation(model: .quick, now: .now)
+        try store.update(conversation) { $0.title = "Streaming parser" }
+        try store.append(to: conversation, role: .user, content: "Rewrite the parser so it streams.", now: .now)
+        try store.append(to: conversation, role: .assistant, content: "",
+                         reasoning: String(repeating: "Consider the tokenizer state. ", count: 300),
+                         model: .quick, now: .now) {
+            $0.finishRawValue = ChatFinish.length.rawValue
+        }
+        model.select(conversation.id)
+        #expect(model.messages.last?.ranOutWhileThinking == true)
+        #expect(model.canAnswerNow)
+        let image = try Self.render(ChatView(model: model), name: "02d-chat-thinking-cut-off")
+        #expect(image.size == MFLayout.mockupWindow)
+    }
+
     @Test func chatModelPicker() async throws {
         let (model, _) = try await Self.fixture()
         _ = try Self.render(ChatView(model: model, presentation: ChatPresentation(pickerOpen: true)),

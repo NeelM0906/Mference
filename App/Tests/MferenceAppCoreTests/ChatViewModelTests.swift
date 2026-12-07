@@ -465,6 +465,116 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(service.requests[2].options.tools.isEmpty)
     }
 
+    // MARK: Thinking past the length cap
+
+    static let longThinking = String(repeating: "Consider the loop invariant again. ", count: 400)
+
+    @Test func thinkingPastTheCapStillEndsInAnAnswer() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length),
+            .init(content: "Use a binary search.", reasoning: "\n\n")])
+        let (chat, container) = try Self.viewModel(service)
+        chat.draft = "Fix my search code"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        #expect(chat.errorMessage == nil)
+        try #require(service.requests.count == 2)
+        let answerPhase = service.requests[1]
+        #expect(answerPhase.options.thinking == false)
+        #expect(answerPhase.options.tools.isEmpty)
+        // The cut-off thinking reaches the answer phase as notes on the last turn, bounded.
+        let last = try #require(answerPhase.turns.last)
+        #expect(last.role == .user)
+        #expect(last.content?.hasPrefix("Fix my search code") == true)
+        #expect(last.content?.contains("Consider the loop invariant again.") == true)
+        #expect((last.content?.count ?? 0) < ChatThinkingCutoff.notesLimit + 1_000)
+        #expect(answerPhase.turns.first?.content == service.requests[0].turns.first?.content)
+
+        let answer = try #require(chat.messages.last)
+        #expect(answer.content == "Use a binary search.")
+        #expect(answer.finish == .stop)
+        #expect(answer.reasoning?.hasPrefix(Self.longThinking) == true)
+        #expect(!answer.ranOutWhileThinking)
+        let stored = try Self.storedMessages(container)
+        #expect(stored.map(\.role) == [.user, .assistant])
+        #expect(stored[1].content == "Use a binary search.")
+        #expect(stored[1].finish == .stop)
+        // The person's message is stored as they wrote it; the notes were for one request only.
+        #expect(stored[0].content == "Fix my search code")
+    }
+
+    @Test func thinkingPastTheCapTwiceShowsTheCutOffState() async throws {
+        // Through the real service path: 4,100 reasoning tokens against the 4,096 cap, every time.
+        let service = Self.fakeService(FakeEngineScript(
+            events: Array(repeating: .reasoning("hmm "), count: 4_100)))
+        let (chat, container) = try Self.viewModel(service)
+        chat.draft = "A long question"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        #expect(chat.errorMessage == nil)
+        let answer = try #require(chat.messages.last)
+        #expect(answer.role == .assistant)
+        #expect(answer.content.isEmpty)
+        #expect(answer.finish == .length)
+        #expect(answer.ranOutWhileThinking)
+        #expect(chat.canAnswerNow)
+        let stored = try Self.storedMessages(container)
+        #expect(stored.map(\.role) == [.user, .assistant])
+        #expect(stored[1].finish == .length)
+    }
+
+    @Test func answerNowReplacesTheCutOffAnswer() async throws {
+        let cut = ScriptedEngineService.Reply(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length)
+        let service = ScriptedEngineService(replies: [cut, cut, .init(content: "Here is the fix.")])
+        let (chat, container) = try Self.viewModel(service)
+        chat.draft = "Fix my search code"
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(chat.messages.last?.ranOutWhileThinking == true)
+        #expect(chat.canAnswerNow)
+
+        chat.answerNow()
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 3)
+        let request = service.requests[2]
+        #expect(request.options.thinking == false)
+        #expect(request.options.tools.isEmpty)
+        #expect(request.turns.filter { $0.role == .assistant }.isEmpty)
+        #expect(request.turns.last?.content?.contains("Consider the loop invariant again.") == true)
+        #expect(chat.messages.map(\.content) == ["Fix my search code", "Here is the fix."])
+        #expect(chat.messages.last?.reasoning?.contains("Consider the loop invariant again.") == true)
+        #expect(!chat.canAnswerNow)
+        #expect(try Self.storedMessages(container).map(\.content) == ["Fix my search code", "Here is the fix."])
+    }
+
+    @Test func aShortAnswerIsOneRequestWithTheModelsDefaults() async throws {
+        let service = ScriptedEngineService(replies: [.init(content: "Paris.", reasoning: "Easy.")])
+        let (chat, _) = try Self.viewModel(service)
+        chat.draft = "Capital of France?"
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(service.requests.count == 1)
+        #expect(service.requests[0].options.thinking == nil)
+        #expect(service.requests[0].options.maximumCompletionTokens == 4_096)
+        #expect(!chat.canAnswerNow)
+    }
+
+    @Test func aCutOffAnswerWithTextIsNotRewritten() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "The first half of a long answer", reasoning: "Plan.", finish: .length)])
+        let (chat, _) = try Self.viewModel(service)
+        chat.draft = "Write a lot"
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(service.requests.count == 1)
+        #expect(chat.messages.last?.finish == .length)
+        #expect(chat.messages.last?.ranOutWhileThinking == false)
+        #expect(!chat.canAnswerNow)
+    }
+
     @Test func modelChoiceIsPerChatAndNotInstalledIsRefused() async throws {
         let service = ScriptedEngineService(options: [
             ModelOption(model: .quick, availability: .ready),

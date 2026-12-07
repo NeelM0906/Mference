@@ -21,7 +21,8 @@ struct MessageList: View {
                         MessageView(message: message,
                                     isLastAnswer: message.id == lastAnswerID && !model.isGenerating,
                                     stepsExpanded: stepsExpanded,
-                                    onRegenerate: { model.regenerate() })
+                                    onRegenerate: { model.regenerate() },
+                                    onAnswerNow: { model.answerNow() })
                     }
                     if let streaming = model.visibleStreaming {
                         MessageView(message: streaming, isLastAnswer: false, stepsExpanded: false, onRegenerate: {})
@@ -95,6 +96,7 @@ struct MessageView: View {
     let isLastAnswer: Bool
     let stepsExpanded: Bool
     let onRegenerate: () -> Void
+    var onAnswerNow: () -> Void = {}
 
     var body: some View {
         switch message.role {
@@ -143,6 +145,9 @@ struct MessageView: View {
             if !message.content.isEmpty {
                 MarkdownView(text: message.content, citations: message.citations)
             }
+            if message.ranOutWhileThinking {
+                ThinkingCutoffNotice(answerNow: isLastAnswer ? onAnswerNow : nil)
+            }
             if !message.citations.isEmpty, !message.isStreaming {
                 SourcesRow(citations: message.citations)
             }
@@ -163,9 +168,11 @@ struct MessageView: View {
                         .font(MFFont.caption)
                         .foregroundStyle(MFColor.preview)
                 }
-                QuietButton(title: "Copy", systemImage: "doc.on.doc") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(message.content, forType: .string)
+                if !message.content.isEmpty {
+                    QuietButton(title: "Copy", systemImage: "doc.on.doc") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(message.content, forType: .string)
+                    }
                 }
                 if isLastAnswer {
                     QuietButton(title: "Regenerate", systemImage: "arrow.clockwise", action: onRegenerate)
@@ -184,10 +191,36 @@ struct MessageView: View {
     private var finishNote: String? {
         switch message.finish {
         case .cancelled: "Stopped"
-        case .length: "Cut off at the length limit"
+        case .length: message.ranOutWhileThinking ? nil : "Cut off at the length limit"
         case .failed: "Did not finish"
         default: nil
         }
+    }
+}
+
+/// In place of an answer that reached the length limit while the model was
+/// still thinking: what happened, and "Answer now" on the last answer.
+struct ThinkingCutoffNotice: View {
+    let answerNow: (() -> Void)?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: MFSpacing.s) {
+            Image(systemName: "text.badge.xmark")
+                .foregroundStyle(MFColor.preview)
+                .accessibilityHidden(true)
+            Text("Ran out of room while thinking, before writing an answer.")
+                .font(MFFont.callout)
+                .foregroundStyle(MFColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let answerNow {
+                Button("Answer now", action: answerNow)
+                    .buttonStyle(.plain)
+                    .font(MFFont.calloutEmphasis)
+                    .foregroundStyle(MFColor.accent)
+                    .help("Write the answer from the thinking so far, without thinking further")
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
