@@ -172,9 +172,10 @@ BIN_DIR="$(swift build -c release --package-path "$APP_DIR" --disable-automatic-
 EXECUTABLE="$BIN_DIR/MferenceMac"
 [[ -x "$EXECUTABLE" ]] || { echo "bundle.sh: $EXECUTABLE not found; build first" >&2; exit 1; }
 # The UI harness (fake services, App/docs/UI_HARNESS.md) is debug-only: a
-# release executable that names its switch or its types is refused.
-if strings -a "$EXECUTABLE" | grep -qE 'MFERENCE_UI_HARNESS|UIHarness'; then
-    echo "bundle.sh: $EXECUTABLE contains the debug-only UI harness; build release (-c release)" >&2
+# release executable that names its switch or its types is refused, and so
+# is one the check cannot read.
+if ! "$APP_DIR/Scripts/check-no-ui-harness.sh" "$EXECUTABLE"; then
+    echo "bundle.sh: $EXECUTABLE failed the UI harness check; build release (-c release)" >&2
     exit 1
 fi
 for required in Mference_Mference Mference_LlamaCpp; do

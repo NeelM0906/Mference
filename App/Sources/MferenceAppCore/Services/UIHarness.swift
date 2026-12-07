@@ -11,10 +11,53 @@ public enum UIHarness {
     /// Set to a fixture directory to launch a debug build on the harness.
     public static let environmentVariable = "MFERENCE_UI_HARNESS"
 
-    /// The fixture directory `environment` names; nil when unset or empty.
+    /// The harness app's bundle ID (`Scripts/ui-harness.sh`), one for every
+    /// checkout so computer use needs one grant. That bundle never runs on
+    /// the real services: launched without the variable, it stops.
+    public static let bundleIdentifier = "ai.mference.app.uiharness"
+
+    /// Names the defaults suite the harness keeps its own preferences in
+    /// (the shell's appearance and first run, `@AppStorage`), one per
+    /// checkout: the bundle's own domain is shared by every checkout's
+    /// harness, and cfprefsd keeps it in the real ~/Library/Preferences
+    /// whatever the harness home is.
+    public static let defaultsSuiteVariable = "MFERENCE_UI_HARNESS_DEFAULTS"
+
+    /// Used when `defaultsSuiteVariable` is unset or not a harness suite.
+    public static let fallbackDefaultsSuite = bundleIdentifier + ".default"
+
+    /// The harness's preferences suite name: the one `environment` names when
+    /// it is a harness suite (`bundleIdentifier` + "."), else the fallback.
+    /// Never the bundle's own domain.
+    public static func defaultsSuiteName(environment: [String: String]) -> String {
+        guard let name = environment[defaultsSuiteVariable]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              name.hasPrefix(bundleIdentifier + "."), name.count > bundleIdentifier.count + 1 else {
+            return fallbackDefaultsSuite
+        }
+        return name
+    }
+
+    /// The harness's preferences (`defaultsSuiteName(environment:)`).
+    public static func defaults(environment: [String: String]) -> UserDefaults {
+        UserDefaults(suiteName: defaultsSuiteName(environment: environment)) ?? UserDefaults()
+    }
+
+    /// Whether `bundleIdentifier` is a harness app's.
+    public static func isHarnessBundle(_ identifier: String?) -> Bool {
+        guard let identifier else { return false }
+        return identifier == bundleIdentifier || identifier.hasPrefix(bundleIdentifier + ".")
+    }
+
+    /// Stands for a variable that is set but blank: a harness launch whose
+    /// fixture cannot load, never a silent live launch.
+    static let blankFixture = URL(filePath: "/nonexistent/MFERENCE_UI_HARNESS-is-set-but-empty",
+                                  directoryHint: .isDirectory)
+
+    /// The fixture directory `environment` names; nil only when the variable is unset.
     public static func fixtureDirectory(environment: [String: String]) -> URL? {
-        guard let path = environment[environmentVariable]?.trimmingCharacters(in: .whitespaces),
-              !path.isEmpty else { return nil }
+        guard let raw = environment[environmentVariable] else { return nil }
+        let path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty else { return blankFixture }
         return URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL
     }
 
@@ -35,6 +78,27 @@ public enum UIHarness {
         } catch {
             throw FixtureError(file: name, reason: describe(error))
         }
+    }
+
+    /// Whether `phrase` is in `text` (case- and accent-insensitive) as whole
+    /// words: a letter or digit at either end of the phrase must not run on
+    /// into the text around it ("pto" is not in "laptop").
+    static func containsWords(_ phrase: String, in text: String) -> Bool {
+        guard !phrase.isEmpty else { return false }
+        func isWord(_ character: Character) -> Bool { character.isLetter || character.isNumber || character == "_" }
+        let wordStart = phrase.first.map(isWord) ?? false
+        let wordEnd = phrase.last.map(isWord) ?? false
+        var searchStart = text.startIndex
+        while searchStart < text.endIndex,
+              let found = text.range(of: phrase, options: [.caseInsensitive, .diacriticInsensitive],
+                                     range: searchStart..<text.endIndex) {
+            let startOK = !wordStart || found.lowerBound == text.startIndex
+                || !isWord(text[text.index(before: found.lowerBound)])
+            let endOK = !wordEnd || found.upperBound == text.endIndex || !isWord(text[found.upperBound])
+            if startOK, endOK { return true }
+            searchStart = text.index(after: found.lowerBound)
+        }
+        return false
     }
 
     static func describe(_ error: any Error) -> String {
@@ -187,19 +251,30 @@ public struct UIHarnessScript: Decodable, Sendable {
     /// message, so a tool round can be followed by the answer.
     public struct Rule: Decodable, Sendable, Hashable {
         public var match: String
+        /// Tools the request must offer for the rule to match (a re-ask with
+        /// Web or Files newly on); nil matches whatever is offered.
+        public var tools: Set<String>?
         public var rounds: [Round]
 
-        public init(match: String, rounds: [Round]) {
+        public init(match: String, tools: Set<String>? = nil, rounds: [Round]) {
             self.match = match
+            self.tools = tools
             self.rounds = rounds
         }
 
-        enum CodingKeys: String, CodingKey { case match, rounds }
+        enum CodingKeys: String, CodingKey { case match, tools, rounds }
 
         /// Either `"rounds": [...]` or one round's fields inline.
         public init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             match = try container.decode(String.self, forKey: .match)
+            if let tools = try container.decodeIfPresent([String].self, forKey: .tools) {
+                guard !tools.isEmpty else {
+                    throw DecodingError.dataCorruptedError(forKey: .tools, in: container,
+                                                           debugDescription: "tools is empty")
+                }
+                self.tools = Set(tools)
+            }
             if let rounds = try container.decodeIfPresent([Round].self, forKey: .rounds) {
                 guard !rounds.isEmpty else {
                     throw DecodingError.dataCorruptedError(forKey: .rounds, in: container,
@@ -211,8 +286,10 @@ public struct UIHarnessScript: Decodable, Sendable {
             }
         }
 
-        func matches(_ message: String) -> Bool {
-            match == "*" || message.range(of: match, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        /// `offered` nil offers every tool.
+        func matches(_ message: String, offering offered: Set<String>? = nil) -> Bool {
+            if let tools, let offered, !tools.isSubset(of: offered) { return false }
+            return match == "*" || UIHarness.containsWords(match, in: message)
         }
     }
 
@@ -248,22 +325,27 @@ public struct UIHarnessScript: Decodable, Sendable {
     }
 
     /// The round that answers `turns`: the first rule matching the last user
-    /// message, at the number of assistant turns since it. Past a rule's last
-    /// round, the last round repeats unless it calls tools (that would loop);
-    /// then, and when nothing matches, `fallback` answers.
-    public func round(for turns: [ChatTurn]) -> Round {
+    /// message, at the number of assistant turns since it. Rounds calling a
+    /// tool the request does not offer are skipped (a model only calls tools
+    /// it is given); nil `tools` offers every tool. Past a rule's last round,
+    /// the last round repeats unless it calls tools (that would loop); then,
+    /// and when nothing matches, `fallback` answers.
+    public func round(for turns: [ChatTurn], tools: Set<String>? = nil) -> Round {
         guard let userIndex = turns.lastIndex(where: { $0.role == .user }) else { return fallback }
         let message = turns[userIndex].content ?? ""
-        guard let rule = rules.first(where: { $0.matches(message) }) else { return fallback }
+        guard let rule = rules.first(where: { $0.matches(message, offering: tools) }) else { return fallback }
+        let rounds = rule.rounds.filter { round in
+            tools.map { offered in round.toolCalls.allSatisfy { offered.contains($0.name) } } ?? true
+        }
+        guard let last = rounds.last else { return fallback }
         let index = turns[(userIndex + 1)...].filter { $0.role == .assistant }.count
-        if index < rule.rounds.count { return rule.rounds[index] }
-        let last = rule.rounds[rule.rounds.count - 1]
+        if index < rounds.count { return rounds[index] }
         return last.toolCalls.isEmpty ? last : fallback
     }
 
-    /// `round(for:)` as the scripted engine's reply.
-    public func reply(for turns: [ChatTurn]) -> ScriptedEngineService.Reply {
-        let round = round(for: turns)
+    /// `round(for:tools:)` as the scripted engine's reply.
+    public func reply(for turns: [ChatTurn], tools: Set<String>? = nil) -> ScriptedEngineService.Reply {
+        let round = round(for: turns, tools: tools)
         let calls = round.toolCalls.map { call in
             ToolCall(id: "call_" + UUID().uuidString.prefix(8).lowercased(), name: call.name,
                      arguments: call.arguments, argumentsJSON: HarnessJSON.text(call.arguments))
