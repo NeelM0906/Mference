@@ -245,12 +245,12 @@ public final class WebToolbox: ChatToolbox {
             // An empty answer with suspended engines: blocked only if every
             // engine a search uses is suspended (SearXNG's own list, read
             // here; unreadable means not blocked).
-            if response.results.isEmpty, !response.refusingEngines.isEmpty,
-               let web = try? await client.webEngines(base: base) {
-                blocked = response.isBlocked(webEngines: web)
+            if response.results.isEmpty, !response.refusingEngines.isEmpty {
+                let web = try? await client.webEngines(base: base)
+                // Answer now or Stop while the engine list was read.
+                try Task.checkCancellation()
+                if let web { blocked = response.isBlocked(webEngines: web) }
             }
-            // Answer now or Stop while the engine list was read.
-            try Task.checkCancellation()
         } catch {
             // Not searched after all: the model may try the same query again.
             _ = state.withLock { $0.queries.remove(normalized) }

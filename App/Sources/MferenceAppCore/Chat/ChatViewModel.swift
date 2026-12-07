@@ -150,8 +150,12 @@ public final class ChatViewModel {
         + "from what the tool results above say; where they do not cover something, say so."
     /// Told to the model instead when a tool's own result withdrew the last
     /// tools (web search unavailable): that result says how to answer.
-    public static let toolsEndedNote = "Tools are no longer available for this answer. Write the answer now, "
-        + "as the last tool result above says."
+    /// It repeats that result, since later calls in the same round end with
+    /// "Not run" results of their own.
+    public static func toolsEndedNote(after result: String) -> String {
+        "Tools are no longer available for this answer. Write the answer now as this tool result said: \u{201C}"
+            + result + "\u{201D}"
+    }
     /// Told to the model instead when no tool ran before they were withdrawn
     /// (Answer now while it was still deciding what to look up).
     public static let noToolResultsNote = "Tools are no longer available for this answer, and none was used. "
@@ -243,6 +247,8 @@ public final class ChatViewModel {
     /// whether that left none.
     @ObservationIgnored private var withdrawnToolNames: Set<String> = []
     @ObservationIgnored private var toolUseEnded = false
+    /// The result of the call that withdrew the last tools.
+    @ObservationIgnored private var toolUseEndedBy = ""
     @ObservationIgnored private var budgetTask: Task<Void, Never>?
     /// Cuts short the tool call in progress (it returns what it has).
     @ObservationIgnored private var cancelToolWork: (() -> Void)?
@@ -752,6 +758,7 @@ public final class ChatViewModel {
         answerNowRequested = withoutTools
         budgetExpired = false
         toolUseEnded = false
+        toolUseEndedBy = ""
         withdrawnToolNames = []
         answerProgress = toolbox == nil ? nil : AnswerProgress(startedAt: now(), canAnswerNow: !withoutTools)
         generationTask = Task { [weak self] in
@@ -805,7 +812,7 @@ public final class ChatViewModel {
                 // from the tool results in the chat (Web or Offline mode may
                 // have changed since the stop).
                 var withdrawn: String? = (toolbox != nil && !offerTools) || (toolbox == nil && answerNowRequested)
-                    ? (toolUseEnded ? Self.toolsEndedNote
+                    ? (toolUseEnded ? Self.toolsEndedNote(after: toolUseEndedBy)
                         : hasResults ? Self.toolsWithdrawnNote : Self.noToolResultsNote) : nil
                 // Answer now: a short answer, with thinking off where the
                 // model allows it.
@@ -857,7 +864,7 @@ public final class ChatViewModel {
                         try Task.checkCancellation()
                         // After Answer now or the budget, the rest are not run.
                         let outcome: ToolOutcome
-                        if withdrawnToolNames.contains(call.name) {
+                        if withdrawnToolNames.contains(call.name) || toolUseEnded {
                             outcome = ToolOutcome(content: Self.toolNoLongerAvailableNote)
                         } else if toolsWithdrawn(round: round, toolsStartedAt: toolsStartedAt) {
                             outcome = ToolOutcome(content: Self.notRunNote)
@@ -868,7 +875,10 @@ public final class ChatViewModel {
                             // nothing: those tools go; with none left, the
                             // model answers now.
                             withdrawnToolNames.formUnion(outcome.withdrawnTools)
-                            if offered(toolbox).isEmpty { toolUseEnded = true }
+                            if offered(toolbox).isEmpty {
+                                toolUseEnded = true
+                                toolUseEndedBy = outcome.content
+                            }
                         }
                         try store.append(to: conversation, role: .tool, content: outcome.content, now: now()) {
                             $0.toolCallID = call.id
@@ -1082,6 +1092,7 @@ public final class ChatViewModel {
         answerNowRequested = false
         budgetExpired = false
         toolUseEnded = false
+        toolUseEndedBy = ""
         withdrawnToolNames = []
         answerProgress = nil
         streaming = nil

@@ -228,8 +228,9 @@ extension WebToolboxTests {
     @MainActor
     @Test func aToolThatEndsToolUseMakesTheModelAnswer() async throws {
         let second = ToolCall(id: "call-2", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
+        let unknown = ToolCall(id: "call-5", name: "lookup", arguments: .object([:]), argumentsJSON: "{}")
         let service = ScriptedEngineService(replies: [
-            .init(content: "", toolCalls: [ChatProgressTests.searchCall, second]),
+            .init(content: "", toolCalls: [ChatProgressTests.searchCall, second, unknown]),
             .init(content: "I could not check the web just now."),
         ])
         let (chat, container) = try ChatViewModelTests.viewModel(service, tools: EndingToolbox())
@@ -241,16 +242,20 @@ extension WebToolboxTests {
         #expect(service.requests.count == 2)
         let final = service.requests[1]
         #expect(final.options.tools.isEmpty)
-        // R12-4: the last tool result says how to answer; the note does not
-        // contradict it with "from what the tool results above say".
-        #expect(final.turns.last?.content?.hasSuffix(ChatViewModel.toolsEndedNote) == true)
+        // R12-4, R13-1: the note carries the result that ended tool use (the
+        // last turn is a later call's "Not run"), not "from the tool results
+        // above", which would contradict it.
+        #expect(final.turns.last?.content?.hasSuffix(
+            ChatViewModel.toolsEndedNote(after: "Web search is temporarily unavailable.")) == true)
         #expect(final.turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == false)
         // Not the person's Answer now: no short note, the model's own thinking.
         #expect(final.options.thinking == nil)
         let stored = try ChatViewModelTests.storedMessages(container)
-        #expect(stored.map(\.role) == [.user, .assistant, .tool, .tool, .assistant])
+        #expect(stored.map(\.role) == [.user, .assistant, .tool, .tool, .tool, .assistant])
         #expect(stored[3].content == ChatViewModel.toolNoLongerAvailableNote)
-        #expect(stored[4].steps.filter { $0.kind != .elapsed } == [.webSearchUnavailable])
+        // Any call after tool use ended, not only a withdrawn tool's.
+        #expect(stored[4].content == ChatViewModel.toolNoLongerAvailableNote)
+        #expect(stored[5].steps.filter { $0.kind != .elapsed } == [.webSearchUnavailable])
     }
 
     /// R11-2: web search ending leaves Files offered.
@@ -269,7 +274,8 @@ extension WebToolboxTests {
 
         #expect(service.requests.count == 2)
         #expect(service.requests[1].options.tools.map(\.name) == ["search_files"])
-        #expect(service.requests[1].turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == false)
+        // No closing note while Files is offered: the last turn is the tool result as stored.
+        #expect(service.requests[1].turns.last?.content == ChatViewModel.toolNoLongerAvailableNote)
         let stored = try ChatViewModelTests.storedMessages(container)
         #expect(stored.map(\.role) == [.user, .assistant, .tool, .tool, .tool, .assistant])
         #expect(stored[3].content == "lease.pdf: rent €1,200")
