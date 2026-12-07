@@ -53,7 +53,7 @@ import Testing
     }
 
     @Test func anUnusableInstallThatCannotBeReinstalledHereOnlyExplains() {
-        let reason = UnusableInstall.prefix + "the install at ~/llm-models/maple.gturbo is incomplete."
+        let reason = UnusableInstall.prefix + "the install at ~/llm-models/maple.gturbo is incomplete. Remove that folder to install it again."
         let row = ModelLibraryRow(model: .maple, state: .notInstalled(reason: reason), sizeBytes: 0, isDefault: false,
                                   fit: .fits, availability: .notInstalled(reason: reason))
         let entry = LiveModelLibraryModel.entry(row)

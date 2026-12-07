@@ -450,6 +450,9 @@ public final class ChatViewModel {
     }
 
     @ObservationIgnored private var hasLoadedOptions = false
+    /// "Use Quick instead" waiting for the cancelled answer to end; Stop and
+    /// `stopObserving()` drop it.
+    @ObservationIgnored var quickRetryTask: Task<Void, Never>?
 
     private func fallBackIfModelHidden() {
         guard hasLoadedOptions, !model.isEngineModel, option(for: model) == nil else { return }
@@ -699,6 +702,8 @@ public final class ChatViewModel {
     /// Stops the answer being written; what was written so far is kept.
     public func stop() {
         generationTask?.cancel()
+        quickRetryTask?.cancel()
+        quickRetryTask = nil
     }
 
     /// Waits for the running answer, if any (tests, quit).

@@ -131,6 +131,8 @@ import Testing
         #expect(OnboardingView.finishTitle == "Start chatting")
         // Review R1-4: Web sends searches away, so the promise says so.
         #expect(OnboardingView.welcomeText.contains("unless you turn on Web"))
+        // Review R2-7: models download, so the promise covers what you type and record.
+        #expect(OnboardingView.welcomeText.contains("Nothing you type or record"))
         #expect(!OnboardingView.welcomeBadge.localizedCaseInsensitiveContains("everything"))
         // Five tiles fit inside the picture's screen.
         let tiles = CGFloat(OnboardingPictureMetrics.tiles.count)
@@ -158,6 +160,10 @@ import Testing
                                 name: "01-first-run-welcome", framing: .centered(width: 1040), colorScheme: scheme)
         }
         #expect(library.downloads.isEmpty)
+        // A render runs no `onChange`, so the rule the view runs on each
+        // step is checked directly (review R2-3): only the models step
+        // starts Quick's download.
+        #expect(OnboardingView.Step.allCases.filter(OnboardingView.downloadsQuick(on:)) == [.models])
     }
 
     @Test func motionRestsWithEverythingInPlace() {

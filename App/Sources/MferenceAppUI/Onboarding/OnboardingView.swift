@@ -47,6 +47,9 @@ public struct OnboardingView: View {
     /// Deep is offered only where L4 allows it (`ModelEntry.isOffered`).
     var offersDeep: Bool { deep?.isOffered(on: library.machine) ?? false }
 
+    /// The step whose arrival starts Quick's download (the models step).
+    static func downloadsQuick(on step: Step) -> Bool { step == .models }
+
     /// "Quick installs now": starts Quick's download when it is missing and
     /// fits on disk with a margin. Returns whether it started.
     @discardableResult
@@ -91,7 +94,7 @@ public struct OnboardingView: View {
             .background(MFColor.surface)
         }
         .onChange(of: step, initial: true) { _, step in
-            if step == .models { startQuickIfNeeded() }
+            if Self.downloadsQuick(on: step) { startQuickIfNeeded() }
         }
     }
 
@@ -148,7 +151,7 @@ public struct OnboardingView: View {
     }
 
     static let welcomeBadge = "Runs on this Mac"
-    static let welcomeText = "Mference answers, searches what's on your Mac and summarises what you record. Nothing leaves this Mac unless you turn on Web."
+    static let welcomeText = "Mference answers, searches what's on your Mac and summarises what you record. Nothing you type or record leaves this Mac unless you turn on Web."
 
     private var welcome: some View {
         VStack(alignment: .leading, spacing: MFSpacing.l) {

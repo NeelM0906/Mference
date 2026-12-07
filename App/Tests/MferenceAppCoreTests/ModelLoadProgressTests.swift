@@ -58,7 +58,8 @@ import Testing
                                  newChatDefaults: settings, loadTimes: settings)
         chat.now = { clock.now }
         chat.start()
-        for _ in 0..<500 where chat.option(for: .qwen4)?.sizeBytes == 0 { await Task.yield() }
+        for _ in 0..<500 where chat.option(for: .qwen4)?.sizeBytes != 15_000_000_000 { await Task.yield() }
+        #expect(chat.option(for: .qwen4)?.sizeBytes == 15_000_000_000)
         chat.selectModel(.qwen4)
         #expect(chat.visibleLoad == nil)
 
@@ -184,6 +185,7 @@ import Testing
         chat.send()
         try await started.wait()
         for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
+        try #require(chat.canUseQuickInstead)
         chat.useQuickInstead()
         chat.select(first)
         gate.open()
@@ -193,6 +195,35 @@ import Testing
         #expect(chat.selectedID == first)
         #expect(chat.messages.map(\.id) == firstMessages, "the other chat's answer is left alone")
         chat.stopObserving()
+    }
+}
+
+extension ModelLoadProgressTests {
+    /// Review R2-1: the Quick answer waiting behind a load is dropped when
+    /// the chat stops (quit, or the view goes away); it never reaches an
+    /// engine that is shutting down.
+    @Test func useQuickInsteadStopsWithTheChat() async throws {
+        let started = FakeEngineLatch()
+        let gate = FakeEngineLatch()
+        let engine = AppServices.fakeEngine(scripts: [AppModel.qwen4.modelID: FakeEngineScript(loadStarted: started,
+                                                                                                loadGate: gate)])
+        let chat = ChatViewModel(service: engine, store: ConversationStore(container: try AppModelContainer.inMemory()))
+        chat.start()
+        for _ in 0..<500 where chat.option(for: .qwen4)?.availability != .ready { await Task.yield() }
+        chat.selectModel(.qwen4)
+        chat.draft = "Hello"
+        chat.send()
+        try await started.wait()
+        for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
+        try #require(chat.canUseQuickInstead)
+        chat.useQuickInstead()
+        chat.stopObserving()
+        gate.open()
+        await chat.waitUntilIdle()
+        for _ in 0..<500 { await Task.yield() }
+        await chat.waitUntilIdle()
+        #expect(chat.messages.filter { $0.role == .assistant }.isEmpty, "no Quick answer after the chat stopped")
+        #expect(!chat.isGenerating)
     }
 }
 

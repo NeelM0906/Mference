@@ -40,7 +40,7 @@ public enum UnusableInstall {
             return prefix + "it was installed at \(display(original)), then moved to \(here). "
                 + "Move it back to use it."
         }
-        return prefix + "the install at \(here) is incomplete."
+        return prefix + "the install at \(here) is incomplete. Remove that folder to install it again."
     }
 
     /// Where the receipt in `folder` says the install was made; nil without

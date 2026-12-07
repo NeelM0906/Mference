@@ -93,9 +93,10 @@ extension ChatViewModel {
         let conversationID = selectedID
         stop()
         selectModelWhileStopping(.quick)
-        Task { [weak self] in
+        quickRetryTask = Task { [weak self] in
             await self?.waitUntilIdle()
-            guard let self, self.selectedID == conversationID else { return }
+            guard !Task.isCancelled, let self, self.selectedID == conversationID else { return }
+            self.quickRetryTask = nil
             self.regenerate()
         }
     }

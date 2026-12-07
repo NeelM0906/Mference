@@ -42,8 +42,10 @@ import Testing
         #expect(CalendarContent.emptyState(.granted) == nil)
     }
 
-    /// Rendering the states requests nothing: the only request comes from
-    /// the person's click, through Mference's reason first.
+    /// Showing the states requests nothing: the only request comes from
+    /// the person's click, through Mference's reason first. A render runs no
+    /// `.task`, so the work the views run on appear (and on coming back to
+    /// the app) runs here by hand (review R2-3).
     @Test func showingTheStatesAsksForNothing() async throws {
         let fixedNow = AppleUIFixtures.now
         let service = InMemoryCalendarService(calendarAccess: .notDetermined)
@@ -60,6 +62,12 @@ import Testing
                                                                fallback: nil),
                                   drafter: nil, sender: RecordingMailSender(), broker: broker, mailApp: FixedMailApp())
         await mail.load()
+        #expect(mail.status == .notFound)
+        let watching = Task { await mail.watch() }
+        await mail.appBecameActive()
+        for _ in 0..<50 { await Task.yield() }
+        watching.cancel()
+        await watching.value
         #expect(mail.status == .notFound)
 
         for scheme in [ColorScheme.light, .dark] {

@@ -58,7 +58,11 @@ import Testing
         let folder = try Self.movedInstall(original: "/x/maple.gturbo")
         let reason = UnusableInstall.reason(for: .maple, location: folder, engineReason: engineReason)
         #expect((reason != nil) == unusable)
-        if let reason { #expect(reason.contains("incomplete")) }
+        if let reason {
+            #expect(reason.contains("incomplete"))
+            // Review R2-8: says what to do even where Reinstall can't start.
+            #expect(reason.contains("Remove that folder"))
+        }
     }
 
     @Test func gguFModelsAreNeverMappedHere() throws {
