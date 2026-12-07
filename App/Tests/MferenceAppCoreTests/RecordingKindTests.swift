@@ -504,6 +504,29 @@ import Testing
         #expect(h.writer.actionItems(in: id).map(\.item.owner) == ["Priya"])
     }
 
+    /// A switch that fails, then a switch back that succeeds, writes new
+    /// action items: they can be added to To-dos again.
+    @Test func aSummaryWrittenAfterAFailedSwitchCanAddItsToDos() async throws {
+        let h = try harness(replies: [.init(content: Self.meetingAnswer),
+                                      .init(content: "not json"), .init(content: "not json")])
+        let id = try fileNote(h, segments: Self.talk)
+        h.record(id)?.chosenKind = .meeting
+        try h.context.save()
+        h.summaries.summarize(id)
+        await h.summaries.waitUntilIdle()
+        h.record(id)?.todosAddedAt = Self.start
+        try h.context.save()
+        h.summaries.setKind(.memo, for: id)
+        await h.summaries.waitUntilIdle()
+        #expect(h.record(id)?.summaryState == .failed)
+        h.summaries.setKind(.meeting, for: id)
+        await h.summaries.waitUntilIdle()
+        #expect(h.record(id)?.summaryState == .written)
+        #expect(h.writer.body(of: id).sections?.kind == .meeting)
+        #expect(h.record(id)?.todosAddedAt == nil)
+        #expect(!h.summaries.todosAdded(for: id))
+    }
+
     // MARK: Blocks per kind
 
     @Test func aTalkWritesOverviewIdeasTakeawayAndPlayableQuotes() throws {

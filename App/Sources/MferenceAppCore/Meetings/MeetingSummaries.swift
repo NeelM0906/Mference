@@ -261,7 +261,9 @@ public final class MeetingSummaries {
                 }
             }
             try writer.replaceMeetingSections(sections, in: noteID)
-            if redo { record.todosAddedAt = nil }
+            // New action items: they can be added to To-dos again (also after
+            // a failed switch, which runs as a retry, not a redo).
+            record.todosAddedAt = nil
             record.summaryState = .written
             try? context.save()
             if !redo { await nameNote(noteID, from: sections) }
