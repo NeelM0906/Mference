@@ -223,25 +223,34 @@ public enum FindText {
         return (matches, best)
     }
 
+    /// Characters after the best match kept with it: the lines that follow
+    /// a matched sentence often hold its figures ("Up to $150 per day.").
+    static let tailCharacters = 300
+
     /// At most `budget` characters of `text` around its best match: the
-    /// window that holds the most matched words (the best match always in
-    /// it, nearer the middle on a tie), cut at sentence starts and ends where
-    /// it can and at words otherwise, with "…" where text was left out.
-    /// Without a match it is the start of the text.
+    /// window that holds the most matched words (the best match and what
+    /// follows it to the end of its paragraph, up to `tailCharacters`,
+    /// always in it, nearer the middle on a tie), cut at sentence starts and
+    /// ends where it can and at words otherwise, with "…" where text was
+    /// left out. Without a match it is the start of the text.
     public static func window(of text: String, matches: [FindPassageMatch], best: Int?,
                               budget: Int = windowCharacters) -> String {
         let chars = Array(text)
         let count = chars.count
         guard count > budget, budget > 0 else { return text }
-        let target = best.flatMap { matches.indices.contains($0) ? matches[$0].range : nil } ?? 0..<0
-        guard target.upperBound <= count else { return String(chars.prefix(budget)) + "…" }
+        let matched = best.flatMap { matches.indices.contains($0) ? matches[$0].range : nil } ?? 0..<0
+        guard matched.upperBound <= count else { return String(chars.prefix(budget)) + "…" }
+        let sentences = spans(chars)
+        let target = matched.isEmpty ? matched
+            : matched.lowerBound..<tailEnd(after: matched, chars: chars, sentences: sentences, budget: budget)
         var start: Int
         if target.count >= budget {
             start = target.lowerBound
         } else {
-            let centred = target.lowerBound - (budget - target.count) / 2
+            // Centred on the match itself, moved on only as far as its tail needs.
+            let centred = max(matched.lowerBound - (budget - matched.count) / 2, target.upperBound - budget)
             let candidates = [centred] + matches.flatMap { [$0.range.lowerBound, $0.range.upperBound - budget] }
-            let middle = (target.lowerBound + target.upperBound) / 2
+            let middle = (matched.lowerBound + matched.upperBound) / 2
             var chosen = (start: 0, total: -1, distance: Int.max)
             for candidate in candidates {
                 let low = min(max(candidate, 0), count - budget)
@@ -261,7 +270,6 @@ public enum FindText {
         let inside = matches.map(\.range).filter { $0.lowerBound >= start && $0.upperBound <= end } + [target]
         let innerStart = max(start, min(end, inside.map(\.lowerBound).min() ?? start))
         let innerEnd = min(end, max(innerStart, inside.map(\.upperBound).max() ?? end))
-        let sentences = spans(chars)
         // An edge moves at most this far to a sentence boundary, else to a word.
         let sentenceReach = 160
         let reach = 40
@@ -292,6 +300,33 @@ public enum FindText {
         let cutBefore = chars[..<start].contains { !$0.isWhitespace }
         let cutAfter = chars[end...].contains { !$0.isWhitespace }
         return (cutBefore ? "…" : "") + String(chars[start..<end]) + (cutAfter ? "…" : "")
+    }
+
+    /// Where the text that belongs with `matched` ends: the sentences after
+    /// it up to a blank line or a heading, within `tailCharacters` and the
+    /// budget; part of a long next sentence, cut at a word, when none fits.
+    static func tailEnd(after matched: Range<Int>, chars: [Character], sentences: [Range<Int>], budget: Int) -> Int {
+        let limit = min(chars.count, matched.upperBound + tailCharacters, matched.lowerBound + budget)
+        var end = matched.upperBound
+        for sentence in sentences where sentence.lowerBound >= matched.upperBound {
+            if chars[end..<sentence.lowerBound].filter({ $0 == "\n" }).count >= 2 { break }
+            let line = chars[sentence]
+            if line.contains(where: \.isUppercase) && !line.contains(where: \.isLowercase) { break }
+            guard sentence.upperBound <= limit else {
+                // A long next sentence: as much of it as fits, cut at a word.
+                if end == matched.upperBound, sentence.lowerBound < limit {
+                    var cut = limit
+                    while cut > sentence.lowerBound, !chars[cut - 1].isWhitespace, cut < chars.count,
+                          !chars[cut].isWhitespace {
+                        cut -= 1
+                    }
+                    if cut > sentence.lowerBound { end = cut }
+                }
+                break
+            }
+            end = sentence.upperBound
+        }
+        return end
     }
 
     static func sentenceRanges(_ text: String) -> [Range<String.Index>] {

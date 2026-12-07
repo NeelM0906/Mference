@@ -733,7 +733,8 @@ public final class FindService: ChatFilesProviding {
         guard let index else { return nil }
         let embedder = self.embedder
         return FilesToolbox { text in
-            try await FindSearcher(index: index, embedder: embedder, meaningFocus: FilesToolbox.resultsPerSearch)
+            try await FindSearcher(index: index, embedder: embedder, meaningFocus: FilesToolbox.resultsPerSearch,
+                                   otherPassages: FilesToolbox.otherPassagesPerSearch)
                 .search(FindQuery(text, limit: 10))
         }
     }

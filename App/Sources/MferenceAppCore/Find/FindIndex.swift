@@ -595,6 +595,23 @@ public actor FindIndex {
         return best
     }
 
+    /// Which of `words` (by position) each passage of a file holds in its
+    /// text, for passages holding any; and how many passages the file has.
+    public func wordsByChunk(fileID: Int64, words: [String], lastIsPrefix: Bool) throws
+        -> (passages: Int, holding: [Int64: Set<Int>]) {
+        var holding: [Int64: Set<Int>] = [:]
+        for (offset, word) in words.enumerated() {
+            guard let expression = Self.matchExpression([word], lastIsPrefix: lastIsPrefix && offset == words.count - 1,
+                                                        column: "body") else { continue }
+            try db.query("""
+                SELECT chunk_fts.rowid FROM chunk_fts JOIN chunks c ON c.id = chunk_fts.rowid
+                WHERE chunk_fts MATCH ? AND c.file_id = ?
+                """, [.text(expression), .int(fileID)]) { holding[$0.int(0), default: []].insert(offset) }
+        }
+        let passages = Int(try db.scalarInt("SELECT count(*) FROM chunks WHERE file_id=?", [.int(fileID)]) ?? 0)
+        return (passages, holding)
+    }
+
     public var hasVectors: Bool {
         get throws { (try db.scalarInt("SELECT EXISTS(SELECT 1 FROM chunks WHERE vec IS NOT NULL)") ?? 0) == 1 }
     }

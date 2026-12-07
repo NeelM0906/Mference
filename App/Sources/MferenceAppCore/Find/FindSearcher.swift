@@ -26,11 +26,18 @@ public struct FindSearcher: Sendable {
     /// tool asks for it, so it reads the part that matched.
     public var meaningFocus: Int
 
-    public init(index: FindIndex, embedder: (any FindTextEmbedding)?, meaningFocus: Int = 0) {
+    /// Results that may carry a passage from another page of their file
+    /// (`FindResult.otherPassages`): the chat tool asks for it.
+    public var otherPassages: Int
+
+    public init(index: FindIndex, embedder: (any FindTextEmbedding)?, meaningFocus: Int = 0, otherPassages: Int = 0) {
         self.index = index
         self.embedder = embedder
         self.meaningFocus = meaningFocus
+        self.otherPassages = otherPassages
     }
+
+
 
     /// Words only, for each keystroke: the last word is matched as a prefix.
     public func searchWords(_ query: FindQuery, now: Date = .now) async throws -> FindResults {
@@ -116,10 +123,30 @@ public struct FindSearcher: Sendable {
         var seenHashes: [String: Int] = [:]
         let top = scored.prefix(query.limit * 2)
         var chunkFor: [Int64: Int64] = [:]
+        // Which passages of a file hold which query words (asked for only
+        // where a passage is chosen against meaning, or chat wants another).
+        var wordsInFile: [Int64: (passages: Int, holding: [Int64: Set<Int>])] = [:]
+        func holding(_ fileID: Int64) async throws -> (passages: Int, holding: [Int64: Set<Int>]) {
+            if let known = wordsInFile[fileID] { return known }
+            let found = try await index.wordsByChunk(fileID: fileID, words: words, lastIsPrefix: lastIsPrefix)
+            wordsInFile[fileID] = found
+            return found
+        }
         for item in top {
             let usesMeaning = (item.z ?? 0) >= Self.meaningGate
             if usesMeaning, let hit = meaning[item.fileID] {
-                chunkFor[item.fileID] = hit.chunkID
+                var chosen = hit.chunkID
+                // A broad page (an overview) can be nearest in meaning while
+                // another page holds the question's own, rarer words.
+                if item.coverage > 0 {
+                    let found = try await holding(item.fileID)
+                    let scores = Self.pageScores(holding: found.holding, pages: found.passages)
+                    if let better = Self.betterPage(than: chosen, holding: found.holding, scores: scores,
+                                                    queryWords: words.count) {
+                        chosen = better
+                    }
+                }
+                chunkFor[item.fileID] = chosen
             } else if let chunk = try await index.bestWordChunk(fileID: item.fileID, words: words,
                                                                lastIsPrefix: lastIsPrefix) {
                 chunkFor[item.fileID] = chunk
@@ -127,6 +154,7 @@ public struct FindSearcher: Sendable {
         }
         let chunks = try await index.chunks(ids: Array(chunkFor.values))
         let topScore = top.first?.score ?? 0
+        var fileOf: [Int64] = []
         for item in top {
             guard let file = files[item.fileID] else { continue }
             if let hash = file.contentHash, let existing = seenHashes[hash] {
@@ -153,12 +181,37 @@ public struct FindSearcher: Sendable {
             let found: (matches: [FindPassageMatch], best: Int?) = modality == .text
                 ? FindText.passageMatches(in: text, queryWords: words, lastIsPrefix: lastIsPrefix) : ([], nil)
             if let hash = file.contentHash { seenHashes[hash] = results.count }
+            fileOf.append(item.fileID)
             results.append(FindResult(url: file.url, kind: file.kind, modified: file.modified,
                                       location: chunk?.location, before: snippet.before, hit: snippet.hit,
                                       after: snippet.after, reasons: reasons, score: item.score,
                                       isWeak: item.score < topScore * Self.weakFraction, passage: text,
                                       time: modality == .text ? nil : chunk?.start,
                                       matches: found.matches, bestMatch: found.best))
+        }
+        if otherPassages > 0, !words.isEmpty {
+            var picks: [(result: Int, chunk: Int64)] = []
+            for offset in results.indices where picks.count < otherPassages {
+                let result = results[offset]
+                guard !result.isWeak, result.time == nil, let primary = chunkFor[fileOf[offset]] else { continue }
+                let fileID = fileOf[offset]
+                let found = try await holding(fileID)
+                let scores = Self.pageScores(holding: found.holding, pages: found.passages)
+                let nearest = meaning[fileID]?.chunkID
+                // The page nearest in meaning, when words chose another.
+                if let nearest, nearest != primary, (meaning[fileID]?.z ?? 0) >= Self.meaningGate {
+                    picks.append((offset, nearest))
+                } else if let other = Self.otherPage(than: primary, holding: found.holding, scores: scores) {
+                    picks.append((offset, other))
+                }
+            }
+            let others = try await index.chunks(ids: picks.map(\.chunk))
+            for pick in picks {
+                guard let chunk = others[pick.chunk], chunk.modality == .text, !chunk.text.isEmpty else { continue }
+                let found = FindText.passageMatches(in: chunk.text, queryWords: words, lastIsPrefix: lastIsPrefix)
+                results[pick.result].otherPassages.append(FindOtherPassage(
+                    location: chunk.location, text: chunk.text, matches: found.matches, bestMatch: found.best))
+            }
         }
         if meaningFocus > 0, let vector, let embedder {
             var focused = 0
@@ -176,6 +229,53 @@ public struct FindSearcher: Sendable {
         }
         return FindResults(query: query.text, results: results, wordsOnly: vector == nil,
                            seconds: Date().timeIntervalSince(started))
+    }
+
+    /// Each passage of a file scored by the query words it holds, a word
+    /// counting for more the fewer of the file's passages hold it (a word on
+    /// every page, such as the document's own subject, counts for little).
+    static func pageScores(holding: [Int64: Set<Int>], pages: Int) -> [Int64: Double] {
+        var holders: [Int: Int] = [:]
+        for words in holding.values { for word in words { holders[word, default: 0] += 1 } }
+        let total = Double(max(pages, holding.count))
+        return holding.mapValues { words in
+            words.reduce(0) { $0 + log((total + 1) / (Double(holders[$1] ?? 0) + 0.5)) }
+        }
+    }
+
+    /// The best-scoring passage other than `chosen`, best first on a tie by
+    /// more words, then by position.
+    private static func bestOther(than chosen: Int64, holding: [Int64: Set<Int>], scores: [Int64: Double])
+        -> Int64? {
+        holding.keys.filter { $0 != chosen }.max { left, right in
+            let (l, r) = (scores[left] ?? 0, scores[right] ?? 0)
+            if l != r { return l < r }
+            let (lc, rc) = (holding[left]?.count ?? 0, holding[right]?.count ?? 0)
+            if lc != rc { return lc < rc }
+            return left > right
+        }
+    }
+
+    /// A passage to show in place of `chosen` (the one nearest in meaning):
+    /// it must hold at least two query words (the one word of a one-word
+    /// query), more of them than `chosen`, and score higher. One shared
+    /// word never outweighs meaning.
+    static func betterPage(than chosen: Int64, holding: [Int64: Set<Int>], scores: [Int64: Double],
+                           queryWords: Int) -> Int64? {
+        guard let other = bestOther(than: chosen, holding: holding, scores: scores) else { return nil }
+        let count = holding[other]?.count ?? 0
+        guard count >= min(2, queryWords), count > holding[chosen]?.count ?? 0,
+              scores[other] ?? 0 > scores[chosen] ?? 0 else { return nil }
+        return other
+    }
+
+    /// A second passage worth reading beside `primary`: one that holds a
+    /// query word `primary` lacks, or scores at least as well.
+    static func otherPage(than primary: Int64, holding: [Int64: Set<Int>], scores: [Int64: Double]) -> Int64? {
+        guard let other = bestOther(than: primary, holding: holding, scores: scores) else { return nil }
+        let words = holding[other] ?? [], primaryWords = holding[primary] ?? []
+        guard !words.isSubset(of: primaryWords) || scores[other] ?? 0 >= scores[primary] ?? 0 else { return nil }
+        return other
     }
 
     /// Characters of a meaning span: about two sentences.

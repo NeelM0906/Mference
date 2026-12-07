@@ -179,6 +179,10 @@ public struct FindResult: Sendable, Hashable, Identifiable {
     public var matches: [FindPassageMatch]
     /// The match to open at and to send to chat (an index into `matches`).
     public var bestMatch: Int?
+    /// Passages from other pages of the same file that also hold the
+    /// query's words, best first: chat reads them after `passage`. Empty
+    /// unless the search asked for them (`FindSearcher.otherPassages`).
+    public var otherPassages: [FindOtherPassage] = []
 
     public var id: URL { url }
     public var name: String { url.lastPathComponent }
@@ -202,6 +206,22 @@ public struct FindResult: Sendable, Hashable, Identifiable {
         self.matches = matches
         self.bestMatch = bestMatch.flatMap { matches.indices.contains($0) ? $0 : nil }
         self.time = time
+    }
+}
+
+/// Another passage of a result's file, with where the query matched in it.
+public struct FindOtherPassage: Sendable, Hashable {
+    /// "Page 1", nil when the file has no pages.
+    public var location: String?
+    public var text: String
+    public var matches: [FindPassageMatch]
+    public var bestMatch: Int?
+
+    public init(location: String?, text: String, matches: [FindPassageMatch], bestMatch: Int?) {
+        self.location = location
+        self.text = text
+        self.matches = matches
+        self.bestMatch = bestMatch.flatMap { matches.indices.contains($0) ? $0 : nil }
     }
 }
 
