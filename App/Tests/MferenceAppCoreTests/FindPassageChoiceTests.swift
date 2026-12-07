@@ -104,7 +104,7 @@ import Testing
 
     @Test func thePageWithTheQuestionsOwnWordsBeatsAnOverviewPage() async throws {
         let (index, embedder, _) = try await Self.corpus(meaning: Self.overview)
-        let results = try await FindSearcher(index: index, embedder: embedder)
+        let results = try await FindSearcher(index: index, embedder: embedder, otherPassages: 3)
             .search(FindQuery("worked example refund for a cancelled train ticket"))
         let first = try #require(results.strong.first)
         #expect(first.name == "Travel claims guide.pdf")
@@ -142,9 +142,45 @@ import Testing
         #expect(String(chars[matched.upperBound..<end]).contains("up to $150 per day."))
     }
 
+    /// The Find window opens on the page nearest in meaning, as before: it
+    /// has no second passage to give a moved page back, and a contents page
+    /// can hold more of a question's words than its answer.
+    @Test func theFindWindowKeepsThePageNearestInMeaning() async throws {
+        let (index, embedder, _) = try await Self.corpus(meaning: Self.overview)
+        let results = try await FindSearcher(index: index, embedder: embedder)
+            .search(FindQuery("worked example refund for a cancelled train ticket"))
+        let first = try #require(results.strong.first)
+        #expect(first.name == "Travel claims guide.pdf")
+        #expect(first.location == "Page 1")
+    }
+
+    /// A moved result's page nearest in meaning comes back with the room it
+    /// had as the first passage, not the smaller room of an extra page.
+    @Test func theMeaningPageComesBackWithItsFullWindow() async throws {
+        let filler = String(repeating: "General terms apply to every member of the plan. ", count: 14)
+        let near = filler + "Lost baggage cover applies after a delay. " + String(repeating: "x ", count: 200)
+            + "The limit is 900 per trip. " + filler
+        let start = Array(filler).count
+        let match = FindPassageMatch(range: start..<(start + 41), score: 2)
+        let result = FindResult(url: URL(filePath: "/r/Policy.pdf"), kind: .pdf, modified: .now, location: "Page 4",
+                                before: "", hit: "", after: "", reasons: [.meaning, .words], score: 3,
+                                passage: "Baggage list. Lost baggage form.",
+                                matches: [FindPassageMatch(range: 0..<13, score: 1)], bestMatch: 0)
+        var moved = result
+        moved.otherPassages = [FindOtherPassage(location: "Page 2", text: near, matches: [match], bestMatch: 0,
+                                                nearestInMeaning: true)]
+        #expect(String(Array(near)[match.range]) == "Lost baggage cover applies after a delay.")
+        let sent = moved
+        let toolbox = FilesToolbox { _ in FindResults(query: "lost baggage", results: [sent], wordsOnly: false,
+                                                      seconds: 0) }
+        let outcome = await toolbox.run(Self.call("lost baggage"))
+        #expect(outcome.content.contains("The limit is 900 per trip."), "\(outcome.content)")
+    }
+
     @Test func aMeaningPageKeepsItsPlaceAgainstOneSharedWord() async throws {
         let (index, embedder, _) = try await Self.corpus(meaning: Self.houseRules[0])
-        let results = try await FindSearcher(index: index, embedder: embedder).search(FindQuery("pets allowed"))
+        let results = try await FindSearcher(index: index, embedder: embedder, otherPassages: 3)
+            .search(FindQuery("pets allowed"))
         let first = try #require(results.strong.first)
         #expect(first.name == "House rules.pdf")
         #expect(first.location == "Page 1", "one shared word does not outweigh the closest meaning")
@@ -171,7 +207,7 @@ import Testing
         let (index, embedder, _) = try await Self.corpus(meaning: Self.overview)
         let plain = try await FindSearcher(index: index, embedder: embedder)
             .search(FindQuery("worked example refund for a cancelled train ticket"))
-        #expect(plain.strong.allSatisfy { $0.otherPassages.isEmpty }, "the Find window does not pay for chat's extras")
+        #expect(plain.strong.allSatisfy { $0.otherPassages.isEmpty }, "the Find window gets no extra passages")
         let (groceries, grocer, _) = try await Self.corpus(meaning: "Grocery list apples bread milk butter 1")
         let asked = try await FindSearcher(index: groceries, embedder: grocer, otherPassages: 5)
             .search(FindQuery("grocery apples"))

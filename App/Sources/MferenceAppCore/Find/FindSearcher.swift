@@ -128,7 +128,9 @@ public struct FindSearcher: Sendable {
         var moved = Set<Int64>()
         let distinctTop = Self.distinctFiles(top.map(\.fileID), files: files, limit: query.limit)
         // Documents only: a picture, video or recording keeps its own match.
-        let weighed = top.filter { distinctTop.contains($0.fileID) && $0.coverage > 0
+        // Chat only: it gets the page nearest in meaning back as a second
+        // passage; the Find window opens on that page as it always has.
+        let weighed = otherPassages == 0 ? [] : top.filter { distinctTop.contains($0.fileID) && $0.coverage > 0
             && ($0.z ?? 0) >= Self.meaningGate && meaning[$0.fileID] != nil
             && ![.image, .video, .audio].contains(files[$0.fileID]?.kind) }
         if !weighed.isEmpty, !Task.isCancelled {
@@ -232,8 +234,9 @@ public struct FindSearcher: Sendable {
                           !chunk.text.isEmpty else { continue }
                     let found = FindText.passageMatches(in: chunk.text, queryWords: words,
                                                         lastIsPrefix: lastIsPrefix)
+                    let nearest = moved.contains(fileOf[pick.result]) && meaning[fileOf[pick.result]]?.chunkID == id
                     let other = FindOtherPassage(location: chunk.location, text: chunk.text, matches: found.matches,
-                                                 bestMatch: found.best)
+                                                 bestMatch: found.best, nearestInMeaning: nearest)
                     // Chunks overlap: a passage whose best sentence is the first's adds nothing.
                     guard !Self.repeats(other, of: results[pick.result]) else { continue }
                     results[pick.result].otherPassages.append(other)

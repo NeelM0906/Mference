@@ -218,12 +218,17 @@ public struct FindOtherPassage: Sendable, Hashable {
     public var text: String
     public var matches: [FindPassageMatch]
     public var bestMatch: Int?
+    /// The page nearest in meaning, given back after words chose another:
+    /// chat reads it with the room of a first passage.
+    public var nearestInMeaning: Bool
 
-    public init(location: String?, text: String, matches: [FindPassageMatch], bestMatch: Int?) {
+    public init(location: String?, text: String, matches: [FindPassageMatch], bestMatch: Int?,
+                nearestInMeaning: Bool = false) {
         self.location = location
         self.text = text
         self.matches = matches
         self.bestMatch = bestMatch.flatMap { matches.indices.contains($0) ? $0 : nil }
+        self.nearestInMeaning = nearestInMeaning
     }
 }
 

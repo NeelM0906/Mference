@@ -25,7 +25,8 @@ public final class FilesToolbox: ChatToolbox {
     static let passageCharacters = FindText.windowCharacters
     /// Results that may also send a passage from another page of their file.
     public static let otherPassagesPerSearch = 3
-    /// Characters of that other passage.
+    /// Characters of that other passage (a page nearest in meaning, given
+    /// back after words chose another, keeps `passageCharacters`).
     static let otherPassageCharacters = 600
 
     public init(search: @escaping @Sendable (String) async throws -> FindResults) {
@@ -98,7 +99,9 @@ public final class FilesToolbox: ChatToolbox {
                     lines.append("[\(number)] \(result.name)\(page), same file:")
                     lines.append(Self.neutralize(FindText.window(of: other.text, matches: other.matches,
                                                                  best: other.bestMatch,
-                                                                 budget: Self.otherPassageCharacters)))
+                                                                 budget: other.nearestInMeaning
+                                                                     ? Self.passageCharacters
+                                                                     : Self.otherPassageCharacters)))
                 }
                 citations.append(ChatCitation(number: number, url: result.url,
                                               title: result.name + location, snippet: result.hit))
