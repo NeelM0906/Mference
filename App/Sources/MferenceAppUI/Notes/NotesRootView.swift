@@ -34,8 +34,6 @@ enum NotesMetrics {
     static let separatorHeight: CGFloat = 18
     /// `.rec` dot on Record meeting.
     static let recordDot: CGFloat = 9
-    /// The transcript under a finished meeting's note before it scrolls.
-    static let transcriptMaxHeight: CGFloat = 260
     /// Empty states are at most this wide.
     static let emptyStateWidth: CGFloat = 320
     static let emptyStateIcon: CGFloat = 24

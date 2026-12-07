@@ -10,7 +10,8 @@ import Testing
 /// `ScriptedEngineService` plays Quick.
 @MainActor
 @Suite(.serialized) struct MeetingSummaryEditorTests {
-    static let summary = #"{"summary": ["Notes uses three panes."], "decisions": [], "actionItems": [{"text": "Draw the empty state", "owner": "Sam"}]}"#
+    /// One short line from "You": detected as a memo.
+    static let summary = #"{"summary": ["Notes uses three panes."], "todos": [{"text": "Draw the empty state", "due": null}]}"#
 
     struct Setup {
         let services: AppServices

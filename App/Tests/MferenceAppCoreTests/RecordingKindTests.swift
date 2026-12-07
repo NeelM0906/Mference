@@ -1,0 +1,567 @@
+import Foundation
+import SwiftData
+import Testing
+@testable import MferenceAppCore
+
+/// Recording kinds in Notes: detection from fixture transcripts (a talk, a
+/// three-person meeting, a one-minute memo, a lecture, and a two-voice
+/// meeting the speaker pass merged into one), each kind's JSON parsed
+/// strictly, quotes kept only when the transcript holds them, map-reduce
+/// in a kind's shape, the switcher's pick persisting, the blocks each kind
+/// writes, file speakers named, and renames reaching the summary. Model-free.
+@MainActor
+@Suite struct RecordingKindTests {
+    nonisolated static let start = Date(timeIntervalSince1970: 1_795_082_520)
+
+    // MARK: Fixture transcripts
+
+    /// Lines spread evenly over `duration`, cycling through `speakers`.
+    static func transcript(_ lines: [String], speakers: [String], duration: TimeInterval,
+                           track: TrackKind = .file) -> [TranscriptSegment] {
+        let step = duration / Double(max(lines.count, 1))
+        return lines.enumerated().map { index, text in
+            TranscriptSegment(track: track, start: Double(index) * step, end: Double(index) * step + step * 0.9,
+                              speakerID: speakers[index % speakers.count], text: text, isFinal: true)
+        }
+    }
+
+    /// An 18-minute explainer: one voice, no tasks.
+    static let talkLines = [
+        "Tonight I want to explain why sleep is when the brain decides what to keep.",
+        "During deep sleep the hippocampus replays the day's experiences.",
+        "Sleep isn't the absence of learning. It's the second half of it.",
+        "The useful memories are handed to the cortex for long-term storage.",
+        "REM sleep then links them to older memories, which is where insight comes from.",
+        "In one study a ninety minute nap recovered about half the benefit of a full night.",
+        "Alcohol and late caffeine cut REM more than they cut total sleep time.",
+        "So cramming the night before leaves facts learned but poorly connected.",
+        "You can't bank sleep, but you can protect the part that matters.",
+        "The bigger lesson is to study earlier in the day and protect the second half of the night.",
+    ]
+    static var talk: [TranscriptSegment] { transcript(talkLines, speakers: [SpeakerInfo.othersID], duration: 18 * 60) }
+
+    /// A 32-minute meeting with three voices.
+    static var meeting: [TranscriptSegment] {
+        transcript([
+            "If we ship on the third, nobody outside has seen onboarding.",
+            "Then let's take two weeks and run it with ten people.",
+            "Agreed, we'll go with the seventeenth.",
+            "The pricing page still shows last year's plans.",
+            "I'll fix the pricing page before the beta.",
+            "Can you recruit ten beta users by Friday?",
+            "Sure. Who is taking the press list?",
+            "I'll hold the press list until the date is confirmed.",
+            "Any updates on the onboarding copy?",
+        ], speakers: ["speaker-0", "speaker-1", "speaker-2"], duration: 32 * 60)
+    }
+
+    /// A one-minute voice memo.
+    static var memo: [TranscriptSegment] {
+        transcript(["Remind me to buy dog food and call the vet about Friday.",
+                    "Also don't forget the groceries for the weekend."],
+                   speakers: [SpeakerInfo.youID], duration: 60, track: .microphone)
+    }
+
+    /// A 50-minute lecture, one voice.
+    static var lecture: [TranscriptSegment] {
+        transcript([
+            "Today we'll cover the second chapter on eigenvalues.",
+            "Last week we defined a linear map; by definition it preserves addition.",
+            "For example, take the equation A x equals lambda x.",
+            "This theorem tells us when a matrix can be diagonalised.",
+            "Write this down, it will be on the exam.",
+            "Your homework is problem set four from the textbook.",
+        ], speakers: [SpeakerInfo.othersID], duration: 50 * 60)
+    }
+
+    /// The review's case: two voices the speaker pass merged into "Others".
+    static var mergedMeeting: [TranscriptSegment] {
+        transcript([
+            "So the booking at Casa do Lago is for twelve people.",
+            "Can you send Memmo the menu by Friday?",
+            "Yes, I'll send it tonight. We agreed on the set menu, right?",
+            "Agreed. And could you check the deposit with the restaurant?",
+            "I'll check it tomorrow and follow up with everyone.",
+            "Great, let's go with the earlier time then.",
+        ], speakers: [SpeakerInfo.othersID], duration: 9 * 60)
+    }
+
+    /// The review's own recordings, as their scripts read (2026-12-06): a
+    /// 2 min 42 s explainer, and a 72 s two-person meeting the speaker pass
+    /// labelled as one voice.
+    static var reviewExplainer: [TranscriptSegment] {
+        transcript([
+            "So here's a question that sounds simple: how long is a day? You'd think the answer is twenty four hours.",
+            "But the Earth doesn't actually care about our clocks. Its spin is slowing down, very gradually.",
+            "Then in nineteen sixty seven scientists redefined the second using atomic clocks.",
+            "The fix, introduced in nineteen seventy two, was the leap second.",
+            "Here's the problem. Computers hate this. A minute with sixty one seconds breaks assumptions.",
+            "For the first time, we might need a negative leap second, where a second is skipped.",
+            "So in twenty twenty two, the world's timekeepers voted to stop adding leap seconds by twenty thirty five.",
+            "The bigger lesson is kind of beautiful. Our sense of time came from the sky.",
+        ], speakers: [SpeakerInfo.othersID], duration: 162)
+    }
+
+    static var reviewMeeting: [TranscriptSegment] {
+        transcript([
+            "Okay, let's start. Main thing today is the Lisbon offsite in March.",
+            "I got quotes from two hotels. I think Casa do Largo fits the budget.",
+            "Agreed, let's go with Casa do Largo. Can you book it by Friday? They only hold the rooms until then.",
+            "Yes, I'll book it Friday morning. What about flights?",
+            "Let's let everyone book their own flights and expense them, with a cap of nine hundred dollars.",
+            "Fair. Make it eleven hundred for the west coast. I'll send the policy to the team today.",
+            "I'd keep it, but make it optional. Let's decide the agenda for the other days next Tuesday.",
+            "Sounds good. I'll also check whether the hotel has a meeting room we can use for the workshop.",
+        ], speakers: [SpeakerInfo.othersID], duration: 72)
+    }
+
+    // MARK: Detection
+
+    @Test func theReviewRecordingsAreDetected() {
+        #expect(RecordingKindDetector.detect(Self.reviewExplainer)
+            == RecordingKindDetection(kind: .talk, reason: "One speaker, no tasks heard"))
+        #expect(RecordingKindDetector.detect(Self.reviewMeeting).kind == .meeting)
+        // The same meeting with both voices labelled.
+        var labelled = Self.reviewMeeting
+        for index in labelled.indices { labelled[index].speakerID = index.isMultiple(of: 2) ? "speaker-0" : "speaker-1" }
+        #expect(RecordingKindDetector.detect(labelled) == RecordingKindDetection(kind: .meeting,
+                                                                                 reason: "2 speakers, decisions heard"))
+    }
+
+    @Test func aShortReminderIsAMemoButAShortExplainerIsNot() {
+        let reminder = Self.transcript(["Need to renew the passport and remind me to call the bank."],
+                                       speakers: [SpeakerInfo.youID], duration: 150, track: .microphone)
+        #expect(RecordingKindDetector.detect(reminder).kind == .memo)
+        let explainer = Self.transcript(["Here is why the sky is blue: shorter wavelengths scatter more."],
+                                        speakers: [SpeakerInfo.othersID], duration: 150)
+        #expect(RecordingKindDetector.detect(explainer).kind == .talk)
+        // "You have to" and "we need to" explain; they are not reminders to oneself.
+        let obligations = Self.transcript(["Today I want to talk about memory. To see why, you have to read every weight for each token.",
+                                           "So we need to measure memory before anything else."],
+                                          speakers: [SpeakerInfo.othersID], duration: 150)
+        #expect(RecordingKindDetector.detect(obligations).kind == .talk)
+        let firstPerson = Self.transcript(["Okay. I need to email the landlord and I have to book the dentist."],
+                                          speakers: [SpeakerInfo.youID], duration: 150, track: .microphone)
+        #expect(RecordingKindDetector.detect(firstPerson).kind == .memo)
+    }
+
+    @Test func detectsEachFixtureKind() {
+        let talk = RecordingKindDetector.detect(Self.talk)
+        #expect(talk == RecordingKindDetection(kind: .talk, reason: "One speaker, no tasks heard"))
+        let meeting = RecordingKindDetector.detect(Self.meeting)
+        #expect(meeting == RecordingKindDetection(kind: .meeting, reason: "3 speakers, decisions heard"))
+        #expect(RecordingKindDetector.detect(Self.memo).kind == .memo)
+        #expect(RecordingKindDetector.detect(Self.lecture).kind == .lecture)
+        #expect(RecordingKindDetector.detect(Self.mergedMeeting).kind == .meeting)
+    }
+
+    @Test func aVoiceWithATinyShareIsNotASpeaker() {
+        // One cough attributed to a second voice in an 18-minute talk.
+        var segments = Self.talk
+        segments.append(TranscriptSegment(track: .file, start: 600, end: 601, speakerID: "speaker-9",
+                                          text: "Sorry.", isFinal: true))
+        #expect(RecordingKindDetector.detect(segments).kind == .talk)
+    }
+
+    @Test func nothingSaidReadsAsAMemo() {
+        #expect(RecordingKindDetector.detect([]).kind == .memo)
+    }
+
+    // MARK: Parsing per kind
+
+    @Test func eachKindParsesItsShapeOnly() {
+        let meeting = #"{"whatHappened": "The team moved the launch.", "decisions": ["Launch on 17 Feb.", "launch on 17 feb."], "actionItems": [{"text": "Fix the pricing page", "owner": "Sam", "due": "before beta"}, {"text": "Hold the press list", "owner": null, "due": null}]}"#
+        let parsedMeeting = MeetingSummarizer.parse(meeting, as: .meeting)
+        #expect(parsedMeeting?.overview == "The team moved the launch.")
+        #expect(parsedMeeting?.decisions == ["Launch on 17 Feb."])
+        #expect(parsedMeeting?.actionItems == [MeetingActionItem(text: "Fix the pricing page", owner: "Sam", due: "before beta"),
+                                               MeetingActionItem(text: "Hold the press list")])
+
+        let talk = #"{"overview": "Sleep decides what we keep.", "keyIdeas": ["Deep sleep replays."], "takeaway": "Study earlier.", "quotes": [{"text": "\"Sleep isn't the absence of learning.\"", "at": "03:12"}, {"text": "Later.", "at": "1:02:05"}]}"#
+        let parsedTalk = MeetingSummarizer.parse(talk, as: .talk)
+        #expect(parsedTalk?.kind == .talk)
+        #expect(parsedTalk?.quotes == [MeetingQuote(text: "Sleep isn't the absence of learning.", time: 192),
+                                       MeetingQuote(text: "Later.", time: 3_725)])
+        #expect(parsedTalk?.actionItems.isEmpty == true)
+        #expect(MeetingSummarizer.parse(talk, as: .lecture)?.kind == .lecture)
+
+        let memo = #"{"summary": ["Errands for the weekend."], "todos": [{"text": "Buy dog food", "due": null}]}"#
+        #expect(MeetingSummarizer.parse(memo, as: .memo)?.actionItems == [MeetingActionItem(text: "Buy dog food")])
+        #expect(MeetingSummarizer.parse("```json\n" + memo + "\n```", as: .memo) != nil)
+
+        // Each shape is refused as another kind.
+        #expect(MeetingSummarizer.parse(meeting, as: .talk) == nil)
+        #expect(MeetingSummarizer.parse(talk, as: .meeting) == nil)
+        #expect(MeetingSummarizer.parse(memo, as: .meeting) == nil)
+    }
+
+    @Test func malformedAnswersAreRefused() {
+        let rejected: [(String, RecordingKind)] = [
+            ("not json", .talk),
+            (#"{"overview": "x", "keyIdeas": ["a"], "takeaway": "t", "quotes": [{"text": "q", "at": "3 min"}]}"#, .talk),
+            (#"{"overview": "x", "keyIdeas": ["a"], "takeaway": "t", "quotes": [{"text": "q", "at": "03:75"}]}"#, .talk),
+            (#"{"overview": "", "keyIdeas": ["a"], "takeaway": "", "quotes": []}"#, .talk),
+            (#"{"overview": "x", "keyIdeas": [], "takeaway": "", "quotes": []}"#, .talk),
+            (#"{"overview": "x", "keyIdeas": ["a"], "takeaway": "", "quotes": [], "actionItems": []}"#, .talk),
+            (#"{"overview": "x", "keyIdeas": ["a"], "quotes": []}"#, .lecture),
+            (#"{"whatHappened": "x", "decisions": [], "actionItems": [{"text": "t", "owner": 3}]}"#, .meeting),
+            (#"{"whatHappened": "x", "decisions": [], "actionItems": [{"text": "t", "due": ["Friday"]}]}"#, .meeting),
+            (#"{"whatHappened": "x", "decisions": [], "actionItems": [{"text": "t", "assignee": "Sam"}]}"#, .meeting),
+            (#"{"summary": ["a"], "decisions": [], "actionItems": []}"#, .meeting),
+            (#"{"summary": [], "todos": []}"#, .memo),
+            (#"{"summary": ["a","b","c","d","e"], "todos": []}"#, .memo),
+            (#"{"summary": ["a"], "todos": [{"text": "t", "owner": "Sam"}]}"#, .memo),
+            ("Here you go: {\"summary\": [\"a\"], \"todos\": []}", .memo),
+        ]
+        for (answer, kind) in rejected { #expect(MeetingSummarizer.parse(answer, as: kind) == nil, "\(kind): \(answer)") }
+    }
+
+    @Test func quotesAreKeptOnlyWhenTheTranscriptHoldsThem() {
+        let segments = Self.talk
+        let sections = MeetingSections(kind: .talk, overview: "o", keyIdeas: ["k"], quotes: [
+            MeetingQuote(text: "Sleep isn't the absence of learning. It's the second half of it.", time: 0),
+            MeetingQuote(text: "Memory is a muscle you train every night.", time: 300),
+            MeetingQuote(text: "you can't bank sleep, but you can protect the part that matters", time: 900),
+            MeetingQuote(text: "Sleep.", time: 10),
+        ])
+        let anchored = MeetingSummarizer.anchoringQuotes(sections, in: segments)
+        #expect(anchored.quotes.map(\.segmentID) == [segments[2].id, segments[8].id])
+        #expect(anchored.quotes.map(\.time) == [segments[2].start, segments[8].start])
+    }
+
+    @Test func thePromptResourceHasEveryKind() throws {
+        let prompt = try MeetingSummaryPrompt.load()
+        #expect(prompt.version == 2 && MeetingSummaryPrompt.currentVersion == 2)
+        let meeting = prompt.prompts(for: .meeting)
+        #expect(meeting.system.contains("\"whatHappened\"") && meeting.system.contains("\"due\""))
+        #expect(meeting.system.contains("Do not repeat the decisions"))
+        for kind in [RecordingKind.talk, .lecture] {
+            let prompts = prompt.prompts(for: kind)
+            for text in [prompts.system, prompts.mapSystem, prompts.reduceSystem] {
+                #expect(text.contains("\"keyIdeas\"") && text.contains("\"quotes\"") && !text.contains("actionItems"))
+            }
+            #expect(prompts.system.contains("do not list tasks"))
+        }
+        #expect(prompt.prompts(for: .memo).system.contains("\"todos\""))
+        #expect(prompt.prompts(for: .talk).maximumCompletionTokens > meeting.maximumCompletionTokens)
+        #expect(prompt.prompts(for: .memo).maximumCompletionTokens < meeting.maximumCompletionTokens)
+        // A resource missing a kind is refused.
+        let url = try #require(MeetingResources.bundle.url(forResource: "meeting-summary.v2", withExtension: "json"))
+        var root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var kinds = try #require(root["kinds"] as? [String: Any])
+        kinds["memo"] = nil
+        root["kinds"] = kinds
+        #expect(throws: (any Error).self) { try MeetingSummaryPrompt.parse(JSONSerialization.data(withJSONObject: root)) }
+    }
+
+    // MARK: Summarizing as a kind
+
+    static let talkAnswer = #"{"overview": "Sleep is when the brain decides what to keep.", "keyIdeas": ["Deep sleep replays the day.", "REM links new memories to old ones."], "takeaway": "Study earlier and protect the second half of the night.", "quotes": [{"text": "Sleep isn't the absence of learning. It's the second half of it.", "at": "03:30"}]}"#
+
+    @Test func aTalkIsAskedWithTheTalkPromptAndAnchored() async throws {
+        let engine = ScriptedEngineService(replies: [.init(content: Self.talkAnswer)])
+        let prompt = try MeetingSummaryPrompt.load()
+        let summarizer = MeetingSummarizer(engine: engine, prompt: prompt)
+        let segments = Self.talk
+        let sections = try await summarizer.summarize(segments: segments, speakers: [], kind: .talk)
+        #expect(sections.kind == .talk)
+        #expect(sections.quotes.first?.segmentID == segments[2].id)
+        let request = try #require(engine.requests.first)
+        #expect(request.turns.first?.content?.hasPrefix(prompt.prompts(for: .talk).system) == true)
+        #expect(request.options.maximumCompletionTokens == prompt.prompts(for: .talk).maximumCompletionTokens)
+        #expect(request.options.thinking == false)
+    }
+
+    @Test func aLongTalkIsMappedAndReducedInTheTalkShape() async throws {
+        let part = #"{"overview": "Part.", "keyIdeas": ["An idea."], "takeaway": "", "quotes": []}"#
+        let engine = ScriptedEngineService(replies: Array(repeating: .init(content: part), count: 20),
+                                           fallback: .init(content: Self.talkAnswer))
+        let prompt = try MeetingSummaryPrompt.load()
+        let summarizer = MeetingSummarizer(engine: engine, prompt: prompt, chunkCharacters: 300)
+        let segments = Self.talk
+        let sections = try await summarizer.summarize(segments: segments, speakers: [], kind: .talk)
+        let talk = prompt.prompts(for: .talk)
+        let systems = engine.requests.compactMap { $0.turns.first?.content }
+        let maps = systems.filter { $0.hasPrefix(talk.mapSystem) }.count
+        #expect(maps > 1)
+        #expect(systems.allSatisfy { $0.hasPrefix(talk.mapSystem) || $0.hasPrefix(talk.reduceSystem) })
+        // The reduce step reads the parts in the talk shape.
+        let reduceInput = try #require(engine.requests.last?.turns.last?.content)
+        #expect(reduceInput.contains("\"keyIdeas\"") && !reduceInput.contains("actionItems"))
+        #expect(sections.kind == .talk)
+    }
+
+    // MARK: The switcher
+
+    @MainActor struct Harness {
+        let container: ModelContainer
+        let writer: InMemoryMeetingNoteWriter
+        let summaries: MeetingSummaries
+        let engine: ScriptedEngineService
+        var context: ModelContext { container.mainContext }
+
+        func record(_ id: UUID) -> NoteRecording? {
+            try? context.fetch(FetchDescriptor<Note>(predicate: #Predicate { $0.id == id })).first?.recording
+        }
+    }
+
+    static let meetingAnswer = #"{"whatHappened": "They talked.", "decisions": [], "actionItems": [{"text": "Send the menu", "owner": "Speaker 1", "due": "Friday"}]}"#
+
+    func harness(replies: [ScriptedEngineService.Reply]) throws -> Harness {
+        let container = try AppModelContainer.inMemory()
+        let writer = InMemoryMeetingNoteWriter(context: container.mainContext)
+        let engine = ScriptedEngineService(replies: replies, fallback: .init(content: Self.meetingAnswer))
+        let summaries = MeetingSummaries(engine: engine,
+                                         summarizer: MeetingSummarizer(engine: engine, prompt: try MeetingSummaryPrompt.load()),
+                                         assistant: nil, writer: writer, todos: nil)
+        return Harness(container: container, writer: writer, summaries: summaries, engine: engine)
+    }
+
+    func fileNote(_ h: Harness, segments: [TranscriptSegment]) throws -> UUID {
+        let id = UUID()
+        try h.writer.createNote(id: id, kind: .file, title: "explainer.m4a", createdAt: Self.start)
+        let record = NoteRecording(startedAt: Self.start, sourceFileName: "explainer.m4a")
+        record.segments = segments
+        record.speakers = [.others]
+        record.transcriptionState = .done
+        record.endedAt = Self.start
+        h.context.insert(record)
+        try h.context.fetch(FetchDescriptor<Note>(predicate: #Predicate { $0.id == id })).first?.recording = record
+        try h.context.save()
+        return id
+    }
+
+    /// A note summarized before kinds (both kinds nil) keeps its summary and
+    /// is not detected until someone writes it again.
+    @Test func aSummaryWrittenBeforeKindsIsKeptAndNotDetected() async throws {
+        let h = try harness(replies: [.init(content: Self.talkAnswer)])
+        let id = try fileNote(h, segments: Self.talk)
+        let old = MeetingSections(summary: ["An older summary."], actionItems: [MeetingActionItem(text: "Read the paper")])
+        try h.writer.replaceMeetingSections(old, in: id)
+        h.record(id)?.summaryState = .written
+        try h.context.save()
+        #expect(h.summaries.resumePending().isEmpty)
+        h.summaries.summarize(id)
+        await h.summaries.waitUntilIdle()
+        #expect(h.summaries.detection(for: id) == nil)
+        #expect(h.summaries.kind(for: id) == .meeting)
+        #expect(h.record(id)?.detectedKind == nil && h.record(id)?.chosenKind == nil)
+        #expect(h.writer.body(of: id).sections == old)
+        #expect(h.engine.requests.isEmpty)
+        // Re-summarizing it detects and writes the new shape.
+        h.summaries.requestRedo(id)
+        h.summaries.confirmRedo()
+        await h.summaries.waitUntilIdle()
+        #expect(h.record(id)?.detectedKind == .talk)
+        #expect(h.writer.body(of: id).sections?.kind == .talk)
+    }
+
+    @Test func theDetectedKindIsUsedAndStored() async throws {
+        let h = try harness(replies: [.init(content: Self.talkAnswer)])
+        let id = try fileNote(h, segments: Self.talk)
+        // Not detected until a summary is written.
+        #expect(h.summaries.detection(for: id) == nil)
+        h.summaries.summarize(id)
+        await h.summaries.waitUntilIdle()
+        #expect(h.summaries.status(for: id) == .written)
+        #expect(h.summaries.detection(for: id)?.kind == .talk)
+        #expect(h.summaries.kind(for: id) == .talk)
+        #expect(h.record(id)?.detectedKind == .talk)
+        #expect(h.record(id)?.chosenKind == nil)
+        #expect(h.writer.body(of: id).sections?.kind == .talk)
+        #expect(h.writer.actionItems(in: id).isEmpty)
+    }
+
+    @Test func switchingKindsRewritesAndThePickPersists() async throws {
+        let h = try harness(replies: [.init(content: Self.talkAnswer), .init(content: Self.meetingAnswer),
+                                      .init(content: Self.talkAnswer)])
+        let id = try fileNote(h, segments: Self.talk)
+        h.summaries.summarize(id)
+        await h.summaries.waitUntilIdle()
+
+        h.summaries.setKind(.meeting, for: id)
+        await h.summaries.waitUntilIdle()
+        #expect(h.summaries.kind(for: id) == .meeting)
+        #expect(h.writer.body(of: id).sections?.kind == .meeting)
+        #expect(h.writer.actionItems(in: id).map(\.item.due) == ["Friday"])
+        let meetingSystem = try MeetingSummaryPrompt.load().prompts(for: .meeting).system
+        #expect(h.engine.requests.last?.turns.first?.content?.hasPrefix(meetingSystem) == true)
+
+        // A fresh read of the store keeps the pick.
+        let reread = try ModelContext(h.container).fetch(FetchDescriptor<NoteRecording>())
+        #expect(reread.first?.chosenKind == .meeting)
+        #expect(reread.first?.detectedKind == .talk)
+
+        // Picking the detected kind again follows detection.
+        h.summaries.setKind(.talk, for: id)
+        await h.summaries.waitUntilIdle()
+        #expect(h.record(id)?.chosenKind == nil)
+        #expect(h.writer.body(of: id).sections?.kind == .talk)
+        #expect(h.engine.requests.count == 3)
+    }
+
+    @Test func switchingWhileWritingRewritesAfterwards() async throws {
+        let h = try harness(replies: [.init(content: Self.talkAnswer, delay: .milliseconds(50)),
+                                      .init(content: Self.meetingAnswer)])
+        let id = try fileNote(h, segments: Self.talk)
+        h.summaries.summarize(id)
+        for _ in 0..<200 {
+            if case .writing = h.summaries.status(for: id) { break }
+            await Task.yield()
+        }
+        h.summaries.setKind(.meeting, for: id)
+        await h.summaries.waitUntilIdle()
+        #expect(h.writer.body(of: id).sections?.kind == .meeting)
+        #expect(h.engine.requests.count == 2)
+    }
+
+    // MARK: Blocks per kind
+
+    @Test func aTalkWritesOverviewIdeasTakeawayAndPlayableQuotes() throws {
+        let segment = UUID()
+        let sections = MeetingSections(kind: .talk, overview: "The point.", keyIdeas: ["One.", "Two."],
+                                       takeaway: "Remember this.",
+                                       quotes: [MeetingQuote(text: "A line.", time: 192, segmentID: segment)])
+        let blocks = MeetingBlocks.blocks(for: sections)
+        #expect(blocks.map(\.text) == ["Overview\u{2060}", "The point.", "Key ideas", "One.", "Two.", "Takeaway",
+                                       "Remember this.", "Quotes", "\u{201C}A line.\u{201D}", "", "\u{2060}"])
+        #expect(blocks[9] == .transcriptAnchor(segmentID: segment))
+        #expect(MeetingBlocks.actionItems(in: blocks).isEmpty)
+        // Without the end line the range still covers every generated block, and stops at the person's own.
+        let typed = Array(blocks.dropLast()) + [.paragraph(runs: [TextRun("Mine.")]), .bullet(runs: [TextRun("Mine too")], indent: 0)]
+        #expect(MeetingBlocks.sectionRange(in: typed) == 0..<10)
+        #expect(MeetingBlocks.personalNotes(in: typed) == "Mine.\nMine too")
+    }
+
+    @Test func aMeetingAndAMemoWriteTheirTasksWithOwnersAndDates() {
+        let meeting = MeetingSections(kind: .meeting, overview: "Moved the launch.", decisions: ["Launch on the 17th."],
+                                      actionItems: [MeetingActionItem(text: "Fix pricing", owner: "Sam", due: "Friday"),
+                                                    MeetingActionItem(text: "Hold press", due: "next week"),
+                                                    MeetingActionItem(text: "Book room")])
+        let blocks = MeetingBlocks.blocks(for: meeting)
+        #expect(blocks.map(\.text) == ["What happened\u{2060}", "Moved the launch.", "Decisions", "Launch on the 17th.",
+                                       "Action items", "Fix pricing · Sam · due Friday", "Hold press · due next week",
+                                       "Book room", "\u{2060}"])
+        #expect(MeetingBlocks.actionItems(in: blocks).map(\.item) == meeting.actionItems)
+
+        let memo = MeetingSections(kind: .memo, summary: ["Errands."], actionItems: [MeetingActionItem(text: "Buy dog food")])
+        let memoBlocks = MeetingBlocks.blocks(for: memo)
+        #expect(memoBlocks.map(\.text) == ["Summary\u{2060}", "Errands.", "To-dos", "Buy dog food", "\u{2060}"])
+        #expect(MeetingBlocks.actionItems(in: memoBlocks).map(\.item) == memo.actionItems)
+
+        // Another kind replaces the range written before.
+        let replaced = MeetingBlocks.replacingSections(in: [.heading(level: .title, runs: [TextRun("T")])] + blocks,
+                                                       with: memo)
+        #expect(replaced.map(\.text) == ["T"] + memoBlocks.map(\.text))
+    }
+
+    // MARK: Speakers
+
+    @Test func aSoloFileShowsOneNamedSpeaker() {
+        let record = NoteRecording(sourceFileName: "explainer.m4a")
+        record.speakers = [.others]
+        #expect(record.speakers.map(\.name) == ["Speaker 1"])
+        // Diarized files number from 1, and a voice left unlabelled comes after.
+        record.speakers = [SpeakerInfo(id: "speaker-0", name: "Speaker 2", colorIndex: 1),
+                           SpeakerInfo(id: "speaker-1", name: "Speaker 3", colorIndex: 2), .others]
+        #expect(record.speakers.map(\.name) == ["Speaker 1", "Speaker 2", "Speaker 3"])
+        // Names the person gave stay.
+        record.speakers = [SpeakerInfo(id: "speaker-0", name: "Priya", colorIndex: 1),
+                           SpeakerInfo(id: "speaker-1", name: "Speaker 3", colorIndex: 2)]
+        #expect(record.speakers.map(\.name) == ["Priya", "Speaker 3"])
+        // A meeting keeps "You" and "Others".
+        let meeting = NoteRecording()
+        meeting.speakers = [.you, .others]
+        #expect(meeting.speakers.map(\.name) == ["You", "Others"])
+    }
+
+    @Test func aRenameReachesTheWrittenSummaryButNotQuotesOrTheirWords() {
+        let blocks = [NoteDocument.Block.heading(level: .title, runs: [TextRun("Sync")])]
+            + MeetingBlocks.blocks(for: MeetingSections(
+                kind: .meeting, overview: "Speaker 1 raised pricing; Speaker 10 agreed.",
+                decisions: ["Speaker 1 owns pricing."],
+                actionItems: [MeetingActionItem(text: "Fix pricing", owner: "Speaker 1")]))
+            + [.paragraph(runs: [TextRun("My note about Speaker 1.")])]
+        let renamed = MeetingBlocks.renamingSpeaker(in: blocks, from: "Speaker 1", to: "Sam")
+        #expect(renamed.map(\.text) == ["Sync", "What happened\u{2060}", "Sam raised pricing; Speaker 10 agreed.",
+                                        "Decisions", "Sam owns pricing.", "Action items", "Fix pricing · Sam",
+                                        "\u{2060}", "My note about Speaker 1."])
+        let talk = MeetingBlocks.blocks(for: MeetingSections(kind: .talk, overview: "Speaker 1 argues.", keyIdeas: ["x"],
+                                                             quotes: [MeetingQuote(text: "Speaker 1 here.", time: 0,
+                                                                                   segmentID: UUID())]))
+        #expect(MeetingBlocks.renamingSpeaker(in: talk, from: "Speaker 1", to: "Dr Lee").map(\.text).contains("\u{201C}Speaker 1 here.\u{201D}"))
+        #expect(MeetingBlocks.renamingSpeaker(in: talk, from: "Speaker 1", to: "Dr Lee").map(\.text).contains("Dr Lee argues."))
+    }
+
+    @Test func renamingInAFinishedNoteUpdatesItsSummary() async throws {
+        let container = try AppModelContainer.inMemory()
+        let notes = NoteStore(container: container, attachments: .temporary(), speech: FakeSpeechService())
+        let session = MeetingSession(speech: FakeSpeechService(), writer: notes)
+        let id = UUID()
+        try notes.createNote(id: id, kind: .file, title: "explainer.m4a", createdAt: Self.start)
+        let record = NoteRecording(startedAt: Self.start, sourceFileName: "explainer.m4a")
+        record.segments = Self.talk
+        record.speakers = [.others]
+        record.transcriptionState = .done
+        container.mainContext.insert(record)
+        try notes.note(id: id)?.recording = record
+        try container.mainContext.save()
+        try notes.replaceMeetingSections(MeetingSections(kind: .talk, overview: "Speaker 1 explains sleep.",
+                                                         keyIdeas: ["Speaker 1 cites a study."]), in: id)
+
+        let transcript = try #require(session.transcript(for: id))
+        #expect(transcript.speaker(for: Self.talk[0]).name == "Speaker 1")
+        transcript.rename(speakerID: SpeakerInfo.othersID, to: "Dr Lee")
+        let note = try #require(try notes.note(id: id))
+        let texts = notes.document(of: note).blocks.map(\.text)
+        #expect(texts.contains("Dr Lee explains sleep."))
+        #expect(texts.contains("Dr Lee cites a study."))
+        #expect(record.speakers.map(\.name) == ["Dr Lee"])
+    }
+
+    // MARK: Schema
+
+    /// A store written by the V3 app opens with V4: notes and recordings
+    /// kept, with no kind yet.
+    // MARK: Older JSON and the UI harness
+
+    @Test func sectionsWrittenBeforeKindsStillDecode() throws {
+        let json = #"{"summary": ["We met."], "decisions": ["Ship Thursday"], "actionItems": [{"text": "Send screenshots", "owner": "Ana"}]}"#
+        let sections = try JSONDecoder().decode(MeetingSections.self, from: Data(json.utf8))
+        #expect(sections == MeetingSections(summary: ["We met."], decisions: ["Ship Thursday"],
+                                            actionItems: [MeetingActionItem(text: "Send screenshots", owner: "Ana")]))
+        let round = try JSONDecoder().decode(MeetingSections.self, from: JSONEncoder().encode(sections))
+        #expect(round == sections)
+    }
+
+    static let harnessFixture = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "Fixtures/UIHarness/default")
+
+    /// The UI harness's default chat.json answers both fixture recordings in
+    /// their detected kind's shape, so Summarise works in the harness.
+    @Test func theHarnessSummarisesItsRecordingsInTheirKind() async throws {
+        let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: Self.harnessFixture))
+        let services = harness.services
+        let notes = try services.notes.context.fetch(FetchDescriptor<Note>()).filter { $0.recording != nil }
+        let meeting = try #require(notes.first { $0.kind == .meeting })
+        let talk = try #require(notes.first { $0.kind == .file })
+        #expect(services.summaries.detection(for: meeting.id) == nil)
+        #expect(services.summaries.detection(for: talk.id) == nil)
+        services.summaries.summarize(talk.id)
+        await services.summaries.waitUntilIdle()
+        // The seeded meeting summary is written, so it is redone.
+        services.summaries.requestRedo(meeting.id)
+        services.summaries.confirmRedo()
+        await services.summaries.waitUntilIdle()
+        #expect(meeting.recording?.summaryState == .written)
+        #expect(talk.recording?.summaryState == .written)
+        #expect(services.summaries.detection(for: meeting.id)?.kind == .meeting)
+        #expect(services.summaries.detection(for: talk.id)?.kind == .talk)
+        let talkText = services.notes.document(of: talk).blocks.map(\.text)
+        #expect(talkText.contains("Overview\u{2060}") && talkText.contains("Quotes"))
+        #expect(!talkText.contains("Action items"))
+        let meetingText = services.notes.document(of: meeting).blocks.map(\.text)
+        #expect(meetingText.contains("What happened\u{2060}") && meetingText.contains("Action items"))
+    }
+}

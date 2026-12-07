@@ -131,10 +131,13 @@ import Testing
 
     @Test func aStoppedMeetingsSummaryIsInTheNoteBody() async throws {
         let speech = FakeSpeechService()
+        // Two voices on a call: a meeting.
         let segment = TranscriptSegment(track: .microphone, start: 0, end: 3, speakerID: SpeakerInfo.youID,
                                         text: "Let's group the list by day.", isFinal: true)
+        let reply = TranscriptSegment(track: .call, start: 3, end: 6, speakerID: "spk2", text: "Agreed.", isFinal: true)
         speech.setMeetingScript(FakeSpeechService.MeetingScript(
-            live: [.segment(segment)], result: TranscriptResult(segments: [segment], speakers: [.you], duration: 3)))
+            live: [.segment(segment), .segment(reply)],
+            result: TranscriptResult(segments: [segment, reply], speakers: [.you], duration: 6)))
         let engine = ScriptedEngineService(fallback: .init(content: MeetingSummaryTests.good))
         let services = AppServices(engine: engine, settings: AppSettings(store: InMemorySettingsStore()),
                                    permissions: FakePermissionBroker(),
@@ -147,7 +150,7 @@ import Testing
         let note = try #require(try services.notes.note(id: id))
         // Read back from the stored body, as after a relaunch.
         let stored = NoteDocument.decode(note.bodyJSON)
-        #expect(stored.blocks.contains(.heading(level: .heading, runs: [TextRun("Summary\u{2060}")])))
+        #expect(stored.blocks.contains(.heading(level: .heading, runs: [TextRun("What happened\u{2060}")])))
         #expect(services.summaries.uncheckedActionItemCount(for: id) == 2)
     }
 

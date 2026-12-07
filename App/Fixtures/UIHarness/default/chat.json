@@ -3,8 +3,16 @@
   "chunkCharacters": 4,
   "rules": [
     {
+      "match": "Thanks everyone for coming",
+      "tokenDelayMs": 20,
+      "chunkCharacters": 24,
+      "reply": "{\"overview\": \"A short talk on running language models on an ordinary laptop: a four billion parameter model now answers in under a second on a sixteen gigabyte Mac, and memory, not compute, sets the limit.\", \"keyIdeas\": [\"Memory is the limit: every token reads the weights.\", \"Four-bit quantization cuts memory to about a quarter and keeps quality.\", \"Mixture-of-experts models run a few experts per token and stream the rest from the SSD.\", \"A small cache of hot experts came within ten percent of keeping everything in memory.\"], \"takeaway\": \"Measure memory first, then pick the smallest model that does the job well.\", \"quotes\": [{\"text\": \"The main limit is not compute.\", \"at\": \"00:21\"}, {\"text\": \"Measure memory first, then pick the smallest model that does the job well.\", \"at\": \"01:28\"}]}"
+    },
+    {
       "match": "[00:00]",
-      "reply": "{\"summary\": [\"The talk covered how small models run on a laptop.\", \"Memory, not compute, is the main limit.\"], \"decisions\": [], \"actionItems\": [{\"text\": \"Share the slides\", \"owner\": \"Dana\"}]}"
+      "tokenDelayMs": 20,
+      "chunkCharacters": 24,
+      "reply": "{\"whatHappened\": \"Priya ran through the launch date, the onboarding copy and support cover. Leo said engineering is ready; Ana still needs final onboarding screenshots and raised that the second screen hides the download size.\", \"decisions\": [\"Launch Thursday at ten.\", \"Show the download size on the onboarding button.\"], \"actionItems\": [{\"text\": \"Send the onboarding screenshots once the build is signed\", \"owner\": \"Leo\", \"due\": \"today\"}, {\"text\": \"Add the download size to the onboarding button\", \"owner\": \"Leo\", \"due\": \"before Thursday\"}, {\"text\": \"Cover support Monday and Tuesday\", \"owner\": \"Ana\", \"due\": null}]}"
     },
     {
       "match": "hello",

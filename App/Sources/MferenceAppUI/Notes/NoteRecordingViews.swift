@@ -2,17 +2,20 @@ import MferenceAppCore
 import MferenceDesign
 import SwiftUI
 
-/// The finished meeting or transcribed file around its note (board 5):
-/// the player, the date / length / speaker chips, one slim line for the
-/// summary ("Summary written by Quick on this Mac · Redo", its progress, or
-/// its failure with Retry) with Add to To-dos above the note, and the
-/// transcript below it. The note's own Summary heading is the only
-/// "Summary" label. N3's views over N4's MeetingSession and MeetingSummaries.
+/// The finished meeting or transcribed file around its note (boards 4-5):
+/// the player, the date / length / speaker chips (click one to rename the
+/// speaker), "Summarised as" with the kind switcher and the Summary /
+/// Transcript toggle, and one slim line for the summary ("Summary written
+/// by Quick on this Mac · Redo", its progress, or its failure with Retry)
+/// with Add to To-dos. The summary is the note's body; the Transcript tab
+/// shows the whole transcript instead. N3's views over N4's MeetingSession
+/// and MeetingSummaries.
 struct NoteRecordingHeader: View {
     let model: NotesModel
     let note: Note
     let transcript: TranscriptModel
     let player: RecordingPlayerModel
+    @Binding var tab: NoteRecordingTab
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -24,14 +27,48 @@ struct NoteRecordingHeader: View {
             VStack(alignment: .leading, spacing: MFSpacing.s) {
                 if let recording = note.recording {
                     RecordingChips(startedAt: recording.startedAt, duration: recording.duration, transcript: transcript,
-                                   locale: model.locale, timeZone: model.calendar.timeZone)
+                                   locale: model.locale, timeZone: model.calendar.timeZone,
+                                   canRename: model.showsSummaryActions(for: note))
                 }
+                kindRow
                 if let summaries = model.summaries {
                     summaryLine(summaries)
                 }
             }
             .padding(.horizontal, NoteEditorMetrics.horizontalInset)
             .padding(.top, MFSpacing.m)
+        }
+    }
+
+    /// "Summarised as" and the switcher (when summaries run in this build), then Summary | Transcript.
+    private var kindRow: some View {
+        HStack(spacing: MFSpacing.s) {
+            if let summaries = model.summaries, Self.showsSwitcher(detection: summaries.detection(for: note.id),
+                                                                   summaryState: note.recording?.summaryState) {
+                SummaryKindSwitcher(selected: summaries.kind(for: note.id), detection: summaries.detection(for: note.id),
+                                    isEnabled: Self.canSwitch(summaries.status(for: note.id))
+                                        && model.showsSummaryActions(for: note)) { kind in
+                    model.editor.saveNow(force: true)
+                    summaries.setKind(kind, for: note.id)
+                    tab = .summary
+                }
+            }
+            Spacer(minLength: MFSpacing.s)
+            NoteRecordingTabPicker(tab: $tab)
+        }
+    }
+
+    /// The switcher shows once a summary was written or its kind detected;
+    /// a summary written before kinds shows it with nothing marked detected.
+    static func showsSwitcher(detection: RecordingKindDetection?, summaryState: RecordingSummaryState?) -> Bool {
+        detection != nil || summaryState == .written
+    }
+
+    /// The switcher waits while a summary is queued or written.
+    static func canSwitch(_ status: MeetingSummaries.Status) -> Bool {
+        switch status {
+        case .none, .written, .failed: true
+        case .queued, .waitingForChat, .writing: false
         }
     }
 
@@ -42,6 +79,15 @@ struct NoteRecordingHeader: View {
         let count = summaries.uncheckedActionItemCount(for: note.id)
         let added = summaries.todosAdded(for: note.id)
         let showsTodos = actions && (count > 0 || added)
+        let noTasks = state.flatMap { state -> String? in
+            if case .written = state { return SummaryKindCopy.noTasksLine(summaries.kind(for: note.id)) }
+            return nil
+        }
+        if let noTasks {
+            Text(noTasks)
+                .font(MFFont.caption)
+                .foregroundStyle(MFColor.tertiary)
+        }
         if state != nil || showsTodos {
             HStack(alignment: .firstTextBaseline, spacing: MFSpacing.compact) {
                 switch state {
@@ -92,27 +138,5 @@ struct NoteRecordingHeader: View {
     static func writtenLine(_ label: String) -> String {
         guard let first = label.first else { return "Summary" }
         return "Summary " + first.lowercased() + label.dropFirst()
-    }
-}
-
-/// The transcript under the note (board 5), with its own scroll.
-struct NoteRecordingFooter: View {
-    let transcript: TranscriptModel
-    let player: RecordingPlayerModel
-
-    /// The lines' own height, measured: the footer is as tall as its lines
-    /// up to the cap, then it scrolls ("Show all").
-    @State private var contentHeight: CGFloat = 0
-
-    var body: some View {
-        ScrollView {
-            TranscriptSection(transcript: transcript, player: player)
-                .padding(.horizontal, NoteEditorMetrics.horizontalInset)
-                .padding(.vertical, MFSpacing.m)
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { contentHeight = $0 }
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(height: min(contentHeight, NotesMetrics.transcriptMaxHeight))
-        .background(MFColor.surface)
     }
 }

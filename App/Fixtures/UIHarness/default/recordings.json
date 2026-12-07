@@ -116,10 +116,8 @@
         }
       ],
       "summary": {
-        "summary": [
-          "The launch is set for Thursday at 10:00; engineering is ready.",
-          "Onboarding will show the model download size on its button."
-        ],
+        "kind": "meeting",
+        "overview": "Priya went through the launch date, the onboarding copy and support cover. Engineering is ready for Thursday; Ana asked for the download size on the second onboarding screen.",
         "decisions": [
           "Launch Thursday at 10:00.",
           "Show the download size on the onboarding button."

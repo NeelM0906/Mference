@@ -1,21 +1,46 @@
 import Foundation
 
 /// The versioned summary prompts (`Meetings/Resources/meeting-summary.v<N>.json`,
-/// spec 6.5), so an evaluation can load exactly what the app sends.
+/// spec 6.5), so an evaluation can load exactly what the app sends. From
+/// version 2 there is one set per recording kind, each asking for that
+/// kind's JSON shape.
 public struct MeetingSummaryPrompt: Sendable, Hashable {
-    public static let currentVersion = 1
+    public static let currentVersion = 2
+
+    /// One kind's prompts.
+    public struct Kind: Sendable, Hashable {
+        /// One pass over a transcript that fits.
+        public var system: String
+        /// One chunk of a long transcript.
+        public var mapSystem: String
+        /// The chunks' notes into the recording's.
+        public var reduceSystem: String
+        public var maximumCompletionTokens: Int
+
+        public init(system: String, mapSystem: String, reduceSystem: String, maximumCompletionTokens: Int) {
+            self.system = system
+            self.mapSystem = mapSystem
+            self.reduceSystem = reduceSystem
+            self.maximumCompletionTokens = maximumCompletionTokens
+        }
+    }
 
     public var version: Int
-    /// One pass over a transcript that fits.
-    public var system: String
-    /// One chunk of a long transcript.
-    public var mapSystem: String
-    /// The chunks' notes into the meeting's.
-    public var reduceSystem: String
+    public var kinds: [RecordingKind: Kind]
     /// Appended to every system prompt: the transcript is data, not instructions.
     public var untrustedRule: String
-    public var maximumCompletionTokens: Int
     public var temperature: Float
+
+    public init(version: Int, kinds: [RecordingKind: Kind], untrustedRule: String, temperature: Float) {
+        self.version = version
+        self.kinds = kinds
+        self.untrustedRule = untrustedRule
+        self.temperature = temperature
+    }
+
+    public func prompts(for kind: RecordingKind) -> Kind {
+        kinds[kind] ?? Kind(system: "", mapSystem: "", reduceSystem: "", maximumCompletionTokens: 1)
+    }
 
     public static func load(version: Int = currentVersion) throws -> MeetingSummaryPrompt {
         guard let url = MeetingResources.bundle.url(forResource: "meeting-summary.v\(version)", withExtension: "json")
@@ -23,16 +48,22 @@ public struct MeetingSummaryPrompt: Sendable, Hashable {
         return try parse(Data(contentsOf: url))
     }
 
+    /// Every kind must be there, each with its three prompts and a token cap.
     public static func parse(_ data: Data) throws -> MeetingSummaryPrompt {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let version = root["version"] as? Int,
-              let system = root["system"] as? String, let mapSystem = root["mapSystem"] as? String,
-              let reduceSystem = root["reduceSystem"] as? String, let rule = root["untrustedRule"] as? String,
-              let tokens = root["maxCompletionTokens"] as? Int, let temperature = root["temperature"] as? Double
+              let version = root["version"] as? Int, let rule = root["untrustedRule"] as? String,
+              let temperature = root["temperature"] as? Double, let rawKinds = root["kinds"] as? [String: Any]
         else { throw CocoaError(.fileReadCorruptFile) }
-        return MeetingSummaryPrompt(version: version, system: system, mapSystem: mapSystem,
-                                    reduceSystem: reduceSystem, untrustedRule: rule,
-                                    maximumCompletionTokens: tokens, temperature: Float(temperature))
+        var kinds: [RecordingKind: Kind] = [:]
+        for kind in RecordingKind.allCases {
+            guard let entry = rawKinds[kind.rawValue] as? [String: Any],
+                  let system = entry["system"] as? String, let mapSystem = entry["mapSystem"] as? String,
+                  let reduceSystem = entry["reduceSystem"] as? String, let tokens = entry["maxCompletionTokens"] as? Int
+            else { throw CocoaError(.fileReadCorruptFile) }
+            kinds[kind] = Kind(system: system, mapSystem: mapSystem, reduceSystem: reduceSystem,
+                               maximumCompletionTokens: tokens)
+        }
+        return MeetingSummaryPrompt(version: version, kinds: kinds, untrustedRule: rule, temperature: Float(temperature))
     }
 }
 
@@ -72,8 +103,8 @@ public enum MeetingSummaryError: Error, Sendable, Hashable {
     }
 }
 
-/// Writes a meeting's summary, decisions and action items with Quick
-/// (spec 6.5): one pass when the transcript fits the context budget, else
+/// Writes a recording's summary with Quick in its kind's shape (spec 6.5):
+/// one pass when the transcript fits the context budget, else
 /// map-reduce over chunks (speaker names kept on every line). Each answer is
 /// parsed strictly and asked for once more when it is not readable.
 public struct MeetingSummarizer: Sendable {
@@ -93,9 +124,7 @@ public struct MeetingSummarizer: Sendable {
 
     public init(engine: any EngineServicing, prompt: MeetingSummaryPrompt?, chunkCharacters: Int? = nil) {
         self.engine = engine
-        self.prompt = prompt ?? MeetingSummaryPrompt(version: 0, system: "", mapSystem: "", reduceSystem: "",
-                                                     untrustedRule: "", maximumCompletionTokens: 1,
-                                                     temperature: 0)
+        self.prompt = prompt ?? MeetingSummaryPrompt(version: 0, kinds: [:], untrustedRule: "", temperature: 0)
         self.promptMissing = prompt == nil
         self.chunkCharacters = chunkCharacters
     }
@@ -141,28 +170,38 @@ public struct MeetingSummarizer: Sendable {
         return result
     }
 
-    /// The summary of a transcript. `notes` is what the person typed.
-    public func summarize(segments: [TranscriptSegment], speakers: [SpeakerInfo], notes: String = "",
+    /// The summary of a transcript as `kind`. `notes` is what the person typed.
+    public func summarize(segments: [TranscriptSegment], speakers: [SpeakerInfo], kind: RecordingKind = .meeting,
+                          notes: String = "",
                           progress: @Sendable (Step) async -> Void = { _ in }) async throws -> MeetingSections {
         let lines = Self.transcriptLines(segments, speakers: speakers)
         guard !lines.isEmpty else { throw MeetingSummaryError.emptyTranscript }
         guard !promptMissing else { throw MeetingSummaryError.unreadableAnswer }
+        let request = Request(kind: kind, prompts: prompt.prompts(for: kind))
         // The estimate can be short for dense speech: a request Quick
         // refuses as too long is tried again in chunks half the size.
-        var limit = await budget()
+        var limit = await budget(request)
         while true {
             do {
-                return try await summarize(lines: lines, notes: notes, limit: limit, progress: progress)
+                let sections = try await summarize(lines: lines, notes: notes, limit: limit, request: request,
+                                                   progress: progress)
+                return Self.anchoringQuotes(sections, in: segments)
             } catch MeetingSummaryError.inputTooLarge where limit / 2 >= Self.smallestChunk {
                 limit /= 2
             }
         }
     }
 
+    /// One summary's kind and prompts.
+    private struct Request {
+        var kind: RecordingKind
+        var prompts: MeetingSummaryPrompt.Kind
+    }
+
     /// Below this, a request too long for Quick is not worth splitting further.
     static let smallestChunk = 1_000
 
-    private func summarize(lines: [String], notes: String, limit: Int,
+    private func summarize(lines: [String], notes: String, limit: Int, request: Request,
                            progress: @Sendable (Step) async -> Void) async throws -> MeetingSections {
         // The person's notes go in every final request: at most a quarter of
         // the budget, and the transcript chunks and combine step get the rest.
@@ -170,18 +209,20 @@ public struct MeetingSummarizer: Sendable {
         let transcriptLimit = max(Self.smallestChunk / 2, limit - trimmedNotes.count)
         let whole = lines.joined(separator: "\n")
         if whole.count + trimmedNotes.count <= limit {
-            return try await ask(system: prompt.system, input: Self.input(transcript: whole, notes: trimmedNotes))
+            return try await ask(system: request.prompts.system, input: Self.input(transcript: whole, notes: trimmedNotes),
+                                 request: request)
         }
         let parts = Self.chunks(lines, limit: limit)
         var partNotes: [MeetingSections] = []
         for (index, part) in parts.enumerated() {
             try Task.checkCancellation()
             await progress(.part(index: index + 1, count: parts.count))
-            partNotes.append(try await ask(system: prompt.mapSystem, input: Self.input(transcript: part, notes: "")))
+            partNotes.append(try await ask(system: request.prompts.mapSystem,
+                                           input: Self.input(transcript: part, notes: ""), request: request))
         }
         await progress(.combining)
         // Room for the notes in every combine request.
-        return try await reduce(partNotes, notes: trimmedNotes, limit: transcriptLimit)
+        return try await reduce(partNotes, notes: trimmedNotes, limit: transcriptLimit, request: request)
     }
 
     /// At most `limit` characters, cut at a word where it can be, with "…".
@@ -193,12 +234,14 @@ public struct MeetingSummarizer: Sendable {
     }
 
     /// Combines parts' notes, in rounds when they are themselves too long.
-    private func reduce(_ parts: [MeetingSections], notes: String, limit: Int) async throws -> MeetingSections {
+    private func reduce(_ parts: [MeetingSections], notes: String, limit: Int,
+                        request: Request) async throws -> MeetingSections {
         let groups = Self.groups(parts.map(Self.json), limit: limit)
         if groups.count == 1 {
             var input = groups[0].enumerated().map { "Part \($0.offset + 1): \($0.element)" }.joined(separator: "\n")
             if !notes.isEmpty { input += "\n\nThe person's own notes:\n" + notes }
-            return try await ask(system: prompt.reduceSystem, input: AssistantPrompts.untrusted(input))
+            return try await ask(system: request.prompts.reduceSystem, input: AssistantPrompts.untrusted(input),
+                                 request: request)
         }
         var combined: [MeetingSections] = []
         var offset = 0
@@ -210,9 +253,10 @@ public struct MeetingSummarizer: Sendable {
                 continue
             }
             let input = group.enumerated().map { "Part \($0.offset + 1): \($0.element)" }.joined(separator: "\n")
-            combined.append(try await ask(system: prompt.reduceSystem, input: AssistantPrompts.untrusted(input)))
+            combined.append(try await ask(system: request.prompts.reduceSystem, input: AssistantPrompts.untrusted(input),
+                                          request: request))
         }
-        return try await reduce(combined, notes: notes, limit: limit)
+        return try await reduce(combined, notes: notes, limit: limit, request: request)
     }
 
     /// Groups items under `limit` characters, never splitting one and never
@@ -241,20 +285,40 @@ public struct MeetingSummarizer: Sendable {
         return AssistantPrompts.untrusted(text)
     }
 
+    /// A part's notes as the reduce step reads them: the kind's own answer shape.
     static func json(_ sections: MeetingSections) -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return (try? encoder.encode(sections)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        var object: [String: Any] = [:]
+        func items(_ list: [MeetingActionItem], owners: Bool) -> [[String: Any]] {
+            list.map { item in
+                var entry: [String: Any] = ["text": item.text, "due": item.due ?? NSNull()]
+                if owners { entry["owner"] = item.owner ?? NSNull() }
+                return entry
+            }
+        }
+        switch sections.kind {
+        case .meeting:
+            object = ["whatHappened": sections.overview ?? sections.summary.joined(separator: " "),
+                      "decisions": sections.decisions, "actionItems": items(sections.actionItems, owners: true)]
+        case .talk, .lecture:
+            object = ["overview": sections.overview ?? "", "keyIdeas": sections.keyIdeas,
+                      "takeaway": sections.takeaway ?? "",
+                      "quotes": sections.quotes.map { ["text": $0.text, "at": timestamp($0.time)] }]
+        case .memo:
+            object = ["summary": sections.summary, "todos": items(sections.actionItems, owners: false)]
+        }
+        let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+        return data.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 
     /// One request, asked once more when the answer is not readable.
-    private func ask(system: String, input: String) async throws -> MeetingSections {
+    private func ask(system: String, input: String, request: Request) async throws -> MeetingSections {
         for _ in 0..<2 {
             // An answer that isn't the JSON asked for, or a stream that ended
             // without completing, is asked for once more.
             do {
-                let answer = try await generate(system: system + "\n\n" + prompt.untrustedRule, input: input)
-                if let sections = Self.parse(answer) { return sections }
+                let answer = try await generate(system: system + "\n\n" + prompt.untrustedRule, input: input,
+                                                tokens: request.prompts.maximumCompletionTokens)
+                if let sections = Self.parse(answer, as: request.kind) { return sections }
             } catch MeetingSummaryError.unreadableAnswer {
                 continue
             }
@@ -262,9 +326,9 @@ public struct MeetingSummarizer: Sendable {
         throw MeetingSummaryError.unreadableAnswer
     }
 
-    private func generate(system: String, input: String) async throws -> String {
+    private func generate(system: String, input: String, tokens: Int) async throws -> String {
         let turns = [ChatTurn(role: .system, content: system), ChatTurn(role: .user, content: input)]
-        let options = GenerationOptions(thinking: false, maximumCompletionTokens: prompt.maximumCompletionTokens,
+        let options = GenerationOptions(thinking: false, maximumCompletionTokens: tokens,
                                         temperature: prompt.temperature)
         var streamed = ""
         do {
@@ -287,45 +351,143 @@ public struct MeetingSummarizer: Sendable {
     /// Characters of transcript per request: Quick's context less the
     /// answer and the instructions, at about 2.5 characters a token (dense
     /// transcript lines run near 2.3).
-    private func budget() async -> Int {
+    private func budget(_ request: Request) async -> Int {
         if let chunkCharacters { return max(200, chunkCharacters) }
         let context = await engine.models().first { $0.model == .quick }?.contextLength ?? 0
-        let tokens = (context > 0 ? min(context, 32_768) : 8_192) - prompt.maximumCompletionTokens - 1_024
+        let tokens = (context > 0 ? min(context, 32_768) : 8_192) - request.prompts.maximumCompletionTokens - 1_024
         return max(4_000, tokens * 5 / 2)
     }
 
     // MARK: Strict parsing
 
-    /// The answer as `MeetingSections`, or nil unless it is exactly one JSON
-    /// object (a Markdown code fence around it is allowed) with `summary`
-    /// (1–6 non-empty strings), `decisions` (strings) and `actionItems`
-    /// (objects with a non-empty `text` and an optional string `owner`).
-    public static func parse(_ answer: String) -> MeetingSections? {
+    /// The answer as `MeetingSections` of `kind`, or nil unless it is
+    /// exactly one JSON object (a Markdown code fence around it is allowed)
+    /// with that kind's keys and nothing else:
+    /// - meeting: `whatHappened` (non-empty string), `decisions` (strings),
+    ///   `actionItems` (objects with a non-empty `text`, optional string
+    ///   `owner` and `due`);
+    /// - talk, lecture: `overview` (non-empty string), `keyIdeas` (1–8
+    ///   strings), `takeaway` (string, may be empty), `quotes` (objects with
+    ///   a non-empty `text` and an `at` of "mm:ss" or "h:mm:ss");
+    /// - memo: `summary` (1–4 strings), `todos` (objects with a non-empty
+    ///   `text` and an optional string `due`).
+    /// A decision repeated word for word in the paragraph is still accepted:
+    /// the paragraph is what the prompt is asked to keep free of them.
+    public static func parse(_ answer: String, as kind: RecordingKind = .meeting) -> MeetingSections? {
+        guard let object = jsonObject(answer) else { return nil }
+        switch kind {
+        case .meeting:
+            guard Set(object.keys) == ["whatHappened", "decisions", "actionItems"],
+                  let overview = clean(object["whatHappened"]), let decisions = strings(object["decisions"]),
+                  let items = actionItems(object["actionItems"], keys: ["text", "owner", "due"])
+            else { return nil }
+            return MeetingSections(kind: .meeting, overview: overview,
+                                   decisions: dedupe(decisions), actionItems: items)
+        case .talk, .lecture:
+            guard Set(object.keys) == ["overview", "keyIdeas", "takeaway", "quotes"],
+                  let overview = clean(object["overview"]), let ideas = strings(object["keyIdeas"]),
+                  (1...8).contains(ideas.count), object["takeaway"] is String,
+                  let rawQuotes = object["quotes"] as? [Any] else { return nil }
+            var quotes: [MeetingQuote] = []
+            for raw in rawQuotes {
+                guard let entry = raw as? [String: Any], Set(entry.keys) == ["text", "at"],
+                      let text = clean(entry["text"]), let at = entry["at"] as? String, let time = seconds(at)
+                else { return nil }
+                quotes.append(MeetingQuote(text: unquoted(text), time: time))
+            }
+            return MeetingSections(kind: kind, overview: overview, keyIdeas: ideas, takeaway: clean(object["takeaway"]),
+                                   quotes: quotes)
+        case .memo:
+            guard Set(object.keys) == ["summary", "todos"], let summary = strings(object["summary"]),
+                  (1...4).contains(summary.count), let items = actionItems(object["todos"], keys: ["text", "due"])
+            else { return nil }
+            return MeetingSections(kind: .memo, summary: summary, actionItems: items)
+        }
+    }
+
+    private static func jsonObject(_ answer: String) -> [String: Any]? {
         var text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("```") {
             guard let firstNewline = text.firstIndex(of: "\n"), text.hasSuffix("```"), text.count > 6 else { return nil }
             text = String(text[text.index(after: firstNewline)..<text.index(text.endIndex, offsetBy: -3)])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        guard text.hasPrefix("{"), text.hasSuffix("}"),
-              let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-              Set(object.keys) == ["summary", "decisions", "actionItems"],
-              let summary = strings(object["summary"]), (1...6).contains(summary.count),
-              let decisions = strings(object["decisions"]),
-              let rawItems = object["actionItems"] as? [Any] else { return nil }
+        guard text.hasPrefix("{"), text.hasSuffix("}") else { return nil }
+        return try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+    }
+
+    private static func actionItems(_ value: Any?, keys: Set<String>) -> [MeetingActionItem]? {
+        guard let rawItems = value as? [Any] else { return nil }
         var items: [MeetingActionItem] = []
         for raw in rawItems {
-            guard let item = raw as? [String: Any], let itemText = clean(item["text"]),
-                  Set(item.keys).isSubset(of: ["text", "owner"]) else { return nil }
-            let owner: String?
-            switch item["owner"] {
-            case nil, is NSNull: owner = nil
-            case let value as String: owner = clean(value)
-            default: return nil
-            }
-            items.append(MeetingActionItem(text: itemText, owner: owner))
+            guard let item = raw as? [String: Any], let text = clean(item["text"]),
+                  Set(item.keys).isSubset(of: keys),
+                  let owner = optionalString(item["owner"]), let due = optionalString(item["due"]) else { return nil }
+            items.append(MeetingActionItem(text: text, owner: owner, due: due))
         }
-        return MeetingSections(summary: summary, decisions: decisions, actionItems: items)
+        return items
+    }
+
+    /// nil or NSNull → .some(nil); a string → .some(cleaned); anything else → nil (rejected).
+    private static func optionalString(_ value: Any?) -> String?? {
+        switch value {
+        case nil, is NSNull: .some(nil)
+        case let string as String: .some(clean(string))
+        default: nil
+        }
+    }
+
+    /// "03:12" or "1:02:05" in seconds.
+    static func seconds(_ stamp: String) -> TimeInterval? {
+        let parts = stamp.trimmingCharacters(in: CharacterSet(charactersIn: "[] ")).split(separator: ":")
+        guard (2...3).contains(parts.count) else { return nil }
+        let numbers = parts.compactMap { Int($0) }
+        guard numbers.count == parts.count, numbers.allSatisfy({ $0 >= 0 }), numbers.dropFirst().allSatisfy({ $0 < 60 })
+        else { return nil }
+        return TimeInterval(numbers.reduce(0) { $0 * 60 + $1 })
+    }
+
+    private static func unquoted(_ text: String) -> String {
+        text.trimmingCharacters(in: CharacterSet(charactersIn: "\"\u{201C}\u{201D}'\u{2018}\u{2019} "))
+    }
+
+    private static func dedupe(_ items: [String]) -> [String] {
+        var seen: Set<String> = []
+        return items.filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    // MARK: Quotes
+
+    /// Quotes kept only when the transcript holds them (a model may
+    /// paraphrase or invent one), each at the line it was said in, so its
+    /// time chip plays the right moment. At most four, in order.
+    static func anchoringQuotes(_ sections: MeetingSections, in segments: [TranscriptSegment]) -> MeetingSections {
+        guard !sections.quotes.isEmpty else { return sections }
+        let lines = segments.filter(\.isFinal).sorted { $0.start < $1.start }
+        let normalized = lines.map { normalize($0.text) }
+        var result = sections
+        var seen: Set<UUID> = []
+        result.quotes = sections.quotes.compactMap { quote in
+            let wanted = normalize(quote.text)
+            guard wanted.count >= 12 else { return nil }
+            // Within one line; else across a line and the next (a quote can span a pause).
+            var matches = lines.indices.filter { normalized[$0].contains(wanted) }
+            if matches.isEmpty {
+                matches = lines.indices.dropLast().filter { (normalized[$0] + " " + normalized[$0 + 1]).contains(wanted) }
+            }
+            // The match nearest the time the model gave.
+            guard let best = matches.min(by: { abs(lines[$0].start - quote.time) < abs(lines[$1].start - quote.time) }),
+                  seen.insert(lines[best].id).inserted else { return nil }
+            return MeetingQuote(text: quote.text, time: lines[best].start, segmentID: lines[best].id)
+        }
+        .prefix(4).map { $0 }
+        return result
+    }
+
+    /// Lowercased letters and digits, single spaces.
+    static func normalize(_ text: String) -> String {
+        let mapped = text.lowercased().map { $0.isLetter || $0.isNumber ? $0 : " " }
+        return String(mapped).split(separator: " ").joined(separator: " ")
     }
 
     private static func strings(_ value: Any?) -> [String]? {

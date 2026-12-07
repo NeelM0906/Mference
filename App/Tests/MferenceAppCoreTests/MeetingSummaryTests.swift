@@ -11,7 +11,7 @@ import Testing
 @Suite struct MeetingSummaryTests {
     nonisolated static let start = Date(timeIntervalSince1970: 1_795_082_520) // 2026-11-19 10:02 UTC
     nonisolated static let utc = TimeZone(identifier: "UTC")!
-    nonisolated static let good = #"{"summary": ["Notes uses three panes.", "Dictation inserts text after each pause."], "decisions": ["Group the list by day."], "actionItems": [{"text": "Draw the empty state for Meetings", "owner": "Sam"}, {"text": "Check call-audio permission copy", "owner": null}]}"#
+    nonisolated static let good = #"{"whatHappened": "Notes uses three panes. Dictation inserts text after each pause.", "decisions": ["Group the list by day."], "actionItems": [{"text": "Draw the empty state for Meetings", "owner": "Sam", "due": null}, {"text": "Check call-audio permission copy", "owner": null}]}"#
 
     @MainActor final class TodoSink: MeetingTodoSink {
         var added: [TodoItem] = []
@@ -84,21 +84,21 @@ import Testing
 
     @Test func strictParsingAcceptsOnlyTheAskedShape() {
         let parsed = MeetingSummarizer.parse(Self.good)
-        #expect(parsed?.summary.count == 2)
+        #expect(parsed?.overview == "Notes uses three panes. Dictation inserts text after each pause.")
         #expect(parsed?.decisions == ["Group the list by day."])
         #expect(parsed?.actionItems == [MeetingActionItem(text: "Draw the empty state for Meetings", owner: "Sam"),
                                         MeetingActionItem(text: "Check call-audio permission copy")])
         #expect(MeetingSummarizer.parse("```json\n" + Self.good + "\n```") == parsed)
         let rejected = [
             "Here you go: " + Self.good,
-            #"{"summary": [], "decisions": [], "actionItems": []}"#,
-            #"{"summary": ["a","b","c","d","e","f","g"], "decisions": [], "actionItems": []}"#,
-            #"{"summary": ["a"], "decisions": [], "actionItems": [{"text": ""}]}"#,
-            #"{"summary": ["a"], "decisions": [], "actionItems": [{"text": "x", "owner": 3}]}"#,
-            #"{"summary": ["a"], "decisions": [1], "actionItems": []}"#,
-            #"{"summary": ["a"], "actionItems": []}"#,
-            #"{"summary": ["a"], "decisions": [], "actionItems": [], "extra": 1}"#,
-            #"{"summary": "a", "decisions": [], "actionItems": []}"#,
+            #"{"whatHappened": "", "decisions": [], "actionItems": []}"#,
+            #"{"summary": ["a"], "decisions": [], "actionItems": []}"#,
+            #"{"whatHappened": "a", "decisions": [], "actionItems": [{"text": ""}]}"#,
+            #"{"whatHappened": "a", "decisions": [], "actionItems": [{"text": "x", "owner": 3}]}"#,
+            #"{"whatHappened": "a", "decisions": [1], "actionItems": []}"#,
+            #"{"whatHappened": "a", "actionItems": []}"#,
+            #"{"whatHappened": "a", "decisions": [], "actionItems": [], "extra": 1}"#,
+            #"{"whatHappened": ["a"], "decisions": [], "actionItems": []}"#,
             "not json",
         ]
         for answer in rejected { #expect(MeetingSummarizer.parse(answer) == nil, "\(answer)") }
@@ -107,8 +107,9 @@ import Testing
     @Test func thePromptResourceLoads() throws {
         let prompt = try MeetingSummaryPrompt.load()
         #expect(prompt.version == MeetingSummaryPrompt.currentVersion)
-        #expect(prompt.system.contains("actionItems") && prompt.mapSystem.contains("actionItems")
-            && prompt.reduceSystem.contains("actionItems"))
+        let meeting = prompt.prompts(for: .meeting)
+        #expect(meeting.system.contains("actionItems") && meeting.mapSystem.contains("actionItems")
+            && meeting.reduceSystem.contains("actionItems"))
     }
 
     @Test func transcriptLinesKeepSpeakerNames() {
@@ -190,8 +191,8 @@ import Testing
         #expect(h.summaries.status(for: id) == .written)
         let requests = h.engine.requests
         let prompt = try MeetingSummaryPrompt.load()
-        let maps = requests.filter { $0.turns.first?.content?.hasPrefix(prompt.mapSystem) == true }
-        let reduces = requests.filter { $0.turns.first?.content?.hasPrefix(prompt.reduceSystem) == true }
+        let maps = requests.filter { $0.turns.first?.content?.hasPrefix(prompt.prompts(for: .meeting).mapSystem) == true }
+        let reduces = requests.filter { $0.turns.first?.content?.hasPrefix(prompt.prompts(for: .meeting).reduceSystem) == true }
         #expect(maps.count >= 3)
         #expect(reduces.count >= 1)
         // Every line reached exactly one part, with its speaker's name.
@@ -229,11 +230,14 @@ import Testing
 
     @Test func stoppingAMeetingWritesItsSummary() async throws {
         let h = try harness()
+        // Two voices on a call: detected as a meeting.
         let segment = TranscriptSegment(track: .microphone, start: 0, end: 3, speakerID: SpeakerInfo.youID,
                                         text: "Let's group the list by day.", isFinal: true)
+        let reply = TranscriptSegment(track: .call, start: 3, end: 6, speakerID: "spk2", text: "Agreed, by day.",
+                                      isFinal: true)
         let speech = FakeSpeechService(meeting: FakeSpeechService.MeetingScript(
-            live: [.segment(segment)],
-            result: TranscriptResult(segments: [segment], speakers: [.you], duration: 3)))
+            live: [.segment(segment), .segment(reply)],
+            result: TranscriptResult(segments: [segment, reply], speakers: [.you], duration: 6)))
         let session = MeetingSession(speech: speech, writer: h.writer,
                                      locale: Locale(identifier: "en_GB"), timeZone: Self.utc)
         session.afterMeeting = { [summaries = h.summaries] noteID, summarize in
@@ -257,7 +261,7 @@ import Testing
         // First the single pass (refused), then parts of half the size and their combination.
         #expect(h.engine.requests.count > 2)
         let prompt = try MeetingSummaryPrompt.load()
-        #expect(h.engine.requests.dropFirst().contains { $0.turns.first?.content?.hasPrefix(prompt.mapSystem) == true })
+        #expect(h.engine.requests.dropFirst().contains { $0.turns.first?.content?.hasPrefix(prompt.prompts(for: .meeting).mapSystem) == true })
     }
 
     @Test func aNoteDeletedWhileWaitingIsLeftAlone() async throws {
@@ -323,7 +327,7 @@ import Testing
 
     @Test func aStreamEndingWithoutCompletingIsAskedOnceMore() async throws {
         var cut = ScriptedEngineService.Reply(content: "{")
-        cut.updates = [.prepared(promptTokens: 1), .content("{\"summary\": [")]
+        cut.updates = [.prepared(promptTokens: 1), .content("{\"whatHappened\": \"")]
         let h = try harness(replies: [cut])
         let id = try meeting(h)
         h.summaries.summarize(id)
@@ -438,7 +442,7 @@ import Testing
     // MARK: Redo
 
     @Test func redoRunsOnlyAfterAConfirm() async throws {
-        let other = #"{"summary": ["Something else."], "decisions": [], "actionItems": [{"text": "Call the landlord", "owner": "You"}]}"#
+        let other = #"{"whatHappened": "Something else.", "decisions": [], "actionItems": [{"text": "Call the landlord", "owner": "You"}]}"#
         let h = try harness(replies: [.init(content: Self.good), .init(content: other)])
         let id = try meeting(h)
         h.summaries.summarize(id)
@@ -458,7 +462,7 @@ import Testing
         #expect(h.summaries.redoConfirmation == nil)
         await h.summaries.waitUntilIdle()
         #expect(h.engine.requests.count == 2)
-        #expect(h.writer.body(of: id).sections?.summary == ["Something else."])
+        #expect(h.writer.body(of: id).sections?.overview == "Something else.")
         // New action items can go to To-dos again; the title is not rewritten.
         #expect(!h.summaries.todosAdded(for: id))
         #expect(h.appleModel.requests.count == 1)

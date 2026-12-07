@@ -142,6 +142,23 @@ enum NotesFixtures {
         #expect(rows[5].hasDictation)
     }
 
+    @Test func aSummarisedRecordingSaysItsKindInTheList() throws {
+        let model = try NotesFixtures.model()
+        let rows = model.sections.flatMap(\.items)
+        let meeting = try #require(rows[2].recording)
+        meeting.detectedKind = .talk
+        meeting.duration = 18 * 60
+        rows[2].updatedAt = rows[2].updatedAt.addingTimeInterval(1)
+        #expect(model.preview(of: rows[2]) == "Talk · 18 min")
+        meeting.chosenKind = .meeting
+        #expect(model.preview(of: rows[2]) == "Meeting · 18 min")
+        // A file note keeps its source name after the kind.
+        let file = try #require(rows[3].recording)
+        file.detectedKind = .lecture
+        file.summaryState = .written
+        #expect(model.preview(of: rows[3]) == "Lecture · From interview-dana.m4a · 38 min")
+    }
+
     @Test func newNoteGoesIntoTheOpenFolderAndIsSelected() throws {
         let model = try NotesFixtures.model()
         let ideas = try #require(model.folders.last)

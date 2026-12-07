@@ -135,6 +135,7 @@ public final class NotesModel {
         var title: String
         var duration: TimeInterval?
         var summary: String?
+        var kind: String?
         var deletedAt: Date?
     }
 
@@ -337,7 +338,9 @@ public final class NotesModel {
 
     private func row(_ note: Note) -> (title: String, preview: String) {
         let key = RowKey(updatedAt: note.updatedAt, title: note.title, duration: note.recording?.duration,
-                         summary: note.recording?.summaryStateRawValue, deletedAt: note.deletedAt)
+                         summary: note.recording?.summaryStateRawValue,
+                         kind: note.recording.flatMap { $0.summaryKindRawValue ?? $0.detectedKindRawValue },
+                         deletedAt: note.deletedAt)
         if let cached = rowCache[note.id], cached.key == key { return (cached.title, cached.preview) }
         let value = (store.displayTitle(of: note), computePreview(of: note))
         rowCache[note.id] = (key, value.0, value.1)
@@ -367,9 +370,12 @@ public final class NotesModel {
         let document = store.document(of: note)
         if let recording = note.recording {
             var parts: [String] = []
+            // "Talk · 18 min" once a summary says what the recording is.
+            let kind = recording.summaryState == .written ? (recording.chosenKind ?? recording.detectedKind) : nil
+            if let kind { parts.append(kind.label) }
             if note.kind == .file, let name = recording.sourceFileName { parts.append("From \(name)") }
             if recording.duration >= 60 { parts.append("\(Int(recording.duration / 60)) min") }
-            if note.kind == .meeting, recording.summaryState == .written { parts.append("summary") }
+            if note.kind == .meeting, recording.summaryState == .written, kind == nil { parts.append("summary") }
             if !parts.isEmpty { return parts.joined(separator: " · ") }
         }
         let preview = note.title.isEmpty ? document.lines.dropFirst().first ?? "" : document.previewLine
