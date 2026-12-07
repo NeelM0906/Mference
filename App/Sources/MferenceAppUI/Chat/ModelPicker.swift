@@ -47,7 +47,7 @@ struct ModelPicker: View {
                 }
                 divider
                 HStack(spacing: MFSpacing.s) {
-                    Text("Switching unloads the current model first.")
+                    Text(Self.footnote)
                         .foregroundStyle(MFColor.secondary)
                     Spacer(minLength: 0)
                     Button("Manage models") {
@@ -129,10 +129,18 @@ struct ModelPicker: View {
             .padding(.top, MFSpacing.xs)
     }
 
+    /// Under the list (issue #6).
+    static let footnote = "New chats use the model you picked last."
+
     private func row(_ item: AppModel) -> some View {
         let option = model.option(for: item)
         let availability = option?.availability ?? .notInstalled(reason: "Not installed on this Mac.")
-        return ModelRow(model: item, availability: availability, isSelected: item == model.model) {
+        let unusable: String? = if case .notInstalled(let reason) = availability,
+                                   UnusableInstall.isUnusable(reason) { reason } else { nil }
+        return ModelRow(model: item, availability: availability, isSelected: item == model.model,
+                        sizeBytes: option?.sizeBytes ?? 0,
+                        statusOverride: unusable.map { _ in UnusableInstall.status },
+                        summaryOverride: unusable) {
             model.selectModel(item)
             isOpen = false
         }
@@ -143,6 +151,8 @@ struct ModelRow: View {
     let model: AppModel
     let availability: ModelAvailability
     let isSelected: Bool
+    /// On disk, shown after the detail; 0 hides it.
+    var sizeBytes: UInt64 = 0
     /// Replaces "Not installed" (Apple's row: "Turned off", "Getting ready").
     var statusOverride: String?
     /// Replaces the summary line (Apple's row: why it cannot run).
@@ -167,7 +177,7 @@ struct ModelRow: View {
                         Text(model.name)
                             .font(MFFont.rowTitle)
                             .foregroundStyle(MFColor.ink)
-                        Text(model.detail)
+                        Text(Self.detailLine(model, sizeBytes: sizeBytes))
                             .font(MFFont.chip)
                             .foregroundStyle(model.isPreview ? MFColor.preview : MFColor.tertiary)
                         if isRecommended {
@@ -179,9 +189,9 @@ struct ModelRow: View {
                                 .background(MFColor.accentFillFaint, in: RoundedRectangle(cornerRadius: MFRadius.xs))
                         }
                     }
-                    Text(summaryOverride ?? model.summary)
+                    Text(summaryOverride ?? model.purpose)
                         .font(MFFont.caption)
-                        .foregroundStyle(MFColor.secondary)
+                        .foregroundStyle(statusOverride == UnusableInstall.status ? MFColor.danger : MFColor.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: MFSpacing.s)
@@ -206,7 +216,7 @@ struct ModelRow: View {
         .help(helpText)
         .accessibilityLabel("\(model.name), \(model.detail)\(isRecommended ? ", recommended" : "")")
         .accessibilityValue(statusText)
-        .accessibilityHint(summaryOverride ?? model.summary)
+        .accessibilityHint(summaryOverride ?? model.purpose)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -230,6 +240,12 @@ struct ModelRow: View {
         if case .notInstalled(let reason) = availability { return reason }
         if availability == .loading { return "Loading cannot be interrupted." }
         return model.summary
+    }
+
+    /// "Qwen3.5 4B · default · 2.9 GB": the detail, then the size on disk.
+    static func detailLine(_ model: AppModel, sizeBytes: UInt64) -> String {
+        guard sizeBytes > 0 else { return model.detail }
+        return "\(model.detail) · \(ModelFormat.bytes(Int64(clamping: sizeBytes)))"
     }
 }
 

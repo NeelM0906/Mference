@@ -119,13 +119,40 @@ struct AppleActionCard<Content: View>: View {
     }
 }
 
+/// The words of an empty state: what the screen is for, its one action,
+/// and an optional note under it (board 9).
+struct EmptyStateCopy: Equatable {
+    var systemImage: String
+    var title: String
+    var message: String
+    var actionTitle: String?
+    var note: String?
+}
+
 /// A message for a screen that cannot show its data yet, with one action.
 struct AppleEmptyState: View {
     var systemImage: String
     var title: String
     var message: String
     var actionTitle: String?
+    /// A quiet line under the action, in the approval colours.
+    var note: String?
     var action: (() -> Void)?
+
+    init(systemImage: String, title: String, message: String, actionTitle: String? = nil, note: String? = nil,
+         action: (() -> Void)? = nil) {
+        self.systemImage = systemImage
+        self.title = title
+        self.message = message
+        self.actionTitle = actionTitle
+        self.note = note
+        self.action = action
+    }
+
+    init(_ copy: EmptyStateCopy, action: (() -> Void)? = nil) {
+        self.init(systemImage: copy.systemImage, title: copy.title, message: copy.message,
+                  actionTitle: copy.actionTitle, note: copy.note, action: action)
+    }
 
     var body: some View {
         VStack(spacing: MFSpacing.m) {
@@ -145,6 +172,19 @@ struct AppleEmptyState: View {
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
                     .buttonStyle(.applePrimary)
+                    .padding(.top, MFSpacing.xs)
+            }
+            if let note {
+                Text(note)
+                    .font(MFFont.callout)
+                    .foregroundStyle(MFColor.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+                    .padding(.horizontal, MFSpacing.m)
+                    .padding(.vertical, MFSpacing.s)
+                    .background(RoundedRectangle(cornerRadius: MFRadius.m).fill(MFColor.approvalFill))
+                    .overlay(RoundedRectangle(cornerRadius: MFRadius.m)
+                        .strokeBorder(MFColor.approvalBorder, lineWidth: MFLayout.hairline))
                     .padding(.top, MFSpacing.xs)
             }
         }

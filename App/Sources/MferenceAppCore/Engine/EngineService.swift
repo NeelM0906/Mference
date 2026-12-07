@@ -148,10 +148,19 @@ public actor EngineService: EngineServicing {
                 // Where Settings > Models does not offer it (below its floor,
                 // or too large for this Mac), the memory reason comes first,
                 // not a pointer to a row that is not there.
-                let reason = MemoryFit(physicalMemory: physicalMemory).missingModelReason(model)
-                    ?? catalog.unavailableReason(for: model.modelID).map { unavailableReason($0, for: model) }
-                    ?? notInstalledReason(model)
-                return ModelOption(model: model, availability: .notInstalled(reason: reason))
+                if let reason = MemoryFit(physicalMemory: physicalMemory).missingModelReason(model)
+                    ?? catalog.unavailableReason(for: model.modelID).map({ unavailableReason($0, for: model) }) {
+                    return ModelOption(model: model, availability: .notInstalled(reason: reason))
+                }
+                // A folder of this model the engine skipped without naming
+                // it (a moved install): its reason, and where it is.
+                for skip in catalog.skipped where skip.modelID == nil {
+                    if let reason = UnusableInstall.reason(for: model, location: skip.location, engineReason: skip.reason) {
+                        return ModelOption(model: model, availability: .notInstalled(reason: reason),
+                                           location: skip.location.standardizedFileURL)
+                    }
+                }
+                return ModelOption(model: model, availability: .notInstalled(reason: notInstalledReason(model)))
             }
             if let reason = memoryGateReason(model, physicalMemory: physicalMemory) {
                 return ModelOption(model: model, availability: .notInstalled(reason: reason),

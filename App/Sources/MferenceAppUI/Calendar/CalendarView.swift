@@ -71,19 +71,15 @@ struct CalendarContent: View {
                     if model.mode == .day || model.mode == .week, let proposal = model.proposalsThisWeek.first {
                         ProposalCard(proposal: proposal, model: model)
                     }
-                case .notAsked:
-                    AppleEmptyState(systemImage: "calendar", title: "See your calendar here",
-                                    message: AppPermission.calendar.reason,
-                                    actionTitle: "Show my calendar") { Task { await model.requestAccess() } }
-                case .blocked:
-                    AppleEmptyState(systemImage: "lock", title: "Calendar is turned off for Mference",
-                                    message: "Turn on Mference under System Settings > Privacy & Security > Calendars.",
-                                    actionTitle: "Open System Settings") { Task { await model.openCalendarSettings() } }
-                case .promptNotShown:
-                    AppleEmptyState(systemImage: "exclamationmark.lock", title: "macOS didn't show the Calendar prompt",
-                                    message: "Turn on Mference under Privacy & Security > Calendars, then come back here.",
-                                    actionTitle: "Open System Settings > Calendars") {
-                        Task { await model.openCalendarSettings() }
+                case .notAsked, .blocked, .promptNotShown:
+                    if let copy = Self.emptyState(model.access) {
+                        AppleEmptyState(copy) {
+                            Task {
+                                // Not asked: the reason shows first (PermissionBroker), then macOS asks.
+                                if model.access == .notAsked { await model.requestAccess() }
+                                else { await model.openCalendarSettings() }
+                            }
+                        }
                     }
                 }
                 if let message = model.errorMessage {
@@ -128,6 +124,28 @@ struct CalendarContent: View {
             await weekAsk?.calendarChanged()
         }
         .shellToolbar(id: "calendar.new-event") { NewEventToolbarButton(model: model) }
+    }
+
+    /// Board 9: the screen without Calendar access, one action each. Nothing
+    /// here asks macOS by itself; "Allow Calendar access" shows Mference's
+    /// reason first. Nil once access is granted.
+    static func emptyState(_ access: CalendarWeekModel.Access) -> EmptyStateCopy? {
+        switch access {
+        case .granted: nil
+        case .notAsked:
+            EmptyStateCopy(systemImage: "calendar", title: "Ask about your week",
+                           message: "Let Mference see your calendars and reminders to plan your days, find free time and keep your to-dos. It stays on this Mac.",
+                           actionTitle: "Allow Calendar access")
+        case .blocked:
+            EmptyStateCopy(systemImage: "lock", title: "Calendar is turned off for Mference",
+                           message: "Turn on Mference under System Settings > Privacy & Security > Calendars, then come back here.",
+                           actionTitle: "Open Privacy Settings",
+                           note: "If you said no before, macOS won't ask again.")
+        case .promptNotShown:
+            EmptyStateCopy(systemImage: "exclamationmark.lock", title: "macOS didn't show the Calendar prompt",
+                           message: "Turn on Mference under Privacy & Security > Calendars, then come back here.",
+                           actionTitle: "Open Privacy Settings")
+        }
     }
 
     @ViewBuilder

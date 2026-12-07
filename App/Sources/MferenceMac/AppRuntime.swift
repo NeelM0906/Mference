@@ -41,6 +41,8 @@ final class AppRuntime {
                              tools: web,
                              files: services.find,
                              defaultModel: { [settings = services.settings] in settings.defaultModel },
+                             newChatDefaults: services.settings,
+                             loadTimes: services.settings,
                              imageUnderstanding: services.imageDownloads.map {
                                  ImageUnderstandingDownloads(settings: services.settings, downloads: $0)
                              })

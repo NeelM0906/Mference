@@ -150,6 +150,9 @@ public final class MailInboxModel {
     public func appBecameActive() async {
         if status == .needsFullDiskAccess || status == nil {
             await recheckAccess()
+        } else if status == .notFound {
+            // Back from adding an account in Mail ("Open Mail").
+            await load()
         } else {
             await refreshIfChanged()
         }

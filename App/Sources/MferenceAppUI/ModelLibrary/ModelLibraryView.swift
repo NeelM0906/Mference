@@ -244,7 +244,9 @@ public struct ModelLibraryView: View {
             // Installed, downloading and failed models, plus any model this
             // Mac is offered (L4) but has not downloaded: its Download opens
             // the approval dialog.
-            ForEach(library.entries.filter { $0.state != .notInstalled || $0.isOffered(on: library.machine) }) { entry in
+            ForEach(library.entries.filter {
+                $0.state != .notInstalled || $0.isOffered(on: library.machine) || $0.unusableReason != nil
+            }) { entry in
                 ModelTableRow(entry: entry,
                               canRetry: Self.canRetry(entry, on: library.machine, downloadsAllowed: downloadsAllowed),
                               onDetails: { detailsID = entry.id },
@@ -387,6 +389,14 @@ struct ModelTableRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
+                // An install found on this Mac that cannot be used: why.
+                if let reason = entry.unusableReason {
+                    Text(reason)
+                        .font(MFFont.caption)
+                        .foregroundStyle(MFColor.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Text(entry.sizeBytes.map(ModelFormat.bytes) ?? "—")
@@ -395,7 +405,11 @@ struct ModelTableRow: View {
                 .lineLimit(1)
                 .frame(width: LibraryMetrics.sizeColumn, alignment: .leading)
             HStack {
-                ModelStatusBadge(state: entry.state)
+                if entry.unusableReason != nil, entry.state == .notInstalled {
+                    MFBadge(.custom(UnusableInstall.status, .preview))
+                } else {
+                    ModelStatusBadge(state: entry.state)
+                }
             }
             .frame(width: LibraryMetrics.statusColumn, alignment: .leading)
             Group {
@@ -429,6 +443,17 @@ struct ModelTableRow: View {
                     .help(canRetry ? "Download \(entry.title) again, or cancel it from the menu"
                                    : "Offline mode is on, or the disk needs more free space. Cancel it from the menu.")
                     .accessibilityLabel("Retry downloading \(entry.title)")
+                } else if entry.offersReinstall {
+                    Button("Reinstall…", action: onRetry)
+                        .buttonStyle(.mfSecondary)
+                        .disabled(!canRetry)
+                        .help(canRetry ? "Install \(entry.title) again, after you approve"
+                                       : "Offline mode is on, or the disk needs more free space.")
+                        .accessibilityLabel("Reinstall \(entry.title)")
+                } else if entry.unusableReason != nil {
+                    Button("Details", action: onDetails)
+                        .buttonStyle(.mfSecondary)
+                        .accessibilityLabel("Details for \(entry.title)")
                 } else if entry.state == .notInstalled {
                     Button("Download…", action: onRetry)
                         .buttonStyle(.mfSecondary)

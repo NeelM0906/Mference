@@ -1,0 +1,144 @@
+import Foundation
+import MferenceAppCore
+import SwiftData
+import Testing
+
+/// Files on or off per chat, kept in memory (Find's role in the app).
+@MainActor final class MemoryFiles: ChatFilesProviding {
+    var unavailableReason: String?
+    private(set) var enabled: [UUID: Bool] = [:]
+
+    var filesUnavailableReason: String? { unavailableReason }
+    func filesEnabled(for conversation: UUID) -> Bool { enabled[conversation] ?? false }
+    func setFilesEnabled(_ enabled: Bool, for conversation: UUID) { self.enabled[conversation] = enabled }
+    func makeFilesToolbox() -> (any ChatToolbox)? { nil }
+}
+
+/// Issue #6 (owner decision 2026-12-06): a new chat keeps the model last
+/// picked and the Files setting; Web stays per chat. Both are saved in
+/// settings, and a remembered model that is gone falls back to the default
+/// with a note.
+@MainActor
+@Suite struct NewChatDefaultsTests {
+    static func chat(_ service: any EngineServicing, settings: AppSettings,
+                     files: MemoryFiles? = MemoryFiles(),
+                     tools: (any ChatToolboxProvider)? = StubToolbox()) throws -> ChatViewModel {
+        let container = try AppModelContainer.inMemory()
+        return ChatViewModel(service: service, store: ConversationStore(container: container),
+                             tools: tools, files: files,
+                             defaultModel: { settings.defaultModel }, newChatDefaults: settings)
+    }
+
+    static func waitForOptions(_ chat: ChatViewModel) async {
+        for _ in 0..<500 where chat.option(for: .quick)?.availability == .notInstalled(reason: "Looking for models…") {
+            await Task.yield()
+        }
+    }
+
+    @Test func aNewChatKeepsTheLastModelAndFilesButNotWeb() async throws {
+        let settings = AppSettings(store: InMemorySettingsStore())
+        let service = ScriptedEngineService()
+        let chat = try Self.chat(service, settings: settings)
+        chat.start()
+        await Self.waitForOptions(chat)
+
+        chat.selectModel(.qwen4)
+        chat.setFilesEnabled(true)
+        chat.setWebEnabled(true)
+        chat.draft = "Plan a week in Lisbon"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        chat.newChat()
+        #expect(chat.model == .qwen4, "the model picked last carries over")
+        #expect(chat.filesEnabled, "Files carries over")
+        #expect(!chat.webEnabled, "Web stays per chat (L7)")
+        #expect(chat.modelNote == nil)
+
+        chat.draft = "And Porto?"
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(service.requests.last?.model == .qwen4, "the next send does not swap models")
+
+        chat.setFilesEnabled(false)
+        chat.newChat()
+        #expect(!chat.filesEnabled, "turning Files off carries over too")
+        chat.stopObserving()
+    }
+
+    @Test func theChoicesAreSavedInSettings() async throws {
+        let store = InMemorySettingsStore()
+        let settings = AppSettings(store: store)
+        let chat = try Self.chat(ScriptedEngineService(), settings: settings)
+        chat.start()
+        await Self.waitForOptions(chat)
+        chat.selectModel(.bonsai27b)
+        chat.setFilesEnabled(true)
+        chat.stopObserving()
+
+        let reopened = AppSettings(store: store)
+        #expect(reopened.lastChatModel == .bonsai27b)
+        #expect(reopened.filesInNewChats)
+        let next = try Self.chat(ScriptedEngineService(), settings: reopened)
+        #expect(next.model == .bonsai27b, "a relaunch starts on the last model")
+        #expect(next.filesEnabled)
+    }
+
+    @Test func filesStayOffWhileFindCannotServeThem() async throws {
+        let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.filesInNewChats: true]))
+        let files = MemoryFiles()
+        files.unavailableReason = "Turn on Find first"
+        let chat = try Self.chat(ScriptedEngineService(), settings: settings, files: files)
+        chat.newChat()
+        #expect(!chat.filesEnabled)
+        #expect(settings.filesInNewChats, "the saved choice is kept for when Find is back")
+    }
+
+    @Test func aRememberedModelThatIsGoneFallsBackWithANote() async throws {
+        let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.lastChatModel: AppModel.qwen4.rawValue]))
+        let service = ScriptedEngineService(options: [
+            ModelOption(model: .quick, availability: .ready),
+            ModelOption(model: .qwen4, availability: .notInstalled(reason: "Not installed.")),
+        ])
+        let chat = try Self.chat(service, settings: settings)
+        chat.start()
+        for _ in 0..<500 where chat.model != .quick { await Task.yield() }
+        #expect(chat.model == .quick, "falls back to the default once the list says Qwen 4 is gone")
+        let note = try #require(chat.modelNote)
+        #expect(note.contains("Qwen 4") && note.contains("Quick"))
+
+        chat.newChat()
+        #expect(chat.model == .quick)
+        #expect(chat.modelNote != nil, "each new chat says why it is not on Qwen 4")
+
+        chat.selectModel(.quick)
+        #expect(chat.modelNote == nil, "picking a model clears the note")
+        chat.newChat()
+        #expect(chat.modelNote == nil)
+        chat.stopObserving()
+    }
+
+    @Test func aDefaultChangedInSettingsIsTheNextModel() async throws {
+        let settings = AppSettings(store: InMemorySettingsStore())
+        let chat = try Self.chat(ScriptedEngineService(), settings: settings)
+        chat.start()
+        await Self.waitForOptions(chat)
+        chat.selectModel(.qwen4)
+        settings.defaultModel = .bonsai27b
+        chat.newChat()
+        #expect(chat.model == .bonsai27b, "choosing a default in Settings is the latest pick")
+        chat.stopObserving()
+    }
+
+    @Test func withoutSavedDefaultsNewChatsUseTheDefaultModel() async throws {
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container),
+                                 defaultModel: { .deep })
+        chat.start()
+        await Self.waitForOptions(chat)
+        chat.selectModel(.maple)
+        chat.newChat()
+        #expect(chat.model == .deep)
+        chat.stopObserving()
+    }
+}
