@@ -225,19 +225,25 @@ import Testing
     }
 
     /// Embeds queries, fails on passages (a model that failed to load midway).
-    struct PassageFailingEmbedder: FindTextEmbedding {
+    final class PassageFailingEmbedder: FindTextEmbedding {
         struct Failure: Error {}
         let inner = HashingTextEmbedder()
+        let attempts = Mutex(0)
         var fingerprint: String { inner.fingerprint }
-        func embed(documents: [FindEmbeddingInput]) async throws -> [[Float]] { throw Failure() }
+        func embed(documents: [FindEmbeddingInput]) async throws -> [[Float]] {
+            attempts.withLock { $0 += 1 }
+            throw Failure()
+        }
         func embed(query: String) async throws -> [Float] { try await inner.embed(query: query) }
         func unload() async {}
     }
 
     @Test func aFailedFocusKeepsTheResults() async throws {
         let index = try await Self.meaningCorpus()
-        let results = try await FindSearcher(index: index, embedder: PassageFailingEmbedder(), meaningFocus: 5)
+        let embedder = PassageFailingEmbedder()
+        let results = try await FindSearcher(index: index, embedder: embedder, meaningFocus: 5)
             .search(FindQuery("pets allowed"))
+        #expect(embedder.attempts.withLock { $0 } == 1, "the focus was tried, and failed")
         let first = try #require(results.strong.first, "the search still answers")
         #expect(first.name == "Lease.txt")
         #expect(first.matches.isEmpty)
@@ -246,8 +252,10 @@ import Testing
     @Test func spansEndAtCJKStopsAndUncasedLinesAreNotHeadings() {
         let chinese = Array("租户可以养一只猫。押金可退还。")
         #expect(FindText.spans(chinese).count == 2)
-        let hindi = Array("किरायेदार एक बिल्ली रख सकता है\nऔर जमा राशि वापस मिलेगी।")
-        #expect(FindText.spans(hindi).count == 1, "a wrapped line in an uncased script is not a heading")
+        let wrapped = Array("किरायेदार एक बिल्ली रख सकता है\nऔर जमा राशि वापस मिलेगी")
+        #expect(FindText.spans(wrapped).count == 1, "a wrapped line in an uncased script is not a heading")
+        let hindi = Array("किरायेदार एक बिल्ली रख सकता है। जमा राशि वापस मिलेगी।")
+        #expect(FindText.spans(hindi).count == 2, "the danda ends a sentence")
     }
 
     static func meaningCorpus() async throws -> FindIndex {
@@ -291,6 +299,16 @@ import Testing
             .search(FindQuery("pets allowed")).strong.first)
         let best = try #require(focused.bestMatch)
         #expect(String(Array(focused.passage)[focused.matches[best].range]).contains("one cat or one dog"))
+    }
+}
+
+extension FindIndexer {
+    func setProgressIntervalForTests(_ interval: Duration) {
+        progressInterval = interval
+    }
+
+    func noteProgressForTests() {
+        noteProgress()
     }
 }
 
@@ -372,11 +390,20 @@ import Testing
                                   embedder: nil, configuration: .init(roots: [folder.url], rules: FindCrawlRules()),
                                   onStatus: { status in seen.withLock { $0.append(status) } })
         try await indexer.syncAll()
-        // Reading four files at once leaves a progress update waiting on the interval.
+        // Files read inside one progress interval leave an update waiting on it.
+        await indexer.setProgressIntervalForTests(.seconds(2))
         #expect(try await indexer.readStep())
+        var waited = 0
+        while await indexer.progressIsPending, waited < 100 {
+            try await Task.sleep(for: .milliseconds(10))
+            waited += 1
+        }
+        // An update now waits out the interval: the one Turn off must silence.
+        await indexer.noteProgressForTests()
+        #expect(await indexer.progressIsPending, "the test needs an update still to come")
         await indexer.stop()
         seen.withLock { $0 = [] }
-        try await Task.sleep(for: .milliseconds(700))
+        try await Task.sleep(for: .milliseconds(2_300))
         #expect(seen.withLock { $0 }.isEmpty, "a stopped indexer (Find turned off) must not overwrite the banner")
     }
 

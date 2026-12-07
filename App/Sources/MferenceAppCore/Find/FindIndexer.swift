@@ -433,6 +433,8 @@ public actor FindIndexer {
     var progressInterval: Duration = .milliseconds(400)
     private var nextProgress = ContinuousClock.now
     private var progressPending = false
+    /// An update is waiting on the interval (tests).
+    var progressIsPending: Bool { progressPending }
     private var progressTask: Task<Void, Never>?
     /// Set by `stop()`: no status goes out afterwards, so a late update
     /// cannot overwrite the banner of Find turned off or rebuilt.
@@ -441,7 +443,7 @@ public actor FindIndexer {
     /// Tells `onStatus` how far reading and learning are, at most once per
     /// `progressInterval`; a file done sooner is told at the end of it, so
     /// the banner never stays on an old count while a slow file is open.
-    private func noteProgress() {
+    func noteProgress() {
         guard !stopped, !progressPending else { return }
         let now = ContinuousClock.now
         let due = max(now, nextProgress)

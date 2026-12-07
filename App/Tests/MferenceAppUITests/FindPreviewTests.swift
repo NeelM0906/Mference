@@ -55,11 +55,49 @@ import Testing
         #expect(FindPassageLayout(passage: Self.passage, matches: [Self.matches[0]], current: 0).counter == "1 match")
     }
 
+    static func result(_ url: String, passage: String = FindPreviewTests.passage, score: Double = 1) -> FindResult {
+        let found = FindText.passageMatches(in: passage, queryWords: FindText.queryWords("PTO days year"))
+        return FindResult(url: URL(filePath: url), kind: .text, modified: .distantPast, location: nil, before: "",
+                          hit: "", after: "", reasons: [.words], score: score, passage: passage,
+                          matches: found.matches, bestMatch: found.best)
+    }
+
+    @Test func aSteppedMatchBelongsToItsPassage() {
+        let first = Self.result("/r/a.txt")
+        let stepped = (key: first.passageKey, index: 2)
+        #expect(FindPreview.currentMatch(stepped: stepped, shown: first) == 2)
+        // Another file with as many matches opens at its own best, not at the old index.
+        let other = Self.result("/r/b.txt")
+        #expect(FindPreview.currentMatch(stepped: stepped, shown: other) == other.bestMatch)
+        // The same passage, scored again by a later search, keeps the place.
+        let rescored = Self.result("/r/a.txt", score: 9)
+        #expect(FindPreview.currentMatch(stepped: stepped, shown: rescored) == 2)
+        #expect(FindPreview.currentMatch(stepped: nil, shown: first) == first.bestMatch)
+    }
+
+    @Test func aFocusAppliesOnlyToItsPassage() {
+        let plain = Self.result("/r/a.txt")
+        var meaning = plain
+        meaning.matches = [FindPassageMatch(range: 15..<46, score: 0)]
+        meaning.bestMatch = 0
+        let focus = (key: plain.passageKey, matches: meaning.matches, best: meaning.bestMatch)
+        let rescored = Self.result("/r/a.txt", score: 9)
+        let shown = FindPreview.applying(focus, to: rescored)
+        #expect(shown.matches == meaning.matches && shown.bestMatch == 0)
+        #expect(shown.score == 9, "the rest of the result is the latest")
+        #expect(FindPreview.applying(focus, to: Self.result("/r/b.txt")).matches == Self.matches)
+    }
+
     @Test func outOfRangeMatchesAreIgnored() {
         let layout = FindPassageLayout(passage: "Short.", matches: [FindPassageMatch(range: 3..<90, score: 1)],
                                        current: 0)
         #expect(layout.before == "Short.")
         #expect(layout.count == 0)
+        // One bad range voids them all: dropping it would shift what index 1 means.
+        let mixed = FindPassageLayout(passage: "Short.", matches: [FindPassageMatch(range: 0..<5, score: 1),
+                                                                   FindPassageMatch(range: 3..<90, score: 1)],
+                                      current: 1)
+        #expect(mixed.count == 0 && mixed.match.isEmpty && mixed.before == "Short.")
     }
 
     @Test func otherMatchesAreInkWithoutABlock() {

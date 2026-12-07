@@ -174,7 +174,7 @@ public enum FindText {
         while index < chars.count {
             let character = chars[index]
             let next = index + 1
-            if "。！？".contains(character) || (".!?".contains(character)
+            if "。！？।॥".contains(character) || (".!?".contains(character)
                 && (next == chars.count || chars[next].isWhitespace)) {
                 close(next)
             } else if character == "\n" {

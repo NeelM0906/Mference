@@ -180,14 +180,32 @@ struct FindPreview: View {
     /// Finds where a match by meaning alone is in the passage.
     var focus: (FindResult) async -> FindResult = { $0 }
     @State private var thumbnail: NSImage?
-    /// The result as focused, and the one it was focused from.
-    @State private var focused: (source: FindResult, result: FindResult)?
-    /// The match shown (an index into `shown.matches`).
-    @State private var current: Int?
+    /// Where a meaning-only match was found, for the passage it was found in.
+    @State private var focused: (key: FindPassageKey, matches: [FindPassageMatch], best: Int?)?
+    /// The match stepped to with previous and next, for the passage shown.
+    @State private var stepped: (key: FindPassageKey, index: Int)?
 
-    private var shown: FindResult {
-        if let focused, focused.source == result { return focused.result }
-        return result
+    private var shown: FindResult { Self.applying(focused, to: result) }
+    /// The match shown (an index into `shown.matches`).
+    private var current: Int? { Self.currentMatch(stepped: stepped, shown: shown) }
+
+    /// The result with a focus found for its passage; a focus found for
+    /// another passage (an earlier selection or query) is ignored.
+    static func applying(_ focus: (key: FindPassageKey, matches: [FindPassageMatch], best: Int?)?,
+                         to result: FindResult) -> FindResult {
+        guard let focus, focus.key == result.passageKey else { return result }
+        var focused = result
+        focused.matches = focus.matches
+        focused.bestMatch = focus.best.flatMap { focus.matches.indices.contains($0) ? $0 : nil }
+        return focused
+    }
+
+    /// The match stepped to while that passage is shown, else the best one.
+    static func currentMatch(stepped: (key: FindPassageKey, index: Int)?, shown: FindResult) -> Int? {
+        if let stepped, stepped.key == shown.passageKey, shown.matches.indices.contains(stepped.index) {
+            return stepped.index
+        }
+        return shown.bestMatch
     }
 
     var body: some View {
@@ -231,12 +249,11 @@ struct FindPreview: View {
             thumbnail = result.kind == .audio || (result.kind == .video && result.time != nil)
                 ? nil : await Self.thumbnail(for: result.url)
         }
-        .task(id: result) {
-            current = result.bestMatch
+        .task(id: result.passageKey) {
+            let key = result.passageKey
             let focusedResult = await focus(result)
-            guard !Task.isCancelled, focusedResult != result else { return }
-            focused = (result, focusedResult)
-            current = focusedResult.bestMatch
+            guard !Task.isCancelled, focusedResult.passageKey != key else { return }
+            focused = (key, focusedResult.matches, focusedResult.bestMatch)
         }
     }
 
@@ -279,6 +296,8 @@ struct FindPreview: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(MFSpacing.comfortable)
                 }
+                // A new passage starts a new scroll position.
+                .id(shown.passageKey)
                 .background(MFColor.surface, in: RoundedRectangle(cornerRadius: MFRadius.s))
                 .overlay(RoundedRectangle(cornerRadius: MFRadius.s).strokeBorder(MFColor.hairline))
                 .task(id: layout) {
@@ -299,7 +318,7 @@ struct FindPreview: View {
             Spacer(minLength: 0)
             if layout.count > 1 {
                 Button {
-                    current = FindPassageLayout.step(current ?? 0, by: -1, count: layout.count)
+                    stepped = (shown.passageKey, FindPassageLayout.step(current ?? 0, by: -1, count: layout.count))
                 } label: {
                     Image(systemName: "chevron.up")
                 }
@@ -307,7 +326,7 @@ struct FindPreview: View {
                 .accessibilityLabel("Previous match")
                 .keyboardShortcut("g", modifiers: [.command, .shift])
                 Button {
-                    current = FindPassageLayout.step(current ?? 0, by: 1, count: layout.count)
+                    stepped = (shown.passageKey, FindPassageLayout.step(current ?? 0, by: 1, count: layout.count))
                 } label: {
                     Image(systemName: "chevron.down")
                 }
@@ -395,6 +414,18 @@ struct FindMediaPreview: View {
     }
 }
 
+/// What identifies a passage and its matches: the same file, text and
+/// matches from a later search keep the match stepped to.
+struct FindPassageKey: Hashable {
+    let url: URL
+    let passage: String
+    let matches: [FindPassageMatch]
+}
+
+extension FindResult {
+    var passageKey: FindPassageKey { FindPassageKey(url: url, passage: passage, matches: matches) }
+}
+
 /// A passage split around the match shown: the text before it, the match,
 /// and the text after, with the other matches' spans in each.
 struct FindPassageLayout: Hashable {
@@ -411,7 +442,10 @@ struct FindPassageLayout: Hashable {
 
     init(passage: String, matches: [FindPassageMatch], current: Int?) {
         let chars = Array(passage)
-        let valid = matches.filter { $0.range.lowerBound >= 0 && $0.range.upperBound <= chars.count }
+        // Indices point into `matches` as given, so one bad range voids them
+        // all rather than shifting which match an index means.
+        let inRange = matches.allSatisfy { $0.range.lowerBound >= 0 && $0.range.upperBound <= chars.count }
+        let valid = inRange ? matches : []
         count = valid.count
         guard let current, valid.indices.contains(current) else {
             before = passage
