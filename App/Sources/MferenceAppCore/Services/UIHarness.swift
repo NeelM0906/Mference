@@ -11,9 +11,16 @@ public enum UIHarness {
     /// Set to a fixture directory to launch a debug build on the harness.
     public static let environmentVariable = "MFERENCE_UI_HARNESS"
 
-    /// The harness app's bundle ID (`Scripts/ui-harness.sh`). That bundle
-    /// never runs on the real services: launched without the variable, it stops.
+    /// The harness app's bundle ID (`Scripts/ui-harness.sh` adds a
+    /// `.<checkout>` suffix). Those bundles never run on the real services:
+    /// launched without the variable, they stop.
     public static let bundleIdentifier = "ai.mference.app.uiharness"
+
+    /// Whether `bundleIdentifier` is a harness app's.
+    public static func isHarnessBundle(_ identifier: String?) -> Bool {
+        guard let identifier else { return false }
+        return identifier == bundleIdentifier || identifier.hasPrefix(bundleIdentifier + ".")
+    }
 
     /// Stands for a variable that is set but blank: a harness launch whose
     /// fixture cannot load, never a silent live launch.

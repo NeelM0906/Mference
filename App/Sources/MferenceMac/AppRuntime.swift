@@ -71,8 +71,8 @@ final class AppRuntime {
     /// (its Info.plist lost, a copied bundle) it stops rather than opening
     /// the owner's store. Nil when the launch may go ahead.
     static func launchRefusal(mode: AppLaunchMode, bundleIdentifier: String?) -> String? {
-        guard mode == .live, bundleIdentifier == UIHarness.bundleIdentifier else { return nil }
-        return "ui-harness: \(UIHarness.bundleIdentifier) started without \(UIHarness.environmentVariable); "
+        guard mode == .live, UIHarness.isHarnessBundle(bundleIdentifier) else { return nil }
+        return "ui-harness: \(bundleIdentifier ?? UIHarness.bundleIdentifier) started without \(UIHarness.environmentVariable); "
             + "it never runs on the real services. Launch it with App/Scripts/ui-harness.sh."
     }
 

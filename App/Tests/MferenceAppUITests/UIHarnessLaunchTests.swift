@@ -48,7 +48,9 @@ import Testing
         #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: UIHarness.bundleIdentifier) != nil)
         #expect(AppRuntime.launchRefusal(mode: .uiHarness(fixture: Self.defaultFixture),
                                          bundleIdentifier: UIHarness.bundleIdentifier) == nil)
+        #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: UIHarness.bundleIdentifier + ".1a2b3c4d") != nil)
         #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: "ai.mference.app") == nil)
+        #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: "ai.mference.app.uiharnessx") == nil)
         #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: nil) == nil)
     }
 

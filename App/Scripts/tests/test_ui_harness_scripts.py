@@ -12,6 +12,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import time
 import unittest
 
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
@@ -68,6 +69,64 @@ class UIHarnessScriptArgumentTests(unittest.TestCase):
     def test_missing_fixture_is_refused_before_building(self) -> None:
         result = self.run_harness("--no-build", "/nonexistent/ui-harness-fixture")
         self.assertEqual(result.returncode, 66, result.stderr)
+
+
+class UIHarnessQuitScopeTests(unittest.TestCase):
+    """`--quit` acts on this checkout's harness app only: another
+    worktree's harness, a different bundle path, is left running."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        root = pathlib.Path(self.tmp.name)
+        # A stand-in for another worktree's harness: sleep, run with that
+        # bundle's executable path as its argv[0], so pgrep sees the same.
+        exe = root / "other worktree/App/build/ui-harness/Mference Harness.app/Contents/MacOS/Mference"
+        self.other = subprocess.Popen([str(exe), "60"], executable="/bin/sleep")
+        # osascript is stubbed: the test never sends a real quit to any app.
+        stubs = root / "stubs"
+        stubs.mkdir()
+        self.osascript_log = root / "osascript.log"
+        stub = stubs / "osascript"
+        stub.write_text(f'#!/bin/sh\necho "$@" >> "{self.osascript_log}"\n')
+        stub.chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}", MFERENCE_LOCK="/nonexistent/lock.sh")
+        time.sleep(0.2)
+
+    def tearDown(self) -> None:
+        self.other.kill()
+        self.other.wait()
+        self.tmp.cleanup()
+
+    def test_quit_leaves_another_worktrees_harness_running(self) -> None:
+        seen = subprocess.run(["pgrep", "-f", "other worktree/App/build/ui-harness/Mference Harness"],
+                              capture_output=True, text=True)
+        self.assertEqual(seen.stdout.split(), [str(self.other.pid)], "the stand-in is not visible to pgrep")
+        own = subprocess.run(["pgrep", "-f", f"^{HARNESS.parents[1]}/build/ui-harness/"], capture_output=True)
+        if own.returncode == 0:
+            self.skipTest("this checkout's own harness app is running")
+        result = subprocess.run(["bash", str(HARNESS), "--quit"], capture_output=True, text=True,
+                                timeout=60, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not running", result.stdout)
+        self.assertIsNone(self.other.poll(), "another worktree's harness was stopped")
+        self.assertFalse(self.osascript_log.exists(), "a quit was sent by bundle ID")
+
+    def test_quit_stops_this_checkouts_harness(self) -> None:
+        own_exe = HARNESS.parents[1] / "build/ui-harness/Mference Harness.app/Contents/MacOS/Mference"
+        if subprocess.run(["pgrep", "-f", f"^{own_exe}"], capture_output=True).returncode == 0:
+            self.skipTest("this checkout's own harness app is running")
+        mine = subprocess.Popen([str(own_exe), "60"], executable="/bin/sleep")
+        try:
+            time.sleep(0.2)
+            result = subprocess.run(["bash", str(HARNESS), "--quit"], capture_output=True, text=True,
+                                    timeout=60, env=self.env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("quit", result.stdout)
+            self.assertIsNotNone(mine.wait(timeout=10))
+            self.assertIsNone(self.other.poll(), "another worktree's harness was stopped")
+        finally:
+            mine.kill()
+            mine.wait()
 
 
 if __name__ == "__main__":

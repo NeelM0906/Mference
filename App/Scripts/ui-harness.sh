@@ -17,8 +17,9 @@
 #    (`swift build -j 4 --package-path App --product MferenceMac`) and pass
 #    --no-build.
 # 2. Assembles App/build/ui-harness/Mference Harness.app: bundle ID
-#    ai.mference.app.uiharness (its own defaults domain and saved state, never
-#    ai.mference.app's), the resource bundles, fonts, icon and Sparkle, ad hoc
+#    ai.mference.app.uiharness.<checkout> (a short hash of this App/ path: its
+#    own defaults domain and saved state, never ai.mference.app's nor another
+#    checkout's harness's), the resource bundles, fonts, icon and Sparkle, ad hoc
 #    signed with no entitlements. Its Info.plist carries the harness
 #    environment (LSEnvironment), so opening it from Finder or `open` is a
 #    harness launch too, and the app refuses to run on the real services
@@ -42,7 +43,9 @@ set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="$APP_DIR/build/ui-harness"
-BUNDLE_ID="ai.mference.app.uiharness"
+# One harness per checkout: its own bundle ID, so its defaults domain and
+# LaunchServices identity are apart from another worktree's harness.
+BUNDLE_ID="ai.mference.app.uiharness.$(printf '%s' "$APP_DIR" | shasum | cut -c1-8)"
 APP_NAME="Mference Harness"
 APP_BUNDLE="$OUT_DIR/$APP_NAME.app"
 HOME_DIR="$OUT_DIR/home"
@@ -67,12 +70,17 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-running() { pgrep -f "^/.*/$APP_NAME\.app/Contents/MacOS/Mference( |\$)" || true; }
+# This checkout's harness app only, by its full executable path: another
+# worktree's harness is never seen, waited on or quit from here.
+APP_BUNDLE_RE="$(printf '%s' "$APP_BUNDLE" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
+running() { pgrep -f "^$APP_BUNDLE_RE/Contents/MacOS/Mference( |\$)" || true; }
 
 if [[ "$quit" == 1 ]]; then
     if [[ -z "$(running)" ]]; then echo "ui-harness.sh: not running"; exit 0; fi
-    # The app's own quit (its shutdown steps run), by bundle ID: never the real app.
-    osascript -e "if application id \"$BUNDLE_ID\" is running then tell application id \"$BUNDLE_ID\" to quit" >/dev/null
+    # SIGTERM to this checkout's harness process only (an AppleScript quit
+    # goes by bundle ID, which a copied bundle could share). The harness keeps
+    # everything in memory, so there is nothing for a slower quit to save.
+    for pid in $(running); do kill -TERM "$pid" 2>/dev/null || true; done
     for _ in $(seq 1 30); do
         [[ -z "$(running)" ]] && { echo "ui-harness.sh: quit"; exit 0; }
         sleep 0.5

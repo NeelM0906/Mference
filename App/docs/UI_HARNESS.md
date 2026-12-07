@@ -18,7 +18,9 @@ The script builds `MferenceMac` in debug through `lock.sh build --` (where
 the machine has its own build queue, build `swift build -j 4 --package-path
 App --product MferenceMac` through it and pass `--no-build`),
 assembles `App/build/ui-harness/Mference Harness.app` (bundle ID
-`ai.mference.app.uiharness`, ad hoc signed, no entitlements) and launches it
+`ai.mference.app.uiharness.<checkout>`, a short hash of the checkout's `App/`
+path, so each worktree's harness has its own defaults domain; ad hoc signed,
+no entitlements) and launches it
 with `MFERENCE_UI_HARNESS=<fixture dir>` and its home, `HOME` and `TMPDIR` in
 `App/build/ui-harness/home`. The bundle's Info.plist carries the same
 environment (`LSEnvironment`), so opening it from Finder or with `open` is a
@@ -26,7 +28,8 @@ harness launch too, and a debug build under the harness bundle ID that starts
 without the variable stops instead of opening the real services. The home and the harness's defaults domain are
 wiped at each launch (`--keep-home` keeps them). It never opens
 `/Applications/Mference.app` or the owner's data. Quit from the app's menu
-(Mference Harness > Quit Mference Harness) or with `--quit`; the log is
+(Mference Harness > Quit Mference Harness) or with `--quit`, which stops only
+this checkout's harness app, never another worktree's; the log is
 `App/build/ui-harness/harness.log`. Arguments after `--` go to the app, so
 `-shell.appearance dark` (or `light`) sets the appearance, and the app's
 diagnostic `MFERENCE_CAPTURE_SECTION=notes` opens on a section.
