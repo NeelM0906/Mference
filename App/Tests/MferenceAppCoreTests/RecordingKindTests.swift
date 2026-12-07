@@ -363,7 +363,7 @@ import Testing
         try h.writer.createNote(id: id, kind: .file, title: "explainer.m4a", createdAt: Self.start)
         let record = NoteRecording(startedAt: Self.start, sourceFileName: "explainer.m4a")
         record.segments = segments
-        record.speakers = [.others]
+        record.speakers = RecordingSpeakers.fileNames([.others]) // as FileTranscriptionQueue stores them
         record.transcriptionState = .done
         record.endedAt = Self.start
         h.context.insert(record)
@@ -546,10 +546,10 @@ import Testing
 
     // MARK: Speakers
 
-    /// File speakers are named when the transcript is stored. A file note
-    /// stored by an older build keeps the names its summary and transcript
-    /// use, before and after it is summarized again.
-    @Test func aFileStoredBeforeKeepsItsSpeakerNames() throws {
+    /// File speakers are named once, when the transcript is first stored.
+    /// A file note stored by an older build keeps the names its summary and
+    /// transcript use: a rename changes that one speaker and nothing else.
+    @Test func aRenameInAFileStoredBeforeChangesOnlyThatSpeaker() throws {
         let container = try AppModelContainer.inMemory()
         let record = NoteRecording(startedAt: Self.start, sourceFileName: "call.m4a")
         container.mainContext.insert(record)
@@ -558,30 +558,26 @@ import Testing
         record.speakersJSON = RecordingCoding.encode(stored)
         record.summaryState = .written
         #expect(record.speakers.map(\.name) == ["Speaker 2", "Speaker 3", "Others"])
-        // Summarized again: the names do not move under the chips.
-        record.summaryState = .failed
-        record.detectedKind = .meeting
-        #expect(record.speakers.map(\.name) == ["Speaker 2", "Speaker 3", "Others"])
-        record.summaryState = .written
+        // As MeetingSession.saveRenames writes it back.
+        var renamed = stored
+        renamed[0].name = "Priya"
+        record.speakers = renamed
+        #expect(record.speakers.map(\.name) == ["Priya", "Speaker 3", "Others"])
+        renamed[0].name = "Speaker 2"
+        record.speakers = renamed
         #expect(record.speakers.map(\.name) == ["Speaker 2", "Speaker 3", "Others"])
     }
 
     @Test func aSoloFileShowsOneNamedSpeaker() {
-        let record = NoteRecording(sourceFileName: "explainer.m4a")
-        record.speakers = [.others]
-        #expect(record.speakers.map(\.name) == ["Speaker 1"])
+        #expect(RecordingSpeakers.fileNames([.others]).map(\.name) == ["Speaker 1"])
         // Diarized files number from 1, and a voice left unlabelled comes after.
-        record.speakers = [SpeakerInfo(id: "speaker-0", name: "Speaker 2", colorIndex: 1),
-                           SpeakerInfo(id: "speaker-1", name: "Speaker 3", colorIndex: 2), .others]
-        #expect(record.speakers.map(\.name) == ["Speaker 1", "Speaker 2", "Speaker 3"])
+        #expect(RecordingSpeakers.fileNames([SpeakerInfo(id: "speaker-0", name: "Speaker 2", colorIndex: 1),
+                                             SpeakerInfo(id: "speaker-1", name: "Speaker 3", colorIndex: 2),
+                                             .others]).map(\.name) == ["Speaker 1", "Speaker 2", "Speaker 3"])
         // Names the person gave stay.
-        record.speakers = [SpeakerInfo(id: "speaker-0", name: "Priya", colorIndex: 1),
-                           SpeakerInfo(id: "speaker-1", name: "Speaker 3", colorIndex: 2)]
-        #expect(record.speakers.map(\.name) == ["Priya", "Speaker 3"])
-        // A meeting keeps "You" and "Others".
-        let meeting = NoteRecording()
-        meeting.speakers = [.you, .others]
-        #expect(meeting.speakers.map(\.name) == ["You", "Others"])
+        #expect(RecordingSpeakers.fileNames([SpeakerInfo(id: "speaker-0", name: "Priya", colorIndex: 1),
+                                             SpeakerInfo(id: "speaker-1", name: "Speaker 3", colorIndex: 2)])
+                    .map(\.name) == ["Priya", "Speaker 3"])
     }
 
     @Test func aRenameReachesTheWrittenSummaryButNotQuotesOrTheirWords() {
@@ -610,7 +606,7 @@ import Testing
         try notes.createNote(id: id, kind: .file, title: "explainer.m4a", createdAt: Self.start)
         let record = NoteRecording(startedAt: Self.start, sourceFileName: "explainer.m4a")
         record.segments = Self.talk
-        record.speakers = [.others]
+        record.speakers = RecordingSpeakers.fileNames([.others]) // as FileTranscriptionQueue stores them
         record.transcriptionState = .done
         container.mainContext.insert(record)
         try notes.note(id: id)?.recording = record
