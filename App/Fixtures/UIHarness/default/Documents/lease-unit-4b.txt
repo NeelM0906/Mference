@@ -1,0 +1,17 @@
+RESIDENTIAL LEASE AGREEMENT (placeholder for the Mference UI harness)
+
+Landlord: Fabrikam Property Ltd.
+Tenant: Sam Lee
+Premises: Unit 4B, 12 Harbour Street
+
+1. Term. The lease runs for twelve months from 1 March and renews for another twelve months unless either party
+gives sixty days' written notice.
+
+2. Rent. Monthly rent is 1,450, due on the first day of each month. Rent may rise by no more than 3% at renewal.
+
+3. Deposit. The tenant pays a deposit of two months' rent, returned within 30 days of the end of the lease, less
+the cost of any damage beyond normal wear.
+
+4. Pets. One cat or small dog is allowed with the landlord's written consent.
+
+5. Repairs. The landlord repairs the heating, plumbing and roof. The tenant reports any fault within seven days.

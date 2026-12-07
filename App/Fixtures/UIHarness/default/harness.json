@@ -1,0 +1,18 @@
+{
+  "models": [
+    {"model": "quick"},
+    {"model": "deep"},
+    {"model": "bonsai27b"},
+    {"model": "minicpm5"},
+    {"model": "minicpm5_1b"},
+    {"model": "maple", "loadError": "The install is incomplete: packed_experts/layer_07.bin is missing. Reinstall Maple from the model library."},
+    {"model": "inkling2Mini", "state": "notInstalled", "reason": "Needs a Mac with 32 GB of memory or more."},
+    {"model": "qwen4", "state": "notInstalled", "reason": "Not installed."}
+  ],
+  "defaultModel": "quick",
+  "calendar": "filled",
+  "mail": "filled",
+  "firstRunDone": true,
+  "webSearchEnabled": true,
+  "findFolder": "Documents"
+}
