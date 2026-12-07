@@ -78,6 +78,8 @@ struct NoteEditorPane: View {
             // shown with the panes ends.
             .task(id: model.recordingKey(for: note)) { await loadRecording(for: note) }
             .onChange(of: note.id) { recordingTab = .summary }
+            // Typing must not edit the note hidden under the transcript.
+            .onChange(of: recordingTab) { _, tab in if tab == .transcript { model.editor.resignFocus() } }
             .onDisappear { recording?.player.pause() }
             .fileImporter(isPresented: $importingAttachment, allowedContentTypes: [.image, .audio],
                           allowsMultipleSelection: true) { result in

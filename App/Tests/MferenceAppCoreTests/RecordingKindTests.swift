@@ -172,6 +172,30 @@ import Testing
         #expect(RecordingKindDetector.detect(lecture, recordedAsMeeting: true).kind == .lecture)
     }
 
+    /// Everyday phrases ("you'll see", "decision trees") do not make a long
+    /// one-voice talk a meeting, or a lecture with questions a meeting.
+    @Test func everydayPhrasesDoNotMakeAMeeting() {
+        let explainer = Self.transcript([
+            "Tonight I'll walk through how recommendation systems rank what you see.",
+            "You'll see that the first stage is just a cheap filter over millions of items.",
+            "Then a second model scores the few hundred that are left.",
+            "Many teams start with decision trees, because they are fast and easy to inspect.",
+            "You'll notice the scores drift as people change what they click.",
+            "So the models are retrained every night on the newest clicks.",
+            "You'll also want a holdout group that never sees the new ranking.",
+            "That is how you know whether a change helped at all.",
+        ], speakers: [SpeakerInfo.othersID], duration: 40 * 60)
+        #expect(RecordingKindDetector.detect(explainer).kind == .talk)
+        var lecture = Self.lecture.map {
+            TranscriptSegment(track: .file, start: $0.start, end: $0.end, speakerID: "professor", text: $0.text,
+                              isFinal: true)
+        }
+        let end = lecture.map(\.end).max() ?? 0
+        lecture.append(TranscriptSegment(track: .file, start: end, end: end + 6 * 60, speakerID: "student",
+                                         text: "Is this like the decision trees from the last chapter?", isFinal: true))
+        #expect(RecordingKindDetector.detect(lecture).kind == .lecture)
+    }
+
     @Test func aVoiceWithATinyShareIsNotASpeaker() {
         // One cough attributed to a second voice in an 18-minute talk.
         var segments = Self.talk
@@ -428,7 +452,7 @@ import Testing
 
     @Test func switchingWhileWritingRewritesAfterwards() async throws {
         let prompt = try MeetingSummaryPrompt.load()
-        let h = try harness(replies: [.init(content: Self.talkAnswer, delay: .milliseconds(10)),
+        let h = try harness(replies: [.init(content: Self.talkAnswer, delay: .milliseconds(25)),
                                       .init(content: Self.meetingAnswer)])
         let id = try fileNote(h, segments: Self.talk)
         h.summaries.summarize(id)
@@ -466,7 +490,7 @@ import Testing
 
     /// A rename made while the summary is written reaches that summary.
     @Test func aRenameWhileWritingReachesTheSummary() async throws {
-        let h = try harness(replies: [.init(content: Self.meetingAnswer, delay: .milliseconds(10))])
+        let h = try harness(replies: [.init(content: Self.meetingAnswer, delay: .milliseconds(25))])
         let id = try fileNote(h, segments: Self.talk)
         h.record(id)?.chosenKind = .meeting
         try h.context.save()
@@ -522,23 +546,24 @@ import Testing
 
     // MARK: Speakers
 
-    /// A file note summarized before kinds keeps the names its summary was
-    /// written with, so a rename finds them; numbering from 1 starts when it
-    /// is summarized again.
-    @Test func aSummaryWrittenBeforeKindsKeepsItsSpeakerNames() throws {
+    /// File speakers are named when the transcript is stored. A file note
+    /// stored by an older build keeps the names its summary and transcript
+    /// use, before and after it is summarized again.
+    @Test func aFileStoredBeforeKeepsItsSpeakerNames() throws {
         let container = try AppModelContainer.inMemory()
         let record = NoteRecording(startedAt: Self.start, sourceFileName: "call.m4a")
         container.mainContext.insert(record)
-        record.speakers = [SpeakerInfo(id: "s2", name: "Speaker 2", colorIndex: 1),
-                           SpeakerInfo(id: "s3", name: "Speaker 3", colorIndex: 2),
-                           .others]
+        let stored = [SpeakerInfo(id: "s2", name: "Speaker 2", colorIndex: 1),
+                      SpeakerInfo(id: "s3", name: "Speaker 3", colorIndex: 2), .others]
+        record.speakersJSON = RecordingCoding.encode(stored)
         record.summaryState = .written
         #expect(record.speakers.map(\.name) == ["Speaker 2", "Speaker 3", "Others"])
+        // Summarized again: the names do not move under the chips.
+        record.summaryState = .failed
         record.detectedKind = .meeting
-        #expect(record.speakers.map(\.name) == ["Speaker 1", "Speaker 2", "Speaker 3"])
-        record.detectedKind = nil
-        record.summaryState = .none
-        #expect(record.speakers.map(\.name) == ["Speaker 1", "Speaker 2", "Speaker 3"])
+        #expect(record.speakers.map(\.name) == ["Speaker 2", "Speaker 3", "Others"])
+        record.summaryState = .written
+        #expect(record.speakers.map(\.name) == ["Speaker 2", "Speaker 3", "Others"])
     }
 
     @Test func aSoloFileShowsOneNamedSpeaker() {

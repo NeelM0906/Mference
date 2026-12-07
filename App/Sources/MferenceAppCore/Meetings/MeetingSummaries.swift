@@ -318,8 +318,6 @@ public final class MeetingSummaries {
         writer.actionItems(in: noteID)
     }
 
-    /// Forgets what was read from a note's transcript (it was transcribed again).
-
     /// "Add n to To-dos": the unchecked action items now in the note.
     public func uncheckedActionItemCount(for noteID: UUID) -> Int {
         writer.actionItems(in: noteID).filter { !$0.isDone }.count

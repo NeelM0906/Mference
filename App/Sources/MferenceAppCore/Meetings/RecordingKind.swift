@@ -46,8 +46,11 @@ public enum RecordingKindDetector {
     /// A voice counts as a speaker from this share of the speaking time.
     static let speakerShare = 0.1
     /// Meeting phrases a single-voice recording needs to read as a meeting
-    /// (diarization can merge voices, so one label is not proof of one voice).
+    /// (diarization can merge voices, so one label is not proof of one
+    /// voice): at least this many, and one per `singleVoiceMeetingMinutes`
+    /// of recording, so a long talk's stray asks do not add up to a meeting.
     static let singleVoiceMeetingHits = 4
+    static let singleVoiceMeetingMinutes = 2.0
     /// Teaching phrases that make a one-voice recording a lecture.
     static let lectureHits = 3
 
@@ -78,7 +81,8 @@ public enum RecordingKindDetector {
             }
             return RecordingKindDetection(kind: .meeting, reason: "Recorded as a meeting")
         }
-        if meeting + decisions >= singleVoiceMeetingHits {
+        let needed = max(singleVoiceMeetingHits, Int((duration / 60 / singleVoiceMeetingMinutes).rounded(.up)))
+        if meeting + decisions >= needed {
             return RecordingKindDetection(kind: .meeting, reason: decisions > 0 ? "Decisions and tasks heard"
                                                                                 : "Tasks and asks heard")
         }
@@ -126,13 +130,15 @@ public enum RecordingKindDetector {
     static let meetingPatterns = compile([
         "action items?", "next steps?", "follow up", "deadline", "can you", "could you", "would you mind",
         "will you", "i'll (?:also |then |just )?(?:send|take|do|check|write|draft|look into|follow|ping|update|fix|book|share)",
-        "you'll", "by (?:monday|tuesday|wednesday|thursday|friday|tomorrow|end of (?:the )?(?:day|week)|next week)",
+        "you'll (?:send|take|do|check|write|draft|look into|follow|ping|update|fix|book|share|handle|own)",
+        "by (?:monday|tuesday|wednesday|thursday|friday|tomorrow|end of (?:the )?(?:day|week)|next week)",
         "on the agenda", "any updates?", "who(?:'s| is) (?:taking|doing|owning)", "let's (?:move|go with|ship|do|meet|schedule|push)",
     ])
 
     /// Choices made together.
     static let decisionPatterns = compile([
-        "we(?:'ve| have)? decided", "we agreed", "agreed", "decision", "let's go with", "we'll go with",
+        "we(?:'ve| have)? decided", "(?:we|we've|everyone|all|it's|that's) agreed", "agreed on",
+        "(?:the|our|final) decision (?:is|was|to)", "made (?:a|the) decision", "let's go with", "we'll go with",
         "so we're (?:going|doing)", "sign(?:ed)? off",
     ])
 

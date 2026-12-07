@@ -11,18 +11,14 @@ extension NoteRecording {
         set { transcriptJSON = RecordingCoding.encode(newValue) }
     }
 
-    /// A file's speakers read as "Speaker 1", "Speaker 2", … (never
-    /// "Others": a file has no "You"), so a solo talk shows one named,
-    /// renameable speaker and the summary uses the same names.
+    /// The speakers as stored. A file's speakers are named when they are
+    /// stored: "Speaker 1", "Speaker 2", … (never "Others": a file has no
+    /// "You"), so a solo talk shows one named, renameable speaker and the
+    /// summary uses the same names. Files stored by older builds keep the
+    /// names their summary and transcript already use.
     public var speakers: [SpeakerInfo] {
-        get {
-            let stored = RecordingCoding.decode([SpeakerInfo].self, from: speakersJSON) ?? []
-            // A summary written before kinds used the stored names; keep them
-            // until it is written again, so renames find them.
-            let writtenBeforeKinds = summaryState == .written && detectedKindRawValue == nil
-            return sourceFileName == nil || writtenBeforeKinds ? stored : RecordingSpeakers.fileNames(stored)
-        }
-        set { speakersJSON = RecordingCoding.encode(newValue) }
+        get { RecordingCoding.decode([SpeakerInfo].self, from: speakersJSON) ?? [] }
+        set { speakersJSON = RecordingCoding.encode(sourceFileName == nil ? newValue : RecordingSpeakers.fileNames(newValue)) }
     }
 
     /// The kind the transcript was detected as, when it has been.

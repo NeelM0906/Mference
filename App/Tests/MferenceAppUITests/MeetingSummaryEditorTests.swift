@@ -10,8 +10,8 @@ import Testing
 /// `ScriptedEngineService` plays Quick.
 @MainActor
 @Suite(.serialized) struct MeetingSummaryEditorTests {
-    /// One short line from "You": detected as a memo.
-    static let summary = #"{"summary": ["Notes uses three panes."], "todos": [{"text": "Draw the empty state", "due": null}]}"#
+    /// A "Record meeting" note, so it is summarized as a meeting.
+    static let summary = #"{"whatHappened": "Notes uses three panes.", "decisions": [], "actionItems": [{"text": "Draw the empty state", "owner": "Sam", "due": null}]}"#
 
     struct Setup {
         let services: AppServices
@@ -46,7 +46,7 @@ import Testing
     }
 
     func hasSummary(_ document: NoteDocument) -> Bool {
-        document.blocks.contains(.heading(level: .heading, runs: [TextRun("Summary\u{2060}")]))
+        document.blocks.contains(.heading(level: .heading, runs: [TextRun("What happened\u{2060}")]))
     }
 
     @Test func aSummaryWrittenWhileTheNoteIsOpenIsKept() async throws {
