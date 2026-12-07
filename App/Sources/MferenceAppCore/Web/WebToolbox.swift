@@ -194,7 +194,9 @@ public final class WebToolbox: ChatToolbox {
         progress(.started(.searching(query)))
         let results: [WebSearchResult]
         do {
-            let base = try await searchBase()
+            // Starting SearXNG can take a while and ignores cancellation:
+            // Answer now and Stop do not wait for it.
+            let base = try await WebHTTP.returningOnCancel { try await searchBase() }
             http.allowlist.setSearchBase(base)
             results = try await client.search(query, base: base)
         } catch {
@@ -217,7 +219,7 @@ public final class WebToolbox: ChatToolbox {
             cited.append(citation)
             lines.append("")
             lines.append("[\(citation.number)] \(Self.neutralize(result.title))")
-            lines.append(result.url.absoluteString)
+            lines.append(Self.neutralize(result.url.absoluteString))
             if let snippet = result.content {
                 lines.append(Self.neutralize(Self.withoutFootnotes(String(snippet.prefix(300)))))
             }

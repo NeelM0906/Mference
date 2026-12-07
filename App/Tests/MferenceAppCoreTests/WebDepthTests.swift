@@ -346,6 +346,31 @@ extension WebToolboxTests {
         #expect(outcome.content.contains("a video"))
     }
 
+    /// R5-1: Answer now and Stop do not wait out a search engine that is
+    /// still starting (its start-up ignores cancellation).
+    @Test func aSlowSearchStartDoesNotHoldACancel() async throws {
+        StubURLProtocol.reset([:])
+        let spec = try WebAnswersSpec.load()
+        let http = WebHTTP(allowlist: WebAllowlist(), protocolClasses: [StubURLProtocol.self],
+                           resolver: FakeDNS().resolver, requiresConnectedAddress: false)
+        let toolbox = WebToolbox(spec: spec, http: http, searchBase: {
+            // Blocks for 8 s whatever happens to the task.
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().asyncAfter(deadline: .now() + 8) { continuation.resume() }
+            }
+            return Self.base
+        }, now: { Self.december2026 })
+        let clock = ContinuousClock()
+        let started = clock.now
+        let task = Task { await toolbox.run(Self.call("web_search", ["query": "pages"])) }
+        try await Task.sleep(for: .milliseconds(100))
+        task.cancel()
+        let outcome = await task.value
+        #expect(clock.now - started < .seconds(4))
+        #expect(outcome.steps.isEmpty)
+        #expect(outcome.content.contains("Stopped"))
+    }
+
     @Test func openingAPageAlreadyReadDoesNotFetchItAgain() async throws {
         StubURLProtocol.reset([
             Self.searchKey: Self.searchReply([("https://one.example/", "One", "")]),
