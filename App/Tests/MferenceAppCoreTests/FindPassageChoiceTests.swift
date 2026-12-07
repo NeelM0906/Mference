@@ -36,6 +36,7 @@ import Testing
         "The plan pays covered care in full, less the amount of any copay, up to a maximum of $2,500 a year.",
         "Personal copay amounts are printed on the schedule of benefits sent with your card.",
     ]
+    static let screenshotShows = "a beach at sunset"
     static let houseRules = [
         "Tenants may keep one cat or one small dog with written consent.",
         "Quiet hours start at ten. Guests are allowed for up to fourteen nights.",
@@ -61,11 +62,23 @@ import Testing
         try await add("Travel claims guide.pdf", guidePages)
         try await add("House rules.pdf", houseRules)
         try await add("Member guide.pdf", memberGuide)
+        // A screenshot: its picture, and the text read from it.
+        let shot = try await index.upsertFile(path: "/r/Screenshot.png", root: "/r", kind: .image, size: 1,
+                                              modified: .now, inode: inode, device: 1, lastUsed: nil)
+        inode += 1
+        ids["Screenshot.png"] = shot
+        try await index.storeText(fileID: shot, name: "Screenshot.png", chunks: [
+            .init(location: nil, text: "", media: FindMediaPiece(modality: .image)),
+            .init(location: nil, text: "Boarding pass gate B12 seat 14C", fromOCR: true),
+        ], contentHash: "shot")
         for number in 0..<60 {
             try await add("grocery \(number).pdf", ["Grocery list apples bread milk butter \(number)"])
         }
-        let pending = try await index.pendingChunks(limit: 500)
-        let vectors = try await embedder.embed(documents: pending.map { FindEmbeddingInput(title: nil, text: $0.text) })
+        let pending = try await index.pendingChunks(limit: 500, includeMedia: true)
+        // The picture means what it shows; text means its words.
+        let vectors = try await embedder.embed(documents: pending.map {
+            FindEmbeddingInput(title: nil, text: $0.media == nil ? $0.text : Self.screenshotShows)
+        })
         try await index.storeVectors(zip(pending, vectors).map {
             (chunkID: $0.chunkID, fileID: $0.fileID, vector: FindVectors.prepare($1))
         })
@@ -87,6 +100,16 @@ import Testing
         #expect(first.reasons.contains(.meaning), "the file still qualifies by meaning")
         #expect(first.location == "Page 4", "not the overview, which shares only the guide's own words")
         #expect(first.passage.contains("earns a refund of 84"))
+    }
+
+    @Test func aPictureMatchIsNotSwappedForItsText() async throws {
+        let (index, embedder, _) = try await Self.corpus(meaning: Self.screenshotShows)
+        let results = try await FindSearcher(index: index, embedder: embedder, otherPassages: 3)
+            .search(FindQuery("boarding pass gate"))
+        let shot = try #require(results.strong.first { $0.name == "Screenshot.png" })
+        #expect(shot.reasons.contains(.picture), "\(shot.reasons)")
+        #expect(shot.passage == "Matched what the picture shows.")
+        #expect(shot.otherPassages.isEmpty, "a picture's OCR text is not another page")
     }
 
     @Test func aMeaningPageKeepsItsPlaceAgainstOneSharedWord() async throws {
@@ -184,7 +207,8 @@ import Testing
     @Test func filesPromptAnswersOnlyWithValuesStatedForWhatWasAsked() throws {
         let prompt = try #require(FilesToolbox { _ in FindResults(query: "", results: [], wordsOnly: true, seconds: 0) }
             .systemPrompt(now: .now))
-        #expect(prompt.contains("only when a passage gives it for what was asked, not for a different rule, limit or item"))
+        #expect(prompt.contains("only when the passages give it, or let you work it out, for what was asked"))
+        #expect(prompt.contains("not for a different rule, limit or item"))
         #expect(prompt.contains("say plainly when the files do not answer"))
         #expect(prompt.count < 1_000, "short enough for a small model to keep in mind")
         // Template-neutral: plain text that neither chat template treats as markup.
@@ -208,6 +232,18 @@ import Testing
         #expect(window.contains("Up to $150 per day."), "\(window)")
         #expect(window.contains("Up to $2,000 per loss."), "\(window)")
         #expect(window.hasSuffix("Up to $2,000 per loss.…"), "the paragraph ends at the blank line: \(window)")
+    }
+
+    @Test func tailStopsAtHeadingsWithFiguresOrInTitleCase() throws {
+        for heading in ["SECTION 5", "Baggage Delay", "4.2 Baggage delay"] {
+            let text = "Rental car damage cover pays for damage to the car.\nUp to $150 per day.\n" + heading
+                + "\nBaggage delay is paid at $40 a day for essentials."
+            let chars = Array(text)
+            let found = FindText.passageMatches(in: text, queryWords: FindText.queryWords("rental car damage"))
+            let matched = try #require(found.best.map { found.matches[$0].range })
+            let end = FindText.tailEnd(after: matched, chars: chars, sentences: FindText.spans(chars), budget: 400)
+            #expect(String(chars[matched.upperBound..<end]) == "\nUp to $150 per day.", "heading \(heading)")
+        }
     }
 
     @Test func windowTailStopsAtTheNextHeading() throws {

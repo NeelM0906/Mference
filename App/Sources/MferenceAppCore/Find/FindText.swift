@@ -310,10 +310,6 @@ public enum FindText {
         var end = matched.upperBound
         for sentence in sentences where sentence.lowerBound >= matched.upperBound {
             if chars[end..<sentence.lowerBound].filter({ $0 == "\n" }).count >= 2 { break }
-            // A heading: capitals, no lowercase, no figures ("USD 40 PER DAY." is not one).
-            let line = chars[sentence]
-            if line.contains(where: \.isUppercase), !line.contains(where: \.isLowercase),
-               !line.contains(where: \.isNumber) { break }
             guard sentence.upperBound <= limit else {
                 // A long next sentence: as much of it as fits, cut at a word.
                 if end == matched.upperBound, sentence.lowerBound < limit {
@@ -328,7 +324,42 @@ public enum FindText {
             }
             end = sentence.upperBound
         }
+        // The next section starts at a heading line, even inside a sentence span.
+        var index = matched.upperBound
+        while index < end {
+            if chars[index] == "\n" {
+                var stop = index + 1
+                while stop < chars.count, chars[stop] != "\n" { stop += 1 }
+                if isHeading(chars[(index + 1)..<stop]) {
+                    end = index
+                    break
+                }
+            }
+            index += 1
+        }
+        while end > matched.upperBound, chars[end - 1].isWhitespace { end -= 1 }
         return end
+    }
+
+    /// A line that starts a section: short, with no closing punctuation and
+    /// no amount, and in capitals ("SECTION 5"), numbered ("4.2 Baggage
+    /// delay"), or in title case ("Baggage Delay").
+    static func isHeading(_ line: ArraySlice<Character>) -> Bool {
+        let text = String(line).trimmingCharacters(in: .whitespaces)
+        guard let last = text.last, text.count <= 60, !".!?:;,".contains(last), text.contains(where: \.isLetter),
+              !text.contains(where: { "$€£¥%".contains($0) }) else { return false }
+        if !text.contains(where: \.isLowercase) { return true }
+        let words = text.split(separator: " ")
+        if let first = words.first, words.count > 1, first.first?.isNumber == true,
+           first.allSatisfy({ $0.isNumber || $0 == "." }), words[1].first?.isUppercase == true {
+            return true
+        }
+        let small: Set<Substring> = ["a", "an", "and", "of", "the", "for", "to", "in", "on", "or", "with"]
+        return words.count > 1 && words.count <= 8 && !text.contains(where: \.isNumber)
+            && words.allSatisfy { word in
+                guard let initial = word.first(where: \.isLetter) else { return true }
+                return initial.isUppercase || small.contains(word)
+            }
     }
 
     static func sentenceRanges(_ text: String) -> [Range<String.Index>] {

@@ -126,8 +126,10 @@ public struct FindSearcher: Sendable {
         // without it the page nearest in meaning stands.
         var wordsInFile: [Int64: (passages: Int, holding: [Int64: Set<Int>])] = [:]
         let distinctTop = Self.distinctFiles(top.map(\.fileID), files: files, limit: query.limit)
+        // Documents only: a picture, video or recording keeps its own match.
         let weighed = top.filter { distinctTop.contains($0.fileID) && $0.coverage > 0
-            && ($0.z ?? 0) >= Self.meaningGate && meaning[$0.fileID] != nil }
+            && ($0.z ?? 0) >= Self.meaningGate && meaning[$0.fileID] != nil
+            && ![.image, .video, .audio].contains(files[$0.fileID]?.kind) }
         if !weighed.isEmpty, !Task.isCancelled {
             wordsInFile = (try? await index.wordsByChunk(fileIDs: weighed.map(\.fileID), words: words,
                                                          lastIsPrefix: lastIsPrefix)) ?? [:]
@@ -201,29 +203,38 @@ public struct FindSearcher: Sendable {
                                                                             lastIsPrefix: lastIsPrefix) {
                 wordsInFile.merge(more) { old, _ in old }
             }
-            var picks: [(result: Int, chunk: Int64)] = []
+            // Candidates in order: the page nearest in meaning when words
+            // chose another, then the best page adding a query word.
+            var picks: [(result: Int, chunks: [Int64])] = []
             for offset in eligible {
                 let fileID = fileOf[offset]
                 guard let primary = chunkFor[fileID], let found = wordsInFile[fileID] else { continue }
                 let scores = Self.pageScores(holding: found.holding, pages: found.passages)
-                // The page nearest in meaning, when words chose another.
+                var candidates: [Int64] = []
                 if let nearest = meaning[fileID], nearest.chunkID != primary, nearest.z >= Self.meaningGate {
-                    picks.append((offset, nearest.chunkID))
-                } else if let other = Self.otherPage(than: primary, holding: found.holding, scores: scores) {
-                    picks.append((offset, other))
+                    candidates.append(nearest.chunkID)
                 }
+                if let other = Self.otherPage(than: primary, holding: found.holding, scores: scores),
+                   !candidates.contains(other) {
+                    candidates.append(other)
+                }
+                if !candidates.isEmpty { picks.append((offset, candidates)) }
             }
             let others = picks.isEmpty || Task.isCancelled ? [:]
-                : (try? await index.chunks(ids: picks.map(\.chunk))) ?? [:]
+                : (try? await index.chunks(ids: picks.flatMap(\.chunks))) ?? [:]
             for pick in picks {
-                guard let chunk = others[pick.chunk], chunk.modality == .text, !chunk.fromOCR,
-                      !chunk.text.isEmpty else { continue }
-                let found = FindText.passageMatches(in: chunk.text, queryWords: words, lastIsPrefix: lastIsPrefix)
-                let other = FindOtherPassage(location: chunk.location, text: chunk.text, matches: found.matches,
-                                             bestMatch: found.best)
-                // Chunks overlap: a second passage whose best sentence is the first's adds nothing.
-                guard !Self.repeats(other, of: results[pick.result]) else { continue }
-                results[pick.result].otherPassages.append(other)
+                for id in pick.chunks {
+                    guard let chunk = others[id], chunk.modality == .text, !chunk.fromOCR,
+                          !chunk.text.isEmpty else { continue }
+                    let found = FindText.passageMatches(in: chunk.text, queryWords: words,
+                                                        lastIsPrefix: lastIsPrefix)
+                    let other = FindOtherPassage(location: chunk.location, text: chunk.text, matches: found.matches,
+                                                 bestMatch: found.best)
+                    // Chunks overlap: a passage whose best sentence is the first's adds nothing.
+                    guard !Self.repeats(other, of: results[pick.result]) else { continue }
+                    results[pick.result].otherPassages.append(other)
+                    break
+                }
             }
         }
         if meaningFocus > 0, let vector, let embedder {
@@ -275,11 +286,12 @@ public struct FindSearcher: Sendable {
     /// word never outweighs meaning.
     static func betterPage(than chosen: Int64, holding: [Int64: Set<Int>], scores: [Int64: Double],
                            queryWords: Int) -> Int64? {
-        guard let other = bestOther(than: chosen, holding: holding, scores: scores) else { return nil }
-        let count = holding[other]?.count ?? 0
-        guard count >= min(2, queryWords), count > holding[chosen]?.count ?? 0,
-              scores[other] ?? 0 > scores[chosen] ?? 0 else { return nil }
-        return other
+        let chosenCount = holding[chosen]?.count ?? 0, chosenScore = scores[chosen] ?? 0
+        let qualifying = holding.filter { id, words in
+            id != chosen && words.count >= min(2, queryWords) && words.count > chosenCount
+                && scores[id] ?? 0 > chosenScore
+        }
+        return bestOther(than: chosen, holding: qualifying, scores: scores)
     }
 
     /// A second passage worth reading beside `primary`: the best one that

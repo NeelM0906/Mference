@@ -595,9 +595,9 @@ public actor FindIndex {
         return best
     }
 
-    /// For each of `fileIDs`: how many passages it has, and which of
-    /// `words` (by position) each of its passages holds in its text, for
-    /// passages holding any. One query per word for all the files.
+    /// For each of `fileIDs`: how many passages of plain text it has (not
+    /// pictures, sound or OCR), and which of `words` (by position) each of
+    /// them holds, for those holding any. One query per word for all files.
     public func wordsByChunk(fileIDs: [Int64], words: [String], lastIsPrefix: Bool) throws
         -> [Int64: (passages: Int, holding: [Int64: Set<Int>])] {
         let files = Array(Set(fileIDs))
@@ -607,7 +607,10 @@ public actor FindIndex {
             let slice = files[batch..<min(files.count, batch + 500)]
             let marks = slice.map { _ in "?" }.joined(separator: ",")
             let ids = slice.map { FindSQLite.Value.int($0) }
-            try db.query("SELECT file_id, count(*) FROM chunks WHERE file_id IN (\(marks)) GROUP BY file_id", ids) {
+            try db.query("""
+                SELECT file_id, count(*) FROM chunks WHERE file_id IN (\(marks)) AND modality = 0 AND ocr = 0
+                GROUP BY file_id
+                """, ids) {
                 found[$0.int(0)] = (Int($0.int(1)), [:])
             }
             for (offset, word) in words.enumerated() {
@@ -616,7 +619,7 @@ public actor FindIndex {
                                                             column: "body") else { continue }
                 try db.query("""
                     SELECT chunk_fts.rowid, c.file_id FROM chunk_fts JOIN chunks c ON c.id = chunk_fts.rowid
-                    WHERE chunk_fts MATCH ? AND c.file_id IN (\(marks))
+                    WHERE chunk_fts MATCH ? AND c.file_id IN (\(marks)) AND c.modality = 0 AND c.ocr = 0
                     """, [.text(expression)] + ids) {
                     found[$0.int(1), default: (0, [:])].holding[$0.int(0), default: []].insert(offset)
                 }
