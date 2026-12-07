@@ -214,6 +214,8 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
             .init(content: "The Oakline Duo is on sale [1]."),
         ])
         let (chat, container) = try Self.viewModel(service, tools: StubToolbox())
+        let fixed = Date(timeIntervalSince1970: 1_800_000_000)
+        chat.now = { fixed }
         chat.setWebEnabled(true)
         chat.draft = "Is the Oakline Duo on sale?"
         chat.send()
@@ -224,11 +226,12 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(stored[1].toolCalls == [call])
         #expect(stored[2].toolCallID == "call-1")
         #expect(stored[3].citations.map(\.number) == [1])
-        #expect(stored[3].steps == [.search("oakline duo sale", results: 3)])
+        #expect(stored[3].steps.filter { $0.kind != .elapsed } == [.search("oakline duo sale", results: 3)])
+        #expect(stored[3].steps.last?.kind == .elapsed)
 
         #expect(chat.messages.count == 2)
         #expect(chat.messages[1].content == "The Oakline Duo is on sale [1].")
-        #expect(chat.messages[1].stepsTitle == "Searched the web · 1 search")
+        #expect(chat.messages[1].stepsTitle == "1 search")
 
         let second = service.requests[1]
         #expect(second.turns.first?.role == .system)
@@ -332,7 +335,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         chat.send()
         await chat.waitUntilIdle()
         #expect(chat.messages.last?.citations.isEmpty == true)
-        #expect(chat.messages.last?.steps.count == 1)
+        #expect(chat.messages.last?.steps.filter { $0.kind != .elapsed }.count == 1)
     }
 
     @Test func everyAnswerStartsWithTheMferenceBasePrompt() async throws {

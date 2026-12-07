@@ -85,20 +85,33 @@ public struct PageReader: Sendable {
         self.maxCharacters = maxCharacters
     }
 
+    /// The page's opening `maxCharacters` characters.
     public func read(_ url: URL) async throws -> ReadablePage {
+        let (title, text) = try await fetchText(url)
+        return Self.bound(ReadablePage(url: url, title: title, text: text, isTruncated: false), to: maxCharacters)
+    }
+
+    /// At most `limit` characters of the page, chosen around `terms` (the
+    /// question's words) when the page is longer (`PageExcerpt`).
+    public func read(_ url: URL, focus terms: [String], limit: Int) async throws -> ReadablePage {
+        let (title, text) = try await fetchText(url)
+        guard !terms.isEmpty else {
+            return Self.bound(ReadablePage(url: url, title: title, text: text, isTruncated: false), to: limit)
+        }
+        let excerpt = PageExcerpt.select(text, terms: terms, limit: limit)
+        return ReadablePage(url: url, title: title, text: excerpt.text, isTruncated: excerpt.isTruncated)
+    }
+
+    private func fetchText(_ url: URL) async throws -> (title: String?, text: String) {
         let (data, response) = try await http.get(url, accept: "text/html,application/xhtml+xml,text/plain;q=0.8")
         let type = (response.value(forHTTPHeaderField: "Content-Type") ?? "text/html").lowercased()
         guard type.contains("html") || type.contains("text/plain") || type.contains("xml") else {
             throw WebError.unsupportedContent
         }
         let html = Self.decode(data, contentType: type)
-        if type.contains("text/plain") {
-            return Self.bound(ReadablePage(url: url, title: nil, text: Self.collapse(html), isTruncated: false),
-                              to: maxCharacters)
-        }
+        if type.contains("text/plain") { return (nil, Self.collapse(html)) }
         let extracted = try HTMLText.extract(html, checkCancellation: true)
-        return Self.bound(ReadablePage(url: url, title: extracted.title, text: extracted.text, isTruncated: false),
-                          to: maxCharacters)
+        return (extracted.title, extracted.text)
     }
 
     static func decode(_ data: Data, contentType: String) -> String {

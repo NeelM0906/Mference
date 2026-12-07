@@ -122,11 +122,15 @@ public final class CombinedToolbox: ChatToolbox {
     public var definitions: [ToolDefinition] { parts.flatMap(\.definitions) }
 
     public func run(_ call: ToolCall) async -> ToolOutcome {
+        await run(call, progress: { _ in })
+    }
+
+    public func run(_ call: ToolCall, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome {
         guard let index = parts.firstIndex(where: { $0.definitions.contains { $0.name == call.name } }) else {
             return ToolOutcome(content: "There is no tool named \(call.name).",
                                steps: [ChatStep(kind: .failed, detail: "There is no tool named \(call.name).")])
         }
-        var outcome = await parts[index].run(call)
+        var outcome = await parts[index].run(call, progress: progress)
         guard !outcome.citations.isEmpty else { return outcome }
         var map: [Int: Int] = [:]
         numbering.withLock { numbers in

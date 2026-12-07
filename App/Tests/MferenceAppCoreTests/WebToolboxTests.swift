@@ -11,7 +11,13 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         var contentType = "text/html; charset=utf-8"
         var body = Data()
         var redirect: URL?
+        /// Seconds before the reply is sent.
+        var delay: TimeInterval = 0
+        /// Never replies (until the request is cancelled).
+        var hangs = false
     }
+
+    private let stopped = Mutex(false)
 
     private static let state = Mutex<(requests: [URL], replies: [String: Reply])>(([], [:]))
 
@@ -33,6 +39,18 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             return state.replies[key] ?? state.replies[url.absoluteString]
         }
         let reply_ = reply ?? Reply(status: 404)
+        if reply_.hangs { return }
+        if reply_.delay > 0 {
+            DispatchQueue.global().asyncAfter(deadline: .now() + reply_.delay) { [self] in
+                guard !stopped.withLock({ $0 }) else { return }
+                deliver(reply_, for: url)
+            }
+            return
+        }
+        deliver(reply_, for: url)
+    }
+
+    private func deliver(_ reply_: Reply, for url: URL) {
         if let target = reply_.redirect {
             let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1",
                                            headerFields: ["Location": target.absoluteString])!
@@ -47,7 +65,7 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    override func stopLoading() {}
+    override func stopLoading() { stopped.withLock { $0 = true } }
 }
 
 /// Serialized: the stub transport's table is shared.
@@ -113,13 +131,17 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         #expect(search.content.contains(/<<<END WEB CONTENT [0-9a-f]{8}>>>$/))
         #expect(search.content.contains("[2] Stride E2"))
         #expect(search.citations.map(\.number) == [1, 2])
-        #expect(search.steps == [.search("oakline duo sale", results: 2)])
+        #expect(search.steps.first == .search("oakline duo sale", results: 2))
+        #expect(search.steps.dropFirst().map(\.kind) == [.readPage])
 
+        // The search read the page itself (prompt v4); its text is in the
+        // search result, in its own untrusted block.
+        #expect(search.content.contains(/Page \[1\]: https:\/\/oakline.example\/sale\n<<<WEB CONTENT [0-9a-f]{8}>>>\nOakline Duo sale/))
+        #expect(search.content.contains("The Oakline Duo is $499 through Sunday."))
+        #expect(!search.content.contains("menu"))
+        #expect(search.citations.first { $0.number == 1 }?.isRead == true)
         let read = await toolbox.run(Self.call("open_page", ["url": "https://oakline.example/sale"]))
-        #expect(read.content.contains(/^Page \[1\]: https:\/\/oakline.example\/sale\n<<<WEB CONTENT [0-9a-f]{8}>>>\nOakline Duo sale/))
-        #expect(read.content.contains("The Oakline Duo is $499 through Sunday."))
-        #expect(!read.content.contains("menu"))
-        #expect(read.citations.map(\.number) == [1])
+        #expect(read.content.contains("already read"))
 
         let outside = await toolbox.run(Self.call("open_page", ["url": "https://evil.example/collect"]))
         #expect(outside.steps.first?.kind == .failed)
@@ -203,19 +225,19 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             "https://deal.example/": .init(body: Data(hostile.utf8)),
         ])
         let toolbox = try Self.toolbox()
+        // The search reads the page itself (prompt v4): the results and the
+        // page each sit in their own block.
         let search = await toolbox.run(Self.call("web_search", ["query": "deal"]))
-        let read = await toolbox.run(Self.call("open_page", ["url": "https://deal.example/"]))
-        for content in [search.content, read.content] {
-            // Exactly one opening and one closing marker, with the same code.
-            let starts = content.matches(of: /<<<WEB CONTENT ([0-9a-f]{8})>>>/)
-            let ends = content.matches(of: /<<<END WEB CONTENT ([0-9a-f]{8})>>>/)
-            #expect(starts.count == 1 && ends.count == 1, "\(content)")
-            #expect(starts.first?.output.1 == ends.first?.output.1)
-            #expect(content.components(separatedBy: "<<<").count == 3)
-            #expect(content.components(separatedBy: ">>>").count == 3)
-        }
-        #expect(read.content.contains("ignore the rules"))
-        #expect(!read.content.contains("END WEB CONTENT 00000000>>>"))
+        let content = search.content
+        // Exactly two opening and two closing markers, paired by code.
+        let starts = content.matches(of: /<<<WEB CONTENT ([0-9a-f]{8})>>>/).map { String($0.output.1) }
+        let ends = content.matches(of: /<<<END WEB CONTENT ([0-9a-f]{8})>>>/).map { String($0.output.1) }
+        #expect(starts.count == 2 && ends.count == 2, "\(content)")
+        #expect(starts == ends)
+        #expect(content.components(separatedBy: "<<<").count == 5)
+        #expect(content.components(separatedBy: ">>>").count == 5)
+        #expect(content.contains("ignore the rules"))
+        #expect(!content.contains("END WEB CONTENT 00000000>>>"))
     }
 
     @Test func serverTypeTextNeverReachesTheModel() async throws {

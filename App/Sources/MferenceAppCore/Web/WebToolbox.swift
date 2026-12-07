@@ -7,7 +7,7 @@ import Synchronization
 /// reply language) in the same system turn; an evaluation that reproduces
 /// what the app sends needs both.
 public struct WebAnswersSpec: Sendable {
-    public static let currentVersion = 3
+    public static let currentVersion = 4
 
     public let version: Int
     public let systemPromptTemplate: String
@@ -52,7 +52,9 @@ public struct WebAnswersSpec: Sendable {
 
     public func systemPrompt(now: Date) -> String {
         let date = now.formatted(.dateTime.weekday(.wide).day().month(.wide).year())
+        let year = String(Calendar.current.component(.year, from: now))
         return systemPromptTemplate.replacingOccurrences(of: "{{date}}", with: date)
+            .replacingOccurrences(of: "{{year}}", with: year)
     }
 }
 
@@ -80,6 +82,10 @@ extension ToolJSON {
 
 /// Runs `web_search` and `open_page` for one answer. Sources get numbers in
 /// the order they first appear, so "[2]" means the same page all answer long.
+///
+/// From prompt v4 a search also reads the best few results itself, in
+/// parallel and within `readDeadline`, and hands the model excerpts around
+/// the question (review #3): a small model rarely chose to open a page.
 public final class WebToolbox: ChatToolbox {
     public let spec: WebAnswersSpec
     private let searchBase: (@Sendable () async throws -> URL)?
@@ -89,9 +95,20 @@ public final class WebToolbox: ChatToolbox {
     private let http: WebHTTP
     private let client: SearXNGClient
     private let reader: PageReader
+    private let now: @Sendable () -> Date
+    private let readDeadline: Duration
     private let state = Mutex(State())
-    /// Pages read per answer.
-    public static let maxPages = 4
+    /// Pages read per answer, by the app after a search and by `open_page`.
+    public static let maxPages = 6
+    /// Pages the app reads itself after each search.
+    public static let autoReadPages = 3
+    /// Results tried per search to read `autoReadPages` (some fail).
+    public static let maxReadAttempts = 6
+    /// Characters of each page read after a search (an excerpt around the
+    /// question when the page is longer).
+    public static let excerptCharacters = 2_500
+    /// Characters of a page read with `open_page`.
+    public static let openPageCharacters = 6_000
     /// Longest query sent to SearXNG.
     public static let maxQueryLength = 200
     /// Markers around everything taken from the web (prompt v2: untrusted),
@@ -106,18 +123,27 @@ public final class WebToolbox: ChatToolbox {
         var numbers: [String: Int] = [:]
         var citations: [Int: ChatCitation] = [:]
         var pagesRead = 0
+        /// Pages already read in this answer (allowlist keys).
+        var readKeys: Set<String> = []
+        /// Searches already made (normalized), so a repeat is not sent.
+        var queries: Set<String> = []
+        /// The words of the latest search, for `open_page` excerpts.
+        var focus: [String] = []
     }
 
     /// `searchBase` returns the running SearXNG's base URL (starting it if
     /// needed); nil when this build has no SearXNG, and the tools say so.
     public init(spec: WebAnswersSpec, http: WebHTTP, searchBase: (@Sendable () async throws -> URL)?,
-                isAllowed: (@Sendable () async -> Bool)? = nil) {
+                isAllowed: (@Sendable () async -> Bool)? = nil, now: @escaping @Sendable () -> Date = { .now },
+                readDeadline: Duration = .seconds(15)) {
         self.isAllowed = isAllowed
         self.spec = spec
         self.searchBase = searchBase
         self.http = http
         self.client = SearXNGClient(http: http)
-        self.reader = PageReader(http: http)
+        self.reader = PageReader(http: http, maxCharacters: Self.openPageCharacters)
+        self.now = now
+        self.readDeadline = readDeadline
     }
 
     public func systemPrompt(now: Date) -> String? { spec.systemPrompt(now: now) }
@@ -125,6 +151,10 @@ public final class WebToolbox: ChatToolbox {
     public var definitions: [ToolDefinition] { spec.tools }
 
     public func run(_ call: ToolCall) async -> ToolOutcome {
+        await run(call, progress: { _ in })
+    }
+
+    public func run(_ call: ToolCall, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome {
         if let isAllowed, !(await isAllowed()) {
             return failure("Web search was turned off (Settings or offline mode); answer without the web.")
         }
@@ -135,12 +165,12 @@ public final class WebToolbox: ChatToolbox {
                 return failure("web_search needs a non-empty \"query\".")
             }
             let query = String(raw.split(whereSeparator: \.isNewline).joined(separator: " ").prefix(Self.maxQueryLength))
-            return await search(query)
+            return await search(WebQuery.withCurrentYear(query, now: now()), progress: progress)
         case "open_page":
             guard let string = call.arguments[string: "url"], let url = URL(string: string) else {
                 return failure("open_page needs the \"url\" of a search result.")
             }
-            return await open(url)
+            return await open(url, progress: progress)
         default:
             return failure("There is no tool named \(call.name).")
         }
@@ -148,75 +178,199 @@ public final class WebToolbox: ChatToolbox {
 
     // MARK: Tools
 
-    private func search(_ query: String) async -> ToolOutcome {
+    private func search(_ query: String, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome {
         guard let searchBase else {
             return failure(WebError.searchUnavailable("it is not included in this build of Mference.").message)
         }
+        let normalized = query.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let isNew = state.withLock { state -> Bool in
+            state.focus = PageExcerpt.terms(from: query)
+            return state.queries.insert(normalized).inserted
+        }
+        guard isNew else {
+            return ToolOutcome(content: "You already searched for “\(query)”; its results and pages are above. "
+                + "Answer from them, or search for something different.")
+        }
+        progress(.started(.searching(query)))
+        let results: [WebSearchResult]
         do {
             let base = try await searchBase()
             http.allowlist.setSearchBase(base)
-            let results = try await client.search(query, base: base)
-            guard !results.isEmpty else {
-                return ToolOutcome(content: "No results for “\(query)”.", steps: [.search(query, results: 0)])
-            }
-            let markers = Self.markers()
-            var lines = ["Results for “\(query)”:", markers.start]
-            var cited: [ChatCitation] = []
-            for result in results {
-                http.allowlist.allowPage(result.url)
-                let citation = register(result.url, title: result.title, snippet: result.content)
-                cited.append(citation)
-                lines.append("")
-                lines.append("[\(citation.number)] \(Self.neutralize(result.title))")
-                lines.append(result.url.absoluteString)
-                if let snippet = result.content { lines.append(Self.neutralize(String(snippet.prefix(300)))) }
-            }
-            lines.append(markers.end)
-            return ToolOutcome(content: lines.joined(separator: "\n"),
-                               steps: [.search(query, results: results.count)], citations: cited)
+            results = try await client.search(query, base: base)
         } catch {
+            return failure(Self.message(error))
+        }
+        let searchStep = ChatStep.search(query, results: results.count)
+        progress(.finished(searchStep))
+        guard !results.isEmpty else {
+            return ToolOutcome(content: "No results for “\(query)”.", steps: [searchStep])
+        }
+        let markers = Self.markers()
+        var lines = ["Results for “\(query)”:", markers.start]
+        var cited: [ChatCitation] = []
+        for result in results {
+            http.allowlist.allowPage(result.url)
+            let citation = register(result.url, title: result.title, snippet: result.content)
+            cited.append(citation)
+            lines.append("")
+            lines.append("[\(citation.number)] \(Self.neutralize(result.title))")
+            lines.append(result.url.absoluteString)
+            if let snippet = result.content { lines.append(Self.neutralize(String(snippet.prefix(300)))) }
+        }
+        lines.append(markers.end)
+        var content = lines.joined(separator: "\n")
+        var steps = [searchStep]
+
+        let read = await readTopPages(of: results, progress: progress)
+        if read.isEmpty {
+            if read.wanted > 0 {
+                content += "\n\nNo page could be read in time; answer from the snippets above, or call open_page "
+                    + "with the URL of one result."
+            }
+        } else {
+            content += "\n\nThe app read the top results for you. Excerpts from each page, around the question:"
+            for (result, page) in read.pages {
+                let citation = register(result.url, title: page.title ?? result.title, snippet: result.content,
+                                        read: true)
+                Self.replace(citation, in: &cited)
+                content += "\n\n" + Self.pageBlock(citation: citation, url: result.url, page: page,
+                                                   fallbackTitle: result.title)
+                steps.append(.readPage(result.url, title: page.title ?? result.title))
+            }
+        }
+        return ToolOutcome(content: content, steps: steps, citations: cited)
+    }
+
+    /// Reads up to `autoReadPages` of the best results in parallel, within
+    /// `readDeadline`; a page that fails is replaced by the next result. On
+    /// cancellation (Answer now, the budget) it returns what it has.
+    private func readTopPages(of results: [WebSearchResult], progress: @escaping @Sendable (ToolProgress) -> Void)
+        async -> (pages: [(WebSearchResult, ReadablePage)], wanted: Int, isEmpty: Bool) {
+        let (candidates, terms, wanted) = state.withLock { state in
+            let fresh = WebSourceRank.readOrder(results).filter { result in
+                !state.readKeys.contains(WebAllowlist.key(result.url) ?? result.url.absoluteString)
+            }
+            return (Array(fresh.prefix(Self.maxReadAttempts)), state.focus,
+                    min(Self.autoReadPages, max(0, Self.maxPages - state.pagesRead)))
+        }
+        guard wanted > 0, !candidates.isEmpty else { return ([], wanted, true) }
+        let reader = self.reader
+        let deadline = readDeadline
+        var pages: [Int: ReadablePage] = [:]
+        await withTaskGroup(of: (Int, ReadablePage?).self) { group in
+            var next = 0
+            var reading: [Int] = []
+            func start() {
+                let index = next
+                next += 1
+                reading.append(index)
+                let url = candidates[index].url
+                group.addTask {
+                    (index, try? await reader.read(url, focus: terms, limit: Self.excerptCharacters))
+                }
+            }
+            // The deadline is a child too: its result ends the wait.
+            group.addTask {
+                try? await Task.sleep(for: deadline)
+                return (-1, nil)
+            }
+            while next < candidates.count, reading.count < wanted { start() }
+            progress(.started(.reading(reading.map { candidates[$0].url })))
+            for await (index, page) in group {
+                if index < 0 { break }
+                reading.removeAll { $0 == index }
+                if let page {
+                    pages[index] = page
+                    progress(.finished(.readPage(candidates[index].url, title: page.title ?? candidates[index].title)))
+                    if pages.count >= wanted { break }
+                } else if !Task.isCancelled, next < candidates.count {
+                    start()
+                }
+                if reading.isEmpty { break }
+                progress(.started(.reading(reading.map { candidates[$0].url })))
+            }
+            group.cancelAll()
+        }
+        let ordered = pages.keys.sorted().map { (candidates[$0], pages[$0]!) }
+        state.withLock { state in
+            state.pagesRead += ordered.count
+            for (result, _) in ordered { state.readKeys.insert(WebAllowlist.key(result.url) ?? result.url.absoluteString) }
+        }
+        return (ordered, wanted, ordered.isEmpty)
+    }
+
+    private func open(_ url: URL, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome {
+        guard http.allowlist.isAllowedPage(url) else { return failure(WebError.notAllowed(url).message) }
+        let key = WebAllowlist.key(url) ?? url.absoluteString
+        enum Admission { case alreadyRead, overLimit, allowed([String]) }
+        let admission = state.withLock { state -> Admission in
+            if state.readKeys.contains(key) { return .alreadyRead }
+            guard state.pagesRead < Self.maxPages else { return .overLimit }
+            state.pagesRead += 1
+            state.readKeys.insert(key)
+            return .allowed(state.focus)
+        }
+        let terms: [String]
+        switch admission {
+        case .alreadyRead:
+            let number = state.withLock { $0.numbers[key] }
+            return ToolOutcome(content: "Page \(number.map { "[\($0)]" } ?? "") was already read above for this "
+                + "answer; use that text.")
+        case .overLimit:
+            return failure("Already read \(Self.maxPages) pages for this answer. Answer with what you have.")
+        case .allowed(let focus):
+            terms = focus
+        }
+        progress(.started(.reading([url])))
+        do {
+            let page = try await reader.read(url, focus: terms, limit: Self.openPageCharacters)
+            let citation = register(url, title: page.title, snippet: nil, read: true)
+            let step = ChatStep.readPage(url, title: page.title)
+            progress(.finished(step))
+            return ToolOutcome(content: Self.pageBlock(citation: citation, url: url, page: page,
+                                                       fallbackTitle: citation.title),
+                               steps: [step], citations: [citation])
+        } catch {
+            state.withLock { state in
+                state.pagesRead -= 1
+                state.readKeys.remove(key)
+            }
             return failure(Self.message(error))
         }
     }
 
-    private func open(_ url: URL) async -> ToolOutcome {
-        guard http.allowlist.isAllowedPage(url) else { return failure(WebError.notAllowed(url).message) }
-        let allowed = state.withLock { state -> Bool in
-            guard state.pagesRead < Self.maxPages else { return false }
-            state.pagesRead += 1
-            return true
-        }
-        guard allowed else {
-            return failure("Already read \(Self.maxPages) pages for this answer. Answer with what you have.")
-        }
-        do {
-            let page = try await reader.read(url)
-            let citation = register(url, title: page.title, snippet: nil)
-            let markers = Self.markers()
-            var content = "Page [\(citation.number)]: \(url.absoluteString)\n\(markers.start)\n"
-            content += "\(Self.neutralize(page.title ?? citation.title))\n\n\(Self.neutralize(page.text))\n\(markers.end)"
-            if page.isTruncated { content += "\n(The page continues; this is the first part.)" }
-            return ToolOutcome(content: content, steps: [.readPage(url, title: page.title)], citations: [citation])
-        } catch {
-            return failure(Self.message(error))
+    /// One page in its own untrusted block.
+    static func pageBlock(citation: ChatCitation, url: URL, page: ReadablePage, fallbackTitle: String) -> String {
+        let markers = markers()
+        let label = page.isTruncated ? "Page [\(citation.number)] (excerpt)" : "Page [\(citation.number)]"
+        return "\(label): \(url.absoluteString)\n\(markers.start)\n"
+            + "\(neutralize(page.title ?? fallbackTitle))\n\n\(neutralize(page.text))\n\(markers.end)"
+    }
+
+    static func replace(_ citation: ChatCitation, in citations: inout [ChatCitation]) {
+        if let index = citations.firstIndex(where: { $0.number == citation.number }) {
+            citations[index] = citation
+        } else {
+            citations.append(citation)
         }
     }
 
     // MARK: Helpers
 
-    private func register(_ url: URL, title: String?, snippet: String?) -> ChatCitation {
+    private func register(_ url: URL, title: String?, snippet: String?, read: Bool = false) -> ChatCitation {
         let key = WebAllowlist.key(url) ?? url.absoluteString
         return state.withLock { state in
             if let number = state.numbers[key], var citation = state.citations[number] {
                 if citation.snippet == nil { citation.snippet = snippet }
                 if let title, !title.isEmpty, citation.title == citation.url.host() { citation.title = title }
+                if read { citation.wasRead = true }
                 state.citations[number] = citation
                 return citation
             }
             let number = state.numbers.count + 1
             state.numbers[key] = number
             let citation = ChatCitation(number: number, url: url, title: title ?? url.host() ?? url.absoluteString,
-                                        snippet: snippet)
+                                        snippet: snippet, isRead: read)
             state.citations[number] = citation
             return citation
         }

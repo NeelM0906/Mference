@@ -50,6 +50,15 @@ public struct ChatMessageItem: Sendable, Hashable, Identifiable {
         return isStreaming && content.isEmpty && steps.isEmpty ? "Thinking…" : title
     }
 
+    /// The person stopped the answer after it searched or read, before any
+    /// text: the chat says so and offers to answer from what it gathered
+    /// (board 2) instead of showing a bare list of sources.
+    public var isStoppedBeforeAnswering: Bool {
+        role == .assistant && finish == .cancelled
+            && content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && steps.contains { $0.kind != .elapsed }
+    }
+
     /// Display rows for stored messages, in order.
     public static func items(from messages: [StoredMessage]) -> [ChatMessageItem] {
         messages.compactMap { message in
@@ -128,6 +137,17 @@ public final class ChatViewModel {
     @ObservationIgnored public var flushInterval: Duration = .milliseconds(30)
     /// Tool rounds per answer before the model must answer without tools.
     @ObservationIgnored public var maxToolRounds = 6
+    /// Time for tool work per answer, from its start. After it, a tool call
+    /// in progress is cut short (keeping what it found), no further calls
+    /// run, and the model writes from what it has (review #7).
+    @ObservationIgnored public var toolTimeBudget: Duration = .seconds(60)
+    /// Told to the model, in the system turn, once its tools are withdrawn
+    /// (Answer now, the time budget, the round cap).
+    public static let toolsWithdrawnNote = "Tools are no longer available for this answer. Write the answer now "
+        + "from what the tool results above say; where they do not cover something, say so."
+    /// The tool result for a call that was not run because the person asked
+    /// for the answer now or the time budget ran out.
+    public static let notRunNote = "Not run: the answer is being written now from the results above."
     @ObservationIgnored public var now: @MainActor () -> Date = { .now }
 
     // MARK: State
@@ -143,6 +163,13 @@ public final class ChatViewModel {
     public var visibleStreaming: ChatMessageItem? {
         guard let selectedID, selectedID == generatingConversationID else { return nil }
         return streaming
+    }
+    /// The step list, elapsed time and Answer now of an answer that may use
+    /// tools (Web or Files on); nil otherwise and when idle.
+    public private(set) var answerProgress: AnswerProgress?
+    /// `answerProgress`, if that answer belongs to the chat on screen.
+    public var visibleAnswerProgress: AnswerProgress? {
+        visibleStreaming == nil ? nil : answerProgress
     }
     public var draft = ""
     /// Files in the composer, waiting to be sent with the next message.
@@ -184,6 +211,18 @@ public final class ChatViewModel {
     @ObservationIgnored private var flushTask: Task<Void, Never>?
     @ObservationIgnored private var pendingContent = ""
     @ObservationIgnored private var pendingReasoning = ""
+    /// What the current round streamed (kept if the answer is stopped).
+    @ObservationIgnored private var roundContent = ""
+    @ObservationIgnored private var roundReasoning = ""
+    /// "Answer now" was pressed (or the answer started without tools).
+    @ObservationIgnored private var answerNowRequested = false
+    /// The answer's tool time budget ran out.
+    @ObservationIgnored private var budgetExpired = false
+    @ObservationIgnored private var budgetTask: Task<Void, Never>?
+    /// Cuts short the tool call in progress (it returns what it has).
+    @ObservationIgnored private var cancelToolWork: (() -> Void)?
+    /// Cuts short a round in which the model may still call tools.
+    @ObservationIgnored private var cancelToolRound: (() -> Void)?
 
     public init(service: any EngineServicing, store: ConversationStore,
                 tools: (any ChatToolboxProvider)? = nil,
@@ -627,6 +666,42 @@ public final class ChatViewModel {
         generationTask?.cancel()
     }
 
+    /// "Answer now": stops searching and reading and has the model write the
+    /// answer from what the tools returned so far. Only while tools are
+    /// still offered and the answer text has not started.
+    public func answerNow() {
+        guard isGenerating, answerProgress?.canAnswerNow == true else { return }
+        answerNowRequested = true
+        answerProgress?.canAnswerNow = false
+        cancelToolWork?()
+        cancelToolRound?()
+    }
+
+    /// The last answer was stopped after searching and before any text:
+    /// "Answer from what it read" can write it from the results.
+    public var canAnswerFromGathered: Bool {
+        !isGenerating && messages.last?.isStoppedBeforeAnswering == true
+    }
+
+    /// "Answer from what it read": replaces the stopped answer with one
+    /// written, without tools, from the searches and pages it had gathered.
+    public func answerFromGathered() {
+        guard canAnswerFromGathered, let conversation = selectedConversation,
+              let stopped = conversation.orderedMessages.last, stopped.role == .assistant,
+              stopped.finish == .cancelled else { return }
+        let steps = stopped.steps.filter { $0.kind != .elapsed }
+        let citations = stopped.citations
+        errorMessage = nil
+        do {
+            try store.deleteMessages(in: conversation, from: stopped.index)
+        } catch {
+            errorMessage = "Mference could not change this chat. \(error.localizedDescription)"
+            return
+        }
+        messages = ChatMessageItem.items(from: conversation.orderedMessages)
+        answer(in: conversation, withoutTools: true, steps: steps, citations: citations)
+    }
+
     /// Waits for the running answer, if any (tests, quit).
     public func waitUntilIdle() async {
         await generationTask?.value
@@ -634,18 +709,26 @@ public final class ChatViewModel {
 
     // MARK: Generation
 
-    private func answer(in conversation: Conversation) {
+    /// `withoutTools` writes the answer from the tool results already in the
+    /// chat (Answer from what it read), carrying their `steps` and `citations`.
+    private func answer(in conversation: Conversation, withoutTools: Bool = false,
+                        steps: [ChatStep] = [], citations: [ChatCitation] = []) {
         let model = conversation.model
         // Apple's model answers without tools (web needs Quick or Deep).
         let toolbox = model.isEngineModel ? makeToolbox(for: conversation) : nil
         historyTrimmed = false
         isGenerating = true
         generatingConversationID = conversation.id
-        streaming = ChatMessageItem(role: .assistant, content: "", model: model, isStreaming: true)
+        streaming = ChatMessageItem(role: .assistant, content: "", steps: steps, citations: citations, model: model,
+                                    isStreaming: true)
         pendingContent = ""
         pendingReasoning = ""
+        answerNowRequested = withoutTools
+        budgetExpired = false
+        answerProgress = toolbox == nil ? nil : AnswerProgress(startedAt: now(), canAnswerNow: !withoutTools)
         generationTask = Task { [weak self] in
-            await self?.runAnswer(conversation: conversation, model: model, toolbox: toolbox)
+            await self?.runAnswer(conversation: conversation, model: model, toolbox: toolbox,
+                                  steps: steps, citations: citations)
         }
     }
 
@@ -662,15 +745,16 @@ public final class ChatViewModel {
         }
     }
 
-    private func runAnswer(conversation: Conversation, model: AppModel, toolbox: (any ChatToolbox)?) async {
-        var steps: [ChatStep] = []
-        var citations: [ChatCitation] = []
+    private func runAnswer(conversation: Conversation, model: AppModel, toolbox: (any ChatToolbox)?,
+                           steps carried: [ChatStep], citations carriedCitations: [ChatCitation]) async {
+        var steps = carried
+        var citations = carriedCitations
         var round = 0
-        var content = ""
-        var reasoning = ""
+        let startedAt = now()
         // Calls the model made that have no tool result yet; a stop answers
         // them with "Stopped." so the history stays well formed.
         var unanswered: [ToolCall] = []
+        if toolbox != nil { startToolBudget() }
         defer { finishGeneration(conversationID: conversation.id) }
 
         do {
@@ -684,31 +768,24 @@ public final class ChatViewModel {
                 // the chat (Calendar's week).
                 let stored = turns.filter { $0.role == .system }.compactMap(\.content)
                 turns.removeAll { $0.role == .system }
+                let offerTools = toolbox != nil && !toolsWithdrawn(round: round, startedAt: startedAt)
+                let withdrawn: String? = toolbox != nil && !offerTools ? Self.toolsWithdrawnNote : nil
                 let system = [ChatSystemPrompt.text(model: model, now: now()),
-                              toolbox?.systemPrompt(now: now()), memory].compactMap { $0 } + stored
+                              toolbox?.systemPrompt(now: now()), withdrawn, memory].compactMap { $0 } + stored
                 turns.insert(ChatTurn(role: .system, content: system.joined(separator: "\n\n")), at: 0)
-                let offerTools = toolbox != nil && round < maxToolRounds
                 let options = GenerationOptions(tools: offerTools ? toolbox?.definitions ?? [] : [])
-                content = ""
-                reasoning = ""
-                var summary: GenerationSummary?
-                for try await update in service.generate(model: model, turns: turns, options: options) {
-                    switch update {
-                    case .prepared, .toolCall:
-                        break
-                    case .content(let text):
-                        content += text
-                        enqueue(content: text)
-                    case .reasoning(let text):
-                        reasoning += text
-                        enqueue(reasoning: text)
-                    case .completed(let done):
-                        summary = done
-                    }
+                updateProgress { $0.canAnswerNow = offerTools; $0.isWriting = false; $0.activity = nil }
+
+                let summary: GenerationSummary
+                do {
+                    summary = try await generateRound(model: model, turns: turns, options: options,
+                                                      mayCallTools: offerTools)
+                } catch is CancellationError where answerNowRequested && !Task.isCancelled {
+                    // Answer now while the model was deciding what to look
+                    // up: drop that round and write the answer without tools.
+                    discardRound()
+                    continue
                 }
-                try Task.checkCancellation()
-                guard let summary else { throw ChatError.endedEarly }
-                flushNow()
 
                 if offerTools, let toolbox, summary.finish == .toolCalls, !summary.toolCalls.isEmpty {
                     try store.append(to: conversation, role: .assistant, content: summary.content,
@@ -719,7 +796,10 @@ public final class ChatViewModel {
                     unanswered = summary.toolCalls
                     for call in summary.toolCalls {
                         try Task.checkCancellation()
-                        let outcome = await toolbox.run(call)
+                        // After Answer now or the budget, the rest are not run.
+                        let outcome = toolsWithdrawn(round: round, startedAt: startedAt)
+                            ? ToolOutcome(content: Self.notRunNote)
+                            : await runTool(call, in: toolbox, after: steps)
                         try store.append(to: conversation, role: .tool, content: outcome.content, now: now()) {
                             $0.toolCallID = call.id
                             $0.toolName = call.name
@@ -735,10 +815,11 @@ public final class ChatViewModel {
                     continue
                 }
 
-                let sources = Self.cited(citations, in: summary.content)
+                let sources = Self.shown(citations, in: summary.content)
+                let finalSteps = withElapsed(steps, since: startedAt)
                 let saved = try store.append(to: conversation, role: .assistant, content: summary.content,
                                              reasoning: summary.reasoning, model: model, now: now()) {
-                    $0.steps = steps
+                    $0.steps = finalSteps
                     $0.citations = sources
                     $0.finishRawValue = ChatFinish(summary.finish).rawValue
                     $0.promptTokens = summary.promptTokens
@@ -751,13 +832,138 @@ public final class ChatViewModel {
         } catch {
             let cancelled = error is CancellationError || Task.isCancelled
             answerUnanswered(unanswered, in: conversation, with: cancelled ? "Stopped." : "Failed.")
-            savePartial(conversation: conversation, model: model, content: content, reasoning: reasoning,
-                        steps: steps, citations: citations, finish: cancelled ? .cancelled : .failed)
+            savePartial(conversation: conversation, model: model, content: roundContent, reasoning: roundReasoning,
+                        steps: withElapsed(steps, since: startedAt), citations: citations,
+                        finish: cancelled ? .cancelled : .failed)
             if !cancelled, selectedID == conversation.id {
                 errorMessage = Self.message(for: error)
                 canRetryAfterError = true
             }
         }
+    }
+
+    /// Answer now, the time budget or the round cap has ended tool use.
+    private func toolsWithdrawn(round: Int, startedAt: Date) -> Bool {
+        answerNowRequested || budgetExpired || round >= maxToolRounds
+            || now().timeIntervalSince(startedAt) >= toolTimeBudget / .seconds(1)
+    }
+
+    /// Steps plus how long the answer took, when it used tools.
+    private func withElapsed(_ steps: [ChatStep], since startedAt: Date) -> [ChatStep] {
+        guard steps.contains(where: { $0.kind != .elapsed }) else { return steps }
+        let seconds = Int(max(0, now().timeIntervalSince(startedAt)).rounded())
+        return steps.filter { $0.kind != .elapsed } + [.elapsed(seconds: seconds)]
+    }
+
+    /// Ends tool work when the budget runs out; a call in progress returns
+    /// what it has.
+    private func startToolBudget() {
+        budgetTask?.cancel()
+        let budget = toolTimeBudget
+        budgetTask = Task { [weak self] in
+            try? await Task.sleep(for: budget)
+            guard !Task.isCancelled, let self else { return }
+            self.budgetExpired = true
+            self.answerProgress?.canAnswerNow = false
+            self.cancelToolWork?()
+        }
+    }
+
+    /// Streams one round. A round that may call tools can be cut short by
+    /// Answer now (it throws `CancellationError` with the answer still
+    /// running).
+    private func generateRound(model: AppModel, turns: [ChatTurn], options: GenerationOptions,
+                               mayCallTools: Bool) async throws -> GenerationSummary {
+        roundContent = ""
+        roundReasoning = ""
+        let stream = service.generate(model: model, turns: turns, options: options)
+        let round = Task { [weak self] () async throws -> GenerationSummary? in
+            var summary: GenerationSummary?
+            for try await update in stream {
+                guard let self else { break }
+                switch update {
+                case .prepared, .toolCall:
+                    break
+                case .content(let text):
+                    self.roundContent += text
+                    self.enqueue(content: text)
+                    if self.answerProgress?.isWriting == false {
+                        self.updateProgress { $0.isWriting = true; $0.canAnswerNow = false }
+                    }
+                case .reasoning(let text):
+                    self.roundReasoning += text
+                    self.enqueue(reasoning: text)
+                case .completed(let done):
+                    summary = done
+                }
+            }
+            try Task.checkCancellation()
+            return summary
+        }
+        if mayCallTools {
+            cancelToolRound = { round.cancel() }
+            if answerNowRequested { round.cancel() }
+        }
+        defer { cancelToolRound = nil }
+        let summary = try await withTaskCancellationHandler {
+            try await round.value
+        } onCancel: {
+            round.cancel()
+        }
+        try Task.checkCancellation()
+        guard let summary else { throw ChatError.endedEarly }
+        flushNow()
+        return summary
+    }
+
+    /// Drops what a cut-short round streamed.
+    private func discardRound() {
+        flushTask?.cancel()
+        flushTask = nil
+        pendingContent = ""
+        pendingReasoning = ""
+        roundContent = ""
+        roundReasoning = ""
+        updateStreaming { $0.content = ""; $0.reasoning = nil }
+    }
+
+    /// Runs one tool call, showing its progress on the answer's step list.
+    /// Answer now and the budget cancel only the call, which returns what it
+    /// has; Stop cancels the whole answer.
+    private func runTool(_ call: ToolCall, in toolbox: any ChatToolbox, after steps: [ChatStep]) async -> ToolOutcome {
+        let (events, continuation) = AsyncStream<ToolProgress>.makeStream()
+        let consumer = Task { [weak self] in
+            var live = steps
+            for await event in events {
+                guard let self else { continue }
+                switch event {
+                case .started(let activity):
+                    self.updateProgress { $0.activity = activity }
+                case .finished(let step):
+                    live.append(step)
+                    self.updateStreaming { $0.steps = live }
+                }
+            }
+        }
+        let work = Task { await toolbox.run(call) { continuation.yield($0) } }
+        cancelToolWork = { work.cancel() }
+        if answerNowRequested || budgetExpired { work.cancel() }
+        let outcome = await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+        cancelToolWork = nil
+        continuation.finish()
+        await consumer.value
+        updateProgress { $0.activity = nil }
+        return outcome
+    }
+
+    private func updateProgress(_ change: (inout AnswerProgress) -> Void) {
+        guard var progress = answerProgress else { return }
+        change(&progress)
+        answerProgress = progress
     }
 
     private func answerUnanswered(_ calls: [ToolCall], in conversation: Conversation, with text: String) {
@@ -792,6 +998,13 @@ public final class ChatViewModel {
         flushTask = nil
         pendingContent = ""
         pendingReasoning = ""
+        budgetTask?.cancel()
+        budgetTask = nil
+        cancelToolWork = nil
+        cancelToolRound = nil
+        answerNowRequested = false
+        budgetExpired = false
+        answerProgress = nil
         streaming = nil
         isGenerating = false
         generatingConversationID = nil
@@ -844,15 +1057,16 @@ public final class ChatViewModel {
         citations.sort { $0.number < $1.number }
     }
 
-    /// The sources an answer shows: those it cites, in number order. Numbers
-    /// stay as the model saw them, so "[3]" still opens source 3.
-    static func cited(_ citations: [ChatCitation], in answer: String) -> [ChatCitation] {
+    /// The sources an answer shows: those it cites and the pages it read,
+    /// in number order. Numbers stay as the model saw them, so "[3]" still
+    /// opens source 3.
+    static func shown(_ citations: [ChatCitation], in answer: String) -> [ChatCitation] {
         let valid = Set(citations.map(\.number))
         var used: Set<Int> = []
         for segment in CitationMarkers.segments(answer, valid: valid) {
             if case .citation(let number) = segment { used.insert(number) }
         }
-        return citations.filter { used.contains($0.number) }
+        return citations.filter { used.contains($0.number) || $0.isRead }
     }
 
     /// The sentence the chat shows for an error.

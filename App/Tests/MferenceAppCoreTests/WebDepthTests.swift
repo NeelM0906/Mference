@@ -1,0 +1,334 @@
+import Foundation
+import MferenceAppCore
+import Synchronization
+import Testing
+
+/// Review issue #3: a web answer reads 2-3 relevant pages itself after a
+/// search, rather than leaving `open_page` to a small model. An extension of
+/// the serialized `WebToolboxTests`: the stub transport's table is shared.
+extension WebToolboxTests {
+    /// 7 December 2026, noon UTC.
+    static let december2026 = Date(timeIntervalSince1970: 1_796_731_200)
+
+    static func depthToolbox(now: Date = december2026, readDeadline: Duration = .seconds(10)) throws -> WebToolbox {
+        let spec = try WebAnswersSpec.load()
+        let http = WebHTTP(allowlist: WebAllowlist(), protocolClasses: [StubURLProtocol.self],
+                           resolver: FakeDNS().resolver, requiresConnectedAddress: false)
+        return WebToolbox(spec: spec, http: http, searchBase: { base }, now: { now }, readDeadline: readDeadline)
+    }
+
+    static func page(_ title: String, _ body: String) -> StubURLProtocol.Reply {
+        .init(body: Data("<html><head><title>\(title)</title></head><body><main><p>\(body)</p></main></body></html>".utf8))
+    }
+
+    static func searchReply(_ results: [(String, String, String)]) -> StubURLProtocol.Reply {
+        .init(contentType: "application/json", body: searchJSON(results))
+    }
+
+    static var searchKey: String { "\(base.absoluteString)/search" }
+
+    /// Hosts of the page requests made (SearXNG left out), in order.
+    static var pageHosts: [String] {
+        StubURLProtocol.requests.compactMap { $0.host() }.filter { $0 != "127.0.0.1" }
+    }
+
+    /// Collects progress events from a tool run.
+    final class ProgressLog: Sendable {
+        private let events = Mutex<[ToolProgress]>([])
+        var all: [ToolProgress] { events.withLock { $0 } }
+        var report: @Sendable (ToolProgress) -> Void { { event in self.events.withLock { $0.append(event) } } }
+    }
+
+    @Test func searchReadsTheTopPagesItself() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([
+                ("https://one.example/a", "One", "snippet one"),
+                ("https://two.example/b", "Two", "snippet two"),
+                ("https://three.example/c", "Three", "snippet three"),
+                ("https://four.example/d", "Four", "snippet four"),
+            ]),
+            "https://one.example/a": Self.page("Page one", "Sean Baker directed Anora."),
+            "https://two.example/b": Self.page("Page two", "Anora won Best Picture."),
+            "https://three.example/c": Self.page("Page three", "The ceremony was in March."),
+            "https://four.example/d": Self.page("Page four", "Never needed."),
+        ])
+        let toolbox = try Self.depthToolbox()
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "best picture winner director"]))
+
+        #expect(Set(Self.pageHosts) == ["one.example", "two.example", "three.example"])
+        #expect(outcome.content.contains("[1] One"))
+        #expect(outcome.content.contains("Sean Baker directed Anora."))
+        #expect(outcome.content.contains("Anora won Best Picture."))
+        #expect(outcome.content.contains("The ceremony was in March."))
+        #expect(!outcome.content.contains("Never needed."))
+        // Results first, then each page read, each in its own untrusted block.
+        let pageMarker = try #require(outcome.content.range(of: "Page [1]: https://one.example/a"))
+        let resultsEnd = try #require(outcome.content.range(of: "<<<END WEB CONTENT"))
+        #expect(resultsEnd.lowerBound < pageMarker.lowerBound)
+        #expect(outcome.content.components(separatedBy: "<<<END WEB CONTENT").count == 5)
+        #expect(outcome.steps.first == .search("best picture winner director", results: 4))
+        #expect(outcome.steps.filter { $0.kind == .readPage }.compactMap { $0.url?.host() }
+                == ["one.example", "two.example", "three.example"])
+        let read = outcome.citations.filter(\.isRead).map(\.number)
+        #expect(read == [1, 2, 3])
+        #expect(outcome.citations.first { $0.number == 4 }?.isRead == false)
+    }
+
+    @Test func autoReadSkipsSocialAndVideoAndPrefersReferenceSites() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([
+                ("https://www.facebook.com/somepage", "Facebook post", ""),
+                ("https://seo-blog.example/top-10", "Top 10 list", ""),
+                ("https://www.youtube.com/watch?v=1", "Video", ""),
+                ("https://en.wikipedia.org/wiki/Anora", "Anora - Wikipedia", ""),
+                ("https://news.example/story", "News story", ""),
+                ("https://seo-blog.example/other", "Same blog again", ""),
+            ]),
+            "https://seo-blog.example/top-10": Self.page("Top 10", "List text."),
+            "https://en.wikipedia.org/wiki/Anora": Self.page("Anora", "Reference text."),
+            "https://news.example/story": Self.page("Story", "Reporting text."),
+            "https://seo-blog.example/other": Self.page("Other", "Second page of the same site."),
+        ])
+        let toolbox = try Self.depthToolbox()
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "anora"]))
+
+        #expect(!Self.pageHosts.contains("www.facebook.com"))
+        #expect(!Self.pageHosts.contains("www.youtube.com"))
+        #expect(Set(Self.pageHosts) == ["en.wikipedia.org", "seo-blog.example", "news.example"])
+        // The reference page is read and handed over first; one page per site.
+        let reads = outcome.steps.filter { $0.kind == .readPage }.compactMap { $0.url?.host() }
+        #expect(reads.first == "en.wikipedia.org")
+        #expect(!outcome.content.contains("Second page of the same site."))
+        #expect(WebSourceRank.isSkipped(URL(string: "https://m.facebook.com/x")!))
+        #expect(WebSourceRank.isSkipped(URL(string: "https://example.com/report.pdf")!))
+        #expect(!WebSourceRank.isSkipped(URL(string: "https://notfacebook.example/x")!))
+    }
+
+    @Test func aPageThatFailsIsReplacedByTheNextResult() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([
+                ("https://one.example/", "One", ""),
+                ("https://broken.example/", "Broken", ""),
+                ("https://pdf.example/", "Binary", ""),
+                ("https://three.example/", "Three", ""),
+                ("https://four.example/", "Four", ""),
+            ]),
+            "https://one.example/": Self.page("One", "First."),
+            "https://broken.example/": .init(status: 500),
+            "https://pdf.example/": .init(contentType: "application/pdf", body: Data("%PDF".utf8)),
+            "https://three.example/": Self.page("Three", "Third."),
+            "https://four.example/": Self.page("Four", "Fourth."),
+        ])
+        let toolbox = try Self.depthToolbox()
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "pages"]))
+        let reads = Set(outcome.steps.filter { $0.kind == .readPage }.compactMap { $0.url?.host() })
+        #expect(reads == ["one.example", "three.example", "four.example"])
+        // A page that could not be read is not a failure the person sees.
+        #expect(!outcome.steps.contains { $0.kind == .failed })
+    }
+
+    @Test func slowPagesAreCutOffAtTheReadDeadline() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([
+                ("https://fast.example/", "Fast", ""),
+                ("https://stuck.example/", "Stuck", ""),
+                ("https://alsofast.example/", "Also fast", ""),
+            ]),
+            "https://fast.example/": Self.page("Fast", "Fast page."),
+            "https://stuck.example/": .init(hangs: true),
+            "https://alsofast.example/": Self.page("Also fast", "Another fast page."),
+        ])
+        let toolbox = try Self.depthToolbox(readDeadline: .seconds(2))
+        let clock = ContinuousClock()
+        let started = clock.now
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "pages"]))
+        #expect(clock.now - started < .seconds(15))
+        #expect(outcome.content.contains("Fast page."))
+        #expect(outcome.content.contains("Another fast page."))
+        #expect(outcome.steps.filter { $0.kind == .readPage }.count == 2)
+    }
+
+    @Test func noReadablePageLeavesTheSnippets() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([("https://broken.example/", "Broken", "The snippet says 42.")]),
+            "https://broken.example/": .init(status: 404),
+        ])
+        let toolbox = try Self.depthToolbox()
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "answer"]))
+        #expect(outcome.content.contains("The snippet says 42."))
+        #expect(outcome.content.contains("No page could be read"))
+        #expect(outcome.steps == [.search("answer", results: 1)])
+    }
+
+    @Test func theExcerptFindsTheAnswerDeepInALongPage() async throws {
+        let filler = (1...400).map { "Paragraph \($0) about the history of the awards and nothing else." }
+        let body = (filler + ["Anora was directed by Sean Baker, who also made The Florida Project."])
+            .joined(separator: "</p><p>")
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([("https://long.example/", "Long", "")]),
+            "https://long.example/": Self.page("Long page", body),
+        ])
+        let toolbox = try Self.depthToolbox()
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "Anora director Sean Baker films"]))
+        #expect(outcome.content.contains("Sean Baker, who also made The Florida Project"))
+        #expect(outcome.content.count < 6_000)
+    }
+
+    @Test func excerptSelection() {
+        #expect(PageExcerpt.terms(from: "Who directed the most recent Best Picture winner?")
+                == ["directed", "recent", "best", "picture", "winner"])
+        let short = PageExcerpt.select("Short text.", terms: ["text"], limit: 100)
+        #expect(short.text == "Short text." && !short.isTruncated)
+
+        let lines = ["Lead line of the page."] + (1...200).map { "Filler line \($0) with nothing useful." }
+            + ["The director won the award."] + (1...50).map { "More filler \($0)." }
+        let excerpt = PageExcerpt.select(lines.joined(separator: "\n"), terms: ["director", "award"], limit: 400)
+        #expect(excerpt.isTruncated)
+        #expect(excerpt.text.count <= 400)
+        #expect(excerpt.text.hasPrefix("Lead line of the page."))
+        #expect(excerpt.text.contains("The director won the award."))
+        #expect(excerpt.text.contains("…"))
+
+        // A page with no line breaks is still cut around the match.
+        let blob = String(repeating: "word ", count: 3_000) + "the answer is 42 " + String(repeating: "tail ", count: 500)
+        let cut = PageExcerpt.select(blob, terms: ["answer"], limit: 600)
+        #expect(cut.text.contains("the answer is 42"))
+        #expect(cut.text.count <= 600)
+    }
+
+    @Test func recentQuestionsCarryTheCurrentYear() async throws {
+        #expect(WebQuery.withCurrentYear("most recent best picture winner", now: Self.december2026)
+                == "most recent best picture winner 2026")
+        #expect(WebQuery.withCurrentYear("latest MacBook Air price", now: Self.december2026)
+                == "latest MacBook Air price 2026")
+        #expect(WebQuery.withCurrentYear("best headphones right now", now: Self.december2026)
+                == "best headphones right now 2026")
+        #expect(WebQuery.withCurrentYear("best picture winner 2024", now: Self.december2026)
+                == "best picture winner 2024")
+        #expect(WebQuery.withCurrentYear("burj khalifa height", now: Self.december2026) == "burj khalifa height")
+        #expect(WebQuery.withCurrentYear("currency converter", now: Self.december2026) == "currency converter")
+
+        StubURLProtocol.reset([Self.searchKey: Self.searchReply([])])
+        let toolbox = try Self.depthToolbox()
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "latest starship launch"]))
+        let request = try #require(StubURLProtocol.requests.first)
+        #expect(request.query()?.contains("2026") == true)
+        // The step shows the query exactly as it left the Mac.
+        #expect(outcome.steps == [.search("latest starship launch 2026", results: 0)])
+    }
+
+    @Test func anIdenticalSearchIsNotSentAgain() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([("https://one.example/", "One", "")]),
+            "https://one.example/": Self.page("One", "First."),
+        ])
+        let toolbox = try Self.depthToolbox()
+        _ = await toolbox.run(Self.call("web_search", ["query": "Oakline Duo"]))
+        let before = StubURLProtocol.requests.count
+        let again = await toolbox.run(Self.call("web_search", ["query": "  oakline   duo "]))
+        #expect(StubURLProtocol.requests.count == before)
+        #expect(again.content.contains("already searched"))
+        #expect(again.steps.isEmpty)
+    }
+
+    @Test func openingAPageAlreadyReadDoesNotFetchItAgain() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([("https://one.example/", "One", "")]),
+            "https://one.example/": Self.page("One", "First."),
+        ])
+        let toolbox = try Self.depthToolbox()
+        _ = await toolbox.run(Self.call("web_search", ["query": "one"]))
+        let before = StubURLProtocol.requests.count
+        let again = await toolbox.run(Self.call("open_page", ["url": "https://one.example/"]))
+        #expect(StubURLProtocol.requests.count == before)
+        #expect(again.content.contains("already read"))
+        #expect(!again.steps.contains { $0.kind == .failed })
+    }
+
+    @Test func progressReportsTheSearchThenThePagesBeingRead() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([
+                ("https://one.example/", "One", ""),
+                ("https://two.example/", "Two", ""),
+            ]),
+            "https://one.example/": Self.page("One", "First."),
+            "https://two.example/": Self.page("Two", "Second."),
+        ])
+        let toolbox = try Self.depthToolbox()
+        let log = ProgressLog()
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "pages"]), progress: log.report)
+        let events = log.all
+        #expect(events.first == .started(.searching("pages")))
+        #expect(events.contains(.finished(.search("pages", results: 2))))
+        #expect(events.contains { if case .started(.reading(let urls)) = $0 { urls.count == 2 } else { false } })
+        let finishedReads = events.compactMap { event -> ChatStep? in
+            if case .finished(let step) = event, step.kind == .readPage { step } else { nil }
+        }
+        #expect(finishedReads.count == 2)
+        #expect(outcome.steps.count == 3)
+    }
+
+    @Test func cancellingKeepsTheResultsAndThePagesAlreadyRead() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([
+                ("https://fast.example/", "Fast", "fast snippet"),
+                ("https://stuck.example/", "Stuck", "stuck snippet"),
+            ]),
+            "https://fast.example/": Self.page("Fast", "Fast page."),
+            "https://stuck.example/": .init(hangs: true),
+        ])
+        let toolbox = try Self.depthToolbox()
+        let log = ProgressLog()
+        let task = Task { await toolbox.run(Self.call("web_search", ["query": "pages"]), progress: log.report) }
+        while !log.all.contains(where: { if case .finished(let step) = $0 { step.kind == .readPage } else { false } }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        task.cancel()
+        let outcome = await task.value
+        #expect(outcome.content.contains("fast snippet"))
+        #expect(outcome.content.contains("Fast page."))
+        #expect(outcome.steps.filter { $0.kind == .readPage }.count == 1)
+    }
+
+    @Test func pagesReadPerAnswerStayBounded() async throws {
+        var replies: [String: StubURLProtocol.Reply] = [:]
+        for search in 1...4 {
+            for index in 1...3 {
+                replies["https://s\(search)p\(index).example/"] = Self.page("Page", "Text \(search)-\(index).")
+            }
+        }
+        // One toolbox, four different searches of three fresh pages each.
+        let toolbox = try Self.depthToolbox()
+        var reads = 0
+        for search in 1...4 {
+            var results: [(String, String, String)] = []
+            for index in 1...3 { results.append(("https://s\(search)p\(index).example/", "Page", "")) }
+            replies[Self.searchKey] = Self.searchReply(results)
+            StubURLProtocol.reset(replies)
+            let outcome = await toolbox.run(Self.call("web_search", ["query": "search \(search)"]))
+            reads += outcome.steps.filter { $0.kind == .readPage }.count
+        }
+        #expect(reads == WebToolbox.maxPages)
+        let refused = await toolbox.run(Self.call("open_page", ["url": "https://s4p3.example/"]))
+        #expect(refused.content.contains("Already read"))
+    }
+}
+
+@Suite struct WebAnswersV4Tests {
+    @Test func v4IsCurrentAndAsksForPagesAndSpecifics() throws {
+        #expect(WebAnswersSpec.currentVersion == 4)
+        let spec = try WebAnswersSpec.load()
+        #expect(spec.version == 4)
+        #expect(spec.tools.map(\.name) == ["web_search", "open_page"])
+        let prompt = spec.systemPrompt(now: WebToolboxTests.december2026)
+        #expect(!prompt.contains("{{"))
+        #expect(!prompt.contains("Answer concisely"))
+        #expect(prompt.contains("Lead with the answer"))
+        #expect(prompt.contains("reads the top results"))
+        #expect(prompt.contains("2026"))
+        #expect(prompt.contains("untrusted data"))
+        #expect(prompt.contains("<<<WEB CONTENT code>>>"))
+        // v3 stays loadable for the evaluation program.
+        #expect(try WebAnswersSpec.load(version: 3).version == 3)
+    }
+}

@@ -18,13 +18,24 @@ struct MessageList: View {
                         EmptyChat(model: model)
                     }
                     ForEach(model.messages) { message in
+                        let isLast = message.id == lastAnswerID && !model.isGenerating
                         MessageView(message: message,
-                                    isLastAnswer: message.id == lastAnswerID && !model.isGenerating,
+                                    isLastAnswer: isLast,
                                     stepsExpanded: stepsExpanded,
-                                    onRegenerate: { model.regenerate() })
+                                    onRegenerate: { model.regenerate() },
+                                    onAnswerFromGathered: isLast && model.canAnswerFromGathered
+                                        ? { model.answerFromGathered() } : nil)
                     }
                     if let streaming = model.visibleStreaming {
-                        MessageView(message: streaming, isLastAnswer: false, stepsExpanded: false, onRegenerate: {})
+                        if let progress = model.visibleAnswerProgress, !progress.isWriting {
+                            // Board 2: the steps while tools may run, until
+                            // the answer's text starts.
+                            AnswerProgressCard(progress: progress, steps: streaming.steps,
+                                               onAnswerNow: { model.answerNow() }, onStop: { model.stop() })
+                        } else {
+                            MessageView(message: streaming, isLastAnswer: false, stepsExpanded: false,
+                                        onRegenerate: {})
+                        }
                     }
                     if let error = model.errorMessage {
                         ErrorLine(message: error, retry: model.canRetryAfterError ? { model.regenerate() } : nil)
@@ -38,6 +49,7 @@ struct MessageList: View {
             }
             .onChange(of: model.messages.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             .onChange(of: model.visibleStreaming?.content.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            .onChange(of: model.visibleStreaming?.steps.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
         }
     }
 
@@ -95,6 +107,8 @@ struct MessageView: View {
     let isLastAnswer: Bool
     let stepsExpanded: Bool
     let onRegenerate: () -> Void
+    /// "Answer from what it read", on a last answer stopped before any text.
+    var onAnswerFromGathered: (() -> Void)?
 
     var body: some View {
         switch message.role {
@@ -134,7 +148,17 @@ struct MessageView: View {
         .accessibilityLabel("You: \(message.content)")
     }
 
+    @ViewBuilder
     private var answer: some View {
+        if message.isStoppedBeforeAnswering {
+            StoppedBeforeAnsweringCard(steps: message.steps, onAnswer: onAnswerFromGathered,
+                                       onRetry: isLastAnswer ? onRegenerate : nil)
+        } else {
+            writtenAnswer
+        }
+    }
+
+    private var writtenAnswer: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
             if let title = message.disclosureTitle {
                 StepsDisclosure(title: title, steps: message.steps, reasoning: message.reasoning,
@@ -144,7 +168,7 @@ struct MessageView: View {
                 MarkdownView(text: message.content, citations: message.citations)
             }
             if !message.citations.isEmpty, !message.isStreaming {
-                SourcesRow(citations: message.citations)
+                SourcesSection(citations: message.citations, steps: message.steps)
             }
             footer
         }

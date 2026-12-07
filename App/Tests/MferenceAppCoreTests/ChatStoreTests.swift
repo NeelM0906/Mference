@@ -183,7 +183,7 @@ import Testing
     @Test func stepsSummaryMatchesTheMockup() {
         let steps: [ChatStep] = [.search("a", results: 5), .search("b", results: 3), .search("c", results: 4)]
             + (1...7).map { .readPage(URL(string: "https://p\($0).example")!, title: nil) }
-        #expect(ChatStepsSummary.title(steps: steps, hasReasoning: true) == "Searched the web · 3 searches · 7 pages read")
+        #expect(ChatStepsSummary.title(steps: steps, hasReasoning: true) == "3 searches · read 7 pages")
         #expect(ChatStepsSummary.title(steps: [], hasReasoning: true) == "Reasoning")
         #expect(ChatStepsSummary.title(steps: [], hasReasoning: false) == nil)
     }
