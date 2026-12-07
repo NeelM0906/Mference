@@ -238,7 +238,7 @@ import Testing
         let prompt = try #require(FilesToolbox { _ in FindResults(query: "", results: [], wordsOnly: true, seconds: 0) }
             .systemPrompt(now: .now))
         #expect(prompt.contains("State a number, date or name only if the passages give it (or let you work it out) "
-            + "for what was asked; a figure for a different rule, limit or item is not the answer."))
+            + "for what was asked; a figure given for something else is not the answer."))
         #expect(prompt.contains("say plainly when the files do not answer"))
         #expect(prompt.count < 1_000, "short enough for a small model to keep in mind")
         // Template-neutral: plain text that neither chat template treats as markup.
@@ -300,6 +300,14 @@ import Testing
         let shot = try #require(ids["Screenshot.png"])
         let found = try await index.wordsByChunk(fileIDs: [shot], words: ["boarding", "gate"], lastIsPrefix: false)
         #expect(found[shot] == nil, "a screenshot has no passage of plain text")
+    }
+
+    /// A paraphrased question can share no word with its answer page; that
+    /// page stays, however many words another page holds.
+    @Test func aMeaningPageWithNoQueryWordKeepsItsPlace() {
+        let holding: [Int64: Set<Int>] = [1: [1, 2]]
+        let scores = FindSearcher.pageScores(holding: holding, pages: 2)
+        #expect(FindSearcher.betterPage(than: 2, holding: holding, scores: scores) == nil)
     }
 
     @Test func oneWordNeverMovesAMeaningMatch() {

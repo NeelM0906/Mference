@@ -284,12 +284,15 @@ public struct FindSearcher: Sendable {
         }
     }
 
-    /// A passage to show in place of `chosen` (the one nearest in meaning):
-    /// it must hold at least two query words, more of them than `chosen`,
-    /// and score higher. One shared word never outweighs meaning, so a
-    /// one-word query keeps the page nearest in meaning.
+    /// A passage to show in place of `chosen` (the one nearest in meaning),
+    /// when `chosen` is a broad page (it holds some query word, as an
+    /// overview shares a document's vocabulary): the other must hold at
+    /// least two query words, more of them than `chosen`, and score higher.
+    /// A page holding none is a paraphrase's answer and stays; one shared
+    /// word never outweighs meaning, so a one-word query keeps it too.
     static func betterPage(than chosen: Int64, holding: [Int64: Set<Int>], scores: [Int64: Double]) -> Int64? {
         let chosenCount = holding[chosen]?.count ?? 0, chosenScore = scores[chosen] ?? 0
+        guard chosenCount > 0 else { return nil }
         let qualifying = holding.filter { id, words in
             id != chosen && words.count >= 2 && words.count > chosenCount
                 && scores[id] ?? 0 > chosenScore
