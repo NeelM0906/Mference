@@ -65,6 +65,18 @@ Rules that follow from them:
   owned by the feature and stored as `Data` in the schema's `*JSON` fields, so
   a feature can evolve them without a schema migration.
 
+## SwiftData schema V4 (Notes summaries, 2026-12-07)
+
+`MferenceSchemaV4` is V3 plus two optional strings on `NoteRecording`:
+`detectedKindRawValue` (the kind a recording's transcript was detected as
+when its summary was written: meeting, talk, lecture or memo) and
+`summaryKindRawValue` (the kind the person picked instead). The V3 to V4
+stage is lightweight; existing notes open with both nil, which means "not
+detected yet": their summary stays as written until someone summarizes them
+again, and detection never runs on them by itself. A store migrated to V4
+cannot be opened by an app built on V3 (0.2.4 and earlier), so this ships in
+a batched update. Test: `SchemaV4MigrationTests`.
+
 ## Speech: call audio heard (N2, 2026-11-20)
 
 macOS can't report whether call audio (the Core Audio process tap) was
