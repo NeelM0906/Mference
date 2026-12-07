@@ -1,0 +1,63 @@
+import Foundation
+import MferenceAppCore
+@testable import MferenceAppUI
+@testable import MferenceMac
+import Testing
+
+/// The app's launch switch: the UI harness runtime is built only from the
+/// harness mode, over the scripted engine, and sets the shell's first run
+/// from its fixture.
+@Suite struct UIHarnessLaunchTests {
+    static let defaultFixture = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "Fixtures/UIHarness/default")
+
+    @Test func harnessModeBuildsTheRuntimeOverFakeServices() throws {
+        let runtime = try AppRuntime.harness(fixture: Self.defaultFixture)
+        #expect(runtime.services.engine is ScriptedEngineService)
+        #expect(runtime.web is UIHarnessWebAnswers)
+        // Chat and every screen share the one scripted engine.
+        let chatEngine = runtime.chat.service as AnyObject
+        let servicesEngine = runtime.services.engine as AnyObject
+        #expect(ObjectIdentifier(chatEngine) == ObjectIdentifier(servicesEngine))
+    }
+
+    @Test func harnessDefaultsFollowTheFixture() throws {
+        #expect(AppRuntime.shellOnboardingKey == ShellModel.onboardingKey)
+        let suite = "ui-harness-launch-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        AppRuntime.prepareHarnessDefaults(mode: .live, defaults: defaults)
+        #expect(defaults.object(forKey: AppRuntime.shellOnboardingKey) == nil, "live launches write nothing")
+        AppRuntime.prepareHarnessDefaults(mode: .uiHarness(fixture: Self.defaultFixture), defaults: defaults)
+        #expect(defaults.object(forKey: AppRuntime.shellOnboardingKey) as? Bool == true)
+        #expect(ShellModel(defaults: defaults).needsOnboarding(hasLibrary: true) == false)
+
+        // A fixture with first run left to do sets the flag back.
+        let fixture = FileManager.default.temporaryDirectory.appending(path: "ui-harness-first-run-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        try Data(#"{"firstRunDone": false}"#.utf8).write(to: fixture.appending(path: "harness.json"))
+        AppRuntime.prepareHarnessDefaults(mode: .uiHarness(fixture: fixture), defaults: defaults)
+        #expect(defaults.object(forKey: AppRuntime.shellOnboardingKey) as? Bool == false)
+        #expect(ShellModel(defaults: defaults).needsOnboarding(hasLibrary: true))
+    }
+
+    /// R1-1: the harness bundle never runs live; any other bundle may.
+    @Test func theHarnessBundleRefusesALiveLaunch() {
+        #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: UIHarness.bundleIdentifier) != nil)
+        #expect(AppRuntime.launchRefusal(mode: .uiHarness(fixture: Self.defaultFixture),
+                                         bundleIdentifier: UIHarness.bundleIdentifier) == nil)
+        #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: UIHarness.bundleIdentifier + ".1a2b3c4d") != nil)
+        #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: "ai.mference.app") == nil)
+        #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: "ai.mference.app.uiharnessx") == nil)
+        #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: nil) == nil)
+    }
+
+    /// A fixture that does not load is an error the caller sees.
+    @Test func aBrokenFixtureIsAnError() {
+        #expect(throws: UIHarness.FixtureError.self) {
+            try AppRuntime.harness(fixture: URL(filePath: "/nonexistent/ui-harness-fixture"))
+        }
+    }
+}

@@ -1,0 +1,12 @@
+{
+  "models": [
+    {
+      "model": "quick"
+    }
+  ],
+  "defaultModel": "quick",
+  "calendar": "empty",
+  "mail": "empty",
+  "firstRunDone": true,
+  "webSearchEnabled": false
+}
