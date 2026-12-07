@@ -106,6 +106,11 @@ Every file is optional. `App/Fixtures/UIHarness/default` uses all of them.
   tool the request does not offer is skipped, as a model would never call
   it: with Files off, a `pto` rule's search round is passed over and its
   answer comes first. A rule left with no round answers with `fallback`.
+- A rule may list `tools` (`"tools": ["web_search"]`): it then matches only
+  when the request offers all of them. Rounds count from the last user
+  message, so a re-ask of the same message ("Search the web for this", "Turn
+  on Files and ask again") starts at round 0 again; give the re-ask its own
+  rule with `tools`, ahead of the plain rule for the first ask.
 - `error.kind` is an `EngineServiceError` case: `generationFailed`,
   `loadFailed`, `busy`, `requestTooLarge`, `invalidRequest`, `modelUnloaded`,
   `engineUnavailable`, `shuttingDown`; `message` fills the cases that take one.
@@ -158,8 +163,8 @@ is unsummarized. No audio is kept.
   reason).
 - Chat rules: Notes' summary JSON (`[00:00]`), `hello` (thinking + reply),
   `stream` (slow Markdown), `think` (long thinking), `pto` and `lease` (a
-  `search_files` round), `lisbon` (`web_search`, `open_page`, cited answer;
-  turn Web on first), `error` (partial reply, then an error), and `busy`.
+  `search_files` round), `lisbon` (with Web on, `web_search`, `open_page`
+  and a cited answer; without, a reply asking for Web), `error` (partial reply, then an error), and `busy`.
 - Find (`Documents/`): an employee handbook with a PTO passage, a lease, a
   short trip list.
 - Notes: a three-speaker meeting with a written summary, a single-speaker talk

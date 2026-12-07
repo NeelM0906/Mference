@@ -462,6 +462,29 @@ import Testing
         #expect(UIHarness.fallbackDefaultsSuite.hasPrefix(UIHarness.bundleIdentifier + "."))
     }
 
+    /// A re-ask of the same message with a tool newly offered ("Search the
+    /// web for this", "Turn on Files and ask again") can get its own answer:
+    /// a rule with `tools` matches only when the request offers them all.
+    @Test func rulesCanRequireOfferedTools() throws {
+        let script = try Self.script("""
+            {"rules": [
+              {"match": "weather", "tools": ["web_search"], "rounds": [
+                 {"toolCalls": [{"name": "web_search", "arguments": {"query": "weather"}}]},
+                 {"reply": "Sunny [1]."}]},
+              {"match": "weather", "reply": "I can't check without the web."}],
+             "fallback": {"reply": "fallback"}}
+            """)
+        let ask = [Self.user("What's the weather?")]
+        #expect(script.round(for: ask, tools: []).reply == "I can't check without the web.")
+        #expect(script.round(for: ask, tools: ["search_files"]).reply == "I can't check without the web.")
+        #expect(script.round(for: ask, tools: ["web_search", "open_page"]).toolCalls.first?.name == "web_search")
+        #expect(script.round(for: ask + [Self.assistant()], tools: ["web_search"]).reply == "Sunny [1].")
+        // An empty list is a mistake, not a silent no-op.
+        #expect(throws: (any Error).self) {
+            try Self.script(#"{"rules": [{"match": "x", "tools": [], "reply": "r"}]}"#)
+        }
+    }
+
     /// R1-6: an install that fails to load fails its generations too.
     @Test func aModelThatFailsToLoadFailsToAnswer() async throws {
         let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: Self.defaultFixture))

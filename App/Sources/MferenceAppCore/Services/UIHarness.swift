@@ -251,19 +251,30 @@ public struct UIHarnessScript: Decodable, Sendable {
     /// message, so a tool round can be followed by the answer.
     public struct Rule: Decodable, Sendable, Hashable {
         public var match: String
+        /// Tools the request must offer for the rule to match (a re-ask with
+        /// Web or Files newly on); nil matches whatever is offered.
+        public var tools: Set<String>?
         public var rounds: [Round]
 
-        public init(match: String, rounds: [Round]) {
+        public init(match: String, tools: Set<String>? = nil, rounds: [Round]) {
             self.match = match
+            self.tools = tools
             self.rounds = rounds
         }
 
-        enum CodingKeys: String, CodingKey { case match, rounds }
+        enum CodingKeys: String, CodingKey { case match, tools, rounds }
 
         /// Either `"rounds": [...]` or one round's fields inline.
         public init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             match = try container.decode(String.self, forKey: .match)
+            if let tools = try container.decodeIfPresent([String].self, forKey: .tools) {
+                guard !tools.isEmpty else {
+                    throw DecodingError.dataCorruptedError(forKey: .tools, in: container,
+                                                           debugDescription: "tools is empty")
+                }
+                self.tools = Set(tools)
+            }
             if let rounds = try container.decodeIfPresent([Round].self, forKey: .rounds) {
                 guard !rounds.isEmpty else {
                     throw DecodingError.dataCorruptedError(forKey: .rounds, in: container,
@@ -275,8 +286,10 @@ public struct UIHarnessScript: Decodable, Sendable {
             }
         }
 
-        func matches(_ message: String) -> Bool {
-            match == "*" || UIHarness.containsWords(match, in: message)
+        /// `offered` nil offers every tool.
+        func matches(_ message: String, offering offered: Set<String>? = nil) -> Bool {
+            if let tools, let offered, !tools.isSubset(of: offered) { return false }
+            return match == "*" || UIHarness.containsWords(match, in: message)
         }
     }
 
@@ -320,7 +333,7 @@ public struct UIHarnessScript: Decodable, Sendable {
     public func round(for turns: [ChatTurn], tools: Set<String>? = nil) -> Round {
         guard let userIndex = turns.lastIndex(where: { $0.role == .user }) else { return fallback }
         let message = turns[userIndex].content ?? ""
-        guard let rule = rules.first(where: { $0.matches(message) }) else { return fallback }
+        guard let rule = rules.first(where: { $0.matches(message, offering: tools) }) else { return fallback }
         let rounds = rule.rounds.filter { round in
             tools.map { offered in round.toolCalls.allSatisfy { offered.contains($0.name) } } ?? true
         }
