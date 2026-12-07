@@ -70,6 +70,42 @@ class UIHarnessScriptArgumentTests(unittest.TestCase):
         result = self.run_harness("--no-build", "/nonexistent/ui-harness-fixture")
         self.assertEqual(result.returncode, 66, result.stderr)
 
+    def test_a_debug_binary_without_the_harness_is_refused(self) -> None:
+        # A stale build from before the harness would run the real services
+        # under the harness bundle: refused before anything is assembled.
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = pathlib.Path(tmp) / "debug"
+            bin_dir.mkdir()
+            exe = bin_dir / "MferenceMac"
+            exe.write_bytes(b"\x00a debug build from before the harness\x00")
+            exe.chmod(0o755)
+            env = dict(os.environ, MFERENCE_LOCK="/nonexistent/lock.sh", MFERENCE_UI_HARNESS_BIN_DIR=str(bin_dir))
+            result = subprocess.run(["bash", str(HARNESS), "--no-build"], capture_output=True, text=True,
+                                    timeout=60, env=env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("does not contain the UI harness", result.stderr)
+
+    def test_each_checkout_has_its_own_defaults_suite(self) -> None:
+        # One bundle ID everywhere (one computer-use grant); the defaults
+        # suite, wiped at launch, is the checkout's own.
+        self.assertIn('BUNDLE_ID="ai.mference.app.uiharness"\n', HARNESS.read_text())
+        suites = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("one", "two"):
+                scripts = pathlib.Path(tmp) / name / "App/Scripts"
+                scripts.mkdir(parents=True)
+                (scripts / "ui-harness.sh").write_bytes(HARNESS.read_bytes())
+                result = subprocess.run(["bash", str(scripts / "ui-harness.sh"), "--defaults-suite"],
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                suites.append(result.stdout.strip())
+        self.assertTrue(all(i.startswith("ai.mference.app.uiharness.") and len(i) > 27 for i in suites), suites)
+        self.assertNotEqual(suites[0], suites[1])
+        self.assertEqual(self.run_harness("--defaults-suite").stdout.strip(),
+                         self.run_harness("--defaults-suite").stdout.strip())
+        text = HARNESS.read_text()
+        self.assertIn('defaults delete "$DEFAULTS_SUITE"', text)
+        self.assertNotIn('defaults delete "$BUNDLE_ID"', text)
 
 class UIHarnessQuitScopeTests(unittest.TestCase):
     """`--quit` acts on this checkout's harness app only: another

@@ -11,10 +11,36 @@ public enum UIHarness {
     /// Set to a fixture directory to launch a debug build on the harness.
     public static let environmentVariable = "MFERENCE_UI_HARNESS"
 
-    /// The harness app's bundle ID (`Scripts/ui-harness.sh` adds a
-    /// `.<checkout>` suffix). Those bundles never run on the real services:
-    /// launched without the variable, they stop.
+    /// The harness app's bundle ID (`Scripts/ui-harness.sh`), one for every
+    /// checkout so computer use needs one grant. That bundle never runs on
+    /// the real services: launched without the variable, it stops.
     public static let bundleIdentifier = "ai.mference.app.uiharness"
+
+    /// Names the defaults suite the harness keeps its own preferences in
+    /// (the shell's appearance and first run, `@AppStorage`), one per
+    /// checkout: the bundle's own domain is shared by every checkout's
+    /// harness, and cfprefsd keeps it in the real ~/Library/Preferences
+    /// whatever the harness home is.
+    public static let defaultsSuiteVariable = "MFERENCE_UI_HARNESS_DEFAULTS"
+
+    /// Used when `defaultsSuiteVariable` is unset or not a harness suite.
+    public static let fallbackDefaultsSuite = bundleIdentifier + ".default"
+
+    /// The harness's preferences suite name: the one `environment` names when
+    /// it is a harness suite (`bundleIdentifier` + "."), else the fallback.
+    /// Never the bundle's own domain.
+    public static func defaultsSuiteName(environment: [String: String]) -> String {
+        guard let name = environment[defaultsSuiteVariable]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              name.hasPrefix(bundleIdentifier + "."), name.count > bundleIdentifier.count + 1 else {
+            return fallbackDefaultsSuite
+        }
+        return name
+    }
+
+    /// The harness's preferences (`defaultsSuiteName(environment:)`).
+    public static func defaults(environment: [String: String]) -> UserDefaults {
+        UserDefaults(suiteName: defaultsSuiteName(environment: environment)) ?? UserDefaults()
+    }
 
     /// Whether `bundleIdentifier` is a harness app's.
     public static func isHarnessBundle(_ identifier: String?) -> Bool {

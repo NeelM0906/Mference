@@ -3,6 +3,7 @@
 #
 #   App/Scripts/ui-harness.sh [--no-build] [--keep-home] [fixture-dir] [-- app arguments]
 #   App/Scripts/ui-harness.sh --quit
+#   App/Scripts/ui-harness.sh --defaults-suite   # this checkout's harness defaults suite
 #
 # Debug builds only, and never a model or the network: a scripted engine
 # answers chat from the fixture's chat.json, stores and settings live in
@@ -17,19 +18,21 @@
 #    (`swift build -j 4 --package-path App --product MferenceMac`) and pass
 #    --no-build.
 # 2. Assembles App/build/ui-harness/Mference Harness.app: bundle ID
-#    ai.mference.app.uiharness.<checkout> (a short hash of this App/ path: its
-#    own defaults domain and saved state, never ai.mference.app's nor another
-#    checkout's harness's), the resource bundles, fonts, icon and Sparkle, ad hoc
-#    signed with no entitlements. Its Info.plist carries the harness
+#    ai.mference.app.uiharness in every checkout (one computer-use grant),
+#    never ai.mference.app; the resource bundles, fonts, icon and Sparkle; ad
+#    hoc signed with no entitlements. Its Info.plist carries the harness
 #    environment (LSEnvironment), so opening it from Finder or `open` is a
 #    harness launch too, and the app refuses to run on the real services
 #    under this bundle ID. The harness never asks for a privacy permission
 #    (a fake broker answers); launched from a shell, macOS may attribute
 #    file access to the terminal, so the terminal's own grants apply.
-# 3. Launches it with MFERENCE_UI_HARNESS=<fixture-dir> and
-#    CFFIXED_USER_HOME, HOME and TMPDIR inside App/build/ui-harness/home,
-#    wiped at each launch unless --keep-home, as is the harness's defaults
-#    domain (cfprefsd keeps it in ~/Library/Preferences regardless). It never opens
+# 3. Launches it with MFERENCE_UI_HARNESS=<fixture-dir>, CFFIXED_USER_HOME,
+#    HOME and TMPDIR inside App/build/ui-harness/home, and
+#    MFERENCE_UI_HARNESS_DEFAULTS naming this checkout's own defaults suite
+#    (ai.mference.app.uiharness.<short hash of this App/ path>): cfprefsd keeps
+#    defaults in the real ~/Library/Preferences whatever the home is, so the
+#    suite, not the home, keeps two worktrees' harness preferences apart. The
+#    home and the suite are wiped at each launch unless --keep-home. It never opens
 #    /Applications/Mference.app or reads ~/Library/Application Support/Mference.
 #
 # Default fixture: App/Fixtures/UIHarness/default. App/Fixtures/UIHarness/empty
@@ -43,9 +46,10 @@ set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="$APP_DIR/build/ui-harness"
-# One harness per checkout: its own bundle ID, so its defaults domain and
-# LaunchServices identity are apart from another worktree's harness.
-BUNDLE_ID="ai.mference.app.uiharness.$(printf '%s' "$APP_DIR" | shasum | cut -c1-8)"
+BUNDLE_ID="ai.mference.app.uiharness"
+# One defaults suite per checkout (see 3.): wiping it never touches another
+# worktree's running harness.
+DEFAULTS_SUITE="$BUNDLE_ID.$(printf '%s' "$APP_DIR" | shasum | cut -c1-8)"
 APP_NAME="Mference Harness"
 APP_BUNDLE="$OUT_DIR/$APP_NAME.app"
 HOME_DIR="$OUT_DIR/home"
@@ -55,6 +59,7 @@ RESOURCES_SRC="$APP_DIR/Resources"
 build=1
 keep_home=0
 quit=0
+print_defaults_suite=0
 fixture=""
 app_args=()
 while [[ $# -gt 0 ]]; do
@@ -62,6 +67,7 @@ while [[ $# -gt 0 ]]; do
         --no-build) build=0; shift ;;
         --keep-home) keep_home=1; shift ;;
         --quit) quit=1; shift ;;
+        --defaults-suite) print_defaults_suite=1; shift ;;
         --) shift; app_args=("$@"); break ;;
         -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
         -*) echo "ui-harness.sh: unknown option: $1" >&2; exit 64 ;;
@@ -69,6 +75,8 @@ while [[ $# -gt 0 ]]; do
            fixture="$1"; shift ;;
     esac
 done
+
+if [[ "$print_defaults_suite" == 1 ]]; then echo "$DEFAULTS_SUITE"; exit 0; fi
 
 # This checkout's harness app only, by its full executable path: another
 # worktree's harness is never seen, waited on or quit from here.
@@ -114,10 +122,20 @@ if [[ "$build" == 1 ]]; then
     fi
 fi
 
-BIN_DIR="$(swift build -j 4 --package-path "$APP_DIR" --disable-automatic-resolution --show-bin-path)"
+# MFERENCE_UI_HARNESS_BIN_DIR stands in for the build output (the script's tests).
+BIN_DIR="${MFERENCE_UI_HARNESS_BIN_DIR:-$(swift build -j 4 --package-path "$APP_DIR" --disable-automatic-resolution --show-bin-path)}"
 EXECUTABLE="$BIN_DIR/MferenceMac"
 [[ -x "$EXECUTABLE" ]] || { echo "ui-harness.sh: $EXECUTABLE not found; build first" >&2; exit 1; }
 [[ "$(basename "$BIN_DIR" | tr "[:upper:]" "[:lower:]")" == debug ]] || { echo "ui-harness.sh: $BIN_DIR is not a debug build" >&2; exit 1; }
+# A debug build from before the harness (a stale build with --no-build)
+# would run the real services under the harness bundle: it must carry the
+# harness (check-no-ui-harness.sh exits 1 when it does).
+harness_check=0
+"$APP_DIR/Scripts/check-no-ui-harness.sh" "$EXECUTABLE" 2>/dev/null || harness_check=$?
+if [[ "$harness_check" != 1 ]]; then
+    echo "ui-harness.sh: $EXECUTABLE does not contain the UI harness; rebuild MferenceMac in debug" >&2
+    exit 1
+fi
 [[ -d "$BIN_DIR/Sparkle.framework" ]] || { echo "ui-harness.sh: Sparkle.framework missing from $BIN_DIR" >&2; exit 1; }
 
 STAGING="$OUT_DIR/$APP_NAME.app.staging"
@@ -136,7 +154,8 @@ cp "$RESOURCES_SRC/Info.plist" "$PLIST"
     -c "Add :LSEnvironment:MFERENCE_UI_HARNESS string $fixture" \
     -c "Add :LSEnvironment:CFFIXED_USER_HOME string $HOME_DIR" \
     -c "Add :LSEnvironment:HOME string $HOME_DIR" \
-    -c "Add :LSEnvironment:TMPDIR string $HOME_DIR/tmp/" "$PLIST"
+    -c "Add :LSEnvironment:TMPDIR string $HOME_DIR/tmp/" \
+    -c "Add :LSEnvironment:MFERENCE_UI_HARNESS_DEFAULTS string $DEFAULTS_SUITE" "$PLIST"
 printf 'APPL????' > "$STAGING/Contents/PkgInfo"
 shopt -s nullglob
 for resource_bundle in "$BIN_DIR"/*.bundle; do
@@ -158,17 +177,16 @@ mv "$STAGING" "$APP_BUNDLE"
 
 if [[ "$keep_home" == 0 ]]; then
     rm -rf "$HOME_DIR"
-    # cfprefsd keeps defaults under the real ~/Library/Preferences whatever
-    # CFFIXED_USER_HOME says: start the harness's own domain (only that one,
-    # never ai.mference.app) fresh too, so a dark appearance or a finished
-    # first run does not leak into the next launch.
-    defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
+    # This checkout's harness suite only (never the shared bundle domain,
+    # never ai.mference.app), so a dark appearance or a finished first run
+    # does not leak into the next launch.
+    defaults delete "$DEFAULTS_SUITE" >/dev/null 2>&1 || true
 fi
 mkdir -p "$HOME_DIR/tmp"
 echo "ui-harness.sh: launching $APP_BUNDLE"
 echo "ui-harness.sh: fixture $fixture"
 echo "ui-harness.sh: home $HOME_DIR"
-MFERENCE_UI_HARNESS="$fixture" CFFIXED_USER_HOME="$HOME_DIR" HOME="$HOME_DIR" TMPDIR="$HOME_DIR/tmp/" \
+MFERENCE_UI_HARNESS="$fixture" MFERENCE_UI_HARNESS_DEFAULTS="$DEFAULTS_SUITE" CFFIXED_USER_HOME="$HOME_DIR" HOME="$HOME_DIR" TMPDIR="$HOME_DIR/tmp/" \
     nohup "$APP_BUNDLE/Contents/MacOS/Mference" ${app_args[@]+"${app_args[@]}"} >"$LOG" 2>&1 &
 pid=$!
 disown "$pid" 2>/dev/null || true

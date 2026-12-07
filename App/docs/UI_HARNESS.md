@@ -18,14 +18,21 @@ The script builds `MferenceMac` in debug through `lock.sh build --` (where
 the machine has its own build queue, build `swift build -j 4 --package-path
 App --product MferenceMac` through it and pass `--no-build`),
 assembles `App/build/ui-harness/Mference Harness.app` (bundle ID
-`ai.mference.app.uiharness.<checkout>`, a short hash of the checkout's `App/`
-path, so each worktree's harness has its own defaults domain; ad hoc signed,
-no entitlements) and launches it
+`ai.mference.app.uiharness` in every checkout, so computer use needs one
+grant; ad hoc signed, no entitlements) and launches it
 with `MFERENCE_UI_HARNESS=<fixture dir>` and its home, `HOME` and `TMPDIR` in
-`App/build/ui-harness/home`. The bundle's Info.plist carries the same
+`App/build/ui-harness/home`. The shell's preferences (appearance, first run)
+go to the checkout's own defaults suite,
+`ai.mference.app.uiharness.<short hash of the App/ path>`
+(`MFERENCE_UI_HARNESS_DEFAULTS`; `--defaults-suite` prints it): cfprefsd keeps
+defaults in the real `~/Library/Preferences` whatever the home is, so the
+suite keeps two worktrees' harnesses apart. The bundle's Info.plist carries the same
 environment (`LSEnvironment`), so opening it from Finder or with `open` is a
 harness launch too, and a debug build under the harness bundle ID that starts
-without the variable stops instead of opening the real services. The home and the harness's defaults domain are
+without the variable stops instead of opening the real services. The reverse
+holds as well: harness mode runs only in a harness bundle (not a bare
+`swift run`), and the script refuses a debug build that does not carry the
+harness (a stale build with `--no-build`). The home and the checkout's defaults suite are
 wiped at each launch (`--keep-home` keeps them). It never opens
 `/Applications/Mference.app` or the owner's data. Quit from the app's menu
 (Mference Harness > Quit Mference Harness) or with `--quit`, which stops only
@@ -118,7 +125,8 @@ Every file is optional. `App/Fixtures/UIHarness/default` uses all of them.
 }
 ```
 
-`web_search` answers with the first search whose `match` the query contains;
+`web_search` answers with the first search whose `match` the query contains
+(a plain case-insensitive substring, unlike `chat.json`'s whole words);
 `open_page` with the page of that exact URL, or a failed step. Each call
 waits `delayMs` so the step's progress shows. Nothing reaches the network:
 the harness gives chat its own web toolbox and never starts SearXNG.

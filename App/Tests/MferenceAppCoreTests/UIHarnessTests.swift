@@ -447,6 +447,21 @@ import Testing
         #expect(script.round(for: [Self.user("web only")], tools: ["web_search"]).toolCalls.count == 1)
     }
 
+    /// R2: each checkout keeps its preferences in its own suite, never the
+    /// shared bundle domain or the app's.
+    @Test func harnessDefaultsUseTheCheckoutSuite() {
+        let key = UIHarness.defaultsSuiteVariable
+        #expect(UIHarness.defaultsSuiteName(environment: [key: "ai.mference.app.uiharness.4efa3120"])
+            == "ai.mference.app.uiharness.4efa3120")
+        for value in [nil, "", "  ", "ai.mference.app.uiharness", "ai.mference.app.uiharness.", "ai.mference.app",
+                      "com.example.other"] as [String?] {
+            let environment = value.map { [key: $0] } ?? [:]
+            #expect(UIHarness.defaultsSuiteName(environment: environment) == UIHarness.fallbackDefaultsSuite,
+                    "\(value ?? "unset")")
+        }
+        #expect(UIHarness.fallbackDefaultsSuite.hasPrefix(UIHarness.bundleIdentifier + "."))
+    }
+
     /// R1-6: an install that fails to load fails its generations too.
     @Test func aModelThatFailsToLoadFailsToAnswer() async throws {
         let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: Self.defaultFixture))
