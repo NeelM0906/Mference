@@ -37,6 +37,16 @@ public final class MeetingSummaries {
 
     /// The note whose Redo asks for a confirm now (the UI shows the dialog).
     public private(set) var redoConfirmation: UUID?
+    /// A kind switch that would lose the person's changes to the summary.
+    public struct KindSwitch: Sendable, Hashable {
+        public let noteID: UUID
+        public let kind: RecordingKind
+    }
+    /// The switch that asks for a confirm now (the UI shows the dialog).
+    public private(set) var switchConfirmation: KindSwitch?
+
+    public static func switchTitle(for kind: RecordingKind) -> String { "Rewrite as a \(kind.label)?" }
+    public static let switchMessage = "Your changes to this summary will be lost."
     private var statuses: [UUID: Status] = [:]
     /// Detections by note, read once per transcript.
     @ObservationIgnored private var detections: [UUID: RecordingKindDetection] = [:]
@@ -112,8 +122,36 @@ public final class MeetingSummaries {
 
     /// The switcher: keeps the person's pick (nil again when it is the
     /// detected kind) and writes the summary again in that shape. A summary
-    /// being written finishes first; the new one follows.
+    /// being written finishes first; the new one follows. If the person
+    /// changed the written summary (ticked, edited or added to it), the
+    /// switch asks first (`switchConfirmation`), since the rewrite replaces it.
     public func setKind(_ kind: RecordingKind, for noteID: UUID) {
+        guard let record = fetchNote(noteID)?.recording, self.kind(for: noteID) != kind else { return }
+        if !isInFlight(noteID), writer.summaryText(in: noteID) != nil,
+           !MeetingSummaryDigest.isUnchanged(record, noteID: noteID, writer: writer) {
+            switchConfirmation = KindSwitch(noteID: noteID, kind: kind)
+            return
+        }
+        applyKind(kind, to: noteID)
+    }
+
+    public func confirmSwitch() {
+        guard let pending = switchConfirmation else { return }
+        switchConfirmation = nil
+        applyKind(pending.kind, to: pending.noteID)
+    }
+
+    /// Cancel keeps the kind and the summary as they are.
+    public func cancelSwitch() { switchConfirmation = nil }
+
+    private func isInFlight(_ noteID: UUID) -> Bool {
+        switch statuses[noteID] {
+        case .queued?, .waitingForChat?, .writing?: true
+        default: false
+        }
+    }
+
+    private func applyKind(_ kind: RecordingKind, to noteID: UUID) {
         guard let record = fetchNote(noteID)?.recording, self.kind(for: noteID) != kind else { return }
         record.chosenKind = kind == detection(for: noteID)?.kind ? nil : kind
         try? context.save()
@@ -173,7 +211,8 @@ public final class MeetingSummaries {
 
     private func enqueue(_ noteID: UUID, redo: Bool) {
         guard !queue.contains(where: { $0.noteID == noteID }) else { return }
-        // A written summary is replaced only through Redo, after its confirm.
+        // A written summary is replaced only by Redo (after its confirm) or a
+        // kind switch (which asks first when the person changed the summary).
         if !redo, fetchNote(noteID)?.recording?.summaryState == .written { return }
         if case .writing? = statuses[noteID] { return }
         if statuses[noteID] == .waitingForChat { return }
@@ -261,6 +300,7 @@ public final class MeetingSummaries {
                 }
             }
             try writer.replaceMeetingSections(sections, in: noteID)
+            record.summaryDigestRawValue = MeetingSummaryDigest.current(in: noteID, writer: writer)
             // New action items: they can be added to To-dos again (also after
             // a failed switch, which runs as a retry, not a redo).
             record.todosAddedAt = nil

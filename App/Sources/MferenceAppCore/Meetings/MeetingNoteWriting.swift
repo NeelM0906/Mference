@@ -123,6 +123,9 @@ public protocol MeetingNoteWriting: AnyObject {
     func canWrite(_ noteID: UUID) -> Bool
     /// The Action items checklist rows as they are now, in order.
     func actionItems(in noteID: UUID) -> [MeetingActionItemRow]
+    /// The written summary as the body holds it now (its text, formatting
+    /// and ticks), the same in every launch; nil when the note has none.
+    func summaryText(in noteID: UUID) -> String?
     /// What the person typed in the note (outside the title and the
     /// sections), sent with the transcript to the summary.
     func personalNotes(in noteID: UUID) -> String
@@ -192,6 +195,12 @@ public final class InMemoryMeetingNoteWriter: MeetingNoteWriting {
     }
 
     public func actionItems(in noteID: UUID) -> [MeetingActionItemRow] { body(of: noteID).actionItems }
+
+    public func summaryText(in noteID: UUID) -> String? {
+        guard let body = bodies[noteID], let sections = body.sections else { return nil }
+        let rows = body.actionItems.map { "\($0.isDone) \(String(reflecting: $0.item))" }
+        return ([String(reflecting: sections)] + rows).joined(separator: "\n")
+    }
 
     public func renameSpeaker(from oldName: String, to newName: String, in noteID: UUID) throws {
         try takeFailure()

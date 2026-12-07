@@ -96,6 +96,15 @@ struct NotesScreen: View {
         } message: {
             Text("The summary, decisions and action items are replaced. Your own notes stay.")
         }
+        .confirmationDialog(model.summaries?.switchConfirmation.map { MeetingSummaries.switchTitle(for: $0.kind) } ?? "",
+                            isPresented: Binding(get: { model.summaries?.switchConfirmation != nil },
+                                                 set: { if !$0 { model.summaries?.cancelSwitch() } }),
+                            titleVisibility: .visible) {
+            Button("Rewrite") { model.summaries?.confirmSwitch() }
+            Button("Cancel", role: .cancel) { model.summaries?.cancelSwitch() }
+        } message: {
+            Text(MeetingSummaries.switchMessage)
+        }
         .modifier(NotesScreenChrome(model: model))
     }
 

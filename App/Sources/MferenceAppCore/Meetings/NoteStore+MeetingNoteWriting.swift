@@ -36,6 +36,11 @@ extension NoteStore: MeetingNoteWriting {
         return MeetingBlocks.actionItems(in: document(of: note).blocks)
     }
 
+    public func summaryText(in noteID: UUID) -> String? {
+        guard let note = try? self.note(id: noteID) else { return nil }
+        return MeetingBlocks.summaryText(in: document(of: note).blocks)
+    }
+
     public func personalNotes(in noteID: UUID) -> String {
         guard let note = try? self.note(id: noteID) else { return "" }
         return MeetingBlocks.personalNotes(in: document(of: note).blocks)
@@ -225,6 +230,18 @@ enum MeetingBlocks {
     }
 
     /// The checklist rows under "Action items" or "To-dos" as they stand now.
+    /// The written summary's blocks as sorted-key JSON (their text,
+    /// formatting and ticks), so the same summary gives the same text in
+    /// every launch; nil without a summary. If it can't be encoded the text
+    /// matches nothing, so a kind switch asks first.
+    static func summaryText(in blocks: [NoteDocument.Block]) -> String? {
+        guard let range = sectionRange(in: blocks) else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(Array(blocks[range])) else { return UUID().uuidString }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     static func actionItems(in blocks: [NoteDocument.Block]) -> [MeetingActionItemRow] {
         guard let range = sectionRange(in: blocks) else { return [] }
         var inActionItems = false

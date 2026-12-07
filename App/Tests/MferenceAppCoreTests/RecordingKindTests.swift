@@ -527,6 +527,102 @@ import Testing
         #expect(!h.summaries.todosAdded(for: id))
     }
 
+    // MARK: Switching over the person's changes
+
+    /// A file note with a meeting summary written by Quick.
+    func writtenMeeting(_ h: Harness) async throws -> UUID {
+        let id = try fileNote(h, segments: Self.talk)
+        h.record(id)?.chosenKind = .meeting
+        try h.context.save()
+        h.summaries.summarize(id)
+        await h.summaries.waitUntilIdle()
+        #expect(h.writer.body(of: id).sections?.kind == .meeting)
+        return id
+    }
+
+    @Test func aSwitchOverAnUnchangedSummaryRewritesAtOnce() async throws {
+        let h = try harness(replies: [.init(content: Self.meetingAnswer), .init(content: Self.talkAnswer)])
+        let id = try await writtenMeeting(h)
+        #expect(h.record(id)?.summaryDigestRawValue?.count == 64)
+        h.summaries.setKind(.talk, for: id)
+        #expect(h.summaries.switchConfirmation == nil)
+        await h.summaries.waitUntilIdle()
+        #expect(h.writer.body(of: id).sections?.kind == .talk)
+        #expect(h.engine.requests.count == 2)
+    }
+
+    @Test func aSwitchOverAChangedSummaryAsksFirst() async throws {
+        let h = try harness(replies: [.init(content: Self.meetingAnswer), .init(content: Self.talkAnswer)])
+        let id = try await writtenMeeting(h)
+        h.writer.setActionItem(at: 0, done: true, in: id)
+        h.summaries.setKind(.talk, for: id)
+        #expect(h.summaries.switchConfirmation == MeetingSummaries.KindSwitch(noteID: id, kind: .talk))
+        #expect(h.summaries.kind(for: id) == .meeting)
+        await h.summaries.waitUntilIdle()
+        #expect(h.engine.requests.count == 1)
+        h.summaries.confirmSwitch()
+        #expect(h.summaries.switchConfirmation == nil)
+        await h.summaries.waitUntilIdle()
+        #expect(h.writer.body(of: id).sections?.kind == .talk)
+        #expect(h.summaries.kind(for: id) == .talk)
+        #expect(h.engine.requests.count == 2)
+    }
+
+    @Test func cancellingASwitchKeepsTheKindAndTheSummary() async throws {
+        let h = try harness(replies: [.init(content: Self.meetingAnswer), .init(content: Self.talkAnswer)])
+        let id = try await writtenMeeting(h)
+        h.writer.setActionItem(at: 0, done: true, in: id)
+        h.summaries.setKind(.talk, for: id)
+        h.summaries.cancelSwitch()
+        await h.summaries.waitUntilIdle()
+        #expect(h.summaries.switchConfirmation == nil)
+        #expect(h.summaries.kind(for: id) == .meeting)
+        #expect(h.record(id)?.chosenKind == .meeting)
+        #expect(h.writer.body(of: id).sections?.kind == .meeting)
+        #expect(h.writer.actionItems(in: id).map(\.isDone) == [true])
+        #expect(h.engine.requests.count == 1)
+    }
+
+    @Test func aSummaryWrittenBeforeDigestsAsksBeforeASwitch() async throws {
+        let h = try harness(replies: [.init(content: Self.meetingAnswer)])
+        let id = try await writtenMeeting(h)
+        h.record(id)?.summaryDigestRawValue = nil
+        try h.context.save()
+        h.summaries.setKind(.talk, for: id)
+        #expect(h.summaries.switchConfirmation?.kind == .talk)
+    }
+
+    @Test func theSwitchConfirmNamesTheKind() {
+        #expect(MeetingSummaries.switchTitle(for: .talk) == "Rewrite as a Talk?")
+        #expect(MeetingSummaries.switchMessage == "Your changes to this summary will be lost.")
+    }
+
+    /// The summary text a switch compares: an edit or a tick in the summary
+    /// changes it; the person's own notes below don't.
+    @Test func theSummaryTextChangesWithEditsAndTicksOnly() throws {
+        let sections = MeetingSections(kind: .meeting, overview: "They met.", decisions: ["Ship it."],
+                                       actionItems: [MeetingActionItem(text: "Send the menu", owner: "Sam")])
+        let blocks = MeetingBlocks.blocks(for: sections) + [.paragraph(runs: [TextRun("My note.")])]
+        let text = try #require(MeetingBlocks.summaryText(in: blocks))
+        #expect(MeetingBlocks.summaryText(in: MeetingBlocks.blocks(for: sections)) == text)
+        #expect(MeetingBlocks.summaryText(in: blocks + [.paragraph(runs: [TextRun("Another.")])]) == text)
+        #expect(MeetingSummaryDigest.of(text) == MeetingSummaryDigest.of(text))
+        #expect(MeetingSummaryDigest.of(text).count == 64)
+
+        var edited = blocks
+        let decision = try #require(edited.firstIndex { $0.text == "Ship it." })
+        edited[decision] = .bullet(runs: [TextRun("Ship it on Friday.")], indent: 0)
+        #expect(MeetingBlocks.summaryText(in: edited) != text)
+
+        var ticked = blocks
+        let row = try #require(ticked.firstIndex { if case .check = $0 { true } else { false } })
+        guard case .check(let runs, _, let indent) = ticked[row] else { return }
+        ticked[row] = .check(runs: runs, done: true, indent: indent)
+        #expect(MeetingBlocks.summaryText(in: ticked) != text)
+
+        #expect(MeetingBlocks.summaryText(in: [.paragraph(runs: [TextRun("Only my note.")])]) == nil)
+    }
+
     // MARK: Blocks per kind
 
     @Test func aTalkWritesOverviewIdeasTakeawayAndPlayableQuotes() throws {
@@ -645,6 +741,32 @@ import Testing
         #expect(texts.contains("Dr Lee explains sleep."))
         #expect(texts.contains("Dr Lee cites a study."))
         #expect(record.speakers.map(\.name) == ["Dr Lee"])
+    }
+
+    /// A rename rewrites the summary, but it is not the person's change to
+    /// it: an unchanged summary still switches at once afterwards.
+    @Test func aRenameKeepsAnUnchangedSummaryUnchanged() async throws {
+        let container = try AppModelContainer.inMemory()
+        let notes = NoteStore(container: container, attachments: .temporary(), speech: FakeSpeechService())
+        let session = MeetingSession(speech: FakeSpeechService(), writer: notes)
+        let id = UUID()
+        try notes.createNote(id: id, kind: .file, title: "explainer.m4a", createdAt: Self.start)
+        let record = NoteRecording(startedAt: Self.start, sourceFileName: "explainer.m4a")
+        record.segments = Self.talk
+        record.speakers = RecordingSpeakers.fileNames([.others])
+        record.transcriptionState = .done
+        container.mainContext.insert(record)
+        try notes.note(id: id)?.recording = record
+        try container.mainContext.save()
+        try notes.replaceMeetingSections(MeetingSections(kind: .talk, overview: "Speaker 1 explains sleep.",
+                                                         keyIdeas: ["Speaker 1 cites a study."]), in: id)
+        record.summaryDigestRawValue = MeetingSummaryDigest.current(in: id, writer: notes)
+        let before = record.summaryDigestRawValue
+
+        let transcript = try #require(session.transcript(for: id))
+        transcript.rename(speakerID: SpeakerInfo.othersID, to: "Dr Lee")
+        #expect(record.summaryDigestRawValue != before)
+        #expect(MeetingSummaryDigest.isUnchanged(record, noteID: id, writer: notes))
     }
 
     // MARK: Schema
