@@ -62,9 +62,10 @@ import Testing
         #expect(layout.count == 0)
     }
 
-    @Test func otherMatchesAreTinted() {
+    @Test func otherMatchesAreInkWithoutABlock() {
         let text = FindPreview.marked("abc def ghi", [4..<7, 20..<30])
-        let tinted = text.runs.filter { $0.backgroundColor != nil }.map { String(text[$0.range].characters) }
-        #expect(tinted == ["def"])
+        let inked = text.runs.filter { $0.foregroundColor != nil }.map { String(text[$0.range].characters) }
+        #expect(inked == ["def"])
+        #expect(text.runs.allSatisfy { $0.backgroundColor == nil }, "only the match shown is a highlighted block")
     }
 }

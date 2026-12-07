@@ -15,6 +15,9 @@ enum FindMetrics {
     static let panelSize = CGSize(width: 960, height: 600)
     static let panelListWidth: CGFloat = 440
     static let thumbnail = CGSize(width: 300, height: 220)
+    /// The thumbnail's height when the passage opens at a match, so the
+    /// passage gets the room.
+    static let thumbnailBesideMatch: CGFloat = 96
     static let audioHeight: CGFloat = 56
     static let setupMaxWidth: CGFloat = 540
     static let setupSideWidth: CGFloat = 400
@@ -207,7 +210,8 @@ struct FindPreview: View {
                 Image(nsImage: thumbnail)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: .infinity, maxHeight: FindMetrics.thumbnail.height)
+                    .frame(maxWidth: .infinity,
+                           maxHeight: shown.matches.isEmpty ? FindMetrics.thumbnail.height : FindMetrics.thumbnailBesideMatch)
                     .clipShape(RoundedRectangle(cornerRadius: MFRadius.s))
                     .overlay(RoundedRectangle(cornerRadius: MFRadius.s).strokeBorder(MFColor.hairline))
                     .accessibilityLabel("Preview of \(result.name)")
@@ -239,7 +243,7 @@ struct FindPreview: View {
     static let matchID = "find-preview-match"
 
     /// The passage, opened at the match shown, which is highlighted; the
-    /// other matches are tinted, and previous and next step through them.
+    /// other matches are in ink, and previous and next step through them.
     private var passage: some View {
         let layout = FindPassageLayout(passage: shown.passage, matches: shown.matches, current: current)
         return VStack(alignment: .leading, spacing: MFSpacing.s) {
@@ -314,7 +318,8 @@ struct FindPreview: View {
         }
     }
 
-    /// `text` with the spans at `marks` (character offsets) tinted.
+    /// `text` with the spans at `marks` (character offsets) in ink; only the
+    /// match shown is a highlighted block.
     static func marked(_ text: String, _ marks: [Range<Int>]) -> AttributedString {
         var attributed = AttributedString(text)
         let count = attributed.characters.count
@@ -322,7 +327,6 @@ struct FindPreview: View {
             let lower = attributed.characters.index(attributed.startIndex, offsetBy: mark.lowerBound)
             let upper = attributed.characters.index(attributed.startIndex, offsetBy: mark.upperBound)
             attributed[lower..<upper].foregroundColor = MFColor.ink
-            attributed[lower..<upper].backgroundColor = MFColor.accentFillFaint
         }
         return attributed
     }

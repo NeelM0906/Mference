@@ -224,7 +224,33 @@ import Testing
         #expect(outcome.content.contains("[1] Lease.pdf (Page 4)"), "the file and its page")
     }
 
-    @Test func searcherFocusesMeaningOnlyHitsWhenAsked() async throws {
+    /// Embeds queries, fails on passages (a model that failed to load midway).
+    struct PassageFailingEmbedder: FindTextEmbedding {
+        struct Failure: Error {}
+        let inner = HashingTextEmbedder()
+        var fingerprint: String { inner.fingerprint }
+        func embed(documents: [FindEmbeddingInput]) async throws -> [[Float]] { throw Failure() }
+        func embed(query: String) async throws -> [Float] { try await inner.embed(query: query) }
+        func unload() async {}
+    }
+
+    @Test func aFailedFocusKeepsTheResults() async throws {
+        let index = try await Self.meaningCorpus()
+        let results = try await FindSearcher(index: index, embedder: PassageFailingEmbedder(), meaningFocus: 5)
+            .search(FindQuery("pets allowed"))
+        let first = try #require(results.strong.first, "the search still answers")
+        #expect(first.name == "Lease.txt")
+        #expect(first.matches.isEmpty)
+    }
+
+    @Test func spansEndAtCJKStopsAndUncasedLinesAreNotHeadings() {
+        let chinese = Array("租户可以养一只猫。押金可退还。")
+        #expect(FindText.spans(chinese).count == 2)
+        let hindi = Array("किरायेदार एक बिल्ली रख सकता है\nऔर जमा राशि वापस मिलेगी।")
+        #expect(FindText.spans(hindi).count == 1, "a wrapped line in an uncased script is not a heading")
+    }
+
+    static func meaningCorpus() async throws -> FindIndex {
         let index = try FindIndex(directory: nil)
         let embedder = HashingTextEmbedder()
         let filler = String(repeating: Self.filler, count: 3)
@@ -250,7 +276,12 @@ import Testing
         try await index.storeVectors(zip(pending, vectors).map {
             (chunkID: $0.chunkID, fileID: $0.fileID, vector: FindVectors.prepare($1))
         })
+        return index
+    }
 
+    @Test func searcherFocusesMeaningOnlyHitsWhenAsked() async throws {
+        let index = try await Self.meaningCorpus()
+        let embedder = HashingTextEmbedder()
         let plain = try #require(try await FindSearcher(index: index, embedder: embedder)
             .search(FindQuery("pets allowed")).strong.first)
         #expect(plain.name == "Lease.txt")
@@ -275,10 +306,15 @@ import Testing
         var parallelism: Int { 4 }
 
         func extract(_ url: URL, kind: FindKind, options: FindExtractOptions) async -> FindExtraction {
-            if url.lastPathComponent.hasPrefix("slow"), !released.withLock({ $0 }) {
+            if url.lastPathComponent.hasPrefix("slow") {
                 await withCheckedContinuation { continuation in
-                    let now = released.withLock { $0 }
-                    if now { continuation.resume() } else { held.withLock { $0.append(continuation) } }
+                    // One lock for the check and the append, so release() cannot slip between them.
+                    let wait = held.withLock { list -> Bool in
+                        guard !released.withLock({ $0 }) else { return false }
+                        list.append(continuation)
+                        return true
+                    }
+                    if !wait { continuation.resume() }
                 }
             }
             return await inner.extract(url, kind: kind, options: options)
@@ -291,8 +327,12 @@ import Testing
         func shutdown() async {}
 
         func release() {
-            released.withLock { $0 = true }
-            for continuation in held.withLock({ list in defer { list = [] }; return list }) { continuation.resume() }
+            let waiting = held.withLock { list -> [CheckedContinuation<Void, Never>] in
+                released.withLock { $0 = true }
+                defer { list = [] }
+                return list
+            }
+            for continuation in waiting { continuation.resume() }
         }
     }
 
@@ -320,6 +360,24 @@ import Testing
         _ = try await reading.value
         #expect(progressed, "the banner counts files read while the slow one is still open")
         #expect(seen.withLock { $0.last?.readFiles } == 3)
+    }
+
+    @Test func noStatusArrivesAfterStop() async throws {
+        let folder = try FindTempFolder()
+        for name in ["a", "b", "c", "d"] {
+            try folder.write("\(name).txt", "Tenant may keep one cat with a refundable deposit, file \(name).")
+        }
+        let seen = Mutex<[FindIndexStatus]>([])
+        let indexer = FindIndexer(index: try FindIndex(directory: nil), extractor: InProcessFindExtractor(),
+                                  embedder: nil, configuration: .init(roots: [folder.url], rules: FindCrawlRules()),
+                                  onStatus: { status in seen.withLock { $0.append(status) } })
+        try await indexer.syncAll()
+        // Reading four files at once leaves a progress update waiting on the interval.
+        #expect(try await indexer.readStep())
+        await indexer.stop()
+        seen.withLock { $0 = [] }
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(seen.withLock { $0 }.isEmpty, "a stopped indexer (Find turned off) must not overwrite the banner")
     }
 
     @Test func learningPublishesItsProgress() async throws {

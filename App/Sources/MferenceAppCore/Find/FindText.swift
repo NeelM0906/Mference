@@ -157,8 +157,8 @@ public enum FindText {
     public static let windowCharacters = 1_200
 
     /// Sentence spans as character offsets, trimmed of whitespace. A span
-    /// ends at sentence punctuation before a space, at a blank line, or at
-    /// the end of a line with no lowercase letters (a heading).
+    /// ends at sentence punctuation before a space (any full-width stop), at
+    /// a blank line, or at the end of a line in capitals (a heading).
     static func spans(_ chars: [Character]) -> [Range<Int>] {
         var spans: [Range<Int>] = []
         var start = 0
@@ -174,11 +174,13 @@ public enum FindText {
         while index < chars.count {
             let character = chars[index]
             let next = index + 1
-            if ".!?。".contains(character), next == chars.count || chars[next].isWhitespace {
+            if "。！？".contains(character) || (".!?".contains(character)
+                && (next == chars.count || chars[next].isWhitespace)) {
                 close(next)
             } else if character == "\n" {
+                // A heading: a cased line with capitals and no lowercase.
                 let line = chars[lineStart..<index]
-                let heading = line.contains(where: \.isLetter) && !line.contains(where: \.isLowercase)
+                let heading = line.contains(where: \.isUppercase) && !line.contains(where: \.isLowercase)
                 if heading || (next < chars.count && chars[next] == "\n") { close(index) }
                 lineStart = next
             }

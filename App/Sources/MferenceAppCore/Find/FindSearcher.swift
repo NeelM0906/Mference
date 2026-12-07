@@ -164,9 +164,11 @@ public struct FindSearcher: Sendable {
             var focused = 0
             for offset in results.indices where focused < meaningFocus && !results[offset].isWeak {
                 guard Self.wantsMeaningFocus(results[offset]) else { continue }
+                guard !Task.isCancelled else { break }
                 focused += 1
-                if let match = try await Self.meaningMatch(in: results[offset].passage, query: vector,
-                                                           embedder: embedder) {
+                // Best effort: a failure leaves the passage unfocused, never the search failed.
+                if let match = try? await Self.meaningMatch(in: results[offset].passage, query: vector,
+                                                            embedder: embedder) {
                     results[offset].matches = [match]
                     results[offset].bestMatch = 0
                 }
@@ -188,7 +190,8 @@ public struct FindSearcher: Sendable {
 
     /// The span of `passage` closest in meaning to the query: runs of whole
     /// sentences up to `meaningSpanCharacters`, embedded and compared with
-    /// the query vector. Nil when none is closer than unrelated text.
+    /// the query vector. Nil when the passage is one span, or when no span
+    /// points the query's way at all (cosine 0 or less).
     public static func meaningMatch(in passage: String, query: [Float], embedder: any FindTextEmbedding)
         async throws -> FindPassageMatch? {
         let chars = Array(passage)

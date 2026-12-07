@@ -687,8 +687,11 @@ public final class FindService: ChatFilesProviding {
         noteActivity()
         var vector: [Float]?
         if let ahead, ahead.text == query { vector = await ahead.task.value }
-        if vector == nil { vector = try? await embedder.embed(query: FindEmbeddingPrompts.query(query)) }
-        guard let vector,
+        if vector == nil, !Task.isCancelled {
+            vector = try? await embedder.embed(query: FindEmbeddingPrompts.query(query))
+        }
+        // The preview moved on: leave the embedder to the next one.
+        guard !Task.isCancelled, let vector,
               let match = try? await FindSearcher.meaningMatch(in: result.passage, query: vector, embedder: embedder)
         else { return result }
         var focused = result

@@ -75,6 +75,7 @@ public actor FindIndexer {
     /// Starts the background loop (idempotent).
     public func start() {
         guard worker == nil else { return }
+        stopped = false
         let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         wake = continuation
         worker = Task(priority: .utility) { [weak self] in
@@ -88,6 +89,10 @@ public actor FindIndexer {
 
     /// Stops the loop and the extraction helper.
     public func stop() async {
+        stopped = true
+        progressTask?.cancel()
+        progressTask = nil
+        progressPending = false
         worker?.cancel()
         wake?.finish()
         worker = nil
@@ -428,26 +433,27 @@ public actor FindIndexer {
     var progressInterval: Duration = .milliseconds(400)
     private var nextProgress = ContinuousClock.now
     private var progressPending = false
+    private var progressTask: Task<Void, Never>?
+    /// Set by `stop()`: no status goes out afterwards, so a late update
+    /// cannot overwrite the banner of Find turned off or rebuilt.
+    private var stopped = false
 
     /// Tells `onStatus` how far reading and learning are, at most once per
     /// `progressInterval`; a file done sooner is told at the end of it, so
     /// the banner never stays on an old count while a slow file is open.
     private func noteProgress() {
+        guard !stopped, !progressPending else { return }
         let now = ContinuousClock.now
-        if now >= nextProgress, !progressPending {
-            nextProgress = now + progressInterval
-            Task { await self.publish() }
-        } else if !progressPending {
-            progressPending = true
-            let due = nextProgress
-            Task {
-                try? await Task.sleep(until: due, clock: .continuous)
-                await self.publishDeferredProgress()
-            }
+        let due = max(now, nextProgress)
+        progressPending = true
+        progressTask = Task {
+            if due > now { try? await Task.sleep(until: due, clock: .continuous) }
+            await self.publishDeferredProgress()
         }
     }
 
     private func publishDeferredProgress() async {
+        guard !stopped, !Task.isCancelled else { return }
         progressPending = false
         nextProgress = ContinuousClock.now + progressInterval
         await publish()
@@ -480,7 +486,7 @@ public actor FindIndexer {
                                      learnedFiles: counts.learned, skippedFiles: counts.skipped,
                                      pauseReason: phase == .paused ? pauseReason : nil,
                                      indexBytes: await index.sizeOnDisk())
-        onStatus(status)
+        if !stopped { onStatus(status) }
         return status
     }
 
