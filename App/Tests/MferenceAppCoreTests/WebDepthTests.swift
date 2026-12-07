@@ -488,7 +488,12 @@ extension WebToolboxTests {
     @Test func v5SaysEarlierPagesAreGoneAndOnlyReadTextIsCredited() throws {
         let prompt = try WebAnswersSpec.load().systemPrompt(now: WebToolboxTests.december2026)
         #expect(prompt.contains("pages read for earlier answers in this chat are no longer here"))
-        #expect(prompt.contains("search again for it"))
+        // R7-1: earlier thinking can still hold "[n]" (models that keep
+        // their thinking in the history), so the prompt says the numbers no
+        // longer apply rather than that they are gone.
+        #expect(prompt.contains("any source number in them or in your earlier thinking no longer points to anything"))
+        #expect(!prompt.contains("without their source numbers"))
+        #expect(prompt.contains("search again, with a query for that new detail"))
         #expect(prompt.contains("Never say that a site, reviewer or source said something"))
     }
 
@@ -496,7 +501,7 @@ extension WebToolboxTests {
         let prompt = try WebAnswersSpec.load().systemPrompt(now: WebToolboxTests.december2026)
         #expect(prompt.contains("search for a page that lists them"))
         #expect(prompt.contains("do not fill in a list from memory"))
-        #expect(prompt.contains("Start every answer with a one-sentence answer"))
+        #expect(prompt.contains("Start every answer to a question with a one-sentence answer"))
         #expect(prompt.contains("arguments for and against"))
         // What v4 already asked for stays.
         #expect(prompt.contains("reads the top results"))

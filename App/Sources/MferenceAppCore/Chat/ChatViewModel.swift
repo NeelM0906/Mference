@@ -154,9 +154,10 @@ public final class ChatViewModel {
         + "Answer from what you know, and say what you could not check."
     /// Added after the note above when the person pressed Answer now (or
     /// Answer from what it read): they want the answer quickly, so it is
-    /// short, and the model does not think first.
+    /// short, and thinking is turned off where the model allows it (Quick's
+    /// template already answers without it; Inkling still thinks a little).
     public static let shortAnswerNote = "The person asked for the answer now, so keep it short: the answer in "
-        + "one sentence, then at most a few key points."
+        + "one sentence, then only the key points; a list the question asks for stays whole."
     /// The tool result for a call that was not run because the person asked
     /// for the answer now or the time budget ran out.
     public static let notRunNote = "Not run: the answer is being written now from the results above."
@@ -788,7 +789,8 @@ public final class ChatViewModel {
                 let hasResults = ranTool || steps.contains { $0.kind != .elapsed }
                 var withdrawn: String? = toolbox != nil && !offerTools
                     ? (hasResults ? Self.toolsWithdrawnNote : Self.noToolResultsNote) : nil
-                // Answer now: a short answer, without thinking first.
+                // Answer now: a short answer, with thinking off where the
+                // model allows it.
                 let quickly = withdrawn != nil && answerNowRequested
                 if quickly, let note = withdrawn { withdrawn = note + " " + Self.shortAnswerNote }
                 let system = [ChatSystemPrompt.text(model: model, now: now()),

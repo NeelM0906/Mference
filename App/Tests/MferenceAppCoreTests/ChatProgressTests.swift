@@ -255,6 +255,8 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(last.contains(ChatViewModel.toolsWithdrawnNote))
         #expect(last.hasSuffix(ChatViewModel.shortAnswerNote))
         #expect(final.turns.first == service.requests[0].turns.first)
+        // A list the question asks for is not cut to "a few points".
+        #expect(ChatViewModel.shortAnswerNote.contains("a list the question asks for stays whole"))
     }
 
     @Test func theBudgetCountsTimeAcrossRounds() async throws {
@@ -311,6 +313,9 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         let final = try #require(service.requests.last)
         #expect(final.options.tools.isEmpty)
         #expect(final.turns.contains { $0.role == .tool })
+        // Answer from what it read is quick too.
+        #expect(final.options.thinking == false)
+        #expect(final.turns.last?.content?.hasSuffix(ChatViewModel.shortAnswerNote) == true)
         #expect(!chat.canAnswerFromGathered)
         #expect(chat.messages.count == 2)
     }
