@@ -387,12 +387,18 @@ public final class UIHarnessWebToolbox: ChatToolbox {
 
     public var definitions: [ToolDefinition] { spec?.tools ?? [] }
 
-    public func run(_ call: ToolCall) async -> ToolOutcome {
-        try? await Task.sleep(for: .milliseconds(web.delayMs))
+    public func run(_ call: ToolCall) async -> ToolOutcome { await run(call, progress: { _ in }) }
+
+    /// Reports each call's progress as the real web tools do, around the
+    /// fixture's delay, so the step card shows what runs.
+    public func run(_ call: ToolCall, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome {
         switch call.name {
         case "web_search":
             let query = call.arguments[string: "query"] ?? ""
+            progress(.started(.searching(query)))
+            try? await Task.sleep(for: .milliseconds(web.delayMs))
             let results = web.results(for: query)
+            progress(.finished(.search(query, results: results.count)))
             guard !results.isEmpty else {
                 return ToolOutcome(content: "No results for “\(query)”.", steps: [.search(query, results: 0)])
             }
@@ -408,15 +414,21 @@ public final class UIHarnessWebToolbox: ChatToolbox {
             return ToolOutcome(content: lines.joined(separator: "\n"),
                                steps: [.search(query, results: results.count)], citations: cited)
         case "open_page":
-            guard let string = call.arguments[string: "url"], let url = URL(string: string),
-                  let page = web.page(url) else {
+            let string = call.arguments[string: "url"]
+            let url = string.flatMap { URL(string: $0) }
+            if let url { progress(.started(.reading([url]))) }
+            try? await Task.sleep(for: .milliseconds(web.delayMs))
+            guard let string, let url, let page = web.page(url) else {
                 let message = "The page could not be opened (not in the UI harness's web.json)."
                 return ToolOutcome(content: message, steps: [ChatStep(kind: .failed, detail: message)])
             }
-            let citation = ChatCitation(number: number(for: url), url: url, title: page.title ?? url.host() ?? string)
+            let citation = ChatCitation(number: number(for: url), url: url, title: page.title ?? url.host() ?? string,
+                                        isRead: true)
+            progress(.finished(.readPage(url, title: page.title)))
             return ToolOutcome(content: "Page [\(citation.number)]: \(string)\n\(page.title ?? "")\n\n\(page.text)",
                                steps: [.readPage(url, title: page.title)], citations: [citation])
         default:
+            try? await Task.sleep(for: .milliseconds(web.delayMs))
             let message = "There is no tool named \(call.name)."
             return ToolOutcome(content: message, steps: [ChatStep(kind: .failed, detail: message)])
         }

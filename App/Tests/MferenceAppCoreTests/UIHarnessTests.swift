@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import Synchronization
 @testable import MferenceAppCore
 import Testing
 
@@ -369,6 +370,39 @@ import Testing
         #expect(missing.steps.first?.kind == .failed)
         settings.offlineMode = true
         #expect(provider.webUnavailableReason != nil && provider.makeToolbox(webEnabled: true) == nil)
+    }
+
+    /// The step card (review #7) and the "Read N pages" strip (review #3)
+    /// show in the harness: its web tools report progress and mark the pages
+    /// they open as read.
+    @Test func webToolsReportProgressAndMarkPagesRead() async throws {
+        let web = try JSONDecoder().decode(UIHarnessWeb.self, from: Data("""
+            {"delayMs": 0,
+             "searches": [{"match": "lisbon", "results": [
+                {"title": "Forecast", "url": "https://w.example/lisbon", "snippet": "Mild"}]}],
+             "pages": [{"url": "https://w.example/lisbon", "title": "Forecast", "text": "17°C"}]}
+            """.utf8))
+        let toolbox = UIHarnessWebToolbox(web: web)
+        final class Log: Sendable {
+            let events = Mutex<[ToolProgress]>([])
+            var report: @Sendable (ToolProgress) -> Void { { event in self.events.withLock { $0.append(event) } } }
+        }
+        func call(_ name: String, _ arguments: [String: ToolJSON]) -> ToolCall {
+            ToolCall(id: "c", name: name, arguments: .object(arguments), argumentsJSON: "{}")
+        }
+        let url = URL(string: "https://w.example/lisbon")!
+        let log = Log()
+        let search = await toolbox.run(call("web_search", ["query": .string("Lisbon weather")]), progress: log.report)
+        let page = await toolbox.run(call("open_page", ["url": .string(url.absoluteString)]), progress: log.report)
+        #expect(log.events.withLock { $0 } == [
+            .started(.searching("Lisbon weather")), .finished(.search("Lisbon weather", results: 1)),
+            .started(.reading([url])), .finished(.readPage(url, title: "Forecast")),
+        ])
+        #expect(search.citations.map(\.isRead) == [false])
+        #expect(page.citations.map(\.isRead) == [true])
+        // Without a progress handler it answers the same.
+        let again = await toolbox.run(call("open_page", ["url": .string(url.absoluteString)]))
+        #expect(again.citations.first?.isRead == true)
     }
 
     // MARK: Review round 1
