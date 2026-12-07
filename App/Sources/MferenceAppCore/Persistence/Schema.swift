@@ -419,10 +419,11 @@ public enum MferenceSchemaV3: VersionedSchema {
 }
 
 /// Version 4 (recording kinds, 2026-12-07): V3 unchanged except that
-/// `NoteRecording` gains `detectedKindRawValue` and `summaryKindRawValue`
-/// (Notes summarises a meeting, talk, lecture or memo in its own shape).
-/// The note classes are copied, since their relationships name each other.
-/// Migration V3 → V4 is lightweight (two optional attributes added). V1–V3
+/// `NoteRecording` gains `detectedKindRawValue`, `summaryKindRawValue` and
+/// `summaryDigestRawValue` (Notes summarises a meeting, talk, lecture or
+/// memo in its own shape). The note classes are copied, since their
+/// relationships name each other. Migration V3 → V4 is lightweight (three
+/// optional attributes added). V1–V3
 /// stay frozen.
 public enum MferenceSchemaV4: VersionedSchema {
     public static let versionIdentifier = Schema.Version(4, 0, 0)
@@ -542,6 +543,10 @@ public enum MferenceSchemaV4: VersionedSchema {
         /// `RecordingKind.rawValue` the person picked on the "Summarised as"
         /// switcher; nil follows the detected kind (added in V4).
         public var summaryKindRawValue: String?
+        /// SHA-256 (hex) of the summary as Quick last wrote it, so a kind
+        /// switch can tell whether the person changed it; nil when unknown
+        /// (summaries written before V4 count as changed) (added in V4).
+        public var summaryDigestRawValue: String?
 
         public init(id: UUID = UUID(), startedAt: Date = .now, audioKept: Bool = true,
                     sourceFileName: String? = nil) {

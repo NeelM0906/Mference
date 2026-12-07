@@ -67,13 +67,17 @@ Rules that follow from them:
 
 ## SwiftData schema V4 (Notes summaries, 2026-12-07)
 
-`MferenceSchemaV4` is V3 plus two optional strings on `NoteRecording`:
+`MferenceSchemaV4` is V3 plus three optional strings on `NoteRecording`:
 `detectedKindRawValue` (the kind a recording's transcript was detected as
-when its summary was written: meeting, talk, lecture or memo) and
-`summaryKindRawValue` (the kind the person picked instead). The V3 to V4
-stage is lightweight; existing notes open with both nil, which means "not
-detected yet": their summary stays as written until someone summarizes them
-again, and detection never runs on them by itself. A store migrated to V4
+when its summary was written: meeting, talk, lecture or memo),
+`summaryKindRawValue` (the kind the person picked instead) and
+`summaryDigestRawValue` (the SHA-256, in hex, of the summary's text as Quick
+last wrote it; a kind switch rewrites at once only while the summary still
+matches it, and asks first otherwise). The V3 to V4 stage is lightweight;
+existing notes open with all three nil. A nil kind means "not detected yet":
+their summary stays as written until someone summarizes them again, and
+detection never runs on them by itself. A nil digest counts as changed, so a
+switch on those notes asks first. A store migrated to V4
 cannot be opened by an app built on V3 (0.2.4 and earlier), so this ships in
 a batched update. Test: `SchemaV4MigrationTests`.
 

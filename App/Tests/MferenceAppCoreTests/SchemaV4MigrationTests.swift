@@ -3,10 +3,10 @@ import Foundation
 import SwiftData
 import Testing
 
-/// Schema V4 (V3 plus `NoteRecording.detectedKindRawValue` and
-/// `summaryKindRawValue`, both optional): a store written with V3 opens
-/// with V4, and a summarized note keeps its body, its summary, its
-/// transcript and its speakers, with both new fields nil.
+/// Schema V4 (V3 plus `NoteRecording.detectedKindRawValue`,
+/// `summaryKindRawValue` and `summaryDigestRawValue`, all optional): a store
+/// written with V3 opens with V4, and a summarized note keeps its body, its
+/// summary, its transcript and its speakers, with the new fields nil.
 @MainActor
 @Suite struct SchemaV4MigrationTests {
     @Test func aSummarizedNoteInAVersion3StoreSurvivesVersion4() throws {
@@ -63,11 +63,15 @@ import Testing
         #expect(recording.transcriptJSON == transcript && recording.speakersJSON == speakerData)
         #expect(RecordingCoding.decode([TranscriptSegment].self, from: recording.transcriptJSON) == segments)
         #expect(recording.detectedKindRawValue == nil && recording.summaryKindRawValue == nil)
+        #expect(recording.summaryDigestRawValue == nil)
         #expect(try context.fetch(FetchDescriptor<Conversation>()).map(\.title) == ["Chat"])
 
         // The new fields save and read back.
         recording.summaryKindRawValue = "talk"
+        recording.summaryDigestRawValue = String(repeating: "a", count: 64)
         try context.save()
-        #expect(try ModelContext(container).fetch(FetchDescriptor<NoteRecording>()).first?.summaryKindRawValue == "talk")
+        let reread = try ModelContext(container).fetch(FetchDescriptor<NoteRecording>()).first
+        #expect(reread?.summaryKindRawValue == "talk")
+        #expect(reread?.summaryDigestRawValue == String(repeating: "a", count: 64))
     }
 }
