@@ -64,6 +64,10 @@ public struct UIHarnessSettings: Decodable, Sendable {
         webSearchEnabled = try container.decodeIfPresent(Bool.self, forKey: .webSearchEnabled) ?? true
         findFolder = try container.decodeIfPresent(String.self, forKey: .findFolder)
         physicalMemoryGB = try container.decodeIfPresent(Int.self, forKey: .physicalMemoryGB)
+        if let physicalMemoryGB, !(1...4_096).contains(physicalMemoryGB) {
+            throw DecodingError.dataCorruptedError(forKey: .physicalMemoryGB, in: container,
+                                                   debugDescription: "must be between 1 and 4096")
+        }
     }
 
     /// The picker's rows and the loads that fail.
@@ -161,6 +165,9 @@ public struct UIHarnessFixture: Sendable {
     /// Reads `harness.json`, `chat.json`, `web.json` and `recordings.json`;
     /// each may be absent. Throws on a file that does not decode.
     public static func load(from directory: URL) throws -> UIHarnessFixture {
+        if directory == UIHarness.blankFixture {
+            throw UIHarness.FixtureError(file: UIHarness.environmentVariable, reason: "is set but empty")
+        }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw UIHarness.FixtureError(file: directory.path, reason: "is not a directory")
@@ -168,7 +175,12 @@ public struct UIHarnessFixture: Sendable {
         let settings = try UIHarness.decode(UIHarnessSettings.self, "harness.json", in: directory) ?? UIHarnessSettings()
         if let folder = settings.findFolder {
             var isFolder: ObjCBool = false
-            let url = directory.appending(path: folder, directoryHint: .isDirectory)
+            let root = directory.resolvingSymlinksInPath().path
+            let url = directory.appending(path: folder, directoryHint: .isDirectory).standardizedFileURL
+                .resolvingSymlinksInPath()
+            guard url.path.hasPrefix(root + "/") else {
+                throw UIHarness.FixtureError(file: "harness.json", reason: "findFolder \(folder) is outside the fixture")
+            }
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder), isFolder.boolValue else {
                 throw UIHarness.FixtureError(file: "harness.json", reason: "findFolder \(folder) is not a folder")
             }
@@ -198,7 +210,12 @@ extension AppServices {
     /// settings are in memory; Find reads the fixture's folder with the
     /// hashing embedder; Mail and Calendar are in memory; speech, downloads
     /// and installs never run. Nothing loads a model or reaches the network.
-    public static func uiHarness(fixture: UIHarnessFixture, now: Date = .now) throws -> UIHarnessRuntime {
+    /// `defaults` holds the screens' own preferences (Calendar's view mode,
+    /// Reminders sync): the checkout's harness suite, never the bundle's
+    /// shared domain.
+    public static func uiHarness(fixture: UIHarnessFixture, now: Date = .now,
+                                 defaults: UserDefaults = UIHarness.defaults(
+                                     environment: ProcessInfo.processInfo.environment)) throws -> UIHarnessRuntime {
         let settings = AppSettings(store: InMemorySettingsStore())
         settings.hasCompletedFirstRun = fixture.settings.firstRunDone
         settings.webSearchEnabled = fixture.settings.webSearchEnabled
@@ -206,8 +223,8 @@ extension AppServices {
 
         let (options, loadFailures) = fixture.settings.engineOptions()
         let script = fixture.script
-        let engine = ScriptedEngineService(options: options, loadFailures: loadFailures,
-                                           chooser: { script.reply(for: $0) })
+        let engine = ScriptedEngineService(options: options, loadFailures: loadFailures, recordsRequests: false,
+                                           chooser: { script.reply(for: $0, tools: Set($1.tools.map(\.name))) })
         let physicalMemory = fixture.settings.physicalMemoryGB.map { UInt64($0) << 30 } ?? fakePhysicalMemory
         let scratch = FileManager.default.temporaryDirectory.appending(path: "mference-ui-harness-\(getpid())")
         // Downloads that can never reach the network (no host allowed), and
@@ -242,7 +259,7 @@ extension AppServices {
                                    modelContainer: container,
                                    downloads: downloads, imageDownloads: imageDownloads, installs: installs,
                                    apple: AppleServices.preview(engine: engine, container: container,
-                                                                calendar: calendar, mail: mail),
+                                                                calendar: calendar, mail: mail, defaults: defaults),
                                    speech: FakeSpeechService(),
                                    noteAttachments: .temporary(),
                                    find: FindService.preview(settings: findSettings))
