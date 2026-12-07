@@ -512,7 +512,8 @@ extension WebToolboxTests {
 
     /// The coordinator's model check: answers opened with "As of <date>".
     /// The web prompt names only the year, for reasoning and queries, and
-    /// says not to state it unless asked (the base prompt's wording).
+    /// says not to state it unless asked (chat-grounding's wording for the
+    /// date in the base prompt).
     @Test func v5UsesTheYearWithoutStatingIt() throws {
         let spec = try WebAnswersSpec.load()
         #expect(!spec.systemPromptTemplate.contains("{{date}}"))

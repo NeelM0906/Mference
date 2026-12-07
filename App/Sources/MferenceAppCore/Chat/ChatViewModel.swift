@@ -788,7 +788,10 @@ public final class ChatViewModel {
                 turns.removeAll { $0.role == .system }
                 let offerTools = toolbox != nil && !toolsWithdrawn(round: round, toolsStartedAt: toolsStartedAt)
                 let hasResults = ranTool || steps.contains { $0.kind != .elapsed }
-                var withdrawn: String? = toolbox != nil && !offerTools
+                // Without a toolbox, Answer from what it read still writes
+                // from the tool results in the chat (Web or Offline mode may
+                // have changed since the stop).
+                var withdrawn: String? = (toolbox != nil && !offerTools) || (toolbox == nil && answerNowRequested)
                     ? (hasResults ? Self.toolsWithdrawnNote : Self.noToolResultsNote) : nil
                 // Answer now: a short answer, with thinking off where the
                 // model allows it.

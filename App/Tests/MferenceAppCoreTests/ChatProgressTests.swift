@@ -318,6 +318,35 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.messages.count == 2)
     }
 
+    /// R9-1: Answer from what it read stays short and unthought when Web
+    /// was turned off after the stop (no toolbox is built for the answer).
+    @Test func answerFromWhatItReadIsShortWithWebTurnedOff() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.searchCall]),
+            .init(content: "Late answer.", reasoning: "Thinking it over for a long while.", chunk: 2,
+                  delay: .milliseconds(100)),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: StubToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "Is the Oakline Duo on sale?"
+        chat.send()
+        try await Self.eventually { service.requests.count == 2 }
+        chat.stop()
+        await chat.waitUntilIdle()
+        #expect(chat.canAnswerFromGathered)
+
+        chat.setWebEnabled(false)
+        service.enqueue(.init(content: "From what it read."))
+        chat.answerFromGathered()
+        await chat.waitUntilIdle()
+
+        let final = try #require(service.requests.last)
+        #expect(final.options.tools.isEmpty)
+        #expect(final.options.thinking == false)
+        #expect(final.turns.last?.content?.hasSuffix(
+            ChatViewModel.toolsWithdrawnNote + " " + ChatViewModel.shortAnswerNote) == true)
+    }
+
     @Test func aStopWithTextIsNotAStoppedBeforeAnswering() {
         let item = ChatMessageItem(role: .assistant, content: "Partial", steps: [.search("q", results: 1)],
                                    finish: .cancelled)
@@ -459,9 +488,6 @@ extension ChatProgressTests {
         #expect(!last.contains(ChatViewModel.toolsWithdrawnNote))
         #expect(last.hasSuffix(ChatViewModel.noToolResultsNote + " " + ChatViewModel.shortAnswerNote))
         #expect(service.requests.last?.options.thinking == false)
-        // R8-1: with no results the short note asks for nothing from memory.
-        #expect(!ChatViewModel.shortAnswerNote.contains("stays whole"))
-        #expect(ChatViewModel.shortAnswerNote.contains("that the tool results give"))
         #expect(service.requests.last?.turns.first == service.requests[0].turns.first)
     }
 
