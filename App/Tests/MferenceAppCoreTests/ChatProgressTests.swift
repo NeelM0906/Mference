@@ -501,3 +501,40 @@ extension ChatProgressTests {
         #expect(answer.citations.first?.isRead == true)
     }
 }
+
+/// R4-1: the Files tool shows its step while it runs, and a search cut short
+/// by Answer now or the budget is not a failure.
+@Suite struct FilesToolProgressTests {
+    final class Log: Sendable {
+        let events = Mutex<[ToolProgress]>([])
+        var all: [ToolProgress] { events.withLock { $0 } }
+        var report: @Sendable (ToolProgress) -> Void { { event in self.events.withLock { $0.append(event) } } }
+    }
+
+    static func call(_ query: String) -> ToolCall {
+        ToolCall(id: "f", name: "search_files", arguments: .object(["query": .string(query)]), argumentsJSON: "{}")
+    }
+
+    @Test func aFileSearchReportsItsStep() async {
+        let toolbox = FilesToolbox { query in FindResults(query: query, results: [], wordsOnly: false, seconds: 0) }
+        let log = Log()
+        let outcome = await toolbox.run(Self.call("lease pets"), progress: log.report)
+        #expect(log.all == [.started(.searchingFiles("lease pets")), .finished(.searchFiles("lease pets", results: 0))])
+        #expect(outcome.steps == [.searchFiles("lease pets", results: 0)])
+    }
+
+    @Test func aFileSearchCutShortIsNotAFailure() async throws {
+        let toolbox = FilesToolbox { _ in
+            try await Task.sleep(for: .seconds(30))
+            return .empty
+        }
+        let log = Log()
+        let task = Task { await toolbox.run(Self.call("lease pets"), progress: log.report) }
+        try await Task.sleep(for: .milliseconds(100))
+        task.cancel()
+        let outcome = await task.value
+        #expect(outcome.steps.isEmpty)
+        #expect(outcome.content.contains("Stopped"))
+        #expect(log.all == [.started(.searchingFiles("lease pets"))])
+    }
+}

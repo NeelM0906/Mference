@@ -54,7 +54,11 @@ public final class FilesToolbox: ChatToolbox {
             ]))]
     }
 
-    public func run(_ call: ToolCall) async -> ToolOutcome {
+    public func run(_ call: ToolCall) async -> ToolOutcome { await run(call, progress: { _ in }) }
+
+    /// Shows "Searching your files" while it runs; a search cut short (Answer
+    /// now, the time budget) is not a failure.
+    public func run(_ call: ToolCall, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome {
         guard call.name == "search_files" else {
             return failure("There is no tool named \(call.name).")
         }
@@ -62,8 +66,10 @@ public final class FilesToolbox: ChatToolbox {
               !query.isEmpty else {
             return failure("search_files needs a non-empty \"query\".")
         }
+        progress(.started(.searchingFiles(query)))
         do {
             let results = try await search(String(query.prefix(200))).strong.prefix(Self.resultsPerSearch)
+            progress(.finished(.searchFiles(query, results: results.count)))
             guard !results.isEmpty else {
                 return ToolOutcome(content: "No file on this Mac is a close match for “\(query)”.",
                                    steps: [.searchFiles(query, results: 0)])
@@ -89,6 +95,9 @@ public final class FilesToolbox: ChatToolbox {
             return ToolOutcome(content: lines.joined(separator: "\n"),
                                steps: [.searchFiles(query, results: results.count)], citations: citations)
         } catch {
+            if error is CancellationError || Task.isCancelled {
+                return ToolOutcome(content: "Stopped before the file search finished.")
+            }
             return failure("Searching files failed: \(error.localizedDescription)")
         }
     }

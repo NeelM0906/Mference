@@ -696,7 +696,8 @@ public final class ChatViewModel {
         guard canAnswerFromGathered, let conversation = selectedConversation,
               let stopped = conversation.orderedMessages.last, stopped.role == .assistant,
               stopped.finish == .cancelled else { return }
-        let steps = stopped.steps.filter { $0.kind != .elapsed }
+        // Its time so far is kept: the new answer's time adds to it.
+        let steps = stopped.steps
         let citations = stopped.citations
         errorMessage = nil
         do {
@@ -882,7 +883,8 @@ public final class ChatViewModel {
     /// Steps plus how long the answer took, when it used tools.
     private func withElapsed(_ steps: [ChatStep], since startedAt: Date) -> [ChatStep] {
         guard steps.contains(where: { $0.kind != .elapsed }) else { return steps }
-        let seconds = Int(max(0, now().timeIntervalSince(startedAt)).rounded())
+        let earlier = steps.last { $0.kind == .elapsed }?.seconds ?? 0
+        let seconds = earlier + Int(max(0, now().timeIntervalSince(startedAt)).rounded())
         return steps.filter { $0.kind != .elapsed } + [.elapsed(seconds: seconds)]
     }
 
