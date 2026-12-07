@@ -158,6 +158,11 @@ public final class MailInboxModel {
         }
     }
 
+    /// "Open Mail" without an account: the person adds one there.
+    public func addAccountInMail() {
+        mailApp.openInFront()
+    }
+
     /// "Open Mail" under "Apple Mail is closed".
     public func openMail() {
         mailApp.open()

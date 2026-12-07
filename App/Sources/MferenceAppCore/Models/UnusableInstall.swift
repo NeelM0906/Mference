@@ -8,7 +8,8 @@ import Foundation
 ///
 /// Re-binding the receipt to the new place ("Locate…") would need the
 /// engine to re-verify the files and write a new receipt; until it can,
-/// the reason names both places, and Settings › Models offers Reinstall
+/// the reason names both places (and says to move it back when Mference
+/// reads that folder), and Settings › Models offers Reinstall
 /// where it can start one. The reason itself never promises a reinstall.
 public enum UnusableInstall {
     /// Every reason this type writes starts so; the picker shows "Can’t use".
@@ -23,7 +24,8 @@ public enum UnusableInstall {
     /// The reason for `model` when the engine skipped the folder at
     /// `location` with `engineReason`; nil when the folder is not an install
     /// of `model`, or is still being installed.
-    static func reason(for model: AppModel, location: URL, engineReason: String) -> String? {
+    static func reason(for model: AppModel, location: URL, engineReason: String,
+                       scannedRoots: [URL] = []) -> String? {
         guard let source = NativeInstallSource.product[model] else { return nil }
         guard engineReason.hasPrefix("incomplete install:"),
               !engineReason.contains("install.lock is held"),
@@ -37,8 +39,11 @@ public enum UnusableInstall {
         else { return nil }
         let here = display(location.standardizedFileURL.path)
         if mismatch, let original {
-            return prefix + "it was installed at \(display(original)), then moved to \(here). "
-                + "Move it back to use it."
+            let moved = prefix + "it was installed at \(display(original)), then moved to \(here)."
+            // Moving it back helps only where Mference looks for models.
+            let parent = URL(fileURLWithPath: original).deletingLastPathComponent().standardizedFileURL.path
+            let readable = scannedRoots.contains { $0.standardizedFileURL.path == parent }
+            return readable ? moved + " Move it back to use it." : moved
         }
         return prefix + "the install at \(here) is incomplete or from an older version. "
             + "Remove that folder to install it again."

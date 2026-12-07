@@ -68,7 +68,7 @@ struct MailContent: View {
             case .needsFullDiskAccess:
                 MailAccessState(model: model)
             case .notFound:
-                AppleEmptyState(Self.notSetUp) { model.openMail() }
+                AppleEmptyState(Self.notSetUp) { model.addAccountInMail() }
             case .unsupported:
                 AppleEmptyState(systemImage: "exclamationmark.triangle", title: "This Mail version is not supported yet",
                                 message: model.status?.userMessage ?? "")

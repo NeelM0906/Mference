@@ -25,12 +25,26 @@ import Testing
 
     @Test func aMovedInstallSaysWhereItWasInstalled() throws {
         let folder = try Self.movedInstall(original: "/Users/someone/llm-models/maple.gturbo")
-        let reason = try #require(UnusableInstall.reason(for: .maple, location: folder, engineReason: Self.movedReason))
+        let reason = try #require(UnusableInstall.reason(for: .maple, location: folder, engineReason: Self.movedReason,
+                                                         scannedRoots: [URL(fileURLWithPath: "/Users/someone/llm-models")]))
         #expect(UnusableInstall.isUnusable(reason))
         #expect(reason.contains("/Users/someone/llm-models/maple.gturbo"))
         #expect(reason.contains("moved"))
         #expect(!reason.contains("Not installed"))
         #expect(reason.contains("Move it back"))
+    }
+
+    /// Review R5-2: "Move it back" only where Mference looks for models;
+    /// an install made elsewhere (a CLI checkout, another disk) would vanish.
+    @Test func moveBackIsAdvisedOnlyIntoAFolderMferenceReads() throws {
+        let folder = try Self.movedInstall(original: "/Volumes/Other/models/maple.gturbo")
+        let elsewhere = try #require(UnusableInstall.reason(for: .maple, location: folder, engineReason: Self.movedReason,
+                                                           scannedRoots: [URL(fileURLWithPath: "/Users/someone/llm-models")]))
+        #expect(!elsewhere.contains("Move it back"), "\(elsewhere)")
+        #expect(elsewhere.contains("/Volumes/Other/models/maple.gturbo"))
+        let scanned = try #require(UnusableInstall.reason(for: .maple, location: folder, engineReason: Self.movedReason,
+                                                         scannedRoots: [URL(fileURLWithPath: "/Volumes/Other/models/")]))
+        #expect(scanned.contains("Move it back"))
     }
 
     /// Review R1-3: the reason names no action the row may not offer;

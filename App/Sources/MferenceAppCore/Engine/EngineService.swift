@@ -141,8 +141,13 @@ public actor EngineService: EngineServicing {
         broadcaster.publish()
     }
 
+    /// The folders discovery reads native installs from (an unusable
+    /// install's reason says "move it back" only into one of them).
+    static let scannedRoots = EngineCatalogDiscovery.defaultRoots()
+
     static func options(catalog: EngineCatalog, status: EngineHostStatus,
-                        physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> [ModelOption] {
+                        physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory,
+                        scannedRoots: [URL] = EngineService.scannedRoots) -> [ModelOption] {
         AppModel.engineModels.map { model in
             guard let descriptor = catalog.descriptor(for: model.modelID) else {
                 // Where Settings > Models does not offer it (below its floor,
@@ -155,7 +160,8 @@ public actor EngineService: EngineServicing {
                 // A folder of this model the engine skipped without naming
                 // it (a moved install): its reason, and where it is.
                 for skip in catalog.skipped where skip.modelID == nil {
-                    if let reason = UnusableInstall.reason(for: model, location: skip.location, engineReason: skip.reason) {
+                    if let reason = UnusableInstall.reason(for: model, location: skip.location, engineReason: skip.reason,
+                                                           scannedRoots: scannedRoots) {
                         return ModelOption(model: model, availability: .notInstalled(reason: reason),
                                            location: skip.location.standardizedFileURL)
                     }

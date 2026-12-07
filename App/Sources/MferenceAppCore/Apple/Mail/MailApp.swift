@@ -4,7 +4,10 @@ import AppKit
 /// opening it.
 public protocol MailAppControlling: Sendable {
     @MainActor func isRunning() -> Bool
+    /// Opens Mail behind Mference (fetching mail; the person stays put).
     @MainActor func open()
+    /// Opens Mail in front, for the person to work in it (adding an account).
+    @MainActor func openInFront()
 }
 
 /// The Mail app on this Mac.
@@ -18,10 +21,16 @@ public struct SystemMailApp: MailAppControlling {
     }
 
     /// Opens Mail behind Mference, so the person stays where they are.
-    @MainActor public func open() {
+    @MainActor public func open() { open(activates: false) }
+
+    /// Opens Mail in front: the person works in it (adds an account), and
+    /// coming back to Mference looks again.
+    @MainActor public func openInFront() { open(activates: true) }
+
+    @MainActor private func open(activates: Bool) {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.bundleIdentifier) else { return }
         let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = false
+        configuration.activates = activates
         NSWorkspace.shared.openApplication(at: url, configuration: configuration)
     }
 }
@@ -36,4 +45,5 @@ public struct FixedMailApp: MailAppControlling {
 
     @MainActor public func isRunning() -> Bool { running }
     @MainActor public func open() {}
+    @MainActor public func openInFront() {}
 }
