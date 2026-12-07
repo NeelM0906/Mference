@@ -306,7 +306,8 @@ public enum FindText {
     /// it up to a blank line or a heading, within `tailCharacters` and the
     /// budget; part of a long next sentence, cut at a word, when none fits.
     static func tailEnd(after matched: Range<Int>, chars: [Character], sentences: [Range<Int>], budget: Int) -> Int {
-        let limit = min(chars.count, matched.upperBound + tailCharacters, matched.lowerBound + budget)
+        // A third of a small window at most, so the text before the match keeps its share.
+        let limit = min(chars.count, matched.upperBound + min(tailCharacters, budget / 3), matched.lowerBound + budget)
         var end = matched.upperBound
         for sentence in sentences where sentence.lowerBound >= matched.upperBound {
             if chars[end..<sentence.lowerBound].filter({ $0 == "\n" }).count >= 2 { break }
@@ -330,7 +331,10 @@ public enum FindText {
             if chars[index] == "\n" {
                 var stop = index + 1
                 while stop < chars.count, chars[stop] != "\n" { stop += 1 }
-                if isHeading(chars[(index + 1)..<stop]) {
+                var after = min(stop + 1, chars.count)
+                while after < chars.count, chars[after] != "\n" { after += 1 }
+                let next = stop < chars.count ? chars[(stop + 1)..<after] : nil
+                if isHeading(chars[(index + 1)..<stop], next: next) {
                     end = index
                     break
                 }
@@ -341,25 +345,42 @@ public enum FindText {
         return end
     }
 
-    /// A line that starts a section: short, with no closing punctuation and
-    /// no amount, and in capitals ("SECTION 5"), numbered ("4.2 Baggage
-    /// delay"), or in title case ("Baggage Delay").
-    static func isHeading(_ line: ArraySlice<Character>) -> Bool {
+    /// A line that starts a section: followed by body text, short, with no
+    /// closing punctuation (a colon at the end is fine), no amount and no
+    /// figure beyond a section number ("4.2 Baggage delay", "SECTION 5"),
+    /// and starting with a capital ("CLAIMS", "What is not covered",
+    /// "Exclusions:"). Table rows ("12 Hours", "Excess: Nil", "NIL") are not.
+    static func isHeading(_ line: ArraySlice<Character>, next: ArraySlice<Character>?) -> Bool {
+        guard let next, isBodyText(next) else { return false }
         let text = String(line).trimmingCharacters(in: .whitespaces)
-        guard let last = text.last, text.count <= 60, !".!?:;,".contains(last), text.contains(where: \.isLetter),
+        guard let last = text.last, text.count <= 60, !".!?;,".contains(last),
               !text.contains(where: { "$€£¥%".contains($0) }) else { return false }
-        if !text.contains(where: \.isLowercase) { return true }
-        let words = text.split(separator: " ")
-        if let first = words.first, words.count > 1, first.first?.isNumber == true,
-           first.allSatisfy({ $0.isNumber || $0 == "." }), words[1].first?.isUppercase == true {
-            return true
+        var body = text
+        if last == ":" { body.removeLast() }
+        guard !body.contains(":") else { return false }
+        let words = body.split(separator: " ")
+        func isNumber(_ word: Substring) -> Bool {
+            word.contains(where: \.isNumber) && word.allSatisfy { $0.isNumber || $0 == "." }
         }
-        let small: Set<Substring> = ["a", "an", "and", "of", "the", "for", "to", "in", "on", "or", "with"]
-        return words.count > 1 && words.count <= 8 && !text.contains(where: \.isNumber)
-            && words.allSatisfy { word in
-                guard let initial = word.first(where: \.isLetter) else { return true }
-                return initial.isUppercase || small.contains(word)
-            }
+        var rest = words[...]
+        if let first = words.first, isNumber(first), first.contains(".") {
+            rest = words.dropFirst()
+        } else if words.count == 2, words[0].count >= 4, words[0].allSatisfy({ $0.isLetter && $0.isUppercase }),
+                  isNumber(words[1]) {
+            rest = words.prefix(1)
+        }
+        guard let lead = rest.first?.first, lead.isUppercase,
+              rest.allSatisfy({ $0.allSatisfy { $0.isLetter || "-'’&/()".contains($0) } }),
+              rest.reduce(0, { $0 + $1.filter(\.isLetter).count }) >= 4 else { return false }
+        return true
+    }
+
+    /// A line of running text: lowercase letters, and a closing stop or the
+    /// length of a wrapped line.
+    static func isBodyText(_ line: ArraySlice<Character>) -> Bool {
+        let text = String(line).trimmingCharacters(in: .whitespaces)
+        guard text.contains(where: \.isLowercase), let last = text.last else { return false }
+        return ".!?".contains(last) || text.count > 60
     }
 
     static func sentenceRanges(_ text: String) -> [Range<String.Index>] {

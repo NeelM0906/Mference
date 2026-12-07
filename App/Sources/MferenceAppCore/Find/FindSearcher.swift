@@ -125,6 +125,7 @@ public struct FindSearcher: Sendable {
         // one batch, where a passage is chosen against meaning. Best effort:
         // without it the page nearest in meaning stands.
         var wordsInFile: [Int64: (passages: Int, holding: [Int64: Set<Int>])] = [:]
+        var moved = Set<Int64>()
         let distinctTop = Self.distinctFiles(top.map(\.fileID), files: files, limit: query.limit)
         // Documents only: a picture, video or recording keeps its own match.
         let weighed = top.filter { distinctTop.contains($0.fileID) && $0.coverage > 0
@@ -145,6 +146,7 @@ public struct FindSearcher: Sendable {
                     if let better = Self.betterPage(than: chosen, holding: found.holding, scores: scores,
                                                     queryWords: words.count) {
                         chosen = better
+                        moved.insert(item.fileID)
                     }
                 }
                 chunkFor[item.fileID] = chosen
@@ -192,12 +194,14 @@ public struct FindSearcher: Sendable {
         }
         if otherPassages > 0, !words.isEmpty, !Task.isCancelled {
             // Text results only (a picture's OCR text is not another page).
-            let eligible = results.indices.filter { offset in
+            let candidates = results.indices.filter { offset in
                 let result = results[offset]
                 return !result.isWeak && result.time == nil && !result.passage.isEmpty
                     && chunkFor[fileOf[offset]].flatMap({ chunks[$0] })?.modality == .text
                     && chunkFor[fileOf[offset]].flatMap({ chunks[$0] })?.fromOCR == false
-            }.prefix(otherPassages)
+            }
+            let eligible = Self.secondPassageResults(
+                eligible: candidates, moved: Set(candidates.filter { moved.contains(fileOf[$0]) }), limit: otherPassages)
             let missing = eligible.map { fileOf[$0] }.filter { wordsInFile[$0] == nil }
             if !missing.isEmpty, let more = try? await index.wordsByChunk(fileIDs: missing, words: words,
                                                                             lastIsPrefix: lastIsPrefix) {
@@ -281,14 +285,14 @@ public struct FindSearcher: Sendable {
     }
 
     /// A passage to show in place of `chosen` (the one nearest in meaning):
-    /// it must hold at least two query words (the one word of a one-word
-    /// query), more of them than `chosen`, and score higher. One shared
-    /// word never outweighs meaning.
+    /// it must hold at least two query words, more of them than `chosen`,
+    /// and score higher. One shared word never outweighs meaning, so a
+    /// one-word query keeps the page nearest in meaning.
     static func betterPage(than chosen: Int64, holding: [Int64: Set<Int>], scores: [Int64: Double],
                            queryWords: Int) -> Int64? {
         let chosenCount = holding[chosen]?.count ?? 0, chosenScore = scores[chosen] ?? 0
         let qualifying = holding.filter { id, words in
-            id != chosen && words.count >= min(2, queryWords) && words.count > chosenCount
+            id != chosen && words.count >= 2 && words.count > chosenCount
                 && scores[id] ?? 0 > chosenScore
         }
         return bestOther(than: chosen, holding: qualifying, scores: scores)
@@ -301,6 +305,13 @@ public struct FindSearcher: Sendable {
         let primaryWords = holding[primary] ?? []
         let adding = holding.filter { $0.key != primary && !$0.value.isSubset(of: primaryWords) }
         return bestOther(than: primary, holding: adding, scores: scores)
+    }
+
+    /// The results that get a second passage: the first `limit` eligible,
+    /// plus any moved off its page nearest in meaning (it gets that page back).
+    static func secondPassageResults(eligible: [Int], moved: Set<Int>, limit: Int) -> [Int] {
+        let first = Array(eligible.prefix(limit))
+        return first + eligible.dropFirst(limit).filter { moved.contains($0) }
     }
 
     /// Whether `other`'s best sentence is the same text as `result`'s.

@@ -207,8 +207,8 @@ import Testing
     @Test func filesPromptAnswersOnlyWithValuesStatedForWhatWasAsked() throws {
         let prompt = try #require(FilesToolbox { _ in FindResults(query: "", results: [], wordsOnly: true, seconds: 0) }
             .systemPrompt(now: .now))
-        #expect(prompt.contains("only when the passages give it, or let you work it out, for what was asked"))
-        #expect(prompt.contains("not for a different rule, limit or item"))
+        #expect(prompt.contains("State a number, date or name only if the passages give it (or let you work it out) "
+            + "for what was asked; a figure for a different rule, limit or item is not the answer."))
         #expect(prompt.contains("say plainly when the files do not answer"))
         #expect(prompt.count < 1_000, "short enough for a small model to keep in mind")
         // Template-neutral: plain text that neither chat template treats as markup.
@@ -235,7 +235,7 @@ import Testing
     }
 
     @Test func tailStopsAtHeadingsWithFiguresOrInTitleCase() throws {
-        for heading in ["SECTION 5", "Baggage Delay", "4.2 Baggage delay"] {
+        for heading in ["SECTION 5", "Baggage Delay", "4.2 Baggage delay", "What is not covered", "Exclusions:"] {
             let text = "Rental car damage cover pays for damage to the car.\nUp to $150 per day.\n" + heading
                 + "\nBaggage delay is paid at $40 a day for essentials."
             let chars = Array(text)
@@ -244,6 +244,43 @@ import Testing
             let end = FindText.tailEnd(after: matched, chars: chars, sentences: FindText.spans(chars), budget: 400)
             #expect(String(chars[matched.upperBound..<end]) == "\nUp to $150 per day.", "heading \(heading)")
         }
+    }
+
+    /// Table-like lines carry the figures the tail is there to keep.
+    @Test func valueLinesAreNotHeadings() throws {
+        for value in ["12 Hours", "USD 40 PER DAY", "NIL", "Excess: Nil", "AB12-345", "10:00 AM", "150 EUR"] {
+            let text = "Baggage delay cover pays after the waiting period below.\n" + value
+                + "\nBaggage delay is paid at forty a day for essentials."
+            let chars = Array(text)
+            let found = FindText.passageMatches(in: text, queryWords: FindText.queryWords("waiting period"))
+            let matched = try #require(found.best.map { found.matches[$0].range })
+            let end = FindText.tailEnd(after: matched, chars: chars, sentences: FindText.spans(chars), budget: 400)
+            #expect(String(chars[matched.upperBound..<end]).contains(value), "value line \(value)")
+        }
+    }
+
+    @Test func aHeadingNeedsBodyTextAfterIt() {
+        #expect(FindText.isHeading(Array("Not Covered")[...], next: Array("Up to Trip Cost")[...]) == false)
+        #expect(FindText.isHeading(Array("Not Covered")[...], next: Array("Loss of cash is not covered.")[...]))
+        #expect(FindText.isHeading(Array("Not Covered")[...], next: nil) == false)
+    }
+
+    @Test func pageWordsLeaveOutPicturesAndTheirText() async throws {
+        let (index, _, ids) = try await Self.corpus(meaning: Self.overview)
+        let shot = try #require(ids["Screenshot.png"])
+        let found = try await index.wordsByChunk(fileIDs: [shot], words: ["boarding", "gate"], lastIsPrefix: false)
+        #expect(found[shot] == nil, "a screenshot has no passage of plain text")
+    }
+
+    @Test func oneWordNeverMovesAMeaningMatch() {
+        let holding: [Int64: Set<Int>] = [2: [0]]
+        #expect(FindSearcher.betterPage(than: 1, holding: holding, scores: [2: 3], queryWords: 1) == nil)
+    }
+
+    @Test func aMovedResultAlwaysGetsItsMeaningPageBack() {
+        // Five eligible results, room for three extras; the fifth was moved off its meaning page.
+        #expect(FindSearcher.secondPassageResults(eligible: [0, 1, 2, 3, 4], moved: [4], limit: 3) == [0, 1, 2, 4])
+        #expect(FindSearcher.secondPassageResults(eligible: [0, 1], moved: [], limit: 3) == [0, 1])
     }
 
     @Test func windowTailStopsAtTheNextHeading() throws {
