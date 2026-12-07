@@ -62,14 +62,15 @@ public final class AppleServices {
     public static func preview(engine: any EngineServicing, container: ModelContainer,
                                calendar calendarService: any CalendarServicing = InMemoryCalendarService(
                                    calendarAccess: .notDetermined),
-                               mail mailSource: any MailSource = InMemoryMailSource()) -> AppleServices {
+                               mail mailSource: any MailSource = InMemoryMailSource(),
+                               defaults: UserDefaults = .standard) -> AppleServices {
         let broker = PreviewPermissionBroker()
         let assistant = AppleModelService(
             primary: ScriptedAssistantTextModel(kind: .appleOnDevice,
                                                 availability: .unavailable(reason: "Apple's on-device model is off in previews."),
                                                 answer: ""),
             fallback: QuickTextModel(engine: engine))
-        let calendar = CalendarWeekModel(service: calendarService, store: PlannerStore(url: nil))
+        let calendar = CalendarWeekModel(service: calendarService, store: PlannerStore(url: nil), defaults: defaults)
         let mail = MailInboxModel(source: mailSource, assistant: assistant,
                                   drafter: MailReplyDrafter(engine: engine),
                                   composeWriter: MailComposeWriter(engine: engine), sender: RecordingMailSender(),

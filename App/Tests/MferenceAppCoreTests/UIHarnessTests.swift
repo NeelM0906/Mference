@@ -485,6 +485,27 @@ import Testing
         }
     }
 
+    /// R3-1: the screens' preferences (Calendar's view mode) go to the
+    /// harness suite, not the process's standard domain (in the harness app,
+    /// the bundle domain every checkout shares).
+    @Test func harnessScreenPreferencesStayInItsSuite() async throws {
+        let name = UIHarness.bundleIdentifier + ".test-\(UUID().uuidString)"
+        let suite = try #require(UserDefaults(suiteName: name))
+        let key = "calendarViewMode"
+        let standardBefore = UserDefaults.standard.object(forKey: key)
+        defer {
+            suite.removePersistentDomain(forName: name)
+            UserDefaults.standard.set(standardBefore, forKey: key)
+        }
+        let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: Self.defaultFixture),
+                                                defaults: suite)
+        let calendar = try #require(harness.services.apple?.calendar)
+        let target: CalendarViewMode = (standardBefore as? String) == CalendarViewMode.month.rawValue ? .day : .month
+        await calendar.show(target)
+        #expect(suite.string(forKey: key) == target.rawValue)
+        #expect(UserDefaults.standard.string(forKey: key) == standardBefore as? String)
+    }
+
     /// R1-6: an install that fails to load fails its generations too.
     @Test func aModelThatFailsToLoadFailsToAnswer() async throws {
         let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: Self.defaultFixture))

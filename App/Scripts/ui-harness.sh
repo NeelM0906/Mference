@@ -44,7 +44,9 @@
 # app already reads work here too: MFERENCE_CAPTURE_SECTION=notes opens on Notes.
 set -euo pipefail
 
-APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The resolved path: LaunchServices starts the app by it, and the defaults
+# suite's hash must not change with how the checkout is spelled.
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 OUT_DIR="$APP_DIR/build/ui-harness"
 BUNDLE_ID="ai.mference.app.uiharness"
 # One defaults suite per checkout (see 3.): wiping it never touches another
@@ -105,6 +107,26 @@ if [[ -n "$(running)" ]]; then
     echo "ui-harness.sh: a harness app is already running (pid $(running | tr '\n' ' ')); quit it first (--quit)" >&2
     exit 75
 fi
+# Every checkout's harness has the same bundle ID (one computer-use grant),
+# so computer use cannot tell two apart: say which other one is running.
+others="$(pgrep -fl "/$APP_NAME\.app/Contents/MacOS/Mference( |\$)" | grep -vF "$APP_BUNDLE/" || true)"
+if [[ -n "$others" ]]; then
+    echo "ui-harness.sh: another checkout's harness is running; computer use by bundle ID may reach it instead:" >&2
+    echo "$others" >&2
+fi
+
+# The machine's lock: a build waits while it is held or reserved for a model
+# run (bundle.sh's rule).
+app_build_allowed() {
+    local lock_text="$1"
+    if grep -q '^reserved: ' <<<"$lock_text"; then
+        return 1
+    fi
+    if grep -q '^machine lock: free' <<<"$lock_text"; then
+        return 0
+    fi
+    grep -qiE '^ *purpose=((eng|app|a[1-4])( [^ ]+)* build( |$)|.*(eng|app) build( |$))' <<<"$lock_text"
+}
 
 if [[ "$build" == 1 ]]; then
     build_cmd=(swift build -j 4 --package-path "$APP_DIR" --product MferenceMac)
@@ -115,6 +137,12 @@ if [[ "$build" == 1 ]]; then
         sleep 20
     done
     if [[ -n "$lock" && -x "$lock" ]]; then
+        lock_status="$("$lock" status)"
+        if ! app_build_allowed "$lock_status"; then
+            echo "ui-harness.sh: the machine is held or reserved for a run, not a build; not building now:" >&2
+            echo "$lock_status" >&2
+            exit 75
+        fi
         "$lock" build -- "${build_cmd[@]}"
     else
         echo "ui-harness.sh: no lock.sh found; building directly" >&2
@@ -172,6 +200,12 @@ fi
 xattr -cr "$STAGING"
 codesign --force --sign - --timestamp=none "$STAGING/Contents/Frameworks/Sparkle.framework"
 codesign --force --sign - --timestamp=none "$STAGING"
+# Again, after a build that may have taken minutes: never replace the bundle
+# or wipe the home or suite of a harness that started meanwhile (Finder, a second script run).
+if [[ -n "$(running)" ]]; then
+    echo "ui-harness.sh: a harness app started during the build (pid $(running | tr '\n' ' ')); quit it first (--quit)" >&2
+    exit 75
+fi
 rm -rf "$APP_BUNDLE"
 mv "$STAGING" "$APP_BUNDLE"
 
@@ -190,7 +224,8 @@ MFERENCE_UI_HARNESS="$fixture" MFERENCE_UI_HARNESS_DEFAULTS="$DEFAULTS_SUITE" CF
     nohup "$APP_BUNDLE/Contents/MacOS/Mference" ${app_args[@]+"${app_args[@]}"} >"$LOG" 2>&1 &
 pid=$!
 disown "$pid" 2>/dev/null || true
-for _ in $(seq 1 20); do
+# Up to 60 s: a debug app starts slowly while other builds run.
+for _ in $(seq 1 120); do
     grep -q '^ui-harness: fake services' "$LOG" 2>/dev/null && break
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.5

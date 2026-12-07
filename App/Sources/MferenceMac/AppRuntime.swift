@@ -77,6 +77,18 @@ final class AppRuntime {
         return .standard
     }()
 
+    /// Whether the app takes its system-wide shortcuts (Find's ⌥Space). A
+    /// debug build's UI harness never does: first come, first served, it
+    /// would take the owner's shortcut from the real app.
+    static func installsGlobalShortcuts(mode: AppLaunchMode) -> Bool {
+        #if DEBUG
+        if case .uiHarness = mode { return false }
+        #endif
+        return true
+    }
+
+    static let globalShortcuts = installsGlobalShortcuts(mode: .current())
+
     #if DEBUG
     /// Why a launch must stop: the harness app's bundle (`ui-harness.sh`)
     /// never runs on the real services, so started without the variable

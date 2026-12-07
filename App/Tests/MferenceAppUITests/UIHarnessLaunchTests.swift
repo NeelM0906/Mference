@@ -68,6 +68,12 @@ import Testing
         #expect(AppRuntime.launchRefusal(mode: .live, bundleIdentifier: nil) == nil)
     }
 
+    /// R3-6: the harness never takes the owner's ⌥Space from the real app.
+    @Test func theHarnessTakesNoGlobalShortcuts() {
+        #expect(AppRuntime.installsGlobalShortcuts(mode: .live))
+        #expect(!AppRuntime.installsGlobalShortcuts(mode: .uiHarness(fixture: Self.defaultFixture)))
+    }
+
     /// A fixture that does not load is an error the caller sees.
     @Test func aBrokenFixtureIsAnError() {
         #expect(throws: UIHarness.FixtureError.self) {

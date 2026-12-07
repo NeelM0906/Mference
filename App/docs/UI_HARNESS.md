@@ -36,7 +36,9 @@ harness (a stale build with `--no-build`). The home and the checkout's defaults 
 wiped at each launch (`--keep-home` keeps them). It never opens
 `/Applications/Mference.app` or the owner's data. Quit from the app's menu
 (Mference Harness > Quit Mference Harness) or with `--quit`, which stops only
-this checkout's harness app, never another worktree's; the log is
+this checkout's harness app, never another worktree's (every checkout's
+harness has the same bundle ID, so computer use cannot tell two apart; a
+launch names any other one running); the log is
 `App/build/ui-harness/harness.log`. Arguments after `--` go to the app, so
 `-shell.appearance dark` (or `light`) sets the appearance, and the app's
 diagnostic `MFERENCE_CAPTURE_SECTION=notes` opens on a section.
@@ -46,7 +48,8 @@ In harness mode the engine is a `ScriptedEngineService` answering from
 fixture); Find indexes the fixture's folder in memory with the hashing
 embedder; Mail, Calendar and speech are the in-memory fakes; downloads allow
 no host and installs fail at once; permissions are a `FakePermissionBroker`
-that never asks for a privacy permission. Launched from a shell, macOS may
+that never asks for a privacy permission. The harness takes no system-wide
+shortcut (Find's ⌥Space stays the real app's). Launched from a shell, macOS may
 attribute the app's file access to the terminal, so the terminal's own grants
 apply; the harness itself reads only the fixture and its home. A fixture file
 that does not decode, a fixture value out of range, and a variable that is set

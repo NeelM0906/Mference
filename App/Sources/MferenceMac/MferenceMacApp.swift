@@ -51,7 +51,7 @@ struct MferenceMacApp: App {
                         shell.openSettings(.connections)
                     }
                     // Find's quick panel on ⌥Space, from any app.
-                    if let find = delegate.runtime.services.find {
+                    if AppRuntime.globalShortcuts, let find = delegate.runtime.services.find {
                         let chat = delegate.runtime.chat
                         FindPanelController.shared.install(
                             find: find,
