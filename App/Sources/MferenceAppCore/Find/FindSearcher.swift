@@ -124,7 +124,7 @@ public struct FindSearcher: Sendable {
         // Which passages of a file hold which query words: asked for, in
         // one batch, where a passage is chosen against meaning. Best effort:
         // without it the page nearest in meaning stands.
-        var wordsInFile: [Int64: (passages: Int, holding: [Int64: Set<Int>])] = [:]
+        var wordsInFile: [Int64: FindIndex.PageWords] = [:]
         var moved = Set<Int64>()
         let distinctTop = Self.distinctFiles(top.map(\.fileID), files: files, limit: query.limit)
         // Documents only: a picture, video or recording keeps its own match.
@@ -141,10 +141,10 @@ public struct FindSearcher: Sendable {
                 var chosen = hit.chunkID
                 // A broad page (an overview) can be nearest in meaning while
                 // another page holds the question's own, rarer words.
-                if let found = wordsInFile[item.fileID] {
+                // Only off a page of plain text: a scanned page keeps its place.
+                if let found = wordsInFile[item.fileID], found.textPassages.contains(chosen) {
                     let scores = Self.pageScores(holding: found.holding, pages: found.passages)
-                    if let better = Self.betterPage(than: chosen, holding: found.holding, scores: scores,
-                                                    queryWords: words.count) {
+                    if let better = Self.betterPage(than: chosen, holding: found.holding, scores: scores) {
                         chosen = better
                         moved.insert(item.fileID)
                     }
@@ -288,8 +288,7 @@ public struct FindSearcher: Sendable {
     /// it must hold at least two query words, more of them than `chosen`,
     /// and score higher. One shared word never outweighs meaning, so a
     /// one-word query keeps the page nearest in meaning.
-    static func betterPage(than chosen: Int64, holding: [Int64: Set<Int>], scores: [Int64: Double],
-                           queryWords: Int) -> Int64? {
+    static func betterPage(than chosen: Int64, holding: [Int64: Set<Int>], scores: [Int64: Double]) -> Int64? {
         let chosenCount = holding[chosen]?.count ?? 0, chosenScore = scores[chosen] ?? 0
         let qualifying = holding.filter { id, words in
             id != chosen && words.count >= 2 && words.count > chosenCount

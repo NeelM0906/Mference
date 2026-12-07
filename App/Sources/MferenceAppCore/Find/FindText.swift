@@ -327,8 +327,16 @@ public enum FindText {
         }
         // The next section starts at a heading line, even inside a sentence span.
         var index = matched.upperBound
+        var lineStart = matched.lowerBound
         while index < end {
             if chars[index] == "\n" {
+                // A heading follows a finished line; a wrapped one continues its sentence.
+                let previous = String(chars[lineStart..<index]).trimmingCharacters(in: .whitespaces)
+                lineStart = index + 1
+                guard previous.isEmpty || ".!?:".contains(previous.last ?? " ") else {
+                    index += 1
+                    continue
+                }
                 var stop = index + 1
                 while stop < chars.count, chars[stop] != "\n" { stop += 1 }
                 var after = min(stop + 1, chars.count)
@@ -345,13 +353,17 @@ public enum FindText {
         return end
     }
 
-    /// A line that starts a section: followed by body text, short, with no
+    /// A line that starts a section: followed by body text that starts a
+    /// sentence, short, with no
     /// closing punctuation (a colon at the end is fine), no amount and no
     /// figure beyond a section number ("4.2 Baggage delay", "SECTION 5"),
     /// and starting with a capital ("CLAIMS", "What is not covered",
     /// "Exclusions:"). Table rows ("12 Hours", "Excess: Nil", "NIL") are not.
     static func isHeading(_ line: ArraySlice<Character>, next: ArraySlice<Character>?) -> Bool {
-        guard let next, isBodyText(next) else { return false }
+        // Its body starts a sentence; a lowercase next line continues a wrapped one.
+        guard let next, isBodyText(next), next.first(where: { !$0.isWhitespace })?.isUppercase == true else {
+            return false
+        }
         let text = String(line).trimmingCharacters(in: .whitespaces)
         guard let last = text.last, text.count <= 60, !".!?;,".contains(last),
               !text.contains(where: { "$€£¥%".contains($0) }) else { return false }

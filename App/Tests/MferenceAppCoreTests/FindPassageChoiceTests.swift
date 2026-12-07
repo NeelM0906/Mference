@@ -37,6 +37,8 @@ import Testing
         "Personal copay amounts are printed on the schedule of benefits sent with your card.",
     ]
     static let screenshotShows = "a beach at sunset"
+    static let claimCover = "Attached is the hotel receipt for my claim."
+    static let scannedReceipt = "HARBOR INN ROOM 2 NIGHTS TOTAL 412.50"
     static let houseRules = [
         "Tenants may keep one cat or one small dog with written consent.",
         "Quiet hours start at ten. Guests are allowed for up to fourteen nights.",
@@ -62,6 +64,15 @@ import Testing
         try await add("Travel claims guide.pdf", guidePages)
         try await add("House rules.pdf", houseRules)
         try await add("Member guide.pdf", memberGuide)
+        // A PDF of a typed page and a scanned one.
+        let claim = try await index.upsertFile(path: "/r/Hotel claim.pdf", root: "/r", kind: .pdf, size: 1,
+                                               modified: .now, inode: inode, device: 1, lastUsed: nil)
+        inode += 1
+        ids["Hotel claim.pdf"] = claim
+        try await index.storeText(fileID: claim, name: "Hotel claim.pdf", chunks: [
+            .init(location: "Page 1", text: Self.claimCover),
+            .init(location: "Page 2", text: Self.scannedReceipt, fromOCR: true),
+        ], contentHash: "claim")
         // A screenshot: its picture, and the text read from it.
         let shot = try await index.upsertFile(path: "/r/Screenshot.png", root: "/r", kind: .image, size: 1,
                                               modified: .now, inode: inode, device: 1, lastUsed: nil)
@@ -110,6 +121,25 @@ import Testing
         #expect(shot.reasons.contains(.picture), "\(shot.reasons)")
         #expect(shot.passage == "Matched what the picture shows.")
         #expect(shot.otherPassages.isEmpty, "a picture's OCR text is not another page")
+    }
+
+    @Test func aScannedPageNearestInMeaningIsNotDropped() async throws {
+        let (index, embedder, _) = try await Self.corpus(meaning: Self.scannedReceipt)
+        let results = try await FindSearcher(index: index, embedder: embedder, otherPassages: 3)
+            .search(FindQuery("hotel receipt total"))
+        let claim = try #require(results.strong.first { $0.name == "Hotel claim.pdf" })
+        #expect(claim.location == "Page 2", "the scanned page with the total stays")
+        #expect(claim.passage.contains("412.50"))
+    }
+
+    @Test func aWrappedLineIsNotAHeading() throws {
+        let text = "Lost baggage cover applies after delays.\nYou may claim reasonable costs for\n"
+            + "essential items, up to $150 per day.\nOther text follows here."
+        let chars = Array(text)
+        let found = FindText.passageMatches(in: text, queryWords: FindText.queryWords("lost baggage"))
+        let matched = try #require(found.best.map { found.matches[$0].range })
+        let end = FindText.tailEnd(after: matched, chars: chars, sentences: FindText.spans(chars), budget: 600)
+        #expect(String(chars[matched.upperBound..<end]).contains("up to $150 per day."))
     }
 
     @Test func aMeaningPageKeepsItsPlaceAgainstOneSharedWord() async throws {
@@ -178,10 +208,10 @@ import Testing
         let scores = FindSearcher.pageScores(holding: holding, pages: 4)
         #expect((scores[1] ?? 9) < 0.2, "a word on every page says little about which page")
         #expect((scores[4] ?? 0) > (scores[2] ?? 9) + 2)
-        #expect(FindSearcher.betterPage(than: 1, holding: holding, scores: scores, queryWords: 4) == 4)
-        #expect(FindSearcher.betterPage(than: 4, holding: holding, scores: scores, queryWords: 4) == nil)
+        #expect(FindSearcher.betterPage(than: 1, holding: holding, scores: scores) == 4)
+        #expect(FindSearcher.betterPage(than: 4, holding: holding, scores: scores) == nil)
         // One shared word never moves a meaning match.
-        #expect(FindSearcher.betterPage(than: 9, holding: [2: [1]], scores: [2: 1.2], queryWords: 2) == nil)
+        #expect(FindSearcher.betterPage(than: 9, holding: [2: [1]], scores: [2: 1.2]) == nil)
     }
 
     // MARK: A figure for a different rule
@@ -274,7 +304,7 @@ import Testing
 
     @Test func oneWordNeverMovesAMeaningMatch() {
         let holding: [Int64: Set<Int>] = [2: [0]]
-        #expect(FindSearcher.betterPage(than: 1, holding: holding, scores: [2: 3], queryWords: 1) == nil)
+        #expect(FindSearcher.betterPage(than: 1, holding: holding, scores: [2: 3]) == nil)
     }
 
     @Test func aMovedResultAlwaysGetsItsMeaningPageBack() {

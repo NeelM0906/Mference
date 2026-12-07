@@ -88,6 +88,15 @@ public actor FindIndex {
         public var rank: Double
     }
 
+    /// A file's passages of plain text, and which query words each holds.
+    public struct PageWords: Sendable, Hashable {
+        /// Passages of plain text (not pictures, sound or OCR).
+        public var textPassages: Set<Int64> = []
+        /// Query words (by position) each passage holds, for those holding any.
+        public var holding: [Int64: Set<Int>] = [:]
+        public var passages: Int { textPassages.count }
+    }
+
     public struct MeaningHit: Sendable, Hashable {
         public var chunkID: Int64
         public var fileID: Int64
@@ -598,20 +607,18 @@ public actor FindIndex {
     /// For each of `fileIDs`: how many passages of plain text it has (not
     /// pictures, sound or OCR), and which of `words` (by position) each of
     /// them holds, for those holding any. One query per word for all files.
-    public func wordsByChunk(fileIDs: [Int64], words: [String], lastIsPrefix: Bool) throws
-        -> [Int64: (passages: Int, holding: [Int64: Set<Int>])] {
+    public func wordsByChunk(fileIDs: [Int64], words: [String], lastIsPrefix: Bool) throws -> [Int64: PageWords] {
         let files = Array(Set(fileIDs))
         guard !files.isEmpty else { return [:] }
-        var found: [Int64: (passages: Int, holding: [Int64: Set<Int>])] = [:]
+        var found: [Int64: PageWords] = [:]
         for batch in stride(from: 0, to: files.count, by: 500) {
             let slice = files[batch..<min(files.count, batch + 500)]
             let marks = slice.map { _ in "?" }.joined(separator: ",")
             let ids = slice.map { FindSQLite.Value.int($0) }
             try db.query("""
-                SELECT file_id, count(*) FROM chunks WHERE file_id IN (\(marks)) AND modality = 0 AND ocr = 0
-                GROUP BY file_id
+                SELECT id, file_id FROM chunks WHERE file_id IN (\(marks)) AND modality = 0 AND ocr = 0
                 """, ids) {
-                found[$0.int(0)] = (Int($0.int(1)), [:])
+                found[$0.int(1), default: PageWords()].textPassages.insert($0.int(0))
             }
             for (offset, word) in words.enumerated() {
                 guard let expression = Self.matchExpression([word],
@@ -621,7 +628,7 @@ public actor FindIndex {
                     SELECT chunk_fts.rowid, c.file_id FROM chunk_fts JOIN chunks c ON c.id = chunk_fts.rowid
                     WHERE chunk_fts MATCH ? AND c.file_id IN (\(marks)) AND c.modality = 0 AND c.ocr = 0
                     """, [.text(expression)] + ids) {
-                    found[$0.int(1), default: (0, [:])].holding[$0.int(0), default: []].insert(offset)
+                    found[$0.int(1), default: PageWords()].holding[$0.int(0), default: []].insert(offset)
                 }
             }
         }
