@@ -1,5 +1,5 @@
 import Foundation
-import MferenceAppCore
+@testable import MferenceAppCore
 import MferenceEngine
 import SwiftData
 import Testing
@@ -182,5 +182,38 @@ import Testing
         for word in ["best", "strongest", "most accurate", "always", "never wrong", "perfect"] {
             #expect(!model.purpose.lowercased().contains(word), "\(model): \(word)")
         }
+    }
+}
+
+/// The UI harness shows a load without a model: a scripted engine with a
+/// load time reports `.loading`, then `.ready`, before it answers.
+@Suite struct ScriptedLoadDelayTests {
+    @Test @MainActor func aSlowLoadShowsInTheChat() async throws {
+        let service = ScriptedEngineService(loadDelays: [.qwen4: .milliseconds(300)])
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: try AppModelContainer.inMemory()))
+        chat.start()
+        for _ in 0..<500 where chat.option(for: .qwen4)?.availability != .ready { await Task.yield() }
+        chat.selectModel(.qwen4)
+        chat.draft = "Hello"
+        chat.send()
+        for _ in 0..<2_000 where chat.visibleLoad == nil { await Task.yield() }
+        #expect(chat.visibleLoad?.model == .qwen4)
+        await chat.waitUntilIdle()
+        #expect(chat.visibleLoad == nil)
+        #expect(service.status.residentModel == .qwen4)
+        #expect(chat.messages.last?.role == .assistant)
+        chat.stopObserving()
+    }
+
+    @Test func theModelsFixtureDecodes() throws {
+        let directory = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "Fixtures/UIHarness/models-firstrun", directoryHint: .isDirectory)
+        let fixture = try UIHarnessFixture.load(from: directory)
+        #expect(fixture.settings.loadDelays()[.qwen4] == .seconds(30))
+        #expect(fixture.settings.mail == .notSetUp)
+        #expect(!fixture.settings.firstRunDone)
+        let maple = try #require(fixture.settings.engineOptions().options.first { $0.model == .maple })
+        guard case .notInstalled(let reason) = maple.availability else { Issue.record("\(maple)"); return }
+        #expect(UnusableInstall.isUnusable(reason))
     }
 }

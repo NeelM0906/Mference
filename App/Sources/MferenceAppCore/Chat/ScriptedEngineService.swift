@@ -53,6 +53,9 @@ public final class ScriptedEngineService: EngineServicing {
         var fallback: Reply
         /// Models whose load fails with this message (`.loadFailed`).
         var loadFailures: [AppModel: String]
+        /// How long a generation spends loading a model that is not resident,
+        /// with the status `.loading` meanwhile, like the real engine.
+        var loadDelays: [AppModel: Duration] = [:]
         var requests: [(model: AppModel, turns: [ChatTurn], options: GenerationOptions)] = []
         var subscribers: [UUID: AsyncStream<EngineServiceStatus>.Continuation] = [:]
     }
@@ -64,14 +67,16 @@ public final class ScriptedEngineService: EngineServicing {
 
     /// `options` defaults to every model ready; `replies` play in order, then
     /// `fallback` repeats. `chooser`, when given, answers first.
-    /// `loadFailures` makes those models' loads fail with the message.
+    /// `loadFailures` makes those models' loads fail with the message;
+    /// `loadDelays` makes a generation on a model that is not resident load
+    /// it first, for that long.
     public init(options: [ModelOption]? = nil, status: EngineServiceStatus = .empty,
                 replies: [Reply] = [], fallback: Reply = Reply(content: "Hello from a scripted model."),
-                loadFailures: [AppModel: String] = [:],
+                loadFailures: [AppModel: String] = [:], loadDelays: [AppModel: Duration] = [:],
                 chooser: (@Sendable ([ChatTurn]) -> Reply?)? = nil) {
         let rows = options ?? AppModel.engineModels.map { ModelOption(model: $0, availability: .ready) }
         state = Mutex(State(options: rows, status: status, replies: replies, fallback: fallback,
-                            loadFailures: loadFailures))
+                            loadFailures: loadFailures, loadDelays: loadDelays))
         self.chooser = chooser
     }
 
@@ -136,6 +141,22 @@ public final class ScriptedEngineService: EngineServicing {
                                           lastLoadFailureModel: model))
             throw EngineServiceError.loadFailed(failure)
         }
+        try await loadIfSlow(model)
+        setStatus(EngineServiceStatus(phase: .ready, residentModel: model))
+    }
+
+    /// A model with a load time that is not resident: `.loading` for that
+    /// long, then `.ready`. A load of it already running is waited for.
+    private func loadIfSlow(_ model: AppModel) async throws {
+        while state.withLock({ $0.status.phase == .loading && $0.status.targetModel == model }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let delay = state.withLock { s -> Duration? in
+            s.status.residentModel == model && s.status.phase == .ready ? nil : s.loadDelays[model]
+        }
+        guard let delay else { return }
+        setStatus(EngineServiceStatus(phase: .loading, targetModel: model))
+        try await Task.sleep(for: delay)
         setStatus(EngineServiceStatus(phase: .ready, residentModel: model))
     }
 
@@ -154,6 +175,7 @@ public final class ScriptedEngineService: EngineServicing {
             }
             return Task {
                 do {
+                    try await self.loadIfSlow(model)
                     for update in reply.updates {
                         if reply.delay > .zero { try await Task.sleep(for: reply.delay) }
                         try Task.checkCancellation()
