@@ -1,0 +1,16 @@
+{
+  "delayMs": 700,
+  "searches": [
+    {
+      "match": "lisbon",
+      "results": [
+        {"title": "Lisbon 7-day forecast", "url": "https://weather.example.com/lisbon", "snippet": "Mild week: highs 16-18°C, lows 9-11°C. Rain likely Thursday."},
+        {"title": "What to pack for Lisbon in December", "url": "https://travel.example.org/lisbon-packing", "snippet": "Layers, a light waterproof jacket and comfortable shoes for the hills."}
+      ]
+    }
+  ],
+  "pages": [
+    {"url": "https://weather.example.com/lisbon", "title": "Lisbon 7-day forecast", "text": "Monday 17°C sunny. Tuesday 16°C cloudy. Wednesday 18°C sunny. Thursday 15°C rain. Friday 16°C showers."},
+    {"url": "https://travel.example.org/lisbon-packing", "title": "What to pack for Lisbon in December", "text": "Bring layers, a light waterproof jacket, an umbrella and shoes with grip for the cobbled hills."}
+  ]
+}

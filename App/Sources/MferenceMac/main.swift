@@ -20,4 +20,10 @@ if CommandLine.arguments.contains("--verify-bundle") {
     exit(failures.isEmpty ? 0 : 1)
 }
 
+#if DEBUG
+// The UI harness (debug builds with MFERENCE_UI_HARNESS set): first-run state
+// from the fixture, before the shell reads it.
+AppRuntime.prepareHarnessDefaults()
+#endif
+
 MferenceMacApp.main()

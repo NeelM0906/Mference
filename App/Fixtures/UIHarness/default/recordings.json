@@ -1,0 +1,212 @@
+{
+  "notes": [
+    {
+      "title": "Weekly groceries",
+      "paragraphs": [
+        "Oat milk, eggs, basil, lemons, rice"
+      ],
+      "minutesAgo": 300
+    },
+    {
+      "title": "Gift ideas",
+      "paragraphs": [
+        "A good umbrella for Ana",
+        "Book: Thinking in Systems"
+      ],
+      "minutesAgo": 2000
+    }
+  ],
+  "recordings": [
+    {
+      "title": "Product sync: launch week",
+      "kind": "meeting",
+      "minutesAgo": 90,
+      "speakers": [
+        {
+          "id": "priya",
+          "name": "Priya"
+        },
+        {
+          "id": "leo",
+          "name": "Leo"
+        },
+        {
+          "id": "ana",
+          "name": "Ana"
+        }
+      ],
+      "segments": [
+        {
+          "speaker": "priya",
+          "start": 0,
+          "end": 8,
+          "text": "Okay, let's start. Three things today: the launch date, the onboarding copy, and who covers support next week."
+        },
+        {
+          "speaker": "leo",
+          "start": 8,
+          "end": 17,
+          "text": "On the launch date, engineering is ready for Thursday. The last blocker was fixed this morning."
+        },
+        {
+          "speaker": "priya",
+          "start": 17,
+          "end": 24,
+          "text": "Great. Marketing, are we ready for Thursday too?"
+        },
+        {
+          "speaker": "ana",
+          "start": 24,
+          "end": 35,
+          "text": "Mostly. The blog post is written. I still need final screenshots of the onboarding screens."
+        },
+        {
+          "speaker": "leo",
+          "start": 35,
+          "end": 43,
+          "text": "I can send those today once the build is signed."
+        },
+        {
+          "speaker": "priya",
+          "start": 43,
+          "end": 52,
+          "text": "Good. Then we launch Thursday at ten. Next, the onboarding copy. Ana, you had concerns?"
+        },
+        {
+          "speaker": "ana",
+          "start": 52,
+          "end": 66,
+          "text": "The second screen says the app downloads a model, but it doesn't say how big. People on slow connections will be surprised."
+        },
+        {
+          "speaker": "leo",
+          "start": 66,
+          "end": 74,
+          "text": "We can show the size on the button. It's already in the model catalog."
+        },
+        {
+          "speaker": "priya",
+          "start": 74,
+          "end": 82,
+          "text": "Let's do that. Leo, can you add it before Thursday?"
+        },
+        {
+          "speaker": "leo",
+          "start": 82,
+          "end": 87,
+          "text": "Yes, it's a small change."
+        },
+        {
+          "speaker": "priya",
+          "start": 87,
+          "end": 98,
+          "text": "Last thing: support next week. I'm away Monday and Tuesday. Ana, can you cover?"
+        },
+        {
+          "speaker": "ana",
+          "start": 98,
+          "end": 106,
+          "text": "Sure, I'll take Monday and Tuesday. Leo takes the rest of the week."
+        },
+        {
+          "speaker": "priya",
+          "start": 106,
+          "end": 112,
+          "text": "Perfect. Thanks both, that's everything."
+        }
+      ],
+      "summary": {
+        "summary": [
+          "The launch is set for Thursday at 10:00; engineering is ready.",
+          "Onboarding will show the model download size on its button."
+        ],
+        "decisions": [
+          "Launch Thursday at 10:00.",
+          "Show the download size on the onboarding button."
+        ],
+        "actionItems": [
+          {
+            "text": "Send signed-build onboarding screenshots",
+            "owner": "Leo"
+          },
+          {
+            "text": "Add the download size to the onboarding button",
+            "owner": "Leo"
+          },
+          {
+            "text": "Cover support Monday and Tuesday",
+            "owner": "Ana"
+          }
+        ]
+      }
+    },
+    {
+      "title": "Talk: small models on a laptop",
+      "kind": "file",
+      "minutesAgo": 1500,
+      "sourceFileName": "small-models-talk.m4a",
+      "speakers": [
+        {
+          "id": "dana",
+          "name": "Dana"
+        }
+      ],
+      "segments": [
+        {
+          "speaker": "dana",
+          "start": 0,
+          "end": 9,
+          "text": "Thanks everyone for coming. Today I want to talk about running language models on an ordinary laptop."
+        },
+        {
+          "speaker": "dana",
+          "start": 9,
+          "end": 21,
+          "text": "A year ago this needed a server. Now a four billion parameter model answers in under a second on a Mac with sixteen gigabytes."
+        },
+        {
+          "speaker": "dana",
+          "start": 21,
+          "end": 34,
+          "text": "The main limit is not compute. It is memory: how many bytes of weights you have to read for every token."
+        },
+        {
+          "speaker": "dana",
+          "start": 34,
+          "end": 47,
+          "text": "Quantization helps a lot. Four-bit weights cut memory to about a quarter, and quality holds up surprisingly well."
+        },
+        {
+          "speaker": "dana",
+          "start": 47,
+          "end": 61,
+          "text": "Mixture-of-experts models are the other trick. Only a few experts run per token, so you can stream the rest from the SSD."
+        },
+        {
+          "speaker": "dana",
+          "start": 61,
+          "end": 74,
+          "text": "The catch is latency. Every miss costs a read, so you cache the experts that come up most often."
+        },
+        {
+          "speaker": "dana",
+          "start": 74,
+          "end": 88,
+          "text": "In our tests, a small cache of hot experts got us within ten percent of keeping everything in memory."
+        },
+        {
+          "speaker": "dana",
+          "start": 88,
+          "end": 101,
+          "text": "So my advice is simple: measure memory first, then pick the smallest model that does the job well."
+        },
+        {
+          "speaker": "dana",
+          "start": 101,
+          "end": 110,
+          "text": "I'll share the slides after this. Thank you."
+        }
+      ]
+    }
+  ]
+}

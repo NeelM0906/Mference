@@ -1,0 +1,6 @@
+{
+  "rules": [],
+  "fallback": {
+    "reply": "Empty fixture: the scripted model has only this default reply."
+  }
+}
