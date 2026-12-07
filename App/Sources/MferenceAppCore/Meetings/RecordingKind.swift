@@ -51,7 +51,7 @@ public enum RecordingKindDetector {
     /// Teaching phrases that make a one-voice recording a lecture.
     static let lectureHits = 3
 
-    public static func detect(_ segments: [TranscriptSegment]) -> RecordingKindDetection {
+    public static func detect(_ segments: [TranscriptSegment], recordedAsMeeting: Bool = false) -> RecordingKindDetection {
         let spoken = segments.filter { $0.isFinal && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard !spoken.isEmpty else { return RecordingKindDetection(kind: .memo, reason: "Nothing was said") }
         let duration = (spoken.map(\.end).max() ?? 0) - (spoken.map(\.start).min() ?? 0)
@@ -69,6 +69,14 @@ public enum RecordingKindDetector {
             }
             let heard = decisions > 0 ? "decisions heard" : (meeting > 0 ? "tasks heard" : "a conversation")
             return RecordingKindDetection(kind: .meeting, reason: "\(speakers) speakers, \(heard)")
+        }
+        // "Record meeting" on the Mac's microphone hears a room as one voice:
+        // the person said it is a meeting, unless it reads as teaching.
+        if recordedAsMeeting {
+            if teaching >= lectureHits * 2, decisions == 0 {
+                return RecordingKindDetection(kind: .lecture, reason: "One main speaker, teaching")
+            }
+            return RecordingKindDetection(kind: .meeting, reason: "Recorded as a meeting")
         }
         if meeting + decisions >= singleVoiceMeetingHits {
             return RecordingKindDetection(kind: .meeting, reason: decisions > 0 ? "Decisions and tasks heard"

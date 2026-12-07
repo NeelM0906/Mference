@@ -97,7 +97,7 @@ public final class MeetingSummaries {
         guard let record = fetchNote(noteID)?.recording, let stored = record.detectedKind else { return nil }
         // The reason is not stored; the detector is deterministic, so it is
         // read again, and left out if this build's detector disagrees.
-        let again = RecordingKindDetector.detect(record.segments)
+        let again = RecordingKindDetector.detect(record.segments, recordedAsMeeting: record.note?.kind == .meeting)
         let detection = again.kind == stored ? again : RecordingKindDetection(kind: stored, reason: "")
         detections[noteID] = detection
         return detection
@@ -232,7 +232,7 @@ public final class MeetingSummaries {
         let speakers = record.speakers
         let notes = writer.personalNotes(in: noteID)
         detections[noteID] = nil
-        let detected = RecordingKindDetector.detect(segments)
+        let detected = RecordingKindDetector.detect(segments, recordedAsMeeting: record.note?.kind == .meeting)
         detections[noteID] = detected
         record.detectedKind = detected.kind
         let kind = record.chosenKind ?? detected.kind
@@ -252,7 +252,14 @@ public final class MeetingSummaries {
             return
         }
         do {
-            let sections = try outcome.get()
+            var sections = try outcome.get()
+            // Speakers renamed while it was written: the summary used the old names.
+            let names = Dictionary(record.speakers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            for speaker in speakers {
+                if let name = names[speaker.id], name != speaker.name {
+                    sections = MeetingBlocks.renaming(sections, from: speaker.name, to: name)
+                }
+            }
             try writer.replaceMeetingSections(sections, in: noteID)
             if redo { record.todosAddedAt = nil }
             record.summaryState = .written
@@ -312,7 +319,6 @@ public final class MeetingSummaries {
     }
 
     /// Forgets what was read from a note's transcript (it was transcribed again).
-    public func forgetDetection(for noteID: UUID) { detections[noteID] = nil }
 
     /// "Add n to To-dos": the unchecked action items now in the note.
     public func uncheckedActionItemCount(for noteID: UUID) -> Int {

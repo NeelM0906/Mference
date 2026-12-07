@@ -17,9 +17,9 @@ import Testing
 
         let noteID = UUID()
         let body = try NoteDocument(blocks: [
-            .heading(level: .title, runs: [TextRun("Summary\u{2060}")]),
+            .heading(level: .heading, runs: [TextRun("Summary\u{2060}")]),
             .bullet(runs: [TextRun("They picked the venue.")], indent: 0),
-            .heading(level: .title, runs: [TextRun("Action items")]),
+            .heading(level: .heading, runs: [TextRun("Action items")]),
             .check(runs: [TextRun("Book the table · Daniel")], done: true, indent: 0),
         ]).encoded()
         let segments = [
@@ -53,7 +53,11 @@ import Testing
         let note = try #require(try context.fetch(FetchDescriptor<Note>()).first)
         #expect(note.id == noteID && note.title == "Team dinner" && note.kind == .file)
         #expect(note.bodyJSON == body)
-        #expect(NoteDocument.decode(note.bodyJSON).blocks.count == 4)
+        let blocks = NoteDocument.decode(note.bodyJSON).blocks
+        #expect(blocks.count == 4)
+        // Still read as a written summary with one ticked action item.
+        #expect(MeetingBlocks.sectionRange(in: blocks) == 0..<4)
+        #expect(MeetingBlocks.actionItems(in: blocks).map(\.isDone) == [true])
         let recording = try #require(note.recording)
         #expect(recording.summaryState == .written && recording.transcriptionState == .done)
         #expect(recording.transcriptJSON == transcript && recording.speakersJSON == speakerData)

@@ -17,7 +17,10 @@ extension NoteRecording {
     public var speakers: [SpeakerInfo] {
         get {
             let stored = RecordingCoding.decode([SpeakerInfo].self, from: speakersJSON) ?? []
-            return sourceFileName == nil ? stored : RecordingSpeakers.fileNames(stored)
+            // A summary written before kinds used the stored names; keep them
+            // until it is written again, so renames find them.
+            let writtenBeforeKinds = summaryState == .written && detectedKindRawValue == nil
+            return sourceFileName == nil || writtenBeforeKinds ? stored : RecordingSpeakers.fileNames(stored)
         }
         set { speakersJSON = RecordingCoding.encode(newValue) }
     }

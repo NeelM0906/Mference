@@ -155,6 +155,23 @@ import Testing
         #expect(RecordingKindDetector.detect(Self.mergedMeeting).kind == .meeting)
     }
 
+    /// "Record meeting" on the Mac's microphone hears the room as one voice:
+    /// it is still a meeting, unless it reads as teaching.
+    @Test func aMeetingRecordedOnOneMicrophoneIsAMeeting() {
+        let room = Self.transcript(Self.talkLines, speakers: [SpeakerInfo.youID], duration: 30 * 60, track: .microphone)
+        #expect(RecordingKindDetector.detect(room).kind == .talk)
+        #expect(RecordingKindDetector.detect(room, recordedAsMeeting: true)
+                == RecordingKindDetection(kind: .meeting, reason: "Recorded as a meeting"))
+        let short = Self.transcript(["Quick one: ship it Friday."], speakers: [SpeakerInfo.youID], duration: 40,
+                                    track: .microphone)
+        #expect(RecordingKindDetector.detect(short, recordedAsMeeting: true).kind == .meeting)
+        let lecture = Self.lecture.map {
+            TranscriptSegment(track: .microphone, start: $0.start, end: $0.end, speakerID: SpeakerInfo.youID,
+                              text: $0.text, isFinal: true)
+        }
+        #expect(RecordingKindDetector.detect(lecture, recordedAsMeeting: true).kind == .lecture)
+    }
+
     @Test func aVoiceWithATinyShareIsNotASpeaker() {
         // One cough attributed to a second voice in an 18-minute talk.
         var segments = Self.talk
@@ -400,19 +417,67 @@ import Testing
         #expect(h.engine.requests.count == 3)
     }
 
+    /// Waits (bounded) until the note's summary is being written.
+    func waitUntilWriting(_ h: Harness, _ id: UUID) async throws {
+        for _ in 0..<500 {
+            if case .writing = h.summaries.status(for: id) { return }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        Issue.record("the summary never started writing")
+    }
+
     @Test func switchingWhileWritingRewritesAfterwards() async throws {
-        let h = try harness(replies: [.init(content: Self.talkAnswer, delay: .milliseconds(50)),
+        let prompt = try MeetingSummaryPrompt.load()
+        let h = try harness(replies: [.init(content: Self.talkAnswer, delay: .milliseconds(10)),
                                       .init(content: Self.meetingAnswer)])
         let id = try fileNote(h, segments: Self.talk)
         h.summaries.summarize(id)
-        for _ in 0..<200 {
-            if case .writing = h.summaries.status(for: id) { break }
-            await Task.yield()
-        }
+        try await waitUntilWriting(h, id)
         h.summaries.setKind(.meeting, for: id)
         await h.summaries.waitUntilIdle()
+        // The talk was written first, then the meeting after it.
+        let systems = h.engine.requests.map { $0.turns.first?.content ?? "" }
+        #expect(systems.count == 2)
+        #expect(systems.first?.hasPrefix(prompt.prompts(for: .talk).system) == true)
+        #expect(systems.last?.hasPrefix(prompt.prompts(for: .meeting).system) == true)
         #expect(h.writer.body(of: id).sections?.kind == .meeting)
-        #expect(h.engine.requests.count == 2)
+        #expect(h.record(id)?.chosenKind == .meeting)
+    }
+
+    @Test func aMicrophoneMeetingIsSummarizedAsAMeeting() async throws {
+        let h = try harness(replies: [.init(content: Self.meetingAnswer)])
+        let id = UUID()
+        try h.writer.createNote(id: id, kind: .meeting, title: "Standup", createdAt: Self.start)
+        let record = NoteRecording(startedAt: Self.start)
+        record.segments = Self.transcript(Self.talkLines, speakers: [SpeakerInfo.youID], duration: 20 * 60,
+                                          track: .microphone)
+        record.speakers = [.you]
+        record.transcriptionState = .done
+        record.endedAt = Self.start
+        h.context.insert(record)
+        try h.context.fetch(FetchDescriptor<Note>(predicate: #Predicate { $0.id == id })).first?.recording = record
+        try h.context.save()
+        h.summaries.summarize(id)
+        await h.summaries.waitUntilIdle()
+        #expect(h.record(id)?.detectedKind == .meeting)
+        #expect(h.summaries.detection(for: id)?.reason == "Recorded as a meeting")
+        #expect(h.writer.body(of: id).sections?.kind == .meeting)
+    }
+
+    /// A rename made while the summary is written reaches that summary.
+    @Test func aRenameWhileWritingReachesTheSummary() async throws {
+        let h = try harness(replies: [.init(content: Self.meetingAnswer, delay: .milliseconds(10))])
+        let id = try fileNote(h, segments: Self.talk)
+        h.record(id)?.chosenKind = .meeting
+        try h.context.save()
+        h.summaries.summarize(id)
+        try await waitUntilWriting(h, id)
+        let record = try #require(h.record(id))
+        record.speakers = record.speakers.map { SpeakerInfo(id: $0.id, name: "Priya", colorIndex: $0.colorIndex) }
+        try h.context.save()
+        try h.writer.renameSpeaker(from: "Speaker 1", to: "Priya", in: id)
+        await h.summaries.waitUntilIdle()
+        #expect(h.writer.actionItems(in: id).map(\.item.owner) == ["Priya"])
     }
 
     // MARK: Blocks per kind
@@ -456,6 +521,25 @@ import Testing
     }
 
     // MARK: Speakers
+
+    /// A file note summarized before kinds keeps the names its summary was
+    /// written with, so a rename finds them; numbering from 1 starts when it
+    /// is summarized again.
+    @Test func aSummaryWrittenBeforeKindsKeepsItsSpeakerNames() throws {
+        let container = try AppModelContainer.inMemory()
+        let record = NoteRecording(startedAt: Self.start, sourceFileName: "call.m4a")
+        container.mainContext.insert(record)
+        record.speakers = [SpeakerInfo(id: "s2", name: "Speaker 2", colorIndex: 1),
+                           SpeakerInfo(id: "s3", name: "Speaker 3", colorIndex: 2),
+                           .others]
+        record.summaryState = .written
+        #expect(record.speakers.map(\.name) == ["Speaker 2", "Speaker 3", "Others"])
+        record.detectedKind = .meeting
+        #expect(record.speakers.map(\.name) == ["Speaker 1", "Speaker 2", "Speaker 3"])
+        record.detectedKind = nil
+        record.summaryState = .none
+        #expect(record.speakers.map(\.name) == ["Speaker 1", "Speaker 2", "Speaker 3"])
+    }
 
     @Test func aSoloFileShowsOneNamedSpeaker() {
         let record = NoteRecording(sourceFileName: "explainer.m4a")
@@ -521,8 +605,6 @@ import Testing
 
     // MARK: Schema
 
-    /// A store written by the V3 app opens with V4: notes and recordings
-    /// kept, with no kind yet.
     // MARK: Older JSON and the UI harness
 
     @Test func sectionsWrittenBeforeKindsStillDecode() throws {
