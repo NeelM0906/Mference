@@ -99,9 +99,10 @@ public enum RecordingKindDetector {
             }
             return RecordingKindDetection(kind: .meeting, reason: "Recorded as a meeting")
         }
+        let isMemoLength = duration <= memoLength || (duration <= memoWithTasksLength && reminders > 0)
         // Plenty of teaching and nobody deciding or asking: a lecture, even
-        // with questions from the room.
-        if teaching >= lectureHits * 2, decisions == 0, meeting == 0 {
+        // with questions from the room (a short note to self stays a memo).
+        if !isMemoLength, teaching >= lectureHits * 2, decisions == 0, meeting == 0 {
             return RecordingKindDetection(kind: .lecture, reason: "One speaker, teaching")
         }
         let needed = max(singleVoiceMeetingHits, Int((duration / 60 / singleVoiceMeetingMinutes).rounded(.up)))
@@ -112,7 +113,7 @@ public enum RecordingKindDetector {
         if isConversation(spoken, duration: duration) {
             return RecordingKindDetection(kind: .meeting, reason: "A conversation heard")
         }
-        if duration <= memoLength || (duration <= memoWithTasksLength && reminders > 0) {
+        if isMemoLength {
             return RecordingKindDetection(kind: .memo, reason: reminders + meeting > 0 ? "Short, one speaker, tasks heard"
                                                                                        : "Short, one speaker")
         }

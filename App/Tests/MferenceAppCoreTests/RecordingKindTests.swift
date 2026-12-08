@@ -365,7 +365,19 @@ import Testing
         let fillers = ["Okay.", "Right?", "Alright."]
         let lines = points.enumerated().flatMap { index, point in [point, fillers[index % fillers.count]] }
         let lecture = Self.transcript(lines, speakers: [SpeakerInfo.othersID], duration: 50 * 60)
+        // Only the "Alright." after "Can you see why ...?" counts.
+        #expect(RecordingKindDetector.conversationTimes(lecture).count == 1)
         #expect(RecordingKindDetector.detect(lecture).kind == .lecture)
+    }
+
+    /// A short note to self about coursework is a memo with its tasks, not
+    /// a lecture, however many teaching words it has.
+    @Test func aShortCourseworkNoteIsAMemo() {
+        let note = Self.transcript([
+            "Note to self: the homework is the chapter four problems and the quiz covers chapter three.",
+            "The exam is on chapter five, and I need to buy the textbook.",
+        ], speakers: [SpeakerInfo.othersID], duration: 25)
+        #expect(RecordingKindDetector.detect(note).kind == .memo)
     }
 
     /// A speaker who asks "Should we ...?" and answers it at once, a few
