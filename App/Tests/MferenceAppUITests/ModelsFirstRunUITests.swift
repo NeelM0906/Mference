@@ -36,6 +36,11 @@ import Testing
     @Test func theListFollowsItsBottomOnlyWhenItWasThere() async throws {
         #expect(MessageList.isAtBottom(offsetY: 600, visibleHeight: 400, contentHeight: 1000))
         #expect(MessageList.isAtBottom(offsetY: 590, visibleHeight: 400, contentHeight: 1000), "a few points short counts")
+        // Review R8-1: scrollTo(.bottom) rests with the list's bottom padding
+        // below the fold, and an error line or a rewrap can add a row.
+        #expect(MessageList.isAtBottom(offsetY: 576, visibleHeight: 400, contentHeight: 1000), "the resting position")
+        #expect(MessageList.isAtBottom(offsetY: 540, visibleHeight: 400, contentHeight: 1000), "one row added since")
+        #expect(!MessageList.isAtBottom(offsetY: 480, visibleHeight: 400, contentHeight: 1000), "scrolled up past the last row")
         #expect(!MessageList.isAtBottom(offsetY: 200, visibleHeight: 400, contentHeight: 1000), "scrolled up to read")
         #expect(MessageList.isAtBottom(offsetY: 0, visibleHeight: 400, contentHeight: 300), "content shorter than the view")
         let service = ScriptedEngineService()

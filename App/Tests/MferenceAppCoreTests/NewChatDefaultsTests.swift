@@ -204,6 +204,27 @@ import Testing
         await find.turnOff()
     }
 
+    /// Review R8-2: Find may open before the chat screen starts following
+    /// it; the chat checks again when it starts.
+    @Test func filesComeOnWhenFindOpenedBeforeTheChatStarted() async throws {
+        let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.filesInNewChats: true]))
+        let folder = try FindTempFolder()
+        let findSettings = FindSettings(store: InMemorySettingsStore())
+        findSettings.learnOnlyOnPower = false
+        findSettings.roots = [folder.url]
+        findSettings.enabled = true
+        let find = FindService.preview(settings: findSettings)
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container),
+                                 files: find, defaultModel: { settings.defaultModel }, newChatDefaults: settings)
+        #expect(!chat.filesEnabled, "Find has not opened its index yet")
+        await find.start()
+        chat.start()
+        #expect(chat.filesEnabled, "the saved choice applies once the chat starts")
+        chat.stopObserving()
+        await find.turnOff()
+    }
+
     /// Review R3-7: a new chat moved off a model it cannot use takes the
     /// Files choice again for the model it lands on.
     @Test func filesFollowTheFallbackModel() async throws {

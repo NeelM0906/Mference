@@ -238,6 +238,9 @@ public final class ChatViewModel {
             guard let self else { return }
             self.applyOptions(await self.service.models())
         }
+        // Find may have opened since this model was built; later changes
+        // are followed from here on.
+        if selectedID == nil { filesEnabled = newChatFilesEnabled }
         followFilesAvailability()
     }
 

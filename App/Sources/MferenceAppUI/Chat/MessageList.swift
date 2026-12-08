@@ -57,9 +57,11 @@ struct MessageList: View {
         }
     }
 
-    /// The end of the content is in view, within a few points.
+    /// The end of the content is in view: within the list's bottom padding
+    /// (where `scrollTo(.bottom)` rests) plus about one row, for an error
+    /// line or a rewrap added since.
     static func isAtBottom(offsetY: Double, visibleHeight: Double, contentHeight: Double) -> Bool {
-        offsetY + visibleHeight >= contentHeight - 24
+        offsetY + visibleHeight >= contentHeight - (MFSpacing.xl + 44)
     }
 
     /// What sits above the composer and changes the list's height: the load
