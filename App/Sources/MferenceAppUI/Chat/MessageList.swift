@@ -148,8 +148,10 @@ struct MessageView: View {
                 MarkdownView(text: message.content, citations: message.citations)
             }
             if message.endedWithoutAnswer {
-                ThinkingCutoffNotice(reachedLimit: message.finish == .length, thought: message.stepsTitle != nil,
-                                     answerNow: onAnswerNow)
+                ThinkingCutoffNotice(
+                    reachedLimit: message.finish == .length,
+                    thought: !(message.reasoning ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    answerNow: onAnswerNow)
             }
             if !message.citations.isEmpty, !message.isStreaming {
                 SourcesRow(citations: message.citations)
@@ -206,7 +208,7 @@ struct MessageView: View {
 /// happened, and "Answer now" on the last answer.
 struct ThinkingCutoffNotice: View {
     let reachedLimit: Bool
-    /// It shows reasoning or steps ("thinking"), or nothing at all.
+    /// The model wrote reasoning before it stopped.
     let thought: Bool
     let answerNow: (() -> Void)?
 
@@ -215,8 +217,7 @@ struct ThinkingCutoffNotice: View {
             Image(systemName: "text.badge.xmark")
                 .foregroundStyle(MFColor.preview)
                 .accessibilityHidden(true)
-            Text(reachedLimit ? "Ran out of room while thinking, before writing an answer."
-                 : thought ? "Finished thinking without writing an answer." : "Ended without writing an answer.")
+            Text(Self.text(reachedLimit: reachedLimit, thought: thought))
                 .font(MFFont.callout)
                 .foregroundStyle(MFColor.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -229,6 +230,15 @@ struct ThinkingCutoffNotice: View {
             }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    static func text(reachedLimit: Bool, thought: Bool) -> String {
+        switch (reachedLimit, thought) {
+        case (true, true): "Ran out of room while thinking, before writing an answer."
+        case (true, false): "Reached the length limit before writing an answer."
+        case (false, true): "Finished thinking without writing an answer."
+        case (false, false): "Ended without writing an answer."
+        }
     }
 }
 

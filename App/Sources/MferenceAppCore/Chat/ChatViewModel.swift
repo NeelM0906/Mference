@@ -762,6 +762,8 @@ public final class ChatViewModel {
                         summary.completionTokens += thinkingTokens
                     }
                 }
+                // Still no text: it says it ran out of room if either request did.
+                if cutOff == .length, ChatThinkingCutoff.endedWithoutAnswer(summary) { summary.finish = .length }
                 try Task.checkCancellation()
                 flushNow()
 
@@ -792,9 +794,11 @@ public final class ChatViewModel {
 
                 // A cut-off answer has no text to cite from yet: it keeps every
                 // source, for the answer "Answer now" writes.
-                let sources = ChatThinkingCutoff.endedWithoutAnswer(summary)
-                    ? citations : Self.cited(citations, in: summary.content)
-                let saved = try store.append(to: conversation, role: .assistant, content: summary.content,
+                let noAnswer = ChatThinkingCutoff.endedWithoutAnswer(summary)
+                let sources = noAnswer ? citations : Self.cited(citations, in: summary.content)
+                // Whitespace alone is no answer text: stored empty.
+                let saved = try store.append(to: conversation, role: .assistant,
+                                             content: noAnswer ? "" : summary.content,
                                              reasoning: summary.reasoning, model: model, now: now()) {
                     $0.steps = steps
                     $0.citations = sources
@@ -847,7 +851,7 @@ public final class ChatViewModel {
     }
 
     /// The thinking in `reasoning` ended before any answer text: ask once
-    /// more with thinking off and no tools, its end given as notes
+    /// more with thinking off and the same tools, its end given as notes
     /// (`ChatThinkingCutoff`). The thinking stays on the answer. If this also
     /// ends without text, the answer shows "Answer now".
     private func answerAfterThinking(model: AppModel, turns: [ChatTurn], options: GenerationOptions,

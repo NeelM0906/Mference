@@ -530,6 +530,25 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(stored[1].finish == .length)
     }
 
+    @Test func anEmptyAnswerAfterTheCapIsStoredEmptyAndCutOff() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length),
+            .init(content: "\n\n")])
+        let (chat, container) = try Self.viewModel(service)
+        chat.draft = "A long question"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 2)
+        let answer = try #require(chat.messages.last)
+        #expect(answer.content == "")
+        #expect(answer.finish == .length)
+        #expect(answer.endedWithoutAnswer)
+        let stored = try #require(try Self.storedMessages(container).last)
+        #expect(stored.content == "")
+        #expect(stored.finish == .length)
+    }
+
     @Test func answerNowReplacesTheCutOffAnswer() async throws {
         let cut = ScriptedEngineService.Reply(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length)
         let service = ScriptedEngineService(replies: [cut, cut, .init(content: "Here is the fix.")])
@@ -607,8 +626,10 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         await chat.waitUntilIdle()
 
         try #require(service.requests.count == 3)
+        // The answer request keeps the round's tools: the system turn still asks for them, and
+        // a call to a tool that was not offered fails in the engine's parser.
         #expect(service.requests[1].options.tools.isEmpty == false)
-        #expect(service.requests[2].options.tools.isEmpty)
+        #expect(service.requests[2].options.tools == service.requests[1].options.tools)
         #expect(service.requests[2].options.thinking == false)
         let turns = service.requests[2].turns.filter { $0.role != .system }
         try #require(turns.map(\.role) == [.user, .assistant, .tool, .user])
@@ -617,6 +638,33 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(turns[3].content?.contains("Consider the loop invariant again.") == true)
         #expect(chat.messages.last?.content == "The Oakline Duo [1].")
         #expect(chat.messages.last?.citations.map(\.number) == [1])
+    }
+
+    @Test func aSearchFromTheAnswerRequestRunsAsAToolRound() async throws {
+        // The model thought past the cap before its first search; with thinking off it searches now.
+        let call = ToolCall(id: "c1", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length),
+            .init(content: "", toolCalls: [call]),
+            .init(content: "The Oakline Duo [1].")])
+        let (chat, container) = try Self.viewModel(service, tools: StubToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "Best desk deal?"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        #expect(chat.errorMessage == nil)
+        try #require(service.requests.count == 3)
+        #expect(service.requests[1].options.tools.isEmpty == false)
+        #expect(service.requests[1].options.thinking == false)
+        // The next round is an ordinary one, with the tool result in history.
+        #expect(service.requests[2].options.thinking == nil)
+        #expect(service.requests[2].turns.last?.role == .tool)
+        #expect(chat.messages.last?.content == "The Oakline Duo [1].")
+        #expect(chat.messages.last?.citations.map(\.number) == [1])
+        let stored = try Self.storedMessages(container)
+        #expect(stored.map(\.role) == [.user, .assistant, .tool, .assistant])
+        #expect(stored[1].toolCalls.map(\.id) == ["c1"])
     }
 
     @Test func answerNowAfterASearchKeepsItsSources() async throws {
@@ -638,8 +686,8 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
 
         try #require(service.requests.count == 4)
         #expect(service.requests[1].options.tools.isEmpty == false)
-        #expect(service.requests[2].options.tools.isEmpty)
-        #expect(service.requests[3].options.tools.isEmpty)
+        #expect(service.requests[2].options.tools == service.requests[1].options.tools)
+        #expect(service.requests[3].options.tools == service.requests[1].options.tools)
         let answer = try #require(chat.messages.last)
         #expect(answer.content == "The Oakline Duo [1].")
         #expect(answer.citations.map(\.number) == [1])
