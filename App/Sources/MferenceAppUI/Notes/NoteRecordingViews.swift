@@ -42,20 +42,27 @@ struct NoteRecordingHeader: View {
 
     /// "Summarised as" and the switcher (when summaries run in this build), then Summary | Transcript.
     private var kindRow: some View {
-        HStack(spacing: MFSpacing.s) {
-            if let summaries = model.summaries, Self.showsSwitcher(detection: summaries.detection(for: note.id),
-                                                                   summaryState: note.recording?.summaryState) {
-                SummaryKindSwitcher(selected: summaries.kind(for: note.id), detection: summaries.detection(for: note.id),
-                                    isEnabled: Self.canSwitch(summaries.status(for: note.id))
-                                        && model.showsSummaryActions(for: note)) { kind in
-                    model.editor.saveNow(force: true)
-                    summaries.setKind(kind, for: note.id)
-                    tab = .summary
-                }
-            }
-            Spacer(minLength: MFSpacing.s)
-            NoteRecordingTabPicker(tab: $tab)
+        SummaryKindRow(switcher: switcher, tab: $tab)
+    }
+
+    private var switcher: SummaryKindSwitcher? {
+        guard let summaries = model.summaries,
+              Self.showsSwitcher(detection: summaries.detection(for: note.id),
+                                 summaryState: note.recording?.summaryState) else { return nil }
+        return SummaryKindSwitcher(selected: summaries.kind(for: note.id), detection: summaries.detection(for: note.id),
+                                   isEnabled: Self.canSwitch(summaries.status(for: note.id))
+                                       && model.showsSummaryActions(for: note)) { kind in
+            model.editor.saveNow(force: true)
+            summaries.setKind(kind, for: note.id)
+            tab = .summary
         }
+    }
+
+    /// The room the row has in a window this wide: the Notes sidebar and
+    /// list, their dividers, and the editor's side insets come off.
+    static func kindRowWidth(windowWidth: CGFloat) -> CGFloat {
+        windowWidth - NotesMetrics.sidebarWidth - NotesMetrics.listWidth - 2 * MFLayout.hairline
+            - 2 * NoteEditorMetrics.horizontalInset
     }
 
     /// The switcher shows once a summary was written or its kind detected;

@@ -19,41 +19,155 @@ enum NoteRecordingTab: Hashable, CaseIterable {
     }
 }
 
-/// "Summarised as [Meeting] [Talk · detected] [Lecture] [Memo]  One speaker, no tasks heard".
-struct SummaryKindSwitcher: View {
-    let selected: RecordingKind
-    let detection: RecordingKindDetection?
-    let isEnabled: Bool
-    let onSelect: (RecordingKind) -> Void
+/// The switcher and the Summary / Transcript toggle in one row. Labels never
+/// shorten: when the row is narrow the reason moves below it, then the
+/// "Summarised as" caption goes, then the kinds fold into a menu.
+struct SummaryKindRow: View {
+    /// Nil when this recording shows no switcher.
+    let switcher: SummaryKindSwitcher?
+    @Binding var tab: NoteRecordingTab
+    /// Nil: the widest form that fits (tests pin one).
+    var layout: SummaryKindSwitcher.Layout?
 
     var body: some View {
-        HStack(spacing: MFSpacing.s) {
-            Text("Summarised as")
-                .font(MFFont.caption)
-                .foregroundStyle(MFColor.tertiary)
-            HStack(spacing: MFSpacing.xxs) {
-                ForEach(RecordingKind.allCases, id: \.self) { kind in
-                    let isSelected = kind == selected
-                    Button(Self.title(kind, detected: detection?.kind)) { onSelect(kind) }
-                        .buttonStyle(KindButtonStyle(isSelected: isSelected))
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                        .help(isSelected ? "This summary is written as a \(kind.label.lowercased())"
-                                         : "Write the summary as a \(kind.label.lowercased())")
+        if let switcher {
+            if let layout {
+                row(switcher, layout)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    row(switcher, .full)
+                    row(switcher, .reasonBelow)
+                    row(switcher, .buttonsOnly)
+                    row(switcher, .menu)
                 }
             }
-            .padding(MFSpacing.xxs)
-            .background(Capsule().fill(MFColor.fillSubtle))
-            .overlay(Capsule().strokeBorder(MFColor.hairline, lineWidth: MFLayout.hairline))
-            .disabled(!isEnabled)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Summary style")
-            if let reason = detection?.reason, !reason.isEmpty {
+        } else {
+            HStack(spacing: MFSpacing.s) {
+                Spacer(minLength: MFSpacing.s)
+                NoteRecordingTabPicker(tab: $tab)
+            }
+        }
+    }
+
+    private func row(_ switcher: SummaryKindSwitcher, _ layout: SummaryKindSwitcher.Layout) -> some View {
+        VStack(alignment: .leading, spacing: MFSpacing.xs) {
+            HStack(spacing: MFSpacing.s) {
+                switcher.laidOut(layout)
+                Spacer(minLength: 0)
+                NoteRecordingTabPicker(tab: $tab)
+            }
+            if !layout.showsReasonInline, let reason = switcher.reason {
                 Text(reason)
                     .font(MFFont.caption)
                     .foregroundStyle(MFColor.tertiary)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+/// "Summarised as [Meeting] [Talk · detected] [Lecture] [Memo]  One speaker, no tasks heard".
+struct SummaryKindSwitcher: View {
+    /// The row's forms, widest first.
+    enum Layout: CaseIterable {
+        /// Caption, kinds and reason.
+        case full
+        /// Caption and kinds; the reason goes below the row.
+        case reasonBelow
+        /// The kinds alone.
+        case buttonsOnly
+        /// The kinds in a menu titled with the chosen one ("Talk · detected").
+        case menu
+
+        var showsReasonInline: Bool { self == .full }
+    }
+
+    let selected: RecordingKind
+    let detection: RecordingKindDetection?
+    let isEnabled: Bool
+    var layout: Layout = .full
+    let onSelect: (RecordingKind) -> Void
+
+    init(selected: RecordingKind, detection: RecordingKindDetection?, isEnabled: Bool,
+         onSelect: @escaping (RecordingKind) -> Void) {
+        self.selected = selected
+        self.detection = detection
+        self.isEnabled = isEnabled
+        self.onSelect = onSelect
+    }
+
+    /// Why the transcript reads as the detected kind, if it was detected.
+    var reason: String? {
+        guard let reason = detection?.reason, !reason.isEmpty else { return nil }
+        return reason
+    }
+
+    func laidOut(_ layout: Layout) -> SummaryKindSwitcher {
+        var copy = self
+        copy.layout = layout
+        return copy
+    }
+
+    var body: some View {
+        HStack(spacing: MFSpacing.s) {
+            if layout == .full || layout == .reasonBelow {
+                Text("Summarised as")
+                    .font(MFFont.caption)
+                    .foregroundStyle(MFColor.tertiary)
+                    .fixedSize()
+            }
+            if layout == .menu {
+                menu
+            } else {
+                buttons
+            }
+            if layout.showsReasonInline, let reason {
+                Text(reason)
+                    .font(MFFont.caption)
+                    .foregroundStyle(MFColor.tertiary)
+                    .fixedSize()
+            }
+        }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: MFSpacing.xxs) {
+            ForEach(RecordingKind.allCases, id: \.self) { kind in
+                let isSelected = kind == selected
+                Button(Self.title(kind, detected: detection?.kind)) { onSelect(kind) }
+                    .buttonStyle(KindButtonStyle(isSelected: isSelected))
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .help(help(kind, isSelected: isSelected))
+            }
+        }
+        .padding(MFSpacing.xxs)
+        .background(Capsule().fill(MFColor.fillSubtle))
+        .overlay(Capsule().strokeBorder(MFColor.hairline, lineWidth: MFLayout.hairline))
+        .disabled(!isEnabled)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Summary style")
+    }
+
+    private var menu: some View {
+        Menu {
+            ForEach(RecordingKind.allCases, id: \.self) { kind in
+                Toggle(Self.title(kind, detected: detection?.kind),
+                       isOn: Binding(get: { kind == selected }, set: { _ in onSelect(kind) }))
+            }
+        } label: {
+            Text(Self.title(selected, detected: detection?.kind))
+                .font(MFFont.callout)
+        }
+        .menuStyle(.button)
+        .fixedSize()
+        .disabled(!isEnabled)
+        .accessibilityLabel("Summary style")
+        .help(help(selected, isSelected: true))
+    }
+
+    private func help(_ kind: RecordingKind, isSelected: Bool) -> String {
+        isSelected ? "This summary is written as a \(kind.label.lowercased())"
+                   : "Write the summary as a \(kind.label.lowercased())"
     }
 
     /// "Talk · detected" for the kind the transcript reads as.
@@ -68,6 +182,7 @@ struct SummaryKindSwitcher: View {
         func makeBody(configuration: Configuration) -> some View {
             configuration.label
                 .font(isSelected ? MFFont.calloutEmphasis : MFFont.callout)
+                .fixedSize()
                 .foregroundStyle(isSelected ? MFColor.accent : MFColor.secondary)
                 .padding(.horizontal, MFSpacing.compact)
                 .frame(height: SummaryKindMetrics.kindButtonHeight)
@@ -90,6 +205,7 @@ struct NoteRecordingTabPicker: View {
                 Button(item.label) { tab = item }
                     .buttonStyle(.plain)
                     .font(isSelected ? MFFont.calloutEmphasis : MFFont.callout)
+                    .fixedSize()
                     .foregroundStyle(isSelected ? MFColor.ink : MFColor.secondary)
                     .padding(.horizontal, MFSpacing.m)
                     .frame(height: SummaryKindMetrics.tabHeight)

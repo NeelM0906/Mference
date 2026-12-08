@@ -1,5 +1,8 @@
+import AppKit
 import Foundation
 import MferenceAppCore
+import MferenceDesign
+import SwiftUI
 import Testing
 @testable import MferenceAppUI
 
@@ -28,6 +31,27 @@ import Testing
         #expect(!NoteRecordingHeader.canSwitch(.queued))
         #expect(!NoteRecordingHeader.canSwitch(.waitingForChat))
         #expect(!NoteRecordingHeader.canSwitch(.writing(nil)))
+    }
+
+    /// The labels never shorten: at the default window the four kinds still
+    /// show as buttons (the reason moves below the row, then the caption
+    /// goes), and at the smallest window the kinds fold into a menu that fits.
+    @Test func theKindRowFitsWithoutShorteningItsLabels() {
+        let detection = RecordingKindDetection(kind: .talk, reason: "One speaker, no tasks heard")
+        func width(_ layout: SummaryKindSwitcher.Layout) -> CGFloat {
+            let switcher = SummaryKindSwitcher(selected: .talk, detection: detection, isEnabled: true) { _ in }
+            return NSHostingView(rootView: SummaryKindRow(switcher: switcher, tab: .constant(.summary), layout: layout))
+                .fittingSize.width
+        }
+        let widths = SummaryKindSwitcher.Layout.allCases.map(width)
+        // Each step is narrower than the one before.
+        #expect(zip(widths, widths.dropFirst()).allSatisfy { $0 > $1 })
+        let defaultRoom = NoteRecordingHeader.kindRowWidth(windowWidth: MFLayout.defaultWindow.width)
+        #expect(SummaryKindSwitcher.Layout.allCases.contains { $0 != .menu && width($0) <= defaultRoom })
+        let smallestRoom = NoteRecordingHeader.kindRowWidth(windowWidth: MFLayout.minimumWindow.width)
+        #expect(width(.menu) <= smallestRoom)
+        // Only the widest form keeps the reason in the row; the others show it below.
+        #expect(SummaryKindSwitcher.Layout.allCases.filter(\.showsReasonInline) == [.full])
     }
 
     @Test func theSwitcherShowsOnceDetectedOrWritten() {
