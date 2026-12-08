@@ -577,6 +577,32 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.messages.last?.citations.map(\.number) == [1])
     }
 
+    @Test func answerNowAfterASearchKeepsItsSources() async throws {
+        let call = ToolCall(id: "c1", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
+        let cut = ScriptedEngineService.Reply(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length)
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", reasoning: "Search first.", toolCalls: [call]), cut, cut,
+            .init(content: "The Oakline Duo [1].")])
+        let (chat, container) = try Self.viewModel(service, tools: StubToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "Best desk deal?"
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(chat.messages.last?.ranOutWhileThinking == true)
+        #expect(chat.messages.last?.steps.isEmpty == false)
+
+        chat.answerNow()
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 4)
+        let answer = try #require(chat.messages.last)
+        #expect(answer.content == "The Oakline Duo [1].")
+        #expect(answer.citations.map(\.number) == [1])
+        #expect(answer.steps.isEmpty == false)
+        let stored = try #require(try Self.storedMessages(container).last)
+        #expect(stored.citations.map(\.number) == [1])
+    }
+
     @Test func stoppingTheAnswerRequestKeepsAnswerNow() async throws {
         let cut = ScriptedEngineService.Reply(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length)
         // The answer request is recorded as soon as it starts; its first update waits 30 s.

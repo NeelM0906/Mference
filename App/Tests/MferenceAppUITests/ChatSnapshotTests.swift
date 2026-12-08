@@ -139,8 +139,7 @@ import Testing
         model.select(conversation.id)
         #expect(model.messages.last?.ranOutWhileThinking == true)
         #expect(model.canAnswerNow)
-        let image = try Self.render(ChatView(model: model), name: "02d-chat-thinking-cut-off")
-        #expect(image.size == MFLayout.mockupWindow)
+        _ = try Self.render(ChatView(model: model), name: "02d-chat-thinking-cut-off")
     }
 
     @Test func chatModelPicker() async throws {

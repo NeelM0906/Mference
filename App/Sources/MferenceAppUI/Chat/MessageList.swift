@@ -22,7 +22,8 @@ struct MessageList: View {
                                     isLastAnswer: message.id == lastAnswerID && !model.isGenerating,
                                     stepsExpanded: stepsExpanded,
                                     onRegenerate: { model.regenerate() },
-                                    onAnswerNow: { model.answerNow() })
+                                    onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
+                                        ? { model.answerNow() } : nil)
                     }
                     if let streaming = model.visibleStreaming {
                         MessageView(message: streaming, isLastAnswer: false, stepsExpanded: false, onRegenerate: {})
@@ -96,7 +97,8 @@ struct MessageView: View {
     let isLastAnswer: Bool
     let stepsExpanded: Bool
     let onRegenerate: () -> Void
-    var onAnswerNow: () -> Void = {}
+    /// Set only on a cut-off answer that "Answer now" can replace.
+    var onAnswerNow: (() -> Void)? = nil
 
     var body: some View {
         switch message.role {
@@ -146,7 +148,7 @@ struct MessageView: View {
                 MarkdownView(text: message.content, citations: message.citations)
             }
             if message.ranOutWhileThinking {
-                ThinkingCutoffNotice(answerNow: isLastAnswer ? onAnswerNow : nil)
+                ThinkingCutoffNotice(answerNow: onAnswerNow)
             }
             if !message.citations.isEmpty, !message.isStreaming {
                 SourcesRow(citations: message.citations)
@@ -220,7 +222,7 @@ struct ThinkingCutoffNotice: View {
                     .help("Write the answer from the thinking so far, without thinking further")
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 }
 

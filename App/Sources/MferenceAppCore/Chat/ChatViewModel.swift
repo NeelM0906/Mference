@@ -785,7 +785,10 @@ public final class ChatViewModel {
                     continue
                 }
 
-                let sources = Self.cited(citations, in: summary.content)
+                // A cut-off answer has no text to cite from yet: it keeps every
+                // source, for the answer "Answer now" writes.
+                let sources = ChatThinkingCutoff.ranOut(summary)
+                    ? citations : Self.cited(citations, in: summary.content)
                 let saved = try store.append(to: conversation, role: .assistant, content: summary.content,
                                              reasoning: summary.reasoning, model: model, now: now()) {
                     $0.steps = steps
