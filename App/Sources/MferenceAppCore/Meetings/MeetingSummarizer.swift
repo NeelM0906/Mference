@@ -371,8 +371,8 @@ public struct MeetingSummarizer: Sendable {
     ///   a non-empty `text` and an `at` of "mm:ss" or "h:mm:ss");
     /// - memo: `summary` (1–4 strings), `todos` (objects with a non-empty
     ///   `text` and an optional string `due`).
-    /// A decision repeated word for word in the paragraph is still accepted:
-    /// the paragraph is what the prompt is asked to keep free of them.
+    /// A meeting's paragraph loses sentences that only say a decision again
+    /// (`RestatedDecisions`).
     public static func parse(_ answer: String, as kind: RecordingKind = .meeting) -> MeetingSections? {
         guard let object = jsonObject(answer) else { return nil }
         switch kind {
@@ -381,8 +381,9 @@ public struct MeetingSummarizer: Sendable {
                   let overview = clean(object["whatHappened"]), let decisions = strings(object["decisions"]),
                   let items = actionItems(object["actionItems"], keys: ["text", "owner", "due"])
             else { return nil }
-            return MeetingSections(kind: .meeting, overview: overview,
-                                   decisions: dedupe(decisions), actionItems: items)
+            let unique = dedupe(decisions)
+            return MeetingSections(kind: .meeting, overview: RestatedDecisions.removing(from: overview, decisions: unique),
+                                   decisions: unique, actionItems: items)
         case .talk, .lecture:
             guard Set(object.keys) == ["overview", "keyIdeas", "takeaway", "quotes"],
                   let overview = clean(object["overview"]), let ideas = strings(object["keyIdeas"]),

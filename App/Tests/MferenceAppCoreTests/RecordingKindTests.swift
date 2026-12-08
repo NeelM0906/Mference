@@ -254,6 +254,48 @@ import Testing
                 == [MeetingActionItem(text: "Send it", owner: "Nonna", due: "next Tuesday")])
     }
 
+    // MARK: What happened vs Decisions
+
+    func meetingAnswer(whatHappened: String, decisions: [String]) -> String {
+        let data = try! JSONSerialization.data(withJSONObject: ["whatHappened": whatHappened, "decisions": decisions,
+                                                                "actionItems": [Any]()])
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// "What happened" says what was discussed; a sentence that only says a
+    /// decision again goes, the rest stays.
+    @Test func whatHappenedDropsASentenceThatRestatesADecision() {
+        let answer = meetingAnswer(
+            whatHappened: "The team went through the beta feedback. They decided to ship the beta to the testers.",
+            decisions: ["Ship the beta to the testers."])
+        #expect(MeetingSummarizer.parse(answer, as: .meeting)?.overview == "The team went through the beta feedback.")
+    }
+
+    /// A sentence that adds a number, a name or a date the decision lacks
+    /// is not a restatement: it stays.
+    @Test func whatHappenedKeepsASentenceWithDetailsTheDecisionLacks() {
+        let decision = ["Ship the beta to the testers."]
+        for detail in ["They decided to ship the beta to 40 testers.",
+                       "They decided Amara will ship the beta to the testers.",
+                       "They decided to ship the beta to the testers on Friday.",
+                       "They decided to ship the beta to the testers on 14 March."] {
+            let whatHappened = "The team went through the beta feedback. " + detail
+            #expect(MeetingSummarizer.parse(meetingAnswer(whatHappened: whatHappened, decisions: decision),
+                                            as: .meeting)?.overview == whatHappened, "\(detail)")
+        }
+    }
+
+    /// A paragraph that is only the decisions again stays whole: an empty
+    /// "What happened" would lose the summary's first heading.
+    @Test func whatHappenedThatOnlyRestatesStaysWhole() {
+        let whatHappened = "They decided to ship the beta to the testers."
+        let answer = meetingAnswer(whatHappened: whatHappened, decisions: ["Ship the beta to the testers."])
+        #expect(MeetingSummarizer.parse(answer, as: .meeting)?.overview == whatHappened)
+        // No decisions: nothing to compare with.
+        let alone = meetingAnswer(whatHappened: "They met. They talked about the beta.", decisions: [])
+        #expect(MeetingSummarizer.parse(alone, as: .meeting)?.overview == "They met. They talked about the beta.")
+    }
+
     @Test func malformedAnswersAreRefused() {
         let rejected: [(String, RecordingKind)] = [
             ("not json", .talk),
@@ -294,6 +336,15 @@ import Testing
         let meeting = prompt.prompts(for: .meeting)
         #expect(meeting.system.contains("\"whatHappened\"") && meeting.system.contains("\"due\""))
         #expect(meeting.system.contains("Do not repeat the decisions"))
+        // Not even in other words, in every step of a long meeting too.
+        for text in [meeting.system, meeting.mapSystem, meeting.reduceSystem] {
+            #expect(text.contains("not even in other words"))
+        }
+        // A lecture's notes assume no particular audience.
+        let lecture = prompt.prompts(for: .lecture)
+        for text in [lecture.system, lecture.mapSystem, lecture.reduceSystem] {
+            #expect(!text.lowercased().contains("student"))
+        }
         for kind in [RecordingKind.talk, .lecture] {
             let prompts = prompt.prompts(for: kind)
             for text in [prompts.system, prompts.mapSystem, prompts.reduceSystem] {
