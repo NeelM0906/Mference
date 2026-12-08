@@ -496,7 +496,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(answer.content == "Use a binary search.")
         #expect(answer.finish == .stop)
         #expect(answer.reasoning?.hasPrefix(Self.longThinking) == true)
-        #expect(!answer.ranOutWhileThinking)
+        #expect(!answer.endedWithoutAnswer)
         let stored = try Self.storedMessages(container)
         #expect(stored.map(\.role) == [.user, .assistant])
         #expect(stored[1].content == "Use a binary search.")
@@ -523,7 +523,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(answer.role == .assistant)
         #expect(answer.content.isEmpty)
         #expect(answer.finish == .length)
-        #expect(answer.ranOutWhileThinking)
+        #expect(answer.endedWithoutAnswer)
         #expect(chat.canAnswerNow)
         let stored = try Self.storedMessages(container)
         #expect(stored.map(\.role) == [.user, .assistant])
@@ -537,7 +537,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         chat.draft = "Fix my search code"
         chat.send()
         await chat.waitUntilIdle()
-        #expect(chat.messages.last?.ranOutWhileThinking == true)
+        #expect(chat.messages.last?.endedWithoutAnswer == true)
         #expect(chat.canAnswerNow)
 
         chat.answerNow()
@@ -553,6 +553,45 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.messages.last?.reasoning?.contains("Consider the loop invariant again.") == true)
         #expect(!chat.canAnswerNow)
         #expect(try Self.storedMessages(container).map(\.content) == ["Fix my search code", "Here is the fix."])
+    }
+
+    @Test func thinkingThatStopsWithoutAnAnswerAlsoGetsOne() async throws {
+        // Seen on Qwen 4: a short think block, then end of turn with no answer text.
+        let service = ScriptedEngineService(replies: [
+            .init(content: "\n\n", reasoning: "The user wants step 3 in more detail."),
+            .init(content: "Step 3 in detail: ...")])
+        let (chat, _) = try Self.viewModel(service)
+        chat.draft = "Elaborate step 3"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 2)
+        #expect(service.requests[1].options.thinking == false)
+        #expect(service.requests[1].turns.last?.content?.contains("The user wants step 3 in more detail.") == true)
+        #expect(chat.messages.last?.content == "Step 3 in detail: ...")
+        #expect(chat.messages.last?.finish == .stop)
+    }
+
+    @Test func anAnswerThatStopsEmptyTwiceShowsAnswerNow() async throws {
+        let empty = ScriptedEngineService.Reply(content: "", reasoning: "Thinking briefly.")
+        let service = ScriptedEngineService(replies: [empty, empty, .init(content: "Now the answer.")])
+        let (chat, container) = try Self.viewModel(service)
+        chat.draft = "Elaborate step 3"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        #expect(service.requests.count == 2)
+        let answer = try #require(chat.messages.last)
+        #expect(answer.content.isEmpty)
+        #expect(answer.finish == .stop)
+        #expect(answer.endedWithoutAnswer)
+        #expect(chat.canAnswerNow)
+
+        chat.answerNow()
+        await chat.waitUntilIdle()
+        #expect(service.requests.count == 3)
+        #expect(chat.messages.map(\.content) == ["Elaborate step 3", "Now the answer."])
+        #expect(try Self.storedMessages(container).map(\.content) == ["Elaborate step 3", "Now the answer."])
     }
 
     @Test func theAnswerRequestAfterToolsAsksInAUserTurn() async throws {
@@ -588,7 +627,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         chat.draft = "Best desk deal?"
         chat.send()
         await chat.waitUntilIdle()
-        #expect(chat.messages.last?.ranOutWhileThinking == true)
+        #expect(chat.messages.last?.endedWithoutAnswer == true)
         #expect(chat.messages.last?.steps.isEmpty == false)
 
         chat.answerNow()
@@ -649,7 +688,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         await chat.waitUntilIdle()
         #expect(service.requests.count == 1)
         #expect(chat.messages.last?.finish == .length)
-        #expect(chat.messages.last?.ranOutWhileThinking == false)
+        #expect(chat.messages.last?.endedWithoutAnswer == false)
         #expect(!chat.canAnswerNow)
     }
 

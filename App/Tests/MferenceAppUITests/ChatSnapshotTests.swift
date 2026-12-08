@@ -137,7 +137,7 @@ import Testing
             $0.finishRawValue = ChatFinish.length.rawValue
         }
         model.select(conversation.id)
-        #expect(model.messages.last?.ranOutWhileThinking == true)
+        #expect(model.messages.last?.endedWithoutAnswer == true)
         #expect(model.canAnswerNow)
         _ = try Self.render(ChatView(model: model), name: "02d-chat-thinking-cut-off")
     }

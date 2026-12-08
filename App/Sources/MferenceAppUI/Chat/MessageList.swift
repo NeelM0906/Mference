@@ -147,8 +147,8 @@ struct MessageView: View {
             if !message.content.isEmpty {
                 MarkdownView(text: message.content, citations: message.citations)
             }
-            if message.ranOutWhileThinking {
-                ThinkingCutoffNotice(answerNow: onAnswerNow)
+            if message.endedWithoutAnswer {
+                ThinkingCutoffNotice(reachedLimit: message.finish == .length, answerNow: onAnswerNow)
             }
             if !message.citations.isEmpty, !message.isStreaming {
                 SourcesRow(citations: message.citations)
@@ -193,16 +193,18 @@ struct MessageView: View {
     private var finishNote: String? {
         switch message.finish {
         case .cancelled: "Stopped"
-        case .length: message.ranOutWhileThinking ? nil : "Cut off at the length limit"
+        case .length: message.endedWithoutAnswer ? nil : "Cut off at the length limit"
         case .failed: "Did not finish"
         default: nil
         }
     }
 }
 
-/// In place of an answer that reached the length limit while the model was
-/// still thinking: what happened, and "Answer now" on the last answer.
+/// In place of an answer that ended with no text (the model reached the
+/// length limit while thinking, or ended its turn after thinking): what
+/// happened, and "Answer now" on the last answer.
 struct ThinkingCutoffNotice: View {
+    let reachedLimit: Bool
     let answerNow: (() -> Void)?
 
     var body: some View {
@@ -210,7 +212,8 @@ struct ThinkingCutoffNotice: View {
             Image(systemName: "text.badge.xmark")
                 .foregroundStyle(MFColor.preview)
                 .accessibilityHidden(true)
-            Text("Ran out of room while thinking, before writing an answer.")
+            Text(reachedLimit ? "Ran out of room while thinking, before writing an answer."
+                 : "Finished thinking without writing an answer.")
                 .font(MFFont.callout)
                 .foregroundStyle(MFColor.secondary)
                 .fixedSize(horizontal: false, vertical: true)
