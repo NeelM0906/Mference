@@ -408,12 +408,34 @@ import Testing
         let decision = ["Ship the beta to the testers."]
         for detail in ["They decided to ship the beta to 40 testers.",
                        "They decided Amara will ship the beta to the testers.",
+                       "Amara will ship the beta to the testers.",
+                       "You will ship the beta to the testers.",
                        "They decided to ship the beta to the testers on Friday.",
                        "They decided to ship the beta to the testers on 14 March."] {
             let whatHappened = "The team went through the beta feedback. " + detail
             #expect(MeetingSummarizer.parse(meetingAnswer(whatHappened: whatHappened, decisions: decision),
                                             as: .meeting)?.overview == whatHappened, "\(detail)")
         }
+    }
+
+    /// A sentence that doubts, questions or reverses a decision says more
+    /// than the decision: it stays.
+    @Test func whatHappenedKeepsASentenceThatDiscussesADecision() {
+        let cases: [(String, String)] = [
+            ("They questioned the new vendor for printing.", "Use the new vendor for printing."),
+            ("They debated whether to ship the beta to the testers.", "Ship the beta to the testers."),
+            ("They decided not to ship the beta to the testers.", "Ship the beta to the testers."),
+        ]
+        for (sentence, decision) in cases {
+            let whatHappened = "The team went through the beta feedback. " + sentence
+            #expect(MeetingSummarizer.parse(meetingAnswer(whatHappened: whatHappened, decisions: [decision]),
+                                            as: .meeting)?.overview == whatHappened, "\(sentence)")
+        }
+        // Saying who decided adds nothing.
+        let restated = meetingAnswer(
+            whatHappened: "They went through the beta feedback. The team decided to ship the beta to the testers.",
+            decisions: ["Ship the beta to the testers."])
+        #expect(MeetingSummarizer.parse(restated, as: .meeting)?.overview == "They went through the beta feedback.")
     }
 
     /// A paragraph that is only the decisions again stays whole: an empty
