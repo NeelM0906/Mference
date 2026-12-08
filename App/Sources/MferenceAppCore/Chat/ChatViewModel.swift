@@ -643,7 +643,13 @@ public final class ChatViewModel {
               let cut = conversation.orderedMessages.last, cut.role == .assistant,
               let finish = cut.finish, finish == .length || finish == .stop
         else { return }
-        let carried = CarriedThinking(thinking: cut.reasoning ?? "", finish: finish,
+        // Tool rounds this answer already used (assistant turns that called
+        // tools since the question), so the round limit still holds.
+        let question = conversation.orderedMessages.last(where: { $0.role == .user })?.index ?? -1
+        let rounds = conversation.orderedMessages.filter {
+            $0.index > question && $0.role == .assistant && !$0.toolCalls.isEmpty
+        }.count
+        let carried = CarriedThinking(thinking: cut.reasoning ?? "", finish: finish, round: rounds,
                                       steps: cut.steps, citations: cut.citations)
         errorMessage = nil
         do {
@@ -669,10 +675,12 @@ public final class ChatViewModel {
     // MARK: Generation
 
     /// What an "Answer now" request starts from: the cut-off answer's
-    /// thinking, how it ended, and the steps and sources it showed.
+    /// thinking, how it ended, the tool rounds used, and the steps and
+    /// sources it showed.
     private struct CarriedThinking {
         var thinking: String
         var finish: ChatFinish
+        var round: Int
         var steps: [ChatStep]
         var citations: [ChatCitation]
     }
@@ -712,7 +720,7 @@ public final class ChatViewModel {
         var carried = carried
         var steps: [ChatStep] = carried?.steps ?? []
         var citations: [ChatCitation] = carried?.citations ?? []
-        var round = 0
+        var round = carried?.round ?? 0
         var content = ""
         var reasoning = ""
         // How the thinking ended without an answer, while the answer request
@@ -768,6 +776,9 @@ public final class ChatViewModel {
                 flushNow()
 
                 if offerTools, let toolbox, summary.finish == .toolCalls, !summary.toolCalls.isEmpty {
+                    // An answer request that called tools did act: a stop from
+                    // here on is an ordinary stop, not a cut-off answer.
+                    cutOff = nil
                     try store.append(to: conversation, role: .assistant, content: summary.content,
                                      reasoning: summary.reasoning, model: model, now: now()) {
                         $0.toolCalls = summary.toolCalls

@@ -667,6 +667,54 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(stored[1].toolCalls.map(\.id) == ["c1"])
     }
 
+    @Test func stoppingASearchTheAnswerRequestStartedIsStopped() async throws {
+        let call = ToolCall(id: "c1", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
+        let started = FakeEngineLatch()
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length),
+            .init(content: "", toolCalls: [call])])
+        let (chat, container) = try Self.viewModel(service, tools: HangingToolbox(started: started))
+        chat.setWebEnabled(true)
+        chat.draft = "Best desk deal?"
+        chat.send()
+        try await started.wait()
+        chat.stop()
+        await chat.waitUntilIdle()
+
+        // The answer request did act (it searched): this answer was stopped, not cut off.
+        let answer = try #require(chat.messages.last)
+        #expect(answer.finish == .cancelled)
+        #expect(!answer.endedWithoutAnswer)
+        #expect(!chat.canAnswerNow)
+        let stored = try Self.storedMessages(container)
+        #expect(stored.map(\.role) == [.user, .assistant, .tool, .assistant])
+        #expect(stored[2].toolCallID == "c1")
+        #expect(stored.last?.finish == .cancelled)
+    }
+
+    @Test func answerNowKeepsTheToolRoundsAlreadyUsed() async throws {
+        let call = ToolCall(id: "c1", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
+        let cut = ScriptedEngineService.Reply(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length)
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [call]), cut, cut, .init(content: "Done.")])
+        let (chat, _) = try Self.viewModel(service, tools: StubToolbox())
+        chat.maxToolRounds = 1
+        chat.setWebEnabled(true)
+        chat.draft = "Best desk deal?"
+        chat.send()
+        await chat.waitUntilIdle()
+        try #require(service.requests.count == 3)
+        // Round 1 was the last allowed: its requests offer no tools.
+        #expect(service.requests[1].options.tools.isEmpty)
+        #expect(chat.canAnswerNow)
+
+        chat.answerNow()
+        await chat.waitUntilIdle()
+        try #require(service.requests.count == 4)
+        #expect(service.requests[3].options.tools.isEmpty)
+        #expect(chat.messages.last?.content == "Done.")
+    }
+
     @Test func answerNowAfterASearchKeepsItsSources() async throws {
         let call = ToolCall(id: "c1", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
         let cut = ScriptedEngineService.Reply(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length)
