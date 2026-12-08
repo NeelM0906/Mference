@@ -393,8 +393,8 @@ import Testing
         h.note(id)?.recording?.summaryState = .pending
         h.summaries.resumePending()
         for _ in 0..<200 where h.engine.requests.isEmpty { await Task.yield() }
-        // While Quick runs, the store says failed: dying now leaves Retry, not a loop.
-        #expect(h.note(id)?.recording?.summaryState == .failed)
+        // While Quick runs, the store says writing: dying now leaves Retry, not a loop.
+        #expect(h.note(id)?.recording?.summaryState == .writing)
         #expect(h.summaries.resumePending().isEmpty)
         await h.summaries.waitUntilIdle()
         #expect(h.note(id)?.recording?.summaryState == .written)

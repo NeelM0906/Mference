@@ -263,10 +263,10 @@ public final class MeetingSummaries {
             return
         }
         statuses[noteID] = .writing(nil)
-        // Stored as failed until it succeeds: if the app dies while Quick
-        // runs, the next launch shows Retry instead of trying again by
-        // itself every launch (`resumePending()` only resumes pending).
-        record.summaryState = .failed
+        // Stored as writing until it ends: if the app dies while Quick runs,
+        // the next launch shows Retry instead of trying again by itself
+        // every launch (`resumePending()` only resumes pending).
+        record.summaryState = .writing
         try? context.save()
         let segments = record.segments
         let speakers = record.speakers

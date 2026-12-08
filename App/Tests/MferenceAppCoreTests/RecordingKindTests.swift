@@ -504,6 +504,34 @@ import Testing
         #expect(h.writer.actionItems(in: id).map(\.item.owner) == ["Priya"])
     }
 
+    /// While Quick writes, the store says writing, not failed: anything that
+    /// reads it (a badge, another view) sees no false failure.
+    @Test func theStoreSaysWritingWhileQuickWrites() async throws {
+        let h = try harness(replies: [.init(content: Self.meetingAnswer, delay: .milliseconds(25))])
+        let id = try fileNote(h, segments: Self.talk)
+        h.record(id)?.chosenKind = .meeting
+        try h.context.save()
+        h.summaries.summarize(id)
+        try await waitUntilWriting(h, id)
+        #expect(h.record(id)?.summaryState == .writing)
+        await h.summaries.waitUntilIdle()
+        #expect(h.record(id)?.summaryState == .written)
+    }
+
+    /// A summary still writing when the app quit shows Retry at launch and
+    /// is not started again by itself.
+    @Test func aSummaryInterruptedWhileWritingShowsRetry() async throws {
+        let h = try harness(replies: [.init(content: Self.meetingAnswer)])
+        let id = try fileNote(h, segments: Self.talk)
+        h.record(id)?.endedAt = Self.start
+        h.record(id)?.summaryState = .writing
+        try h.context.save()
+        #expect(h.summaries.status(for: id) == .failed(MeetingSummaryError.unreadableAnswer.message))
+        #expect(h.summaries.resumePending().isEmpty)
+        await h.summaries.waitUntilIdle()
+        #expect(h.engine.requests.isEmpty)
+    }
+
     /// A switch that fails, then a switch back that succeeds, writes new
     /// action items: they can be added to To-dos again.
     @Test func aSummaryWrittenAfterAFailedSwitchCanAddItsToDos() async throws {
