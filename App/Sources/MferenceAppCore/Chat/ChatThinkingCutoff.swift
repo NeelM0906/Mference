@@ -24,15 +24,20 @@ public enum ChatThinkingCutoff {
         return answer
     }
 
-    /// `turns` with the notes added to the last turn's text, for this one
-    /// request (never stored). The system turn is left as it is, so the
-    /// prompt prefix the first request cached still matches.
+    /// `turns` with the notes in a user turn at the end, for this one
+    /// request (never stored): added to the person's question when that is
+    /// the last turn, else a user turn of their own, so a tool result
+    /// reaches the model as the tool returned it. The system turn is left as
+    /// it is, so the prompt prefix the first request cached still matches.
     static func answerTurns(_ turns: [ChatTurn], thinking: String) -> [ChatTurn] {
         var turns = turns
-        guard let index = turns.indices.last else { return turns }
         let note = note(thinking: thinking)
-        let content = turns[index].content ?? ""
-        turns[index].content = content.isEmpty ? note : content + "\n\n" + note
+        if let index = turns.indices.last, turns[index].role == .user {
+            let content = turns[index].content ?? ""
+            turns[index].content = content.isEmpty ? note : content + "\n\n" + note
+        } else {
+            turns.append(ChatTurn(role: .user, content: note))
+        }
         return turns
     }
 

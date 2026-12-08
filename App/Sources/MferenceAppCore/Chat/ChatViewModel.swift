@@ -711,6 +711,9 @@ public final class ChatViewModel {
         var round = 0
         var content = ""
         var reasoning = ""
+        // The thinking reached the length cap and the answer request is under
+        // way: stopped or failed before any text, it stays a cut-off answer.
+        var thinkingCutOff = false
         // Calls the model made that have no tool result yet; a stop answers
         // them with "Stopped." so the history stays well formed.
         var unanswered: [ToolCall] = []
@@ -734,17 +737,20 @@ public final class ChatViewModel {
                 let options = GenerationOptions(tools: offerTools ? toolbox?.definitions ?? [] : [])
                 content = ""
                 reasoning = ""
+                thinkingCutOff = false
                 var summary: GenerationSummary
                 if let thinking = carried?.thinking {
                     // "Answer now": straight to the answer, from the cut-off thinking.
                     carried = nil
                     reasoning = thinking
+                    thinkingCutOff = true
                     summary = try await answerAfterThinking(model: model, turns: turns, options: options,
                                                             content: &content, reasoning: &reasoning)
                 } else {
                     summary = try await stream(model: model, turns: turns, options: options,
                                                content: &content, reasoning: &reasoning)
                     if ChatThinkingCutoff.ranOut(summary) {
+                        thinkingCutOff = true
                         let thinkingTokens = summary.completionTokens
                         summary = try await answerAfterThinking(model: model, turns: turns, options: options,
                                                                 content: &content, reasoning: &reasoning)
@@ -795,8 +801,10 @@ public final class ChatViewModel {
         } catch {
             let cancelled = error is CancellationError || Task.isCancelled
             answerUnanswered(unanswered, in: conversation, with: cancelled ? "Stopped." : "Failed.")
+            let noAnswerText = content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             savePartial(conversation: conversation, model: model, content: content, reasoning: reasoning,
-                        steps: steps, citations: citations, finish: cancelled ? .cancelled : .failed)
+                        steps: steps, citations: citations,
+                        finish: thinkingCutOff && noAnswerText ? .length : cancelled ? .cancelled : .failed)
             if !cancelled, selectedID == conversation.id {
                 errorMessage = Self.message(for: error)
                 canRetryAfterError = true
