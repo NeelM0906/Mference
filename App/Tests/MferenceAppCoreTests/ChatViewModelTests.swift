@@ -642,6 +642,51 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(stored.citations.map(\.number) == [1])
     }
 
+    @Test func aChatTooLongForTheAnswerRequestSaysSoWithoutAnswerNow() async throws {
+        // The context filled before the cap; the notes make the answer request too large.
+        let cut = ScriptedEngineService.Reply(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length)
+        let tooLarge = ScriptedEngineService.Reply(content: "", error: .requestTooLarge("Start a new chat."))
+        let service = ScriptedEngineService(replies: [cut, tooLarge])
+        let (chat, container) = try Self.viewModel(service)
+        chat.draft = "One more question"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        #expect(service.requests.count == 2)
+        #expect(chat.errorMessage?.contains("too long") == true)
+        let answer = try #require(chat.messages.last)
+        #expect(answer.finish == .failed)
+        #expect(!answer.endedWithoutAnswer)
+        #expect(!chat.canAnswerNow)
+        #expect(try Self.storedMessages(container).last?.finish == .failed)
+    }
+
+    @Test func stoppingAnswerNowWithNoThinkingKeepsTheCutOffAnswer() async throws {
+        // A cut-off answer with no text and no thinking at all (the cap ran out inside a tool-call block).
+        let empty = ScriptedEngineService.Reply(content: "", finish: .length)
+        let slow = ScriptedEngineService.Reply(content: "Never shown", delay: .seconds(30))
+        let service = ScriptedEngineService(replies: [empty, empty, slow])
+        let (chat, container) = try Self.viewModel(service)
+        chat.draft = "Question"
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(chat.canAnswerNow)
+
+        chat.answerNow()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while service.requests.count < 3, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(service.requests.count == 3)
+        chat.stop()
+        await chat.waitUntilIdle()
+
+        #expect(chat.messages.count == 2)
+        #expect(chat.messages.last?.endedWithoutAnswer == true)
+        #expect(chat.canAnswerNow)
+        #expect(try Self.storedMessages(container).last?.finish == .length)
+    }
+
     @Test func stoppingTheAnswerRequestKeepsAnswerNow() async throws {
         let cut = ScriptedEngineService.Reply(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length)
         // The answer request is recorded as soon as it starts; its first update waits 30 s.

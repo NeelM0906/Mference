@@ -809,11 +809,13 @@ public final class ChatViewModel {
         } catch {
             let cancelled = error is CancellationError || Task.isCancelled
             answerUnanswered(unanswered, in: conversation, with: cancelled ? "Stopped." : "Failed.")
-            let noAnswerText = content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            // An answer request the chat is too long for would fail again:
+            // that answer is failed (the error says why), with no "Answer now".
+            let tooLong = if case EngineServiceError.requestTooLarge = error { true } else { false }
+            let keepsCutOff = !tooLong && content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             savePartial(conversation: conversation, model: model, content: content, reasoning: reasoning,
                         steps: steps, citations: citations,
-                        finish: noAnswerText ? cutOff ?? (cancelled ? .cancelled : .failed)
-                            : cancelled ? .cancelled : .failed)
+                        finish: (keepsCutOff ? cutOff : nil) ?? (cancelled ? .cancelled : .failed))
             if !cancelled, selectedID == conversation.id {
                 errorMessage = Self.message(for: error)
                 canRetryAfterError = true
@@ -876,7 +878,9 @@ public final class ChatViewModel {
     private func savePartial(conversation: Conversation, model: AppModel, content: String, reasoning: String,
                              steps: [ChatStep], citations: [ChatCitation], finish: ChatFinish) {
         flushNow()
-        guard !content.isEmpty || !reasoning.isEmpty || !steps.isEmpty else { return }
+        // A cut-off answer is saved even when empty, so "Answer now" stays.
+        guard !content.isEmpty || !reasoning.isEmpty || !steps.isEmpty || finish == .length || finish == .stop
+        else { return }
         guard let saved = try? store.append(to: conversation, role: .assistant, content: content,
                                             reasoning: reasoning, model: model, now: now(), configure: {
                                                 $0.steps = steps

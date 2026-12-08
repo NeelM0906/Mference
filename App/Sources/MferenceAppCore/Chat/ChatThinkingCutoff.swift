@@ -30,7 +30,9 @@ public enum ChatThinkingCutoff {
     /// request (never stored): added to the person's question when that is
     /// the last turn, else a user turn of their own, so a tool result
     /// reaches the model as the tool returned it. The system turn is left as
-    /// it is, so the prompt prefix the first request cached still matches.
+    /// it is, so without tools the prompt prefix the first request cached
+    /// still matches; when tools were offered, their template block goes
+    /// with them and the prompt is read again.
     static func answerTurns(_ turns: [ChatTurn], thinking: String) -> [ChatTurn] {
         var turns = turns
         let note = note(thinking: thinking)
