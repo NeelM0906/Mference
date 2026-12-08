@@ -587,9 +587,11 @@ public enum TranscriptionState: String, Sendable, Hashable, Codable, CaseIterabl
     case none, queued, running, live, done, failed
 }
 
-/// Where a recording's summary stands (spec 4.5, 6.5).
+/// Where a recording's summary stands (spec 4.5, 6.5). `writing` is stored
+/// while Quick writes it (added with V4): found at launch, the app quit
+/// mid-write, so it shows Retry and is not resumed by itself.
 public enum RecordingSummaryState: String, Sendable, Hashable, Codable, CaseIterable {
-    case none, pending, written, failed
+    case none, pending, written, failed, writing
 }
 
 public typealias Conversation = MferenceSchemaV3.Conversation

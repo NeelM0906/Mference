@@ -82,6 +82,13 @@ switch on those notes asks first. A store migrated to V4
 cannot be opened by an app built on V3 (0.2.4 and earlier), so this ships in
 a batched update. Test: `SchemaV4MigrationTests`.
 
+`RecordingSummaryState` (stored as its raw value in
+`NoteRecording.summaryStateRawValue`) gains `writing`, stored while Quick
+writes a summary, instead of `failed`. Found at launch it means the app quit
+mid-write: it shows Retry and is never resumed by itself. A raw value a build
+doesn't know reads as `none`. No new field and no migration stage. Test:
+`SchemaTests/unknownKindsReadAsPlainNotes`.
+
 ## Speech: call audio heard (N2, 2026-11-20)
 
 macOS can't report whether call audio (the Core Audio process tap) was

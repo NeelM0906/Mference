@@ -87,7 +87,8 @@ public final class MeetingSummaries {
         guard let record = fetchNote(noteID)?.recording else { return .none }
         switch record.summaryState {
         case .written: return .written
-        case .failed: return .failed(MeetingSummaryError.unreadableAnswer.message)
+        // Writing with nothing running here: the app quit while it ran.
+        case .failed, .writing: return .failed(MeetingSummaryError.unreadableAnswer.message)
         case .pending:
             // Asked for while the file still transcribes: it runs when the
             // transcript is in. Otherwise the app quit while it ran: Retry.
