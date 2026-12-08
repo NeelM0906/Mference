@@ -3,19 +3,24 @@ import Foundation
 /// A model being read into memory, as the chat shows it (issue #9): which
 /// model, its size, and how long it should take. The engine reports only
 /// that a load runs, so the time left is an estimate: the last load of the
-/// same model on this Mac, else one from its size.
+/// same model on this Mac. A first load moves the bar by the model's size
+/// but gives no time figure (a guess from size was off by 4x).
 public struct ModelLoadProgress: Sendable, Hashable {
     public let model: AppModel
     /// Size on disk; 0 when unknown.
     public let sizeBytes: UInt64
     public let startedAt: Date
     public let expectedSeconds: Double
+    /// `expectedSeconds` is a load measured on this Mac, not a guess from size.
+    public let isMeasured: Bool
 
-    public init(model: AppModel, sizeBytes: UInt64, startedAt: Date, expectedSeconds: Double) {
+    public init(model: AppModel, sizeBytes: UInt64, startedAt: Date, expectedSeconds: Double,
+                isMeasured: Bool = true) {
         self.model = model
         self.sizeBytes = sizeBytes
         self.startedAt = startedAt
         self.expectedSeconds = max(expectedSeconds, 1)
+        self.isMeasured = isMeasured
     }
 
     /// How far along the bar is: elapsed over expected, held below full
@@ -25,8 +30,10 @@ public struct ModelLoadProgress: Sendable, Hashable {
     }
 
     /// "about 30 s left", "about 2 min left", "almost ready", or "taking
-    /// longer than usual" once well past the estimate.
+    /// longer than usual" once well past the estimate; "first load on this
+    /// Mac" when there is no measured load to go by.
     public func timeLeft(at now: Date) -> String {
+        guard isMeasured else { return "first load on this Mac" }
         let elapsed = now.timeIntervalSince(startedAt)
         let left = expectedSeconds - elapsed
         if left < -Self.lateAfterSeconds { return "taking longer than usual" }
@@ -123,9 +130,10 @@ extension ChatViewModel {
         if status.phase == .loading, let target = status.targetModel {
             guard loadProgress?.model != target else { return }
             let size = option(for: target)?.sizeBytes ?? 0
-            let expected = loadTimes?.loadSeconds(for: target) ?? ModelLoadProgress.estimatedSeconds(sizeBytes: size)
+            let measured = loadTimes?.loadSeconds(for: target)
+            let expected = measured ?? ModelLoadProgress.estimatedSeconds(sizeBytes: size)
             loadProgress = ModelLoadProgress(model: target, sizeBytes: size, startedAt: now(),
-                                             expectedSeconds: expected)
+                                             expectedSeconds: expected, isMeasured: measured != nil)
         } else if let progress = loadProgress {
             if status.phase == .ready, status.residentModel == progress.model {
                 loadTimes?.recordLoadSeconds(now().timeIntervalSince(progress.startedAt), for: progress.model)

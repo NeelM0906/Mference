@@ -180,6 +180,30 @@ import Testing
         chat.stopObserving()
     }
 
+    /// Model check 2026-12-08: after a relaunch, Find was on but its index
+    /// opened after the chat screen; Files stayed off in the first new chat.
+    /// The real Find service, not a double: its index must be observable.
+    @Test func filesComeOnWhenTheRealFindOpensAfterLaunch() async throws {
+        let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.filesInNewChats: true]))
+        let folder = try FindTempFolder()
+        let findSettings = FindSettings(store: InMemorySettingsStore())
+        findSettings.learnOnlyOnPower = false
+        findSettings.roots = [folder.url]
+        findSettings.enabled = true
+        let find = FindService.preview(settings: findSettings)
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container),
+                                 files: find, defaultModel: { settings.defaultModel }, newChatDefaults: settings)
+        chat.start()
+        #expect(!chat.filesEnabled, "Find has not opened its index yet")
+        await find.start()
+        #expect(find.filesUnavailableReason == nil)
+        for _ in 0..<500 where !chat.filesEnabled { await Task.yield() }
+        #expect(chat.filesEnabled, "the saved choice applies once Find is open")
+        chat.stopObserving()
+        await find.turnOff()
+    }
+
     /// Review R3-7: a new chat moved off a model it cannot use takes the
     /// Files choice again for the model it lands on.
     @Test func filesFollowTheFallbackModel() async throws {

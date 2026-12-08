@@ -37,6 +37,40 @@ import Testing
         #expect(ModelLoadProgress.estimatedSeconds(sizeBytes: 0) > 0)
     }
 
+    /// Model check 2026-12-08: a first-ever Qwen 4 load said "about 90 s
+    /// left" from its size and took 21.6 s. A model never loaded on this Mac
+    /// gives no figure; the size only moves the bar.
+    @Test func aFirstLoadGivesNoTimeFigure() async throws {
+        let first = ModelLoadProgress(model: .qwen4, sizeBytes: 15_000_000_000, startedAt: Self.start,
+                                      expectedSeconds: 90, isMeasured: false)
+        #expect(first.timeLeft(at: Self.start) == "first load on this Mac")
+        #expect(first.timeLeft(at: Self.start + 200) == "first load on this Mac", "never late against a guess")
+        #expect(first.fraction(at: Self.start + 45) > 0)
+
+        let settings = AppSettings(store: InMemorySettingsStore())
+        let service = ScriptedEngineService(options: AppModel.engineModels.map {
+            ModelOption(model: $0, availability: .ready, sizeBytes: 15_000_000_000)
+        })
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: try AppModelContainer.inMemory()),
+                                 newChatDefaults: settings, loadTimes: settings)
+        chat.start()
+        for _ in 0..<500 where chat.option(for: .qwen4)?.sizeBytes != 15_000_000_000 { await Task.yield() }
+        chat.selectModel(.qwen4)
+        service.setStatus(EngineServiceStatus(phase: .loading, targetModel: .qwen4))
+        for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
+        let load = try #require(chat.visibleLoad)
+        #expect(!load.isMeasured)
+        #expect(load.timeLeft(at: load.startedAt) == "first load on this Mac")
+        service.setStatus(EngineServiceStatus(phase: .ready, residentModel: .qwen4))
+        for _ in 0..<500 where chat.visibleLoad != nil { await Task.yield() }
+
+        service.setStatus(EngineServiceStatus(phase: .loading, targetModel: .qwen4))
+        for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
+        let second = try #require(chat.visibleLoad)
+        #expect(second.isMeasured, "the second load has the first one's time")
+        chat.stopObserving()
+    }
+
     @Test func loadTimesAreMeasuredAndSaved() {
         let store = InMemorySettingsStore()
         let settings = AppSettings(store: store)

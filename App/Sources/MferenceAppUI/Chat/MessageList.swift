@@ -36,6 +36,10 @@ struct MessageList: View {
                 .padding(.vertical, MFSpacing.xl)
                 .frame(maxWidth: .infinity)
             }
+            // The load card and notices above the composer shrink the list:
+            // keep its bottom in view so the last answer's actions row
+            // stays above them (model check 2026-12-08).
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .onChange(of: model.messages.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             .onChange(of: model.visibleStreaming?.content.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
         }
