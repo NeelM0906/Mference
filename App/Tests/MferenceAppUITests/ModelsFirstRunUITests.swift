@@ -19,18 +19,41 @@ import Testing
     }
 
     @Test func theLoadCardNamesTheModelAndSize() {
-        let load = ModelLoadProgress(model: .qwen4, sizeBytes: 15_000_000_000, startedAt: .now, expectedSeconds: 45)
+        let load = ModelLoadProgress(model: .qwen4, sizeBytes: 15_000_000_000, startedAt: .now, expectedSeconds: 45, isMeasured: true)
         let title = ModelLoadCard.title(load)
         #expect(title.hasPrefix("Loading Qwen 4 · "))
-        let unsized = ModelLoadProgress(model: .bonsai27b, sizeBytes: 0, startedAt: .now, expectedSeconds: 40)
+        let unsized = ModelLoadProgress(model: .bonsai27b, sizeBytes: 0, startedAt: .now, expectedSeconds: 40, isMeasured: true)
         #expect(ModelLoadCard.title(unsized) == "Loading \(AppModel.bonsai27b.shortName)")
         #expect(ModelLoadCard.detail(waiting: true).contains("sends as soon as it is ready"))
         #expect(ModelLoadCard.detail(waiting: false).contains("You can write now"))
     }
 
+    /// Model check 2026-12-08: the load card covered the last answer's
+    /// Copy/Regenerate row. Review R7-1: anchoring every size change to the
+    /// bottom moved what a person scrolled up to read. So the list follows
+    /// its bottom only when something appears above the composer, and only
+    /// if it was at the bottom already.
+    @Test func theListFollowsItsBottomOnlyWhenItWasThere() async throws {
+        #expect(MessageList.isAtBottom(offsetY: 600, visibleHeight: 400, contentHeight: 1000))
+        #expect(MessageList.isAtBottom(offsetY: 590, visibleHeight: 400, contentHeight: 1000), "a few points short counts")
+        #expect(!MessageList.isAtBottom(offsetY: 200, visibleHeight: 400, contentHeight: 1000), "scrolled up to read")
+        #expect(MessageList.isAtBottom(offsetY: 0, visibleHeight: 400, contentHeight: 300), "content shorter than the view")
+        let service = ScriptedEngineService()
+        let chat = ChatViewModel(service: service,
+                                 store: ConversationStore(container: try AppModelContainer.inMemory()))
+        chat.start()
+        let none = MessageList.aboveComposer(chat)
+        service.setStatus(EngineServiceStatus(phase: .loading, targetModel: chat.model))
+        for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
+        #expect(chat.visibleLoad != nil)
+        #expect(MessageList.aboveComposer(chat) != none, "the load card appearing is a change the list follows")
+        service.setStatus(EngineServiceStatus(phase: .ready, residentModel: chat.model))
+        chat.stopObserving()
+    }
+
     @Test(arguments: [ColorScheme.light, .dark])
     func theLoadCardRenders(colorScheme: ColorScheme) throws {
-        let load = ModelLoadProgress(model: .qwen4, sizeBytes: 15_000_000_000, startedAt: .now, expectedSeconds: 45)
+        let load = ModelLoadProgress(model: .qwen4, sizeBytes: 15_000_000_000, startedAt: .now, expectedSeconds: 45, isMeasured: true)
         let chat = ChatViewModel(service: ScriptedEngineService(),
                                  store: ConversationStore(container: try AppModelContainer.inMemory()))
         try Snapshot.render(ModelLoadCard(model: chat, load: load).padding(MFSpacing.l),

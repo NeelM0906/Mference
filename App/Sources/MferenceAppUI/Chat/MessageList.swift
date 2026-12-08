@@ -9,6 +9,8 @@ struct MessageList: View {
     let stepsExpanded: Bool
 
     private static let bottomID = "chat-bottom"
+    /// Whether the list showed its end, as last scrolled.
+    @State private var atBottom = true
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -36,13 +38,43 @@ struct MessageList: View {
                 .padding(.vertical, MFSpacing.xl)
                 .frame(maxWidth: .infinity)
             }
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                Self.isAtBottom(offsetY: geometry.visibleRect.minY, visibleHeight: geometry.visibleRect.height,
+                                contentHeight: geometry.contentSize.height)
+            } action: { _, isAtBottom in
+                atBottom = isAtBottom
+            }
             // The load card and notices above the composer shrink the list:
-            // keep its bottom in view so the last answer's actions row
-            // stays above them (model check 2026-12-08).
-            .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            // a list that showed its end keeps showing it, so the last
+            // answer's actions row stays above them (model check
+            // 2026-12-08). A list scrolled up to read stays where it is.
+            .onChange(of: Self.aboveComposer(model)) {
+                guard atBottom else { return }
+                Task { @MainActor in proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            }
             .onChange(of: model.messages.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             .onChange(of: model.visibleStreaming?.content.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
         }
+    }
+
+    /// The end of the content is in view, within a few points.
+    static func isAtBottom(offsetY: Double, visibleHeight: Double, contentHeight: Double) -> Bool {
+        offsetY + visibleHeight >= contentHeight - 24
+    }
+
+    /// What sits above the composer and changes the list's height: the load
+    /// card (and its detail line) and the chat's notices.
+    struct AboveComposer: Equatable {
+        var load: AppModel?
+        var waiting: Bool
+        var behind: AppModel?
+        var note: String?
+        var trimmed: Bool
+    }
+
+    static func aboveComposer(_ model: ChatViewModel) -> AboveComposer {
+        AboveComposer(load: model.visibleLoad?.model, waiting: model.isWaitingForLoad,
+                      behind: model.modelWaitingBehindLoad, note: model.modelNote, trimmed: model.historyTrimmed)
     }
 
     private var lastAnswerID: UUID? {

@@ -18,7 +18,7 @@ import Testing
 
     @Test func theEstimateCountsDownAndNeverClaimsToBeDone() {
         let load = ModelLoadProgress(model: .qwen4, sizeBytes: 15_000_000_000, startedAt: Self.start,
-                                     expectedSeconds: 45)
+                                     expectedSeconds: 45, isMeasured: true)
         #expect(load.fraction(at: Self.start) == 0)
         #expect(load.timeLeft(at: Self.start) == "about 45 s left")
         #expect(abs(load.fraction(at: Self.start + 22.5) - 0.5) < 0.001)
@@ -26,7 +26,8 @@ import Testing
         #expect(load.timeLeft(at: Self.start + 43) == "almost ready")
         #expect(load.fraction(at: Self.start + 90) < 1, "the bar fills only when the model is loaded")
         #expect(load.timeLeft(at: Self.start + 90) == "taking longer than usual")
-        let slow = ModelLoadProgress(model: .deep, sizeBytes: 0, startedAt: Self.start, expectedSeconds: 130)
+        let slow = ModelLoadProgress(model: .deep, sizeBytes: 0, startedAt: Self.start, expectedSeconds: 130,
+                                     isMeasured: true)
         #expect(slow.timeLeft(at: Self.start) == "about 2 min left")
     }
 
@@ -43,8 +44,8 @@ import Testing
     @Test func aFirstLoadGivesNoTimeFigure() async throws {
         let first = ModelLoadProgress(model: .qwen4, sizeBytes: 15_000_000_000, startedAt: Self.start,
                                       expectedSeconds: 90, isMeasured: false)
-        #expect(first.timeLeft(at: Self.start) == "first load on this Mac")
-        #expect(first.timeLeft(at: Self.start + 200) == "first load on this Mac", "never late against a guess")
+        #expect(first.timeLeft(at: Self.start) == "no time estimate yet")
+        #expect(first.timeLeft(at: Self.start + 200) == "no time estimate yet", "never late against a guess")
         #expect(first.fraction(at: Self.start + 45) > 0)
 
         let settings = AppSettings(store: InMemorySettingsStore())
@@ -60,7 +61,7 @@ import Testing
         for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
         let load = try #require(chat.visibleLoad)
         #expect(!load.isMeasured)
-        #expect(load.timeLeft(at: load.startedAt) == "first load on this Mac")
+        #expect(load.timeLeft(at: load.startedAt) == "no time estimate yet")
         service.setStatus(EngineServiceStatus(phase: .ready, residentModel: .qwen4))
         for _ in 0..<500 where chat.visibleLoad != nil { await Task.yield() }
 
@@ -68,6 +69,7 @@ import Testing
         for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
         let second = try #require(chat.visibleLoad)
         #expect(second.isMeasured, "the second load has the first one's time")
+        service.setStatus(EngineServiceStatus(phase: .ready, residentModel: .qwen4))
         chat.stopObserving()
     }
 

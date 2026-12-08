@@ -15,7 +15,7 @@ public struct ModelLoadProgress: Sendable, Hashable {
     public let isMeasured: Bool
 
     public init(model: AppModel, sizeBytes: UInt64, startedAt: Date, expectedSeconds: Double,
-                isMeasured: Bool = true) {
+                isMeasured: Bool) {
         self.model = model
         self.sizeBytes = sizeBytes
         self.startedAt = startedAt
@@ -30,10 +30,11 @@ public struct ModelLoadProgress: Sendable, Hashable {
     }
 
     /// "about 30 s left", "about 2 min left", "almost ready", or "taking
-    /// longer than usual" once well past the estimate; "first load on this
-    /// Mac" when there is no measured load to go by.
+    /// longer than usual" once well past the estimate; "no time estimate
+    /// yet" when there is no measured load to go by (a first load, or the
+    /// first since an update that did not time loads).
     public func timeLeft(at now: Date) -> String {
-        guard isMeasured else { return "first load on this Mac" }
+        guard isMeasured else { return "no time estimate yet" }
         let elapsed = now.timeIntervalSince(startedAt)
         let left = expectedSeconds - elapsed
         if left < -Self.lateAfterSeconds { return "taking longer than usual" }
