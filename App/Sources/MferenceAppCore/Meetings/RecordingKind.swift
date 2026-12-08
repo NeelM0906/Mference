@@ -133,35 +133,61 @@ public enum RecordingKindDetector {
         return quarters.count >= conversationQuarters
     }
 
-    /// When the cues of a conversation are heard: a short reply on its own
-    /// ("Yeah.", "Makes sense."), an answer right after a question ("Is that
-    /// enough?" "No, …"), or a question to the group ("Should we …?").
+    /// When the cues of a conversation are heard: a short agreeing reply on
+    /// its own ("Yeah.", "Makes sense."), an answer right after a question
+    /// ("Is that enough?" "No, …"), or a question to the group about what to
+    /// do ("Should we …?"). A speaker's own "Okay." or "Right?" between
+    /// points counts only as the reply to a question just asked.
     static func conversationTimes(_ segments: [TranscriptSegment]) -> [TimeInterval] {
         let ordered = segments.sorted { $0.start < $1.start }
         var times: [TimeInterval] = []
         for (index, segment) in ordered.enumerated() {
             let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let isQuestion = text.hasSuffix("?")
-            let answers = index > 0 && ordered[index - 1].text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
-                && matches(answerLead, text)
-            if isReply(text) || answers || (isQuestion && matches(groupQuestion, text)) {
+            let followsQuestion = index > 0
+                && ordered[index - 1].text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+            let replies = !isQuestion && (isAgreement(text) || (followsQuestion && isReply(text)))
+            let answers = followsQuestion && matches(answerLead, text)
+            if replies || answers || (isQuestion && matches(groupQuestion, text)) {
                 times.append(segment.start)
             }
         }
         return times
     }
 
-    /// One to three words, all of them a short reply.
+    /// One to three words, all of them a short reply ("Okay.", "Great.").
     static func isReply(_ text: String) -> Bool {
-        let words = text.lowercased().split { !$0.isLetter && $0 != "-" && $0 != "'" }.map(String.init)
-        return (1...3).contains(words.count) && words.allSatisfy(replyWords.contains)
+        let tokens = words(text)
+        return (1...3).contains(tokens.count)
+            && withoutPhrases(tokens).allSatisfy { replyWords.contains($0) || agreementWords.contains($0) }
     }
 
-    private static let replyWords: Set<String> = [
-        "yeah", "yes", "yep", "yup", "okay", "ok", "right", "sure", "exactly", "mhm", "mm-hmm", "uh-huh", "got", "it",
-        "sounds", "good", "makes", "sense", "agreed", "true", "fair", "enough", "cool", "great", "perfect", "totally",
-        "absolutely", "no", "nope", "alright", "oh",
+    /// One to three words of agreement or answer ("Yeah.", "Makes sense.",
+    /// "No."), which a speaker does not say to themselves between points.
+    static func isAgreement(_ text: String) -> Bool {
+        let tokens = words(text)
+        return (1...3).contains(tokens.count) && withoutPhrases(tokens).allSatisfy(agreementWords.contains)
+    }
+
+    private static func words(_ text: String) -> [String] {
+        text.lowercased().split { !$0.isLetter && $0 != "-" && $0 != "'" }.map(String.init)
+    }
+
+    /// The words left once the agreeing phrases ("makes sense") are taken out.
+    private static func withoutPhrases(_ words: [String]) -> [String] {
+        var rest = " " + words.joined(separator: " ") + " "
+        for phrase in agreementPhrases { rest = rest.replacingOccurrences(of: " \(phrase) ", with: " ") }
+        return rest.split(separator: " ").map(String.init)
+    }
+
+    private static let agreementWords: Set<String> = [
+        "yeah", "yes", "yep", "yup", "sure", "exactly", "mhm", "mm-hmm", "uh-huh", "agreed", "true", "totally",
+        "absolutely", "no", "nope",
     ]
+    private static let agreementPhrases = ["got it", "sounds good", "makes sense", "fair enough"]
+
+    /// Words a speaker also says to themselves between points.
+    private static let replyWords: Set<String> = ["okay", "ok", "right", "cool", "great", "good", "perfect", "alright", "oh"]
 
     private static func matches(_ pattern: NSRegularExpression, _ text: String) -> Bool {
         pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
@@ -173,10 +199,10 @@ public enum RecordingKindDetector {
         pattern: "^(?:yes|yeah|yep|no|nope|sure|i think|i guess|i'd say|maybe|probably|not yet|i can|i'll|i will|we can|we could|honestly|definitely|absolutely)\\b",
         options: [.caseInsensitive])
 
-    /// A question to the group at the start of a sentence ("Should we …?",
-    /// "Do we …?"); "what can we do?" is a speaker's own question.
+    /// A question to the group about what to do, at the start of a sentence
+    /// ("Should we …?"); "Can we simplify this?" is a speaker's own question.
     private static let groupQuestion = try! NSRegularExpression(
-        pattern: "(?:^|[.!?]\\s+)(?:so,? |okay,? |and |but )?(?:should|shall|do|can|could|are) we\\b",
+        pattern: "(?:^|[.!?]\\s+)(?:so,? |okay,? |and |but )?(?:should|shall) we\\b",
         options: [.caseInsensitive])
 
     /// Voices with at least `speakerShare` of the speaking time.

@@ -313,6 +313,61 @@ import Testing
         #expect(RecordingKindDetector.detect(Self.talkWithQuestionsAtTheEnd).kind == .talk)
     }
 
+    /// Questions answered one after another, but only in the last quarter:
+    /// enough of them to pass the rate, so it is the spread that keeps the
+    /// talk a talk.
+    @Test func aTalkWithManyQuestionsAtTheEndIsATalk() {
+        let body = Array(Self.talkWithQuestionsAtTheEnd.prefix(30))
+        let pairs = (1...12).flatMap { number in
+            ["Could the models ever see a month ahead, question \(number)?",
+             "No, not with the chaos in the air, but the averages help."]
+        }
+        let questions = Self.transcript(pairs, speakers: [SpeakerInfo.othersID], duration: 10 * 60).map {
+            TranscriptSegment(track: $0.track, start: $0.start + 30 * 60, end: $0.end + 30 * 60,
+                              speakerID: $0.speakerID, text: $0.text, isFinal: true)
+        }
+        let talk = body + questions
+        let duration: TimeInterval = 40 * 60
+        // The rate alone would call it a conversation ...
+        #expect(Double(RecordingKindDetector.conversationTimes(talk).count) / (duration / 60)
+            >= RecordingKindDetector.conversationPerMinute)
+        // ... the quarters do not.
+        #expect(!RecordingKindDetector.isConversation(talk, duration: duration))
+        #expect(RecordingKindDetector.detect(talk).kind == .talk)
+    }
+
+    /// A lecturer's own "Okay." and "Right?" between points, and questions
+    /// they answer themselves ("Can we simplify this?"), are not a
+    /// conversation.
+    @Test func aLecturersOwnOkaysDoNotMakeAMeeting() {
+        let points = [
+            "Welcome back, in this course we have been building up to energy in cells.",
+            "Today is about how a plant turns light into sugar.",
+            "The leaf takes in carbon dioxide through small openings.",
+            "Water comes up from the roots through the stem.",
+            "Light hits the green pigment and frees electrons.",
+            "Those electrons drive a chain of small reactions.",
+            "Can we simplify this? We can, with one equation.",
+            "Six carbon dioxide and six water give one sugar and six oxygen.",
+            "Can you see why the oxygen is a by-product?",
+            "It comes from the water, not from the carbon dioxide.",
+            "That surprised the people who first measured it.",
+            "The sugar is then stored or burned for energy.",
+            "At night the plant keeps burning sugar, but makes none.",
+            "This is the part most people get wrong on the exam.",
+            "Plants breathe all the time, they only make sugar in light.",
+            "Shade plants make the most of very little light.",
+            "Desert plants open their pores at night to save water.",
+            "Both are variations on the same chain of reactions.",
+            "Read the next chapter before Thursday.",
+            "That is all for today.",
+        ]
+        let fillers = ["Okay.", "Right?", "Alright."]
+        let lines = points.enumerated().flatMap { index, point in [point, fillers[index % fillers.count]] }
+        let lecture = Self.transcript(lines, speakers: [SpeakerInfo.othersID], duration: 50 * 60)
+        #expect(RecordingKindDetector.detect(lecture).kind == .lecture)
+    }
+
     /// "For example", "assignment" and "definition" are everyday words: on
     /// their own they do not make a talk a lecture.
     @Test func everydayTeachingWordsAloneDoNotMakeALecture() {
