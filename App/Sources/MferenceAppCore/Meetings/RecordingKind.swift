@@ -34,9 +34,11 @@ public struct RecordingKindDetection: Sendable, Hashable {
 }
 
 /// Detects a recording's kind from cheap signals in its transcript: how many
-/// voices really speak (by speaking time), how long it is, and whether it
-/// has meeting language (decisions, asks, owners, dates) or teaching
-/// language. No model runs; a wrong guess is one click on the switcher.
+/// voices really speak (by speaking time), how long it is, whether it has
+/// meeting language (decisions, asks, owners, dates) or teaching language,
+/// and whether people talk back and forth all through it (the speaker pass
+/// can merge every voice of a meeting into one). No model runs; a wrong
+/// guess is one click on the switcher.
 public enum RecordingKindDetector {
     /// Up to this long, one voice is a memo.
     static let memoLength: TimeInterval = 60
@@ -53,6 +55,19 @@ public enum RecordingKindDetector {
     static let singleVoiceMeetingMinutes = 2.0
     /// Teaching phrases that make a one-voice recording a lecture.
     static let lectureHits = 3
+    /// Back-and-forth (short replies, questions answered, "should we") that
+    /// makes a one-voice recording a meeting: at least `conversationHits`,
+    /// at least `conversationPerMinute` on average, and in at least
+    /// `conversationQuarters` of the recording's four quarters of time, so
+    /// a talk's questions from the audience at the end do not count. People
+    /// deciding things together answer each other several times a minute;
+    /// one cue every four minutes, spread through the recording, is a floor
+    /// a monologue rarely reaches.
+    static let conversationHits = 3
+    static let conversationPerMinute = 0.25
+    static let conversationQuarters = 3
+    /// Shorter recordings are left to the other signals.
+    static let conversationMinimumLength: TimeInterval = 2 * 60
 
     public static func detect(_ segments: [TranscriptSegment], recordedAsMeeting: Bool = false) -> RecordingKindDetection {
         let spoken = segments.filter { $0.isFinal && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -62,7 +77,9 @@ public enum RecordingKindDetector {
         let text = spoken.map(\.text).joined(separator: " ")
         let meeting = hits(meetingPatterns, in: text)
         let decisions = hits(decisionPatterns, in: text)
-        let teaching = hits(teachingPatterns, in: text)
+        // Everyday words a lecture also uses count only beside clear teaching words.
+        let strongTeaching = hits(teachingPatterns, in: text)
+        let teaching = strongTeaching > 0 ? strongTeaching + hits(everydayTeachingPatterns, in: text) : 0
         let reminders = hits(memoPatterns, in: text)
 
         if speakers >= 2 {
@@ -81,10 +98,18 @@ public enum RecordingKindDetector {
             }
             return RecordingKindDetection(kind: .meeting, reason: "Recorded as a meeting")
         }
+        // Plenty of teaching and nobody deciding or asking: a lecture, even
+        // with questions from the room.
+        if teaching >= lectureHits * 2, decisions == 0, meeting == 0 {
+            return RecordingKindDetection(kind: .lecture, reason: "One speaker, teaching")
+        }
         let needed = max(singleVoiceMeetingHits, Int((duration / 60 / singleVoiceMeetingMinutes).rounded(.up)))
         if meeting + decisions >= needed {
             return RecordingKindDetection(kind: .meeting, reason: decisions > 0 ? "Decisions and tasks heard"
                                                                                 : "Tasks and asks heard")
+        }
+        if isConversation(spoken, duration: duration) {
+            return RecordingKindDetection(kind: .meeting, reason: "A conversation heard")
         }
         if duration <= memoLength || (duration <= memoWithTasksLength && reminders > 0) {
             return RecordingKindDetection(kind: .memo, reason: reminders + meeting > 0 ? "Short, one speaker, tasks heard"
@@ -96,6 +121,63 @@ public enum RecordingKindDetector {
         return RecordingKindDetection(kind: .talk, reason: meeting > 0 ? "One speaker, few tasks heard"
                                                                        : "One speaker, no tasks heard")
     }
+
+    /// Whether people talk back and forth all through the recording, by the
+    /// cues a merged voice still shows (`conversationTimes`).
+    static func isConversation(_ segments: [TranscriptSegment], duration: TimeInterval) -> Bool {
+        guard duration >= conversationMinimumLength, let start = segments.map(\.start).min() else { return false }
+        let times = conversationTimes(segments)
+        guard times.count >= conversationHits, Double(times.count) / (duration / 60) >= conversationPerMinute
+        else { return false }
+        let quarters = Set(times.map { min(3, Int(($0 - start) / (duration / 4))) })
+        return quarters.count >= conversationQuarters
+    }
+
+    /// When the cues of a conversation are heard: a short reply on its own
+    /// ("Yeah.", "Makes sense."), an answer right after a question ("Is that
+    /// enough?" "No, …"), or a question to the group ("Should we …?").
+    static func conversationTimes(_ segments: [TranscriptSegment]) -> [TimeInterval] {
+        let ordered = segments.sorted { $0.start < $1.start }
+        var times: [TimeInterval] = []
+        for (index, segment) in ordered.enumerated() {
+            let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isQuestion = text.hasSuffix("?")
+            let answers = index > 0 && ordered[index - 1].text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+                && matches(answerLead, text)
+            if isReply(text) || answers || (isQuestion && matches(groupQuestion, text)) {
+                times.append(segment.start)
+            }
+        }
+        return times
+    }
+
+    /// One to three words, all of them a short reply.
+    static func isReply(_ text: String) -> Bool {
+        let words = text.lowercased().split { !$0.isLetter && $0 != "-" && $0 != "'" }.map(String.init)
+        return (1...3).contains(words.count) && words.allSatisfy(replyWords.contains)
+    }
+
+    private static let replyWords: Set<String> = [
+        "yeah", "yes", "yep", "yup", "okay", "ok", "right", "sure", "exactly", "mhm", "mm-hmm", "uh-huh", "got", "it",
+        "sounds", "good", "makes", "sense", "agreed", "true", "fair", "enough", "cool", "great", "perfect", "totally",
+        "absolutely", "no", "nope", "alright", "oh",
+    ]
+
+    private static func matches(_ pattern: NSRegularExpression, _ text: String) -> Bool {
+        pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    /// How a reply to a question starts ("Yes, …", "I think …", "Probably").
+    /// "Well" and "So" are left out: a speaker answers their own question with them.
+    private static let answerLead = try! NSRegularExpression(
+        pattern: "^(?:yes|yeah|yep|no|nope|sure|i think|i guess|i'd say|maybe|probably|not yet|i can|i'll|i will|we can|we could|honestly|definitely|absolutely)\\b",
+        options: [.caseInsensitive])
+
+    /// A question to the group at the start of a sentence ("Should we …?",
+    /// "Do we …?"); "what can we do?" is a speaker's own question.
+    private static let groupQuestion = try! NSRegularExpression(
+        pattern: "(?:^|[.!?]\\s+)(?:so,? |okay,? |and |but )?(?:should|shall|do|can|could|are) we\\b",
+        options: [.caseInsensitive])
 
     /// Voices with at least `speakerShare` of the speaking time.
     static func speakerCount(_ segments: [TranscriptSegment]) -> Int {
@@ -145,9 +227,14 @@ public enum RecordingKindDetector {
     /// A teacher's language.
     static let teachingPatterns = compile([
         "today we(?:'re| are| will|'ll) (?:cover|look at|learn|talk about|discuss)", "lecture", "chapter",
-        "homework", "assignment", "exam", "problem set", "textbook", "syllabus", "theorem", "equation",
-        "definition", "by definition", "for example", "students?", "in this course", "last (?:week|class|time) we",
-        "on the board", "this slide", "write (?:this|that) down", "quiz",
+        "homework", "exam", "problem set", "textbook", "syllabus", "theorem", "equation",
+        "students?", "in this course", "last class we", "on the board", "write (?:this|that) down", "quiz",
+    ])
+
+    /// Words a lecture uses that anyone explaining or planning also says:
+    /// they count only beside `teachingPatterns`.
+    static let everydayTeachingPatterns = compile([
+        "assignment", "definition", "by definition", "for example", "last (?:week|time) we", "this slide",
     ])
 
     /// Reminders to oneself: first person, or a note that starts with the

@@ -196,6 +196,137 @@ import Testing
         #expect(RecordingKindDetector.detect(lecture).kind == .lecture)
     }
 
+    /// A 20-minute committee meeting the speaker pass heard as one voice:
+    /// few phrases that assign work, but back-and-forth all through it
+    /// (short replies, questions answered, "should we"), and a few words a
+    /// lecture also uses ("for example", "assignment", "by definition").
+    static var oneVoiceCommitteeMeeting: [TranscriptSegment] {
+        transcript([
+            "Okay, thanks for staying after school, this is the planning meeting for the spring fair.",
+            "Yeah.",
+            "First thing is the date. Should we keep the last Saturday in April?",
+            "Yes, the hall is free that day, I checked with the office.",
+            "Great.",
+            "Then the stalls. Last year we had twelve and it felt crowded.",
+            "Right.",
+            "Do we want fewer stalls or a bigger space?",
+            "I think a bigger space, we could use the field if it's dry.",
+            "Okay.",
+            "And if it rains we fall back to the hall, for example with the book stall inside.",
+            "Makes sense.",
+            "Who is doing the assignment of stalls to the classes?",
+            "I can do that, I did it last year.",
+            "Sure.",
+            "Next is food. The bake sale was the biggest earner.",
+            "Yeah, by definition it's the one everybody comes for.",
+            "Can we add a drinks table next to it?",
+            "Probably, but we'd need two more volunteers.",
+            "Okay, I'll ask the parents' group.",
+            "Right.",
+            "Money. The float last year was two hundred.",
+            "Is that enough?",
+            "No, we ran out of change by noon.",
+            "So three hundred this time.",
+            "Agreed.",
+            "Posters. Are we printing them or doing it online only?",
+            "I'd say both, the printed ones still bring people in.",
+            "Okay.",
+            "The art club offered to design them.",
+            "Perfect.",
+            "Raffle prizes. We have four so far.",
+            "Should we ask the shops on the high street?",
+            "Yes, I can take a letter round on Monday.",
+            "Great.",
+            "Last thing, the clean-up rota.",
+            "Do we need it this early?",
+            "Yeah, people sign up faster when it's early.",
+            "Okay, I'll put the sheet up.",
+            "Thanks everyone, see you next week.",
+        ], speakers: [SpeakerInfo.othersID], duration: 20 * 60)
+    }
+
+    /// A 40-minute talk with the audience's questions in its last quarter,
+    /// all heard as one voice.
+    static var talkWithQuestionsAtTheEnd: [TranscriptSegment] {
+        let body = [
+            "Tonight I want to explain how a weather forecast is actually made.",
+            "It starts with millions of measurements taken every few hours.",
+            "Stations on the ground report temperature, pressure and wind.",
+            "Satellites add what the air is doing high above the oceans.",
+            "Weather balloons go up twice a day and radio back what they meet.",
+            "All of that is fed into a model of the whole atmosphere.",
+            "The model splits the air into a grid of boxes, kilometres wide.",
+            "In each box it solves the equations for how air moves and warms.",
+            "So why can't we just measure everything and be done?",
+            "Because the atmosphere is chaotic, and small errors grow.",
+            "A difference of a tenth of a degree today can change a storm next week.",
+            "That is why forecasters run the model many times, not once.",
+            "Each run starts from slightly different measurements.",
+            "When the runs agree, the forecast is confident.",
+            "When they spread out, the forecast says so with a lower chance.",
+            "That is what a seventy percent chance of rain really means.",
+            "Seven in ten of the runs had rain over your area.",
+            "Forecasters still look at the runs themselves before publishing.",
+            "They know where the model tends to be too warm or too dry.",
+            "Mountains and coasts are where the grid struggles most.",
+            "Local effects there are smaller than one box.",
+            "Better computers have made the boxes smaller every decade.",
+            "A five day forecast today is as good as a three day one was in the nineties.",
+            "The biggest gains came from the satellites over the oceans.",
+            "Most storms are born far from any weather station.",
+            "There is still a limit, somewhere around two weeks.",
+            "Past that, the chaos wins and the runs disagree completely.",
+            "So trust the next few days, and treat the long range as a guide.",
+            "And remember the chance of rain is about the runs, not the hours.",
+            "That is how the forecast on your phone is made.",
+        ]
+        let questions = [
+            "Thank you. I think we have time for a few questions.",
+            "Yes, in the front?",
+            "How far ahead can a forecast really be trusted?",
+            "Good question. About a week for the broad pattern, less for rain at your street.",
+            "Okay.",
+            "Do we get better forecasts in summer or in winter?",
+            "Winter, mostly, because the big systems move more predictably.",
+            "Right.",
+            "Are weather balloons still used?",
+            "Yes, twice a day, all around the world. Thank you all for coming.",
+        ]
+        return transcript(body, speakers: [SpeakerInfo.othersID], duration: 30 * 60)
+            + transcript(questions, speakers: [SpeakerInfo.othersID], duration: 10 * 60).map {
+                TranscriptSegment(track: $0.track, start: $0.start + 30 * 60, end: $0.end + 30 * 60,
+                                  speakerID: $0.speakerID, text: $0.text, isFinal: true)
+            }
+    }
+
+    /// The speaker pass can merge everyone in a long meeting into one
+    /// voice: the back-and-forth all through it still reads as a meeting,
+    /// and words a lecture also uses do not make it one.
+    @Test func aLongMeetingHeardAsOneVoiceIsAMeeting() {
+        let detection = RecordingKindDetector.detect(Self.oneVoiceCommitteeMeeting)
+        #expect(detection == RecordingKindDetection(kind: .meeting, reason: "A conversation heard"))
+    }
+
+    /// Questions from the audience at the end of a talk are back-and-forth
+    /// too, but only at the end: it is still a talk.
+    @Test func aTalkWithQuestionsAtTheEndIsATalk() {
+        #expect(RecordingKindDetector.detect(Self.talkWithQuestionsAtTheEnd).kind == .talk)
+    }
+
+    /// "For example", "assignment" and "definition" are everyday words: on
+    /// their own they do not make a talk a lecture.
+    @Test func everydayTeachingWordsAloneDoNotMakeALecture() {
+        let talk = Self.transcript([
+            "Tonight I want to talk about how small teams pick what to build next.",
+            "For example, one team I worked with kept a single list for everything.",
+            "The first assignment for a new person was to read that list.",
+            "By definition a list like that grows faster than anyone can read it.",
+            "So they started deleting anything older than three months.",
+            "Nothing important was lost, and the list became useful again.",
+        ], speakers: [SpeakerInfo.othersID], duration: 20 * 60)
+        #expect(RecordingKindDetector.detect(talk).kind == .talk)
+    }
+
     @Test func aVoiceWithATinyShareIsNotASpeaker() {
         // One cough attributed to a second voice in an 18-minute talk.
         var segments = Self.talk
