@@ -307,8 +307,8 @@ import Testing
         #expect(detection == RecordingKindDetection(kind: .meeting, reason: "A conversation heard"))
     }
 
-    /// Questions from the audience at the end of a talk are back-and-forth
-    /// too, but only at the end: it is still a talk.
+    /// A few questions from the audience at the end of a talk: still a talk
+    /// (too few to be a conversation; the next test fills the last quarter).
     @Test func aTalkWithQuestionsAtTheEndIsATalk() {
         #expect(RecordingKindDetector.detect(Self.talkWithQuestionsAtTheEnd).kind == .talk)
     }
@@ -318,7 +318,7 @@ import Testing
     /// talk a talk.
     @Test func aTalkWithManyQuestionsAtTheEndIsATalk() {
         let body = Array(Self.talkWithQuestionsAtTheEnd.prefix(30))
-        let pairs = (1...12).flatMap { number in
+        let pairs = (1...24).flatMap { number in
             ["Could the models ever see a month ahead, question \(number)?",
              "No, not with the chaos in the air, but the averages help."]
         }
@@ -365,6 +365,38 @@ import Testing
         let fillers = ["Okay.", "Right?", "Alright."]
         let lines = points.enumerated().flatMap { index, point in [point, fillers[index % fillers.count]] }
         let lecture = Self.transcript(lines, speakers: [SpeakerInfo.othersID], duration: 50 * 60)
+        #expect(RecordingKindDetector.detect(lecture).kind == .lecture)
+    }
+
+    /// A speaker who asks "Should we ...?" and answers it at once, a few
+    /// times through a talk, is not two people deciding.
+    @Test func aTalkThatAsksAndAnswersItselfIsATalk() {
+        var lines: [String] = []
+        for index in 0..<24 {
+            switch index % 8 {
+            case 2: lines.append("So should we rewrite the whole importer from scratch?")
+            case 3: lines.append("Probably not, and the reason is the tests we already have.")
+            case 6: lines.append("How do we keep the old files readable?")
+            case 7: lines.append("We can keep a small reader for the old format beside the new one.")
+            default: lines.append("The importer reads each file once and keeps only what changed since last time.")
+            }
+        }
+        let talk = Self.transcript(lines, speakers: [SpeakerInfo.othersID], duration: 12 * 60)
+        #expect(RecordingKindDetector.detect(talk).kind == .talk)
+    }
+
+    /// "Does that make sense?" and the speaker's own "Okay." every few
+    /// minutes of a lecture are not a conversation.
+    @Test func aLecturersCheckInsDoNotMakeAMeeting() {
+        // Three teaching words in all: few enough that the check-ins decide.
+        let points = ["In this course the canal comes up again and again.",
+                      "The canal opened trade between the two coasts.",
+                      "It cut the voyage by weeks and moved the ports.",
+                      "Towns on the old route shrank within a generation.",
+                      "This will be on the exam.",
+                      "The next chapter picks up the story after the war."]
+        let lines = points.flatMap { [$0, "Does that make sense?", "Okay."] }
+        let lecture = Self.transcript(lines, speakers: [SpeakerInfo.othersID], duration: 20 * 60)
         #expect(RecordingKindDetector.detect(lecture).kind == .lecture)
     }
 

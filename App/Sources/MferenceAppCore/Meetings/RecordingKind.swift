@@ -60,11 +60,12 @@ public enum RecordingKindDetector {
     /// at least `conversationPerMinute` on average, and in at least
     /// `conversationQuarters` of the recording's four quarters of time, so
     /// a talk's questions from the audience at the end do not count. People
-    /// deciding things together answer each other several times a minute;
-    /// one cue every four minutes, spread through the recording, is a floor
-    /// a monologue rarely reaches.
-    static let conversationHits = 3
-    static let conversationPerMinute = 0.25
+    /// deciding things together answer each other several times a minute; a
+    /// speaker who checks in ("Does that make sense?" "Okay.") or asks and
+    /// answers their own question does so every few minutes. One cue every
+    /// two minutes, spread through the recording, sits between the two.
+    static let conversationHits = 4
+    static let conversationPerMinute = 0.5
     static let conversationQuarters = 3
     /// Shorter recordings are left to the other signals.
     static let conversationMinimumLength: TimeInterval = 2 * 60
@@ -134,23 +135,27 @@ public enum RecordingKindDetector {
     }
 
     /// When the cues of a conversation are heard: a short agreeing reply on
-    /// its own ("Yeah.", "Makes sense."), an answer right after a question
-    /// ("Is that enough?" "No, …"), or a question to the group about what to
-    /// do ("Should we …?"). A speaker's own "Okay." or "Right?" between
-    /// points counts only as the reply to a question just asked.
+    /// its own ("Yes.", "Sounds good."), an answer right after a question
+    /// ("Do we have one?" "No, …"), or a question to the group about what to
+    /// do ("Should we …?"); a question and its answer count once. A
+    /// speaker's own "Okay." or "Right?" between points counts only as the
+    /// reply to a question just asked.
     static func conversationTimes(_ segments: [TranscriptSegment]) -> [TimeInterval] {
         let ordered = segments.sorted { $0.start < $1.start }
         var times: [TimeInterval] = []
+        var askedTheGroup = false
         for (index, segment) in ordered.enumerated() {
             let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let isQuestion = text.hasSuffix("?")
             let followsQuestion = index > 0
                 && ordered[index - 1].text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
             let replies = !isQuestion && (isAgreement(text) || (followsQuestion && isReply(text)))
-            let answers = followsQuestion && matches(answerLead, text)
-            if replies || answers || (isQuestion && matches(groupQuestion, text)) {
+            let answers = followsQuestion && matches(answerLead, text) && !askedTheGroup
+            let asks = isQuestion && matches(groupQuestion, text)
+            if replies || answers || asks {
                 times.append(segment.start)
             }
+            askedTheGroup = asks
         }
         return times
     }
@@ -193,14 +198,15 @@ public enum RecordingKindDetector {
         pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
-    /// How a reply to a question starts ("Yes, …", "I think …", "Probably").
-    /// "Well" and "So" are left out: a speaker answers their own question with them.
+    /// How a reply to a question starts ("Yes, …", "I think …", "Maybe").
+    /// "Well", "So" and "We can" are left out: a speaker answers their own
+    /// question with them.
     private static let answerLead = try! NSRegularExpression(
-        pattern: "^(?:yes|yeah|yep|no|nope|sure|i think|i guess|i'd say|maybe|probably|not yet|i can|i'll|i will|we can|we could|honestly|definitely|absolutely)\\b",
+        pattern: "^(?:yes|yeah|yep|no|nope|sure|i think|i guess|i'd say|maybe|probably|not yet|i can|i'll|i will|honestly|definitely|absolutely)\\b",
         options: [.caseInsensitive])
 
     /// A question to the group about what to do, at the start of a sentence
-    /// ("Should we …?"); "Can we simplify this?" is a speaker's own question.
+    /// ("Should we …?"); "Can we …?" is as often a speaker's own question.
     private static let groupQuestion = try! NSRegularExpression(
         pattern: "(?:^|[.!?]\\s+)(?:so,? |okay,? |and |but )?(?:should|shall) we\\b",
         options: [.caseInsensitive])

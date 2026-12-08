@@ -54,6 +54,28 @@ import Testing
         #expect(SummaryKindSwitcher.Layout.allCases.filter(\.showsReasonInline) == [.full])
     }
 
+    /// Folded into a menu, the switcher still says which kind is chosen.
+    @Test func theMenuSaysWhichKindIsChosen() {
+        let detection = RecordingKindDetection(kind: .talk, reason: "One speaker, no tasks heard")
+        let switcher = SummaryKindSwitcher(selected: .talk, detection: detection, isEnabled: true) { _ in }
+        let view = NSHostingView(rootView: switcher.laidOut(.menu))
+        view.frame = CGRect(origin: .zero, size: view.fittingSize)
+        view.layoutSubtreeIfNeeded()
+        // Every value and title in the view's accessibility tree.
+        func values(_ element: Any, depth: Int = 0) -> [String] {
+            guard depth < 12 else { return [] }
+            guard let node = element as? NSObject else { return [] }
+            func read(_ key: String) -> Any? {
+                node.responds(to: NSSelectorFromString(key)) ? node.value(forKey: key) : nil
+            }
+            let own = [(read("accessibilityValue") as? String).map { "value: " + $0 },
+                       (read("accessibilityLabel") as? String).map { "label: " + $0 }].compactMap { $0 }
+            let children = read("accessibilityChildren") as? [Any] ?? []
+            return own + children.flatMap { values($0, depth: depth + 1) }
+        }
+        #expect(values(view).contains("value: Talk · detected"))
+    }
+
     @Test func theSwitcherShowsOnceDetectedOrWritten() {
         let talk = RecordingKindDetection(kind: .talk, reason: "One speaker, no tasks heard")
         #expect(NoteRecordingHeader.showsSwitcher(detection: talk, summaryState: .failed))
