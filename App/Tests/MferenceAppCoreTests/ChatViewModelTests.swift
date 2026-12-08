@@ -607,6 +607,9 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         await chat.waitUntilIdle()
 
         try #require(service.requests.count == 3)
+        #expect(service.requests[1].options.tools.isEmpty == false)
+        #expect(service.requests[2].options.tools.isEmpty)
+        #expect(service.requests[2].options.thinking == false)
         let turns = service.requests[2].turns.filter { $0.role != .system }
         try #require(turns.map(\.role) == [.user, .assistant, .tool, .user])
         // The tool result reaches the model as the tool returned it.
@@ -634,6 +637,9 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         await chat.waitUntilIdle()
 
         try #require(service.requests.count == 4)
+        #expect(service.requests[1].options.tools.isEmpty == false)
+        #expect(service.requests[2].options.tools.isEmpty)
+        #expect(service.requests[3].options.tools.isEmpty)
         let answer = try #require(chat.messages.last)
         #expect(answer.content == "The Oakline Duo [1].")
         #expect(answer.citations.map(\.number) == [1])
