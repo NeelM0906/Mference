@@ -428,13 +428,25 @@ public struct MeetingSummarizer: Sendable {
         return items
     }
 
-    /// nil or NSNull → .some(nil); a string → .some(cleaned); anything else → nil (rejected).
+    /// nil or NSNull → .some(nil); a string → .some(cleaned), or .some(nil)
+    /// when it only stands for "no value"; anything else → nil (rejected).
     private static func optionalString(_ value: Any?) -> String?? {
         switch value {
         case nil, is NSNull: .some(nil)
-        case let string as String: .some(clean(string))
+        case let string as String: .some(clean(string).flatMap { isPlaceholder($0) ? nil : $0 })
         default: nil
         }
+    }
+
+    /// Words a small model writes as text where JSON wants null ("null",
+    /// "None", "N/A"): an owner or date that says nothing is no owner or date.
+    private static let placeholders: Set<String> = [
+        "null", "nil", "none", "n/a", "na", "unknown", "not specified", "unspecified", "not mentioned",
+        "tbd", "tba", "-", "--", "\u{2013}", "\u{2014}", "?",
+    ]
+
+    static func isPlaceholder(_ value: String) -> Bool {
+        placeholders.contains(value.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")))
     }
 
     /// "03:12" or "1:02:05" in seconds.

@@ -236,6 +236,24 @@ import Testing
         #expect(MeetingSummarizer.parse(memo, as: .meeting) == nil)
     }
 
+    /// A small model writes "null" or "None" as text where it means no
+    /// value: no "due null" row, no owner called "N/A".
+    @Test func placeholderOwnersAndDatesMeanNone() throws {
+        for placeholder in ["null", "NULL", "None", "none", "N/A", "n/a", "unknown", "Not specified", "TBD", "-", "\u{2014}"] {
+            let memo = #"{"summary": ["a"], "todos": [{"text": "Call the bank", "due": "\#(placeholder)"}]}"#
+            #expect(MeetingSummarizer.parse(memo, as: .memo)?.actionItems == [MeetingActionItem(text: "Call the bank")],
+                    "\(placeholder)")
+            let meeting = #"{"whatHappened": "x", "decisions": [], "actionItems": [{"text": "Send it", "owner": "\#(placeholder)", "due": "\#(placeholder)"}]}"#
+            let items = try #require(MeetingSummarizer.parse(meeting, as: .meeting)?.actionItems, "\(placeholder)")
+            #expect(items == [MeetingActionItem(text: "Send it")], "\(placeholder)")
+            #expect(MeetingBlocks.rowText(items[0]) == "Send it")
+        }
+        // Real values stay, including ones that only start like a placeholder.
+        let kept = #"{"whatHappened": "x", "decisions": [], "actionItems": [{"text": "Send it", "owner": "Nonna", "due": "next Tuesday"}]}"#
+        #expect(MeetingSummarizer.parse(kept, as: .meeting)?.actionItems
+                == [MeetingActionItem(text: "Send it", owner: "Nonna", due: "next Tuesday")])
+    }
+
     @Test func malformedAnswersAreRefused() {
         let rejected: [(String, RecordingKind)] = [
             ("not json", .talk),
