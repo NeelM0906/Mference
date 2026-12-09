@@ -85,20 +85,75 @@ public final class FindEmbedderLive: FindTextEmbedding {
         let path = modelPath
         let mediaPath = mediaModelPath
         let qos: DispatchQoS = hurry.load(ordering: .relaxed) ? .userInitiated : .utility
-        return try await withCheckedThrowingContinuation { continuation in
-            queue.async(qos: qos, flags: .enforceQoS) { [slot] in
-                do {
-                    let model = try slot.embedder.withLock { embedder -> LlamaEmbedder in
-                        if let embedder { return embedder }
-                        let loaded = try LlamaEmbedder(modelPath: path, mediaModelPath: mediaPath)
-                        embedder = loaded
-                        return loaded
-                    }
-                    continuation.resume(returning: try body(model))
-                } catch {
-                    continuation.resume(throwing: error)
+        return try await Self.queueWork(on: queue, qos: qos) { [slot] in
+            let model = try slot.embedder.withLock { embedder -> LlamaEmbedder in
+                if let embedder { return embedder }
+                let loaded = try LlamaEmbedder(modelPath: path, mediaModelPath: mediaPath)
+                embedder = loaded
+                return loaded
+            }
+            return try body(model)
+        }
+    }
+
+    /// Runs `body` on `queue` and returns its result. A cancelled caller
+    /// (Answer now or Stop during a Files search) stops waiting at once with
+    /// `CancellationError`: work that has not started is skipped, and work
+    /// already running finishes on the queue with its result dropped.
+    static func queueWork<T: Sendable>(on queue: DispatchQueue, qos: DispatchQoS,
+                                       _ body: @escaping @Sendable () throws -> T) async throws -> T {
+        let waiter = QueueWaiter<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard waiter.install(continuation) else { return }
+                queue.async(qos: qos, flags: .enforceQoS) {
+                    guard !waiter.isCancelled else { return }
+                    waiter.resume(with: Result { try body() })
                 }
             }
+        } onCancel: {
+            waiter.cancel()
         }
+    }
+}
+
+/// The one continuation a `queueWork` caller waits on, resumed once: by the
+/// work's result or by the caller's cancellation, whichever comes first.
+private final class QueueWaiter<T: Sendable>: Sendable {
+    private struct State {
+        var continuation: CheckedContinuation<T, any Error>?
+        var cancelled = false
+    }
+
+    private let state = Mutex(State())
+
+    /// Keeps `continuation`, or resumes it at once when already cancelled.
+    func install(_ continuation: CheckedContinuation<T, any Error>) -> Bool {
+        let cancelled = state.withLock { state -> Bool in
+            if state.cancelled { return true }
+            state.continuation = continuation
+            return false
+        }
+        if cancelled { continuation.resume(throwing: CancellationError()) }
+        return !cancelled
+    }
+
+    var isCancelled: Bool { state.withLock { $0.cancelled } }
+
+    func cancel() {
+        let continuation = state.withLock { state -> CheckedContinuation<T, any Error>? in
+            state.cancelled = true
+            defer { state.continuation = nil }
+            return state.continuation
+        }
+        continuation?.resume(throwing: CancellationError())
+    }
+
+    func resume(with result: Result<T, any Error>) {
+        let continuation = state.withLock { state -> CheckedContinuation<T, any Error>? in
+            defer { state.continuation = nil }
+            return state.continuation
+        }
+        continuation?.resume(with: result)
     }
 }
