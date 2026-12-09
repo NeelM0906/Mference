@@ -47,7 +47,6 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
     }
 
     static func start(_ chat: ChatViewModel, _ text: String) {
-        chat.toolTimeBudget = .seconds(600)
         chat.setWebEnabled(true)
         chat.draft = text
         chat.send()

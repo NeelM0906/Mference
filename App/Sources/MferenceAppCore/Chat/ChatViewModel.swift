@@ -166,15 +166,10 @@ public final class ChatViewModel {
     /// did not list (the engine cannot read such a call) is asked again with
     /// every tool listed, so the call can be answered "Not run".
     static let maxUndeclaredCallRetries = 2
-    /// Time for tool work per answer, from its first tool call (the model's
-    /// first round, prefill and reasoning, does not count). After it, a tool call
-    /// in progress is cut short (keeping what it found), no further calls
-    /// run, and the model writes from what it has (review #7).
-    @ObservationIgnored public var toolTimeBudget: Duration = .seconds(60)
     /// Told to the model, at the end of the request's last turn (never stored,
     /// and not in the system turn, which stays the same every round so the
     /// engine reuses its prompt prefix), once its tools are withdrawn
-    /// (Answer now, the time budget, a runaway session, a full context).
+    /// (Answer now, a runaway session, a full context, the backstop).
     public static let toolsWithdrawnNote = "Tools are no longer available for this answer. Write the answer now "
         + "from what the tool results above say; where they do not cover something, say so."
     /// Told to the model instead when a tool's own result withdrew the last
@@ -197,7 +192,7 @@ public final class ChatViewModel {
         + "one sentence, then only the key points; keep every item of a list the question asks for that the "
         + "tool results give."
     /// The tool result for a call that was not run because the person asked
-    /// for the answer now or the time budget ran out.
+    /// for the answer now, or tool use had ended.
     public static let notRunNote = "Not run: the answer is being written now from the results above."
     /// Told to the model, once per answer, when it cited source numbers with
     /// web search offered and nothing searched (it answered from memory as
@@ -282,8 +277,6 @@ public final class ChatViewModel {
     @ObservationIgnored private var roundReasoning = ""
     /// "Answer now" was pressed (or the answer started without tools).
     @ObservationIgnored private var answerNowRequested = false
-    /// The answer's tool time budget ran out.
-    @ObservationIgnored private var budgetExpired = false
     /// Tools withdrawn in this answer (`ToolOutcome.withdrawnTools`), and
     /// whether that left none.
     @ObservationIgnored private var withdrawnToolNames: Set<String> = []
@@ -295,7 +288,6 @@ public final class ChatViewModel {
     @ObservationIgnored private var toolSessionEnded = false
     /// The answer was sent back once to search before citing.
     @ObservationIgnored private var askedToSearch = false
-    @ObservationIgnored private var budgetTask: Task<Void, Never>?
     /// Cuts short the tool call in progress (it returns what it has).
     @ObservationIgnored private var cancelToolWork: (() -> Void)?
     /// Cuts short a round in which the model may still call tools.
@@ -948,7 +940,6 @@ public final class ChatViewModel {
         pendingContent = ""
         pendingReasoning = ""
         answerNowRequested = withoutTools
-        budgetExpired = false
         toolUseEnded = false
         toolUseEndedBy = ""
         toolSessionEnded = false
@@ -989,8 +980,6 @@ public final class ChatViewModel {
         // Calls the model made that have no tool result yet; a stop answers
         // them with "Stopped." so the history stays well formed.
         var unanswered: [ToolCall] = []
-        // When the first tool call ran: the time budget counts from here.
-        var toolsStartedAt: Date?
         // Whether any tool call actually ran (not just "Not run").
         var ranTool = false
         // Ends a runaway session (no fixed round count).
@@ -1020,7 +1009,7 @@ public final class ChatViewModel {
                 // the chat (Calendar's week).
                 let stored = turns.filter { $0.role == .system }.compactMap(\.content)
                 turns.removeAll { $0.role == .system }
-                let offerTools = toolbox != nil && !toolsWithdrawn(round: round, toolsStartedAt: toolsStartedAt)
+                let offerTools = toolbox != nil && !toolsWithdrawn(round: round)
                 let hasResults = ranTool || steps.contains { $0.kind != .elapsed }
                 // Without a toolbox, Answer from what it read still writes
                 // from the tool results in the chat (Web or Offline mode may
@@ -1126,19 +1115,15 @@ public final class ChatViewModel {
                     updateStreaming { $0.content = "" }
                     updateProgress {
                         $0.isWriting = false
-                        $0.canAnswerNow = !answerNowRequested && !budgetExpired && !toolUseEnded
-                    }
-                    if toolsStartedAt == nil, !toolsWithdrawn(round: round, toolsStartedAt: nil) {
-                        toolsStartedAt = now()
-                        startToolBudget()
+                        $0.canAnswerNow = !answerNowRequested && !toolUseEnded
                     }
                     for call in summary.toolCalls {
                         try Task.checkCancellation()
-                        // After Answer now or the budget, the rest are not run.
+                        // After Answer now or a runaway, the rest are not run.
                         let outcome: ToolOutcome
                         if withdrawnToolNames.contains(call.name) || toolUseEnded {
                             outcome = ToolOutcome(content: Self.toolNoLongerAvailableNote)
-                        } else if toolsWithdrawn(round: round, toolsStartedAt: toolsStartedAt) {
+                        } else if toolsWithdrawn(round: round) {
                             outcome = ToolOutcome(content: Self.notRunNote)
                         } else {
                             progress.record(call)
@@ -1241,14 +1226,12 @@ public final class ChatViewModel {
         (toolbox?.definitions ?? []).filter { !withdrawnToolNames.contains($0.name) }
     }
 
-    /// Answer now, the time budget, a runaway session (`ToolRoundGuard`), a
-    /// full context or the backstop has ended tool use.
-    private func toolsWithdrawn(round: Int, toolsStartedAt: Date?) -> Bool {
-        if answerNowRequested || budgetExpired || toolUseEnded || toolSessionEnded || round >= maxToolRounds {
-            return true
-        }
-        guard let toolsStartedAt else { return false }
-        return now().timeIntervalSince(toolsStartedAt) >= toolTimeBudget / .seconds(1)
+    /// Answer now, a runaway session (`ToolRoundGuard`), a full context or
+    /// the backstop has ended tool use. There is no time limit: each tool
+    /// call has its own (a page read, a search), and the person ends a long
+    /// session with Answer now or Stop.
+    private func toolsWithdrawn(round: Int) -> Bool {
+        answerNowRequested || toolUseEnded || toolSessionEnded || round >= maxToolRounds
     }
 
     /// Steps plus how long the answer took, when it used tools (`always`:
@@ -1258,20 +1241,6 @@ public final class ChatViewModel {
         let earlier = steps.last { $0.kind == .elapsed }?.seconds ?? 0
         let seconds = earlier + Int(max(0, now().timeIntervalSince(startedAt)).rounded())
         return steps.filter { $0.kind != .elapsed } + [.elapsed(seconds: seconds)]
-    }
-
-    /// Ends tool work when the budget runs out; a call in progress returns
-    /// what it has.
-    private func startToolBudget() {
-        budgetTask?.cancel()
-        let budget = toolTimeBudget
-        budgetTask = Task { [weak self] in
-            try? await Task.sleep(for: budget)
-            guard !Task.isCancelled, let self else { return }
-            self.budgetExpired = true
-            self.answerProgress?.canAnswerNow = false
-            self.cancelToolWork?()
-        }
     }
 
     /// Streams one round. A round that may call tools can be cut short by
@@ -1334,7 +1303,7 @@ public final class ChatViewModel {
     }
 
     /// Runs one tool call, showing its progress on the answer's step list.
-    /// Answer now and the budget cancel only the call, which returns what it
+    /// Answer now cancels only the call, which returns what it
     /// has; Stop cancels the whole answer.
     private func runTool(_ call: ToolCall, in toolbox: any ChatToolbox, after steps: [ChatStep]) async -> ToolOutcome {
         let (events, continuation) = AsyncStream<ToolProgress>.makeStream()
@@ -1353,7 +1322,7 @@ public final class ChatViewModel {
         }
         let work = Task { await toolbox.run(call) { continuation.yield($0) } }
         cancelToolWork = { work.cancel() }
-        if answerNowRequested || budgetExpired { work.cancel() }
+        if answerNowRequested { work.cancel() }
         let outcome = await withTaskCancellationHandler {
             await work.value
         } onCancel: {
@@ -1426,12 +1395,9 @@ public final class ChatViewModel {
         flushTask = nil
         pendingContent = ""
         pendingReasoning = ""
-        budgetTask?.cancel()
-        budgetTask = nil
         cancelToolWork = nil
         cancelToolRound = nil
         answerNowRequested = false
-        budgetExpired = false
         toolUseEnded = false
         toolUseEndedBy = ""
         toolSessionEnded = false
