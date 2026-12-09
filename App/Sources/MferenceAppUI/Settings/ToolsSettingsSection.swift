@@ -31,6 +31,8 @@ public enum ToolEffectKind: String, Sendable, Hashable, CaseIterable {
     case changes
     /// Sends something to another person. Always asks.
     case sends
+    /// Removes something. Always asks.
+    case deletes
 
     public var title: String {
         switch self {
@@ -38,12 +40,13 @@ public enum ToolEffectKind: String, Sendable, Hashable, CaseIterable {
         case .leavesMac: "Leaves the Mac"
         case .changes: "Changes"
         case .sends: "Sends"
+        case .deletes: "Deletes"
         }
     }
 
-    /// Sending always asks, so it cannot be set to Allow.
+    /// Sending and deleting always ask, so they cannot be set to Allow.
     public var allowedAccess: [ToolAccess] {
-        self == .sends ? [.ask, .off] : ToolAccess.allCases
+        self == .sends || self == .deletes ? [.ask, .off] : ToolAccess.allCases
     }
 }
 

@@ -1,0 +1,64 @@
+import Foundation
+@testable import MferenceAppCore
+@testable import MferenceAppUI
+import Testing
+
+@MainActor
+@Suite struct LiveToolSettingsTests {
+    private static func spec(_ name: String, _ effect: ToolEffect, note: String? = nil) -> ToolSpec {
+        ToolSpec(definition: ToolDefinition(name: name, description: name,
+                                            parameters: .object(["type": .string("object")])),
+                 effect: effect, title: name, note: note)
+    }
+
+    private static func page() throws -> (LiveToolSettings, ToolSettings) {
+        let registry = ToolRegistry()
+        _ = try registry.register(ToolboxPlugin(
+            id: "mail", title: "Mail", symbol: "envelope",
+            tools: [spec("draft_mail", .changes, note: "Mail, never sent"), spec("send_mail", .sends)],
+            chip: nil, makeToolbox: { _ in nil },
+            presentation: { _, _ in ToolPresentation(title: "", summary: "") }))
+        let settings = ToolSettings(store: InMemorySettingsStore())
+        let model = ToolSettingsModel(registry: registry, settings: settings, footnotes: ["mail": "Chats never send mail."])
+        return (LiveToolSettings(model: model), settings)
+    }
+
+    @Test func thePipelinesToolsFillThePage() throws {
+        let (page, _) = try Self.page()
+        let mail = try #require(page.plugins.first)
+        #expect(page.plugins.count == 1)
+        #expect(mail.id == "mail" && mail.title == "Mail" && mail.systemImage == "envelope")
+        #expect(mail.footnote == "Chats never send mail.")
+        #expect(mail.tools.map(\.id) == ["draft_mail", "send_mail"])
+        let draft = mail.tools[0]
+        #expect(draft.effect == .changes && draft.subtitle == "Changes · Mail, never sent")
+        // Ask first asks before a change, so the row follows the mode with Ask.
+        #expect(draft.access == .ask && draft.allowedAccess == [.ask, .allow, .off])
+        #expect(mail.tools[1].subtitle == "Sends" && mail.tools[1].allowedAccess == [.ask, .off])
+    }
+
+    @Test func choicesAndTheDefaultModeAreSaved() throws {
+        let (page, settings) = try Self.page()
+        page.setAccess(.allow, for: "draft_mail")
+        #expect(settings.toolSettings["draft_mail"] == .allow)
+        #expect(page.plugins[0].tools[0].access == .allow)
+        // Sends never take Allow.
+        page.setAccess(.allow, for: "send_mail")
+        #expect(settings.toolSettings["send_mail"] == nil)
+        page.setAccess(.off, for: "send_mail")
+        #expect(settings.toolSettings["send_mail"] == .off)
+        page.setAccess(.off, for: "no_such_tool")
+        #expect(settings.toolSettings["no_such_tool"] == nil)
+
+        #expect(page.defaultPermissionMode == .askFirst)
+        page.defaultPermissionMode = .readOnly
+        #expect(settings.defaultMode == .readOnly && page.defaultPermissionMode == .readOnly)
+    }
+
+    @Test func everyEffectHasAKind() {
+        for effect in ToolEffect.allCases {
+            #expect(LiveToolSettings.effect(effect).title == effect.label)
+            #expect(LiveToolSettings.effect(effect).allowedAccess.contains(.allow) == !effect.alwaysAsks)
+        }
+    }
+}
