@@ -519,15 +519,80 @@ import Testing
         }
     }
 
-    /// Who is addressed: a name before "you", "can you", "how many" and the
-    /// like, after "thanks" or "hi", or at the end of a question. Words
-    /// that start a sentence ("Okay", "So", "Can") are not names.
+    /// Who is spoken to, in how many turns: a name before a request or
+    /// question to them ("can you", "you said", "how many"), after "thanks"
+    /// or "hi", or closing a question after a comma. Words that open a
+    /// sentence ("Okay", "As", "Once") are not names, and a name only
+    /// mentioned ("I'm your host, Ben.") is not someone addressed.
     @Test func peopleAddressedByNameAreCounted() {
-        let lines = ["Tomas, can you give us the status.", "Ifeoma do you think it's new.",
-                     "Okay you said Friday.", "So how many are left.", "Can you send it, Rhea?",
-                     "Thanks Kenji.", "Darwin wrote about finches.", "Imagine you are on the island."]
-        let segments = Self.transcript(lines, speakers: [SpeakerInfo.othersID], duration: 8 * 60)
-        #expect(RecordingKindDetector.addressedPeople(segments) == ["Ifeoma", "Kenji", "Rhea", "Tomas"])
+        let lines = ["Tomas, can you give us the status.", "Tomas you said Friday.",
+                     "Ifeoma did you get the logs.", "Thanks Ifeoma.",
+                     "Can you send it, Rhea?", "Rhea how many are left.",
+                     "Kenji, could you check.",
+                     "Okay you said Friday.", "So how many are left.", "As you can see, it doubled.",
+                     "Once you have the numbers, it is easy.", "I'm your host, Ben.", "Thanks, Ben.",
+                     "Darwin wrote about finches.", "Imagine you are on the island."]
+        let segments = Self.transcript(lines, speakers: [SpeakerInfo.othersID], duration: 15 * 60)
+        #expect(RecordingKindDetector.addressedPeople(segments)
+            == ["Ben": 1, "Ifeoma": 2, "Kenji": 1, "Rhea": 2, "Tomas": 2])
+    }
+
+    /// A 20-minute talk that speaks to its audience all through ("As you can
+    /// see", "Did you know", "How do you measure that?") is still a talk.
+    @Test func aTalkThatSpeaksToItsAudienceIsATalk() {
+        let lines = [
+            "Thanks for having me, um, tonight is about how a small shop survived its worst year.",
+            "Did you know most small shops close within five years, uh, most of them in the second.",
+            "As you can see from this chart, sales halved in the spring.",
+            "How do you measure something like trust, though, that was the real question.",
+            "Once you have the numbers, the story, you know, writes itself.",
+            "They started a newsletter, nothing fancy, just what came in that week.",
+            "Are you still with me, okay, because this next bit is the surprising part.",
+            "The newsletter brought back customers who had stopped coming years before.",
+            "What do you think happened to the sales in the autumn.",
+            "They came back, not all the way, but enough to keep the lights on.",
+            "Do you know what the owner said when I asked her why it worked.",
+            "She said people like to know who they are buying from, and, mm, that's it.",
+            "So if you run a small shop, write to your customers, it costs almost nothing.",
+            "That's the whole story, thank you.",
+        ]
+        let talk = Self.spokenAtLength(lines, duration: 20 * 60)
+        #expect(RecordingKindDetector.detect(talk).kind == .talk)
+    }
+
+    /// A long podcast interview the speaker pass merged into one voice: the
+    /// host asks the guest things all through and uses her name, but one
+    /// person questioned is an interview, not a meeting.
+    @Test func aPodcastInterviewIsNotAMeeting() {
+        var lines = ["Hi and welcome back, I'm your host, Ben.",
+                     "My guest today runs a bakery that, uh, only opens at night."]
+        let questions = ["Maya, how did you get started.", "And did you always want to bake, or.",
+                         "What was the hardest part of the first year.", "Maya, how do you find staff for night shifts.",
+                         "Did you ever think about opening in the day.", "So what's next for the bakery."]
+        for question in questions + questions + questions {
+            lines += [question,
+                      "Um, honestly, it started because I couldn't sleep, and the ovens were free at night.",
+                      "And people, you know, people coming off late shifts had nowhere to go, so they came to us."]
+        }
+        lines.append("Thanks so much for coming on, this has been great.")
+        let interview = Self.spokenAtLength(lines, duration: 45 * 60)
+        #expect(RecordingKindDetector.detect(interview).kind != .meeting)
+    }
+
+    /// Lectures say "deadline" and "recap" too: with students called on by
+    /// name it is still a lecture.
+    @Test func aLectureWithADeadlineAndARecapIsALecture() {
+        var lines = ["Let's recap last class before we start."]
+        for (index, name) in ["Maria", "Sam", "Joel", "Aisha"].enumerated() {
+            lines += ["In this course we keep coming back to the equation for, um, momentum, part \(index + 1).",
+                      "\(name), can you tell me what happens when the mass doubles.",
+                      "It doubles too, yeah, good, and that will be on the exam.",
+                      "Do you have any questions so far.",
+                      "So, uh, the homework is the problems at the end of the chapter, by Friday."]
+        }
+        lines.append("The deadline for the problem set is Friday, and the next step is the lab.")
+        let lecture = Self.transcript(lines, speakers: [SpeakerInfo.othersID], duration: 40 * 60)
+        #expect(RecordingKindDetector.detect(lecture).kind == .lecture)
     }
 
     /// A long talk that names many people, says "you" to the audience, and
