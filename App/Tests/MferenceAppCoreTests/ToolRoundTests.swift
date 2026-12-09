@@ -121,6 +121,23 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(calls.count == stored.filter { $0.role == .tool }.count)
     }
 
+    /// A model that keeps writing a line before a call after tool use ended:
+    /// that line is not saved as the answer; it is left cut off with Answer now.
+    @Test func aPreambleBeforeALateCallIsNotTheAnswer() async throws {
+        let service = ScriptedEngineService(
+            fallback: .init(content: "Let me check one more source.", toolCalls: [Self.search("loop")]))
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox())
+        chat.maxToolRounds = 1
+        Self.start(chat, "Find it")
+        await chat.waitUntilIdle()
+
+        #expect(chat.errorMessage == nil)
+        let last = try #require(chat.messages.last)
+        #expect(last.content.isEmpty)
+        #expect(last.endedWithoutAnswer)
+        #expect(chat.canAnswerNow)
+    }
+
     /// Rounds that bring nothing new (the same source each time) end tool
     /// use after a few, and the model writes from what it has.
     @Test func roundsThatBringNothingNewEndToolUse() async throws {
@@ -138,6 +155,9 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(service.requests[4].options.tools.isEmpty)
         #expect(service.requests[4].turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == true)
         #expect(chat.messages.last?.content == "The Oakline Duo [1].")
+        // Not the person's Answer now: the model's own thinking, no short note.
+        #expect(service.requests[4].options.thinking == nil)
+        #expect(service.requests[4].turns.last?.content?.contains(ChatViewModel.shortAnswerNote) == false)
     }
 
     /// Many rounds of long results: the older ones are shortened so every

@@ -1044,13 +1044,12 @@ public final class ChatViewModel {
                 let system = [ChatSystemPrompt.text(model: model, now: now()),
                               toolbox?.systemPrompt(now: now()), memory].compactMap { $0 } + stored
                 turns.insert(ChatTurn(role: .system, content: system.joined(separator: "\n\n")), at: 0)
-                // Many rounds of results: the oldest are shortened to fit.
-                if toolbox != nil {
-                    let budget = ToolResultBudget.characters(
-                        for: model, listed: option(for: model)?.contextLength ?? 0,
-                        maximumCompletionTokens: GenerationOptions().maximumCompletionTokens)
-                    turns = ToolResultBudget.fit(turns, characters: budget / resultShrink)
-                }
+                // Many rounds of results: the oldest are shortened to fit
+                // (also without a toolbox: Answer from what it read with the
+                // web turned off since).
+                turns = ToolResultBudget.fit(turns, characters: ToolResultBudget.characters(
+                    for: model, listed: option(for: model)?.contextLength ?? 0,
+                    maximumCompletionTokens: GenerationOptions().maximumCompletionTokens) / resultShrink)
                 // Sent back to search: said on this request only.
                 let searchNote = askedToSearch && offerTools && !ranTool ? Self.searchBeforeCitingNote : nil
                 if let note = withdrawn ?? searchNote, let last = turns.indices.last {
@@ -1093,7 +1092,7 @@ public final class ChatViewModel {
                     discardRound()
                     continue
                 } catch EngineServiceError.requestTooLarge
-                            where toolbox != nil && hasResults && resultShrink < 16 && !Task.isCancelled {
+                            where hasResults && resultShrink < 16 && !Task.isCancelled {
                     // The results outgrew the model's context: shorten them
                     // further and answer from what was gathered.
                     resultShrink *= 2
@@ -1101,7 +1100,7 @@ public final class ChatViewModel {
                     discardRound()
                     continue
                 } catch EngineServiceError.generationFailed(let message)
-                            where toolbox != nil && Self.isUndeclaredToolCall(message)
+                            where Self.isUndeclaredToolCall(message)
                                 && undeclaredCallRetries < Self.maxUndeclaredCallRetries && !Task.isCancelled {
                     // A call to a tool this request did not list (tool use
                     // had ended, or that tool was withdrawn): asked again
@@ -1221,18 +1220,18 @@ public final class ChatViewModel {
             let tooLong = if case EngineServiceError.requestTooLarge = error { true } else { false }
             let keepsCutOff = !tooLong && partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             // The model kept calling tools the request did not list (after
-            // tool use ended): the answer ends with what it wrote, or cut
-            // off with "Answer now", never an error. Other failures show.
+            // tool use ended): the answer is left cut off with "Answer now"
+            // (a line it wrote before the call is no answer), never an
+            // error. Other failures show.
             let failedAfterTools = if case EngineServiceError.generationFailed(let message) = error,
-                                      toolbox != nil, Self.isUndeclaredToolCall(message) { true } else { false }
+                                      !cancelled, Self.isUndeclaredToolCall(message) { true } else { false }
             if failedAfterTools { toolSessionEnded = true }
             // Stopped after a tool ran in this answer, even one that reported
             // no step (stopped during its first call): the answer keeps its
             // time, so the chat shows it stopped instead of nothing.
             let stoppedInTool = cancelled && ranTool
             savePartial(conversation: conversation, model: model,
-                        content: failedAfterTools
-                            ? CitationMarkers.removingUnknown(partial, valid: Set(citations.map(\.number))) : partial,
+                        content: failedAfterTools ? "" : partial,
                         reasoning: first?.reasoning ?? roundReasoning,
                         steps: withElapsed(steps, since: startedAt, always: stoppedInTool), citations: citations,
                         finish: (keepsCutOff ? cutOff : nil) ?? (failedAfterTools ? .stop
