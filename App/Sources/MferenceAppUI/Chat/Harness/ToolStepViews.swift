@@ -2,8 +2,8 @@ import MferenceDesign
 import SwiftUI
 
 /// One answer's tool activity folded under one line (board 6): "Searched the
-/// web 4 times and read 3 pages · 14.6 s". Collapsed once the answer
-/// arrives; the answer stays visible below it.
+/// web 4 times and read 3 pages · 14.6 s". Open while it runs, collapsed
+/// once the answer arrives; the answer stays visible below it.
 struct ToolStepGroupView: View {
     let group: ToolStepGroup
     @State private var isExpanded: Bool
@@ -15,9 +15,6 @@ struct ToolStepGroupView: View {
         _isExpanded = State(initialValue: isExpanded ?? group.isRunning)
     }
 
-    private var visibleRows: [ToolStepRow] {
-        showsAll ? group.rows : Array(group.rows.prefix(ToolStepGroup.visibleRows))
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.snug) {
@@ -48,12 +45,11 @@ struct ToolStepGroupView: View {
 
             if isExpanded {
                 VStack(alignment: .leading, spacing: MFSpacing.xxs) {
-                    ForEach(visibleRows) { row in
+                    ForEach(group.visibleRows(showsAll: showsAll)) { row in
                         ToolStepRowView(row: row)
                     }
-                    let hidden = group.rows.count - visibleRows.count
-                    if hidden > 0 {
-                        Button("Show \(hidden) more") { showsAll = true }
+                    if !showsAll, let showMore = group.showMoreTitle {
+                        Button(showMore) { showsAll = true }
                             .buttonStyle(.plain)
                             .font(MFFont.preview.weight(.medium))
                             .foregroundStyle(MFColor.accent)
@@ -68,6 +64,9 @@ struct ToolStepGroupView: View {
             }
         }
         .accessibilityElement(children: .contain)
+        .onChange(of: group.isRunning) { wasRunning, isRunning in
+            isExpanded = ToolStepGroup.isExpanded(current: isExpanded, wasRunning: wasRunning, isRunning: isRunning)
+        }
     }
 }
 

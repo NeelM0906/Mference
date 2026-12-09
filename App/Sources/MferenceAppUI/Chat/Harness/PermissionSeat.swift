@@ -82,7 +82,9 @@ struct PermissionSeatMenu: View {
             return .handled
         }
         .onKeyPress(.return) {
-            if let confirming { apply(confirming) } else { pick(modes[highlight]) }
+            if case .pick(let mode) = PermissionSeatKeys.returnKey(confirming: confirming, highlighted: modes[highlight]) {
+                pick(mode)
+            }
             return .handled
         }
         .onExitCommand {

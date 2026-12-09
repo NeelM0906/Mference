@@ -15,8 +15,7 @@ import Testing
 
     @Test(arguments: HarnessChatShowcase.Scene.allCases)
     func chatScenes(_ scene: HarnessChatShowcase.Scene) throws {
-        let url = try Self.render(HarnessChatShowcase(scene: scene), name: "harness-\(scene.rawValue)")
-        #expect(FileManager.default.fileExists(atPath: url.path))
+        try Self.render(HarnessChatShowcase(scene: scene), name: "harness-\(scene.rawValue)")
     }
 
     @Test func chatInDarkMode() throws {
@@ -60,10 +59,25 @@ import Testing
                                                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         rep.size = size
         hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        // A blank or failed render is one flat color.
+        #expect(distinctColors(in: rep) > 3, "\(name) rendered blank")
         let png = try #require(rep.representation(using: .png, properties: [:]))
         try FileManager.default.createDirectory(at: Snapshot.outputDirectory, withIntermediateDirectories: true)
         let url = Snapshot.outputDirectory.appendingPathComponent(name + ".png")
         try png.write(to: url)
         return url
+    }
+
+    /// Distinct colors on a coarse grid: a blank render has one or two.
+    private static func distinctColors(in rep: NSBitmapImageRep) -> Int {
+        var seen = Set<String>()
+        for y in stride(from: 0, to: rep.pixelsHigh, by: max(1, rep.pixelsHigh / 40)) {
+            for x in stride(from: 0, to: rep.pixelsWide, by: max(1, rep.pixelsWide / 40)) {
+                if let color = rep.colorAt(x: x, y: y) {
+                    seen.insert(String(format: "%.2f %.2f %.2f", color.redComponent, color.greenComponent, color.blueComponent))
+                }
+            }
+        }
+        return seen.count
     }
 }

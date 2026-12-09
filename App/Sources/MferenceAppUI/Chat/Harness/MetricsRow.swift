@@ -263,6 +263,15 @@ struct ContextPanel: View {
          ("Summaries", context.summaries, MFColor.preview)]
     }
 
+    /// Each part's width in a bar `width` wide. Over a full window the parts
+    /// share the bar, so it never runs past its edge.
+    static func barWidths(_ context: ChatMetricsSnapshot.Context, width: Double) -> [Double] {
+        let tokens = parts(context).map { max(0, $0.tokens) }
+        let whole = max(context.window, tokens.reduce(0, +))
+        guard whole > 0, width > 0 else { return tokens.map { _ in 0 } }
+        return tokens.map { width * Double($0) / Double(whole) }
+    }
+
     var body: some View {
         let parts = Self.parts(context)
         VStack(alignment: .leading, spacing: MFSpacing.m) {
@@ -277,12 +286,13 @@ struct ContextPanel: View {
             .foregroundStyle(MFColor.ink)
             .accessibilityElement(children: .combine)
             GeometryReader { proxy in
-                HStack(spacing: 1) {
-                    ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
-                        if part.tokens > 0, context.window > 0 {
+                let widths = Self.barWidths(context, width: proxy.size.width)
+                HStack(spacing: 0) {
+                    ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                        if widths[index] > 0 {
                             Rectangle()
                                 .fill(part.color)
-                                .frame(width: proxy.size.width * Double(part.tokens) / Double(context.window))
+                                .frame(width: widths[index])
                         }
                     }
                     Spacer(minLength: 0)

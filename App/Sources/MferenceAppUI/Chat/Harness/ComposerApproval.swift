@@ -3,11 +3,14 @@ import SwiftUI
 
 /// A tool's question in the composer's place (board 5): no modal, where the
 /// person is already looking. Return allows once; "Allow for this chat"
-/// needs its own click; Escape declines.
+/// needs its own click; Escape declines. Return and Escape arm only after
+/// `ApprovalGate.keyArmDelay`, so a key meant for the field this card
+/// replaced answers nothing.
 struct ComposerApprovalCard: View {
     let request: ToolApprovalRequest
     let onAnswer: (ApprovalDecision) -> Void
     @State private var gate = ApprovalGate()
+    @State private var keysArmed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
@@ -39,7 +42,7 @@ struct ComposerApprovalCard: View {
                     }
                 }
                 .buttonStyle(.mfSecondary)
-                .keyboardShortcut(.cancelAction)
+                .keyboardShortcut(keysArmed ? .cancelAction : nil)
                 .accessibilityLabel("Decline")
                 .accessibilityHint("Escape. The model is told you declined")
                 Spacer(minLength: MFSpacing.s)
@@ -55,7 +58,7 @@ struct ComposerApprovalCard: View {
                     }
                 }
                 .buttonStyle(.mfPrimary)
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(keysArmed ? .defaultAction : nil)
                 .accessibilityLabel("Allow once")
                 .accessibilityHint("Return")
             }
@@ -66,6 +69,12 @@ struct ComposerApprovalCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(request.question + (request.positionText.map { ", \($0)" } ?? ""))
         .accessibilityAddTraits(.isModal)
+        .task(id: request.id) {
+            keysArmed = false
+            let shownAt = ProcessInfo.processInfo.systemUptime
+            try? await Task.sleep(for: .seconds(ApprovalGate.keyArmDelay))
+            keysArmed = ApprovalGate.keysArmed(shownAt: shownAt, now: ProcessInfo.processInfo.systemUptime)
+        }
     }
 
     private var preview: some View {

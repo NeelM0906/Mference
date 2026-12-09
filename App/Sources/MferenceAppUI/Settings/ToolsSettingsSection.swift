@@ -105,8 +105,12 @@ public protocol ToolSettingsModel: AnyObject, Observable {
 /// tools with Ask / Allow / Off.
 struct ToolsSettingsSection: View {
     let tools: (any ToolSettingsModel)?
+    /// Allow changes for every new chat waits for this confirmation.
+    @State private var confirmingDefault: ComposerPermissionMode?
 
     static let subtitle = "What chats may use, and when they ask first. A tool set to Off is never offered to the model."
+    static let allowChangesTitle = "Start new chats with Allow changes?"
+    static let allowChangesMessage = "New chats will add events, reminders, notes and mail drafts without asking. Sending and deleting still ask every time."
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.l) {
@@ -115,7 +119,14 @@ struct ToolsSettingsSection: View {
                     MFListRow("Permission for new chats", subtitle: "Each chat can change it from the composer.") {
                         Picker("Permission for new chats", selection: Binding(
                             get: { tools.defaultPermissionMode },
-                            set: { tools.defaultPermissionMode = $0 })) {
+                            set: { mode in
+                                switch PermissionSeatPick.resolve(mode, current: tools.defaultPermissionMode,
+                                                                  confirmedBefore: false) {
+                                case .nothing: break
+                                case .confirm(let target): confirmingDefault = target
+                                case .apply(let target): tools.defaultPermissionMode = target
+                                }
+                            })) {
                             ForEach(ComposerPermissionMode.allCases) { mode in
                                 Text(mode.title).tag(mode)
                             }
@@ -124,6 +135,17 @@ struct ToolsSettingsSection: View {
                         .labelsHidden()
                         .fixedSize()
                     }
+                }
+                .confirmationDialog(Self.allowChangesTitle, isPresented: Binding(
+                    get: { confirmingDefault != nil },
+                    set: { if !$0 { confirmingDefault = nil } })) {
+                    Button("Allow changes") {
+                        if let target = confirmingDefault { tools.defaultPermissionMode = target }
+                        confirmingDefault = nil
+                    }
+                    Button("Cancel", role: .cancel) { confirmingDefault = nil }
+                } message: {
+                    Text(Self.allowChangesMessage)
                 }
                 ForEach(tools.plugins) { plugin in
                     pluginCard(plugin, tools: tools)

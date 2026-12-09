@@ -80,7 +80,7 @@ struct HarnessComposer: View {
                 .padding(.bottom, -MFSpacing.s)
                 .zIndex(1)
             if models.queue.isAnswering {
-                ComposerQueueList(queue: models.queue) { draft = $0 }
+                ComposerQueueList(queue: models.queue) { draft = QueuedChatMessage.draftAfterEditing($0, current: draft) }
             }
             if let request = models.approvals.pendingApproval {
                 ComposerApprovalCard(request: request) { models.approvals.answer(request, with: $0) }
@@ -107,7 +107,10 @@ struct HarnessComposer: View {
                     submit(.commandReturn)
                     return .handled
                 }
-                .onExitCommand { submit(.escape) }
+                .onKeyPress(.escape) {
+                    submit(.escape)
+                    return .handled
+                }
                 .accessibilityLabel("Message")
                 .accessibilityHint(models.queue.isAnswering ? BusyComposerKeys.hint : "")
             if models.queue.isAnswering {
@@ -217,13 +220,11 @@ struct HarnessComposer: View {
 
     private func submit(_ key: BusyComposerKeys.Key) {
         let hasText = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        guard models.queue.isAnswering else {
-            if key == .returnKey, canSend { onSend() }
-            if key == .escape { menu = nil }
-            return
-        }
-        switch keys.handle(key, at: ProcessInfo.processInfo.systemUptime, hasText: hasText) {
+        switch ComposerSubmit.route(key, isAnswering: models.queue.isAnswering, canSend: canSend, hasText: hasText,
+                                    keys: &keys, at: ProcessInfo.processInfo.systemUptime) {
         case .none: break
+        case .send: onSend()
+        case .closeMenu: menu = nil
         case .queue:
             models.queue.enqueue(draft)
             draft = ""

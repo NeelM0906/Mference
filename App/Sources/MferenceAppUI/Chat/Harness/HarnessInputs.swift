@@ -79,6 +79,16 @@ public enum PermissionSeatPick: Equatable, Sendable {
     }
 }
 
+/// Return in the permission menu: picks the highlighted mode, but never
+/// confirms "Allow changes", which needs a click or Space on its button.
+public enum PermissionSeatKeys {
+    public enum Outcome: Equatable, Sendable { case nothing, pick(ComposerPermissionMode) }
+
+    public static func returnKey(confirming: ComposerPermissionMode?, highlighted: ComposerPermissionMode) -> Outcome {
+        confirming == nil ? .pick(highlighted) : .nothing
+    }
+}
+
 // MARK: - Model seat
 
 /// The small fact on the right of a model row.
@@ -418,13 +428,15 @@ public enum MetricsFormat {
     /// "11.1K", "64.1K", "780", "1.2M".
     public static func compactCount(_ count: Int) -> String {
         let value = Double(max(0, count))
-        if value >= 1_000_000 { return "\(oneDecimal(value / 1_000_000))M" }
+        // 999,950 rounds to "1000K": roll it over to "1M".
+        if value >= 999_950 { return "\(oneDecimal(value / 1_000_000))M" }
         if value >= 1_000 { return "\(oneDecimal(value / 1_000))K" }
         return "\(Int(value))"
     }
 
     /// "32K" for a context window (whole thousands when exact).
     public static func window(_ tokens: Int) -> String {
+        if tokens >= 1_048_576, tokens % 1_048_576 == 0 { return "\(tokens / 1_048_576)M" }
         if tokens >= 1_024, tokens % 1_024 == 0 { return "\(tokens / 1_024)K" }
         return compactCount(tokens)
     }
@@ -536,6 +548,16 @@ public struct ApprovalGate: Equatable, Sendable {
     public mutating func admit(_ request: ToolApprovalRequest) -> Bool {
         answered.insert(request.id).inserted
     }
+
+    /// Return and Escape wait this long after a card appears, so a key meant
+    /// for the queue field it replaced, or held across two cards, answers
+    /// nothing. Clicks answer at once.
+    public static let keyArmDelay: TimeInterval = 0.5
+
+    /// True once the card has been on screen for `keyArmDelay`.
+    public static func keysArmed(shownAt: TimeInterval, now: TimeInterval) -> Bool {
+        now - shownAt >= keyArmDelay
+    }
 }
 
 // MARK: - Queue while busy
@@ -547,6 +569,12 @@ public struct QueuedChatMessage: Sendable, Hashable, Identifiable {
     public init(id: UUID = UUID(), text: String) {
         self.id = id
         self.text = text
+    }
+
+    /// The composer's text after Edit takes `edited` back from the queue:
+    /// the queued text first, then whatever was already typed, never lost.
+    public static func draftAfterEditing(_ edited: String, current: String) -> String {
+        current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? edited : edited + "\n" + current
     }
 }
 
@@ -598,6 +626,28 @@ public struct BusyComposerKeys: Equatable, Sendable {
             }
             lastEscape = now
             return .none
+        }
+    }
+}
+
+/// Where a key in the composer's field goes: idle, Return and ⌘Return send
+/// and Escape closes a menu; busy, `BusyComposerKeys` decides.
+public enum ComposerSubmit {
+    public enum Action: Equatable, Sendable { case none, send, closeMenu, queue, steer, stop }
+
+    public static func route(_ key: BusyComposerKeys.Key, isAnswering: Bool, canSend: Bool, hasText: Bool,
+                             keys: inout BusyComposerKeys, at now: TimeInterval) -> Action {
+        guard isAnswering else {
+            switch key {
+            case .returnKey, .commandReturn: return canSend ? .send : .none
+            case .escape: return .closeMenu
+            }
+        }
+        switch keys.handle(key, at: now, hasText: hasText) {
+        case .none: return .none
+        case .queue: return .queue
+        case .steer: return .steer
+        case .stop: return .stop
         }
     }
 }
@@ -724,7 +774,29 @@ public struct ToolStepGroup: Sendable, Hashable, Identifiable {
     }
 
     /// The rows shown before "Show N more".
-    public static let visibleRows = 4
+    public static let rowLimit = 4
+
+    /// Folded: the first rows once done; the newest while running, so the
+    /// step that runs now is never behind "Show N earlier".
+    public func visibleRows(showsAll: Bool) -> [ToolStepRow] {
+        guard !showsAll, rows.count > Self.rowLimit else { return rows }
+        return isRunning ? Array(rows.suffix(Self.rowLimit)) : Array(rows.prefix(Self.rowLimit))
+    }
+
+    /// "Show 2 more", or "Show 2 earlier" while running; nil when nothing is folded.
+    public var showMoreTitle: String? {
+        let hidden = rows.count - visibleRows(showsAll: false).count
+        guard hidden > 0 else { return nil }
+        return isRunning ? "Show \(hidden) earlier" : "Show \(hidden) more"
+    }
+
+    /// The group opens when it starts running and folds when its answer
+    /// arrives; in between, it stays as the person left it.
+    public static func isExpanded(current: Bool, wasRunning: Bool, isRunning: Bool) -> Bool {
+        if wasRunning, !isRunning { return false }
+        if !wasRunning, isRunning { return true }
+        return current
+    }
 
     public var title: String { ToolStepGroup.title(for: rows.map(\.kind)) }
 

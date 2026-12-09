@@ -6,7 +6,7 @@ import SwiftUI
 /// `PermissionSeat`, `Metrics`, `Approval`, `LongChat` boards, CSS px =
 /// points). Color, type, spacing and radius come from `MferenceDesign`.
 enum HarnessMetrics {
-    /// The seat menus (`width: 290px`) and their rows (`height: 36px`, 30 for models).
+    /// The seat menus (300 points; the board's 290 px plus the scroll inset) and their rows (`height: 36px`, 30 for models).
     static let seatMenuWidth: CGFloat = 300
     static let seatRootRowHeight: CGFloat = 36
     static let seatModelRowHeight: CGFloat = 30
@@ -68,7 +68,7 @@ struct ModelSeatButton: View {
         }
         .buttonStyle(.plain)
         .help(model.currentModel.name)
-        .accessibilityLabel("Model: \(model.currentModel.shortName)\(detail.map { ", \($0.lowercased()) on" } ?? "")")
+        .accessibilityLabel("Model: \(model.currentModel.shortName)\(detail.map { ", \($0.lowercased())" } ?? "")")
         .accessibilityHint("Choose the model and thinking for this chat")
         .accessibilityValue(isOpen ? "Open" : "")
     }

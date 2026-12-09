@@ -304,3 +304,77 @@ import Testing
         #expect(HarnessPreviewTools().defaultPermissionMode == .askFirst)
     }
 }
+
+/// Keys and folding that must not cost the person anything: a Return meant
+/// for the queue never grants a tool, an edit never drops a draft.
+@Suite struct ComposerSafetyTests {
+    @Test func approvalKeysArmOnlyAfterTheCardHasBeenSeen() {
+        // A Return typed for the queue field, or held across two cards,
+        // lands before the delay and must not allow or decline.
+        #expect(!ApprovalGate.keysArmed(shownAt: 10, now: 10))
+        #expect(!ApprovalGate.keysArmed(shownAt: 10, now: 10 + ApprovalGate.keyArmDelay / 2))
+        #expect(ApprovalGate.keysArmed(shownAt: 10, now: 10 + ApprovalGate.keyArmDelay))
+    }
+
+    @Test func confirmingAllowChangesNeedsMoreThanReturn() {
+        #expect(PermissionSeatKeys.returnKey(confirming: .allowChanges, highlighted: .allowChanges) == .nothing)
+        #expect(PermissionSeatKeys.returnKey(confirming: nil, highlighted: .readOnly) == .pick(.readOnly))
+    }
+
+    @Test func editingAQueuedMessageKeepsTheDraft() {
+        #expect(QueuedChatMessage.draftAfterEditing("Keep under €900", current: "") == "Keep under €900")
+        #expect(QueuedChatMessage.draftAfterEditing("Keep under €900", current: "  \n") == "Keep under €900")
+        #expect(QueuedChatMessage.draftAfterEditing("Keep under €900", current: "and a hotel")
+                == "Keep under €900\nand a hotel")
+    }
+
+    @Test func aGroupFoldsWhenItsAnswerArrives() {
+        #expect(!ToolStepGroup.isExpanded(current: true, wasRunning: true, isRunning: false))
+        #expect(ToolStepGroup.isExpanded(current: false, wasRunning: false, isRunning: true))
+        // Opened by hand after it finished: left open.
+        #expect(ToolStepGroup.isExpanded(current: true, wasRunning: false, isRunning: false))
+    }
+
+    @Test func aRunningGroupShowsItsNewestSteps() {
+        let kinds: [ToolStepKind] = [.webSearch, .readPage, .webSearch, .readPage, .webSearch, .readFile]
+        let rows = kinds.enumerated().map { ToolStepRow(kind: $1, subject: "step \($0)", outcome: .done(nil)) }
+        let running = ToolStepGroup(rows: rows, isRunning: true)
+        #expect(running.visibleRows(showsAll: false).map(\.subject) == ["step 2", "step 3", "step 4", "step 5"])
+        #expect(running.showMoreTitle == "Show 2 earlier")
+        let done = ToolStepGroup(rows: rows, duration: 9, isRunning: false)
+        #expect(done.visibleRows(showsAll: false).map(\.subject) == ["step 0", "step 1", "step 2", "step 3"])
+        #expect(done.showMoreTitle == "Show 2 more")
+        #expect(done.visibleRows(showsAll: true).count == 6)
+        #expect(ToolStepGroup(rows: Array(rows.prefix(3)), isRunning: true).showMoreTitle == nil)
+    }
+
+    @Test func submitRoutesIdleAndBusyKeys() {
+        var keys = BusyComposerKeys()
+        #expect(ComposerSubmit.route(.returnKey, isAnswering: false, canSend: true, hasText: true, keys: &keys, at: 0) == .send)
+        #expect(ComposerSubmit.route(.commandReturn, isAnswering: false, canSend: true, hasText: true, keys: &keys, at: 0) == .send)
+        #expect(ComposerSubmit.route(.returnKey, isAnswering: false, canSend: false, hasText: false, keys: &keys, at: 0) == .none)
+        #expect(ComposerSubmit.route(.escape, isAnswering: false, canSend: true, hasText: true, keys: &keys, at: 0) == .closeMenu)
+        #expect(ComposerSubmit.route(.returnKey, isAnswering: true, canSend: false, hasText: true, keys: &keys, at: 1) == .queue)
+        #expect(ComposerSubmit.route(.commandReturn, isAnswering: true, canSend: false, hasText: true, keys: &keys, at: 2) == .steer)
+        #expect(ComposerSubmit.route(.escape, isAnswering: true, canSend: false, hasText: false, keys: &keys, at: 3) == .none)
+        #expect(ComposerSubmit.route(.escape, isAnswering: true, canSend: false, hasText: false, keys: &keys, at: 3.2) == .stop)
+    }
+
+    @Test func countsRollOverToTheNextUnit() {
+        #expect(MetricsFormat.compactCount(999_950) == "1M")
+        #expect(MetricsFormat.compactCount(999) == "999")
+        #expect(MetricsFormat.window(1_048_576) == "1M")
+        #expect(MetricsFormat.window(32_768) == "32K")
+    }
+
+    @Test func theContextBarNeverOverflows() {
+        let over = ChatMetricsSnapshot.Context(window: 1_000, instructions: 400, tools: 400, conversation: 400,
+                                               summaries: 0, isEstimate: false)
+        let widths = ContextPanel.barWidths(over, width: 100)
+        #expect(widths.reduce(0, +) <= 100)
+        #expect(widths.count == 4)
+        let half = ChatMetricsSnapshot.Context(window: 1_000, instructions: 100, tools: 100, conversation: 300,
+                                               summaries: 0, isEstimate: false)
+        #expect(ContextPanel.barWidths(half, width: 100) == [10, 10, 30, 0])
+    }
+}
