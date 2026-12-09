@@ -70,9 +70,10 @@ public enum RecordingKindDetector {
     /// Shorter recordings are left to the other signals.
     static let conversationMinimumLength: TimeInterval = 2 * 60
     /// A long one-voice recording leans to a meeting when two of three
-    /// things are heard: people spoken to by name (`addressedPeople`), at
-    /// least `peopleAddressed` of them in two turns or more, or one more than
-    /// that at all; someone asked to do or answer something ("could
+    /// things are heard: `peopleAddressed` or more people spoken to by name
+    /// (`addressedPeople`), in `conversationQuarters` of the four quarters
+    /// (a host and a guest are two; a talk thanks its host and takes
+    /// questions by name only at its edges); someone asked to do or answer something ("could
     /// you", "did you get", "you said") at least `askedPerMinute` on
     /// average, in `conversationQuarters` of the four quarters; and
     /// `meetingWordKinds` or more kinds of words a meeting uses about itself
@@ -82,7 +83,7 @@ public enum RecordingKindDetector {
     /// so one alone is not enough. A wrong guess is one click, and a meeting
     /// read as a talk loses its tasks, so a long recording leans this way.
     static let peopleMinimumLength: TimeInterval = 15 * 60
-    static let peopleAddressed = 2
+    static let peopleAddressed = 3
     static let askedPerMinute = 0.2
     static let meetingWordKinds = 2
 
@@ -129,7 +130,7 @@ public enum RecordingKindDetector {
         if isConversation(spoken, duration: duration) {
             return RecordingKindDetection(kind: .meeting, reason: "A conversation heard")
         }
-        if readsAsPeopleMeeting(spoken, duration: duration, text: text, teaching: strongTeaching) {
+        if readsAsPeopleMeeting(spoken, duration: duration, text: text, teaching: teaching) {
             return RecordingKindDetection(kind: .meeting, reason: "Several people heard")
         }
         if isMemoLength {
@@ -153,9 +154,9 @@ public enum RecordingKindDetector {
         let kinds = meetingVocabulary.filter { matches($0, text) }.count
         let meetingWords = kinds >= meetingWordKinds
         if teaching >= lectureHits, kinds < meetingWordKinds + 1 { return false }
-        let addressed = addressedPeople(segments)
-        let people = addressed.values.filter { $0 >= 2 }.count >= peopleAddressed
-            || addressed.count >= peopleAddressed + 1
+        let addresses = addressed(segments)
+        let people = Set(addresses.map(\.name)).count >= peopleAddressed
+            && Set(addresses.map { min(3, Int(($0.at - start) / (duration / 4))) }).count >= conversationQuarters
         let askedAt = segments.filter { matches(askedSomeone, $0.text) }.map(\.start)
         let quarters = Set(askedAt.map { min(3, Int(($0 - start) / (duration / 4))) })
         let asked = Double(askedAt.count) / (duration / 60) >= askedPerMinute && quarters.count >= conversationQuarters
@@ -170,7 +171,12 @@ public enum RecordingKindDetector {
     /// you can see"), and a name only mentioned does not count ("I'm your
     /// host, Sam.").
     static func addressedPeople(_ segments: [TranscriptSegment]) -> [String: Int] {
-        var turns: [String: Int] = [:]
+        addressed(segments).reduce(into: [:]) { $0[$1.name, default: 0] += 1 }
+    }
+
+    /// Each turn in which someone is spoken to by name: who, and when.
+    static func addressed(_ segments: [TranscriptSegment]) -> [(name: String, at: TimeInterval)] {
+        var turns: [(name: String, at: TimeInterval)] = []
         for segment in segments {
             let text = segment.text
             var names = Set<String>()
@@ -181,7 +187,7 @@ public enum RecordingKindDetector {
                     if !notNames.contains(name.lowercased()) { names.insert(name) }
                 }
             }
-            for name in names { turns[name, default: 0] += 1 }
+            turns += names.sorted().map { (name: $0, at: segment.start) }
         }
         return turns
     }
@@ -204,7 +210,9 @@ public enum RecordingKindDetector {
         "lovely", "brilliant", "wow", "aw", "done", "again", "too", "though", "first", "next", "last", "as", "once",
         "sometimes", "say", "suppose", "since", "while", "unless", "before", "after", "whether", "wait", "see",
         "hopefully", "obviously", "usually", "exactly", "absolutely", "really", "ah", "erm", "even", "only",
-        "until", "every", "each", "some", "most", "many", "much", "more", "lord", "god", "father", "monday",
+        "until", "every", "each", "some", "most", "many", "much", "more", "lord", "god", "father", "second",
+        "third", "fourth", "finally", "lastly", "still", "remember", "historically", "class", "mr", "mrs", "ms",
+        "dr", "doctor", "professor", "prof", "sir", "madam", "miss", "monday",
         "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march", "april",
         "may", "june", "july", "august", "september", "october", "november", "december",
     ]
@@ -222,10 +230,12 @@ public enum RecordingKindDetector {
     /// Everyday words a talk or lecture also uses ("recap", "next step",
     /// "deadline") are left out.
     static let meetingVocabulary = compile([
-        "agenda", "action items?", "action points?", "next meeting", "last meeting", "take (?:the )?minutes",
-        "minutes from (?:the|last)", "any other business", "status (?:on|update)", "blockers?",
-        "by (?:monday|tuesday|wednesday|thursday|friday|tomorrow|end of (?:the )?(?:day|week)|next week)",
-        "circle back", "take (?:that|this|it) offline", "stand-?up", "who(?:'s| is| can)? (?:owns?|taking|own) (?:that|this|it)",
+        "(?:the|today's|our|this week's|on the|next on the) agenda", "action items?", "action points?",
+        "next meeting", "last meeting", "take the minutes", "minutes from (?:the|last)", "any other business",
+        "status (?:on|update)", "(?:any|a|the|main|big|other) blockers?",
+        "by (?:monday|tuesday|wednesday|thursday|friday|end of (?:the )?(?:day|week))", "circle back",
+        "take (?:that|this|it) offline", "(?:daily|the|our|today's) stand-?up",
+        "who(?:'s| is| can)? (?:owns?|taking|own) (?:that|this|it)",
     ])
 
     /// Whether people talk back and forth all through the recording, by the

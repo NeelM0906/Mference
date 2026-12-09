@@ -565,18 +565,42 @@ import Testing
     /// person questioned is an interview, not a meeting.
     @Test func aPodcastInterviewIsNotAMeeting() {
         var lines = ["Hi and welcome back, I'm your host, Ben.",
-                     "My guest today runs a bakery that, uh, only opens at night."]
+                     "My guest today is Dr. Patel, who runs a bakery that, uh, only opens at night.",
+                     "Thank you, Ben, it's lovely to be here."]
         let questions = ["Maya, how did you get started.", "And did you always want to bake, or.",
-                         "What was the hardest part of the first year.", "Maya, how do you find staff for night shifts.",
-                         "Did you ever think about opening in the day.", "So what's next for the bakery."]
-        for question in questions + questions + questions {
+                         "You mentioned the ovens, could you tell us about them.",
+                         "Dr. Patel, how do you find staff for night shifts.",
+                         "Did you get any help from the council.", "So what's next for the bakery."]
+        for question in questions + questions + questions + questions {
             lines += [question,
                       "Um, honestly, it started because I couldn't sleep, and the ovens were free at night.",
                       "And people, you know, people coming off late shifts had nowhere to go, so they came to us."]
         }
-        lines.append("Thanks so much for coming on, this has been great.")
+        lines += ["Thanks so much for coming on, Maya, this has been great.", "Thank you, Ben."]
         let interview = Self.spokenAtLength(lines, duration: 45 * 60)
         #expect(RecordingKindDetector.detect(interview).kind != .meeting)
+    }
+
+    /// A talk that thanks its host by name at the start, uses everyday
+    /// phrases that sound like meeting words ("stand up for", "an agenda"),
+    /// and takes questions by name at the end is still a talk.
+    @Test func aTalkWithNamesAtItsEdgesIsATalk() {
+        let body = ["Thanks Sarah for having me, tonight is about how to stand up for your ideas at work.",
+                    "Everyone in the room has an agenda, and, um, that's fine, that's normal.",
+                    "It doesn't need a big speech, it'll only take minutes."]
+            + Array(repeating: "The trick is to say the idea early, uh, before the room has decided.", count: 20)
+        let questions = ["Okay, I think we have time for questions. Yes, Daniel?",
+                         "Could you say more about saying it early?",
+                         "Sure, the first five minutes are when people still listen.",
+                         "Thanks Priya, you had one.",
+                         "Did you ever get it wrong?",
+                         "Plenty of times. Thank you all for coming."]
+        let talk = Self.transcript(body, speakers: [SpeakerInfo.othersID], duration: 30 * 60)
+            + Self.transcript(questions, speakers: [SpeakerInfo.othersID], duration: 6 * 60).map {
+                TranscriptSegment(track: $0.track, start: $0.start + 30 * 60, end: $0.end + 30 * 60,
+                                  speakerID: $0.speakerID, text: $0.text, isFinal: true)
+            }
+        #expect(RecordingKindDetector.detect(talk).kind == .talk)
     }
 
     /// Lectures say "deadline" and "recap" too: with students called on by
