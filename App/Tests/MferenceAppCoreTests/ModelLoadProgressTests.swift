@@ -364,6 +364,45 @@ extension ModelLoadProgressTests {
         #expect(updates > 0, "the next request is answered")
     }
 
+    /// Codex review on PR 298: a load of another model waits for the one
+    /// running, like the real engine's, and the earlier load's end never
+    /// overwrites the later model's ready status.
+    @Test func aLoadOfAnotherModelWaitsBehindTheRunningOne() async throws {
+        let service = ScriptedEngineService(loadDelays: [.qwen4: .milliseconds(400)])
+        let slow = Task { try await service.load(.qwen4) }
+        for _ in 0..<150 where service.status.phase != .loading { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(service.status.phase == .loading && service.status.targetModel == .qwen4)
+
+        let clock = ContinuousClock()
+        let started = clock.now
+        try await service.load(.quick)
+        let waited = clock.now - started
+        #expect(waited >= .milliseconds(200), "Quick waited behind Qwen 4 (\(waited))")
+        try await slow.value
+
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(service.status.phase == .ready)
+        #expect(service.status.residentModel == .quick, "Qwen 4's load did not overwrite Quick")
+    }
+
+    /// A load that was overtaken (here by an unload and a new load of the
+    /// same model) does not end the newer one early.
+    @Test func aStaleLoadDoesNotEndANewerOne() async throws {
+        let service = ScriptedEngineService(loadDelays: [.qwen4: .seconds(1)])
+        let first = Task { try await service.load(.qwen4) }
+        for _ in 0..<150 where service.status.phase != .loading { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(service.status.phase == .loading)
+        try await service.unload()
+        _ = await first.result
+        try await Task.sleep(for: .milliseconds(500))
+
+        let second = Task { try await service.load(.qwen4) }
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(service.status.phase == .loading, "the first load's end left the second one loading")
+        try await second.value
+        #expect(service.status.residentModel == .qwen4)
+    }
+
     @Test func theModelsFixtureDecodes() throws {
         let directory = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "Fixtures/UIHarness/models-firstrun", directoryHint: .isDirectory)

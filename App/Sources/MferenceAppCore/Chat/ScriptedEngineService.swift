@@ -56,6 +56,10 @@ public final class ScriptedEngineService: EngineServicing {
         /// How long a generation spends loading a model that is not resident,
         /// with the status `.loading` meanwhile, like the real engine.
         var loadDelays: [AppModel: Duration] = [:]
+        /// The timed load this service started and has not finished; the
+        /// id tells a superseded load's timer from the current one's.
+        var runningLoad: (id: UInt64, model: AppModel)?
+        var lastLoadID: UInt64 = 0
         var requests: [(model: AppModel, turns: [ChatTurn], options: GenerationOptions)] = []
         var subscribers: [UUID: AsyncStream<EngineServiceStatus>.Continuation] = [:]
     }
@@ -148,31 +152,66 @@ public final class ScriptedEngineService: EngineServicing {
                                           lastLoadFailureModel: model))
             throw EngineServiceError.loadFailed(failure)
         }
-        try await loadIfSlow(model)
-        setStatus(EngineServiceStatus(phase: .ready, residentModel: model))
+        try await loadIfSlow(model, publishReady: true)
     }
 
     /// A model with a load time that is not resident: `.loading` for that
-    /// long, then `.ready`. A load of it already running is waited for.
-    /// Like the real engine's, a load once started finishes even when the
-    /// request that started it is cancelled; only the wait stops.
-    private func loadIfSlow(_ model: AppModel) async throws {
-        let delay = state.withLock { s -> Duration? in
-            let loading = s.status.phase == .loading && s.status.targetModel == model
-            let resident = s.status.phase == .ready && s.status.residentModel == model
-            guard !loading, !resident, let delay = s.loadDelays[model] else { return nil }
-            Self.publish(EngineServiceStatus(phase: .loading, targetModel: model), in: &s)
-            return delay
-        }
-        if let delay {
-            Task { [self] in
-                try? await Task.sleep(for: delay)
-                setStatus(EngineServiceStatus(phase: .ready, residentModel: model))
+    /// long, then `.ready`. Like the real engine's, loads run one at a time:
+    /// any load running (or one of this model set by `setStatus`) is waited
+    /// for first, and a load once started finishes even when the request
+    /// that started it is cancelled; only the wait stops. `publishReady`
+    /// (an explicit `load`) makes a model without a load time resident at
+    /// once, after the wait.
+    private func loadIfSlow(_ model: AppModel, publishReady: Bool = false) async throws {
+        enum Step { case wait, done, start(Duration, UInt64) }
+        while true {
+            let step = state.withLock { s -> Step in
+                let loadingThis = s.status.phase == .loading && s.status.targetModel == model
+                if loadingThis || Self.isLoadRunning(s) { return .wait }
+                if s.status.phase == .ready && s.status.residentModel == model { return .done }
+                guard let delay = s.loadDelays[model] else {
+                    if publishReady { Self.publish(EngineServiceStatus(phase: .ready, residentModel: model), in: &s) }
+                    return .done
+                }
+                s.lastLoadID &+= 1
+                s.runningLoad = (s.lastLoadID, model)
+                Self.publish(EngineServiceStatus(phase: .loading, targetModel: model), in: &s)
+                return .start(delay, s.lastLoadID)
+            }
+            switch step {
+            case .wait:
+                try await Task.sleep(for: .milliseconds(20))
+            case .done:
+                return
+            case .start(let delay, let id):
+                Task { [self] in
+                    try? await Task.sleep(for: delay)
+                    finishLoad(id: id, model: model)
+                }
+                while state.withLock({ $0.runningLoad?.id == id && Self.isLoadRunning($0) }) {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                return
             }
         }
-        while state.withLock({ $0.status.phase == .loading && $0.status.targetModel == model }) {
-            try await Task.sleep(for: .milliseconds(20))
+    }
+
+    /// The end of load `id`: `.ready` only if it is still the load shown,
+    /// so a superseded load never overwrites a newer status.
+    private func finishLoad(id: UInt64, model: AppModel) {
+        state.withLock { s in
+            guard s.runningLoad?.id == id else { return }
+            s.runningLoad = nil
+            guard s.status.phase == .loading, s.status.targetModel == model else { return }
+            Self.publish(EngineServiceStatus(phase: .ready, residentModel: model), in: &s)
         }
+    }
+
+    /// A load this service started is still the one shown as loading
+    /// (an `unload` or a `setStatus` since then ends the wait for it).
+    private static func isLoadRunning(_ s: State) -> Bool {
+        guard let running = s.runningLoad else { return false }
+        return s.status.phase == .loading && s.status.targetModel == running.model
     }
 
     public func unload() async throws {
