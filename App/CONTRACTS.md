@@ -13,6 +13,7 @@ Adding an implementation behind a contract needs no approval.
 | SwiftData schema, store location | `Sources/MferenceAppCore/Persistence/Schema.swift` | U2 |
 | Sections in the pill bar | `Sources/MferenceAppCore/Navigation/AppSection.swift` | U1 (shell) |
 | Just-in-time permissions | `Sources/MferenceAppCore/Permissions/PermissionBroker.swift` | U2 |
+| Chat tool approvals and tool settings | `Sources/MferenceAppCore/Tools/ToolApprovals.swift`, `ToolSettings.swift` | T |
 | Speech for Notes (dictation, meetings, files) | `Sources/MferenceAppCore/Speech/SpeechServicing.swift`, `SpeechTypes.swift` | N2 (`SpeechService`) |
 | Speech model pins (repo, revision, size, SHA-256 per file) | `Sources/MferenceAppCore/Speech/SpeechModelPins.swift`, `Resources/Speech/SOURCES.md` | coordinator |
 
@@ -225,3 +226,15 @@ files is missing and to download it in Settings > Models. "Add a model
 file" accepts either part of Qwen 4 and saves it under its own name, and
 refuses before copying the file of a model this Mac does not offer
 (`ModelImportError.notOfferedHere`).
+
+## Tools: approvals and settings in AppServices (2026-12-09)
+
+`AppServices.toolApprovals` (`ToolApprovals`) holds the chat tools'
+questions waiting for the person and their "Allow for this chat" grants, for
+the app session. `AppServices.toolSettings` (`ToolSettings`) holds the
+permission mode (Read only, Ask first, Allow changes; a default and one per
+chat) and each tool's Off, Ask or Allow, saved in the same store as
+`AppSettings`. Both are built once by the composition root; tests pass a
+`ToolSettings` over an `InMemorySettingsStore`. `PermissionBroker` is
+unchanged and stays about macOS privacy permissions: a tool that needs one
+asks the broker for it when it runs, apart from the tool's own approval.

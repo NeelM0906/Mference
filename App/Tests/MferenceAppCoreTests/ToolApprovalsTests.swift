@@ -174,3 +174,17 @@ func values(_ tasks: [Task<ToolApprovalAnswer, Never>]) async -> [ToolApprovalAn
         #expect(row("create_note")?.followsMode == true)
     }
 }
+
+@MainActor
+@Suite struct ToolServicesTests {
+    @Test func appServicesKeepToolSettingsInTheAppSettingsStore() {
+        let store = InMemorySettingsStore()
+        let services = AppServices.preview(settings: AppSettings(store: store))
+        services.toolSettings.defaultMode = .readOnly
+        services.toolSettings.setSetting(.off, for: "create_note")
+        let reopened = ToolSettings(store: store)
+        #expect(reopened.defaultMode == .readOnly)
+        #expect(reopened.toolSettings["create_note"] == .off)
+        #expect(services.toolApprovals.pending.isEmpty)
+    }
+}

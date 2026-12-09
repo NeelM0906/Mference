@@ -19,6 +19,13 @@ public final class AppServices {
     public let chatEngine: any EngineServicing
     public let settings: AppSettings
     public let permissions: any PermissionBroker
+    /// Chat tools' questions waiting for the person and their "Allow for
+    /// this chat" grants. Separate from `permissions`, which stays about
+    /// macOS privacy permissions only.
+    public let toolApprovals: ToolApprovals
+    /// The chat tools' permission mode (default and per chat) and per-tool
+    /// Off, Ask or Allow, kept in the same store as `settings`.
+    public let toolSettings: ToolSettings
     public let modelContainer: ModelContainer
     /// GGUF product model downloads (Quick, Deep, Bonsai); nil where none are offered.
     public let downloads: DownloadManager?
@@ -85,9 +92,12 @@ public final class AppServices {
                 find: FindService? = nil,
                 appleChat: (any AppleChatModeling)? = nil,
                 updater: (any UpdaterDriving)? = nil,
+                toolSettings: ToolSettings? = nil,
                 storeError: String? = nil,
                 idleUnload: IdleUnloadControl? = nil) {
         self.engine = engine
+        toolApprovals = ToolApprovals()
+        self.toolSettings = toolSettings ?? ToolSettings(store: settings.store)
         if let appleChat {
             let routing = AppleChatRouting(engine: engine, apple: appleChat,
                                            isEnabled: { await MainActor.run { settings.useAppleModel } })
