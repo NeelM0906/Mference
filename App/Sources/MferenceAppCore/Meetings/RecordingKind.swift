@@ -164,12 +164,13 @@ public enum RecordingKindDetector {
     }
 
     /// The people spoken to by name, with the number of turns each is
-    /// addressed in: a name before a request or question to them ("Sam,
-    /// could you ...", "Sam you said ...", "Sam how many ..."), after a
-    /// greeting or thanks ("Thanks Sam"), or closing a question after a
-    /// comma ("..., Sam?"). Words that open a sentence are not names ("As
-    /// you can see"), and a name only mentioned does not count ("I'm your
-    /// host, Sam.").
+    /// addressed in: a name before a request or question to them ("<name>,
+    /// could you ...", "<name> you said ...", "<name> how many ..."), after a
+    /// greeting or thanks ("Thanks <name>"), or closing a question after a
+    /// comma ("..., <name>?"). Words that open a sentence or exclaim are not
+    /// names ("As you can see", "Interesting, can you ..."), a surname after a
+    /// title is not another person, and a name only mentioned does not count
+    /// ("our guest, <name>.").
     static func addressedPeople(_ segments: [TranscriptSegment]) -> [String: Int] {
         addressed(segments).reduce(into: [:]) { $0[$1.name, default: 0] += 1 }
     }
@@ -193,7 +194,7 @@ public enum RecordingKindDetector {
     }
 
     private static let addressPatterns: [NSRegularExpression] = [
-        "(?:^|[.!?,;]\\s+)(\\p{Lu}\\p{Ll}+),?\\s+(?:(?:can|could|would|will|do|did|are|have) you\\b|you (?:said|mentioned|were saying)\\b|how (?:many|much|is|are|was|did)\\b|what (?:do|did|is)\\b)",
+        "(?:^|[.!?,;]\\s+)(?<!\\b(?:Dr|Mr|Mrs|Ms|Mx|Prof|St)\\.\\s)(\\p{Lu}\\p{Ll}+),?\\s+(?:(?:can|could|would|will|do|did|are|have) you\\b|you (?:said|mentioned|were saying)\\b|how (?:many|much|is|are|was|did)\\b|what (?:do|did|is)\\b)",
         "\\b(?:[Tt]hanks|[Tt]hank you|[Hh]i|[Hh]ey|[Mm]orning|[Ss]orry),?\\s+(\\p{Lu}\\p{Ll}+)\\b",
         ",\\s+(\\p{Lu}\\p{Ll}+)\\?",
     ].map { try! NSRegularExpression(pattern: $0) }
@@ -212,7 +213,9 @@ public enum RecordingKindDetector {
         "hopefully", "obviously", "usually", "exactly", "absolutely", "really", "ah", "erm", "even", "only",
         "until", "every", "each", "some", "most", "many", "much", "more", "lord", "god", "father", "second",
         "third", "fourth", "finally", "lastly", "still", "remember", "historically", "class", "mr", "mrs", "ms",
-        "dr", "doctor", "professor", "prof", "sir", "madam", "miss", "monday",
+        "dr", "doctor", "professor", "prof", "sir", "madam", "miss", "interesting", "fascinating", "amazing",
+        "awesome", "nice", "excellent", "wonderful", "incredible", "hm", "mhm", "huh", "yup", "guess", "think",
+        "not", "never", "true", "totally", "gotcha", "ooh", "ahh", "monday",
         "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march", "april",
         "may", "june", "july", "august", "september", "october", "november", "december",
     ]

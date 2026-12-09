@@ -535,6 +535,11 @@ import Testing
         let segments = Self.transcript(lines, speakers: [SpeakerInfo.othersID], duration: 15 * 60)
         #expect(RecordingKindDetector.addressedPeople(segments)
             == ["Ben": 1, "Ifeoma": 2, "Kenji": 1, "Rhea": 2, "Tomas": 2])
+        // A surname after a title is the same person; an interjection is no one.
+        let host = Self.transcript(["Dr. Patel, how did you start.", "Interesting, can you say more.",
+                                    "Fascinating, how did you do it.", "Hm, did you ever stop."],
+                                   speakers: [SpeakerInfo.othersID], duration: 4 * 60)
+        #expect(RecordingKindDetector.addressedPeople(host).isEmpty)
     }
 
     /// A 20-minute talk that speaks to its audience all through ("As you can
@@ -569,8 +574,9 @@ import Testing
                      "Thank you, Ben, it's lovely to be here."]
         let questions = ["Maya, how did you get started.", "And did you always want to bake, or.",
                          "You mentioned the ovens, could you tell us about them.",
-                         "Dr. Patel, how do you find staff for night shifts.",
-                         "Did you get any help from the council.", "So what's next for the bakery."]
+                         "Dr. Patel, how did you find staff for night shifts.",
+                         "Did you get any help from the council.", "Interesting, can you say more about that.",
+                         "Fascinating, how did you price the first loaves.", "So what's next for the bakery."]
         for question in questions + questions + questions + questions {
             lines += [question,
                       "Um, honestly, it started because I couldn't sleep, and the ovens were free at night.",
