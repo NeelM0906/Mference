@@ -902,7 +902,8 @@ public final class ChatViewModel {
     /// Takes a message off the queue.
     public func removeQueued(_ id: UUID) {
         queuedMessages.removeAll { $0.id == id }
-        if queuedMessages.isEmpty { queueConversationID = nil }
+        // A steered message still waiting for its answer keeps the owner.
+        if queuedMessages.isEmpty, steeredMessages.isEmpty { queueConversationID = nil }
     }
 
     func takeSteeredMessages(conversationID: UUID) -> [QueuedMessage] {

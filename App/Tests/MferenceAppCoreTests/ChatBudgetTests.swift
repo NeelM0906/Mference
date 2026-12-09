@@ -602,6 +602,33 @@ import Testing
         #expect(chat.queueConversationID == chatA)
         #expect(chatB != chatA)
     }
+
+    /// Removing the last queued message keeps the chat's steered one its own:
+    /// it is still sent in that chat when the answer ends.
+    @Test func removingTheLastQueuedMessageKeepsASteeredOne() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "First.", delay: .milliseconds(200)),
+            .init(content: "Second."),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service)
+        chat.draft = "One"
+        chat.send()
+        let chatID = try #require(chat.selectedID)
+        chat.draft = "Two"
+        chat.send()
+        chat.steer(try #require(chat.queuedMessages.first).id)
+        chat.draft = "Three"
+        chat.send()
+        chat.removeQueued(try #require(chat.queuedMessages.first).id)
+        #expect(chat.queuedMessages.isEmpty)
+        #expect(chat.queueConversationID == chatID, "the steered message still belongs here")
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 2)
+        #expect(service.requests[1].turns.last?.content == "Two")
+        #expect(chat.messages.map(\.content) == ["One", "First.", "Two", "Second."])
+        #expect(chat.queuedMessages.isEmpty)
+    }
 }
 
 /// `web_search` with a schema: `query` is a required string.
