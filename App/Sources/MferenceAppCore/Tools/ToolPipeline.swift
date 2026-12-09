@@ -182,7 +182,10 @@ public struct ToolPipeline: Sendable {
                                               presentation: presentation, mayAllowForChat: mayAllowForChat)
             record(.permissionAsked(request))
             let reply = await approvals.requestApproval(request)
-            if Task.isCancelled {
+            // Nobody answered (Stop, the chat closed): not the person's no.
+            // A real answer is logged even when Stop follows it; the stop
+            // check below then keeps the call from starting.
+            if reply == .cancelled {
                 record(.permissionCancelled(requestID: request.id))
                 return await done(.cancelled, ToolOutcome(
                     content: "Stopped before \(spec.title.lowercasedFirst) was answered, so it was not run."))

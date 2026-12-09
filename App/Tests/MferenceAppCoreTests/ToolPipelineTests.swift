@@ -237,9 +237,17 @@ final class EventLog: Sendable {
 
     @Test func noTimeoutWaitsForTheTool() async throws {
         var plugin = Self.calendar
-        plugin.handler = { _ in try? await Task.sleep(for: .milliseconds(100)); return ToolOutcome(content: "done") }
-        let result = await ToolPipeline(limits: ToolPipelineLimits(callTimeout: nil))
-            .run(toolCall("read_events"), in: try answer([plugin]))
+        plugin.handler = { _ in
+            await Task.detached { try? await Task.sleep(for: .milliseconds(200)) }.value
+            return ToolOutcome(content: "done")
+        }
+        // The same tool is given up on with a short timeout...
+        let short = ToolPipelineLimits(callTimeout: .milliseconds(20), cancelGrace: .milliseconds(20))
+        #expect(await ToolPipeline(limits: short).run(toolCall("read_events"), in: try answer([plugin])).status
+                == .timedOut)
+        // ...and waited for without one.
+        let none = ToolPipelineLimits(callTimeout: nil, cancelGrace: .milliseconds(20))
+        let result = await ToolPipeline(limits: none).run(toolCall("read_events"), in: try answer([plugin]))
         #expect(result.status == .ran)
         #expect(result.outcome.content == "done")
     }
@@ -334,6 +342,49 @@ final class EventLog: Sendable {
             .run(toolCall("create_event", ["title": "Dentist"]), in: try answer([plugin]))
         #expect(result.status == .ran)
         #expect(result.outcome.content == "created")
+    }
+
+    @Test func stopThroughTheApprovalsServiceIsNotADecline() async throws {
+        let approvals = ToolApprovals()
+        let conversation = UUID()
+        let answer = try answer([Self.calendar], conversation: conversation)
+        let log = EventLog()
+        let task = Task {
+            await ToolPipeline(approvals: approvals, record: log.append)
+                .run(toolCall("create_event", ["title": "x"]), in: answer)
+        }
+        await waitUntil("the request shows") { approvals.current(for: conversation) != nil }
+        // The chat's Stop clears the chat's questions, then cancels the answer.
+        approvals.cancelAll(in: conversation)
+        let result = await task.value
+        task.cancel()
+        #expect(result.status == .cancelled)
+        #expect(!result.outcome.content.contains("declined"))
+        #expect(log.all.contains { if case .permissionCancelled = $0 { true } else { false } })
+    }
+
+    @Test func anAnswerJustBeforeStopIsLoggedAndNothingStarts() async throws {
+        let ran = Mutex(0)
+        var plugin = Self.calendar
+        plugin.handler = { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "ran") }
+        let approvals = ToolApprovals()
+        let conversation = UUID()
+        let answer = try answer([plugin], conversation: conversation)
+        let log = EventLog()
+        let task = Task {
+            await ToolPipeline(approvals: approvals, record: log.append)
+                .run(toolCall("create_event", ["title": "x"]), in: answer)
+        }
+        await waitUntil("the request shows") { approvals.current(for: conversation) != nil }
+        let request = try #require(approvals.current(for: conversation))
+        // The person approves, and Stop lands before the call resumes.
+        #expect(approvals.answer(request.id, with: .approveOnce))
+        task.cancel()
+        let result = await task.value
+        #expect(result.status == .cancelled)
+        #expect(ran.withLock { $0 } == 0)
+        #expect(log.all.contains { if case .permissionAnswered(_, .approveOnce) = $0 { true } else { false } })
+        #expect(!log.all.contains { if case .permissionCancelled = $0 { true } else { false } })
     }
 
     @Test func aStoppedAnswerStartsNoChange() async throws {

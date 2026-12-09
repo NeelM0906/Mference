@@ -33,17 +33,20 @@ public enum ToolApprovalAnswer: String, Sendable, Hashable, Codable {
     case approveOnce
     /// Run this call and later calls of the same tool in this chat.
     case allowForChat
-    /// Escape, Stop, or the answer was cancelled.
+    /// Escape or Don't allow: the person said no.
     case decline
+    /// Nobody answered: Stop, the chat closed, or the asking task was
+    /// cancelled. Never logged as the person's decision.
+    case cancelled
 
-    public var approves: Bool { self != .decline }
+    public var approves: Bool { self == .approveOnce || self == .allowForChat }
 }
 
 /// What the call pipeline needs from approvals, from any task.
 public protocol ToolApprovalAsking: Sendable {
     /// Whether the person chose "Allow for this chat" for this tool.
     func approvalGranted(tool: String, conversation: UUID?) async -> Bool
-    /// Asks and waits. A cancelled task gets `.decline`.
+    /// Asks and waits. A cancelled task gets `.cancelled`.
     func requestApproval(_ request: ToolApprovalRequest) async -> ToolApprovalAnswer
 }
 
@@ -73,9 +76,9 @@ public final class ToolApprovals {
     }
 
     /// Asks and waits for `answer(_:with:)`. Cancelling the asking task
-    /// declines and removes the request.
+    /// answers `.cancelled` and removes the request.
     public func ask(_ request: ToolApprovalRequest) async -> ToolApprovalAnswer {
-        if Task.isCancelled { return .decline }
+        if Task.isCancelled { return .cancelled }
         if request.mayAllowForChat, isAllowedForChat(request.toolName, in: request.conversation) {
             return .approveOnce
         }
@@ -85,7 +88,7 @@ public final class ToolApprovals {
                 pending.append(request)
             }
         } onCancel: {
-            Task { @MainActor [weak self] in self?.answer(request.id, with: .decline) }
+            Task { @MainActor [weak self] in self?.answer(request.id, with: .cancelled) }
         }
     }
 
@@ -114,10 +117,11 @@ public final class ToolApprovals {
         return true
     }
 
-    /// Declines everything waiting in a chat (Stop, the chat closed).
-    public func declineAll(in conversation: UUID?) {
+    /// Withdraws everything waiting in a chat (Stop, the chat closed). The
+    /// calls are reported as stopped, not as declined by the person.
+    public func cancelAll(in conversation: UUID?) {
         for request in pending where request.conversation == conversation {
-            answer(request.id, with: .decline)
+            answer(request.id, with: .cancelled)
         }
     }
 

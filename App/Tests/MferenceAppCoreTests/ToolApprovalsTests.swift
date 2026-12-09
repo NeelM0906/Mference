@@ -38,20 +38,21 @@ import Testing
         #expect(await task.value == .decline)
     }
 
-    @Test func cancellingTheAskDeclines() async {
+    @Test func cancellingTheAskIsNotADecline() async {
         let approvals = ToolApprovals()
         let task = Task { await approvals.ask(request(in: UUID())) }
         await waitUntil { !approvals.pending.isEmpty }
         task.cancel()
-        #expect(await task.value == .decline)
+        #expect(await task.value == .cancelled)
         await waitUntil { approvals.pending.isEmpty }
         // Already cancelled: nothing is shown.
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return await approvals.ask(request(in: UUID()))
         }
-        #expect(await cancelled.value == .decline)
+        #expect(await cancelled.value == .cancelled)
         #expect(approvals.pending.isEmpty)
+        #expect(!ToolApprovalAnswer.cancelled.approves && !ToolApprovalAnswer.decline.approves)
     }
 
     @Test func allowForChatGrantsAndCoversWaitingCallsOfTheSameTool() async {
@@ -64,8 +65,8 @@ import Testing
         #expect(approvals.isAllowedForChat("create_note", in: chat))
         #expect(!approvals.isAllowedForChat("create_note", in: UUID()))
         #expect(approvals.pending.map(\.id) == [other.id], "the second note was covered by the grant")
-        approvals.declineAll(in: chat)
-        #expect(await values(tasks) == [.allowForChat, .approveOnce, .decline])
+        approvals.cancelAll(in: chat)
+        #expect(await values(tasks) == [.allowForChat, .approveOnce, .cancelled])
         approvals.revokeGrants(in: chat)
         #expect(!approvals.isAllowedForChat("create_note", in: chat))
     }
