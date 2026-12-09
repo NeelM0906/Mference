@@ -78,8 +78,12 @@ struct NoteEditorPane: View {
             // shown with the panes ends.
             .task(id: model.recordingKey(for: note)) { await loadRecording(for: note) }
             .onChange(of: note.id) { recordingTab = .summary }
-            // Typing must not edit the note hidden under the transcript.
-            .onChange(of: recordingTab) { _, tab in if tab == .transcript { model.editor.resignFocus() } }
+            // Typing and dictation must not edit the note hidden under the transcript.
+            .onChange(of: recordingTab) { _, tab in if tab == .transcript { model.coverNoteWithTranscript() } }
+            // Dictating into the note (the Dictate button) shows it again.
+            .onChange(of: voice?.dictation.isDictating(into: note.id) ?? false) { _, dictating in
+                recordingTab = Self.tab(recordingTab, dictatingIntoNote: dictating)
+            }
             .onDisappear { recording?.player.pause() }
             .fileImporter(isPresented: $importingAttachment, allowedContentTypes: [.image, .audio],
                           allowsMultipleSelection: true) { result in
@@ -120,6 +124,11 @@ struct NoteEditorPane: View {
         // A time chip in the note plays from there.
         model.editor.onTimeChipClick = { [weak player] time in player?.play(from: time) }
         await player.load()
+    }
+
+    /// The recording tab to show: the note itself while it is dictated into.
+    static func tab(_ tab: NoteRecordingTab, dictatingIntoNote: Bool) -> NoteRecordingTab {
+        dictatingIntoNote ? .summary : tab
     }
 
     /// "19 November 2026 at 11:40".

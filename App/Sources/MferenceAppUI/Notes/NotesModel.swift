@@ -398,6 +398,15 @@ public final class NotesModel {
         editor.open(note)
     }
 
+    /// The Transcript tab covers the note: typing and dictation into the
+    /// hidden body stop. Dictation's last phrase still lands in the note.
+    public func coverNoteWithTranscript() {
+        editor.resignFocus()
+        if let current = selectedNoteID, voice.isDictating?(current) == true, let stop = voice.stopDictation {
+            Task { await stop() }
+        }
+    }
+
     /// Keeps a selection when the list changes under it: the selected note
     /// if it is still shown, else the first one.
     public func selectFirstIfNeeded() {
