@@ -88,7 +88,7 @@ public final class FindEmbedderLive: FindTextEmbedding {
     /// Runs `body` on `queue` with the model in `slot`, loading it first when
     /// the slot is empty. A load that a cancelled caller left running still
     /// fills the slot, so the next call uses it without loading again.
-    static func withLoaded<Model, T: Sendable>(_ slot: ModelSlot<Model>, on queue: DispatchQueue, qos: DispatchQoS,
+    static func withLoaded<Model: Sendable, T: Sendable>(_ slot: ModelSlot<Model>, on queue: DispatchQueue, qos: DispatchQoS,
                                                load: @escaping @Sendable () throws -> Model,
                                                _ body: @escaping @Sendable (Model) throws -> T) async throws -> T {
         try await queueWork(on: queue, qos: qos) { try body(slot.loaded(load)) }
@@ -117,7 +117,7 @@ public final class FindEmbedderLive: FindTextEmbedding {
 
 /// A lazily loaded model shared by the work on one queue (a class so
 /// closures can share the lock).
-final class ModelSlot<Model>: Sendable {
+final class ModelSlot<Model: Sendable>: Sendable {
     let model = Mutex<Model?>(nil)
 
     /// The model, loaded with `load` first when the slot is empty.

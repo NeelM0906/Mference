@@ -134,6 +134,26 @@ import Testing
         #expect(loads.value == 1)
     }
 
+    /// A failed load leaves the slot empty, so the next search loads again.
+    @Test func aFailedLoadIsTriedAgainByTheNextSearch() async throws {
+        struct LoadFailed: Error {}
+        let queue = DispatchQueue(label: "test.find.embedder.failedload")
+        let slot = ModelSlot<Int>()
+        let loads = Count()
+        await #expect(throws: LoadFailed.self) {
+            try await FindEmbedderLive.withLoaded(slot, on: queue, qos: .utility, load: { () -> Int in
+                loads.add()
+                throw LoadFailed()
+            }) { $0 }
+        }
+        let value = try await FindEmbedderLive.withLoaded(slot, on: queue, qos: .utility, load: { () -> Int in
+            loads.add()
+            return 3
+        }) { $0 + 1 }
+        #expect(value == 4)
+        #expect(loads.value == 2)
+    }
+
     /// A cancel that lands after the work resumed the caller changes
     /// nothing: the result stands and the continuation is not resumed twice.
     @Test func aCancelAfterTheWorkFinishedKeepsTheResult() async throws {
