@@ -22,7 +22,8 @@ public struct ToolApprovalRequest: Sendable, Hashable, Identifiable {
         self.pluginID = pluginID
         self.effect = effect
         self.presentation = presentation
-        self.mayAllowForChat = mayAllowForChat && !effect.alwaysAsks
+        // A grant is kept per chat: without one there is nothing to allow.
+        self.mayAllowForChat = mayAllowForChat && !effect.alwaysAsks && conversation != nil
     }
 }
 

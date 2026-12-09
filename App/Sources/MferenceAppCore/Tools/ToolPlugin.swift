@@ -128,6 +128,10 @@ public protocol ToolPlugin: Sendable {
     var tools: [ToolSpec] { get }
     /// The chip that must be on for these tools; nil when none.
     var chip: ToolChip? { get }
+    /// Whether the pipeline may cut long results to head and tail. False for
+    /// tools whose results are fenced (web and file text between paired
+    /// markers) and already bounded by the tool: a cut could split a fence.
+    var mayShortenResults: Bool { get }
     /// A fresh session for one answer (sources numbered from 1), or nil when
     /// the plugin cannot run now (Find off, web search unavailable).
     @MainActor func makeSession(_ context: ToolSessionContext) -> (any ToolSession)?
@@ -138,6 +142,7 @@ public protocol ToolPlugin: Sendable {
 
 extension ToolPlugin {
     public var chip: ToolChip? { nil }
+    public var mayShortenResults: Bool { true }
 
     public func presentation(of call: ToolCall) -> ToolPresentation {
         let title = tools.first { $0.name == call.name }?.title ?? call.name

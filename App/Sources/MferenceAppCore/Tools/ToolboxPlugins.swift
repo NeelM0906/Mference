@@ -9,12 +9,15 @@ public struct ToolboxPlugin: ToolPlugin {
     public let symbol: String
     public let tools: [ToolSpec]
     public let chip: ToolChip?
+    public let mayShortenResults: Bool
     private let make: @MainActor @Sendable (ToolSessionContext) -> (any ChatToolbox)?
     private let present: @Sendable (ToolCall, ToolSpec?) -> ToolPresentation
 
     public init(id: String, title: String, symbol: String, tools: [ToolSpec], chip: ToolChip?,
+                mayShortenResults: Bool = true,
                 makeToolbox: @escaping @MainActor @Sendable (ToolSessionContext) -> (any ChatToolbox)?,
                 presentation: @escaping @Sendable (ToolCall, ToolSpec?) -> ToolPresentation) {
+        self.mayShortenResults = mayShortenResults
         self.id = id
         self.title = title
         self.symbol = symbol
@@ -56,8 +59,9 @@ extension ToolboxPlugin {
         let tools = spec.tools.map { definition in
             ToolSpec(definition: definition, effect: .leavesMac, title: titles[definition.name] ?? definition.name)
         }
+        // Web text is fenced per block and bounded by the toolbox's own limits.
         return ToolboxPlugin(id: "web", title: "Web", symbol: "globe", tools: tools, chip: .web,
-                             makeToolbox: makeToolbox, presentation: webPresentation)
+                             mayShortenResults: false, makeToolbox: makeToolbox, presentation: webPresentation)
     }
 
     /// Files: `search_files` over Find's index. It reads, and needs the
@@ -70,7 +74,7 @@ extension ToolboxPlugin {
                      note: definition.name == "search_files" ? "folders chosen in Find" : nil)
         }
         return ToolboxPlugin(id: "files", title: "Files", symbol: "folder", tools: tools, chip: .files,
-                             makeToolbox: makeToolbox, presentation: filesPresentation)
+                             mayShortenResults: false, makeToolbox: makeToolbox, presentation: filesPresentation)
     }
 
     static func webPresentation(_ call: ToolCall, _ spec: ToolSpec?) -> ToolPresentation {

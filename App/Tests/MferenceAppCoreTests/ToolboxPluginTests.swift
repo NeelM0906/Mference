@@ -63,6 +63,31 @@ import Testing
         #expect(off.makeAnswer(for: ToolRequest(conversation: nil, chips: [.files])) == nil)
     }
 
+    @Test func fencedWebAndFilesResultsAreNeverCut() async throws {
+        let spec = try WebAnswersSpec.load()
+        struct LongWeb: ChatToolbox {
+            let spec: WebAnswersSpec
+            func systemPrompt(now: Date) -> String? { nil }
+            var definitions: [ToolDefinition] { spec.tools }
+            func run(_ call: ToolCall) async -> ToolOutcome {
+                let block = { (code: String) in
+                    "<<<WEB CONTENT \(code)>>>\n" + String(repeating: "page text ", count: 1_000)
+                        + "\n<<<END WEB CONTENT \(code)>>>"
+                }
+                return ToolOutcome(content: [block("a"), block("b"), block("c")].joined(separator: "\n"))
+            }
+        }
+        let registry = ToolRegistry()
+        _ = try registry.register(ToolboxPlugin.web(spec: spec) { _ in LongWeb(spec: spec) })
+        let answer = try #require(registry.makeAnswer(for: ToolRequest(conversation: nil, chips: [.web])))
+        let pipeline = ToolPipeline(limits: ToolPipelineLimits(maxResultCharacters: 4_000))
+        let result = await pipeline.run(toolCall("web_search", ["query": "x"]), in: answer)
+        #expect(result.charactersLeftOut == 0)
+        #expect(result.outcome.content == result.fullContent)
+        #expect(result.outcome.content.contains("<<<END WEB CONTENT a>>>"))
+        #expect(!ToolboxPlugin.files { _ in nil }.mayShortenResults)
+    }
+
     @Test func pipelineToolboxMatchesCombinedToolbox() async throws {
         let spec = try WebAnswersSpec.load()
         let registry = ToolRegistry()

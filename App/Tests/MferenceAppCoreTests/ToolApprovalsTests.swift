@@ -70,6 +70,11 @@ import Testing
         #expect(!approvals.isAllowedForChat("create_note", in: chat))
     }
 
+    @Test func noChatMeansNoAllowForTheChat() {
+        #expect(!request(in: nil).mayAllowForChat)
+        #expect(request(in: UUID()).mayAllowForChat)
+    }
+
     @Test func sendsCannotBeAllowedForTheChat() async {
         let approvals = ToolApprovals()
         let chat = UUID()

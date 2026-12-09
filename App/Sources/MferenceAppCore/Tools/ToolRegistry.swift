@@ -180,9 +180,10 @@ public final class ToolAnswer: Sendable {
         permissions = Mutex((request.mode, request.settings))
     }
 
-    /// Applies a mode or settings change to the rest of this answer (the
-    /// person narrowed the chat's mode, or turned a tool off). Calls are
-    /// decided on the new values; the list the model sees does not change.
+    /// Applies the person's mode or settings change to the rest of this
+    /// answer, narrowing or widening: calls are decided on the new values,
+    /// and the list the model sees does not change. `request` keeps the
+    /// values the answer started with.
     public func updatePermissions(mode: ToolPermissionMode, settings: [String: ToolSetting]) {
         permissions.withLock { $0 = (mode, settings) }
     }

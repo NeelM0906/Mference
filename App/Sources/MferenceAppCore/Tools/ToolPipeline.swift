@@ -215,7 +215,7 @@ public struct ToolPipeline: Sendable {
         // later steps.
         let open = Mutex(true)
         let context = ToolRunContext(conversation: answer.request.conversation) { event in
-            if open.withLock({ $0 }) { progress(event) }
+            open.withLock { isOpen in if isOpen { progress(event) } }
         }
         // A change, send or delete is never cut off or left running behind
         // the model's back: it gets no timeout, and a stop waits for it.
@@ -224,6 +224,11 @@ public struct ToolPipeline: Sendable {
             await session.run(call, context: context)
         }
         open.withLock { $0 = false }
+        // A change, send or delete was waited for: what it returned is what
+        // happened, so it is reported as run even if a stop came meanwhile.
+        if !abandons, let raw {
+            return await done(.ran, answer.numbered(raw, from: known.plugin.id))
+        }
         switch ending {
         case .finished:
             return await done(.ran, answer.numbered(raw ?? Self.failure("\(spec.title) returned nothing."),
@@ -245,7 +250,7 @@ public struct ToolPipeline: Sendable {
                         in answer: ToolAnswer) async -> ToolCallResult {
         answer.withdraw(outcome.withdrawnTools)
         let full = outcome.content
-        let (short, leftOut) = Self.shorten(full, limits: limits)
+        let (short, leftOut) = plugin?.mayShortenResults == false ? (full, 0) : Self.shorten(full, limits: limits)
         var shortened = outcome
         shortened.content = short
         let result = ToolCallResult(call: call, status: status, outcome: shortened, fullContent: full,
@@ -274,7 +279,7 @@ public struct ToolPipeline: Sendable {
         let budget = max(limits.maxResultCharacters, 200)
         // Cutting less than the marker's own length would only add text.
         guard total > budget + 64 else { return (text, 0) }
-        let share = min(max(limits.headShare, 0), 1)
+        let share = limits.headShare.isFinite ? min(max(limits.headShare, 0), 1) : 0.7
         var headCount = min(Int((Double(budget) * share).rounded(.down)), budget)
         var tailCount = budget - headCount
         let slack = budget / 10

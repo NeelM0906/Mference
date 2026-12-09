@@ -193,6 +193,8 @@ final class EventLog: Sendable {
         wild.maxResultCharacters = -10
         let clamped = ToolPipeline.shorten(String(repeating: "b", count: 2_000), limits: wild)
         #expect(clamped.leftOut == 1_800)
+        wild.headShare = .nan
+        #expect(ToolPipeline.shorten(String(repeating: "b", count: 2_000), limits: wild).leftOut == 1_800)
         let long = String(repeating: "a", count: 1_000)
         let (cut, cutOut) = ToolPipeline.shorten(long, limits: ToolPipelineLimits(maxResultCharacters: 500))
         #expect(cutOut == 500)
@@ -240,14 +242,16 @@ final class EventLog: Sendable {
     }
 
     @Test func cancellingTheAnswerStopsTheCall() async throws {
+        let started = Mutex(false)
         var plugin = Self.calendar
         plugin.handler = { _ in
+            started.withLock { $0 = true }
             try? await Task.sleep(for: .seconds(30))
             return ToolOutcome(content: Task.isCancelled ? "what it had" : "full")
         }
         let answer = try answer([plugin])
         let task = Task { await ToolPipeline(limits: ToolPipelineLimits(callTimeout: nil)).run(toolCall("read_events"), in: answer) }
-        try await Task.sleep(for: .milliseconds(50))
+        await waitUntil("the call starts") { started.withLock { $0 } }
         task.cancel()
         let result = await task.value
         #expect(result.status == .cancelled)
@@ -405,7 +409,7 @@ final class EventLog: Sendable {
         await waitUntil("the write starts") { started.withLock { $0 } }
         task.cancel()
         let result = await task.value
-        #expect(result.status == .cancelled)
+        #expect(result.status == .ran, "the write finished: the row must not say it stopped")
         #expect(result.outcome.content == "created", "the model hears what the write did")
     }
 
