@@ -9,7 +9,9 @@ import MferenceAppUI
 @MainActor
 final class AppRuntime {
     let services: AppServices
-    let web: WebAnswers
+    /// The chat's web tools: `WebAnswers` (SearXNG) in the app, canned
+    /// results in the UI harness.
+    let web: any ChatToolboxProvider
     let chat: ChatViewModel
     let screenModels: ScreenModels
     /// Team N3's voice models: the speech setup card and Settings › Speech.
@@ -29,12 +31,111 @@ final class AppRuntime {
     /// one engine host can hold a model. Chat goes through
     /// `services.chatEngine`, the same engine plus Apple's on-device model. Nothing here loads or warms a model;
     /// that happens only when the person picks a model or opens a chat.
-    init(services: AppServices = .live(presentPermissionReason: PermissionReasonAlert.present,
-                                       findHelper: Bundle.main.executableURL),
-         web: WebAnswers? = nil) {
-        self.services = services
+    convenience init(services: AppServices = .live(presentPermissionReason: PermissionReasonAlert.present,
+                                                   findHelper: Bundle.main.executableURL),
+                     web: WebAnswers? = nil) {
         // Web search follows Settings > Privacy (services.settings).
         let web = web ?? WebAnswers(settings: services.settings)
+        self.init(services: services, web: web, shutDownWeb: { await web.shutdown() })
+    }
+
+    /// The runtime the launch environment asks for: the app's, or in a debug
+    /// build with `MFERENCE_UI_HARNESS` set, the UI harness's over fake
+    /// services (App/docs/UI_HARNESS.md). A harness fixture that does not
+    /// load stops the launch; it never falls back to the real services.
+    static func launch(mode: AppLaunchMode = .current()) -> AppRuntime {
+        #if DEBUG
+        if let refusal = launchRefusal(mode: mode, bundleIdentifier: Bundle.main.bundleIdentifier) {
+            fatalError(refusal)
+        }
+        #endif
+        switch mode {
+        case .live:
+            return AppRuntime()
+        #if DEBUG
+        case .uiHarness(let directory):
+            do {
+                let runtime = try harness(fixture: directory)
+                FileHandle.standardError.write(Data("ui-harness: fake services from \(directory.path)\n".utf8))
+                return runtime
+            } catch {
+                fatalError("ui-harness: \(error)")
+            }
+        #endif
+        }
+    }
+
+    /// The defaults the shell and `@AppStorage` use: the app's own domain,
+    /// or in a debug build's UI harness its checkout's own suite, so
+    /// harnesses in two worktrees never share or wipe each other's.
+    static let shellDefaults: UserDefaults = {
+        #if DEBUG
+        if case .uiHarness = AppLaunchMode.current() {
+            return UIHarness.defaults(environment: ProcessInfo.processInfo.environment)
+        }
+        #endif
+        return .standard
+    }()
+
+    /// Whether the app takes its system-wide shortcuts (Find's ⌥Space). A
+    /// debug build's UI harness never does: first come, first served, it
+    /// would take the owner's shortcut from the real app.
+    static func installsGlobalShortcuts(mode: AppLaunchMode) -> Bool {
+        #if DEBUG
+        if case .uiHarness = mode { return false }
+        #endif
+        return true
+    }
+
+    static let globalShortcuts = installsGlobalShortcuts(mode: .current())
+
+    #if DEBUG
+    /// Why a launch must stop: the harness app's bundle (`ui-harness.sh`)
+    /// never runs on the real services, so started without the variable
+    /// (its Info.plist lost, a copied bundle) it stops rather than opening
+    /// the owner's store. Nil when the launch may go ahead.
+    /// The mirror holds too: harness mode runs only in a harness bundle, so
+    /// its defaults never land in the app's domain or a bare `swift run`'s.
+    static func launchRefusal(mode: AppLaunchMode, bundleIdentifier: String?) -> String? {
+        let harnessBundle = UIHarness.isHarnessBundle(bundleIdentifier)
+        switch mode {
+        case .live where harnessBundle:
+            return "ui-harness: \(bundleIdentifier ?? UIHarness.bundleIdentifier) started without "
+                + "\(UIHarness.environmentVariable); it never runs on the real services. "
+                + "Launch it with App/Scripts/ui-harness.sh."
+        case .uiHarness where !harnessBundle:
+            return "ui-harness: \(UIHarness.environmentVariable) is set in \(bundleIdentifier ?? "an unbundled process"), "
+                + "not a harness bundle. Launch it with App/Scripts/ui-harness.sh."
+        default:
+            return nil
+        }
+    }
+
+    /// The UI harness runtime over the fixture at `directory`; throws the
+    /// fixture's error instead of stopping the process.
+    static func harness(fixture directory: URL) throws -> AppRuntime {
+        let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: directory))
+        return AppRuntime(services: harness.services, web: harness.web, shutDownWeb: {})
+    }
+
+    /// `ShellModel`'s first-run key (MferenceAppUI keeps it internal; a test
+    /// checks the two match).
+    static let shellOnboardingKey = "shell.onboardingCompleted"
+
+    /// Before the scene builds (`main.swift`): in the UI harness, the shell's
+    /// own first-run flag follows the fixture's `firstRunDone`. Written to
+    /// the harness's own defaults suite (`shellDefaults`), never the app's.
+    static func prepareHarnessDefaults(mode: AppLaunchMode = .current(), defaults: UserDefaults = shellDefaults,
+                                       bundleIdentifier: String? = Bundle.main.bundleIdentifier) {
+        guard case .uiHarness(let directory) = mode, UIHarness.isHarnessBundle(bundleIdentifier),
+              let fixture = try? UIHarnessFixture.load(from: directory) else { return }
+        defaults.set(fixture.settings.firstRunDone, forKey: shellOnboardingKey)
+    }
+    #endif
+
+    private init(services: AppServices, web: any ChatToolboxProvider,
+                 shutDownWeb: @escaping @MainActor () async -> Void) {
+        self.services = services
         self.web = web
         chat = ChatViewModel(service: services.chatEngine,
                              store: ConversationStore(container: services.modelContainer),
@@ -75,7 +176,7 @@ final class AppRuntime {
                 await voice.shutDownForQuit()
                 voice.setup.stop()
             },
-            { await web.shutdown() },
+            { await shutDownWeb() },
             // Find frees its search model before the engine shuts down.
             { await find?.shutdown() },
             { await engine.shutdown() },
@@ -127,7 +228,7 @@ enum PermissionReasonAlert {
 /// than `shutdownDeadline`: a stalled step must not keep the app from
 /// quitting.
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let runtime = AppRuntime()
+    let runtime = AppRuntime.launch()
     static let shutdownDeadline: Duration = .seconds(10)
     private var terminating = false
     private var replied = false

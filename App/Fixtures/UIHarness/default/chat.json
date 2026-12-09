@@ -1,0 +1,65 @@
+{
+  "tokenDelayMs": 30,
+  "chunkCharacters": 4,
+  "rules": [
+    {
+      "match": "[00:00]",
+      "reply": "{\"summary\": [\"The talk covered how small models run on a laptop.\", \"Memory, not compute, is the main limit.\"], \"decisions\": [], \"actionItems\": [{\"text\": \"Share the slides\", \"owner\": \"Dana\"}]}"
+    },
+    {
+      "match": "hello",
+      "thinking": "The person said hello. A short, friendly greeting is enough.",
+      "reply": "Hello! I'm the UI harness's scripted model. Nothing here runs a real model: every answer comes from chat.json."
+    },
+    {
+      "match": "stream",
+      "tokenDelayMs": 80,
+      "reply": "Here is a slower answer so you can watch it stream.\n\n## A heading\n\n- First point, with **bold** text\n- Second point, with `code`\n- Third point\n\n```swift\nlet answer = 42\n```\n\nThat's the end of the streamed answer."
+    },
+    {
+      "match": "think",
+      "thinking": "Let me think about this slowly. First, consider what is being asked. Then weigh two options against each other. The first is simpler; the second handles more cases. On balance the first is enough here, so I'll go with that and say why in one line.",
+      "tokenDelayMs": 60,
+      "reply": "After thinking it over: the simpler option is enough here."
+    },
+    {
+      "match": "pto",
+      "rounds": [
+        {"toolCalls": [{"name": "search_files", "arguments": {"query": "paid time off days carry over"}}]},
+        {"reply": "You get **25 days** of paid time off a year, plus public holidays, and you can carry over up to 5 unused days (they expire on 31 March). This is in the Northwind employee handbook, section 2."}
+      ]
+    },
+    {
+      "match": "lease",
+      "rounds": [
+        {"toolCalls": [{"name": "search_files", "arguments": {"query": "lease rent renewal notice"}}]},
+        {"reply": "The lease on unit 4B runs twelve months from 1 March and renews unless either side gives **sixty days' written notice**. Rent is 1,450 a month and can rise by at most 3% at renewal."}
+      ]
+    },
+    {
+      "match": "lisbon",
+      "tools": ["web_search", "open_page"],
+      "rounds": [
+        {"thinking": "I should look this up on the web.", "toolCalls": [{"name": "web_search", "arguments": {"query": "Lisbon weather this week"}}]},
+        {"toolCalls": [{"name": "open_page", "arguments": {"url": "https://weather.example.com/lisbon"}}]},
+        {"reply": "Lisbon this week is mild: highs around 17°C and lows near 10°C, with rain likely on Thursday [1]. Pack a light jacket and an umbrella [2]."}
+      ]
+    },
+    {
+      "match": "lisbon",
+      "reply": "I can't look up this week's weather without the web. Turn on Web search for this chat, or use Search the web for this, and ask again."
+    },
+    {
+      "match": "error",
+      "reply": "This answer starts normally and then",
+      "error": {"kind": "generationFailed", "message": "the scripted engine stopped on purpose."}
+    },
+    {
+      "match": "busy",
+      "error": {"kind": "busy"}
+    }
+  ],
+  "fallback": {
+    "reply": "This is the UI harness's default reply. Add a rule to chat.json to script this message."
+  }
+}
