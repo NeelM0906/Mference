@@ -79,13 +79,15 @@ public enum PermissionSeatPick: Equatable, Sendable {
     }
 }
 
-/// Return in the permission menu: picks the highlighted mode, but never
-/// confirms "Allow changes", which needs a click or Space on its button.
+/// Return in the permission menu picks the highlighted mode, but never
+/// "Allow changes" and never its confirmation: the broadest grant takes a
+/// click, so a pointer resting on its row plus Return grants nothing.
 public enum PermissionSeatKeys {
     public enum Outcome: Equatable, Sendable { case nothing, pick(ComposerPermissionMode) }
 
     public static func returnKey(confirming: ComposerPermissionMode?, highlighted: ComposerPermissionMode) -> Outcome {
-        confirming == nil ? .pick(highlighted) : .nothing
+        guard confirming == nil, highlighted != .allowChanges else { return .nothing }
+        return .pick(highlighted)
     }
 }
 
@@ -557,6 +559,12 @@ public struct ApprovalGate: Equatable, Sendable {
     /// True once the card has been on screen for `keyArmDelay`.
     public static func keysArmed(shownAt: TimeInterval, now: TimeInterval) -> Bool {
         now - shownAt >= keyArmDelay
+    }
+
+    /// A Return or Escape reaches the card only as a fresh press once armed:
+    /// a key held since the last card repeats, and repeats never answer.
+    public static func passesKey(isRepeat: Bool, armed: Bool) -> Bool {
+        armed && !isRepeat
     }
 }
 

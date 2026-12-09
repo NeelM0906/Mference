@@ -38,6 +38,26 @@ enum ComposerMenu: Equatable {
     case permission(confirming: Bool)
 }
 
+/// What the composer shows around its field.
+enum ComposerLayout {
+    /// Queued messages stay listed, and editable, while any are left, even
+    /// after Stop.
+    static func showsQueue(queuedCount: Int) -> Bool { queuedCount > 0 }
+
+    /// The model seat closes while an answer runs: switching would unload
+    /// the model mid-answer. Permission can still be narrowed.
+    static func visibleMenu(_ menu: ComposerMenu?, isAnswering: Bool) -> ComposerMenu? {
+        if isAnswering, case .model = menu { return nil }
+        return menu
+    }
+
+    /// The field takes focus back once no menu or question covers it, so
+    /// Return and Esc Esc keep working without a click.
+    static func focusesField(menu: ComposerMenu?, hasPendingApproval: Bool) -> Bool {
+        menu == nil && !hasPendingApproval
+    }
+}
+
 /// Composer v2 (boards 1, 4 and 5): the card with the text and the control row
 /// (+, permission seat, Web and Files chips, model seat, send or stop), the
 /// metrics row under it. While an answer runs, new messages queue above it;
@@ -64,7 +84,7 @@ struct HarnessComposer: View {
             Color.clear
                 .frame(height: 0)
                 .overlay(alignment: .bottomLeading) {
-                    if case .permission(let confirming) = menu {
+                    if case .permission(let confirming) = shownMenu {
                         PermissionSeatMenu(model: models.permission,
                                            confirming: confirming ? .allowChanges : nil,
                                            onToolSettings: onToolSettings) { menu = nil }
@@ -72,14 +92,14 @@ struct HarnessComposer: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if case .model(let pane) = menu {
+                    if case .model(let pane) = shownMenu {
                         ModelSeatMenu(model: models.seat, pane: pane, onManageModels: onManageModels) { menu = nil }
                             .padding(.bottom, MFSpacing.s)
                     }
                 }
                 .padding(.bottom, -MFSpacing.s)
                 .zIndex(1)
-            if models.queue.isAnswering {
+            if ComposerLayout.showsQueue(queuedCount: models.queue.queued.count) {
                 ComposerQueueList(queue: models.queue) { draft = QueuedChatMessage.draftAfterEditing($0, current: draft) }
             }
             if let request = models.approvals.pendingApproval {
@@ -90,6 +110,21 @@ struct HarnessComposer: View {
             }
             MetricsRow(source: models.metrics, style: metricsStyle)
         }
+        .onAppear { focused = fieldTakesFocus }
+        .onChange(of: fieldTakesFocus) { _, takes in
+            if takes { focused = true }
+        }
+        .onChange(of: models.queue.isAnswering) { _, answering in
+            menu = ComposerLayout.visibleMenu(menu, isAnswering: answering)
+        }
+    }
+
+    private var shownMenu: ComposerMenu? {
+        ComposerLayout.visibleMenu(menu, isAnswering: models.queue.isAnswering)
+    }
+
+    private var fieldTakesFocus: Bool {
+        ComposerLayout.focusesField(menu: shownMenu, hasPendingApproval: models.approvals.pendingApproval != nil)
     }
 
     private var card: some View {
@@ -223,7 +258,9 @@ struct HarnessComposer: View {
         switch ComposerSubmit.route(key, isAnswering: models.queue.isAnswering, canSend: canSend, hasText: hasText,
                                     keys: &keys, at: ProcessInfo.processInfo.systemUptime) {
         case .none: break
-        case .send: onSend()
+        case .send:
+            menu = nil
+            onSend()
         case .closeMenu: menu = nil
         case .queue:
             models.queue.enqueue(draft)

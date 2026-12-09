@@ -136,16 +136,32 @@ struct ToolsSettingsSection: View {
                         .fixedSize()
                     }
                 }
-                .confirmationDialog(Self.allowChangesTitle, isPresented: Binding(
-                    get: { confirmingDefault != nil },
-                    set: { if !$0 { confirmingDefault = nil } })) {
-                    Button("Allow changes") {
-                        if let target = confirmingDefault { tools.defaultPermissionMode = target }
-                        confirmingDefault = nil
+                if let target = confirmingDefault {
+                    // Inline, with no default button: Return never makes
+                    // Allow changes the default for new chats.
+                    MFCard {
+                        VStack(alignment: .leading, spacing: MFSpacing.s) {
+                            Text(Self.allowChangesTitle)
+                                .font(MFFont.bodySmallEmphasis)
+                                .foregroundStyle(MFColor.ink)
+                                .accessibilityAddTraits(.isHeader)
+                            Text(Self.allowChangesMessage)
+                                .font(MFFont.preview)
+                                .foregroundStyle(MFColor.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: MFSpacing.s) {
+                                Spacer(minLength: 0)
+                                Button("Cancel") { confirmingDefault = nil }
+                                    .buttonStyle(.mfSecondary)
+                                Button(target.title) {
+                                    tools.defaultPermissionMode = target
+                                    confirmingDefault = nil
+                                }
+                                .buttonStyle(.mfPrimary)
+                            }
+                        }
+                        .padding(MFSpacing.comfortable)
                     }
-                    Button("Cancel", role: .cancel) { confirmingDefault = nil }
-                } message: {
-                    Text(Self.allowChangesMessage)
                 }
                 ForEach(tools.plugins) { plugin in
                     pluginCard(plugin, tools: tools)

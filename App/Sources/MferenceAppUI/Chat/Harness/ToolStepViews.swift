@@ -82,13 +82,14 @@ struct ToolStepRowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.xs) {
-            Button {
-                if row.output != nil { showsOutput.toggle() }
-            } label: {
-                line
+            Group {
+                if row.output != nil {
+                    Button { showsOutput.toggle() } label: { line }
+                        .buttonStyle(.plain)
+                } else {
+                    line
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(row.output == nil)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(row.kind.title), \(row.subject)")
             .accessibilityValue(row.outcomeText ?? "")

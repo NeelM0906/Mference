@@ -1,3 +1,4 @@
+import AppKit
 import MferenceDesign
 import SwiftUI
 
@@ -5,12 +6,17 @@ import SwiftUI
 /// person is already looking. Return allows once; "Allow for this chat"
 /// needs its own click; Escape declines. Return and Escape arm only after
 /// `ApprovalGate.keyArmDelay`, so a key meant for the field this card
-/// replaced answers nothing.
+/// replaced answers nothing, and their key repeats are swallowed, so a key
+/// held across two cards answers only the first.
 struct ComposerApprovalCard: View {
     let request: ToolApprovalRequest
     let onAnswer: (ApprovalDecision) -> Void
     @State private var gate = ApprovalGate()
     @State private var keysArmed = false
+    @State private var repeatMonitor: Any?
+
+    /// Return, keypad Enter and Escape.
+    private static let answerKeyCodes: Set<UInt16> = [36, 76, 53]
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
@@ -74,6 +80,16 @@ struct ComposerApprovalCard: View {
             let shownAt = ProcessInfo.processInfo.systemUptime
             try? await Task.sleep(for: .seconds(ApprovalGate.keyArmDelay))
             keysArmed = ApprovalGate.keysArmed(shownAt: shownAt, now: ProcessInfo.processInfo.systemUptime)
+        }
+        .onAppear {
+            repeatMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                guard Self.answerKeyCodes.contains(event.keyCode) else { return event }
+                return ApprovalGate.passesKey(isRepeat: event.isARepeat, armed: true) ? event : nil
+            }
+        }
+        .onDisappear {
+            if let repeatMonitor { NSEvent.removeMonitor(repeatMonitor) }
+            repeatMonitor = nil
         }
     }
 

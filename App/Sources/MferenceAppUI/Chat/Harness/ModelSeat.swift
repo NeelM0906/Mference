@@ -420,7 +420,8 @@ struct ModelSeatMenu: View {
             return
         }
         guard fact.isPickable else { return }
-        model.selectModel(item)
+        // The current model picked again changes nothing (no reload).
+        if item != model.currentModel { model.selectModel(item) }
         onClose()
     }
 

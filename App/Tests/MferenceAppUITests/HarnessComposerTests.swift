@@ -55,16 +55,14 @@ import Testing
         #expect(ModelSeatFact.download.title == "Download")
     }
 
-    @Test func thinkingRowOnlyForModelsThatReadIt() {
+    @Test func thinkingRowOnlyForModelsThatReadIt() throws {
         let chat = HarnessPreviewChat(currentModel: .qwen4)
         #expect(chat.thinkingChoices == (AppModel.qwen4.supportsThinking ? [.off, .on] : []))
-        let quiet = AppModel.allCases.first { !$0.supportsThinking }
-        if let quiet {
-            chat.facts[quiet] = .onThisMac
-            chat.selectModel(quiet)
-            #expect(chat.thinkingChoices.isEmpty, "D5: no Thinking row")
-            #expect(ModelSeatList.triggerDetail(thinking: chat.thinking, choices: chat.thinkingChoices) == nil)
-        }
+        let quiet = try #require(AppModel.allCases.first { !$0.supportsThinking })
+        chat.facts[quiet] = .onThisMac
+        chat.selectModel(quiet)
+        #expect(chat.thinkingChoices.isEmpty, "D5: no Thinking row")
+        #expect(ModelSeatList.triggerDetail(thinking: chat.thinking, choices: chat.thinkingChoices) == nil)
         #expect(ModelSeatList.triggerDetail(thinking: .on, choices: [.off, .on]) == "Thinking")
         #expect(ModelSeatList.triggerDetail(thinking: .off, choices: [.off, .on]) == nil)
         #expect(ModelSeatList.triggerDetail(thinking: .high, choices: ThinkingLevel.effortChoices) == "Thinking high")
@@ -319,6 +317,8 @@ import Testing
     @Test func confirmingAllowChangesNeedsMoreThanReturn() {
         #expect(PermissionSeatKeys.returnKey(confirming: .allowChanges, highlighted: .allowChanges) == .nothing)
         #expect(PermissionSeatKeys.returnKey(confirming: nil, highlighted: .readOnly) == .pick(.readOnly))
+        // A pointer resting on the row highlights it: Return still grants nothing.
+        #expect(PermissionSeatKeys.returnKey(confirming: nil, highlighted: .allowChanges) == .nothing)
     }
 
     @Test func editingAQueuedMessageKeepsTheDraft() {
@@ -376,5 +376,36 @@ import Testing
         let half = ChatMetricsSnapshot.Context(window: 1_000, instructions: 100, tools: 100, conversation: 300,
                                                summaries: 0, isEstimate: false)
         #expect(ContextPanel.barWidths(half, width: 100) == [10, 10, 30, 0])
+    }
+
+    @Test func anUnknownWindowDrawsNoBar() {
+        let unknown = ChatMetricsSnapshot.Context(window: 0, instructions: 400, tools: 0, conversation: 0,
+                                                  summaries: 0, isEstimate: true)
+        #expect(ContextPanel.barWidths(unknown, width: 100) == [0, 0, 0, 0])
+    }
+
+    @Test func aHeldKeyNeverReachesTheNextCard() {
+        // Key repeats of Return or Escape are swallowed while a card shows.
+        #expect(!ApprovalGate.passesKey(isRepeat: true, armed: true))
+        #expect(!ApprovalGate.passesKey(isRepeat: false, armed: false))
+        #expect(ApprovalGate.passesKey(isRepeat: false, armed: true))
+    }
+
+    @Test func queuedMessagesStayVisibleAfterStop() {
+        #expect(ComposerLayout.showsQueue(queuedCount: 2))
+        #expect(!ComposerLayout.showsQueue(queuedCount: 0))
+    }
+
+    @Test func theModelSeatClosesWhileAnAnswerRuns() {
+        #expect(ComposerLayout.visibleMenu(.model(.models), isAnswering: true) == nil)
+        #expect(ComposerLayout.visibleMenu(.model(.models), isAnswering: false) == .model(.models))
+        // Narrowing permission mid-answer stays possible.
+        #expect(ComposerLayout.visibleMenu(.permission(confirming: false), isAnswering: true) == .permission(confirming: false))
+    }
+
+    @Test func theFieldTakesFocusBackWhenNothingCoversIt() {
+        #expect(ComposerLayout.focusesField(menu: nil, hasPendingApproval: false))
+        #expect(!ComposerLayout.focusesField(menu: .model(.root), hasPendingApproval: false))
+        #expect(!ComposerLayout.focusesField(menu: nil, hasPendingApproval: true))
     }
 }

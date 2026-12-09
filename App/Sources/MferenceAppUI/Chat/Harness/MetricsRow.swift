@@ -268,7 +268,8 @@ struct ContextPanel: View {
     static func barWidths(_ context: ChatMetricsSnapshot.Context, width: Double) -> [Double] {
         let tokens = parts(context).map { max(0, $0.tokens) }
         let whole = max(context.window, tokens.reduce(0, +))
-        guard whole > 0, width > 0 else { return tokens.map { _ in 0 } }
+        // An unknown window (0) draws no bar, as its percent reads 0.
+        guard context.window > 0, whole > 0, width > 0 else { return tokens.map { _ in 0 } }
         return tokens.map { width * Double($0) / Double(whole) }
     }
 
