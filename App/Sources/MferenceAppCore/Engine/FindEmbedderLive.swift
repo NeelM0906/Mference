@@ -24,17 +24,12 @@ public final class FindEmbedderLive: FindTextEmbedding {
     }
 
     private let queue = DispatchQueue(label: "ai.mference.find.embedder", qos: .utility)
-    private let slot = Slot()
+    private let slot = ModelSlot<LlamaEmbedder>()
     /// User-initiated while Find works through a large backlog.
     private let hurry = Atomic<Bool>(false)
 
     public func setHurry(_ hurry: Bool) async {
         self.hurry.store(hurry, ordering: .relaxed)
-    }
-
-    /// The loaded embedder, if any (a class so closures can share the lock).
-    private final class Slot: Sendable {
-        let embedder = Mutex<LlamaEmbedder?>(nil)
     }
 
     public init(modelPath: URL, mediaModelPath: URL? = nil) {
@@ -63,7 +58,7 @@ public final class FindEmbedderLive: FindTextEmbedding {
     }
 
     public func unload() async {
-        let loaded = slot.embedder.withLock { embedder -> LlamaEmbedder? in
+        let loaded = slot.model.withLock { embedder -> LlamaEmbedder? in
             defer { embedder = nil }
             return embedder
         }
@@ -85,15 +80,18 @@ public final class FindEmbedderLive: FindTextEmbedding {
         let path = modelPath
         let mediaPath = mediaModelPath
         let qos: DispatchQoS = hurry.load(ordering: .relaxed) ? .userInitiated : .utility
-        return try await Self.queueWork(on: queue, qos: qos) { [slot] in
-            let model = try slot.embedder.withLock { embedder -> LlamaEmbedder in
-                if let embedder { return embedder }
-                let loaded = try LlamaEmbedder(modelPath: path, mediaModelPath: mediaPath)
-                embedder = loaded
-                return loaded
-            }
-            return try body(model)
-        }
+        return try await Self.withLoaded(slot, on: queue, qos: qos, load: {
+            try LlamaEmbedder(modelPath: path, mediaModelPath: mediaPath)
+        }, body)
+    }
+
+    /// Runs `body` on `queue` with the model in `slot`, loading it first when
+    /// the slot is empty. A load that a cancelled caller left running still
+    /// fills the slot, so the next call uses it without loading again.
+    static func withLoaded<Model, T: Sendable>(_ slot: ModelSlot<Model>, on queue: DispatchQueue, qos: DispatchQoS,
+                                               load: @escaping @Sendable () throws -> Model,
+                                               _ body: @escaping @Sendable (Model) throws -> T) async throws -> T {
+        try await queueWork(on: queue, qos: qos) { try body(slot.loaded(load)) }
     }
 
     /// Runs `body` on `queue` and returns its result. A cancelled caller
@@ -117,9 +115,25 @@ public final class FindEmbedderLive: FindTextEmbedding {
     }
 }
 
+/// A lazily loaded model shared by the work on one queue (a class so
+/// closures can share the lock).
+final class ModelSlot<Model>: Sendable {
+    let model = Mutex<Model?>(nil)
+
+    /// The model, loaded with `load` first when the slot is empty.
+    func loaded(_ load: () throws -> Model) throws -> Model {
+        try model.withLock { model -> Model in
+            if let model { return model }
+            let loaded = try load()
+            model = loaded
+            return loaded
+        }
+    }
+}
+
 /// The one continuation a `queueWork` caller waits on, resumed once: by the
 /// work's result or by the caller's cancellation, whichever comes first.
-private final class QueueWaiter<T: Sendable>: Sendable {
+final class QueueWaiter<T: Sendable>: Sendable {
     private struct State {
         var continuation: CheckedContinuation<T, any Error>?
         var cancelled = false
