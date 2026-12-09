@@ -455,12 +455,13 @@ public final class ChatViewModel {
         return filesBlockedReason == nil
     }
 
-    /// Puts a new chat on the default model (Quick when that one is gone
-    /// too) because `missing` is not installed; says so when `missing` was
+    /// Puts a new chat on the default model because `missing` is not
+    /// installed; when the default is gone too, on Deep, then Quick, then
+    /// any installed model (Quick when none is); says so when `missing` was
     /// the model picked last.
     private func fallBackForNewChat(from missing: AppModel) {
-        let preferred = defaultModel()
-        let fallback = preferred != missing && isUsable(preferred) ? preferred : .quick
+        let candidates = [defaultModel(), .deep, .quick] + AppModel.engineModels
+        let fallback = candidates.first { $0 != missing && isUsable($0) } ?? .quick
         model = fallback
         filesEnabled = newChatFilesEnabled
         if missing != fallback, missing == newChatDefaults?.lastChatModel {

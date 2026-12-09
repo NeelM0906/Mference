@@ -283,6 +283,32 @@ import Testing
         chat.stopObserving()
     }
 
+    /// Codex review on PR 298: with the model picked last and the default
+    /// both gone, a new chat goes to an installed model (Deep, then Quick,
+    /// then any other), never to a Quick that is not installed.
+    @Test func theFallbackIsAnInstalledModel() async throws {
+        func fallback(installed: [AppModel]) async throws -> AppModel {
+            let settings = AppSettings(store: InMemorySettingsStore([
+                AppSettings.Key.lastChatModel: AppModel.qwen4.rawValue,
+                AppSettings.Key.defaultModel: AppModel.quick.rawValue,
+            ]))
+            let rows = AppModel.engineModels.map { model in
+                ModelOption(model: model, availability: installed.contains(model)
+                            ? .ready : .notInstalled(reason: "Not installed."))
+            }
+            let chat = try Self.chat(ScriptedEngineService(options: rows), settings: settings)
+            chat.start()
+            for _ in 0..<500 where chat.model == .qwen4 { await Task.yield() }
+            chat.newChat()
+            defer { chat.stopObserving() }
+            return chat.model
+        }
+        #expect(try await fallback(installed: [.deep, .bonsai27b]) == .deep)
+        #expect(try await fallback(installed: [.bonsai27b]) == .bonsai27b, "Quick is not installed")
+        #expect(try await fallback(installed: [.quick, .deep]) == .quick, "the default first")
+        #expect(try await fallback(installed: []) == .quick, "nothing usable: as before")
+    }
+
     @Test func withoutSavedDefaultsNewChatsUseTheDefaultModel() async throws {
         let container = try AppModelContainer.inMemory()
         let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container),
