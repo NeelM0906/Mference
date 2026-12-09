@@ -219,4 +219,38 @@ import Testing
         harness.setThinking(.off)
         #expect(chat.thinking == false && harness.thinking == .off)
     }
+
+    /// Summarize now holds the chat's task: a kept message sent then would
+    /// start an answer that Stop and delete could no longer reach.
+    @Test func keptMessagesWaitWhileSummarizeNowRuns() async throws {
+        let isSummary: @Sendable ([ChatTurn]) -> Bool = {
+            $0.last?.content?.hasPrefix("Before you go on, write a summary") == true
+        }
+        let service = ScriptedEngineService(
+            options: [ModelOption(model: .quick, availability: .ready, contextLength: 0)],
+            fallback: .init(content: String(repeating: "e", count: 2_000)),
+            chooser: { turns, _ in isSummary(turns) ? .init(content: "## Requests\n- none", delay: .seconds(5)) : nil })
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: container))
+        chat.refreshModels()
+        for _ in 0..<500 where chat.option(for: .quick)?.availability != .ready {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        for number in 1...3 {
+            chat.draft = "Question \(number)"
+            chat.send()
+            await chat.waitUntilIdle()
+        }
+        let harness = LiveChatHarness(chat: chat)
+        #expect(harness.canSendQueuedNow)
+        try #require(chat.canSummarizeNow)
+
+        chat.summarizeNow()
+        #expect(chat.isSummarizing && !chat.isGenerating)
+        #expect(!harness.canSendQueuedNow)
+        #expect(!ComposerLayout.queueActions(isAnswering: harness.isAnswering, canSendNow: harness.canSendQueuedNow)
+            .contains(.sendNow))
+        if let id = chat.selectedID { await chat.delete(id) }
+        await chat.waitUntilIdle()
+    }
 }
