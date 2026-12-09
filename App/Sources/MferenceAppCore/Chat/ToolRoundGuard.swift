@@ -111,7 +111,8 @@ public enum ToolResultBudget {
 
     /// `turns` made to hold at most `budget` characters by trimming this
     /// answer's tool session (the turns after the last user turn), least
-    /// needed first, stopping as soon as it fits:
+    /// needed first, stopping as soon as it fits (`shrink` divides the
+    /// session's share of the budget):
     /// 1. the thinking of earlier tool-call turns;
     /// 2. earlier rounds' results, oldest first, cut to their start (a result
     ///    list or a page's first lines), to `lengths[0]` then `lengths[1]`
@@ -120,12 +121,16 @@ public enum ToolResultBudget {
     ///    results, cut the same way.
     /// The rest of the chat is left as it is. Only the request changes;
     /// stored results stay whole.
-    public static func fit(_ turns: [ChatTurn], characters budget: Int,
+    public static func fit(_ turns: [ChatTurn], characters budget: Int, shrink: Int = 1,
                            lengths: [Int] = [1_500, 400]) -> [ChatTurn] {
         var turns = turns
+        let lastUser = turns.lastIndex { $0.role == .user } ?? -1
+        // `shrink` (after a request the context could not take) divides
+        // only the session's share: the chat around it stays as it is.
+        let outside = turns.prefix(lastUser + 1).reduce(0) { $0 + size(of: $1) }
+        let budget = outside + max(0, budget - outside) / max(1, shrink)
         var total = turns.reduce(0) { $0 + size(of: $1) }
         guard total > budget else { return turns }
-        let lastUser = turns.lastIndex { $0.role == .user } ?? -1
         let session = turns.indices.filter { $0 > lastUser }
         let lastCaller = session.last { turns[$0].role == .assistant && !turns[$0].toolCalls.isEmpty } ?? lastUser
         let callers = session.filter { turns[$0].role == .assistant && !turns[$0].toolCalls.isEmpty }

@@ -179,7 +179,8 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
     @Test func aToolCallInAnAnswerFromWhatItReadEndsCutOff() async throws {
         let service = ScriptedEngineService(replies: [
             .init(content: "", toolCalls: [Self.search("q1")]),
-            .init(content: "Late.", reasoning: "Thinking it over for a long while.", chunk: 2, delay: .milliseconds(100)),
+            // Stopped while it waits: its first update would come after 30 s.
+            .init(content: "Late.", delay: .seconds(30)),
         ])
         let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox())
         Self.start(chat, "Find it")
@@ -196,7 +197,17 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.errorMessage == nil)
         #expect(service.requests.last?.options.tools.isEmpty == true)
         #expect(chat.messages.last?.endedWithoutAnswer == true)
-        #expect(chat.canAnswerNow)
+        try #require(chat.canAnswerNow)
+
+        // Answer now tells the model its tools are gone (in the turns before
+        // the answer request's own note).
+        service.enqueue(.init(content: "From what it read [1]."))
+        chat.answerNow()
+        await chat.waitUntilIdle()
+        let final = try #require(service.requests.last)
+        #expect(final.options.tools.isEmpty)
+        #expect(final.turns.contains { $0.content?.contains(ChatViewModel.toolsWithdrawnNote) == true })
+        #expect(chat.messages.last?.content == "From what it read [1].")
     }
 
     /// Rounds that bring nothing new (the same source each time) end tool
@@ -353,6 +364,22 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
                      Self.caller("a"), Self.result("a", String(repeating: "r", count: 10_000))]
         let budget = ToolResultBudget.characters(for: .minicpm5, listed: 0, maximumCompletionTokens: 4_096)
         #expect(ToolResultBudget.fit(turns, characters: budget).last?.content == turns.last?.content)
+    }
+
+    /// After a too-large request, only the tool session's share shrinks:
+    /// a long chat around it does not cost the answer every result.
+    @Test func aShrinkHalvesOnlyTheSessionsShare() {
+        let turns = [ChatTurn(role: .system, content: String(repeating: "s", count: 4_000)),
+                     ChatTurn(role: .user, content: String(repeating: "u", count: 20_000)),
+                     Self.caller("a"), Self.result("a", String(repeating: "r", count: 6_000)),
+                     Self.caller("b"), Self.result("b", String(repeating: "r", count: 6_000)),
+                     Self.caller("c"), Self.result("c", String(repeating: "r", count: 6_000))]
+        let fitted = ToolResultBudget.fit(turns, characters: 43_008, shrink: 2)
+        // Session share (43,008 - 24,000) / 2 = 9,504: the earlier two are
+        // cut, the newest stays whole.
+        #expect(fitted.last?.content == turns.last?.content)
+        #expect(fitted[3].content != ToolResultBudget.droppedNote)
+        #expect(Self.total(fitted) <= 24_000 + 9_504)
     }
 
     /// Thinking counts: the chat templates send this answer's thinking

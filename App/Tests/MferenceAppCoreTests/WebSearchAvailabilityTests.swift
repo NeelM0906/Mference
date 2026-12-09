@@ -282,7 +282,7 @@ extension WebToolboxTests {
         let stored = try ChatViewModelTests.storedMessages(container)
         #expect(stored.map(\.role) == [.user, .assistant, .tool, .tool, .tool, .assistant])
         #expect(stored[3].content == ChatViewModel.toolNoLongerAvailableNote)
-        // Any call after tool use ended, not only a withdrawn tool's.
+        // A later call to the tool that ended tool use, in the same round.
         #expect(stored[4].content == ChatViewModel.toolNoLongerAvailableNote)
         #expect(stored[5].steps.filter { $0.kind != .elapsed } == [.webSearchUnavailable])
     }

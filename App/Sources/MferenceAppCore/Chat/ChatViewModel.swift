@@ -1038,7 +1038,8 @@ public final class ChatViewModel {
                 // Without a toolbox, Answer from what it read still writes
                 // from the tool results in the chat (Web or Offline mode may
                 // have changed since the stop).
-                var withdrawn: String? = (toolbox != nil && !offerTools) || (toolbox == nil && answerNowRequested)
+                var withdrawn: String? = (toolbox != nil && !offerTools)
+                    || (toolbox == nil && (answerNowRequested || toolSessionEnded))
                     ? (toolUseEnded ? Self.toolsEndedNote(after: toolUseEndedBy)
                         : hasResults ? Self.toolsWithdrawnNote : Self.noToolResultsNote) : nil
                 // Answer now: a short answer, with thinking off where the
@@ -1053,7 +1054,7 @@ public final class ChatViewModel {
                 // web turned off since).
                 turns = ToolResultBudget.fit(turns, characters: ToolResultBudget.characters(
                     for: model, listed: option(for: model)?.contextLength ?? 0,
-                    maximumCompletionTokens: GenerationOptions().maximumCompletionTokens) / resultShrink)
+                    maximumCompletionTokens: GenerationOptions().maximumCompletionTokens), shrink: resultShrink)
                 // Sent back to search: said on this request only.
                 let searchNote = askedToSearch && offerTools && !ranTool ? Self.searchBeforeCitingNote : nil
                 if let note = withdrawn ?? searchNote, let last = turns.indices.last {
@@ -1225,7 +1226,9 @@ public final class ChatViewModel {
                                       toolSession, !cancelled, Self.isUndeclaredToolCall(message) { true } else { false }
             if failedAfterTools { toolSessionEnded = true }
             let first = firstTry.flatMap { (roundContent.isEmpty || failedAfterTools) && !ranTool ? $0 : nil }
-            let partial = first.map { CitationMarkers.removingUnknown($0.content, valid: []) } ?? roundContent
+            // A line written before a call that could not be read is no answer.
+            let partial = failedAfterTools && first == nil ? ""
+                : first.map { CitationMarkers.removingUnknown($0.content, valid: []) } ?? roundContent
             // An answer request the chat is too long for would fail again:
             // that answer is failed (the error says why), with no "Answer now".
             let tooLong = if case EngineServiceError.requestTooLarge = error { true } else { false }
@@ -1235,7 +1238,7 @@ public final class ChatViewModel {
             // time, so the chat shows it stopped instead of nothing.
             let stoppedInTool = cancelled && ranTool
             savePartial(conversation: conversation, model: model,
-                        content: failedAfterTools && first == nil ? "" : partial,
+                        content: partial,
                         reasoning: first?.reasoning ?? roundReasoning,
                         steps: withElapsed(steps, since: startedAt, always: stoppedInTool), citations: citations,
                         finish: (keepsCutOff ? cutOff : nil) ?? (failedAfterTools ? .stop
