@@ -82,6 +82,21 @@ switch on those notes asks first. A store migrated to V4
 cannot be opened by an app built on V3 (0.2.4 and earlier), so this ships in
 a batched update. Test: `SchemaV4MigrationTests`.
 
+## SwiftData schema V5 (chat records, 2026-12-09)
+
+`MferenceSchemaV5` is V4 plus one optional attribute on `Conversation`:
+`recordJSON` (external storage), the chat runtime's JSON `ChatRecord`, which
+holds what the chat's model was shown beyond the stored messages: the system
+prompt's sections, notes added to requests, the summary of older messages
+and the log of rewrites. It is saved after each answer, so a summary
+survives a relaunch and a long chat does not overflow its context until it
+is summarized again. The record is owned by the chat runtime and may grow
+fields without a migration; a record that does not decode is dropped and
+rebuilt from the stored messages, logged as "Restored after relaunch.", as
+are chats from before V5 (nil). The V4 to V5 stage is lightweight. A store
+migrated to V5 cannot be opened by an app built on V4 (0.2.5 and earlier),
+so this ships in a batched update. Test: `SchemaV5MigrationTests`.
+
 `RecordingSummaryState` (stored as its raw value in
 `NoteRecording.summaryStateRawValue`) gains `writing`, stored while Quick
 writes a summary, instead of `failed`. Found at launch it means the app quit
