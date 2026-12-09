@@ -254,8 +254,10 @@ public final class ModelLibrary {
             let option = options.first { $0.model == model }
             let source = downloads?.source(for: model)
             // A native install the engine found but cannot run keeps its
-            // reason: installing would only add a second copy.
-            let install = source == nil && engineSkipReason(model, option: option) == nil
+            // reason: installing would only add a second copy. One it cannot
+            // use (moved) keeps its reason too, and may be reinstalled.
+            let install = source == nil && (engineSkipReason(model, option: option) == nil
+                                            || canReinstall(model, option: option))
                 ? installs?.source(for: model) : nil
             let isInstalled: Bool = if case .notInstalled? = option?.availability { false } else { option != nil }
             let size = isInstalled ? (option?.sizeBytes ?? 0) : (source?.totalBytes ?? install?.installedBytes ?? 0)
@@ -266,6 +268,10 @@ public final class ModelLibrary {
                 state = .notOffered(reason: reason)
             } else if source != nil {
                 state = Self.state(downloadStates[model] ?? .notStarted)
+            } else if install != nil, let reason = unusableReason(model, option: option),
+                      case .notStarted = installStates[model] ?? .notStarted {
+                // Until a reinstall starts, the row says why.
+                state = .notInstalled(reason: reason)
             } else if install != nil {
                 state = Self.state(installStates[model] ?? .notStarted)
             } else if case .notInstalled(let reason)? = option?.availability {
@@ -345,9 +351,28 @@ public final class ModelLibrary {
     /// cannot install it on this Mac, or when the engine already found an
     /// install of it that it cannot run.
     public func installSource(for model: AppModel) -> NativeInstallSource? {
+        let option = options.first { $0.model == model }
         guard memoryFit.isOffered(model), downloads?.source(for: model) == nil,
-              engineSkipReason(model, option: options.first { $0.model == model }) == nil else { return nil }
+              engineSkipReason(model, option: option) == nil || canReinstall(model, option: option)
+        else { return nil }
         return installs?.source(for: model)
+    }
+
+    /// Why the engine cannot use the install of `model` it found (moved),
+    /// when that is why it is not installed (`UnusableInstall`).
+    private func unusableReason(_ model: AppModel, option: ModelOption?) -> String? {
+        guard case .notInstalled(let reason)? = option?.availability, UnusableInstall.isUnusable(reason)
+        else { return nil }
+        return reason
+    }
+
+    /// An install the engine cannot use may be installed again, unless the
+    /// new install would land in the very folder it sits in.
+    private func canReinstall(_ model: AppModel, option: ModelOption?) -> Bool {
+        guard unusableReason(model, option: option) != nil, let installs,
+              let source = installs.source(for: model) else { return false }
+        let target = installs.destination.appending(path: source.directoryName, directoryHint: .isDirectory)
+        return option?.location?.standardizedFileURL.path != target.standardizedFileURL.path
     }
 
     /// The engine's reason when it lists `model` as not installed for a

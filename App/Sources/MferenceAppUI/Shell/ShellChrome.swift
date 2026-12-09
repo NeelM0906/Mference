@@ -16,7 +16,7 @@ struct ShellBrand: View {
     }
 }
 
-/// The section pills (Chat, Mail, Calendar, Notes, Errands, Scan).
+/// The section pills (Chat, Find, Mail, Calendar, Notes, Scan).
 struct ShellPillBar: View {
     @Bindable var model: ShellModel
     /// Icons only, except the open section, when the window is too narrow
@@ -26,13 +26,13 @@ struct ShellPillBar: View {
 
     var body: some View {
         HStack(spacing: MFSpacing.xxs) {
-            ForEach(AppSection.pills) { section in
+            ForEach(ShellModel.sections) { section in
                 MFPill(section.title, systemImage: section.systemImage,
                        isSelected: model.selection == section,
                        showsTitle: !compact || model.selection == section) {
                     model.show(section)
                 }
-                .help("\(section.title) (⌘\(AppSection.pills.firstIndex(of: section).map { $0 + 1 } ?? 0))")
+                .help("\(section.title) (⌘\(String(ShellModel.shortcut(for: section).character)))")
             }
         }
         .padding(ShellMetrics.pillTrackPadding)

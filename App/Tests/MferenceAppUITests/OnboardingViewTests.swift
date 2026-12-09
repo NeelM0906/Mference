@@ -1,5 +1,6 @@
 import Foundation
 import MferenceAppCore
+import MferenceDesign
 @testable import MferenceAppUI
 import SwiftUI
 import Testing
@@ -114,6 +115,55 @@ import Testing
                                 colorScheme: scheme)
         }
         #expect(!OnboardingPicture.description(step).isEmpty)
+    }
+
+    /// Board 8 (issue #10): first run shows Chat, Find, Notes, and Mail and
+    /// Calendar, and none of them asks for anything on this step.
+    @Test func welcomeShowsWhatMferenceDoes() {
+        let features = OnboardingView.features(quick: FixtureModelLibrary(quick: .ready, deep: .notInstalled).entries
+            .first { $0.id == AppModel.quick.modelID })
+        #expect(features.map(\.title) == ["Chat", "Find", "Notes", "Mail and Calendar"])
+        #expect(features.allSatisfy { !$0.detail.isEmpty && !$0.note.isEmpty })
+        #expect(features.last?.note.contains("only when you open them") == true)
+        #expect(OnboardingPictureMetrics.tiles.map(\.0) == ["Chat", "Find", "Notes", "Mail", "Calendar"])
+        #expect(OnboardingPicture.description(.welcome).contains("Find, Notes"))
+        #expect(!OnboardingSidebar.promise.localizedCaseInsensitiveContains("scanning"))
+        #expect(OnboardingView.finishTitle == "Start chatting")
+        // Review R1-4: Web sends searches away, so the promise says so.
+        #expect(OnboardingView.welcomeText.contains("unless you turn on Web"))
+        // Review R2-7: models download, so the promise covers what you type and record.
+        #expect(OnboardingView.welcomeText.contains("Nothing you type or record"))
+        #expect(!OnboardingView.welcomeBadge.localizedCaseInsensitiveContains("everything"))
+        // Five tiles fit inside the picture's screen.
+        let tiles = CGFloat(OnboardingPictureMetrics.tiles.count)
+        #expect(tiles * OnboardingPictureMetrics.tile.width + (tiles - 1) * MFSpacing.m
+                <= OnboardingPictureMetrics.screen.width)
+    }
+
+    @Test(arguments: [
+        (ModelEntryState.ready, "Quick is installed and ready"),
+        (.notInstalled, "Quick installs on the next step"),
+        (.downloading(TransferProgress(completedBytes: 1, totalBytes: 2)), "Quick installs on the next step"),
+    ])
+    func chatsNoteFollowsQuick(state: ModelEntryState, note: String) {
+        let quick = FixtureModelLibrary(quick: state, deep: .notInstalled).entries
+            .first { $0.id == AppModel.quick.modelID }
+        #expect(OnboardingView.features(quick: quick).first?.note == note)
+        #expect(OnboardingView.features(quick: nil).first?.note.contains("Settings") == true)
+    }
+
+    /// Showing the welcome step starts nothing and asks for nothing.
+    @Test func welcomeStartsNoDownload() throws {
+        let library = FixtureModelLibrary(quick: .notInstalled, deep: .notInstalled)
+        for scheme in [ColorScheme.light, .dark] {
+            try Snapshot.render(OnboardingView(library: library, step: .welcome, onFinish: {}),
+                                name: "01-first-run-welcome", framing: .centered(width: 1040), colorScheme: scheme)
+        }
+        #expect(library.downloads.isEmpty)
+        // A render runs no `onChange`, so the rule the view runs on each
+        // step is checked directly (review R2-3): only the models step
+        // starts Quick's download.
+        #expect(OnboardingView.Step.allCases.filter(OnboardingView.downloadsQuick(on:)) == [.models])
     }
 
     @Test func motionRestsWithEverythingInPlace() {

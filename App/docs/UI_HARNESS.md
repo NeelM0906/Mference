@@ -64,10 +64,10 @@ Every file is optional. `App/Fixtures/UIHarness/default` uses all of them.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `models` | every model ready | `[{"model": "quick", "state": "ready" \| "notInstalled", "reason": "...", "loadError": "..."}]`. Models left out are not installed. `loadError` makes the load, and any generation, fail with that message (an install that is there but broken). `model` is an `AppModel` raw value: `quick`, `deep`, `bonsai27b`, `inkling2Mini`, `qwen4`, `minicpm5_15b`, `minicpm5`, `minicpm5_1b`, `maple`. |
+| `models` | every model ready | `[{"model": "quick", "state": "ready" \| "notInstalled", "reason": "...", "loadError": "...", "loadSeconds": 30}]`. Models left out are not installed. `loadError` makes the load, and any generation, fail with that message (an install that is there but broken); `loadSeconds` makes a chat on that model load it first for that long, with the engine status `loading` meanwhile (the chat's load card). `model` is an `AppModel` raw value: `quick`, `deep`, `bonsai27b`, `inkling2Mini`, `qwen4`, `minicpm5_15b`, `minicpm5`, `minicpm5_1b`, `maple`. |
 | `defaultModel` | Settings' default | The model new chats use. |
 | `calendar` | `filled` | `filled` (a week of sample events around today), `empty`, or `noAccess`. |
-| `mail` | `filled` | `filled` (six sample messages, two with bodies), `empty`, or `needsFullDiskAccess`. |
+| `mail` | `filled` | `filled` (six sample messages, two with bodies), `empty`, `needsFullDiskAccess`, or `notSetUp` (no account in the Mail app). |
 | `firstRunDone` | `true` | `false` shows first run at launch. |
 | `webSearchEnabled` | `true` | Settings > Privacy > Web search. |
 | `findFolder` | none (Find off) | A folder inside the fixture for Find to index; a path that leaves the fixture is an error. |
@@ -119,9 +119,11 @@ Every file is optional. `App/Fixtures/UIHarness/default` uses all of them.
   `engineUnavailable`, `shuttingDown`; `message` fills the cases that take one.
   The reply, if any, streams first.
 - Every engine caller goes through these rules, not only chat: Notes'
-  summaries, mail drafts, titles. The default fixture's first rule matches a
-  transcript's first line, `[00:00]`, with the JSON a summary needs, ahead of
-  the rules a transcript's words could match.
+  summaries, mail drafts, titles. A Notes summary is parsed in its
+  recording kind's shape (meeting, talk, lecture, memo), so a summary rule
+  answers that shape and comes ahead of the rules a transcript's words could
+  match. The default fixture matches the talk's first line, then a
+  transcript's first line, `[00:00]`, for the meeting.
 
 ### `web.json`: the fake web
 
@@ -153,14 +155,17 @@ the harness gives chat its own web toolbox and never starts SearXNG.
     "sourceFileName": "talk.m4a", "languageCode": "en",
     "speakers": [{"id": "priya", "name": "Priya"}],
     "segments": [{"speaker": "priya", "start": 0, "end": 8, "text": "Let's start."}],
-    "summary": {"summary": ["..."], "decisions": ["..."], "actionItems": [{"text": "...", "owner": "Leo"}]}
+    "summary": {"kind": "meeting", "overview": "...", "decisions": ["..."], "actionItems": [{"text": "...", "owner": "Leo", "due": "Friday"}]}
   }]
 }
 ```
 
 `kind` is `meeting` or `file` (a transcribed audio file; give it
 `sourceFileName`). Every segment's `speaker` must be one of `speakers`.
-`summary` (all three keys) writes the summary sections; without it the note
+`summary` writes the summary sections in its `kind`'s shape (`meeting`:
+`overview`, `decisions`, `actionItems`; `talk` or `lecture`: `overview`,
+`keyIdeas`, `takeaway`, `quotes`; `memo`: `summary`, `actionItems`; every key
+optional, `kind` defaults to `meeting`); without it the note
 is unsummarized. No audio is kept.
 
 ## Default fixture
@@ -168,12 +173,20 @@ is unsummarized. No audio is kept.
 - Models: Quick, Deep, Bonsai, MiniCPM5 2B and 1B ready; Maple installed but
   fails to load; Inkling 2 Mini and Qwen 4 not installed (one with a memory
   reason).
-- Chat rules: Notes' summary JSON (`[00:00]`), `hello` (thinking + reply),
-  `stream` (slow Markdown), `think` (long thinking), `pto` and `lease` (a
-  `search_files` round), `lisbon` (with Web on, `web_search`, `open_page`
-  and a cited answer; without, a reply asking for Web), `error` (partial reply, then an error), and `busy`.
+- Chat rules: Notes' summary JSON (the talk's first line, then `[00:00]` for
+  the meeting), `hello` (thinking + reply), `stream` (slow Markdown), `think`
+  (long thinking), `pto` and `lease` (a `search_files` round), `lisbon` (with
+  Web on, `web_search`, `open_page` and a cited answer; without, a reply
+  asking for Web), `error` (partial reply, then an error), and `busy`.
 - Find (`Documents/`): an employee handbook with a PTO passage, a lease, a
   short trip list.
 - Notes: a three-speaker meeting with a written summary, a single-speaker talk
-  transcribed from a file (no summary), two typed notes.
+  transcribed from a file (no summary; Summarise writes it as a talk), two typed notes.
 - Mail and Calendar filled.
+
+## Models and first-run fixture
+
+`App/Fixtures/UIHarness/models-firstrun`: first run at launch; Quick, Qwen 4
+(loads for 30 s), MiniCPM5 15B and Bonsai (loads for 20 s) installed; Maple
+found but unusable (moved after install); Mail with no account; Calendar not
+asked yet. Every chat gets one short fallback reply.

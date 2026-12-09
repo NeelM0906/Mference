@@ -1,0 +1,13 @@
+{
+  "models": [
+    {
+      "model": "quick"
+    }
+  ],
+  "defaultModel": "quick",
+  "calendar": "filled",
+  "mail": "filled",
+  "firstRunDone": true,
+  "webSearchEnabled": true,
+  "findFolder": "Documents"
+}

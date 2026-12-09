@@ -9,6 +9,8 @@ struct MessageList: View {
     let stepsExpanded: Bool
 
     private static let bottomID = "chat-bottom"
+    /// Whether the list showed its end, as last scrolled.
+    @State private var atBottom = true
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -24,14 +26,16 @@ struct MessageList: View {
                                     stepsExpanded: stepsExpanded,
                                     onRegenerate: { model.regenerate() },
                                     onAnswerFromGathered: isLast && model.canAnswerFromGathered
-                                        ? { model.answerFromGathered() } : nil)
+                                        ? { model.answerFromGathered() } : nil,
+                                    onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
+                                        ? { model.answerNow() } : nil)
                     }
                     if let streaming = model.visibleStreaming {
                         if let progress = model.visibleAnswerProgress, !progress.isWriting {
                             // Board 2: the steps while tools may run, until
                             // the answer's text starts.
                             AnswerProgressCard(progress: progress, steps: streaming.steps,
-                                               onAnswerNow: { model.answerNow() }, onStop: { model.stop() })
+                                               onAnswerNow: { model.stopToolsAndAnswer() }, onStop: { model.stop() })
                         } else {
                             MessageView(message: streaming, isLastAnswer: false, stepsExpanded: false,
                                         onRegenerate: {})
@@ -47,10 +51,46 @@ struct MessageList: View {
                 .padding(.vertical, MFSpacing.xl)
                 .frame(maxWidth: .infinity)
             }
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                Self.isAtBottom(offsetY: geometry.visibleRect.minY, visibleHeight: geometry.visibleRect.height,
+                                contentHeight: geometry.contentSize.height)
+            } action: { _, isAtBottom in
+                atBottom = isAtBottom
+            }
+            // The load card and notices above the composer shrink the list:
+            // a list that showed its end keeps showing it, so the last
+            // answer's actions row stays above them (model check
+            // 2026-12-08). A list scrolled up to read stays where it is.
+            .onChange(of: Self.aboveComposer(model)) {
+                guard atBottom else { return }
+                Task { @MainActor in proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            }
             .onChange(of: model.messages.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             .onChange(of: model.visibleStreaming?.content.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             .onChange(of: model.visibleStreaming?.steps.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
         }
+    }
+
+    /// The end of the content is in view: within the list's bottom padding
+    /// (where `scrollTo(.bottom)` rests) plus about one row, for an error
+    /// line or a rewrap added since.
+    static func isAtBottom(offsetY: Double, visibleHeight: Double, contentHeight: Double) -> Bool {
+        offsetY + visibleHeight >= contentHeight - (MFSpacing.xl + 44)
+    }
+
+    /// What sits above the composer and changes the list's height: the load
+    /// card (and its detail line) and the chat's notices.
+    struct AboveComposer: Equatable {
+        var load: AppModel?
+        var waiting: Bool
+        var behind: AppModel?
+        var note: String?
+        var trimmed: Bool
+    }
+
+    static func aboveComposer(_ model: ChatViewModel) -> AboveComposer {
+        AboveComposer(load: model.visibleLoad?.model, waiting: model.isWaitingForLoad,
+                      behind: model.modelWaitingBehindLoad, note: model.modelNote, trimmed: model.historyTrimmed)
     }
 
     private var lastAnswerID: UUID? {
@@ -108,7 +148,9 @@ struct MessageView: View {
     let stepsExpanded: Bool
     let onRegenerate: () -> Void
     /// "Answer from what it read", on a last answer stopped before any text.
-    var onAnswerFromGathered: (() -> Void)?
+    var onAnswerFromGathered: (() -> Void)? = nil
+    /// Set only on a cut-off answer that "Answer now" can replace.
+    var onAnswerNow: (() -> Void)? = nil
 
     var body: some View {
         switch message.role {
@@ -170,6 +212,12 @@ struct MessageView: View {
             if !message.content.isEmpty {
                 MarkdownView(text: message.content, citations: message.citations)
             }
+            if message.endedWithoutAnswer {
+                ThinkingCutoffNotice(
+                    reachedLimit: message.finish == .length,
+                    thought: !(message.reasoning ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    answerNow: onAnswerNow)
+            }
             if !message.citations.isEmpty, !message.isStreaming {
                 SourcesSection(citations: message.citations, steps: message.steps)
             }
@@ -190,9 +238,11 @@ struct MessageView: View {
                         .font(MFFont.caption)
                         .foregroundStyle(MFColor.preview)
                 }
-                QuietButton(title: "Copy", systemImage: "doc.on.doc") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(message.content, forType: .string)
+                if !message.content.isEmpty {
+                    QuietButton(title: "Copy", systemImage: "doc.on.doc") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(message.content, forType: .string)
+                    }
                 }
                 if isLastAnswer {
                     QuietButton(title: "Regenerate", systemImage: "arrow.clockwise", action: onRegenerate)
@@ -211,9 +261,48 @@ struct MessageView: View {
     private var finishNote: String? {
         switch message.finish {
         case .cancelled: "Stopped"
-        case .length: "Cut off at the length limit"
+        case .length: message.endedWithoutAnswer ? nil : "Cut off at the length limit"
         case .failed: "Did not finish"
         default: nil
+        }
+    }
+}
+
+/// In place of an answer that ended with no text (the model reached the
+/// length limit while thinking, or ended its turn after thinking): what
+/// happened, and "Answer now" on the last answer.
+struct ThinkingCutoffNotice: View {
+    let reachedLimit: Bool
+    /// The model wrote reasoning before it stopped.
+    let thought: Bool
+    let answerNow: (() -> Void)?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: MFSpacing.s) {
+            Image(systemName: "text.badge.xmark")
+                .foregroundStyle(MFColor.preview)
+                .accessibilityHidden(true)
+            Text(Self.text(reachedLimit: reachedLimit, thought: thought))
+                .font(MFFont.callout)
+                .foregroundStyle(MFColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let answerNow {
+                Button("Answer now", action: answerNow)
+                    .buttonStyle(.plain)
+                    .font(MFFont.calloutEmphasis)
+                    .foregroundStyle(MFColor.accent)
+                    .help("Write the answer from the thinking so far, without thinking further")
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    static func text(reachedLimit: Bool, thought: Bool) -> String {
+        switch (reachedLimit, thought) {
+        case (true, true): "Ran out of room while thinking, before writing an answer."
+        case (true, false): "Reached the length limit before writing an answer."
+        case (false, true): "Finished thinking without writing an answer."
+        case (false, false): "Ended without writing an answer."
         }
     }
 }

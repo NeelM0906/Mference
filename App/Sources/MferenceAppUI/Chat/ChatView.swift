@@ -114,6 +114,12 @@ struct ChatDetail: View {
                 if model.historyTrimmed {
                     LongChatNotice(model: model)
                 }
+                if let note = model.modelNote {
+                    ModelNoteNotice(note: note, openModelLibrary: actions.openModelLibrary)
+                }
+                if let load = model.visibleLoad {
+                    ModelLoadCard(model: model, load: load)
+                }
                 Composer(model: model, pickerOpen: $pickerOpen)
                 SuggestionChips(model: model, actions: actions)
             }

@@ -1,29 +1,89 @@
 import Foundation
 import SwiftData
 
-/// The summary, decisions and action items written into a meeting or file
-/// note (spec 4.5, 6.5). After they are written they are ordinary note
-/// content: the person can edit or tick them.
+/// The summary written into a meeting or file note (spec 4.5, 6.5), shaped
+/// by the recording's kind: a meeting's what-happened paragraph, decisions
+/// and action items; a talk's or lecture's overview, key ideas, takeaway and
+/// quotes; a memo's summary bullets and to-dos (in `actionItems`). After
+/// they are written they are ordinary note content: the person can edit or
+/// tick them.
 public struct MeetingSections: Sendable, Hashable, Codable {
+    public var kind: RecordingKind
+    /// A meeting's "What happened", or a talk's or lecture's "Overview".
+    public var overview: String?
+    /// Short bullets: a memo's summary (and summaries written before kinds).
     public var summary: [String]
+    public var keyIdeas: [String]
+    public var takeaway: String?
+    public var quotes: [MeetingQuote]
     public var decisions: [String]
+    /// A meeting's action items or a memo's to-dos.
     public var actionItems: [MeetingActionItem]
 
-    public init(summary: [String], decisions: [String] = [], actionItems: [MeetingActionItem] = []) {
+    public init(kind: RecordingKind = .meeting, overview: String? = nil, summary: [String] = [],
+                keyIdeas: [String] = [], takeaway: String? = nil, quotes: [MeetingQuote] = [],
+                decisions: [String] = [], actionItems: [MeetingActionItem] = []) {
+        self.kind = kind
+        self.overview = overview
         self.summary = summary
+        self.keyIdeas = keyIdeas
+        self.takeaway = takeaway
+        self.quotes = quotes
         self.decisions = decisions
         self.actionItems = actionItems
     }
+
+    enum CodingKeys: String, CodingKey {
+        case kind, overview, summary, keyIdeas, takeaway, quotes, decisions, actionItems
+    }
+
+    /// Sections written before kinds (summary, decisions, action items
+    /// only) decode as a meeting; every key is optional.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(kind: try c.decodeIfPresent(RecordingKind.self, forKey: .kind) ?? .meeting,
+                  overview: try c.decodeIfPresent(String.self, forKey: .overview),
+                  summary: try c.decodeIfPresent([String].self, forKey: .summary) ?? [],
+                  keyIdeas: try c.decodeIfPresent([String].self, forKey: .keyIdeas) ?? [],
+                  takeaway: try c.decodeIfPresent(String.self, forKey: .takeaway),
+                  quotes: try c.decodeIfPresent([MeetingQuote].self, forKey: .quotes) ?? [],
+                  decisions: try c.decodeIfPresent([String].self, forKey: .decisions) ?? [],
+                  actionItems: try c.decodeIfPresent([MeetingActionItem].self, forKey: .actionItems) ?? [])
+    }
+
+    /// The text a title is written from.
+    public var gist: String {
+        ([overview].compactMap { $0 } + summary + keyIdeas + [takeaway].compactMap { $0 }).joined(separator: "\n")
+    }
 }
 
-/// One action item: what to do and, when the meeting named one, who.
+/// A line quoted from a talk or lecture, at the transcript line it was said
+/// in (its time chip plays from there).
+public struct MeetingQuote: Sendable, Hashable, Codable {
+    public var text: String
+    /// Recording time, from the transcript line.
+    public var time: TimeInterval
+    /// The transcript line holding the quote; nil when none matched.
+    public var segmentID: UUID?
+
+    public init(text: String, time: TimeInterval, segmentID: UUID? = nil) {
+        self.text = text
+        self.time = time
+        self.segmentID = segmentID
+    }
+}
+
+/// One action item: what to do and, when the recording named them, who and by when.
 public struct MeetingActionItem: Sendable, Hashable, Codable {
     public var text: String
     public var owner: String?
+    /// When it is due, as said ("Friday", "before the beta").
+    public var due: String?
 
-    public init(text: String, owner: String? = nil) {
+    public init(text: String, owner: String? = nil, due: String? = nil) {
         self.text = text
         self.owner = owner
+        self.due = due
     }
 }
 
@@ -53,15 +113,20 @@ public protocol MeetingNoteWriting: AnyObject {
     /// writer's model context, so `MeetingSession` can attach its recording.
     func createNote(id: UUID, kind: NoteKind, title: String, createdAt: Date) throws
     func setTitle(_ title: String, of noteID: UUID) throws
-    /// Writes Summary (bullets), Decisions (bullets, only when there are
-    /// some) and Action items (checklist rows, "· owner" after the text) at
-    /// the top of the body, replacing the ones written before (Redo); the
-    /// person's own notes below stay.
+    /// Writes the sections for the recording's kind (`MeetingBlocks`) at
+    /// the top of the body, replacing the ones written before (Redo, or
+    /// another kind); the person's own notes below stay.
     func replaceMeetingSections(_ sections: MeetingSections, in noteID: UUID) throws
+    /// A speaker was renamed: the written sections say the new name.
+    func renameSpeaker(from oldName: String, to newName: String, in noteID: UUID) throws
     /// Whether the note's body may be written (not from a newer version, not damaged).
     func canWrite(_ noteID: UUID) -> Bool
     /// The Action items checklist rows as they are now, in order.
     func actionItems(in noteID: UUID) -> [MeetingActionItemRow]
+    /// The written summary as the body holds it now (its text, formatting
+    /// and ticks, without its invisible end line), the same in every launch;
+    /// nil when the note has none.
+    func summaryText(in noteID: UUID) -> String?
     /// What the person typed in the note (outside the title and the
     /// sections), sent with the transcript to the summary.
     func personalNotes(in noteID: UUID) -> String
@@ -131,6 +196,23 @@ public final class InMemoryMeetingNoteWriter: MeetingNoteWriting {
     }
 
     public func actionItems(in noteID: UUID) -> [MeetingActionItemRow] { body(of: noteID).actionItems }
+
+    public func summaryText(in noteID: UUID) -> String? {
+        guard let body = bodies[noteID], let sections = body.sections else { return nil }
+        let rows = body.actionItems.map { "\($0.isDone) \(String(reflecting: $0.item))" }
+        return ([String(reflecting: sections)] + rows).joined(separator: "\n")
+    }
+
+    public func renameSpeaker(from oldName: String, to newName: String, in noteID: UUID) throws {
+        try takeFailure()
+        guard let sections = bodies[noteID]?.sections else { return }
+        let renamed = MeetingBlocks.renaming(sections, from: oldName, to: newName)
+        let rows = bodies[noteID]?.actionItems ?? []
+        bodies[noteID]?.sections = renamed
+        bodies[noteID]?.actionItems = zip(renamed.actionItems, rows).map {
+            MeetingActionItemRow(item: $0, isDone: $1.isDone)
+        }
+    }
 
     /// Notes whose body may not be written; tests set them.
     public var readOnlyNotes: Set<UUID> = []

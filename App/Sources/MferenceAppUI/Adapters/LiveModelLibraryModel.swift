@@ -131,7 +131,14 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
                    imageUnderstanding: row.imageUnderstanding.map(imageUnderstanding),
                    downloadBytes: row.downloadBytes.map { Int64(clamping: $0) },
                    installsNatively: row.isNativeInstall,
-                   hasSavedInstall: row.hasSavedInstall)
+                   hasSavedInstall: row.hasSavedInstall,
+                   unusableReason: unusableReason(row))
+    }
+
+    /// The reason an install the engine found cannot be used (`UnusableInstall`).
+    static func unusableReason(_ row: ModelLibraryRow) -> String? {
+        guard case .notInstalled(let reason) = row.state, UnusableInstall.isUnusable(reason) else { return nil }
+        return reason
     }
 
     static func imageUnderstanding(_ addOn: ImageUnderstandingRow) -> ImageUnderstandingEntry {
@@ -168,7 +175,10 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         // Neither downloadable nor installable here (an install the engine
         // found but skipped): not offered, so no row shows a Download button
         // that could not start anything. The chat picker keeps the reason.
-        if case .notInstalled(let reason) = row.state { return .tooLarge(reason) }
+        // One it cannot use but may install again keeps the usual offer.
+        if case .notInstalled(let reason) = row.state, !(UnusableInstall.isUnusable(reason) && row.isNativeInstall) {
+            return .tooLarge(reason)
+        }
         switch row.fit {
         case .tooLarge: return .tooLarge(MemoryFit.tooLargeReason)
         case .fits, .tight:

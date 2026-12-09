@@ -6,9 +6,27 @@ import Testing
 
 @Suite struct ShellTests {
     @Test func sectionShortcuts() {
-        let keys = AppSection.pills.map { String(ShellModel.shortcut(for: $0).character) }
-        #expect(keys == ["1", "2", "3", "4", "5", "6", "7"])
+        let keys = ShellModel.sections.map { String(ShellModel.shortcut(for: $0).character) }
+        #expect(keys == ["1", "2", "3", "4", "5", "6"])
+        #expect(ShellModel.shortcut(for: .scan).character == "6")
         #expect(ShellModel.shortcut(for: .settings).character == ",")
+    }
+
+    /// Issue #10: Errands is not offered (no pill, Go menu entry, ⌘K row or
+    /// shortcut) while it is still to come; the shared `AppSection` keeps it.
+    @Test func errandsIsHiddenFromTheShell() {
+        #expect(ShellModel.sections.map(\.title) == ["Chat", "Find", "Mail", "Calendar", "Notes", "Scan"])
+        #expect(AppSection.pills.contains(.errands), "the shared contract is unchanged")
+        #expect(ShellModel.shortcut(for: .errands).character != "6")
+
+        let model = ShellModel(selection: .errands, defaults: nil)
+        #expect(model.selection == .chat, "a restored or scripted Errands opens Chat")
+        model.show(.mail)
+        model.show(.errands)
+        #expect(model.selection == .chat)
+        model.toggleSettings()
+        model.toggleSettings()
+        #expect(model.selection == .chat)
     }
 
     @Test func showSelectsAndClosesSearch() {
@@ -67,7 +85,6 @@ import Testing
 @Suite struct ShellSnapshotTests {
     static let boards: [(AppSection, String)] = [
         (.chat, "02-chat-web"),
-        (.errands, "05-errands"),
         (.notes, "notes-01-main"),
     ]
 
@@ -129,7 +146,7 @@ import Testing
         let model = ShellModel(selection: .scan, defaults: nil)
         let full = NSHostingView(rootView: ShellPillBar(model: model)).fittingSize.width
         let compact = NSHostingView(rootView: ShellPillBar(model: model, compact: true)).fittingSize.width
-        // Six names go; Scan's stays.
+        // Five names go; Scan's stays.
         #expect(compact < full - 150)
         let allIcons = NSHostingView(rootView: ShellPillBar(model: ShellModel(selection: .settings, defaults: nil),
                                                             compact: true)).fittingSize.width

@@ -78,6 +78,30 @@ import Testing
         #expect(stopped == 1)
     }
 
+    /// The Transcript tab covers the note: dictation into it stops (its last
+    /// phrase still lands), so speech never edits the hidden body.
+    @Test func showingTheTranscriptStopsDictationIntoTheNote() async throws {
+        let model = try Self.smallModel()
+        let shown = try #require(model.selectedNoteID)
+        var stopped = 0
+        model.voice.isDictating = { $0 == shown }
+        model.voice.stopDictation = { stopped += 1 }
+        model.coverNoteWithTranscript()
+        #expect(await eventually { stopped == 1 })
+        // Dictating into another note goes on.
+        model.voice.isDictating = { $0 != shown }
+        model.coverNoteWithTranscript()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(stopped == 1)
+    }
+
+    /// Dictation started while the transcript shows brings the note back.
+    @Test func dictatingIntoTheNoteShowsItAgain() {
+        #expect(NoteEditorPane.tab(.transcript, dictatingIntoNote: true) == .summary)
+        #expect(NoteEditorPane.tab(.transcript, dictatingIntoNote: false) == .transcript)
+        #expect(NoteEditorPane.tab(.summary, dictatingIntoNote: true) == .summary)
+    }
+
     @Test func aDictationKeepsWritingIntoTheNoteItBeganIn() throws {
         let model = try Self.smallModel()
         let h = NoteEditorTests.Harness()

@@ -147,21 +147,24 @@ public struct RecordingPlayerBar: View {
 }
 
 /// The chips under the title (board 5): date and time, length, one per
-/// speaker in its colour, "Transcribed on this Mac".
+/// speaker in its colour (click to rename), "Transcribed on this Mac".
 public struct RecordingChips: View {
     let startedAt: Date
     let duration: TimeInterval
     let transcript: TranscriptModel
     let locale: Locale
     let timeZone: TimeZone
+    /// Speaker chips rename the speaker (not for a note in Recently deleted).
+    let canRename: Bool
 
     public init(startedAt: Date, duration: TimeInterval, transcript: TranscriptModel,
-                locale: Locale = .current, timeZone: TimeZone = .current) {
+                locale: Locale = .current, timeZone: TimeZone = .current, canRename: Bool = false) {
         self.startedAt = startedAt
         self.duration = duration
         self.transcript = transcript
         self.locale = locale
         self.timeZone = timeZone
+        self.canRename = canRename
     }
 
     public var body: some View {
@@ -169,14 +172,7 @@ public struct RecordingChips: View {
             chip(Self.dateText(startedAt, locale: locale, timeZone: timeZone))
             chip(VoiceFormat.length(duration))
             ForEach(Self.speakersInOrder(transcript)) { speaker in
-                HStack(spacing: MFSpacing.snug) {
-                    Circle().fill(SpeakerPalette.color(speaker.colorIndex))
-                        .frame(width: FinishedMetrics.speakerDot, height: FinishedMetrics.speakerDot)
-                        .accessibilityHidden(true)
-                    Text(speaker.name)
-                }
-                .modifier(ChipLook())
-                .accessibilityLabel("Speaker \(speaker.name)")
+                SpeakerChip(speaker: speaker, transcript: transcript, canRename: canRename)
             }
             MFChip("Transcribed on this Mac", tone: .success)
         }

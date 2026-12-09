@@ -11,6 +11,8 @@ struct NoteEditorPane: View {
     @Environment(VoiceModels.self) private var voice: VoiceModels?
     /// The finished recording's player and transcript for the open note.
     @State private var recording: RecordingViewState?
+    /// A recording's Summary or Transcript tab; back to Summary on another note.
+    @State private var recordingTab: NoteRecordingTab = .summary
 
     struct RecordingViewState {
         var noteID: UUID
@@ -44,7 +46,7 @@ struct NoteEditorPane: View {
                 if note.deletedAt != nil { deletedBanner(note) }
                 if let recording, recording.noteID == note.id {
                     NoteRecordingHeader(model: model, note: note, transcript: recording.transcript,
-                                        player: recording.player)
+                                        player: recording.player, tab: $recordingTab)
                 }
                 // A recorded note's chips carry its date (board 5): no date line.
                 let hasRecording = recording?.noteID == note.id
@@ -61,10 +63,13 @@ struct NoteEditorPane: View {
                                 .padding(.bottom, MFSpacing.m)
                         }
                     }
-                if let recording, recording.noteID == note.id {
-                    Divider().overlay(MFColor.chromeDivider)
-                    NoteRecordingFooter(transcript: recording.transcript, player: recording.player)
-                }
+                    // The summary is the body; the Transcript tab covers it
+                    // (the editor stays in place, so nothing typed is lost).
+                    .overlay {
+                        if let recording, recording.noteID == note.id, recordingTab == .transcript {
+                            NoteTranscriptPane(transcript: recording.transcript, player: recording.player)
+                        }
+                    }
                 Divider().overlay(MFColor.chromeDivider)
                 footer(note)
             }
@@ -72,6 +77,13 @@ struct NoteEditorPane: View {
             // Again when a file note finishes transcribing or the meeting
             // shown with the panes ends.
             .task(id: model.recordingKey(for: note)) { await loadRecording(for: note) }
+            .onChange(of: note.id) { recordingTab = .summary }
+            // Typing and dictation must not edit the note hidden under the transcript.
+            .onChange(of: recordingTab) { _, tab in if tab == .transcript { model.coverNoteWithTranscript() } }
+            // Dictating into the note (the Dictate button) shows it again.
+            .onChange(of: voice?.dictation.isDictating(into: note.id) ?? false) { _, dictating in
+                recordingTab = Self.tab(recordingTab, dictatingIntoNote: dictating)
+            }
             .onDisappear { recording?.player.pause() }
             .fileImporter(isPresented: $importingAttachment, allowedContentTypes: [.image, .audio],
                           allowsMultipleSelection: true) { result in
@@ -112,6 +124,11 @@ struct NoteEditorPane: View {
         // A time chip in the note plays from there.
         model.editor.onTimeChipClick = { [weak player] time in player?.play(from: time) }
         await player.load()
+    }
+
+    /// The recording tab to show: the note itself while it is dictated into.
+    static func tab(_ tab: NoteRecordingTab, dictatingIntoNote: Bool) -> NoteRecordingTab {
+        dictatingIntoNote ? .summary : tab
     }
 
     /// "19 November 2026 at 11:40".

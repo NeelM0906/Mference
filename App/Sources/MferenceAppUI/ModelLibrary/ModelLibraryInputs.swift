@@ -146,13 +146,16 @@ nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
     public var installsNatively: Bool
     /// A failed native install left bytes it resumes from.
     public var hasSavedInstall: Bool
+    /// An install on this Mac the app cannot use, and why ("Can’t use: it
+    /// was installed at ..., then moved to ..."); nil otherwise (issue #9).
+    public var unusableReason: String?
 
     public init(id: String, productName: String, variantName: String, summary: String,
                 engineName: String, formatDetail: String, licence: String? = nil,
                 sizeBytes: Int64?, location: String? = nil, isRecommended: Bool,
                 state: ModelEntryState, fit: MemoryFitVerdict,
                 imageUnderstanding: ImageUnderstandingEntry? = nil, downloadBytes: Int64? = nil,
-                installsNatively: Bool = false, hasSavedInstall: Bool = false) {
+                installsNatively: Bool = false, hasSavedInstall: Bool = false, unusableReason: String? = nil) {
         self.id = id
         self.productName = productName
         self.variantName = variantName
@@ -169,7 +172,12 @@ nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
         self.downloadBytes = downloadBytes
         self.installsNatively = installsNatively
         self.hasSavedInstall = hasSavedInstall
+        self.unusableReason = unusableReason
     }
+
+    /// The row offers "Reinstall…": the install it found cannot be used, and
+    /// a fresh one can be made (`ModelLibrary.installSource`).
+    public var offersReinstall: Bool { unusableReason != nil && installsNatively && state == .notInstalled }
 
     /// "Quick · Qwen3.5 4B", or "Maple" alone.
     public var title: String {
@@ -201,7 +209,7 @@ nonisolated public protocol FileRevealingError: Error {
 public protocol ModelLibraryModel: AnyObject, Observable {
     var machine: MachineSummary { get }
     var entries: [ModelEntry] { get }
-    /// Used for new chats, mail drafts and scanning.
+    /// Used for mail drafts and scanning, and as the next new chat's model.
     var defaultModelID: String { get set }
     /// Idle unload after this many minutes (L13: 10).
     var idleUnloadMinutes: Int { get set }

@@ -59,7 +59,7 @@ struct CancellableToolbox: ChatToolbox, ChatToolboxProvider {
 }
 
 /// A clock tests move by hand.
-final class TestClock: Sendable {
+final class ToolClock: Sendable {
     private let date: Mutex<Date>
     init(_ date: Date) { self.date = Mutex(date) }
     var now: Date { date.withLock { $0 } }
@@ -68,7 +68,7 @@ final class TestClock: Sendable {
 
 /// A toolbox whose call moves the chat's clock forward.
 struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
-    let clock: TestClock
+    let clock: ToolClock
     let advance: TimeInterval
 
     func systemPrompt(now: Date) -> String? { nil }
@@ -143,7 +143,7 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         chat.draft = "Search twice"
         chat.send()
         try await started.wait()
-        chat.answerNow()
+        chat.stopToolsAndAnswer()
         await chat.waitUntilIdle()
 
         let stored = try ChatViewModelTests.storedMessages(container)
@@ -176,7 +176,7 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         chat.send()
         try await Self.eventually { !(chat.visibleStreaming?.reasoning ?? "").isEmpty }
         #expect(chat.answerProgress?.canAnswerNow == true)
-        chat.answerNow()
+        chat.stopToolsAndAnswer()
         #expect(chat.answerProgress?.canAnswerNow == false)
         await chat.waitUntilIdle()
 
@@ -194,7 +194,7 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         chat.draft = "Hello"
         chat.send()
         #expect(chat.answerProgress == nil)
-        chat.answerNow()
+        chat.stopToolsAndAnswer()
         await chat.waitUntilIdle()
         #expect(chat.messages.last?.content == "No tools here.")
     }
@@ -243,7 +243,7 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         chat.draft = "Search"
         chat.send()
         try await started.wait()
-        chat.answerNow()
+        chat.stopToolsAndAnswer()
         await chat.waitUntilIdle()
 
         #expect(service.requests.count == 2)
@@ -258,7 +258,7 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
     }
 
     @Test func theBudgetCountsTimeAcrossRounds() async throws {
-        let clock = TestClock(Date(timeIntervalSince1970: 0))
+        let clock = ToolClock(Date(timeIntervalSince1970: 0))
         let service = ScriptedEngineService(replies: [
             .init(content: "", toolCalls: [Self.searchCall]),
             .init(content: "Done."),
@@ -358,7 +358,7 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
     }
 
     @Test func toolAnswersRecordHowLongTheyTook() async throws {
-        let clock = TestClock(Date(timeIntervalSince1970: 0))
+        let clock = ToolClock(Date(timeIntervalSince1970: 0))
         let service = ScriptedEngineService(replies: [
             .init(content: "", toolCalls: [Self.searchCall]),
             .init(content: "On sale [1]."),
@@ -480,7 +480,7 @@ extension ChatProgressTests {
         chat.draft = "Is the Oakline Duo on sale?"
         chat.send()
         try await Self.eventually { chat.answerProgress != nil && service.requests.count == 1 }
-        chat.answerNow()
+        chat.stopToolsAndAnswer()
         await chat.waitUntilIdle()
 
         let last = try #require(service.requests.last?.turns.last?.content)

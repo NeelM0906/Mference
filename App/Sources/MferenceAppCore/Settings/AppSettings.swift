@@ -60,13 +60,16 @@ public final class AppSettings {
         public static let automaticUpdateDownloads = "automaticUpdateDownloads"
         public static let betaUpdates = "betaUpdates"
         public static let hasAnsweredUpdateChecks = "hasAnsweredUpdateChecks"
+        public static let lastChatModel = "lastChatModel"
+        public static let filesInNewChats = "filesInNewChats"
+        public static let modelLoadSeconds = "modelLoadSeconds"
     }
 
     /// The choices Settings offers for idle unload; 0 is "Never".
     public static let idleUnloadChoices = [5, 10, 15, 30, 60, 0]
     public static let defaultIdleUnloadMinutes = 10
 
-    @ObservationIgnored private let store: any SettingsStore
+    @ObservationIgnored let store: any SettingsStore
     /// Called with the new delay whenever `idleUnloadMinutes` changes; the
     /// composition root points it at the engine's `IdleUnloadControl`.
     @ObservationIgnored public var onIdleUnloadChange: ((Duration?) -> Void)?
@@ -106,9 +109,26 @@ public final class AppSettings {
         didSet { store.set(remindersSyncEnabled, forKey: Key.remindersSyncEnabled) }
     }
 
-    /// The model a new chat starts with.
+    /// The model a new chat starts with when none was picked yet, and the
+    /// fallback when the last one picked is gone. Choosing it in Settings is
+    /// the latest pick, so the next new chat uses it.
     public var defaultModel: AppModel {
-        didSet { store.set(defaultModel.rawValue, forKey: Key.defaultModel) }
+        didSet {
+            store.set(defaultModel.rawValue, forKey: Key.defaultModel)
+            if defaultModel != oldValue { lastChatModel = defaultModel }
+        }
+    }
+
+    /// The model last picked for a chat (owner decision 2026-12-06): new
+    /// chats start with it. Nil until a model is picked.
+    public var lastChatModel: AppModel? {
+        didSet { store.set(lastChatModel?.rawValue, forKey: Key.lastChatModel) }
+    }
+
+    /// Files was on in the chat where it was last switched: new chats start
+    /// with it the same way. Web never carries over (L7).
+    public var filesInNewChats: Bool {
+        didSet { store.set(filesInNewChats, forKey: Key.filesInNewChats) }
     }
 
     /// Whether a new chat reasons before answering, on models that can.
@@ -182,6 +202,8 @@ public final class AppSettings {
         automaticUpdateDownloads = store.object(forKey: Key.automaticUpdateDownloads) as? Bool ?? false
         betaUpdates = store.object(forKey: Key.betaUpdates) as? Bool ?? false
         hasAnsweredUpdateChecks = store.object(forKey: Key.hasAnsweredUpdateChecks) as? Bool ?? false
+        lastChatModel = (store.object(forKey: Key.lastChatModel) as? String).flatMap(AppModel.init(rawValue:))
+        filesInNewChats = store.object(forKey: Key.filesInNewChats) as? Bool ?? false
     }
 
     /// The idle delay for the engine; nil never unloads.
@@ -201,3 +223,5 @@ public final class AppSettings {
         model.supportsThinking ? thinkingByDefault : nil
     }
 }
+
+extension AppSettings: NewChatDefaults {}

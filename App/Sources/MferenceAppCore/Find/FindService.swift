@@ -167,7 +167,9 @@ public final class FindService: ChatFilesProviding {
     public private(set) var photosCount: Int?
 
     @ObservationIgnored private let dependencies: Dependencies
-    @ObservationIgnored private var index: FindIndex?
+    /// Observed: opening it at launch makes Files available to chat
+    /// (`filesUnavailableReason`), which a new chat follows.
+    private var index: FindIndex?
     @ObservationIgnored private var indexer: FindIndexer?
     @ObservationIgnored private var embedder: (any FindTextEmbedding)?
     @ObservationIgnored private var watcher: FindFolderWatcher?
@@ -679,6 +681,27 @@ public final class FindService: ChatFilesProviding {
         return (try? await searcher.search(query, vector: vector)) ?? .empty
     }
 
+    /// The result with its meaning span found, for the preview of a result
+    /// matched by meaning alone (word matches are found by every search).
+    public func focusedPassage(_ result: FindResult, query: String) async -> FindResult {
+        guard FindSearcher.wantsMeaningFocus(result), let embedder,
+              !query.trimmingCharacters(in: .whitespaces).isEmpty else { return result }
+        noteActivity()
+        var vector: [Float]?
+        if let ahead, ahead.text == query { vector = await ahead.task.value }
+        if vector == nil, !Task.isCancelled {
+            vector = try? await embedder.embed(query: FindEmbeddingPrompts.query(query))
+        }
+        // The preview moved on: leave the embedder to the next one.
+        guard !Task.isCancelled, let vector,
+              let match = try? await FindSearcher.meaningMatch(in: result.passage, query: vector, embedder: embedder)
+        else { return result }
+        var focused = result
+        focused.matches = [match]
+        focused.bestMatch = 0
+        return focused
+    }
+
     /// Frees the model and the vector copy after a quiet spell (the indexer
     /// loads the model again when it has passages to learn).
     private func noteActivity() {
@@ -712,7 +735,9 @@ public final class FindService: ChatFilesProviding {
         guard let index else { return nil }
         let embedder = self.embedder
         return FilesToolbox { text in
-            try await FindSearcher(index: index, embedder: embedder).search(FindQuery(text, limit: 10))
+            try await FindSearcher(index: index, embedder: embedder, meaningFocus: FilesToolbox.resultsPerSearch,
+                                   otherPassages: FilesToolbox.otherPassagesPerSearch)
+                .search(FindQuery(text, limit: 10))
         }
     }
 }

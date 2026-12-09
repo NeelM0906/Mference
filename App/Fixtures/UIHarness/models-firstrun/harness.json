@@ -1,0 +1,15 @@
+{
+  "models": [
+    {"model": "quick"},
+    {"model": "qwen4", "loadSeconds": 30},
+    {"model": "minicpm5_15b"},
+    {"model": "bonsai27b", "loadSeconds": 20},
+    {"model": "maple", "state": "notInstalled",
+     "reason": "Can’t use: it was installed at ~/llm-models/maple.gturbo, then moved to ~/Models/maple.gturbo. Move it back to use it."}
+  ],
+  "defaultModel": "quick",
+  "calendar": "noAccess",
+  "mail": "notSetUp",
+  "firstRunDone": false,
+  "webSearchEnabled": true
+}

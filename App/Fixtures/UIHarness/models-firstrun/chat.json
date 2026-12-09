@@ -1,0 +1,6 @@
+{
+  "tokenDelayMs": 30,
+  "chunkCharacters": 4,
+  "rules": [],
+  "fallback": {"reply": "Here is a short scripted answer from the harness."}
+}

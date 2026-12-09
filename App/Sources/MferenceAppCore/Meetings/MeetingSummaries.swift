@@ -37,7 +37,21 @@ public final class MeetingSummaries {
 
     /// The note whose Redo asks for a confirm now (the UI shows the dialog).
     public private(set) var redoConfirmation: UUID?
+    /// A kind switch that would lose the person's changes to the summary.
+    public struct KindSwitch: Sendable, Hashable {
+        public let noteID: UUID
+        public let kind: RecordingKind
+    }
+    /// The switch that asks for a confirm now (the UI shows the dialog).
+    public private(set) var switchConfirmation: KindSwitch?
+
+    public static func switchTitle(for kind: RecordingKind) -> String { "Rewrite as a \(kind.label)?" }
+    public static let switchMessage = "Your changes to this summary will be lost."
     private var statuses: [UUID: Status] = [:]
+    /// Detections by note, read once per transcript.
+    @ObservationIgnored private var detections: [UUID: RecordingKindDetection] = [:]
+    /// Bumped when a note's kind changes, so views re-read it.
+    private var kindRevision = 0
 
     @ObservationIgnored private let engine: any EngineServicing
     @ObservationIgnored private let summarizer: MeetingSummarizer
@@ -73,7 +87,8 @@ public final class MeetingSummaries {
         guard let record = fetchNote(noteID)?.recording else { return .none }
         switch record.summaryState {
         case .written: return .written
-        case .failed: return .failed(MeetingSummaryError.unreadableAnswer.message)
+        // Writing with nothing running here: the app quit while it ran.
+        case .failed, .writing: return .failed(MeetingSummaryError.unreadableAnswer.message)
         case .pending:
             // Asked for while the file still transcribes: it runs when the
             // transcript is in. Otherwise the app quit while it ran: Retry.
@@ -81,6 +96,78 @@ public final class MeetingSummaries {
         case .none: return .none
         }
     }
+
+    // MARK: Kind
+
+    /// What the transcript was detected as when its summary was written,
+    /// with the reason shown beside the switcher. Nil means not detected
+    /// yet: detection runs only when a summary is written, so a note
+    /// summarized before kinds keeps its summary until it is written again.
+    public func detection(for noteID: UUID) -> RecordingKindDetection? {
+        if let cached = detections[noteID] { return cached }
+        guard let record = fetchNote(noteID)?.recording, let stored = record.detectedKind else { return nil }
+        // The reason is not stored; the detector is deterministic, so it is
+        // read again, and left out if this build's detector disagrees.
+        let again = RecordingKindDetector.detect(record.segments, recordedAsMeeting: record.note?.kind == .meeting)
+        let detection = again.kind == stored ? again : RecordingKindDetection(kind: stored, reason: "")
+        detections[noteID] = detection
+        return detection
+    }
+
+    /// The kind the summary is (or will be) written as: the person's pick,
+    /// else the detected one.
+    public func kind(for noteID: UUID) -> RecordingKind {
+        _ = kindRevision
+        return fetchNote(noteID)?.recording?.chosenKind ?? detection(for: noteID)?.kind ?? .meeting
+    }
+
+    /// The switcher: keeps the person's pick (nil again when it is the
+    /// detected kind) and writes the summary again in that shape. A summary
+    /// being written finishes first; the new one follows. If the person
+    /// changed the written summary (ticked, edited or added to it), the
+    /// switch asks first (`switchConfirmation`), since the rewrite replaces it.
+    public func setKind(_ kind: RecordingKind, for noteID: UUID) {
+        guard let record = fetchNote(noteID)?.recording, self.kind(for: noteID) != kind else { return }
+        if !isInFlight(noteID), writer.summaryText(in: noteID) != nil,
+           !MeetingSummaryDigest.isUnchanged(record, noteID: noteID, writer: writer) {
+            switchConfirmation = KindSwitch(noteID: noteID, kind: kind)
+            return
+        }
+        applyKind(kind, to: noteID)
+    }
+
+    public func confirmSwitch() {
+        guard let pending = switchConfirmation else { return }
+        switchConfirmation = nil
+        applyKind(pending.kind, to: pending.noteID)
+    }
+
+    /// Cancel keeps the kind and the summary as they are.
+    public func cancelSwitch() { switchConfirmation = nil }
+
+    private func isInFlight(_ noteID: UUID) -> Bool {
+        switch statuses[noteID] {
+        case .queued?, .waitingForChat?, .writing?: true
+        default: false
+        }
+    }
+
+    private func applyKind(_ kind: RecordingKind, to noteID: UUID) {
+        guard let record = fetchNote(noteID)?.recording, self.kind(for: noteID) != kind else { return }
+        record.chosenKind = kind == detection(for: noteID)?.kind ? nil : kind
+        try? context.save()
+        kindRevision += 1
+        if case .writing? = statuses[noteID] {
+            rerun.insert(noteID)
+            return
+        }
+        if queue.contains(where: { $0.noteID == noteID }) { return }
+        if statuses[noteID] == .waitingForChat { return }
+        enqueue(noteID, redo: record.summaryState == .written)
+    }
+
+    /// Notes whose kind changed while their summary was being written.
+    @ObservationIgnored private var rerun: Set<UUID> = []
 
     // MARK: Running
 
@@ -125,7 +212,8 @@ public final class MeetingSummaries {
 
     private func enqueue(_ noteID: UUID, redo: Bool) {
         guard !queue.contains(where: { $0.noteID == noteID }) else { return }
-        // A written summary is replaced only through Redo, after its confirm.
+        // A written summary is replaced only by Redo (after its confirm) or a
+        // kind switch (which asks first when the person changed the summary).
         if !redo, fetchNote(noteID)?.recording?.summaryState == .written { return }
         if case .writing? = statuses[noteID] { return }
         if statuses[noteID] == .waitingForChat { return }
@@ -136,6 +224,11 @@ public final class MeetingSummaries {
             while let self, !self.queue.isEmpty {
                 let job = self.queue.removeFirst()
                 await self.run(job.noteID, redo: job.redo)
+                // The kind changed while it ran: write it again in the new shape.
+                if self.rerun.remove(job.noteID) != nil, self.liveRecord(job.noteID) != nil {
+                    self.queue.append((job.noteID, true))
+                    self.statuses[job.noteID] = .queued
+                }
             }
             self?.runner = nil
         }
@@ -170,17 +263,24 @@ public final class MeetingSummaries {
             return
         }
         statuses[noteID] = .writing(nil)
-        // Stored as failed until it succeeds: if the app dies while Quick
-        // runs, the next launch shows Retry instead of trying again by
-        // itself every launch (`resumePending()` only resumes pending).
-        record.summaryState = .failed
+        // Stored as writing until it ends: if the app dies while Quick runs,
+        // the next launch shows Retry instead of trying again by itself
+        // every launch (`resumePending()` only resumes pending).
+        record.summaryState = .writing
         try? context.save()
         let segments = record.segments
         let speakers = record.speakers
         let notes = writer.personalNotes(in: noteID)
+        detections[noteID] = nil
+        let detected = RecordingKindDetector.detect(segments, recordedAsMeeting: record.note?.kind == .meeting)
+        detections[noteID] = detected
+        record.detectedKind = detected.kind
+        let kind = record.chosenKind ?? detected.kind
+        try? context.save()
         let outcome: Result<MeetingSections, any Error>
         do {
-            outcome = .success(try await summarizer.summarize(segments: segments, speakers: speakers, notes: notes) {
+            outcome = .success(try await summarizer.summarize(segments: segments, speakers: speakers, kind: kind,
+                                                              notes: notes) {
                 [weak self] step in
                 await MainActor.run { self?.statuses[noteID] = .writing(step) }
             })
@@ -192,9 +292,19 @@ public final class MeetingSummaries {
             return
         }
         do {
-            let sections = try outcome.get()
+            var sections = try outcome.get()
+            // Speakers renamed while it was written: the summary used the old names.
+            let names = Dictionary(record.speakers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            for speaker in speakers {
+                if let name = names[speaker.id], name != speaker.name {
+                    sections = MeetingBlocks.renaming(sections, from: speaker.name, to: name)
+                }
+            }
             try writer.replaceMeetingSections(sections, in: noteID)
-            if redo { record.todosAddedAt = nil }
+            record.summaryDigestRawValue = MeetingSummaryDigest.current(in: noteID, writer: writer)
+            // New action items: they can be added to To-dos again (also after
+            // a failed switch, which runs as a retry, not a redo).
+            record.todosAddedAt = nil
             record.summaryState = .written
             try? context.save()
             if !redo { await nameNote(noteID, from: sections) }
@@ -230,7 +340,7 @@ public final class MeetingSummaries {
     /// stays if both fail, or if the person already named the note.
     private func nameNote(_ noteID: UUID, from sections: MeetingSections) async {
         guard let assistant, let note = fetchNote(noteID), isDefaultTitle(note) else { return }
-        guard let result = try? await assistant.title(for: sections.summary.joined(separator: "\n")) else { return }
+        guard let result = try? await assistant.title(for: sections.gist) else { return }
         let title = result.value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, let current = fetchNote(noteID), isDefaultTitle(current) else { return }
         try? writer.setTitle(title, of: noteID)
@@ -271,7 +381,7 @@ public final class MeetingSummaries {
         let label = note.title.isEmpty ? "Meeting" : note.title
         let created = now()
         for row in rows {
-            todos.addTodo(TodoItem(title: row.item.text,
+            todos.addTodo(TodoItem(title: Self.todoTitle(row.item),
                                    source: ItemSource(kind: .meeting, label: label,
                                                       reference: "note:\(noteID.uuidString):\(row.item.text)"),
                                    createdAt: created))
@@ -279,6 +389,16 @@ public final class MeetingSummaries {
         record.todosAddedAt = created
         try? context.save()
         return rows.count
+    }
+
+    /// A to-do's title: the action item, with the due text the recording
+    /// named ("Send the deck (due Friday)"). A to-do's due is a date, and
+    /// "Friday" or "before the beta" is not one, so it stays in words.
+    static func todoTitle(_ item: MeetingActionItem) -> String {
+        guard let due = item.due?.trimmingCharacters(in: .whitespacesAndNewlines), !due.isEmpty else {
+            return item.text
+        }
+        return "\(item.text) (due \(due))"
     }
 
     private func fetchNote(_ id: UUID) -> Note? {

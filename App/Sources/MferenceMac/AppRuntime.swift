@@ -143,6 +143,8 @@ final class AppRuntime {
                              tools: web,
                              files: services.find,
                              defaultModel: { [settings = services.settings] in settings.defaultModel },
+                             newChatDefaults: services.settings,
+                             loadTimes: services.settings,
                              imageUnderstanding: services.imageDownloads.map {
                                  ImageUnderstandingDownloads(settings: services.settings, downloads: $0)
                              })
@@ -172,8 +174,9 @@ final class AppRuntime {
             { updates.shutdown() },
             // The chat answer stops, and quit waits for it to end, before
             // the web tools and the engine shut down: a tool call must not
-            // restart SearXNG, nor the answer keep writing, mid-quit. The
-            // wait is bounded (a model load cannot be interrupted).
+            // restart SearXNG, nor the answer keep writing, mid-quit. An
+            // answer waiting behind a load ("Use Quick instead") is dropped.
+            // The wait is bounded (a model load cannot be interrupted).
             { [weak chatModel] in
                 guard let chatModel else { return }
                 chatModel.stopObserving()
