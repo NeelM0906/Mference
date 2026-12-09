@@ -46,6 +46,9 @@ public enum ToolCallStatus: String, Sendable, Hashable, Codable {
     case closed
     /// The tool was withdrawn earlier in this answer (it cannot help any more).
     case withdrawn
+    /// The answer was stopped (Stop, Answer now) before the call finished,
+    /// or while its question was waiting.
+    case cancelled
 }
 
 /// One finished call: what the model reads, and the whole text for the
@@ -144,6 +147,18 @@ public struct ToolPipeline: Sendable {
                 content: "\(spec.title) cannot help any more in this answer, so it was not run. Answer from what "
                     + "you have."))
         }
+
+        // What cannot run at all is refused first: no question, and no
+        // invitation to fix the arguments of a call that would be refused.
+        let granted = await approvals?.approvalGranted(tool: call.name, conversation: answer.request.conversation)
+            ?? false
+        let decision = answer.request.decision(for: spec, grantedForChat: granted)
+        if case .refuse(let refusal) = decision {
+            return await done(.refused, Self.failure(refusal.message(tool: spec.title)))
+        }
+        guard let session = known.session else {
+            return await done(.refused, Self.failure(ToolRefusal.unavailable.message(tool: spec.title)))
+        }
         if let problem = ToolArguments.problem(with: call.arguments, schema: spec.definition.parameters) {
             return await done(.badArguments, Self.failure(
                 "\(call.name) was not run: \(problem) Fix the arguments and call it again.",
@@ -155,12 +170,7 @@ public struct ToolPipeline: Sendable {
             }
         }
 
-        let granted = await approvals?.approvalGranted(tool: call.name, conversation: answer.request.conversation)
-            ?? false
-        switch answer.request.decision(for: spec, grantedForChat: granted) {
-        case .refuse(let refusal):
-            return await done(.refused, Self.failure(refusal.message(tool: spec.title)))
-        case .ask(let mayAllowForChat):
+        if case .ask(let mayAllowForChat) = decision {
             guard let approvals else {
                 return await done(.refused, Self.failure(
                     "\(spec.title) needs the person's approval, which cannot be asked here. Answer without it."))
@@ -171,21 +181,25 @@ public struct ToolPipeline: Sendable {
             record(.permissionAsked(request))
             let reply = await approvals.requestApproval(request)
             record(.permissionAnswered(requestID: request.id, reply))
+            if Task.isCancelled {
+                return await done(.cancelled, ToolOutcome(
+                    content: "Stopped before \(spec.title.lowercasedFirst) was answered, so it was not run."))
+            }
             guard reply.approves else {
                 return await done(.declined, ToolOutcome(
                     content: "The person declined, so \(spec.title.lowercasedFirst) was not run. Do not try it "
                         + "again unless they ask; answer without it.",
                     steps: [ChatStep(kind: .failed, detail: "Declined: \(spec.title)")]))
             }
-        case .run:
-            break
         }
 
-        guard let session = known.session else {
-            return await done(.refused, Self.failure(ToolRefusal.unavailable.message(tool: spec.title)))
-        }
         let context = ToolRunContext(conversation: answer.request.conversation, progress: progress)
-        let (raw, ending) = await Self.runCancellable(limits: limits) { await session.run(call, context: context) }
+        // A change, send or delete is never cut off or left running behind
+        // the model's back: it gets no timeout, and a stop waits for it.
+        let abandons = spec.effect == .reads || spec.effect == .leavesMac
+        let (raw, ending) = await Self.runCancellable(limits: limits, abandons: abandons) {
+            await session.run(call, context: context)
+        }
         switch ending {
         case .finished:
             return await done(.ran, answer.numbered(raw ?? Self.failure("\(spec.title) returned nothing."),
@@ -197,7 +211,7 @@ public struct ToolPipeline: Sendable {
                     + "and was stopped. Answer without it, or try something simpler.")
             return await done(.timedOut, outcome)
         case .cancelled:
-            return await done(.ran, raw.map { answer.numbered($0, from: known.plugin.id) }
+            return await done(.cancelled, raw.map { answer.numbered($0, from: known.plugin.id) }
                               ?? ToolOutcome(content: "Stopped before \(spec.title.lowercasedFirst) finished."))
         }
     }
@@ -268,14 +282,16 @@ public struct ToolPipeline: Sendable {
     /// Runs `work` in its own task. On timeout or cancellation it cancels the
     /// work and waits `cancelGrace` for what the tool has so far; a tool that
     /// ignores cancellation is left behind (nil outcome), not waited on.
-    static func runCancellable(limits: ToolPipelineLimits,
+    /// With `abandons` false there is no timeout, and a stop cancels the work
+    /// and waits for it however long it takes.
+    static func runCancellable(limits: ToolPipelineLimits, abandons: Bool = true,
                                _ work: @escaping @Sendable () async -> ToolOutcome) async -> (ToolOutcome?, Ending) {
-        let race = Race(task: Task { await work() }, grace: limits.cancelGrace)
+        let race = Race(task: Task { await work() }, grace: abandons ? limits.cancelGrace : nil)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<(ToolOutcome?, Ending), Never>) in
                 race.start(continuation)
                 race.addTimer(Task { race.resolve(await race.task.value) })
-                if let timeout = limits.callTimeout {
+                if abandons, let timeout = limits.callTimeout {
                     race.addTimer(Task {
                         try? await Task.sleep(for: timeout)
                         guard !Task.isCancelled else { return }
@@ -301,10 +317,11 @@ public struct ToolPipeline: Sendable {
         }
 
         let task: Task<ToolOutcome, Never>
-        private let grace: Duration
+        /// Nil: never give up on the work.
+        private let grace: Duration?
         private let state = Mutex(State())
 
-        init(task: Task<ToolOutcome, Never>, grace: Duration) {
+        init(task: Task<ToolOutcome, Never>, grace: Duration?) {
             self.task = task
             self.grace = grace
         }
@@ -354,7 +371,7 @@ public struct ToolPipeline: Sendable {
             }
             guard proceed else { return }
             task.cancel()
-            let grace = self.grace
+            guard let grace else { return }
             addTimer(Task {
                 try? await Task.sleep(for: grace)
                 guard !Task.isCancelled else { return }

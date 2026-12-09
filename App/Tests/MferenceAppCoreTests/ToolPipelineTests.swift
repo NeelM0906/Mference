@@ -284,6 +284,55 @@ final class EventLog: Sendable {
         #expect(await pipeline.run(toolCall("search_files"), in: alone).outcome.content == "[1] Lease.pdf")
     }
 
+    @Test func aToolThatCannotRunIsRefusedBeforeAnyQuestion() async throws {
+        let approver = ScriptedApprover([.allowForChat])
+        let files = FakeToolPlugin(id: "files", tools: [FakeToolPlugin.spec("search_files", .reads)], chip: .files)
+        // Files chip off, the tool set to Ask: a call must not show an approval.
+        let off = try answer([Self.calendar, files], settings: ["search_files": .ask])
+        let result = await ToolPipeline(approvals: approver).run(toolCall("search_files"), in: off)
+        #expect(result.status == .refused)
+        #expect(approver.asked.isEmpty)
+        // A plugin that cannot run now: no question either.
+        var down = FakeToolPlugin(id: "notes", tools: [FakeToolPlugin.spec("create_note", .changes)])
+        down.available = false
+        let unavailable = try answer([Self.calendar, down])
+        #expect(await ToolPipeline(approvals: approver).run(toolCall("create_note"), in: unavailable).status == .refused)
+        #expect(approver.asked.isEmpty)
+    }
+
+    @Test func refusalsComeBeforeArgumentErrors() async throws {
+        let result = await ToolPipeline().run(toolCall("create_event"),
+                                              in: try answer([Self.calendar], mode: .readOnly))
+        #expect(result.status == .refused, "a call that cannot run is not invited to fix its arguments")
+    }
+
+    @Test func changeToolsAreNeverAbandonedMidRun() async throws {
+        var plugin = Self.calendar
+        plugin.handler = { _ in
+            // Ignores cancellation, as a write in progress may.
+            let end = ContinuousClock.now + .milliseconds(400)
+            while ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(10)) }
+            return ToolOutcome(content: "created")
+        }
+        let limits = ToolPipelineLimits(callTimeout: .milliseconds(50), cancelGrace: .milliseconds(50))
+        let result = await ToolPipeline(limits: limits, approvals: ScriptedApprover([.approveOnce]))
+            .run(toolCall("create_event", ["title": "Dentist"]), in: try answer([plugin]))
+        #expect(result.status == .ran)
+        #expect(result.outcome.content == "created")
+    }
+
+    @Test func stoppingDuringAQuestionIsNotADecline() async throws {
+        let approvals = ToolApprovals()
+        let conversation = UUID()
+        let answer = try answer([Self.calendar], conversation: conversation)
+        let task = Task { await ToolPipeline(approvals: approvals).run(toolCall("create_event", ["title": "x"]), in: answer) }
+        await waitUntil("the request shows") { approvals.current(for: conversation) != nil }
+        task.cancel()
+        let result = await task.value
+        #expect(result.status == .cancelled)
+        #expect(!result.outcome.content.contains("declined"))
+    }
+
     @Test func closedToolsAnswerWithoutRunningAndKeepTheList() async throws {
         let ran = Mutex(0)
         var plugin = Self.calendar

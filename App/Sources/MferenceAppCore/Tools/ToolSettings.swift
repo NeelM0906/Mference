@@ -32,9 +32,8 @@ public final class ToolSettings {
             .flatMap(ToolPermissionMode.init(rawValue:)) ?? .default
         toolSettings = Self.decode([String: ToolSetting].self, store.object(forKey: Key.toolSettings)) ?? [:]
         let modes = Self.decode([String: ToolPermissionMode].self, store.object(forKey: Key.chatPermissionModes)) ?? [:]
-        chatModes = Dictionary(uniqueKeysWithValues: modes.compactMap { key, mode in
-            UUID(uuidString: key).map { ($0, mode) }
-        })
+        chatModes = Dictionary(modes.compactMap { key, mode in UUID(uuidString: key).map { ($0, mode) } },
+                               uniquingKeysWith: { first, _ in first })
     }
 
     /// Sets a tool's choice; nil goes back to the tool's default.

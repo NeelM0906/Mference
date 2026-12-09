@@ -145,6 +145,16 @@ import Testing
         #expect(ToolArguments.problem(with: .string("x"), schema: Self.schema) == "The arguments must be an object.")
     }
 
+    @Test func nonASCIIDigitsAreRejectedNotTrapped() {
+        // Full-width and Arabic-Indic digits match Regex's \\d but not Int(_:).
+        #expect(problem(["title": .string("x"), "date": .string("２０２６-１２-１０")])
+                == "\"date\" must be a date written YYYY-MM-DD.")
+        #expect(problem(["title": .string("x"), "date": .string("٢٠٢٦-١٢-١٠")])
+                == "\"date\" must be a date written YYYY-MM-DD.")
+        #expect(problem(["title": .string("x"), "date": .string("2026-12-10"), "start": .string("２０２６-１２-１０T15:00")])
+                == "\"start\" must be a date and time written YYYY-MM-DDTHH:MM.")
+    }
+
     @Test func noSchemaAcceptsAnything() {
         #expect(ToolArguments.problem(with: .null, schema: .null) == nil)
         #expect(ToolArguments.problem(with: .string("x"), schema: .object([:])) == nil)

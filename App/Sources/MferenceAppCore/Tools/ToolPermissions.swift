@@ -43,7 +43,8 @@ public enum ToolPermissionMode: String, Sendable, Hashable, Codable, CaseIterabl
 
 /// The person's per-tool choice in Settings › Tools.
 public enum ToolSetting: String, Sendable, Hashable, Codable, CaseIterable {
-    /// Asks before every call, whatever the mode allows.
+    /// Asks before every call, whatever the mode allows, until the person
+    /// answers "Allow for this chat" in a chat (never for sends and deletes).
     case ask
     /// Runs without asking where the mode allows the effect at all (never in
     /// Read only for a change; sends and deletes still ask).

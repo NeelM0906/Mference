@@ -124,7 +124,7 @@ public enum ToolArguments {
             fractional.formatOptions.insert(.withFractionalSeconds)
             if plain.date(from: string) != nil || fractional.date(from: string) != nil { return nil }
             // Local times without a zone ("2026-12-09T15:00") are common and clear.
-            if let regex = try? Regex(#"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$"#),
+            if let regex = try? Regex(#"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?$"#),
                (try? regex.wholeMatch(in: string)) != nil, isDate(String(string.prefix(10))) {
                 return nil
             }
@@ -135,9 +135,12 @@ public enum ToolArguments {
     }
 
     private static func isDate(_ string: String) -> Bool {
-        guard let regex = try? Regex(#"^(\d{4})-(\d{2})-(\d{2})$"#),
+        // ASCII digits only: Regex's \d also matches other scripts' digits,
+        // which Int(_:) does not parse.
+        guard let regex = try? Regex(#"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"#),
               (try? regex.wholeMatch(in: string)) != nil else { return false }
         let parts = string.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return false }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
         let components = DateComponents(year: parts[0], month: parts[1], day: parts[2])
