@@ -225,3 +225,13 @@ files is missing and to download it in Settings > Models. "Add a model
 file" accepts either part of Qwen 4 and saves it under its own name, and
 refuses before copying the file of a model this Mac does not offer
 (`ModelImportError.notOfferedHere`).
+
+## Engine: per-answer usage in `GenerationSummary` (2026-12-09)
+
+`GenerationSummary` gains four optional counts the engine already reports,
+for the chat's metrics row: `cachedPromptTokens` and `reasoningTokens` from
+`EngineUsage`, and `draftTokensProposed` / `draftTokensAccepted` from
+`EngineTimings`. `EngineService.summary(_:)` maps them; a backend that does
+not report one leaves it nil, and the app never estimates it. The new
+initializer parameters default to nil, so existing callers are unchanged.
+Test: `EngineServiceTests/summaryCarriesTheEnginesUsageAndTimings`.

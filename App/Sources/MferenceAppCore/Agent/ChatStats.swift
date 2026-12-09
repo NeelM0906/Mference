@@ -10,15 +10,15 @@ public struct AnswerStats: Sendable, Hashable {
     public var toolCalls = 0
     public var promptTokens = 0
     public var completionTokens = 0
-    /// Prompt tokens the engine reused from its cached prefix. Nil until the
-    /// app's engine path reports them (engine ask E2).
+    /// Prompt tokens the engine reused from its cached prefix; nil while no
+    /// request reported it (Apple's model, the native backend).
     public var cachedPromptTokens: Int?
     /// Engine-measured prompt reading and writing time, summed over the
     /// requests that reported it.
     public var prefillSeconds: Double?
     public var decodeSeconds: Double?
-    /// Draft tokens proposed and accepted (models with MTP draft decoding).
-    /// Nil until the app's engine path reports them (engine ask E2).
+    /// Draft tokens proposed and accepted (models with MTP draft decoding);
+    /// nil for the others.
     public var draftTokensProposed: Int?
     public var draftTokensAccepted: Int?
     /// From sending the answer's first request to its first streamed token
@@ -59,6 +59,9 @@ public struct AnswerStats: Sendable, Hashable {
         completionTokens += summary.completionTokens
         prefillSeconds = Self.sum(prefillSeconds, summary.prefillSeconds)
         decodeSeconds = Self.sum(decodeSeconds, summary.decodeSeconds)
+        cachedPromptTokens = Self.sum(cachedPromptTokens, summary.cachedPromptTokens)
+        draftTokensProposed = Self.sum(draftTokensProposed, summary.draftTokensProposed)
+        draftTokensAccepted = Self.sum(draftTokensAccepted, summary.draftTokensAccepted)
         modelTime += elapsed
         if timeToFirstToken == nil, requests == 1 { timeToFirstToken = firstToken }
     }

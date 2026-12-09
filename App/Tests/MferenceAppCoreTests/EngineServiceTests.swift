@@ -24,6 +24,30 @@ import Testing
         return (service, journal)
     }
 
+    /// Engine ask E2: the engine's cached prompt tokens, thinking tokens and
+    /// draft counts reach the app's summary; what it leaves out stays nil.
+    @Test func summaryCarriesTheEnginesUsageAndTimings() {
+        let summary = EngineService.summary(EngineCompletion(
+            content: "Hi.", finishReason: .stop,
+            usage: EngineUsage(promptTokens: 900, completionTokens: 40, cachedPromptTokens: 850, reasoningTokens: 12),
+            timings: EngineTimings(prefillSeconds: 0.1, decodeSeconds: 0.8,
+                                   draftTokensProposed: 30, draftTokensAccepted: 21)))
+        #expect(summary.finish == .stop)
+        #expect(summary.promptTokens == 900)
+        #expect(summary.completionTokens == 40)
+        #expect(summary.cachedPromptTokens == 850)
+        #expect(summary.reasoningTokens == 12)
+        #expect(summary.prefillSeconds == 0.1)
+        #expect(summary.decodeSeconds == 0.8)
+        #expect(summary.draftTokensProposed == 30)
+        #expect(summary.draftTokensAccepted == 21)
+
+        let bare = EngineService.summary(EngineCompletion(
+            content: "", finishReason: .length, usage: EngineUsage(promptTokens: 1, completionTokens: 1)))
+        #expect(bare.cachedPromptTokens == nil)
+        #expect(bare.draftTokensProposed == nil)
+    }
+
     @Test func appModelsMatchEngineProductSlots() {
         // Apple's on-device model is chat-only and never an engine slot.
         #expect(EngineProductSlot(modelID: AppModel.apple.modelID) == nil)

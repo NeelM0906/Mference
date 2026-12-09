@@ -3,8 +3,8 @@ import MferenceAppCore
 import Testing
 
 /// The numbers the metrics row reads (spec 5.4): per answer, summed over its
-/// model requests, and per chat. Counts come from the engine; what the app
-/// path does not carry yet (cached tokens, drafts: engine ask E2) is nil.
+/// model requests, and per chat. Counts come from the engine; what a
+/// request does not report (cached tokens, drafts) is nil, never estimated.
 @MainActor
 @Suite struct ChatStatsTests {
     static let call = ToolCall(id: "c1", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
@@ -33,7 +33,7 @@ import Testing
         #expect(answer.decodeTokensPerSecond == Double(answer.completionTokens) / 1.25)
         #expect(answer.timeToFirstToken != nil)
         #expect(answer.modelTime > .zero)
-        // The app's engine path does not carry these yet (engine ask E2).
+        // Not reported by these requests: nil, not zero.
         #expect(answer.cachedPromptTokens == nil)
         #expect(answer.cacheReuse == nil)
         #expect(answer.draftTokensAccepted == nil)
@@ -106,6 +106,24 @@ import Testing
         #expect(stats.answers[0].requests == 1)
         #expect(stats.answers[0].promptTokens == 200)
         #expect(stats.answers[0].toolCalls == 1)
+    }
+
+    /// A later request reuses the prompt the engine read for the one before
+    /// (engine ask E2): the reuse reaches the answer's numbers.
+    @Test func cachedPromptTokensReachTheAnswer() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.call], promptTokens: 300, cachedPromptTokens: 0),
+            .init(content: "Done [1].", promptTokens: 420, cachedPromptTokens: 380),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: StubToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "Best desk deal?"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        let answer = try #require(chat.chatStats?.last)
+        #expect(answer.cachedPromptTokens == 380)
+        #expect(answer.cacheReuse == 380.0 / 720.0)
     }
 
     @Test func ratesUseOnlyWhatTheEngineMeasured() {

@@ -21,7 +21,8 @@ public final class ScriptedEngineService: EngineServicing {
         public init(content: String, reasoning: String? = nil, toolCalls: [ToolCall] = [],
                     chunk: Int = 6, delay: Duration = .zero, error: EngineServiceError? = nil,
                     finish: GenerationFinish? = nil, promptTokens: Int = 1,
-                    prefillSeconds: Double? = nil, decodeSeconds: Double? = nil) {
+                    prefillSeconds: Double? = nil, decodeSeconds: Double? = nil,
+                    cachedPromptTokens: Int? = nil) {
             var updates: [GenerationUpdate] = [.prepared(promptTokens: promptTokens)]
             if let reasoning { updates += Self.chunks(reasoning, size: chunk).map(GenerationUpdate.reasoning) }
             updates += Self.chunks(content, size: chunk).map(GenerationUpdate.content)
@@ -31,7 +32,8 @@ public final class ScriptedEngineService: EngineServicing {
                     content: content, reasoning: reasoning, toolCalls: toolCalls,
                     finish: finish ?? (toolCalls.isEmpty ? .stop : .toolCalls),
                     promptTokens: promptTokens, completionTokens: updates.count,
-                    prefillSeconds: prefillSeconds, decodeSeconds: decodeSeconds)))
+                    prefillSeconds: prefillSeconds, decodeSeconds: decodeSeconds,
+                    cachedPromptTokens: cachedPromptTokens)))
             }
             self.updates = updates
             self.error = error

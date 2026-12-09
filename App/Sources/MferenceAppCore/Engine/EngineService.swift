@@ -422,6 +422,12 @@ public actor EngineService: EngineServicing {
                 throw Self.map(error, stage: started.isSet ? .generation : .load)
             }
         }
+        return Self.summary(completion)
+    }
+
+    /// The app's summary of a finished generation: the engine's text, calls,
+    /// usage and timings.
+    static func summary(_ completion: EngineCompletion) -> GenerationSummary {
         let finish: GenerationFinish = switch completion.finishReason {
         case .stop: .stop
         case .length: .length
@@ -435,7 +441,11 @@ public actor EngineService: EngineServicing {
             promptTokens: completion.usage.promptTokens,
             completionTokens: completion.usage.completionTokens,
             prefillSeconds: completion.timings.prefillSeconds,
-            decodeSeconds: completion.timings.decodeSeconds)
+            decodeSeconds: completion.timings.decodeSeconds,
+            cachedPromptTokens: completion.usage.cachedPromptTokens,
+            reasoningTokens: completion.usage.reasoningTokens,
+            draftTokensProposed: completion.timings.draftTokensProposed,
+            draftTokensAccepted: completion.timings.draftTokensAccepted)
     }
 
     // MARK: Mapping
