@@ -160,6 +160,26 @@ public final class ChatViewModel {
     /// What each chat's model was shown beyond its stored messages (the
     /// system turn's sections, notes, rewrites), for this run of the app.
     @ObservationIgnored public let chatRecords = ChatRecordBook()
+    /// Questions from tools that ask first, and the "Allow for this chat"
+    /// grants (`AppServices.toolApprovals`); the chat on screen asks
+    /// `toolApprovals.current(for:)`. Stop and Answer now cancel its questions.
+    @ObservationIgnored public let toolApprovals: ToolApprovals
+    /// Each chat's permission mode and the per-tool choices
+    /// (`AppServices.toolSettings`).
+    @ObservationIgnored public let toolSettings: ToolSettings
+    /// Plugins beside Web and Files (change tools), offered in each answer as
+    /// their chips, the chat's mode and Settings › Tools allow.
+    @ObservationIgnored private let plugins: [any ToolPlugin]
+    /// The running answer's tools: a mode change applies to its next call.
+    @ObservationIgnored private var runningTools: ToolAnswer?
+    /// Writes that finished after their answer stopped, per chat: the model
+    /// is told before its next request there.
+    @ObservationIgnored private var lateNotes: [UUID: [String]] = [:]
+    /// The mode chosen for a chat not saved yet.
+    private var newChatPermissionMode: ToolPermissionMode?
+    /// The chat on screen's thinking choice for models with a thinking
+    /// switch: nil is the model's default (`setThinking(_:)`).
+    public private(set) var thinking: Bool?
     /// A backstop far above any real task, not a limit on how much the model
     /// may look up: tool use ends when the model answers, on Answer now or
     /// Stop, or when the session stops making progress (`ToolRoundGuard`).
@@ -279,8 +299,14 @@ public final class ChatViewModel {
                 newChatDefaults: (any NewChatDefaults)? = nil,
                 loadTimes: (any ModelLoadTimes)? = nil,
                 attachmentReader: ChatAttachmentReader = ChatAttachmentReader(),
-                imageUnderstanding: (any ImageUnderstandingOffering)? = nil) {
+                imageUnderstanding: (any ImageUnderstandingOffering)? = nil,
+                toolApprovals: ToolApprovals? = nil,
+                toolSettings: ToolSettings? = nil,
+                plugins: [any ToolPlugin] = []) {
         self.service = service
+        self.toolApprovals = toolApprovals ?? ToolApprovals()
+        self.toolSettings = toolSettings ?? ToolSettings(store: InMemorySettingsStore())
+        self.plugins = plugins
         self.attachmentReader = attachmentReader
         self.imageUnderstanding = imageUnderstanding
         self.store = store
@@ -348,6 +374,8 @@ public final class ChatViewModel {
     /// opt-in never carries into another, private or not.
     public func newChat(isPrivate: Bool = false) {
         selectedID = nil
+        newChatPermissionMode = nil
+        thinking = nil
         messages = []
         errorMessage = nil
         historyTrimmed = false
@@ -374,6 +402,8 @@ public final class ChatViewModel {
         modelNote = nil
         model = conversation.model
         fallBackIfModelHidden()
+        chatRecords.load(conversation)
+        thinking = chatRecords[id]?.thinking
         webEnabled = conversation.webEnabled
         filesEnabled = files?.filesEnabled(for: id) ?? false
         isPrivate = conversation.isPrivate
@@ -392,6 +422,9 @@ public final class ChatViewModel {
         }
         guard let conversation = try? store.conversation(id: id) else { return }
         try? store.delete(conversation)
+        toolSettings.forgetChat(id)
+        toolApprovals.revokeGrants(in: id)
+        lateNotes[id] = nil
         statsByConversation[id] = nil
         contextByConversation[id] = nil
         chatRecords.remove(id)
@@ -790,6 +823,14 @@ public final class ChatViewModel {
             if selectedID != conversation.id {
                 selectedID = conversation.id
             }
+            if let mode = newChatPermissionMode {
+                toolSettings.setMode(mode, for: conversation.id)
+                newChatPermissionMode = nil
+            }
+            if let thinking, chatRecords[conversation.id]?.thinking != thinking {
+                chatRecords.update(conversation.id) { $0.setThinking(thinking) }
+                chatRecords.save(conversation, in: store)
+            }
             if filesEnabled { files?.setFilesEnabled(true, for: conversation.id) }
             // The model a message is sent with is the one picked last.
             newChatDefaults?.lastChatModel = conversation.model
@@ -882,7 +923,7 @@ public final class ChatViewModel {
         guard canSummarizeNow, let conversation = selectedConversation else { return }
         let runner = ChatRunner(service: service, store: store, records: chatRecords, host: self,
                                 conversation: conversation, model: conversation.model,
-                                toolbox: makeToolbox(for: conversation), maxToolRounds: maxToolRounds,
+                                tools: makeTools(for: conversation), maxToolRounds: maxToolRounds,
                                 withoutTools: true, steps: [], citations: [], carrying: nil)
         summarizingNow = true
         isSummarizing = true
@@ -947,6 +988,8 @@ public final class ChatViewModel {
     /// Stops the answer being written; what was written so far is kept.
     public func stop() {
         if isGenerating { stoppedByPerson = true }
+        // A question waiting for the person ends as nobody's answer, not a no.
+        if let id = generatingConversationID { toolApprovals.cancelAll(in: id) }
         generationTask?.cancel()
         quickRetryTask?.cancel()
         quickRetryTask = nil
@@ -957,6 +1000,7 @@ public final class ChatViewModel {
     /// while tools are still offered and the answer text has not started.
     public func stopToolsAndAnswer() {
         guard isGenerating, answerProgress?.canAnswerNow == true else { return }
+        if let id = generatingConversationID { toolApprovals.cancelAll(in: id) }
         runner?.answerNow()
     }
 
@@ -1023,7 +1067,8 @@ public final class ChatViewModel {
         let citations = carried?.citations ?? citations
         let model = conversation.model
         // Apple's model answers without tools (web needs Quick or Deep).
-        let toolbox = model.isEngineModel ? makeToolbox(for: conversation) : nil
+        let tools = model.isEngineModel ? makeTools(for: conversation) : nil
+        runningTools = tools
         historyTrimmed = false
         isGenerating = true
         generatingConversationID = conversation.id
@@ -1031,10 +1076,10 @@ public final class ChatViewModel {
                                     steps: steps, citations: citations, model: model, isStreaming: true)
         pendingContent = ""
         pendingReasoning = ""
-        answerProgress = toolbox == nil ? nil : AnswerProgress(startedAt: now(), canAnswerNow: !withoutTools)
+        answerProgress = tools == nil ? nil : AnswerProgress(startedAt: now(), canAnswerNow: !withoutTools)
         let runner = ChatRunner(service: service, store: store, records: chatRecords, host: self,
-                                conversation: conversation,
-                                model: model, toolbox: toolbox, maxToolRounds: maxToolRounds,
+                                conversation: conversation, model: model, tools: tools,
+                                pipeline: makePipeline(conversationID: conversation.id), maxToolRounds: maxToolRounds,
                                 withoutTools: withoutTools, steps: steps, citations: citations, carrying: carried)
         self.runner = runner
         generationTask = Task {
@@ -1042,17 +1087,128 @@ public final class ChatViewModel {
         }
     }
 
-    /// Web and Files tools for one answer, combined when both are on.
-    private func makeToolbox(for conversation: Conversation) -> (any ChatToolbox)? {
-        let web = tools?.makeToolbox(webEnabled: conversation.webEnabled)
-        let filesOn = files != nil && (files?.filesEnabled(for: conversation.id) ?? false)
-        let fileTools = filesOn && filesBlockedReason == nil ? files?.makeFilesToolbox() : nil
-        switch (web, fileTools) {
-        case (let web?, let fileTools?): return CombinedToolbox([web, fileTools])
-        case (let web?, nil): return web
-        case (nil, let fileTools?): return fileTools
-        case (nil, nil): return nil
+    /// The tools of one answer (`ToolRegistry`): Web and Files when the chat
+    /// has them on, and the other plugins, as the chat's permission mode and
+    /// Settings › Tools allow; nil when none is offered. New sources are
+    /// numbered after the chat's earlier ones.
+    private func makeTools(for conversation: Conversation) -> ToolAnswer? {
+        let registry = ToolRegistry()
+        var chips: Set<ToolChip> = []
+        if let web = tools?.makeToolbox(webEnabled: conversation.webEnabled) {
+            chips.insert(.web)
+            _ = try? registry.register(Self.plugin(web, web: true))
         }
+        let filesOn = files != nil && (files?.filesEnabled(for: conversation.id) ?? false)
+        if filesOn, filesBlockedReason == nil, let fileTools = files?.makeFilesToolbox() {
+            chips.insert(.files)
+            _ = try? registry.register(Self.plugin(fileTools, web: false))
+        }
+        for plugin in plugins { _ = try? registry.register(plugin) }
+        let request = toolSettings.request(conversation: conversation.id, chips: chips,
+                                           sources: ChatRunner.chatSources(in: conversation))
+        return registry.makeAnswer(for: request)
+    }
+
+    /// Web's or Files' toolbox for one answer as a plugin, with the tools it
+    /// lists: Web's leave the Mac and need the Web chip, Files' read.
+    private static func plugin(_ toolbox: any ChatToolbox, web: Bool) -> ToolboxPlugin {
+        let titles = ["web_search": "Search the web", "open_page": "Open a page", "search_files": "Search your files"]
+        let specs = toolbox.definitions.map {
+            ToolSpec(definition: $0, effect: web ? .leavesMac : .reads, title: titles[$0.name] ?? $0.name)
+        }
+        return ToolboxPlugin(id: web ? "web" : "files", title: web ? "Web" : "Files",
+                             symbol: web ? "globe" : "folder", tools: specs, chip: web ? .web : .files,
+                             mayShortenResults: false, makeToolbox: { _ in toolbox },
+                             presentation: web ? ToolboxPlugin.webPresentation : ToolboxPlugin.filesPresentation)
+    }
+
+    /// The one path of an answer's tool calls in `conversationID`, with the
+    /// person's approvals. No time limit beyond each tool's own (a page
+    /// read, a search). A write still running when its answer stopped
+    /// reports here once it finishes.
+    private func makePipeline(conversationID: UUID) -> ToolPipeline {
+        ToolPipeline(limits: ToolPipelineLimits(callTimeout: nil), approvals: toolApprovals) { [weak self] event in
+            guard case .finishedLater(let result) = event else { return }
+            Task { @MainActor in self?.toolFinishedLater(result, conversationID: conversationID) }
+        }
+    }
+
+    /// A write that was still running when its answer stopped has finished:
+    /// the model is told what it did before its next request in the chat,
+    /// and the stopped answer's steps show it.
+    func toolFinishedLater(_ result: ToolCallResult, conversationID: UUID) {
+        lateNotes[conversationID, default: []].append(ToolPipeline.lateNote(for: result))
+        guard !result.outcome.steps.isEmpty, let conversation = try? store.conversation(id: conversationID)
+        else { return }
+        let ordered = conversation.orderedMessages
+        guard let call = ordered.first(where: { $0.role == .tool && $0.toolCallID == result.call.id }),
+              let answer = ordered.first(where: {
+                  $0.index > call.index && $0.role == .assistant && $0.toolCalls.isEmpty
+              }),
+              !ordered.contains(where: { $0.role == .user && $0.index > call.index && $0.index < answer.index })
+        else { return }
+        let elapsed = answer.steps.filter { $0.kind == .elapsed }
+        try? store.update(conversation) { _ in
+            answer.steps = answer.steps.filter { $0.kind != .elapsed } + result.outcome.steps + elapsed
+        }
+        if selectedID == conversationID, generatingConversationID != conversationID {
+            messages = ChatMessageItem.items(from: conversation.orderedMessages)
+        }
+    }
+
+    // MARK: Tool permissions
+
+    /// The permission mode of the chat on screen; a chat not saved yet
+    /// starts in the one chosen for it, or the default in Settings › Tools.
+    public var permissionMode: ToolPermissionMode {
+        if let id = selectedID { return toolSettings.mode(for: id) }
+        return newChatPermissionMode ?? toolSettings.defaultMode
+    }
+
+    /// Sets the permission mode of the chat on screen. A narrower mode takes
+    /// back the chat's "Allow for this chat" grants; a running answer
+    /// decides its next call on the new mode.
+    public func setPermissionMode(_ mode: ToolPermissionMode) {
+        guard let id = selectedID else {
+            newChatPermissionMode = mode
+            return
+        }
+        let before = toolSettings.mode(for: id)
+        toolSettings.setMode(mode, for: id)
+        if Self.rank(mode) < Self.rank(before) { toolApprovals.revokeGrants(in: id) }
+        if generatingConversationID == id {
+            runningTools?.updatePermissions(mode: mode, settings: toolSettings.toolSettings)
+        }
+    }
+
+    // MARK: Thinking
+
+    /// Turns thinking on or off for the chat on screen (nil: the model's
+    /// default). Only models with a thinking switch take it; on others it
+    /// stays nil. Saved with the chat's record; a change after the chat's
+    /// first request is logged as a rewrite, like a model switch. The next
+    /// request uses it.
+    public func setThinking(_ value: Bool?) {
+        let value = model.supportsThinking ? value : nil
+        thinking = value
+        guard let conversation = selectedConversation else { return }
+        chatRecords.load(conversation)
+        guard chatRecords[conversation.id]?.thinking != value else { return }
+        chatRecords.update(conversation.id) { $0.setThinking(value) }
+        chatRecords.save(conversation, in: store)
+    }
+
+    private static func rank(_ mode: ToolPermissionMode) -> Int {
+        switch mode {
+        case .readOnly: 0
+        case .askFirst: 1
+        case .allowChanges: 2
+        }
+    }
+
+    func takeLateNotes(conversationID: UUID) -> [String] {
+        defer { lateNotes[conversationID] = nil }
+        return lateNotes[conversationID] ?? []
     }
 
     func updateProgress(_ change: (inout AnswerProgress) -> Void) {
@@ -1112,6 +1268,7 @@ public final class ChatViewModel {
         pendingContent = ""
         pendingReasoning = ""
         runner = nil
+        runningTools = nil
         answerProgress = nil
         streaming = nil
         isGenerating = false

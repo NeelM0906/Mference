@@ -380,7 +380,30 @@ import Testing
         #expect(reminders(3) == [3, 5, 8])
         // Past the last reminder the session is a runaway: the model answers.
         #expect(service.requests[3].turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == true)
-        ChatRecordTests.expectEachRequestExtendsTheLast(service, try Self.record(chat))
+        let record = try Self.record(chat)
+        ChatRecordTests.expectEachRequestExtendsTheLast(service, record)
+        // Each reminder follows its round's last result, with its count (for
+        // the chat's rows, which never read the note's text).
+        #expect(results.map { record.reminderCount(after: $0.index) }
+                == [nil, nil, 3, nil, nil, 5, nil, nil, 8])
+    }
+
+    /// The context usage lists the stored results the request sent shorter
+    /// (here cut to head and tail), so a row can say so.
+    @Test func theContextUsageListsResultsSentShorter() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.search("long")]),
+            .init(content: "", toolCalls: [Self.search("short")]),
+            .init(content: "Done [1]."),
+        ])
+        let (chat, container) = try ChatViewModelTests.viewModel(service, tools: LongThenShortToolbox())
+        chat.setWebEnabled(true)
+        await Self.ask(chat, "Look it up")
+
+        let results = try ChatViewModelTests.storedMessages(container).filter { $0.role == .tool }
+        try #require(results.count == 2)
+        #expect(service.requests[2].turns.contains { $0.content?.contains("characters left out") == true })
+        #expect(chat.contextUsage?.shortenedResults == [results[0].index])
     }
 
     @Test func theRepeatChainCountsIdenticalCallsInARow() {
@@ -421,32 +444,9 @@ import Testing
         #expect(chat.errorMessage == nil)
         #expect(chat.messages.last?.content == "Found it [1].")
         let result = try #require(service.requests[1].turns.last?.content)
-        #expect(result.hasPrefix("Not run: the arguments do not fit web_search: `query` must be a string"))
+        // The pipeline's argument check (`ToolArguments`), before the tool runs.
+        #expect(result.hasPrefix("web_search was not run: \"query\" must be a string."))
         #expect(chat.chatStats?.last?.toolCalls == 1)
-    }
-
-    @Test func argumentChecksCoverTheSchemaTheToolsUse() {
-        let schema = ToolJSON.object([
-            "type": .string("object"),
-            "properties": .object([
-                "query": .object(["type": .string("string")]),
-                "count": .object(["type": .string("integer")]),
-                "kind": .object(["type": .string("string"), "enum": .array([.string("news"), .string("web")])]),
-                "date": .object(["type": .string("string"), "format": .string("date")]),
-            ]),
-            "required": .array([.string("query")]),
-        ])
-        #expect(ToolArgumentCheck.problems(.object(["query": .string("x")]), schema: schema).isEmpty)
-        #expect(ToolArgumentCheck.problems(.object(["query": .string("x"), "count": .number(3)]), schema: schema)
-                    .isEmpty)
-        #expect(ToolArgumentCheck.problems(.object([:]), schema: schema) == ["`query` is required (a string)"])
-        #expect(ToolArgumentCheck.problems(.string("x"), schema: schema) == ["the arguments must be a JSON object"])
-        #expect(ToolArgumentCheck.problems(.object(["query": .string("x"), "count": .number(2.5)]), schema: schema)
-                    == ["`count` must be an integer"])
-        #expect(ToolArgumentCheck.problems(.object(["query": .string("x"), "kind": .string("maps")]), schema: schema)
-                    == ["`kind` must be one of \"news\", \"web\""])
-        #expect(ToolArgumentCheck.problems(.object(["query": .string("x"), "date": .string("9 Dec")]), schema: schema)
-                    == ["`date` must be a date written YYYY-MM-DD"])
     }
 
     // MARK: Busy chat
@@ -528,6 +528,26 @@ import Testing
 }
 
 /// `web_search` with a schema: `query` is a required string.
+/// "long" gives a result over a quarter of Quick's prompt (cut to head and
+/// tail in requests); anything else a short one.
+struct LongThenShortToolbox: ChatToolbox, ChatToolboxProvider {
+    func systemPrompt(now: Date) -> String? { nil }
+    var definitions: [ToolDefinition] { StubToolbox().definitions }
+
+    func run(_ call: ToolCall) async -> ToolOutcome {
+        let long = call.arguments[string: "query"] == "long"
+        return ToolOutcome(content: long ? String(repeating: "word ", count: 6_000) : "[1] A short page",
+                           steps: [.search(call.arguments[string: "query"] ?? "", results: 1)],
+                           citations: [ChatCitation(number: 1, url: URL(string: "https://short.example")!,
+                                                    title: "A short page")])
+    }
+
+    func makeToolbox(webEnabled: Bool) -> (any ChatToolbox)? { webEnabled ? self : nil }
+    func webUsageChanged(enabled: Bool) {}
+    var needsWebConsent: Bool { false }
+    func grantWebConsent() {}
+}
+
 struct ArgumentToolbox: ChatToolbox, ChatToolboxProvider {
     func systemPrompt(now: Date) -> String? { "Use the tools." }
 

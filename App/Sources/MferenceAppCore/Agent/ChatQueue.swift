@@ -33,6 +33,10 @@ public struct ContextUsage: Sendable, Hashable {
     public var conversation: Int
     /// Counts are estimated, not the engine's.
     public var isEstimate = true
+    /// The stored tool results (message indices) this request sent shorter
+    /// than they are: cut to head and tail, or shortened to fit. Their full
+    /// text stays in the chat.
+    public var shortenedResults: Set<Int> = []
 
     public var total: Int { instructions + tools + summary + conversation }
 
