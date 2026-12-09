@@ -97,7 +97,7 @@ public enum ToolResultBudget {
     }
 
     /// What a shortened result ends with.
-    static let shortenedNote = "\n[Shortened to fit: an earlier result of this answer.]"
+    static let shortenedNote = "\n[Shortened to fit: an earlier tool result.]"
     /// What stands in for a result left out to fit.
     public static let droppedNote = "[Left out to fit: an earlier result of this answer.]"
 
@@ -109,10 +109,12 @@ public enum ToolResultBudget {
             + turn.toolCalls.reduce(0) { $0 + $1.name.count + $1.argumentsJSON.count }
     }
 
-    /// `turns` made to hold at most `budget` characters by trimming this
-    /// answer's tool session (the turns after the last user turn), least
-    /// needed first, stopping as soon as it fits (`shrink` divides the
-    /// session's share of the budget):
+    /// `turns` made to hold at most `budget` characters by trimming tool
+    /// results, least needed first, stopping as soon as it fits (`shrink`
+    /// divides the share of this answer's tool session, the turns after the
+    /// last user turn):
+    /// 0. earlier answers' results (kept in the chat as they were sent),
+    ///    oldest first, cut to their start as below;
     /// 1. the thinking of earlier tool-call turns;
     /// 2. earlier rounds' results, oldest first, cut to their start (a result
     ///    list or a page's first lines), to `lengths[0]` then `lengths[1]`
@@ -158,6 +160,7 @@ public enum ToolResultBudget {
                 }
             }
         }
+        trim(turns.indices.filter { $0 <= lastUser && turns[$0].role == .tool })
         dropThinking(callers.filter { $0 != lastCaller })
         trim(earlier)
         for index in earlier where total > budget && (turns[index].content?.count ?? 0) > droppedNote.count {

@@ -136,6 +136,8 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
     @Test func regenerateReplacesTheLastAnswer() async throws {
         let service = ScriptedEngineService(replies: [.init(content: "First"), .init(content: "Second")])
         let (chat, container) = try Self.viewModel(service)
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        chat.now = { day }
         chat.draft = "Question"
         chat.send()
         await chat.waitUntilIdle()
@@ -145,7 +147,9 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.messages.map(\.content) == ["Question", "Second"])
         #expect(try Self.storedMessages(container).map(\.content) == ["Question", "Second"])
         #expect(service.requests.count == 2)
-        #expect(service.requests[1].turns.filter { $0.role != .system }.map(\.content) == ["Question"])
+        // The question as first sent, its date note included.
+        #expect(service.requests[1].turns.filter { $0.role != .system }.map(\.content)
+                == ["Question\n\n" + ChatSystemPrompt.dateNote(now: day)])
     }
 
     @Test func reasoningIsReplayedInHistory() async throws {
@@ -352,7 +356,10 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         await chat.waitUntilIdle()
         let turns = service.requests[0].turns
         #expect(turns.map(\.role) == [.system, .user])
-        #expect(turns[0].content == ChatSystemPrompt.text(model: chat.model, now: fixed))
+        // The date is a note in the question, so the system turn stays the
+        // same from answer to answer (prompt-prefix reuse).
+        #expect(turns[0].content == ChatSystemPrompt.base(model: chat.model))
+        #expect(turns[1].content == "Hi\n\n" + ChatSystemPrompt.dateNote(now: fixed))
     }
 
     @Test func basePromptNamesMferenceTheModelAndTheReplyLanguage() {
@@ -365,6 +372,10 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
             #expect(prompt.contains("Today is \(fixed.formatted(.dateTime.weekday(.wide).day().month(.wide).year()))."))
             #expect(prompt.contains("reply in the language the person writes in"))
             #expect(prompt.contains("turns on web search") == model.isEngineModel)
+            // The app's own models get the same base without the date.
+            let date = fixed.formatted(.dateTime.weekday(.wide).day().month(.wide).year())
+            #expect(ChatSystemPrompt.base(model: model) == prompt.replacingOccurrences(of: " Today is \(date).", with: ""))
+            #expect(!ChatSystemPrompt.base(model: model).contains("Today is"))
         }
     }
 

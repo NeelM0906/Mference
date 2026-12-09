@@ -157,6 +157,9 @@ public final class ChatViewModel {
     @ObservationIgnored private let imageUnderstanding: (any ImageUnderstandingOffering)?
     /// How often streamed text reaches the view.
     @ObservationIgnored public var flushInterval: Duration = .milliseconds(30)
+    /// What each chat's model was shown beyond its stored messages (the
+    /// system turn's sections, notes, rewrites), for this run of the app.
+    @ObservationIgnored public let chatRecords = ChatRecordBook()
     /// A backstop far above any real task, not a limit on how much the model
     /// may look up: tool use ends when the model answers, on Answer now or
     /// Stop, or when the session stops making progress (`ToolRoundGuard`).
@@ -373,6 +376,7 @@ public final class ChatViewModel {
         guard let conversation = try? store.conversation(id: id) else { return }
         try? store.delete(conversation)
         statsByConversation[id] = nil
+        chatRecords.remove(id)
         if selectedID == id { newChat() }
         reloadConversations()
     }
@@ -776,6 +780,7 @@ public final class ChatViewModel {
         errorMessage = nil
         do {
             try store.deleteMessages(in: conversation, from: lastUser.index + 1)
+            rewindRecord(conversation.id, from: lastUser.index + 1)
         } catch {
             errorMessage = "Mference could not change this chat. \(error.localizedDescription)"
             return
@@ -808,6 +813,7 @@ public final class ChatViewModel {
         errorMessage = nil
         do {
             try store.deleteMessages(in: conversation, from: cut.index)
+            rewindRecord(conversation.id, from: cut.index)
         } catch {
             errorMessage = "Mference could not change this chat. \(error.localizedDescription)"
             return
@@ -853,12 +859,20 @@ public final class ChatViewModel {
         errorMessage = nil
         do {
             try store.deleteMessages(in: conversation, from: stopped.index)
+            rewindRecord(conversation.id, from: stopped.index)
         } catch {
             errorMessage = "Mference could not change this chat. \(error.localizedDescription)"
             return
         }
         messages = ChatMessageItem.items(from: conversation.orderedMessages)
         answer(in: conversation, withoutTools: true, steps: steps, citations: citations)
+    }
+
+    /// Deleted messages take their notes with them (their indices are used
+    /// again by the next messages).
+    private func rewindRecord(_ id: UUID, from index: Int) {
+        guard chatRecords[id] != nil else { return }
+        chatRecords.update(id) { $0.rewind(from: index) }
     }
 
     /// Waits for the running answer, if any (tests, quit).
@@ -888,7 +902,8 @@ public final class ChatViewModel {
         pendingContent = ""
         pendingReasoning = ""
         answerProgress = toolbox == nil ? nil : AnswerProgress(startedAt: now(), canAnswerNow: !withoutTools)
-        let runner = ChatRunner(service: service, store: store, host: self, conversation: conversation,
+        let runner = ChatRunner(service: service, store: store, records: chatRecords, host: self,
+                                conversation: conversation,
                                 model: model, toolbox: toolbox, maxToolRounds: maxToolRounds,
                                 withoutTools: withoutTools, steps: steps, citations: citations, carrying: carried)
         self.runner = runner

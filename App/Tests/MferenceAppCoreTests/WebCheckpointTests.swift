@@ -23,7 +23,7 @@ import Testing
         #expect(outcome.model == "Quick")
         // The question went through the chat with the web tools offered.
         #expect(service.requests.first?.options.tools.map(\.name) == ["web_search"])
-        #expect(service.requests.first?.turns.last?.content == "Q?")
+        #expect(service.requests.first?.turns.last?.content?.hasPrefix("Q?\n\n(Today is ") == true)
     }
 
     @Test func answeringWithoutSearchingFails() async {

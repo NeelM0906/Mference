@@ -88,6 +88,9 @@ public final class ChatRunner {
     public static let searchBeforeCitingNote = "You wrote source numbers, but nothing has been searched for this "
         + "answer, so they point to nothing. If the question needs current or specific facts, call web_search "
         + "first; otherwise answer without source numbers."
+    /// The rewrite logged after an answer request that carried a cut-off
+    /// answer's thinking as notes.
+    public static let thinkingNotesDropped = "The notes of a cut-off answer are not kept."
     /// The tool result for a call to a tool withdrawn earlier in the answer.
     public static let toolNoLongerAvailableNote = "Not run: this tool is no longer available for this answer; "
         + "do not call it again."
@@ -110,6 +113,8 @@ public final class ChatRunner {
 
     private let service: any EngineServicing
     private let store: ConversationStore
+    /// What each chat's model was shown beyond its stored messages.
+    private let records: ChatRecordBook
     private weak var host: (any ChatRunnerHost)?
     private let conversation: Conversation
     private let model: AppModel
@@ -151,11 +156,12 @@ public final class ChatRunner {
     /// chat (Answer from what it read), carrying their `steps` and
     /// `citations`; `carried` starts from a cut-off answer's thinking
     /// ("Answer now"), and its steps and sources replace those.
-    init(service: any EngineServicing, store: ConversationStore, host: any ChatRunnerHost,
+    init(service: any EngineServicing, store: ConversationStore, records: ChatRecordBook, host: any ChatRunnerHost,
          conversation: Conversation, model: AppModel, toolbox: (any ChatToolbox)?, maxToolRounds: Int,
          withoutTools: Bool, steps: [ChatStep], citations: [ChatCitation], carrying carried: CarriedThinking?) {
         self.service = service
         self.store = store
+        self.records = records
         self.host = host
         self.conversation = conversation
         self.model = model
@@ -229,13 +235,11 @@ public final class ChatRunner {
             // What the person asked Mference to remember (Settings > Memory),
             // read once per answer.
             let memory = ChatMemoryPrompt.text(facts: store.rememberedFacts())
+            // The app's own models get a request that only grows (the chat's
+            // record, `ChatRequestBuilder`); Apple's model, which keeps no
+            // prompt cache and trims its own history, the chat as before.
+            if usesRecord { prepareRecord(memory: memory) }
             while true {
-                var turns = store.turns(for: conversation, seesImages: host?.option(for: model)?.seesImages ?? false)
-                // One system turn, first: the base prompt every model gets,
-                // then the tools', the memory, and hidden context stored with
-                // the chat (Calendar's week).
-                let stored = turns.filter { $0.role == .system }.compactMap(\.content)
-                turns.removeAll { $0.role == .system }
                 let offerTools = toolbox != nil && !toolsWithdrawn(round: round)
                 let hasResults = ranTool || steps.contains { $0.kind != .elapsed }
                 // Without a toolbox, Answer from what it read still writes
@@ -249,20 +253,14 @@ public final class ChatRunner {
                 // model allows it.
                 let quickly = withdrawn != nil && answerNowRequested
                 if quickly, let note = withdrawn { withdrawn = note + " " + Self.shortAnswerNote }
-                let system = [ChatSystemPrompt.text(model: model, now: now()),
-                              toolbox?.systemPrompt(now: now()), memory].compactMap { $0 } + stored
-                turns.insert(ChatTurn(role: .system, content: system.joined(separator: "\n\n")), at: 0)
-                // Many rounds of results: the oldest are shortened to fit
-                // (also without a toolbox: Answer from what it read with the
-                // web turned off since).
-                turns = ToolResultBudget.fit(turns, characters: ToolResultBudget.characters(
-                    for: model, listed: host?.option(for: model)?.contextLength ?? 0,
-                    maximumCompletionTokens: GenerationOptions().maximumCompletionTokens), shrink: resultShrink)
-                // Sent back to search: said on this request only.
+                // Sent back to search: said on this request.
                 let searchNote = askedToSearch && offerTools && !ranTool ? Self.searchBeforeCitingNote : nil
-                if let note = withdrawn ?? searchNote, let last = turns.indices.last {
-                    turns[last].content = [turns[last].content, note].compactMap { $0 }.joined(separator: "\n\n")
-                }
+                let note = withdrawn ?? searchNote
+                let budget = ToolResultBudget.characters(
+                    for: model, listed: host?.option(for: model)?.contextLength ?? 0,
+                    maximumCompletionTokens: GenerationOptions().maximumCompletionTokens)
+                let turns = usesRecord ? recordTurns(note: note, characters: budget, shrink: resultShrink)
+                                       : storedTurns(memory: memory, note: note, characters: budget, shrink: resultShrink)
                 // Every request of the answer lists the same tools, also once
                 // tool use has ended (the note above says so): the template
                 // renders them at the top of the prompt, so a changed list
@@ -455,6 +453,60 @@ public final class ChatRunner {
         }
     }
 
+    /// Requests on the app's own models are rendered from the chat's record.
+    private var usesRecord: Bool { model.isEngineModel }
+
+    /// Before the answer's first request: the record takes the system
+    /// turn's sections, the date and the memory as they are now.
+    private func prepareRecord(memory: String?) {
+        let ordered = conversation.orderedMessages
+        let base = ChatSystemPrompt.base(model: model)
+        let tools = toolbox?.systemPrompt(now: now())
+        let date = ChatSystemPrompt.dateNote(now: now())
+        let context = ordered.filter { $0.role == .system }.map(\.content)
+        let question = ordered.last { $0.role == .user }?.index
+        records.update(conversation.id) {
+            $0.prepare(base: base, tools: tools, memory: memory, context: context, date: date, anchor: question)
+        }
+    }
+
+    /// A request on the app's own models: `note` (tools ended, search
+    /// first) is logged on the newest message, and the turns are rendered
+    /// from the stored messages and the record.
+    private func recordTurns(note: String?, characters budget: Int, shrink: Int) -> [ChatTurn] {
+        let ordered = conversation.orderedMessages
+        if let note, let last = ordered.last(where: { $0.role != .system }) {
+            records.update(conversation.id) { $0.add(note, after: last.index) }
+        }
+        let request = ChatRequestBuilder.request(messages: ordered, record: records[conversation.id] ?? ChatRecord(),
+                                                 model: model, seesImages: host?.option(for: model)?.seesImages ?? false,
+                                                 characters: budget, shrink: shrink)
+        if let reason = request.shortened { records.update(conversation.id) { $0.expectChange(reason) } }
+        return request.turns
+    }
+
+    /// A request on Apple's model, as the chat always built it: one system
+    /// turn with the date, earlier answers without their tool rounds, the
+    /// note for this request only on the last turn.
+    private func storedTurns(memory: String?, note: String?, characters budget: Int, shrink: Int) -> [ChatTurn] {
+        var turns = store.turns(for: conversation, seesImages: host?.option(for: model)?.seesImages ?? false)
+        // One system turn, first: the base prompt every model gets, then the
+        // tools', the memory, and hidden context stored with the chat.
+        let stored = turns.filter { $0.role == .system }.compactMap(\.content)
+        turns.removeAll { $0.role == .system }
+        let system = [ChatSystemPrompt.text(model: model, now: now()),
+                      toolbox?.systemPrompt(now: now()), memory].compactMap { $0 } + stored
+        turns.insert(ChatTurn(role: .system, content: system.joined(separator: "\n\n")), at: 0)
+        // Many rounds of results: the oldest are shortened to fit (also
+        // without a toolbox: Answer from what it read with the web turned
+        // off since).
+        turns = ToolResultBudget.fit(turns, characters: budget, shrink: shrink)
+        if let note, let last = turns.indices.last {
+            turns[last].content = [turns[last].content, note].compactMap { $0 }.joined(separator: "\n\n")
+        }
+        return turns
+    }
+
     /// The toolbox's tools still offered in this answer.
     private func offered(_ toolbox: (any ChatToolbox)?) -> [ToolDefinition] {
         (toolbox?.definitions ?? []).filter { !withdrawnToolNames.contains($0.name) }
@@ -485,6 +537,9 @@ public final class ChatRunner {
                                mayCallTools: Bool, thinking: String = "") async throws -> GenerationSummary {
         roundContent = ""
         roundReasoning = thinking
+        if usesRecord {
+            records.update(conversation.id) { $0.sent(turns: turns, tools: options.tools.map(\.name)) }
+        }
         let stream = service.generate(model: model, turns: turns, options: options)
         let clock = self.clock
         let started = clock.now
@@ -593,6 +648,10 @@ public final class ChatRunner {
         try Task.checkCancellation()
         host?.flushNow()
         host?.updateStreaming { $0.content = "" }
+        // Its notes are for this request only: the next one, if any, leaves them out.
+        defer {
+            if usesRecord { records.update(conversation.id) { $0.expectChange(Self.thinkingNotesDropped) } }
+        }
         var answer = try await generateRound(turns: ChatThinkingCutoff.answerTurns(turns, thinking: thinking),
                                              options: ChatThinkingCutoff.answerOptions(after: options),
                                              mayCallTools: mayCallTools, thinking: thinking)

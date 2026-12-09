@@ -1,0 +1,213 @@
+import Foundation
+
+/// What one chat's model was shown, as an append-only list of events (spec
+/// 3.1). The person's messages, the answers, the tool calls and the tool
+/// results are the chat's stored messages; the record holds the rest: the
+/// system turn's sections, the notes added to a turn (the date, a memory
+/// change, tools ending), and every rewrite of what earlier requests held.
+/// `ChatRequestBuilder` renders a request from the two, the same way each
+/// time, so each request extends the one before unless a rewrite is logged.
+///
+/// Kept in memory for now (a SwiftData schema version is a contract change,
+/// shipped with the notes V4 migration); after a relaunch a chat's record
+/// starts again from its stored messages, when the engine's cache is cold
+/// anyway.
+public struct ChatRecord: Sendable, Hashable {
+    /// One part of the system turn.
+    public struct Section: Sendable, Hashable {
+        public enum Kind: String, Sendable, Hashable {
+            /// Who the assistant is (`ChatSystemPrompt.base`).
+            case base
+            /// The tools' instructions.
+            case tools
+            /// What the person asked Mference to remember, when the chat
+            /// started (later changes arrive as notes).
+            case memory
+            /// Hidden context stored with the chat (Calendar's week).
+            case context
+        }
+
+        public var kind: Kind
+        public var text: String
+
+        public init(kind: Kind, text: String) {
+            self.kind = kind
+            self.text = text
+        }
+    }
+
+    public enum Event: Sendable, Hashable {
+        /// The system turn's sections: when the chat first answers (in this
+        /// run of the app), and again when the model or its tools change.
+        case sections([Section])
+        /// A note the model reads at the end of the stored message with
+        /// index `after`.
+        case note(String, after: Int)
+        /// What earlier requests held changes from here on, so the engine's
+        /// cached prefix no longer matches; `reason` says why.
+        case rewrite(reason: String)
+        /// Stored messages from index `from` on were deleted (regenerate,
+        /// Answer now): their notes go with them.
+        case rewind(from: Int)
+        /// A request was sent: its number in this chat.
+        case request(Int)
+    }
+
+    public private(set) var events: [Event] = []
+
+    /// The sections the system turn holds now.
+    public private(set) var sections: [Section] = []
+    /// Notes by the index of the stored message they follow, in order.
+    public private(set) var notes: [Int: [String]] = [:]
+    /// The memory text the model knows (in the memory section or the last
+    /// memory note); nil when nothing is remembered.
+    private(set) var knownMemory: String?
+    /// The date the model was last told.
+    private(set) var knownDate: String?
+    /// The last request sent, and why the next one may not extend it.
+    private(set) var lastRequest: Sent?
+    private var pendingReason: String?
+    public private(set) var requestCount = 0
+
+    struct Sent: Sendable, Hashable {
+        var turns: [ChatTurn]
+        var tools: [String]
+    }
+
+    public init() {}
+
+    /// Rewrites logged so far, in order.
+    public var rewrites: [String] {
+        events.compactMap { if case .rewrite(let reason) = $0 { reason } else { nil } }
+    }
+
+    // MARK: Changes
+
+    /// Before an answer: the system turn's sections, the date and the
+    /// memory as they are now, the newest stored message being the person's
+    /// question (`anchor`). The first time the sections are taken as they
+    /// are and the date becomes a note; later, a change of model, tools or
+    /// stored context takes them again (a rewrite), and a new day or a
+    /// memory change becomes a note on the question.
+    mutating func prepare(base: String, tools: String?, memory: String?, context: [String],
+                          date: String, anchor: Int?) {
+        var fresh = [Section(kind: .base, text: base)]
+        if let tools { fresh.append(Section(kind: .tools, text: tools)) }
+        if sections.isEmpty {
+            if let memory { fresh.append(Section(kind: .memory, text: memory)) }
+            fresh += context.map { Section(kind: .context, text: $0) }
+            sections = fresh
+            knownMemory = memory
+            events.append(.sections(fresh))
+        } else {
+            let kept = sections.filter { $0.kind == .memory || $0.kind == .context }
+            let current = sections.filter { $0.kind == .base || $0.kind == .tools }
+            if current != fresh || kept.filter({ $0.kind == .context }).map(\.text) != context {
+                let reason = current.first { $0.kind == .base } != fresh.first
+                    ? "The model changed." : "Tools were turned on or off."
+                sections = fresh + kept.filter { $0.kind == .memory } + context.map { Section(kind: .context, text: $0) }
+                events.append(.rewrite(reason: reason))
+                events.append(.sections(sections))
+            }
+            if memory != knownMemory, let anchor {
+                add(Self.memoryNote(memory), after: anchor)
+                knownMemory = memory
+            }
+        }
+        if date != knownDate, let anchor {
+            add(date, after: anchor)
+            knownDate = date
+        }
+    }
+
+    /// A note at the end of the stored message `after`; the same note there
+    /// once only.
+    mutating func add(_ note: String, after index: Int) {
+        guard notes[index]?.contains(note) != true else { return }
+        notes[index, default: []].append(note)
+        events.append(.note(note, after: index))
+    }
+
+    /// Stored messages from `index` on were deleted.
+    mutating func rewind(from index: Int) {
+        notes = notes.filter { $0.key < index }
+        events.append(.rewind(from: index))
+    }
+
+    /// The next request may not extend this one, for `reason` (notes for
+    /// one request only, results shortened to fit); logged only if it
+    /// does not.
+    mutating func expectChange(_ reason: String) {
+        pendingReason = pendingReason ?? reason
+    }
+
+    /// A request was sent. When it does not extend the one before and
+    /// nothing since said why, the rewrite is logged with the reason given
+    /// earlier, or as unexplained.
+    mutating func sent(turns: [ChatTurn], tools: [String]) {
+        let request = Sent(turns: turns, tools: tools)
+        if let last = lastRequest, !Self.extends(request, last), !explainedSinceLastRequest {
+            events.append(.rewrite(reason: pendingReason ?? Self.unexplained))
+        }
+        pendingReason = nil
+        lastRequest = request
+        requestCount += 1
+        events.append(.request(requestCount))
+    }
+
+    /// The reason logged for a rewrite nothing explained.
+    public static let unexplained = "The prompt changed before its end."
+
+    private var explainedSinceLastRequest: Bool {
+        for event in events.reversed() {
+            switch event {
+            case .request: return false
+            case .rewrite, .rewind, .sections: return true
+            case .note: continue
+            }
+        }
+        return false
+    }
+
+    static func memoryNote(_ memory: String?) -> String {
+        guard let memory else { return "(The person no longer asks you to remember anything about them.)" }
+        return "(What the person asks you to remember has changed. It is now:\n" + memory + ")"
+    }
+
+    // MARK: Prefix extension
+
+    /// `next` repeats `previous` and only adds to it: the same tools, the
+    /// same turns, the last one only grown at its end, then new turns. That
+    /// is what lets the engine reuse the prompt it read for `previous`.
+    public static func extends(_ next: [ChatTurn], _ previous: [ChatTurn]) -> Bool {
+        guard next.count >= previous.count else { return false }
+        guard let last = previous.indices.last else { return true }
+        for index in previous.indices.dropLast() where next[index] != previous[index] { return false }
+        let before = previous[last]
+        var grown = next[last]
+        if let content = grown.content, content.hasPrefix(before.content ?? "") { grown.content = before.content }
+        return grown == before
+    }
+
+    static func extends(_ next: Sent, _ previous: Sent) -> Bool {
+        next.tools == previous.tools && extends(next.turns, previous.turns)
+    }
+}
+
+/// Every chat's record, for this run of the app.
+@MainActor
+public final class ChatRecordBook {
+    public private(set) var records: [UUID: ChatRecord] = [:]
+
+    public init() {}
+
+    public subscript(id: UUID) -> ChatRecord? { records[id] }
+
+    func update(_ id: UUID, _ change: (inout ChatRecord) -> Void) {
+        change(&records[id, default: ChatRecord()])
+    }
+
+    func remove(_ id: UUID) {
+        records[id] = nil
+    }
+}
