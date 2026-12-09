@@ -602,3 +602,53 @@ extension ChatProgressTests {
         #expect(log.all == [.started(.searchingFiles("lease pets"))])
     }
 }
+
+/// A search that has not returned anything when it is stopped: no step.
+struct UnfinishedSearchToolbox: ChatToolbox, ChatToolboxProvider {
+    let started: FakeEngineLatch
+
+    func systemPrompt(now: Date) -> String? { "Use the tools." }
+    var definitions: [ToolDefinition] { StubToolbox().definitions }
+
+    func run(_ call: ToolCall) async -> ToolOutcome { await run(call, progress: { _ in }) }
+
+    func run(_ call: ToolCall, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome {
+        progress(.started(.searching("oakline duo sale")))
+        started.open()
+        try? await Task.sleep(for: .seconds(30))
+        return ToolOutcome(content: "Stopped before the search returned.")
+    }
+
+    func makeToolbox(webEnabled: Bool) -> (any ChatToolbox)? { self }
+    func webUsageChanged(enabled: Bool) {}
+    var needsWebConsent: Bool { false }
+    func grantWebConsent() {}
+}
+
+extension ChatProgressTests {
+    /// PR #301 review: Stop while the first search is still running, before
+    /// any step or text, still leaves a stopped answer in the chat (not
+    /// nothing) that can be answered from or started again.
+    @Test func aStopDuringTheFirstSearchLeavesAStoppedAnswer() async throws {
+        let started = FakeEngineLatch()
+        let service = ScriptedEngineService(replies: [.init(content: "", toolCalls: [Self.searchCall])])
+        let (chat, container) = try ChatViewModelTests.viewModel(service,
+                                                                 tools: UnfinishedSearchToolbox(started: started))
+        chat.setWebEnabled(true)
+        chat.draft = "Is the Oakline Duo on sale?"
+        chat.send()
+        try await started.wait()
+        chat.stop()
+        await chat.waitUntilIdle()
+
+        let stored = try ChatViewModelTests.storedMessages(container)
+        #expect(stored.map(\.role) == [.user, .assistant, .tool, .assistant])
+        #expect(stored.last?.finish == .cancelled)
+        let stopped = try #require(chat.messages.last)
+        #expect(stopped.role == .assistant)
+        #expect(stopped.isStoppedBeforeAnswering)
+        #expect(chat.canAnswerFromGathered)
+        #expect(ChatStepsSummary.stoppedDetail(steps: stopped.steps)
+                == "It started looking things up, then you stopped it. Nothing was written yet.")
+    }
+}

@@ -56,13 +56,15 @@ public struct ChatMessageItem: Sendable, Hashable, Identifiable {
         return isStreaming && content.isEmpty && steps.isEmpty ? "Thinking…" : title
     }
 
-    /// The person stopped the answer after it searched or read, before any
-    /// text: the chat says so and offers to answer from what it gathered
-    /// (board 2) instead of showing a bare list of sources.
+    /// The person stopped the answer after it started searching or reading,
+    /// before any text: the chat says so and offers to answer from what it
+    /// gathered (board 2) instead of showing a bare list of sources. Any
+    /// step counts: an answer stopped during its first tool call, before
+    /// that call reported a step, keeps only its time.
     public var isStoppedBeforeAnswering: Bool {
         role == .assistant && finish == .cancelled
             && content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && steps.contains { $0.kind != .elapsed }
+            && !steps.isEmpty
     }
 
     /// Display rows for stored messages, in order.
@@ -946,10 +948,13 @@ public final class ChatViewModel {
             let cancelled = error is CancellationError || Task.isCancelled
             answerUnanswered(unanswered, in: conversation, with: cancelled ? "Stopped." : "Failed.")
             let first = firstTry.flatMap { roundContent.isEmpty && !ranTool ? $0 : nil }
+            // Stopped while the first tool ran, before it reported a step:
+            // the answer still keeps its time, so the chat shows it stopped.
+            let stoppedInTool = cancelled && ranTool
             savePartial(conversation: conversation, model: model,
                         content: first.map { CitationMarkers.removingUnknown($0.content, valid: []) } ?? roundContent,
                         reasoning: first?.reasoning ?? roundReasoning,
-                        steps: withElapsed(steps, since: startedAt), citations: citations,
+                        steps: withElapsed(steps, since: startedAt, always: stoppedInTool), citations: citations,
                         finish: cancelled ? .cancelled : .failed)
             if !cancelled, selectedID == conversation.id {
                 errorMessage = Self.message(for: error)
@@ -970,9 +975,10 @@ public final class ChatViewModel {
         return now().timeIntervalSince(toolsStartedAt) >= toolTimeBudget / .seconds(1)
     }
 
-    /// Steps plus how long the answer took, when it used tools.
-    private func withElapsed(_ steps: [ChatStep], since startedAt: Date) -> [ChatStep] {
-        guard steps.contains(where: { $0.kind != .elapsed }) else { return steps }
+    /// Steps plus how long the answer took, when it used tools (`always`:
+    /// also when a tool was stopped before it reported a step).
+    private func withElapsed(_ steps: [ChatStep], since startedAt: Date, always: Bool = false) -> [ChatStep] {
+        guard always || steps.contains(where: { $0.kind != .elapsed }) else { return steps }
         let earlier = steps.last { $0.kind == .elapsed }?.seconds ?? 0
         let seconds = earlier + Int(max(0, now().timeIntervalSince(startedAt)).rounded())
         return steps.filter { $0.kind != .elapsed } + [.elapsed(seconds: seconds)]
