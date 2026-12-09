@@ -287,6 +287,8 @@ public final class ChatViewModel {
     @ObservationIgnored private var heldAfterStop: Set<UUID> = []
     /// "Summarize now" is running (no answer is).
     @ObservationIgnored private var summarizingNow = false
+    /// The chat "Summarize now" is running in.
+    @ObservationIgnored private var summarizingConversationID: UUID?
     @ObservationIgnored private var statusTask: Task<Void, Never>?
     @ObservationIgnored private var flushTask: Task<Void, Never>?
     /// Chats whose last answer was saved after its tool use ended: Answer
@@ -420,10 +422,11 @@ public final class ChatViewModel {
         warmUp(model)
     }
 
-    /// Deletes a chat. If its answer is being written, that answer is stopped
-    /// and finishes saving first, so nothing writes to a deleted chat.
+    /// Deletes a chat. If its answer is being written, or "Summarize now"
+    /// runs in it, that is stopped and finishes saving first, so nothing
+    /// writes to a deleted chat.
     public func delete(_ id: UUID) async {
-        if generatingConversationID == id {
+        if generatingConversationID == id || summarizingConversationID == id {
             stop()
             await waitUntilIdle()
         }
@@ -961,10 +964,12 @@ public final class ChatViewModel {
                                 tools: makeTools(for: conversation), maxToolRounds: maxToolRounds,
                                 withoutTools: true, steps: [], citations: [], carrying: nil)
         summarizingNow = true
+        summarizingConversationID = conversation.id
         isSummarizing = true
         generationTask = Task {
             await runner.summarizeNow()
             self.summarizingNow = false
+            self.summarizingConversationID = nil
             self.isSummarizing = false
             self.generationTask = nil
         }
