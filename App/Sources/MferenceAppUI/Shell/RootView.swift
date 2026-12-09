@@ -166,10 +166,7 @@ struct SectionContent: View {
             case .calendar: CalendarView(continueInChat: weekToChat)
             case .scan: ScanView()
             case .settings:
-                SettingsView(library: screenModels?.library, memory: screenModels?.memory,
-                             settings: screenModels?.settings, updates: screenModels?.updates,
-                             pane: shell?.settingsPane ?? .models,
-                             showsLibrary: shell?.settingsShowsLibrary ?? false)
+                SettingsSection(chat: chat, screenModels: screenModels, shell: shell)
             case .notes: NotesRootView()
             case .errands: ComingLaterView(section: section)
             }
@@ -211,7 +208,31 @@ struct SectionContent: View {
     private var chatActions: ChatActions {
         ChatActions(openMemorySettings: { shell?.openSettings(.memory) },
                     openModelLibrary: { shell?.openSettings(.models, showingLibrary: true) },
-                    openSection: { shell?.show($0) })
+                    openSection: { shell?.show($0) },
+                    openToolSettings: { shell?.openSettings(.tools) })
+    }
+}
+
+/// Settings, with Settings › Tools over the chat's tool pipeline. The page
+/// is kept for the visit (the section is rebuilt when it is shown again) and
+/// exists before the first render, so a visit that opens at Tools starts
+/// there.
+private struct SettingsSection: View {
+    let screenModels: ScreenModels?
+    let shell: ShellModel?
+    @State private var tools: LiveToolSettings?
+
+    init(chat: ChatViewModel?, screenModels: ScreenModels?, shell: ShellModel?) {
+        self.screenModels = screenModels
+        self.shell = shell
+        _tools = State(initialValue: chat.map(LiveToolSettings.init(chat:)))
+    }
+
+    var body: some View {
+        SettingsView(library: screenModels?.library, memory: screenModels?.memory,
+                     settings: screenModels?.settings, updates: screenModels?.updates, tools: tools,
+                     pane: shell?.settingsPane ?? .models,
+                     showsLibrary: shell?.settingsShowsLibrary ?? false)
     }
 }
 

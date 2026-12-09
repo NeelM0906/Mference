@@ -61,4 +61,14 @@ import Testing
             #expect(LiveToolSettings.effect(effect).allowedAccess.contains(.allow) == !effect.alwaysAsks)
         }
     }
+
+    @Test func theChatsRegistryFillsThePage() throws {
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container))
+        let page = LiveToolSettings(chat: chat)
+        // Files is listed whatever a chat's Files chip says.
+        #expect(page.plugins.contains { $0.id == "files" })
+        page.defaultPermissionMode = .readOnly
+        #expect(chat.toolSettings.defaultMode == .readOnly)
+    }
 }

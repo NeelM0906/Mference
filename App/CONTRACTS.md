@@ -65,10 +65,11 @@ Rules that follow from them:
 - Harness adoption (2026-12-09) adds `SettingsView.Pane.chat` and
   `SettingsView.Pane.tools` after Models (Settings › Chat: the metrics row
   under the composer; Settings › Tools: permission for new chats and per-tool
-  Ask, Allow or Off). Chat shows since composer v2 is wired; Tools stays out
-  of the sidebar and the page (`SettingsView.hiddenPanes`) until the tool
-  pipeline passes `SettingsView(tools:)` (a `ToolSettingsPage`), and Settings
-  opened at a hidden pane starts at Models.
+  Ask, Allow or Off). The shell passes `SettingsView(tools:)` (a
+  `ToolSettingsPage` over `ChatViewModel.settingsRegistry()`); without one
+  (no chat model, as in snapshots) Tools stays out of the sidebar and the
+  page (`SettingsView.hiddenPanes`), and Settings opened at a hidden pane
+  starts at Models.
 - Rich per-feature values (citations, steps, scan fields) are Codable types
   owned by the feature and stored as `Data` in the schema's `*JSON` fields, so
   a feature can evolve them without a schema migration.

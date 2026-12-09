@@ -12,6 +12,16 @@ public final class LiveToolSettings: ToolSettingsPage {
         self.model = model
     }
 
+    /// Lines under a plugin's tools, by plugin id.
+    static let footnotes = ["mail": "Chats never send mail. You send drafts from Mail."]
+
+    /// Every tool any chat can have, with the chat's saved choices. Build it
+    /// once per Settings visit: the registry is made here.
+    public convenience init(chat: ChatViewModel) {
+        self.init(model: ToolSettingsModel(registry: chat.settingsRegistry(), settings: chat.toolSettings,
+                                           footnotes: Self.footnotes))
+    }
+
     public var defaultPermissionMode: ComposerPermissionMode {
         get { LiveChatMapping.mode(model.defaultMode) }
         set { model.defaultMode = LiveChatMapping.mode(newValue) }
