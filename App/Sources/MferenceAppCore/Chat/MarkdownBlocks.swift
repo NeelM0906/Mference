@@ -156,7 +156,7 @@ public enum CitationMarkers {
         case citation(Int)
     }
 
-    /// `text` without single source markers ("[1]" to "[99]") that have no
+    /// `text` without single source markers ("[1]" to "[999]") that have no
     /// source in `valid`: a model that wrote "[1]" with nothing behind it.
     /// Lists, intervals and years ("[1, 2]", "[0, 1]", "[2024]"), links and
     /// reference definitions, indexes ("a[1]"), and code (fenced, indented
@@ -257,7 +257,9 @@ public enum CitationMarkers {
         return nil
     }
 
-    /// "[n]" with n from 1 to 99 at `start`: the number and the index after "]".
+    /// "[n]" with n from 1 to 999 at `start` (a chat numbers its sources
+    /// across answers, so a long chat passes 99): the number and the index
+    /// after "]". Four digits ("[2024]") are never a marker.
     private static func marker(in characters: [Character], at start: Int) -> (value: Int, end: Int)? {
         var index = start + 1
         var digits = ""
@@ -265,7 +267,7 @@ public enum CitationMarkers {
             digits.append(characters[index])
             index += 1
         }
-        guard index < characters.count, characters[index] == "]", let value = Int(digits), (1...99).contains(value),
+        guard index < characters.count, characters[index] == "]", let value = Int(digits), (1...999).contains(value),
               !digits.hasPrefix("0") else { return nil }
         return (value, index + 1)
     }

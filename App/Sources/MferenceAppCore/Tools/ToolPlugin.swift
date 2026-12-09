@@ -1,0 +1,174 @@
+import Foundation
+
+/// What a tool does, which decides what a chat's permission mode lets it do
+/// (harness spec 3.2). The effect is the tool's, not the plugin's: one plugin
+/// may offer a tool that reads and one that changes.
+public enum ToolEffect: String, Sendable, Hashable, Codable, CaseIterable {
+    /// Looks at data on this Mac (files, events, notes).
+    case reads
+    /// Sends a query out of this Mac (a web search, opening a page).
+    case leavesMac
+    /// Creates or edits something on this Mac (an event, a note, a draft).
+    case changes
+    /// Sends something to another person. Always asks; chats never send mail.
+    case sends
+    /// Deletes something. Always asks, like `sends`.
+    case deletes
+
+    /// The label Settings › Tools shows beside the tool.
+    public var label: String {
+        switch self {
+        case .reads: "Reads"
+        case .leavesMac: "Leaves the Mac"
+        case .changes: "Changes"
+        case .sends: "Sends"
+        case .deletes: "Deletes"
+        }
+    }
+
+    /// Sends and deletes ask every time, in every mode that allows them.
+    public var alwaysAsks: Bool { self == .sends || self == .deletes }
+}
+
+/// A per-chat switch beside the composer's permission seat (D4). A plugin
+/// with a chip offers its tools only while that chip is on.
+public enum ToolChip: String, Sendable, Hashable, Codable, CaseIterable {
+    case web
+    case files
+}
+
+/// One tool a plugin offers: what the model sees, plus what the app needs to
+/// decide and show.
+public struct ToolSpec: Sendable, Hashable {
+    /// Name, description and argument schema, as sent to the model.
+    public var definition: ToolDefinition
+    public var effect: ToolEffect
+    /// "Search the web": Settings › Tools and the approval request.
+    public var title: String
+    /// A short note after the effect in Settings › Tools ("folders chosen in Find").
+    public var note: String?
+    /// The setting before the person picks one; nil follows the chat's mode.
+    public var defaultSetting: ToolSetting?
+
+    public init(definition: ToolDefinition, effect: ToolEffect, title: String, note: String? = nil,
+                defaultSetting: ToolSetting? = nil) {
+        self.definition = definition
+        self.effect = effect
+        self.title = title
+        self.note = note
+        self.defaultSetting = defaultSetting
+    }
+
+    public var name: String { definition.name }
+}
+
+/// What a tool row, a transcript line or an approval request shows for one
+/// call. Kept apart from running the call so an old chat renders the same.
+public enum ToolCardKind: String, Sendable, Hashable, Codable {
+    case web
+    case file
+    case event
+    case reminder
+    case note
+    case mailDraft
+    case generic
+}
+
+public struct ToolPresentation: Sendable, Hashable, Codable {
+    /// What the call does, in a few words ("Search the web").
+    public var title: String
+    /// One line about this call (the query, the page, the event's name).
+    public var summary: String
+    public var kind: ToolCardKind
+    /// A longer preview for an approval request (the note's text, the draft).
+    public var preview: String?
+
+    public init(title: String, summary: String, kind: ToolCardKind = .generic, preview: String? = nil) {
+        self.title = title
+        self.summary = summary
+        self.kind = kind
+        self.preview = preview
+    }
+}
+
+/// What a plugin knows when the chat starts an answer.
+public struct ToolSessionContext: Sendable, Hashable {
+    /// The chat, nil outside one (tests, a one-off ask).
+    public var conversation: UUID?
+    public var chips: Set<ToolChip>
+
+    public init(conversation: UUID?, chips: Set<ToolChip>) {
+        self.conversation = conversation
+        self.chips = chips
+    }
+}
+
+/// What a running call may use.
+public struct ToolRunContext: Sendable {
+    public var conversation: UUID?
+    /// What the call is doing as it goes (the answer's step list).
+    public var progress: @Sendable (ToolProgress) -> Void
+
+    public init(conversation: UUID?, progress: @escaping @Sendable (ToolProgress) -> Void = { _ in }) {
+        self.conversation = conversation
+        self.progress = progress
+    }
+}
+
+/// A set of first-party tools (harness spec 3.2): Web, Files, and later
+/// Calendar, Reminders, Notes and Mail. Not a public plugin API.
+public protocol ToolPlugin: Sendable {
+    /// Stable id ("web"); per-tool settings are keyed by tool name, not this.
+    var id: String { get }
+    /// "Web", for Settings › Tools.
+    var title: String { get }
+    /// An SF Symbol name.
+    var symbol: String { get }
+    /// The tools, in the order Settings and the model see them.
+    var tools: [ToolSpec] { get }
+    /// The chip that must be on for these tools; nil when none.
+    var chip: ToolChip? { get }
+    /// Whether the pipeline may cut long results to head and tail. False for
+    /// tools whose results are fenced (web and file text between paired
+    /// markers) and already bounded by the tool: a cut could split a fence.
+    var mayShortenResults: Bool { get }
+    /// A fresh session for one answer (sources numbered from 1), or nil when
+    /// the plugin cannot run now (Find off, web search unavailable).
+    @MainActor func makeSession(_ context: ToolSessionContext) -> (any ToolSession)?
+    /// How a call shows. Must be pure: no I/O, no clock, the same call always
+    /// gives the same presentation.
+    func presentation(of call: ToolCall) -> ToolPresentation
+}
+
+extension ToolPlugin {
+    public var chip: ToolChip? { nil }
+    public var mayShortenResults: Bool { true }
+
+    public func presentation(of call: ToolCall) -> ToolPresentation {
+        let title = tools.first { $0.name == call.name }?.title ?? call.name
+        return ToolPresentation(title: title, summary: ToolPresentation.argumentSummary(call.arguments))
+    }
+}
+
+/// One answer's use of a plugin. Runs calls off the main actor.
+public protocol ToolSession: Sendable {
+    /// Instructions for the system turn, if the tools need any.
+    func systemPrompt(now: Date) -> String?
+    /// Runs one call. Never throws: failures become a tool message the model
+    /// can read and a `.failed` step. For reads and web calls, cancelling the
+    /// task asks the call to stop and return what it has; a change, send or
+    /// delete is never cancelled by the pipeline and should finish what it
+    /// started.
+    func run(_ call: ToolCall, context: ToolRunContext) async -> ToolOutcome
+}
+
+extension ToolPresentation {
+    /// The string arguments of a call in key order, for a generic summary.
+    static func argumentSummary(_ arguments: ToolJSON) -> String {
+        guard case .object(let object) = arguments else { return "" }
+        return object.keys.sorted().compactMap { key -> String? in
+            guard case .string(let value)? = object[key] else { return nil }
+            return value
+        }.joined(separator: " · ")
+    }
+}

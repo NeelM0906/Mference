@@ -7,7 +7,14 @@ import Synchronization
 /// reply language) in the same system turn; an evaluation that reproduces
 /// what the app sends needs both.
 public struct WebAnswersSpec: Sendable {
+    /// What the chat's current runner loads. It drops earlier answers' tool
+    /// results and numbers each answer's sources from 1, as v5 says.
     public static let currentVersion = 5
+    /// The prompt for chats that keep earlier tool results and number their
+    /// sources once per chat (`ToolAnswer`, through the tool pipeline). The
+    /// pipeline runner loads this; `currentVersion` moves to it when that
+    /// runner replaces the current one.
+    public static let chatWideVersion = 6
 
     public let version: Int
     public let systemPromptTemplate: String
