@@ -233,20 +233,19 @@ public struct ToolPipeline: Sendable {
         // A change, send or delete was waited for: what it returned is what
         // happened, so it is reported as run even if a stop came meanwhile.
         if !abandons, let raw {
-            return await done(.ran, answer.numbered(raw, from: known.plugin.id))
+            return await done(.ran, answer.numbered(raw))
         }
         switch ending {
         case .finished:
-            return await done(.ran, answer.numbered(raw ?? Self.failure("\(spec.title) returned nothing."),
-                                                    from: known.plugin.id))
+            return await done(.ran, answer.numbered(raw ?? Self.failure("\(spec.title) returned nothing.")))
         case .timedOut:
             let seconds = max(1, Int(((limits.callTimeout ?? .zero) / .seconds(1)).rounded(.up)))
-            let outcome = raw.map { answer.numbered($0, from: known.plugin.id) }
+            let outcome = raw.map { answer.numbered($0) }
                 ?? Self.failure("\(spec.title) took longer than \(seconds) \(seconds == 1 ? "second" : "seconds") "
                     + "and was stopped. Answer without it, or try something simpler.")
             return await done(.timedOut, outcome)
         case .cancelled:
-            return await done(.cancelled, raw.map { answer.numbered($0, from: known.plugin.id) }
+            return await done(.cancelled, raw.map { answer.numbered($0) }
                               ?? ToolOutcome(content: "Stopped before \(spec.title.lowercasedFirst) finished."))
         }
     }

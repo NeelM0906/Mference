@@ -7,7 +7,7 @@ import Synchronization
 /// reply language) in the same system turn; an evaluation that reproduces
 /// what the app sends needs both.
 public struct WebAnswersSpec: Sendable {
-    public static let currentVersion = 5
+    public static let currentVersion = 6
 
     public let version: Int
     public let systemPromptTemplate: String

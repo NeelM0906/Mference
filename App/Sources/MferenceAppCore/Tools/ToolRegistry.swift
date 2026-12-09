@@ -10,13 +10,18 @@ public struct ToolRequest: Sendable, Hashable {
     /// The person's per-tool choices by tool name; a tool missing here uses
     /// its `ToolSpec.defaultSetting`.
     public var settings: [String: ToolSetting]
+    /// The sources earlier answers in this chat cited, oldest first, with
+    /// their numbers. A chat numbers its sources once: a page found again
+    /// keeps its number, and a new one gets the next unused number.
+    public var sources: [ChatCitation]
 
     public init(conversation: UUID?, mode: ToolPermissionMode = .default, chips: Set<ToolChip> = [],
-                settings: [String: ToolSetting] = [:]) {
+                settings: [String: ToolSetting] = [:], sources: [ChatCitation] = []) {
         self.conversation = conversation
         self.mode = mode
         self.chips = chips
         self.settings = settings
+        self.sources = sources
     }
 
     public var webEnabled: Bool { chips.contains(.web) }
@@ -147,7 +152,7 @@ public final class ToolRegistration: Sendable {
 }
 
 /// The tools of one answer: what the model is offered, the plugins' sessions,
-/// and one numbering of sources across plugins.
+/// and the chat's one numbering of sources across plugins and answers.
 public final class ToolAnswer: Sendable {
     struct Part: Sendable {
         let plugin: any ToolPlugin
@@ -167,7 +172,8 @@ public final class ToolAnswer: Sendable {
     public let request: ToolRequest
     let parts: [Part]
     let known: [String: Known]
-    private let numbering = Mutex<[String: Int]>([:])
+    /// Chat numbers by source key, and the next unused number.
+    private let numbering: Mutex<(byKey: [String: Int], next: Int)>
     private let closing = Mutex<(closed: Bool, withdrawn: Set<String>)>((false, []))
     /// The mode and per-tool settings calls are decided by; they may narrow
     /// mid-answer. The offered list stays as it was built.
@@ -178,6 +184,16 @@ public final class ToolAnswer: Sendable {
         self.parts = parts
         self.known = known
         permissions = Mutex((request.mode, request.settings))
+        // Earlier answers' numbers are kept as they are. Chats from before
+        // chat-wide numbering may use one number for two pages: the latest
+        // use wins for that page, and no new source takes a used number.
+        var byKey: [String: Int] = [:]
+        var highest = 0
+        for source in request.sources where source.number > 0 {
+            byKey[Self.sourceKey(source.url)] = source.number
+            highest = max(highest, source.number)
+        }
+        numbering = Mutex((byKey, highest + 1))
     }
 
     /// Applies the person's mode or settings change to the rest of this
@@ -231,18 +247,25 @@ public final class ToolAnswer: Sendable {
         return prompts.isEmpty ? nil : prompts.joined(separator: "\n\n")
     }
 
-    /// Gives sources one sequence across plugins, as `CombinedToolbox` did: a
-    /// source keeps its number all answer, and "[n]" in the text matches.
-    /// With one plugin the numbers stay as the plugin gave them.
-    func numbered(_ outcome: ToolOutcome, from pluginID: String) -> ToolOutcome {
-        guard parts.count > 1, !outcome.citations.isEmpty else { return outcome }
+    /// Gives a tool's sources their chat numbers. Plugins number their own
+    /// sources from 1 each answer; the chat keeps one number per page for
+    /// its whole life (keyed by URL, across plugins and answers), never
+    /// reuses or rewrites one, and "[n]" in the text matches.
+    func numbered(_ outcome: ToolOutcome) -> ToolOutcome {
+        guard !outcome.citations.isEmpty else { return outcome }
         var map: [Int: Int] = [:]
         numbering.withLock { numbers in
             for citation in outcome.citations {
-                let key = "\(pluginID):\(citation.number)"
-                let global = numbers[key] ?? (numbers.count + 1)
-                numbers[key] = global
-                map[citation.number] = global
+                let key = Self.sourceKey(citation.url)
+                let number: Int
+                if let known = numbers.byKey[key] {
+                    number = known
+                } else {
+                    number = numbers.next
+                    numbers.byKey[key] = number
+                    numbers.next += 1
+                }
+                map[citation.number] = number
             }
         }
         var outcome = outcome
@@ -253,5 +276,17 @@ public final class ToolAnswer: Sendable {
         }
         outcome.content = CombinedToolbox.renumber(outcome.content, map: map)
         return outcome
+    }
+
+    /// One key per page: scheme and host lowercased, no fragment, no
+    /// trailing "/" on an empty path; a file by its standardized path.
+    static func sourceKey(_ url: URL) -> String {
+        if url.isFileURL { return "file://" + url.standardizedFileURL.path(percentEncoded: false) }
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url.absoluteString }
+        parts.scheme = parts.scheme?.lowercased()
+        parts.host = parts.host?.lowercased()
+        parts.fragment = nil
+        if parts.path == "/" { parts.path = "" }
+        return parts.string ?? url.absoluteString
     }
 }

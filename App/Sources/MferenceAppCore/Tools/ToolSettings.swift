@@ -59,9 +59,11 @@ public final class ToolSettings {
     }
 
     /// What one answer in `conversation` asks the registry for.
-    public func request(conversation: UUID?, chips: Set<ToolChip>) -> ToolRequest {
+    /// `sources`: what earlier answers in the chat cited, oldest first, so
+    /// the chat's source numbers carry on.
+    public func request(conversation: UUID?, chips: Set<ToolChip>, sources: [ChatCitation] = []) -> ToolRequest {
         ToolRequest(conversation: conversation, mode: conversation.map(mode(for:)) ?? defaultMode, chips: chips,
-                    settings: toolSettings)
+                    settings: toolSettings, sources: sources)
     }
 
     private func saveChatModes() {

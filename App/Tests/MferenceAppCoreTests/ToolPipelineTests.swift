@@ -56,11 +56,12 @@ final class EventLog: Sendable {
     ])
 
     func answer(_ plugins: [any ToolPlugin], mode: ToolPermissionMode = .askFirst, chips: Set<ToolChip> = [],
-                settings: [String: ToolSetting] = [:], conversation: UUID? = UUID()) throws -> ToolAnswer {
+                settings: [String: ToolSetting] = [:], conversation: UUID? = UUID(),
+                sources: [ChatCitation] = []) throws -> ToolAnswer {
         let registry = ToolRegistry()
         for plugin in plugins { _ = try registry.register(plugin) }
         return try #require(registry.makeAnswer(for: ToolRequest(conversation: conversation, mode: mode, chips: chips,
-                                                                 settings: settings)))
+                                                                 settings: settings, sources: sources)))
     }
 
     @Test func readsRunAndAreRecorded() async throws {
@@ -305,9 +306,75 @@ final class EventLog: Sendable {
         let file = await pipeline.run(toolCall("search_files"), in: both).outcome
         #expect(file.citations.map(\.number) == [3])
         #expect(file.content == "[3] Lease.pdf")
-        // One plugin keeps its own numbers.
+        // A new chat with one plugin starts at 1.
         let alone = try answer([files], chips: [.files])
         #expect(await pipeline.run(toolCall("search_files"), in: alone).outcome.content == "[1] Lease.pdf")
+    }
+
+    nonisolated static func source(_ number: Int, _ url: String) -> ChatCitation {
+        ChatCitation(number: number, url: URL(string: url)!, title: url)
+    }
+
+    nonisolated static func web(_ results: [(Int, String)]) -> FakeToolPlugin {
+        var web = FakeToolPlugin(id: "web", tools: [FakeToolPlugin.spec("web_search", .leavesMac)], chip: .web)
+        web.handler = { _ in
+            ToolOutcome(content: results.map { "[\($0.0)] \($0.1)" }.joined(separator: "\n"),
+                        citations: results.map { source($0.0, $0.1) })
+        }
+        return web
+    }
+
+    @Test func aLaterAnswerContinuesTheChatsNumbers() async throws {
+        let earlier = [Self.source(1, "https://a.example/x"), Self.source(2, "https://b.example/")]
+        let answer = try answer([Self.web([(1, "https://c.example/"), (2, "https://d.example/")])],
+                                chips: [.web], sources: earlier)
+        let outcome = await ToolPipeline().run(toolCall("web_search"), in: answer).outcome
+        #expect(outcome.citations.map(\.number) == [3, 4])
+        #expect(outcome.content == "[3] https://c.example/\n[4] https://d.example/")
+        #expect(earlier.map(\.number) == [1, 2], "earlier answers' sources are not rewritten")
+    }
+
+    @Test func aPageFoundAgainKeepsItsNumber() async throws {
+        let earlier = [Self.source(1, "https://a.example/x"), Self.source(2, "https://b.example/")]
+        // The same pages, spelled differently (case, fragment, trailing slash).
+        let answer = try answer([Self.web([(1, "https://new.example/"), (2, "HTTPS://B.Example"),
+                                           (3, "https://A.example/x#part")])],
+                                chips: [.web], sources: earlier)
+        let outcome = await ToolPipeline().run(toolCall("web_search"), in: answer).outcome
+        #expect(outcome.citations.map(\.number) == [3, 2, 1])
+        #expect(outcome.content == "[3] https://new.example/\n[2] HTTPS://B.Example\n[1] https://A.example/x#part")
+    }
+
+    @Test func oneURLFromTwoPluginsGetsOneNumber() async throws {
+        var files = FakeToolPlugin(id: "files", tools: [FakeToolPlugin.spec("search_files", .reads)], chip: .files)
+        files.handler = { _ in
+            ToolOutcome(content: "[1] same", citations: [Self.source(1, "https://shared.example/page")])
+        }
+        let answer = try answer([Self.web([(1, "https://shared.example/page"), (2, "https://other.example/")]), files],
+                                chips: [.web, .files])
+        let pipeline = ToolPipeline()
+        #expect(await pipeline.run(toolCall("web_search"), in: answer).outcome.citations.map(\.number) == [1, 2])
+        let file = await pipeline.run(toolCall("search_files"), in: answer).outcome
+        #expect(file.citations.map(\.number) == [1])
+        #expect(file.content == "[1] same")
+    }
+
+    @Test func numbersAreNeverReusedEvenFromOlderChats() async throws {
+        // Before chat-wide numbering every answer started at [1], so one
+        // number can name two pages. New sources start above every used one.
+        let earlier = [Self.source(1, "https://a.example/"), Self.source(1, "https://b.example/"),
+                       Self.source(5, "https://c.example/")]
+        let answer = try answer([Self.web([(1, "https://b.example/"), (2, "https://new.example/")])],
+                                chips: [.web], sources: earlier)
+        let outcome = await ToolPipeline().run(toolCall("web_search"), in: answer).outcome
+        #expect(outcome.citations.map(\.number) == [1, 6])
+    }
+
+    @Test func filesAreKeyedByTheirPath() {
+        #expect(ToolAnswer.sourceKey(URL(filePath: "/tmp/a/../a/Lease.pdf"))
+                == ToolAnswer.sourceKey(URL(filePath: "/tmp/a/Lease.pdf")))
+        #expect(ToolAnswer.sourceKey(URL(string: "https://x.example/A")!)
+                != ToolAnswer.sourceKey(URL(string: "https://x.example/a")!), "paths keep their case")
     }
 
     @Test func aToolThatCannotRunIsRefusedBeforeAnyQuestion() async throws {

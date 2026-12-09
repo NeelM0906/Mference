@@ -374,6 +374,11 @@ extension WebToolboxTests {
                 == "First.\nParis is big.")
         // Line endings are kept as written.
         #expect(CitationMarkers.removingUnknown("Line [1].\r\nNext.", valid: []) == "Line.\r\nNext.")
+        // A long chat numbers past 99; four digits stay a year.
+        #expect(CitationMarkers.removingUnknown("Old [100] and [999], gone [123].", valid: [100, 999])
+                == "Old [100] and [999], gone.")
+        #expect(CitationMarkers.removingUnknown("In [2024] it rose.", valid: []) == "In [2024] it rose.")
+        #expect(CitationMarkers.segments("See [120].", valid: [120]) == [.text("See "), .citation(120), .text(".")])
         let kept = "Use a[1] or `b[2]` or [link](https://a.example) [x]."
         #expect(CitationMarkers.removingUnknown(kept, valid: []) == kept)
         let fenced = "Code:\n```\nlet v = [1]\n```\nDone [1]."
