@@ -875,8 +875,10 @@ public final class ChatViewModel {
     }
 
     /// Brings back a chat's set-aside queue when no other chat's is showing.
+    /// A chat whose answer still holds steered messages keeps the queue.
     private func unparkQueue(of id: UUID) {
-        guard queuedMessages.isEmpty || queueConversationID == id,
+        let free = queueConversationID == nil && queuedMessages.isEmpty && steeredMessages.isEmpty
+        guard free || queueConversationID == id,
               let parked = parkedQueues.removeValue(forKey: id) else { return }
         queuedMessages = parked + queuedMessages
         queueConversationID = id
@@ -1324,6 +1326,8 @@ public final class ChatViewModel {
         if !stopped, errorMessage == nil, conversationID == queueConversationID, !queuedMessages.isEmpty {
             sendQueued(queuedMessages.removeFirst(), to: conversationID)
         }
+        // The chat on screen gets its set-aside queue back once the queue is free.
+        if let selectedID { unparkQueue(of: selectedID) }
     }
 
     // MARK: Batching

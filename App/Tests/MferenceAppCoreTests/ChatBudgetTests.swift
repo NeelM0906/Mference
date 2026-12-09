@@ -563,6 +563,45 @@ import Testing
         #expect(chat.queuedMessages.map(\.text) == ["Left in A"])
         #expect(chat.queueConversationID == chatA)
     }
+
+    /// A message steered into chat B's answer stays B's when the person
+    /// opens chat A meanwhile: it is sent in B, and A's stopped queue is
+    /// back once B's answer is done.
+    @Test func aSteeredMessageStaysWithItsChatWhenAnotherOpens() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "A long answer", delay: .milliseconds(50)),
+            .init(content: "B answer.", delay: .milliseconds(200)),
+            .init(content: "B again."),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service)
+        chat.draft = "In A"
+        chat.send()
+        let chatA = try #require(chat.selectedID)
+        chat.draft = "Left in A"
+        chat.send()
+        chat.stop()
+        await chat.waitUntilIdle()
+
+        chat.newChat()
+        chat.draft = "In B"
+        chat.send()
+        let chatB = try #require(chat.selectedID)
+        chat.draft = "Steer in B"
+        chat.send()
+        chat.steer(try #require(chat.queuedMessages.first).id)
+        chat.select(chatA)
+        #expect(chat.queuedMessages.isEmpty, "B's answer still owns the queue")
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 3)
+        let sentInB = service.requests[2].turns.compactMap(\.content)
+        #expect(sentInB.contains("Steer in B"))
+        #expect(!service.requests.flatMap(\.turns).contains { $0.content == "Left in A" })
+        #expect(chat.selectedID == chatA)
+        #expect(chat.queuedMessages.map(\.text) == ["Left in A"])
+        #expect(chat.queueConversationID == chatA)
+        #expect(chatB != chatA)
+    }
 }
 
 /// `web_search` with a schema: `query` is a required string.

@@ -69,6 +69,11 @@ import Testing
             try await ChatPipelineTests.waitUntil { chat.toolApprovals.current(for: chat.selectedID) != nil }
             let request = try #require(chat.toolApprovals.current(for: chat.selectedID))
             asked.append(request.toolName)
+            if asked.count == 1 {
+                // Nothing changes before the person answers.
+                #expect(apple.calendar.todos.isEmpty && !apple.mail.composer.isOpen)
+                #expect(try services.notes.notes(in: .all).isEmpty)
+            }
             #expect(chat.toolApprovals.answer(request.id, with: .approveOnce))
         }
         await chat.waitUntilIdle()
