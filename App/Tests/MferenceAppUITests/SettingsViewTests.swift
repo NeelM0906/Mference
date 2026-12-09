@@ -40,6 +40,8 @@ import Testing
     @Test func chatAndToolsStayHiddenUntilWired() {
         #expect(SettingsView().visiblePanes
                 == [.models, .find, .memory, .privacy, .connections, .speech, .shortcuts, .updates, .iPhone])
+        // Wiring passes the tools model, and both panes show.
+        #expect(SettingsView(tools: HarnessPreviewTools()).visiblePanes == SettingsView.Pane.allCases)
     }
 
     @Test func memoryAddEditDelete() throws {

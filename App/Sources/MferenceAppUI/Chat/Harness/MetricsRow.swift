@@ -1,0 +1,329 @@
+import MferenceDesign
+import SwiftUI
+
+/// The quiet readings under the composer (board 4): speed, prompt-cache reuse
+/// and a context ring, each opening its own panel. Compact by default,
+/// Detailed or Off in Settings › Chat (owner decision D3).
+struct MetricsRow: View {
+    let source: any ChatMetricsSource
+    var style: MetricsRowStyle = MetricsRowStyle.defaultStyle
+    /// Which panel starts open (snapshots).
+    var openPanel: Panel?
+    @State private var open: Panel?
+
+    enum Panel: Hashable { case speed, cache, context }
+
+    init(source: any ChatMetricsSource, style: MetricsRowStyle = MetricsRowStyle.defaultStyle, openPanel: Panel? = nil) {
+        self.source = source
+        self.style = style
+        self.openPanel = openPanel
+        _open = State(initialValue: openPanel)
+    }
+
+    var body: some View {
+        let metrics = source.metrics
+        if style != .off, metrics.speed != nil || metrics.cache != nil || metrics.context != nil {
+            HStack(spacing: MFSpacing.xs) {
+                Spacer(minLength: 0)
+                if let speed = metrics.speed {
+                    pill(.speed, systemImage: "gauge.with.dots.needle.33percent",
+                         text: MetricsFormat.speedPill(speed, style: style),
+                         label: "Speed, \(MetricsFormat.speedPill(speed, style: .detailed))") {
+                        SpeedPanel(speed: speed)
+                    }
+                }
+                if let cache = metrics.cache {
+                    pill(.cache, systemImage: "cylinder.split.1x2",
+                         text: MetricsFormat.cachePill(cache, style: style),
+                         label: "Prompt cache, \(MetricsFormat.cachePill(cache, style: .detailed))") {
+                        CachePanel(cache: cache)
+                    }
+                }
+                if let context = metrics.context {
+                    contextPill(context)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Chat metrics")
+        }
+    }
+
+    private func pill<Content: View>(_ panel: Panel, systemImage: String, text: String, label: String,
+                                     @ViewBuilder content: @escaping () -> Content) -> some View {
+        Button {
+            open = open == panel ? nil : panel
+        } label: {
+            HStack(spacing: MFSpacing.xs + 1) {
+                Image(systemName: systemImage)
+                    .font(MFFont.caption)
+                    .accessibilityHidden(true)
+                Text(text)
+                    .font(MFFont.caption.monospacedDigit())
+            }
+            .foregroundStyle(MFColor.tertiary)
+            .padding(.horizontal, MFSpacing.s)
+            .frame(height: HarnessMetrics.metricHeight)
+            .background(open == panel ? MFColor.fill : .clear, in: RoundedRectangle(cornerRadius: MFRadius.s))
+            .contentShape(RoundedRectangle(cornerRadius: MFRadius.s))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityHint("Shows the details")
+        .popover(isPresented: binding(panel), arrowEdge: .top) {
+            content()
+                .frame(width: HarnessMetrics.metricPanelWidth)
+                .padding(.horizontal, MFSpacing.l)
+                .padding(.vertical, MFSpacing.comfortable)
+        }
+    }
+
+    private func contextPill(_ context: ChatMetricsSnapshot.Context) -> some View {
+        Button {
+            open = open == .context ? nil : .context
+        } label: {
+            HStack(spacing: MFSpacing.xs + 1) {
+                ContextRing(fraction: context.usedFraction)
+                    .frame(width: HarnessMetrics.metricIcon, height: HarnessMetrics.metricIcon)
+                Text(MetricsFormat.percent(context.usedFraction))
+                    .font(MFFont.caption.monospacedDigit())
+            }
+            .foregroundStyle(MFColor.tertiary)
+            .padding(.horizontal, MFSpacing.s)
+            .frame(height: HarnessMetrics.metricHeight)
+            .background(open == .context ? MFColor.fill : .clear, in: RoundedRectangle(cornerRadius: MFRadius.s))
+            .contentShape(RoundedRectangle(cornerRadius: MFRadius.s))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(MetricsFormat.percent(context.usedFraction)) of context used")
+        .accessibilityValue(MetricsFormat.contextUsed(context) + " tokens")
+        .accessibilityHint("Shows what fills the context")
+        .popover(isPresented: binding(.context), arrowEdge: .top) {
+            ContextPanel(context: context, canSummarize: source.canSummarizeNow) {
+                open = nil
+                source.summarizeNow()
+            }
+            .frame(width: HarnessMetrics.metricPanelWidth)
+            .padding(.horizontal, MFSpacing.l)
+            .padding(.vertical, MFSpacing.comfortable)
+        }
+    }
+
+    private func binding(_ panel: Panel) -> Binding<Bool> {
+        Binding(get: { open == panel }, set: { if !$0, open == panel { open = nil } })
+    }
+}
+
+/// The ring in the context pill.
+struct ContextRing: View {
+    let fraction: Double
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(MFColor.hairline, lineWidth: HarnessMetrics.ringStroke)
+            Circle()
+                .trim(from: 0, to: min(1, max(0, fraction)))
+                .stroke(MFColor.secondary, style: StrokeStyle(lineWidth: HarnessMetrics.ringStroke, lineCap: .butt))
+                .rotationEffect(.degrees(-90))
+        }
+        .padding(HarnessMetrics.ringStroke / 2)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Panels
+
+/// A two-column list of readings (`dl` on the board).
+private struct ReadingList: View {
+    let rows: [(String, String)]
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: MFSpacing.m, verticalSpacing: MFSpacing.s) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                GridRow {
+                    Text(row.0).foregroundStyle(MFColor.secondary)
+                    Text(row.1)
+                        .foregroundStyle(MFColor.ink)
+                        .monospacedDigit()
+                        .gridColumnAlignment(.trailing)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .font(MFFont.preview)
+    }
+}
+
+private struct PanelHeader: View {
+    let systemImage: String
+    let title: String
+    let detail: String?
+
+    var body: some View {
+        HStack(spacing: MFSpacing.snug) {
+            Image(systemName: systemImage).accessibilityHidden(true)
+            Text(title).font(MFFont.calloutSemibold)
+            Spacer(minLength: MFSpacing.s)
+            if let detail {
+                Text(detail).font(MFFont.caption).foregroundStyle(MFColor.tertiary)
+            }
+        }
+        .foregroundStyle(MFColor.ink)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct PanelDivider: View {
+    var body: some View {
+        Rectangle().fill(MFColor.hairlineFaint).frame(height: ChatMetrics.hairlineWidth)
+    }
+}
+
+private struct PanelSubhead: View {
+    let title: String
+
+    var body: some View {
+        Text(title.uppercased())
+            .font(MFFont.sectionHeader)
+            .tracking(MFFont.sectionHeaderTracking)
+            .foregroundStyle(MFColor.tertiary)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+struct SpeedPanel: View {
+    let speed: ChatMetricsSnapshot.Speed
+
+    static func rows(_ speed: ChatMetricsSnapshot.Speed) -> [(String, String)] {
+        var rows: [(String, String)] = []
+        if let value = speed.firstTokenLast { rows.append(("First word, last message", MetricsFormat.duration(value))) }
+        if let value = speed.firstTokenAverage { rows.append(("First word, average", MetricsFormat.duration(value))) }
+        if let value = speed.readingTokensPerSecond { rows.append(("Reading the prompt", MetricsFormat.tokensPerSecond(value))) }
+        rows.append(("Writing the answer", MetricsFormat.tokensPerSecond(speed.writingTokensPerSecond)))
+        if let value = speed.modelTime { rows.append(("Model time", MetricsFormat.duration(value))) }
+        if let value = speed.toolTime { rows.append(("Tool time", MetricsFormat.duration(value))) }
+        // Only models with draft decoding report this.
+        if let value = speed.draftAcceptance { rows.append(("Draft tokens accepted", MetricsFormat.percent(value))) }
+        return rows
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MFSpacing.compact) {
+            PanelHeader(systemImage: "gauge.with.dots.needle.33percent", title: "Speed",
+                        detail: "\(MetricsFormat.plural(speed.turns, "turn")) · \(MetricsFormat.plural(speed.steps, "step"))")
+            PanelDivider()
+            ReadingList(rows: Self.rows(speed))
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Speed")
+    }
+}
+
+struct CachePanel: View {
+    let cache: ChatMetricsSnapshot.Cache
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MFSpacing.compact) {
+            PanelHeader(systemImage: "cylinder.split.1x2", title: "Prompt cache",
+                        detail: "\(MetricsFormat.percent(cache.reusedFraction)) reused")
+            PanelDivider()
+            PanelSubhead(title: "Last message")
+            ReadingList(rows: [
+                ("Prompt", MetricsFormat.count(cache.lastPrompt)),
+                ("Reused from cache", MetricsFormat.count(cache.lastReused)),
+                ("Read new", MetricsFormat.count(cache.lastReadNew)),
+                ("Written", MetricsFormat.count(cache.lastWritten)),
+            ])
+            PanelSubhead(title: "Whole chat")
+            ReadingList(rows: [
+                ("Read", MetricsFormat.compactCount(cache.chatRead)),
+                ("Reused", MetricsFormat.compactCount(cache.chatReused)),
+            ])
+            Text("Reused tokens are not read again, so later messages start faster.")
+                .font(MFFont.caption)
+                .foregroundStyle(MFColor.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Prompt cache")
+    }
+}
+
+struct ContextPanel: View {
+    let context: ChatMetricsSnapshot.Context
+    let canSummarize: Bool
+    let summarize: () -> Void
+
+    /// The bar's parts, in order, with their tokens.
+    static func parts(_ context: ChatMetricsSnapshot.Context) -> [(title: String, tokens: Int, color: Color)] {
+        [("Instructions", context.instructions, MFColor.accentStrong),
+         ("Tools", context.tools, MFColor.accent),
+         ("Conversation", context.conversation, MFColor.accent.opacity(0.45)),
+         ("Summaries", context.summaries, MFColor.preview)]
+    }
+
+    var body: some View {
+        let parts = Self.parts(context)
+        VStack(alignment: .leading, spacing: MFSpacing.m) {
+            HStack(alignment: .firstTextBaseline, spacing: MFSpacing.snug) {
+                Text(MetricsFormat.percent(context.usedFraction)).font(MFFont.calloutSemibold)
+                Text("of context used").font(MFFont.callout).foregroundStyle(MFColor.secondary)
+                Spacer(minLength: MFSpacing.s)
+                Text(MetricsFormat.contextUsed(context))
+                    .font(MFFont.caption.monospacedDigit())
+                    .foregroundStyle(MFColor.tertiary)
+            }
+            .foregroundStyle(MFColor.ink)
+            .accessibilityElement(children: .combine)
+            GeometryReader { proxy in
+                HStack(spacing: 1) {
+                    ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                        if part.tokens > 0, context.window > 0 {
+                            Rectangle()
+                                .fill(part.color)
+                                .frame(width: proxy.size.width * Double(part.tokens) / Double(context.window))
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(height: HarnessMetrics.contextBarHeight)
+            .background(MFColor.fillSubtle)
+            .clipShape(RoundedRectangle(cornerRadius: HarnessMetrics.contextBarHeight / 2))
+            .accessibilityHidden(true)
+            Grid(alignment: .leading, horizontalSpacing: MFSpacing.m, verticalSpacing: MFSpacing.s - 1) {
+                ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                    GridRow {
+                        HStack(spacing: MFSpacing.snug) {
+                            RoundedRectangle(cornerRadius: MFSpacing.xxs)
+                                .fill(part.color)
+                                .frame(width: HarnessMetrics.swatch, height: HarnessMetrics.swatch)
+                            Text(part.title).foregroundStyle(MFColor.secondary)
+                        }
+                        Text(MetricsFormat.estimate(MetricsFormat.compactCount(part.tokens), context.isEstimate))
+                            .foregroundStyle(MFColor.ink)
+                            .monospacedDigit()
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .font(MFFont.preview)
+            PanelDivider()
+            HStack(spacing: MFSpacing.compact) {
+                Text("Older messages are summarized at \(MetricsFormat.percent(context.summarizeAt)). The full chat stays here.")
+                    .font(MFFont.caption)
+                    .foregroundStyle(MFColor.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button("Summarize now", action: summarize)
+                    .buttonStyle(.mfSecondary)
+                    .disabled(!canSummarize)
+                    .accessibilityHint("Replaces the oldest messages the model reads with one summary")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Context")
+    }
+}

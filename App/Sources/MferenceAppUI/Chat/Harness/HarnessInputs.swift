@@ -1,0 +1,849 @@
+import Foundation
+import MferenceAppCore
+
+// View-facing inputs for composer v2 and the long-chat rows (harness adoption
+// spec, sections 3.3 and 5). The views read only these protocols and values;
+// the chat runtime (team R) and the tool registry (team T) fill them through
+// `Adapters/` once their work lands. Until then `HarnessPreview` drives them.
+// Everything here is pure: no I/O, no clock, so it is tested model-free.
+
+// MARK: - Permission seat
+
+/// What the chat's tools may do without asking, per chat (owner decision D2).
+public enum ComposerPermissionMode: String, Sendable, Hashable, CaseIterable, Identifiable {
+    case readOnly
+    case askFirst
+    case allowChanges
+
+    /// New chats start here unless Settings › Tools says otherwise (D2).
+    public static let defaultMode: ComposerPermissionMode = .askFirst
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .readOnly: "Read only"
+        case .askFirst: "Ask first"
+        case .allowChanges: "Allow changes"
+        }
+    }
+
+    /// The one line under the mode in the seat's menu.
+    public var summary: String {
+        switch self {
+        case .readOnly: "Tools can look, never change or send"
+        case .askFirst: "Asks before each change"
+        case .allowChanges: "Changes on this Mac run; sending still asks"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .readOnly: "eye"
+        case .askFirst: "hand.raised"
+        case .allowChanges: "checkmark.shield"
+        }
+    }
+
+    /// Whether choosing this mode asks for a confirmation first.
+    public var needsConfirmation: Bool { self == .allowChanges }
+
+    /// The confirmation shown the first time Allow changes is picked in a chat.
+    public static let confirmationTitle = "Allow changes in this chat?"
+    public static let confirmationMessage =
+        "Mference will add events, reminders, notes and mail drafts without asking. Sending and deleting still ask every time."
+}
+
+/// The permission seat's state for one chat.
+public protocol PermissionSeatModel: AnyObject, Observable {
+    var permissionMode: ComposerPermissionMode { get }
+    /// Whether this chat has already confirmed Allow changes once.
+    var hasConfirmedAllowChanges: Bool { get }
+    /// Sets the mode. The seat confirms Allow changes before calling this.
+    func setPermissionMode(_ mode: ComposerPermissionMode)
+}
+
+/// What picking a mode in the seat does: set it at once, or confirm first.
+public enum PermissionSeatPick: Equatable, Sendable {
+    case apply(ComposerPermissionMode)
+    case confirm(ComposerPermissionMode)
+    case nothing
+
+    /// Allow changes asks only the first time in a chat; the current mode
+    /// picked again changes nothing.
+    public static func resolve(_ mode: ComposerPermissionMode, current: ComposerPermissionMode,
+                               confirmedBefore: Bool) -> PermissionSeatPick {
+        if mode == current { return .nothing }
+        if mode.needsConfirmation && !confirmedBefore { return .confirm(mode) }
+        return .apply(mode)
+    }
+}
+
+// MARK: - Model seat
+
+/// The small fact on the right of a model row.
+public enum ModelSeatFact: Sendable, Hashable {
+    case loaded
+    case onThisMac
+    case loading
+    case unloading
+    /// Not installed: the row offers the model library.
+    case download
+    /// Present but cannot run; the text says why ("Turned off").
+    case unavailable(String)
+
+    public var title: String {
+        switch self {
+        case .loaded: "Loaded"
+        case .onThisMac: "On this Mac"
+        case .loading: "Loading"
+        case .unloading: "Unloading"
+        case .download: "Download"
+        case .unavailable(let status): status
+        }
+    }
+
+    /// Whether picking the row switches the chat to it.
+    public var isPickable: Bool {
+        switch self {
+        case .loaded, .onThisMac, .unloading: true
+        case .loading, .download, .unavailable: false
+        }
+    }
+
+    /// Today's picker states, as the seat names them.
+    public init(_ availability: ModelAvailability) {
+        switch availability {
+        case .loaded: self = .loaded
+        case .ready: self = .onThisMac
+        case .loading: self = .loading
+        case .unloading: self = .unloading
+        case .notInstalled: self = .download
+        }
+    }
+}
+
+/// The thinking setting a model reads (owner decision D5: only for models
+/// whose template reads it).
+public enum ThinkingLevel: String, Sendable, Hashable, CaseIterable, Identifiable {
+    case off, on, low, medium, high
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .off: "Off"
+        case .on: "On"
+        case .low: "Low"
+        case .medium: "Medium"
+        case .high: "High"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .off: "Answers right away"
+        case .on: "Thinks first: better on hard questions, slower to start"
+        case .low: "Thinks briefly"
+        case .medium: "Thinks a while on hard questions"
+        case .high: "Thinks longest: best on the hardest questions"
+        }
+    }
+
+    /// Off / On for a switch, Low / Medium / High for effort levels.
+    public static let switchChoices: [ThinkingLevel] = [.off, .on]
+    public static let effortChoices: [ThinkingLevel] = [.low, .medium, .high]
+}
+
+/// The model seat's state for one chat.
+public protocol ModelSeatModel: AnyObject, Observable {
+    var currentModel: AppModel { get }
+    /// Every model the seat lists, in no particular order (grouping sorts).
+    var offeredModels: [AppModel] { get }
+    func fact(for model: AppModel) -> ModelSeatFact
+    /// The current model's choices; empty hides the Thinking row (D5).
+    var thinkingChoices: [ThinkingLevel] { get }
+    var thinking: ThinkingLevel { get }
+    /// Switches the chat's model; today's behavior unloads the current one first.
+    func selectModel(_ model: AppModel)
+    /// Applies from the next message; a running answer keeps its setting.
+    func setThinking(_ level: ThinkingLevel)
+}
+
+/// The model seat menu's search and grouping.
+public enum ModelSeatList {
+    /// The search field shows once there are more than four models.
+    public static let searchThreshold = 4
+
+    public static func showsSearch(modelCount: Int) -> Bool { modelCount > searchThreshold }
+
+    /// Groups as today's picker (`ModelPickerGrouping`), filtered by `query`
+    /// on the model's name, case and accents ignored. Empty groups drop.
+    public static func sections(for models: [AppModel], grouping: ModelPickerGrouping,
+                                query: String) -> [ModelPickerGrouping.Section] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matching = needle.isEmpty ? models : models.filter {
+            $0.name.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                || $0.shortName.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+        return grouping.sections(for: matching)
+    }
+
+    /// The rows in keyboard order.
+    public static func rows(_ sections: [ModelPickerGrouping.Section]) -> [AppModel] {
+        sections.flatMap(\.models)
+    }
+
+    /// The trigger's text: "Qwen 4" and, when thinking is on, "Thinking".
+    public static func triggerDetail(thinking: ThinkingLevel, choices: [ThinkingLevel]) -> String? {
+        guard !choices.isEmpty, thinking != .off else { return nil }
+        return thinking == .on ? "Thinking" : "Thinking \(thinking.title.lowercased())"
+    }
+}
+
+/// Keyboard movement in the model seat: arrows move, Return or Tab picks,
+/// Escape goes back a level, then closes.
+public struct ModelSeatNavigation: Equatable, Sendable {
+    public enum Pane: Equatable, Sendable { case root, models, thinking }
+    public enum Key: Equatable, Sendable { case up, down, pick, back }
+    public enum Outcome: Equatable, Sendable {
+        case none
+        case open(Pane)
+        case pickModel(Int)
+        case pickThinking(Int)
+        case close
+    }
+
+    public var pane: Pane = .root
+    /// The highlighted row in the current pane.
+    public var highlight = 0
+
+    public init(pane: Pane = .root, highlight: Int = 0) {
+        self.pane = pane
+        self.highlight = highlight
+    }
+
+    /// Root rows: Model, then Thinking when the model reads it.
+    public static func rootRows(showsThinking: Bool) -> [Pane] {
+        showsThinking ? [.models, .thinking] : [.models]
+    }
+
+    /// Handles `key`; `rowCount` is the current pane's row count.
+    public mutating func handle(_ key: Key, rowCount: Int, showsThinking: Bool) -> Outcome {
+        switch key {
+        case .up:
+            guard rowCount > 0 else { return .none }
+            highlight = max(0, min(highlight, rowCount - 1) - 1)
+            return .none
+        case .down:
+            guard rowCount > 0 else { return .none }
+            highlight = min(rowCount - 1, highlight + 1)
+            return .none
+        case .back:
+            if pane == .root { return .close }
+            let from = pane
+            pane = .root
+            highlight = from == .thinking && showsThinking ? 1 : 0
+            return .open(.root)
+        case .pick:
+            guard rowCount > 0 else { return .none }
+            let index = min(max(highlight, 0), rowCount - 1)
+            switch pane {
+            case .root:
+                let target = Self.rootRows(showsThinking: showsThinking)[min(index, showsThinking ? 1 : 0)]
+                pane = target
+                highlight = 0
+                return .open(target)
+            case .models: return .pickModel(index)
+            case .thinking: return .pickThinking(index)
+            }
+        }
+    }
+
+    /// Opening a pane highlights its current choice.
+    public mutating func open(_ target: Pane, highlighting index: Int = 0) {
+        pane = target
+        highlight = max(0, index)
+    }
+}
+
+// MARK: - Metrics row
+
+/// How the metrics row under the composer shows (owner decision D3).
+public enum MetricsRowStyle: String, Sendable, Hashable, CaseIterable, Identifiable {
+    case off, compact, detailed
+
+    /// `UserDefaults` key for Settings › Chat › Metrics under the composer.
+    public static let storageKey = "chatMetricsRowStyle"
+    /// Compact by default (D3).
+    public static let defaultStyle: MetricsRowStyle = .compact
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .off: "Off"
+        case .compact: "Compact"
+        case .detailed: "Detailed"
+        }
+    }
+}
+
+/// The figures behind the metrics row. Exact counts come from the engine;
+/// `isEstimate` marks counts the app worked out itself, shown with "~".
+public struct ChatMetricsSnapshot: Sendable, Hashable {
+    public struct Speed: Sendable, Hashable {
+        public var turns: Int
+        public var steps: Int
+        /// Writing the answer (decode), tokens per second.
+        public var writingTokensPerSecond: Double
+        /// Reading the prompt (prefill), tokens per second.
+        public var readingTokensPerSecond: Double?
+        public var firstTokenLast: TimeInterval?
+        public var firstTokenAverage: TimeInterval?
+        public var modelTime: TimeInterval?
+        public var toolTime: TimeInterval?
+        /// Draft tokens accepted, 0...1; nil for models without draft decoding.
+        public var draftAcceptance: Double?
+
+        public init(turns: Int, steps: Int, writingTokensPerSecond: Double, readingTokensPerSecond: Double? = nil,
+                    firstTokenLast: TimeInterval? = nil, firstTokenAverage: TimeInterval? = nil,
+                    modelTime: TimeInterval? = nil, toolTime: TimeInterval? = nil, draftAcceptance: Double? = nil) {
+            self.turns = turns
+            self.steps = steps
+            self.writingTokensPerSecond = writingTokensPerSecond
+            self.readingTokensPerSecond = readingTokensPerSecond
+            self.firstTokenLast = firstTokenLast
+            self.firstTokenAverage = firstTokenAverage
+            self.modelTime = modelTime
+            self.toolTime = toolTime
+            self.draftAcceptance = draftAcceptance
+        }
+    }
+
+    public struct Cache: Sendable, Hashable {
+        /// Last message: prompt tokens, how many came from the cache, output.
+        public var lastPrompt: Int
+        public var lastReused: Int
+        public var lastWritten: Int
+        /// Whole chat: prompt tokens read, and how many were reused.
+        public var chatRead: Int
+        public var chatReused: Int
+
+        public init(lastPrompt: Int, lastReused: Int, lastWritten: Int, chatRead: Int, chatReused: Int) {
+            self.lastPrompt = lastPrompt
+            self.lastReused = lastReused
+            self.lastWritten = lastWritten
+            self.chatRead = chatRead
+            self.chatReused = chatReused
+        }
+
+        public var lastReadNew: Int { max(0, lastPrompt - lastReused) }
+
+        /// The share of the whole chat's prompt tokens reused, 0...1.
+        public var reusedFraction: Double {
+            chatRead > 0 ? min(1, Double(chatReused) / Double(chatRead)) : 0
+        }
+    }
+
+    public struct Context: Sendable, Hashable {
+        public var window: Int
+        public var instructions: Int
+        public var tools: Int
+        public var conversation: Int
+        public var summaries: Int
+        /// Counts worked out by the app rather than the engine's tokenizer.
+        public var isEstimate: Bool
+        /// Older messages are summarized at this share of the window.
+        public var summarizeAt: Double
+
+        public init(window: Int, instructions: Int, tools: Int, conversation: Int, summaries: Int,
+                    isEstimate: Bool, summarizeAt: Double = 0.8) {
+            self.window = window
+            self.instructions = instructions
+            self.tools = tools
+            self.conversation = conversation
+            self.summaries = summaries
+            self.isEstimate = isEstimate
+            self.summarizeAt = summarizeAt
+        }
+
+        public var used: Int { instructions + tools + conversation + summaries }
+
+        public var usedFraction: Double {
+            window > 0 ? min(1, max(0, Double(used) / Double(window))) : 0
+        }
+    }
+
+    public var speed: Speed?
+    public var cache: Cache?
+    public var context: Context?
+
+    public init(speed: Speed? = nil, cache: Cache? = nil, context: Context? = nil) {
+        self.speed = speed
+        self.cache = cache
+        self.context = context
+    }
+}
+
+/// The metrics row's source for one chat (team R fills it from the engine's
+/// per-answer usage and timings, engine ask E2).
+public protocol ChatMetricsSource: AnyObject, Observable {
+    var metrics: ChatMetricsSnapshot { get }
+    /// Whether "Summarize now" can run (not while an answer runs).
+    var canSummarizeNow: Bool { get }
+    func summarizeNow()
+}
+
+/// Plain-words formatting for the metrics row and its panels.
+public enum MetricsFormat {
+    private static let locale = Locale(identifier: "en_US")
+
+    /// "41 tok/s"; under 10 keeps one decimal ("7.5 tok/s").
+    public static func tokensPerSecond(_ value: Double) -> String {
+        guard value.isFinite, value > 0 else { return "0 tok/s" }
+        return value < 10 ? "\(oneDecimal(value)) tok/s" : "\(Int(value.rounded())) tok/s"
+    }
+
+    /// "93%"; never 100% unless it is all, never 0% unless it is none.
+    public static func percent(_ fraction: Double) -> String {
+        guard fraction.isFinite else { return "0%" }
+        let clamped = min(1, max(0, fraction))
+        var value = Int((clamped * 100).rounded())
+        if value == 100 && clamped < 1 { value = 99 }
+        if value == 0 && clamped > 0 { value = 1 }
+        return "\(value)%"
+    }
+
+    /// "11.1K", "64.1K", "780", "1.2M".
+    public static func compactCount(_ count: Int) -> String {
+        let value = Double(max(0, count))
+        if value >= 1_000_000 { return "\(oneDecimal(value / 1_000_000))M" }
+        if value >= 1_000 { return "\(oneDecimal(value / 1_000))K" }
+        return "\(Int(value))"
+    }
+
+    /// "32K" for a context window (whole thousands when exact).
+    public static func window(_ tokens: Int) -> String {
+        if tokens >= 1_024, tokens % 1_024 == 0 { return "\(tokens / 1_024)K" }
+        return compactCount(tokens)
+    }
+
+    /// "10,460".
+    public static func count(_ count: Int) -> String {
+        count.formatted(.number.locale(locale))
+    }
+
+    /// "0.9 s", "18 s", "1 min 12 s".
+    public static func duration(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0 s" }
+        if seconds < 10 { return "\(oneDecimal(seconds)) s" }
+        let whole = Int(seconds.rounded())
+        if whole < 60 { return "\(whole) s" }
+        let minutes = whole / 60, rest = whole % 60
+        return rest == 0 ? "\(minutes) min" : "\(minutes) min \(rest) s"
+    }
+
+    /// "~" before an estimate.
+    public static func estimate(_ text: String, _ isEstimate: Bool) -> String {
+        isEstimate ? "~" + text : text
+    }
+
+    /// The speed pill: "41 tok/s", or "6 turns · 14 steps · 41 tok/s".
+    public static func speedPill(_ speed: ChatMetricsSnapshot.Speed, style: MetricsRowStyle) -> String {
+        let rate = tokensPerSecond(speed.writingTokensPerSecond)
+        guard style == .detailed else { return rate }
+        return "\(plural(speed.turns, "turn")) · \(plural(speed.steps, "step")) · \(rate)"
+    }
+
+    /// The cache pill: "93% reused", or "64.1K tokens · 93% reused".
+    public static func cachePill(_ cache: ChatMetricsSnapshot.Cache, style: MetricsRowStyle) -> String {
+        let reused = "\(percent(cache.reusedFraction)) reused"
+        guard style == .detailed else { return reused }
+        return "\(compactCount(cache.chatRead)) tokens · \(reused)"
+    }
+
+    /// The context panel's header figure: "~11.1K / 32K".
+    public static func contextUsed(_ context: ChatMetricsSnapshot.Context) -> String {
+        estimate("\(compactCount(context.used)) / \(window(context.window))", context.isEstimate)
+    }
+
+    public static func plural(_ count: Int, _ noun: String) -> String {
+        "\(count) \(noun)\(count == 1 ? "" : "s")"
+    }
+
+    private static func oneDecimal(_ value: Double) -> String {
+        let rounded = (value * 10).rounded() / 10
+        return rounded == rounded.rounded() ? String(Int(rounded)) : String(format: "%.1f", rounded)
+    }
+}
+
+// MARK: - Approval in the composer
+
+/// One question a tool asks before it acts (Ask first, or anything that sends).
+public struct ToolApprovalRequest: Sendable, Hashable, Identifiable {
+    public var id: UUID
+    /// "Add this event to Calendar?"
+    public var question: String
+    public var systemImage: String
+    /// What will be made: the event, the note, the draft.
+    public var previewTitle: String?
+    public var previewDetail: String?
+    /// "1 of 2" when several wait.
+    public var position: Int
+    public var total: Int
+
+    public init(id: UUID = UUID(), question: String, systemImage: String, previewTitle: String? = nil,
+                previewDetail: String? = nil, position: Int = 1, total: Int = 1) {
+        self.id = id
+        self.question = question
+        self.systemImage = systemImage
+        self.previewTitle = previewTitle
+        self.previewDetail = previewDetail
+        self.position = position
+        self.total = total
+    }
+
+    /// "1 of 2", or nil for a single question.
+    public var positionText: String? {
+        total > 1 ? "\(position) of \(total)" : nil
+    }
+}
+
+/// The person's answer. Return grants the narrowest (once); "Allow for this
+/// chat" needs its own click.
+public enum ApprovalDecision: String, Sendable, Hashable {
+    case decline
+    case allowOnce
+    case allowForChat
+}
+
+/// Waiting approvals for one chat. The model reads a decline as a tool result.
+public protocol ToolApprovalModel: AnyObject, Observable {
+    /// The question on screen now, or nil.
+    var pendingApproval: ToolApprovalRequest? { get }
+    func answer(_ request: ToolApprovalRequest, with decision: ApprovalDecision)
+}
+
+/// Lets one answer through per question, so a double click or a held Return
+/// never answers twice (the pipeline keeps its own lock as well).
+public struct ApprovalGate: Equatable, Sendable {
+    private var answered: Set<UUID> = []
+
+    public init() {}
+
+    /// True the first time for `request`, false after.
+    public mutating func admit(_ request: ToolApprovalRequest) -> Bool {
+        answered.insert(request.id).inserted
+    }
+}
+
+// MARK: - Queue while busy
+
+public struct QueuedChatMessage: Sendable, Hashable, Identifiable {
+    public var id: UUID
+    public var text: String
+
+    public init(id: UUID = UUID(), text: String) {
+        self.id = id
+        self.text = text
+    }
+}
+
+/// Messages sent while an answer runs (spec 3.1, busy chat).
+public protocol ChatQueueModel: AnyObject, Observable {
+    var isAnswering: Bool { get }
+    var queued: [QueuedChatMessage] { get }
+    /// Adds the composer's text to the queue.
+    func enqueue(_ text: String)
+    /// Takes a queued message back into the composer and out of the queue.
+    func edit(_ id: QueuedChatMessage.ID) -> String?
+    /// Injects a queued message into the running answer at its next step.
+    func steerNow(_ id: QueuedChatMessage.ID)
+    /// Injects the composer's text at once, without queueing it.
+    func steer(_ text: String)
+    func remove(_ id: QueuedChatMessage.ID)
+    /// Ends tool use and writes the answer from what it has.
+    func answerNow()
+    /// Stops the answer, keeping what was already shown.
+    func stop()
+}
+
+/// The busy composer's keys: Return queues, ⌘Return steers now, Esc Esc stops.
+public struct BusyComposerKeys: Equatable, Sendable {
+    public enum Key: Equatable, Sendable { case returnKey, commandReturn, escape }
+    public enum Action: Equatable, Sendable { case none, queue, steer, stop }
+
+    /// The second Escape must come within this long of the first.
+    public static let doubleEscapeWindow: TimeInterval = 0.6
+    public static let hint = "Return queues · ⌘Return steers now · Esc Esc stops"
+
+    private var lastEscape: TimeInterval?
+
+    public init() {}
+
+    /// `now` is any monotonic time in seconds; `hasText` is the composer's draft.
+    public mutating func handle(_ key: Key, at now: TimeInterval, hasText: Bool) -> Action {
+        switch key {
+        case .returnKey:
+            lastEscape = nil
+            return hasText ? .queue : .none
+        case .commandReturn:
+            lastEscape = nil
+            return hasText ? .steer : .none
+        case .escape:
+            if let lastEscape, now - lastEscape <= Self.doubleEscapeWindow, now >= lastEscape {
+                self.lastEscape = nil
+                return .stop
+            }
+            lastEscape = now
+            return .none
+        }
+    }
+}
+
+// MARK: - Long chat rows
+
+/// What a tool step did, for its icon and the group's title.
+public enum ToolStepKind: String, Sendable, Hashable, CaseIterable {
+    case webSearch, readPage, fileSearch, readFile
+    case readCalendar, addEvent, addReminder
+    case searchNotes, createNote
+    case searchMail, writeDraft
+    case remember, other
+
+    public var systemImage: String {
+        switch self {
+        case .webSearch, .fileSearch, .searchNotes, .searchMail: "magnifyingglass"
+        case .readPage: "doc.text"
+        case .readFile: "doc"
+        case .readCalendar, .addEvent: "calendar"
+        case .addReminder: "checklist"
+        case .createNote: "note.text"
+        case .writeDraft: "envelope"
+        case .remember: "lightbulb"
+        case .other: "wrench.and.screwdriver"
+        }
+    }
+
+    /// The row's verb: "Search", "Read page".
+    public var title: String {
+        switch self {
+        case .webSearch: "Search"
+        case .readPage: "Read page"
+        case .fileSearch: "Search files"
+        case .readFile: "Read file"
+        case .readCalendar: "Check calendar"
+        case .addEvent: "Add event"
+        case .addReminder: "Add reminder"
+        case .searchNotes: "Search notes"
+        case .createNote: "Create note"
+        case .searchMail: "Search mail"
+        case .writeDraft: "Write draft"
+        case .remember: "Remember"
+        case .other: "Tool"
+        }
+    }
+
+    /// The noun the repeat note uses: "Same search".
+    var repeatNoun: String {
+        switch self {
+        case .webSearch, .fileSearch, .searchNotes, .searchMail: "search"
+        case .readPage: "page"
+        case .readFile: "file"
+        default: "call"
+        }
+    }
+}
+
+/// How a tool step ended, as its row says it.
+public enum ToolStepOutcome: Sendable, Hashable {
+    case running
+    case waitingForYou
+    /// "8 results", "2 events", or nothing.
+    case done(String?)
+    /// The result was cut to its start and end before the model read it.
+    case shortened
+    /// The repeat guard's reminder: the nth identical call (3, 5, 8).
+    case reminded(repeatCount: Int)
+    case failed(String)
+    case declined
+}
+
+public struct ToolStepRow: Sendable, Hashable, Identifiable {
+    public var id: UUID
+    public var kind: ToolStepKind
+    /// What it ran on: the query, the page, the file.
+    public var subject: String
+    public var outcome: ToolStepOutcome
+    /// The tool's full output, folded by `OutputFold` when long.
+    public var output: String?
+
+    public init(id: UUID = UUID(), kind: ToolStepKind, subject: String, outcome: ToolStepOutcome, output: String? = nil) {
+        self.id = id
+        self.kind = kind
+        self.subject = subject
+        self.outcome = outcome
+        self.output = output
+    }
+
+    /// The outcome's text on the right of the row.
+    public var outcomeText: String? {
+        switch outcome {
+        case .running: "Running"
+        case .waitingForYou: "Waiting for you"
+        case .done(let detail): detail
+        case .shortened: "Shortened for the model"
+        case .reminded(let count): "Same \(kind.repeatNoun), \(Self.ordinal(count)) time: model reminded"
+        case .failed(let reason): reason
+        case .declined: "You declined"
+        }
+    }
+
+    static func ordinal(_ value: Int) -> String {
+        let tens = value % 100
+        let suffix = (11...13).contains(tens) ? "th"
+            : value % 10 == 1 ? "st" : value % 10 == 2 ? "nd" : value % 10 == 3 ? "rd" : "th"
+        return "\(value)\(suffix)"
+    }
+}
+
+/// One answer's tool activity, folded under one line.
+public struct ToolStepGroup: Sendable, Hashable, Identifiable {
+    public var id: UUID
+    public var rows: [ToolStepRow]
+    public var duration: TimeInterval?
+    /// Still running: the group stays open and has no duration yet.
+    public var isRunning: Bool
+
+    public init(id: UUID = UUID(), rows: [ToolStepRow], duration: TimeInterval? = nil, isRunning: Bool = false) {
+        self.id = id
+        self.rows = rows
+        self.duration = duration
+        self.isRunning = isRunning
+    }
+
+    /// The rows shown before "Show N more".
+    public static let visibleRows = 4
+
+    public var title: String { ToolStepGroup.title(for: rows.map(\.kind)) }
+
+    /// "· 8.2 s", or "· waiting for you" while an approval is open.
+    public var trailingText: String? {
+        if rows.contains(where: { $0.outcome == .waitingForYou }) { return "waiting for you" }
+        if isRunning { return nil }
+        return duration.map(MetricsFormat.duration)
+    }
+
+    /// Named from what happened: "Searched the web 3 times, read 2 pages and
+    /// checked your calendar". Clauses follow the order the kinds first ran.
+    public static func title(for kinds: [ToolStepKind]) -> String {
+        var order: [Clause] = []
+        var counts: [Clause: Int] = [:]
+        for kind in kinds {
+            let clause = Clause(kind)
+            if counts[clause] == nil { order.append(clause) }
+            counts[clause, default: 0] += 1
+        }
+        let parts = order.map { $0.text(count: counts[$0] ?? 0) }
+        guard let last = parts.last else { return "Used no tools" }
+        let joined = parts.count == 1 ? last : parts.dropLast().joined(separator: ", ") + " and " + last
+        return joined.prefix(1).uppercased() + joined.dropFirst()
+    }
+
+    private enum Clause: Hashable {
+        case web, pages, fileSearch, files, calendar, events, reminders, noteSearch, notes, mailSearch, drafts,
+             memory, other
+
+        init(_ kind: ToolStepKind) {
+            switch kind {
+            case .webSearch: self = .web
+            case .readPage: self = .pages
+            case .fileSearch: self = .fileSearch
+            case .readFile: self = .files
+            case .readCalendar: self = .calendar
+            case .addEvent: self = .events
+            case .addReminder: self = .reminders
+            case .searchNotes: self = .noteSearch
+            case .createNote: self = .notes
+            case .searchMail: self = .mailSearch
+            case .writeDraft: self = .drafts
+            case .remember: self = .memory
+            case .other: self = .other
+            }
+        }
+
+        func text(count: Int) -> String {
+            switch self {
+            case .web: "searched the web" + Self.times(count)
+            case .pages: "read " + MetricsFormat.plural(count, "page")
+            case .fileSearch: "searched your files" + Self.times(count)
+            case .files: "read " + MetricsFormat.plural(count, "file")
+            case .calendar: "checked your calendar" + Self.times(count)
+            case .events: "added " + (count == 1 ? "an event" : "\(count) events")
+            case .reminders: "added " + (count == 1 ? "a reminder" : "\(count) reminders")
+            case .noteSearch: "searched your notes" + Self.times(count)
+            case .notes: "created " + (count == 1 ? "a note" : "\(count) notes")
+            case .mailSearch: "searched your mail" + Self.times(count)
+            case .drafts: "wrote " + (count == 1 ? "a draft" : "\(count) drafts")
+            case .memory: "remembered " + (count == 1 ? "a fact" : "\(count) facts")
+            case .other: "used a tool" + Self.times(count)
+            }
+        }
+
+        static func times(_ count: Int) -> String {
+            count <= 1 ? "" : count == 2 ? " twice" : " \(count) times"
+        }
+    }
+}
+
+/// Long output shows its first and last lines with the count in between.
+public struct OutputFold: Equatable, Sendable {
+    public var head: [String]
+    public var tail: [String]
+    public var hiddenCount: Int
+
+    public static let headLines = 8
+    public static let tailLines = 3
+
+    /// Folds only when at least `minimumHidden` lines would be hidden; hiding
+    /// one or two lines saves nothing.
+    public static let minimumHidden = 3
+
+    public var isFolded: Bool { hiddenCount > 0 }
+
+    public init(_ text: String, headLines: Int = OutputFold.headLines, tailLines: Int = OutputFold.tailLines) {
+        var lines = text.components(separatedBy: "\n")
+        while lines.last?.isEmpty == true { lines.removeLast() }
+        let hidden = lines.count - headLines - tailLines
+        if hidden >= Self.minimumHidden {
+            head = Array(lines.prefix(headLines))
+            tail = Array(lines.suffix(tailLines))
+            hiddenCount = hidden
+        } else {
+            head = lines
+            tail = []
+            hiddenCount = 0
+        }
+    }
+
+    /// "212 lines hidden".
+    public var hiddenText: String { "\(MetricsFormat.plural(hiddenCount, "line")) hidden" }
+}
+
+/// The compaction divider: "18 earlier messages summarized".
+public struct SummaryDividerItem: Sendable, Hashable, Identifiable {
+    public var id: UUID
+    public var messageCount: Int
+    public var summary: String
+
+    public init(id: UUID = UUID(), messageCount: Int, summary: String) {
+        self.id = id
+        self.messageCount = messageCount
+        self.summary = summary
+    }
+
+    public var title: String {
+        messageCount == 1 ? "1 earlier message summarized" : "\(messageCount) earlier messages summarized"
+    }
+}
