@@ -394,9 +394,11 @@ extension WebToolboxTests {
     /// PR review: a code span opened by a run of backticks closes only at a
     /// run of the same length, so "[1]" inside ``…`` is code and stays.
     @Test func codeSpansOfAnyBacktickRunKeepTheirMarkers() {
-        for text in ["Use ``a[1]`` or ``[1]`` here.", "Write ``x `y` [1]`` as is.", "Say ```[2]``` inline"] {
+        for text in ["Use ``[1]`` here.", "Write ``x `y` [1]`` as is.", "A `[1]` span.", "Say ``` `[1]` x"] {
             #expect(CitationMarkers.removingUnknown(text, valid: []) == text, "\(text)")
         }
+        // A span ends at its closing run; a marker after it is text.
+        #expect(CitationMarkers.removingUnknown("Run `x` [1].", valid: []) == "Run `x`.")
         // An unmatched backtick is plain text, not the start of code.
         #expect(CitationMarkers.removingUnknown("It costs 5` [1].", valid: []) == "It costs 5`.")
         #expect(CitationMarkers.removingUnknown("A ``b` [1].", valid: []) == "A ``b`.")
