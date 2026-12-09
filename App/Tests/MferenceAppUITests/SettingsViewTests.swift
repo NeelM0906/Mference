@@ -34,7 +34,12 @@ import Testing
 
     @Test func paneTitlesFollowTheMockup() {
         #expect(SettingsView.Pane.allCases.map(\.title)
-                == ["Models", "Find", "Memory", "Privacy", "Connections", "Speech", "Shortcuts", "Updates", "iPhone"])
+                == ["Models", "Chat", "Tools", "Find", "Memory", "Privacy", "Connections", "Speech", "Shortcuts", "Updates", "iPhone"])
+    }
+
+    @Test func chatAndToolsStayHiddenUntilWired() {
+        #expect(SettingsView().visiblePanes
+                == [.models, .find, .memory, .privacy, .connections, .speech, .shortcuts, .updates, .iPhone])
     }
 
     @Test func memoryAddEditDelete() throws {

@@ -61,6 +61,12 @@ Rules that follow from them:
   read through PhotoKit (`Find/FindPhotos.swift`), never as files. Find's
   views also use AppKit for the floating panel, the ⌥Space hot key, open
   panels and Quick Look thumbnails.
+- Harness adoption (2026-12-09) adds `SettingsView.Pane.chat` and
+  `SettingsView.Pane.tools` after Models (Settings › Chat: the metrics row
+  under the composer; Settings › Tools: permission for new chats and per-tool
+  Ask, Allow or Off). Both stay out of the sidebar and the page
+  (`SettingsView.harnessPanes`) until composer v2 is wired, and Settings
+  opened at either starts at Models.
 - Rich per-feature values (citations, steps, scan fields) are Codable types
   owned by the feature and stored as `Data` in the schema's `*JSON` fields, so
   a feature can evolve them without a schema migration.

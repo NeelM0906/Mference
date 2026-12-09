@@ -8,7 +8,7 @@ import SwiftUI
 /// payments, other mail providers, iPhone) are shown as "Later".
 public struct SettingsView: View {
     public enum Pane: String, CaseIterable, Identifiable, Hashable, Comparable, Sendable {
-        case models, find, memory, privacy, connections, speech, shortcuts, updates, iPhone
+        case models, chat, tools, find, memory, privacy, connections, speech, shortcuts, updates, iPhone
 
         public var id: String { rawValue }
 
@@ -20,6 +20,8 @@ public struct SettingsView: View {
         public var title: String {
             switch self {
             case .models: "Models"
+            case .chat: "Chat"
+            case .tools: "Tools"
             case .find: "Find"
             case .memory: "Memory"
             case .privacy: "Privacy"
@@ -60,8 +62,10 @@ public struct SettingsView: View {
         self.memory = memory
         self.settings = settings
         self.updates = updates
-        _position = State(initialValue: ScrollPosition(id: pane, anchor: .top))
-        initialPane = pane
+        // A pane that is not shown opens Settings at the top instead.
+        let start: Pane = Self.harnessPanes.contains(pane) ? .models : pane
+        _position = State(initialValue: ScrollPosition(id: start, anchor: .top))
+        initialPane = start
         _showsLibrary = State(initialValue: showsLibrary)
     }
 
@@ -164,11 +168,24 @@ public struct SettingsView: View {
         }
     }
 
+    /// Chat and Tools (harness adoption, App/CONTRACTS.md) are added before
+    /// their screens are wired; until then they stay out of the sidebar and
+    /// the page, so nothing shows that does not work yet.
+    static let harnessPanes: Set<Pane> = [.chat, .tools]
+
+    /// Whether Chat and Tools are wired: not yet.
+    var showsHarnessPanes: Bool { false }
+
+    /// The sidebar's sections, top to bottom.
+    var visiblePanes: [Pane] {
+        Pane.allCases.filter { showsHarnessPanes || !Self.harnessPanes.contains($0) }
+    }
+
     // MARK: Sidebar
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: MFSpacing.xxs) {
-            ForEach(Pane.allCases) { item in
+            ForEach(visiblePanes) { item in
                 Button {
                     showsLibrary = false
                     clickedPane = item
