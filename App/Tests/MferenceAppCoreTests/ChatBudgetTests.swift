@@ -525,6 +525,110 @@ import Testing
         #expect(service.requests.count == 2)
         #expect(chat.queuedMessages.isEmpty)
     }
+
+    /// A stopped chat's queue stays with that chat: queuing in another chat
+    /// never sends it there, and it is back when its chat is opened again.
+    @Test func aStoppedQueueNeverMovesIntoAnotherChat() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "A long answer", delay: .milliseconds(50)),
+            .init(content: "B answer."),
+            .init(content: "B again."),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service)
+        chat.draft = "In A"
+        chat.send()
+        let chatA = try #require(chat.selectedID)
+        chat.draft = "Left in A"
+        chat.send()
+        chat.stop()
+        await chat.waitUntilIdle()
+        #expect(chat.queuedMessages.map(\.text) == ["Left in A"])
+
+        chat.newChat()
+        chat.draft = "In B"
+        chat.send()
+        let chatB = try #require(chat.selectedID)
+        #expect(chatB != chatA)
+        chat.draft = "Queued in B"
+        #expect(chat.canQueue)
+        chat.send()
+        #expect(chat.queuedMessages.map(\.text) == ["Queued in B"])
+        #expect(chat.queueConversationID == chatB)
+        await chat.waitUntilIdle()
+
+        #expect(service.requests.count == 3)
+        #expect(chat.messages.map(\.content) == ["In B", "B answer.", "Queued in B", "B again."])
+        #expect(!service.requests.flatMap(\.turns).contains { $0.content == "Left in A" })
+        chat.select(chatA)
+        #expect(chat.queuedMessages.map(\.text) == ["Left in A"])
+        #expect(chat.queueConversationID == chatA)
+    }
+
+    /// A message steered into chat B's answer stays B's when the person
+    /// opens chat A meanwhile: it is sent in B, and A's stopped queue is
+    /// back once B's answer is done.
+    @Test func aSteeredMessageStaysWithItsChatWhenAnotherOpens() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "A long answer", delay: .milliseconds(50)),
+            .init(content: "B answer.", delay: .milliseconds(200)),
+            .init(content: "B again."),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service)
+        chat.draft = "In A"
+        chat.send()
+        let chatA = try #require(chat.selectedID)
+        chat.draft = "Left in A"
+        chat.send()
+        chat.stop()
+        await chat.waitUntilIdle()
+
+        chat.newChat()
+        chat.draft = "In B"
+        chat.send()
+        let chatB = try #require(chat.selectedID)
+        chat.draft = "Steer in B"
+        chat.send()
+        chat.steer(try #require(chat.queuedMessages.first).id)
+        chat.select(chatA)
+        #expect(chat.queuedMessages.isEmpty, "B's answer still owns the queue")
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 3)
+        let sentInB = service.requests[2].turns.compactMap(\.content)
+        #expect(sentInB.contains("Steer in B"))
+        #expect(!service.requests.flatMap(\.turns).contains { $0.content == "Left in A" })
+        #expect(chat.selectedID == chatA)
+        #expect(chat.queuedMessages.map(\.text) == ["Left in A"])
+        #expect(chat.queueConversationID == chatA)
+        #expect(chatB != chatA)
+    }
+
+    /// Removing the last queued message keeps the chat's steered one its own:
+    /// it is still sent in that chat when the answer ends.
+    @Test func removingTheLastQueuedMessageKeepsASteeredOne() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "First.", delay: .milliseconds(200)),
+            .init(content: "Second."),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service)
+        chat.draft = "One"
+        chat.send()
+        let chatID = try #require(chat.selectedID)
+        chat.draft = "Two"
+        chat.send()
+        chat.steer(try #require(chat.queuedMessages.first).id)
+        chat.draft = "Three"
+        chat.send()
+        chat.removeQueued(try #require(chat.queuedMessages.first).id)
+        #expect(chat.queuedMessages.isEmpty)
+        #expect(chat.queueConversationID == chatID, "the steered message still belongs here")
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 2)
+        #expect(service.requests[1].turns.last?.content == "Two")
+        #expect(chat.messages.map(\.content) == ["One", "First.", "Two", "Second."])
+        #expect(chat.queuedMessages.isEmpty)
+    }
 }
 
 /// `web_search` with a schema: `query` is a required string.

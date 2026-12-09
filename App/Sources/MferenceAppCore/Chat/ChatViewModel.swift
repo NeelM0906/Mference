@@ -279,6 +279,9 @@ public final class ChatViewModel {
     @ObservationIgnored private var steeredMessages: [QueuedMessage] = []
     /// The running answer was stopped by the person: the queue waits.
     @ObservationIgnored private var stoppedByPerson = false
+    /// Stopped chats' queues set aside while another chat queues: each is
+    /// back, unsent, when its chat is opened again.
+    @ObservationIgnored private var parkedQueues: [UUID: [QueuedMessage]] = [:]
     /// "Summarize now" is running (no answer is).
     @ObservationIgnored private var summarizingNow = false
     @ObservationIgnored private var statusTask: Task<Void, Never>?
@@ -410,6 +413,7 @@ public final class ChatViewModel {
         title = conversation.title
         if selectedID != previous { pendingAttachments = [] }
         messages = ChatMessageItem.items(from: conversation.orderedMessages)
+        unparkQueue(of: id)
         warmUp(model)
     }
 
@@ -428,6 +432,7 @@ public final class ChatViewModel {
         statsByConversation[id] = nil
         contextByConversation[id] = nil
         chatRecords.remove(id)
+        parkedQueues[id] = nil
         if queueConversationID == id {
             queuedMessages = []
             queueConversationID = nil
@@ -851,21 +856,42 @@ public final class ChatViewModel {
     // MARK: Busy chat
 
     /// The draft waits for the running answer.
+    /// A queue left by another chat's stopped answer is set aside first, so
+    /// it is never sent into this one.
     private func queue() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = pendingAttachments.compactMap(\.attachment)
+        guard let conversationID = generatingConversationID else { return }
+        if let owner = queueConversationID, owner != conversationID, !queuedMessages.isEmpty {
+            parkedQueues[owner, default: []] += queuedMessages
+            queuedMessages = []
+            queueConversationID = nil
+        }
+        unparkQueue(of: conversationID)
         queuedMessages.append(QueuedMessage(text: text, attachments: attachments))
-        queueConversationID = generatingConversationID
+        queueConversationID = conversationID
         draft = ""
         pendingAttachments = []
     }
 
+    /// Brings back a chat's set-aside queue when no other chat's is showing.
+    /// A chat whose answer still holds steered messages keeps the queue.
+    private func unparkQueue(of id: UUID) {
+        let free = queueConversationID == nil && queuedMessages.isEmpty && steeredMessages.isEmpty
+        guard free || queueConversationID == id,
+              let parked = parkedQueues.removeValue(forKey: id) else { return }
+        queuedMessages = parked + queuedMessages
+        queueConversationID = id
+    }
+
     /// Steer: a queued message goes into the running answer, which reads it
     /// at its next step (after the tool calls in progress); if the answer
-    /// ends first, it is sent next. When no answer runs, it is sent now.
+    /// ends first, it is sent next. When no answer runs, it is sent now;
+    /// while another chat answers, it waits in its queue.
     public func steer(_ id: UUID) {
         guard let index = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
         if isGenerating {
+            guard generatingConversationID == queueConversationID else { return }
             steeredMessages.append(queuedMessages.remove(at: index))
         } else if let conversationID = queueConversationID {
             let message = queuedMessages.remove(at: index)
@@ -876,7 +902,8 @@ public final class ChatViewModel {
     /// Takes a message off the queue.
     public func removeQueued(_ id: UUID) {
         queuedMessages.removeAll { $0.id == id }
-        if queuedMessages.isEmpty { queueConversationID = nil }
+        // A steered message still waiting for its answer keeps the owner.
+        if queuedMessages.isEmpty, steeredMessages.isEmpty { queueConversationID = nil }
     }
 
     func takeSteeredMessages(conversationID: UUID) -> [QueuedMessage] {
@@ -1109,6 +1136,22 @@ public final class ChatViewModel {
         return registry.makeAnswer(for: request)
     }
 
+    /// Every tool a chat can have, for Settings > Tools: Web, Files and
+    /// each registered plugin, whatever any chat's Web and Files chips say.
+    /// Read-only: answers build their own registry with the chat's chips.
+    /// Web is listed only while its spec loads (it ships in the app).
+    public func settingsRegistry() -> ToolRegistry {
+        let registry = ToolRegistry()
+        if let spec = try? WebAnswersSpec.load() {
+            _ = try? registry.register(ToolboxPlugin.web(spec: spec) { [weak self] _ in
+                self?.tools?.makeToolbox(webEnabled: true)
+            })
+        }
+        _ = try? registry.register(ToolboxPlugin.files { [weak self] _ in self?.files?.makeFilesToolbox() })
+        for plugin in plugins { _ = try? registry.register(plugin) }
+        return registry
+    }
+
     /// Web's or Files' toolbox for one answer as a plugin, with the tools it
     /// lists: Web's leave the Mac and need the Web chip, Files' read.
     private static func plugin(_ toolbox: any ChatToolbox, web: Bool) -> ToolboxPlugin {
@@ -1284,6 +1327,8 @@ public final class ChatViewModel {
         if !stopped, errorMessage == nil, conversationID == queueConversationID, !queuedMessages.isEmpty {
             sendQueued(queuedMessages.removeFirst(), to: conversationID)
         }
+        // The chat on screen gets its set-aside queue back once the queue is free.
+        if let selectedID { unparkQueue(of: selectedID) }
     }
 
     // MARK: Batching
