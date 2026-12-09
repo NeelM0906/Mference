@@ -8,9 +8,9 @@ import Foundation
 /// `ChatRequestBuilder` renders a request from the two, the same way each
 /// time, so each request extends the one before unless a rewrite is logged.
 ///
-/// Kept in memory for now (a SwiftData schema version is a contract change,
-/// shipped with the notes V4 migration); after a relaunch a chat's record
-/// starts again from its stored messages, when the engine's cache is cold
+/// Kept in memory for now (saving it is a SwiftData schema version, a
+/// contract change); after a relaunch a chat's record starts again from its
+/// stored messages, logged as a rewrite, when the engine's cache is cold
 /// anyway.
 public struct ChatRecord: Sendable, Hashable {
     /// One part of the system turn.
@@ -51,6 +51,20 @@ public struct ChatRecord: Sendable, Hashable {
         case rewind(from: Int)
         /// A request was sent: its number in this chat.
         case request(Int)
+        /// A request beside the chat's own (a summary): its number. It
+        /// repeats the last request and adds an instruction, which the next
+        /// request leaves out.
+        case aside(Int)
+        /// The stored messages up to index `through` are replaced, in later
+        /// requests, by `text`, a summary of them (they stay in the chat).
+        case summary(String, through: Int)
+    }
+
+    /// The summary later requests show in place of older messages.
+    public struct Summary: Sendable, Hashable {
+        public var text: String
+        /// The index of the last stored message it covers.
+        public var through: Int
     }
 
     public private(set) var events: [Event] = []
@@ -68,6 +82,8 @@ public struct ChatRecord: Sendable, Hashable {
     private(set) var lastRequest: Sent?
     private var pendingReason: String?
     public private(set) var requestCount = 0
+    /// The latest summary of older messages, if any.
+    public private(set) var summary: Summary?
 
     struct Sent: Sendable, Hashable {
         var turns: [ChatTurn]
@@ -89,8 +105,11 @@ public struct ChatRecord: Sendable, Hashable {
     /// are and the date becomes a note; later, a change of model, tools or
     /// stored context takes them again (a rewrite), and a new day or a
     /// memory change becomes a note on the question.
+    /// `restoring`: the chat already has answers, from before this run of
+    /// the app; what the model was shown then is not known, so this is a
+    /// rewrite.
     mutating func prepare(base: String, tools: String?, memory: String?, context: [String],
-                          date: String, anchor: Int?) {
+                          date: String, anchor: Int?, restoring: Bool = false) {
         var fresh = [Section(kind: .base, text: base)]
         if let tools { fresh.append(Section(kind: .tools, text: tools)) }
         if sections.isEmpty {
@@ -98,6 +117,7 @@ public struct ChatRecord: Sendable, Hashable {
             fresh += context.map { Section(kind: .context, text: $0) }
             sections = fresh
             knownMemory = memory
+            if restoring { events.append(.rewrite(reason: Self.restored)) }
             events.append(.sections(fresh))
         } else {
             let kept = sections.filter { $0.kind == .memory || $0.kind == .context }
@@ -131,7 +151,16 @@ public struct ChatRecord: Sendable, Hashable {
     /// Stored messages from `index` on were deleted.
     mutating func rewind(from index: Int) {
         notes = notes.filter { $0.key < index }
+        if let through = summary?.through, through >= index { summary = nil }
         events.append(.rewind(from: index))
+    }
+
+    /// Later requests show `text` in place of the stored messages up to
+    /// index `through`; notes on those messages go with them.
+    mutating func summarize(_ text: String, through: Int) {
+        summary = Summary(text: text, through: through)
+        notes = notes.filter { $0.key > through }
+        events.append(.summary(text, through: through))
     }
 
     /// The next request may not extend this one, for `reason` (notes for
@@ -155,15 +184,26 @@ public struct ChatRecord: Sendable, Hashable {
         events.append(.request(requestCount))
     }
 
+    /// A request beside the chat's own was sent (a summary): `turns` are
+    /// the last request's, or its start, plus an instruction. The engine
+    /// keeps what they share, so the next request is compared with the
+    /// last one as before.
+    mutating func sentAside() {
+        requestCount += 1
+        events.append(.aside(requestCount))
+    }
+
     /// The reason logged for a rewrite nothing explained.
     public static let unexplained = "The prompt changed before its end."
+    /// The reason logged when a chat from before a relaunch answers again.
+    public static let restored = "Restored after relaunch."
 
     private var explainedSinceLastRequest: Bool {
         for event in events.reversed() {
             switch event {
             case .request: return false
-            case .rewrite, .rewind, .sections: return true
-            case .note: continue
+            case .rewrite, .rewind, .sections, .summary: return true
+            case .note, .aside: continue
             }
         }
         return false

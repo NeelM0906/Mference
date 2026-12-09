@@ -6,35 +6,50 @@ import Foundation
 /// was sent: earlier answers keep their tool calls, tool results and source
 /// numbers, and earlier attachments keep the share they were sent with. So
 /// each request extends the one before, and the engine reuses the prompt it
-/// already read. Only a request that would not fit changes earlier turns:
-/// the oldest tool results are shortened first, then earlier attachments,
-/// and the caller logs that as a rewrite.
+/// already read.
+///
+/// What changes earlier turns, each logged by the caller: a summary in the
+/// record replaces the messages it covers; a request that would still not
+/// fit shortens the oldest tool results, then earlier attachments. A tool
+/// result longer than the model's per-result share is always sent as its
+/// head and tail, from the first request on, so that does not.
 enum ChatRequestBuilder {
     struct Request {
         var turns: [ChatTurn]
         /// Why earlier turns were shortened to fit, if they were.
         var shortened: String?
+        /// Whether the turn after the system turn is the record's summary.
+        var hasSummary: Bool
     }
 
     static let toolResultsShortened = "Older tool results were shortened to fit."
     static let attachmentsShortened = "Older attachments were shortened to fit."
+    /// What the summary turn starts with.
+    static let summaryHeading = "[A summary of the earlier part of this chat, written to fit the context. "
+        + "The messages it covers are not shown again.]"
 
-    /// `characters`: what the request may hold (`ToolResultBudget`).
+    /// `budget`: the model's context (the per-result share); `characters`:
+    /// what the request may hold before results are shortened.
     static func request(messages: [StoredMessage], record: ChatRecord, model: AppModel, seesImages: Bool,
-                        characters budget: Int, shrink: Int = 1) -> Request {
-        let history = messages.filter { $0.role != .system }
+                        budget: ContextBudget, characters limit: Int, shrink: Int = 1) -> Request {
+        let covered = record.summary?.through ?? -1
+        let history = messages.filter { $0.role != .system && $0.index > covered }
         let system = ChatTurn(role: .system, content: record.sections.map(\.text).joined(separator: "\n\n"))
-        var turns = [system] + render(history, model: model, seesImages: seesImages, earlierShare: false)
+        let lead = [system] + (record.summary.map { [ChatTurn(role: .user, content: summaryTurn($0.text))] } ?? [])
+        let resultLimit = ContextBudget.characters(tokens: budget.toolResultTokens)
+        var turns = lead + render(history, model: model, seesImages: seesImages, earlierShare: false,
+                                  resultLimit: resultLimit)
         var shortened: String?
-        let fitted = ToolResultBudget.fit(turns, characters: budget, shrink: shrink)
+        let fitted = ToolResultBudget.fit(turns, characters: limit, shrink: shrink)
         if fitted != turns {
             turns = fitted
             shortened = toolResultsShortened
         }
-        if characters(turns) > budget, history.contains(where: { $0.role == .user && $0.attachmentsJSON != nil }) {
+        if characters(turns) > limit, history.contains(where: { $0.role == .user && $0.attachmentsJSON != nil }) {
             let smaller = ToolResultBudget.fit(
-                [system] + render(history, model: model, seesImages: seesImages, earlierShare: true),
-                characters: budget, shrink: shrink)
+                lead + render(history, model: model, seesImages: seesImages, earlierShare: true,
+                              resultLimit: resultLimit),
+                characters: limit, shrink: shrink)
             if smaller != turns {
                 turns = smaller
                 shortened = attachmentsShortened
@@ -43,19 +58,28 @@ enum ChatRequestBuilder {
         // Notes go on after any shortening, so a cut never takes them.
         for (offset, message) in history.enumerated() {
             guard let notes = record.notes[message.index], !notes.isEmpty else { continue }
-            let content = turns[offset + 1].content ?? ""
-            turns[offset + 1].content = ([content].filter { !$0.isEmpty } + notes).joined(separator: "\n\n")
+            let at = offset + lead.count
+            let content = turns[at].content ?? ""
+            turns[at].content = ([content].filter { !$0.isEmpty } + notes).joined(separator: "\n\n")
         }
-        return Request(turns: turns, shortened: shortened)
+        return Request(turns: turns, shortened: shortened, hasSummary: record.summary != nil)
+    }
+
+    static func summaryTurn(_ text: String) -> String {
+        summaryHeading + "\n\n" + text
     }
 
     /// Each message's turn as it was sent. `earlierShare`: attachments
-    /// before the newest question get the smaller share.
+    /// before the newest question get the smaller share. Tool results over
+    /// `resultLimit` characters keep their head and tail.
     private static func render(_ history: [StoredMessage], model: AppModel, seesImages: Bool,
-                               earlierShare: Bool) -> [ChatTurn] {
+                               earlierShare: Bool, resultLimit: Int) -> [ChatTurn] {
         let lastUser = history.lastIndex { $0.role == .user }
         return history.enumerated().map { offset, message in
             var turn = message.turn
+            if message.role == .tool, let content = turn.content {
+                turn.content = headAndTail(content, limit: resultLimit)
+            }
             guard message.role == .user, message.attachmentsJSON != nil else { return turn }
             let budget = earlierShare && offset != lastUser ? ChatAttachment.earlierCharacterBudget(for: model)
                                                             : ChatAttachment.characterBudget(for: model)
@@ -67,7 +91,31 @@ enum ChatRequestBuilder {
         }
     }
 
-    private static func characters(_ turns: [ChatTurn]) -> Int {
+    /// A tool result over `limit` characters: its first two thirds and last
+    /// third of that, with how much was left out between them. The full text
+    /// stays in the chat (the tool row shows it). A cut never splits a
+    /// `<<<…>>>` marker: one the head would cut is left out, and one the
+    /// tail would start inside (a closing marker) is kept whole.
+    static func headAndTail(_ content: String, limit: Int) -> String {
+        guard limit > 0, content.count > limit else { return content }
+        var headEnd = content.index(content.startIndex, offsetBy: limit * 2 / 3)
+        if let open = content[..<headEnd].range(of: "<<<", options: .backwards),
+           !content[open.lowerBound..<headEnd].contains(">>>") {
+            headEnd = open.lowerBound
+        }
+        var tailStart = content.index(content.endIndex, offsetBy: -(limit - limit * 2 / 3))
+        if let open = content[..<tailStart].range(of: "<<<", options: .backwards),
+           !content[open.lowerBound..<tailStart].contains(">>>"), open.lowerBound >= headEnd {
+            tailStart = open.lowerBound
+        }
+        guard headEnd < tailStart else { return content }
+        let left = content.distance(from: headEnd, to: tailStart)
+        let marker = "\n\u{2026} \(left.formatted(.number.grouping(.automatic).locale(Locale(identifier: "en_US")))) "
+            + "characters left out \u{2026}\n"
+        return String(content[..<headEnd]) + marker + String(content[tailStart...])
+    }
+
+    static func characters(_ turns: [ChatTurn]) -> Int {
         turns.reduce(0) { $0 + ToolResultBudget.size(of: $1) }
     }
 }

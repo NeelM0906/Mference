@@ -21,8 +21,9 @@ public struct AnswerStats: Sendable, Hashable {
     /// nil for the others.
     public var draftTokensProposed: Int?
     public var draftTokensAccepted: Int?
-    /// From sending the answer's first request to its first streamed token
-    /// (thinking, text or a tool call), as the person waits for it.
+    /// From the answer's start to its first streamed token (thinking, text
+    /// or a tool call), as the person waits for it: a summary written first
+    /// is part of the wait.
     public var timeToFirstToken: Duration?
     /// Wall time spent in model requests and in tool calls.
     public var modelTime: Duration = .zero
@@ -63,7 +64,7 @@ public struct AnswerStats: Sendable, Hashable {
         draftTokensProposed = Self.sum(draftTokensProposed, summary.draftTokensProposed)
         draftTokensAccepted = Self.sum(draftTokensAccepted, summary.draftTokensAccepted)
         modelTime += elapsed
-        if timeToFirstToken == nil, requests == 1 { timeToFirstToken = firstToken }
+        if timeToFirstToken == nil { timeToFirstToken = firstToken }
     }
 
     /// Adds another answer's numbers (a chat's total).

@@ -1,5 +1,5 @@
 import Foundation
-import MferenceAppCore
+@testable import MferenceAppCore
 import MferenceEngine
 import SwiftData
 import Testing
@@ -228,32 +228,38 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(service.requests[4].turns.last?.content?.contains(ChatViewModel.shortAnswerNote) == false)
     }
 
-    /// Many rounds of long results: the older ones are shortened so every
-    /// request fits Quick's context (32,768 tokens at about 3.5 characters a
-    /// token, with room for a 4,096-token answer); the newest result is
-    /// whole, and a shortened web result keeps its closing marker.
+    /// Many rounds of long results: every request fits Quick's context
+    /// (32,768 tokens at about 3.5 characters a token, with room for a
+    /// 4,096-token answer). Each result is sent as its head and tail, and
+    /// near the context's end the older rounds are summarized; the newest
+    /// result stays, with its closing marker.
     @Test func aLongToolSessionKeepsEveryRequestWithinTheContext() async throws {
         let rounds = 8
         let service = ScriptedEngineService(
             replies: (1...rounds).map { .init(content: "", toolCalls: [Self.search("q\($0)")]) }
-                + [.init(content: "Here is all of it [1].")])
-        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox(size: 20_000))
+                + [.init(content: "Here is all of it [1].")],
+            chooser: ChatBudgetTests.summarizer)
+        // Each result is longer than a quarter of the prompt (about 25,000 characters).
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox(size: 28_000))
         try #require(chat.model == .quick)
         Self.start(chat, "Read them all")
         await chat.waitUntilIdle()
 
         #expect(chat.errorMessage == nil)
         #expect(chat.messages.last?.content == "Here is all of it [1].")
-        try #require(service.requests.count == rounds + 1)
+        let answers = service.requests.filter { !ChatBudgetTests.isSummaryRequest($0.turns) }
+        try #require(answers.count == rounds + 1)
+        #expect(service.requests.count > answers.count)
         let limit = (32_768 - 4_096) * 7 / 2
         for request in service.requests {
             #expect(request.turns.reduce(0) { $0 + ($1.content?.count ?? 0) } <= limit)
         }
-        let final = Self.answerToolTurns(service.requests[rounds].turns)
-        #expect(final.count == rounds)
-        #expect((final.last?.content?.count ?? 0) > 20_000)
-        #expect(final.first.map { ($0.content?.count ?? 0) < 20_000 } == true)
-        #expect(final.allSatisfy { $0.content?.contains("<<<END WEB CONTENT 0a1b2c3d>>>") == true })
+        let final = try #require(answers.last).turns
+        #expect(final[1].content?.hasPrefix(ChatRequestBuilder.summaryHeading) == true)
+        let results = final.filter { $0.role == .tool }
+        #expect(!results.isEmpty && results.count < rounds)
+        #expect(results.allSatisfy { $0.content?.contains("characters left out") == true })
+        #expect(results.allSatisfy { $0.content?.hasSuffix("<<<END WEB CONTENT 0a1b2c3d>>>") == true })
     }
 
     /// A request the model's context cannot hold, during a tool session:

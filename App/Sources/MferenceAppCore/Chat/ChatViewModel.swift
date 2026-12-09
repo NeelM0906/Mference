@@ -237,6 +237,17 @@ public final class ChatViewModel {
     public private(set) var statsByConversation: [UUID: ChatStats] = [:]
     /// The numbers of the chat on screen, once it has answered in this run.
     public var chatStats: ChatStats? { selectedID.flatMap { statsByConversation[$0] } }
+    /// How full each chat's context was at its last request in this run;
+    /// `contextUsage` is the one on screen (the metrics row's ring).
+    public private(set) var contextByConversation: [UUID: ContextUsage] = [:]
+    public var contextUsage: ContextUsage? { selectedID.flatMap { contextByConversation[$0] } }
+    /// Older messages are being summarized (mid-answer, or Summarize now).
+    public private(set) var isSummarizing = false
+    /// Messages sent while the answer was written, oldest first: sent in
+    /// turn when it ends by itself, kept when it is stopped (spec 3.1).
+    public private(set) var queuedMessages: [QueuedMessage] = []
+    /// The chat the queued messages belong to.
+    public private(set) var queueConversationID: UUID?
     /// How many times streamed text was pushed to the view (tests check the
     /// batching with it).
     @ObservationIgnored public private(set) var flushCount = 0
@@ -244,6 +255,12 @@ public final class ChatViewModel {
     // MARK: Private
 
     @ObservationIgnored private var generationTask: Task<Void, Never>?
+    /// Queued messages moved into the running answer, until it takes them.
+    @ObservationIgnored private var steeredMessages: [QueuedMessage] = []
+    /// The running answer was stopped by the person: the queue waits.
+    @ObservationIgnored private var stoppedByPerson = false
+    /// "Summarize now" is running (no answer is).
+    @ObservationIgnored private var summarizingNow = false
     @ObservationIgnored private var statusTask: Task<Void, Never>?
     @ObservationIgnored private var flushTask: Task<Void, Never>?
     /// Chats whose last answer was saved after its tool use ended: Answer
@@ -376,7 +393,12 @@ public final class ChatViewModel {
         guard let conversation = try? store.conversation(id: id) else { return }
         try? store.delete(conversation)
         statsByConversation[id] = nil
+        contextByConversation[id] = nil
         chatRecords.remove(id)
+        if queueConversationID == id {
+            queuedMessages = []
+            queueConversationID = nil
+        }
         if selectedID == id { newChat() }
         reloadConversations()
     }
@@ -661,7 +683,7 @@ public final class ChatViewModel {
     /// Off from `start()` until the first model list is read: the model
     /// picked last may be gone, and a chat stored on it could not be answered.
     public var canSend: Bool {
-        guard !isReadingFirstModelList, !isGenerating,
+        guard !isReadingFirstModelList, !isGenerating, !isSummarizing,
               !pendingAttachments.contains(where: \.isReading) else { return false }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || pendingAttachments.contains { $0.attachment != nil }
@@ -744,7 +766,20 @@ public final class ChatViewModel {
         }
     }
 
+    /// While an answer is written in the chat on screen, a message can wait
+    /// for it (`send()` queues it).
+    public var canQueue: Bool {
+        guard isGenerating, let selectedID, selectedID == generatingConversationID,
+              !pendingAttachments.contains(where: \.isReading) else { return false }
+        return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || pendingAttachments.contains { $0.attachment != nil }
+    }
+
     public func send() {
+        if canQueue {
+            queue()
+            return
+        }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = pendingAttachments.compactMap(\.attachment)
         guard canSend, !text.isEmpty || !attachments.isEmpty else { return }
@@ -772,9 +807,96 @@ public final class ChatViewModel {
         }
     }
 
+    // MARK: Busy chat
+
+    /// The draft waits for the running answer.
+    private func queue() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attachments = pendingAttachments.compactMap(\.attachment)
+        queuedMessages.append(QueuedMessage(text: text, attachments: attachments))
+        queueConversationID = generatingConversationID
+        draft = ""
+        pendingAttachments = []
+    }
+
+    /// Steer: a queued message goes into the running answer, which reads it
+    /// at its next step (after the tool calls in progress); if the answer
+    /// ends first, it is sent next. When no answer runs, it is sent now.
+    public func steer(_ id: UUID) {
+        guard let index = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
+        if isGenerating {
+            steeredMessages.append(queuedMessages.remove(at: index))
+        } else if let conversationID = queueConversationID {
+            let message = queuedMessages.remove(at: index)
+            sendQueued(message, to: conversationID)
+        }
+    }
+
+    /// Takes a message off the queue.
+    public func removeQueued(_ id: UUID) {
+        queuedMessages.removeAll { $0.id == id }
+        if queuedMessages.isEmpty { queueConversationID = nil }
+    }
+
+    func takeSteeredMessages(conversationID: UUID) -> [QueuedMessage] {
+        guard conversationID == queueConversationID else { return [] }
+        defer { steeredMessages = [] }
+        return steeredMessages
+    }
+
+    /// Sends a queued message in its chat, on screen or not.
+    private func sendQueued(_ queued: QueuedMessage, to conversationID: UUID) {
+        if queuedMessages.isEmpty { queueConversationID = nil }
+        guard let conversation = try? store.conversation(id: conversationID) else { return }
+        errorMessage = nil
+        do {
+            let message = try store.append(to: conversation, role: .user, content: queued.text, now: now()) {
+                $0.attachments = queued.attachments
+            }
+            if selectedID == conversation.id {
+                messages.append(ChatMessageItem(id: message.id, role: .user, content: queued.text,
+                                                attachments: queued.attachments))
+                title = conversation.title
+            }
+            reloadConversations()
+            answer(in: conversation)
+        } catch {
+            errorMessage = "Mference could not save this message. \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: Summaries
+
+    /// "Summarize now" can run: the chat on screen is idle, on one of the
+    /// app's own models, with an answer to summarize.
+    public var canSummarizeNow: Bool {
+        guard !isGenerating, !isSummarizing, let conversation = selectedConversation,
+              conversation.model.isEngineModel else { return false }
+        return conversation.orderedMessages.contains { $0.role == .assistant }
+    }
+
+    /// Summarizes the older messages of the chat on screen now, keeping the
+    /// newest word for word; later requests show the summary in their
+    /// place. The chat keeps every message.
+    public func summarizeNow() {
+        guard canSummarizeNow, let conversation = selectedConversation else { return }
+        let runner = ChatRunner(service: service, store: store, records: chatRecords, host: self,
+                                conversation: conversation, model: conversation.model,
+                                toolbox: makeToolbox(for: conversation), maxToolRounds: maxToolRounds,
+                                withoutTools: true, steps: [], citations: [], carrying: nil)
+        summarizingNow = true
+        isSummarizing = true
+        generationTask = Task {
+            await runner.summarizeNow()
+            self.summarizingNow = false
+            self.isSummarizing = false
+            self.generationTask = nil
+        }
+    }
+
     /// Writes the last answer again.
     public func regenerate() {
-        guard !isGenerating, let conversation = selectedConversation else { return }
+        guard !isGenerating, !isSummarizing, let conversation = selectedConversation else { return }
         let ordered = conversation.orderedMessages
         guard let lastUser = ordered.last(where: { $0.role == .user }) else { return }
         errorMessage = nil
@@ -791,7 +913,7 @@ public final class ChatViewModel {
 
     /// The last answer ended without text ("Answer now").
     public var canAnswerNow: Bool {
-        !isGenerating && messages.last?.endedWithoutAnswer == true
+        !isGenerating && !isSummarizing && messages.last?.endedWithoutAnswer == true
     }
 
     /// Answers the last question again with thinking off, from the thinking
@@ -824,6 +946,7 @@ public final class ChatViewModel {
 
     /// Stops the answer being written; what was written so far is kept.
     public func stop() {
+        if isGenerating { stoppedByPerson = true }
         generationTask?.cancel()
         quickRetryTask?.cancel()
         quickRetryTask = nil
@@ -843,7 +966,8 @@ public final class ChatViewModel {
     /// (only its time is kept): there is nothing to answer from, so the
     /// card offers Retry alone.
     public var canAnswerFromGathered: Bool {
-        guard !isGenerating, let last = messages.last, last.isStoppedBeforeAnswering else { return false }
+        guard !isGenerating, !isSummarizing, let last = messages.last, last.isStoppedBeforeAnswering
+        else { return false }
         return last.steps.contains { $0.kind != .elapsed }
     }
 
@@ -877,7 +1001,11 @@ public final class ChatViewModel {
 
     /// Waits for the running answer, if any (tests, quit).
     public func waitUntilIdle() async {
-        await generationTask?.value
+        // A queued message starts the next answer as one ends.
+        while let task = generationTask {
+            await task.value
+            if generationTask == task { break }
+        }
     }
 
     // MARK: Generation
@@ -967,6 +1095,14 @@ public final class ChatViewModel {
         statsByConversation[conversationID, default: ChatStats()].update(current: stats)
     }
 
+    func summarizingChanged(_ summarizing: Bool, conversationID: UUID) {
+        isSummarizing = summarizing || summarizingNow
+    }
+
+    func contextChanged(_ usage: ContextUsage, conversationID: UUID) {
+        contextByConversation[conversationID] = usage
+    }
+
     func finishGeneration(conversationID: UUID) {
         statsByConversation[conversationID]?.finishCurrent()
         flushTask?.cancel()
@@ -980,6 +1116,15 @@ public final class ChatViewModel {
         generatingConversationID = nil
         generationTask = nil
         reloadConversations()
+        // Steered messages the answer did not reach go first in the queue;
+        // an answer that ended by itself sends the next one.
+        queuedMessages = steeredMessages + queuedMessages
+        steeredMessages = []
+        let stopped = stoppedByPerson
+        stoppedByPerson = false
+        if !stopped, errorMessage == nil, conversationID == queueConversationID, !queuedMessages.isEmpty {
+            sendQueued(queuedMessages.removeFirst(), to: conversationID)
+        }
     }
 
     // MARK: Batching

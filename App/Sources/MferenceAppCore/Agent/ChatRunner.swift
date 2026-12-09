@@ -31,6 +31,13 @@ protocol ChatRunnerHost: AnyObject {
     /// Whether the answer just saved ended with its tool use over: Answer
     /// now on it keeps the tools withdrawn.
     func answerEnded(toolsEnded: Bool, conversationID: UUID)
+    /// Older messages are being summarized (or that ended).
+    func summarizingChanged(_ summarizing: Bool, conversationID: UUID)
+    /// How full the context was at the request just built.
+    func contextChanged(_ usage: ContextUsage, conversationID: UUID)
+    /// Queued messages the person moved into the running answer (Steer),
+    /// handed over once.
+    func takeSteeredMessages(conversationID: UUID) -> [QueuedMessage]
 }
 
 /// Writes one answer: the rounds of model requests and tool calls, Answer
@@ -148,9 +155,19 @@ public final class ChatRunner {
     private var cancelToolWork: (() -> Void)?
     /// Cuts short a round in which the model may still call tools.
     private var cancelToolRound: (() -> Void)?
+    /// A summary request of this answer failed: no other is tried.
+    private var summaryFailed = false
+    /// The engine said a request was too large, and the chat was summarized
+    /// as far as it goes once.
+    private var reducedAfterTooLarge = false
+    /// Model requests count in the answer's numbers (not "Summarize now").
+    private var countsStats = true
     /// This answer's numbers for the metrics row.
     private(set) var stats = AnswerStats()
     private let clock = ContinuousClock()
+    /// When the answer started (the runner is made for it): time to first
+    /// token counts from here, so a summary written first is part of the wait.
+    private let answerStarted = ContinuousClock.now
 
     /// `withoutTools` writes the answer from the tool results already in the
     /// chat (Answer from what it read), carrying their `steps` and
@@ -256,11 +273,6 @@ public final class ChatRunner {
                 // Sent back to search: said on this request.
                 let searchNote = askedToSearch && offerTools && !ranTool ? Self.searchBeforeCitingNote : nil
                 let note = withdrawn ?? searchNote
-                let budget = ToolResultBudget.characters(
-                    for: model, listed: host?.option(for: model)?.contextLength ?? 0,
-                    maximumCompletionTokens: GenerationOptions().maximumCompletionTokens)
-                let turns = usesRecord ? recordTurns(note: note, characters: budget, shrink: resultShrink)
-                                       : storedTurns(memory: memory, note: note, characters: budget, shrink: resultShrink)
                 // Every request of the answer lists the same tools, also once
                 // tool use has ended (the note above says so): the template
                 // renders them at the top of the prompt, so a changed list
@@ -268,6 +280,18 @@ public final class ChatRunner {
                 // after the end, or to a withdrawn tool, is answered "Not run".
                 let options = GenerationOptions(thinking: quickly && model.supportsThinking ? false : nil,
                                                 tools: toolbox?.definitions ?? [])
+                let budget = contextBudget
+                let characters = budget.characters
+                var turns = usesRecord ? recordTurns(note: note, budget: budget, characters: characters, shrink: resultShrink)
+                                       : storedTurns(memory: memory, note: note, characters: characters, shrink: resultShrink)
+                // Near the context's end: older messages are summarized
+                // first (the newest stay word for word); shortening older
+                // results is what is left when that cannot help.
+                if usesRecord, unshortenedTokens(budget: budget, tools: options.tools) >= budget.trigger,
+                   try await compact(turns, tools: options.tools, tailTokens: budget.verbatimTail) {
+                    turns = recordTurns(note: nil, budget: budget, characters: characters, shrink: resultShrink)
+                }
+                reportContext(turns, tools: options.tools, budget: budget)
                 host?.updateProgress { $0.canAnswerNow = offerTools; $0.isWriting = false; $0.activity = nil }
 
                 cutOff = nil
@@ -296,10 +320,23 @@ public final class ChatRunner {
                     // up: drop that round and write the answer without tools.
                     discardRound()
                     continue
-                } catch EngineServiceError.requestTooLarge
-                            where hasResults && resultShrink < 16 && !Task.isCancelled {
+                } catch EngineServiceError.requestTooLarge(let message) where !Task.isCancelled {
+                    // The engine could not take the request: once, the chat
+                    // is summarized as far as it goes, from a request half as
+                    // long, and the step is tried again.
+                    if usesRecord, !reducedAfterTooLarge {
+                        reducedAfterTooLarge = true
+                        if try await compact(turns, tools: options.tools, tailTokens: 0,
+                                             fitCharacters: ChatRequestBuilder.characters(turns) / 2) {
+                            discardRound()
+                            continue
+                        }
+                    }
                     // The results outgrew the model's context: shorten them
                     // further and answer from what was gathered.
+                    guard hasResults, resultShrink < 16 else {
+                        throw EngineServiceError.requestTooLarge(message)
+                    }
                     resultShrink *= 2
                     toolSessionEnded = true
                     discardRound()
@@ -339,6 +376,9 @@ public final class ChatRunner {
                         $0.isWriting = false
                         $0.canAnswerNow = canAnswerNow
                     }
+                    // Reminders of the repeat guard, after this round's results.
+                    var reminders: [String] = []
+                    var lastResult: Int?
                     for call in summary.toolCalls {
                         try Task.checkCancellation()
                         // After Answer now or a runaway, the rest are not run.
@@ -347,8 +387,14 @@ public final class ChatRunner {
                             outcome = ToolOutcome(content: Self.toolNoLongerAvailableNote)
                         } else if toolsWithdrawn(round: round) {
                             outcome = ToolOutcome(content: Self.notRunNote)
+                        } else if let problem = ToolArgumentCheck.problem(call, in: toolbox.definitions) {
+                            // Arguments that do not fit: a result the model
+                            // can read and correct, not a failed answer.
+                            outcome = ToolOutcome(content: problem)
                         } else {
-                            progress.record(call)
+                            if let count = progress.record(call) {
+                                reminders.append(ToolRoundGuard.reminder(tool: call.name, count: count))
+                            }
                             outcome = await runTool(call, in: toolbox, after: steps)
                             progress.record(outcome)
                             ranTool = true
@@ -361,10 +407,11 @@ public final class ChatRunner {
                                 toolUseEndedBy = outcome.content
                             }
                         }
-                        try store.append(to: conversation, role: .tool, content: outcome.content, now: now()) {
+                        lastResult = try store.append(to: conversation, role: .tool, content: outcome.content,
+                                                      now: now()) {
                             $0.toolCallID = call.id
                             $0.toolName = call.name
-                        }
+                        }.index
                         unanswered.removeFirst()
                         steps += outcome.steps
                         Self.merge(outcome.citations, into: &citations)
@@ -373,7 +420,15 @@ public final class ChatRunner {
                         host?.updateStreaming { $0.steps = shownSteps; $0.citations = shownCitations }
                     }
                     try Task.checkCancellation()
-                    if offerTools {
+                    if usesRecord, let lastResult {
+                        for reminder in reminders { records.update(conversation.id) { $0.add(reminder, after: lastResult) } }
+                    }
+                    // Messages the person moved into this answer (Steer): the
+                    // next step reads them, with the tools as they were.
+                    if try takeSteered() {
+                        progress = ToolRoundGuard(steps: steps, citations: citations)
+                        toolSessionEnded = false
+                    } else if offerTools {
                         progress.endRound()
                         if progress.shouldEndToolUse { toolSessionEnded = true }
                     } else {
@@ -465,24 +520,211 @@ public final class ChatRunner {
         let date = ChatSystemPrompt.dateNote(now: now())
         let context = ordered.filter { $0.role == .system }.map(\.content)
         let question = ordered.last { $0.role == .user }?.index
+        // Answers from before this run of the app: what the model was shown
+        // then is not known.
+        let restoring = ordered.contains { $0.role == .assistant }
         records.update(conversation.id) {
-            $0.prepare(base: base, tools: tools, memory: memory, context: context, date: date, anchor: question)
+            $0.prepare(base: base, tools: tools, memory: memory, context: context, date: date, anchor: question,
+                       restoring: restoring)
         }
     }
 
     /// A request on the app's own models: `note` (tools ended, search
     /// first) is logged on the newest message, and the turns are rendered
     /// from the stored messages and the record.
-    private func recordTurns(note: String?, characters budget: Int, shrink: Int) -> [ChatTurn] {
+    private func recordTurns(note: String?, budget: ContextBudget, characters: Int, shrink: Int = 1) -> [ChatTurn] {
         let ordered = conversation.orderedMessages
         if let note, let last = ordered.last(where: { $0.role != .system }) {
             records.update(conversation.id) { $0.add(note, after: last.index) }
         }
         let request = ChatRequestBuilder.request(messages: ordered, record: records[conversation.id] ?? ChatRecord(),
                                                  model: model, seesImages: host?.option(for: model)?.seesImages ?? false,
-                                                 characters: budget, shrink: shrink)
+                                                 budget: budget, characters: characters, shrink: shrink)
         if let reason = request.shortened { records.update(conversation.id) { $0.expectChange(reason) } }
         return request.turns
+    }
+
+    /// The estimated tokens of the next request before any result or
+    /// attachment is shortened to fit.
+    private func unshortenedTokens(budget: ContextBudget, tools: [ToolDefinition]) -> Int {
+        let request = ChatRequestBuilder.request(
+            messages: conversation.orderedMessages, record: records[conversation.id] ?? ChatRecord(), model: model,
+            seesImages: host?.option(for: model)?.seesImages ?? false, budget: budget, characters: .max)
+        return ContextBudget.tokens(request.turns, tools: tools)
+    }
+
+    /// The model's context at the size the engine runs it.
+    private var contextBudget: ContextBudget {
+        ContextBudget(model: model, listed: host?.option(for: model)?.contextLength ?? 0)
+    }
+
+    /// The request's share of the context, by part, for the metrics row.
+    private func reportContext(_ turns: [ChatTurn], tools: [ToolDefinition], budget: ContextBudget) {
+        let sections = usesRecord ? records[conversation.id]?.sections ?? [] : []
+        let toolText = sections.filter { $0.kind == .tools }.reduce(0) { $0 + $1.text.count }
+        let systemText = turns.first.map { ContextBudget.characters([$0]) } ?? 0
+        let summaryText = usesRecord && records[conversation.id]?.summary != nil && turns.count > 1
+            ? ContextBudget.characters([turns[1]]) : 0
+        let rest = ContextBudget.characters(turns) - systemText - summaryText
+        let usage = ContextUsage(
+            window: budget.window, trigger: budget.trigger,
+            instructions: ContextBudget.tokens(characters: max(0, systemText - toolText)),
+            tools: ContextBudget.tokens(characters: toolText + ContextBudget.characters(tools)),
+            summary: ContextBudget.tokens(characters: summaryText),
+            conversation: ContextBudget.tokens(characters: rest))
+        host?.contextChanged(usage, conversationID: conversation.id)
+    }
+
+    // MARK: Summaries
+
+    /// The instruction a summary request ends with: a strict template, so a
+    /// small model keeps what the chat needs (spec 10).
+    static func summaryInstruction(upToLatestMessage: Bool) -> String {
+        "Before you go on, write a summary of "
+            + (upToLatestMessage ? "this conversation up to, but not including, my latest message"
+                                 : "this conversation so far, including my latest request and what the tools found")
+            + ". It will replace those messages, so keep everything needed to continue. Do not call tools. "
+            + "Use exactly these headings, each followed by short bullet points, or \"- none\":\n"
+            + "## Requests\n## Answers and decisions\n## Facts and numbers found\n## Files and pages used\n"
+            + "## Open questions\n"
+            + "Keep names, numbers, dates, file names and links exactly as written. Write nothing else."
+    }
+
+    /// Where the kept messages start when older ones are summarized: the
+    /// newest messages holding at least `tailCharacters` stay word for
+    /// word, and a tool result stays with the call it answers. Nil when
+    /// there is nothing to summarize.
+    static func cutPoint(_ history: [StoredMessage], tailCharacters: Int) -> Int? {
+        guard history.count >= 2 else { return nil }
+        var cut = history.count - 1
+        var kept = ContextBudget.characters([history[cut].turn])
+        while cut > 1, kept < tailCharacters {
+            cut -= 1
+            kept += ContextBudget.characters([history[cut].turn])
+        }
+        while cut > 0, history[cut].role == .tool { cut -= 1 }
+        return cut >= 1 ? cut : nil
+    }
+
+    /// Summarizes the older messages (spec 3.1): the request repeats
+    /// `turns`, which the engine has read, and adds the instruction, so only
+    /// that and the summary are new work. Later requests show the summary in
+    /// place of those messages; the chat keeps them all. `fitCharacters`
+    /// shortens the request's oldest results first (after the engine found
+    /// `turns` too large). Returns whether a summary was recorded.
+    private func compact(_ turns: [ChatTurn], tools: [ToolDefinition], tailTokens: Int,
+                         fitCharacters: Int? = nil) async throws -> Bool {
+        guard usesRecord, !summaryFailed else { return false }
+        let covered = records[conversation.id]?.summary?.through ?? -1
+        let history = conversation.orderedMessages.filter { $0.role != .system && $0.index > covered }
+        guard let cut = Self.cutPoint(history, tailCharacters: ContextBudget.characters(tokens: tailTokens))
+        else { return false }
+        let through = history[cut - 1].index
+        var request: [ChatTurn]
+        if let fitCharacters {
+            // After the engine refused `turns`: only the messages to
+            // summarize, shortened until the request is `fitCharacters`.
+            let lead = records[conversation.id]?.summary == nil ? 1 : 2
+            request = Array(turns.prefix(lead + cut))
+                + [ChatTurn(role: .user, content: Self.summaryInstruction(upToLatestMessage: false))]
+            request = Self.fitted(request, characters: fitCharacters)
+        } else {
+            let upToLatest = history[cut].role == .user && !history[(cut + 1)...].contains { $0.role == .user }
+            request = turns + [ChatTurn(role: .user, content: Self.summaryInstruction(upToLatestMessage: upToLatest))]
+        }
+        host?.summarizingChanged(true, conversationID: conversation.id)
+        defer { host?.summarizingChanged(false, conversationID: conversation.id) }
+        let options = GenerationOptions(thinking: model.supportsThinking ? false : nil,
+                                        maximumCompletionTokens: Self.summaryTokens, tools: tools)
+        do {
+            let summary = try await quietRound(turns: request, options: options)
+            let text = summary.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, summary.toolCalls.isEmpty, summary.finish != .length else {
+                summaryFailed = true
+                return false
+            }
+            records.update(conversation.id) { $0.summarize(text, through: through) }
+            return true
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            summaryFailed = true
+            return false
+        }
+    }
+
+    /// `turns` within `characters`: the oldest tool results shortened first,
+    /// then the longest turns halved to their head and tail. The system turn
+    /// and the last turn (the instruction) stay whole.
+    static func fitted(_ turns: [ChatTurn], characters: Int) -> [ChatTurn] {
+        var turns = ToolResultBudget.fit(turns, characters: characters)
+        for _ in 0..<64 where ChatRequestBuilder.characters(turns) > characters {
+            let middle = turns.indices.dropFirst().dropLast()
+            guard let longest = middle.max(by: { (turns[$0].content?.count ?? 0) < (turns[$1].content?.count ?? 0) }),
+                  let content = turns[longest].content, content.count > 400 else { break }
+            turns[longest].content = ChatRequestBuilder.headAndTail(content, limit: content.count / 2)
+        }
+        return turns
+    }
+
+    /// The longest summary, in tokens.
+    static let summaryTokens = 1_536
+
+    /// A request beside the answer (a summary): nothing streams to the chat.
+    private func quietRound(turns: [ChatTurn], options: GenerationOptions) async throws -> GenerationSummary {
+        records.update(conversation.id) { $0.sentAside() }
+        let stream = service.generate(model: model, turns: turns, options: options)
+        let clock = self.clock
+        let started = clock.now
+        let round = Task { () async throws -> GenerationSummary? in
+            var summary: GenerationSummary?
+            for try await update in stream {
+                if case .completed(let done) = update { summary = done }
+            }
+            try Task.checkCancellation()
+            return summary
+        }
+        let summary = try await withTaskCancellationHandler {
+            try await round.value
+        } onCancel: {
+            round.cancel()
+        }
+        try Task.checkCancellation()
+        guard let summary else { throw ChatError.endedEarly }
+        if countsStats {
+            // Nothing of it shows: no first token for the person.
+            stats.add(summary, elapsed: clock.now - started, firstToken: nil)
+            host?.answerStatsChanged(stats, conversationID: conversation.id)
+        }
+        return summary
+    }
+
+    /// "Summarize now": the older messages are summarized, keeping the
+    /// newest word for word, with no answer written.
+    func summarizeNow() async {
+        guard usesRecord else { return }
+        countsStats = false
+        if records[conversation.id] == nil {
+            prepareRecord(memory: ChatMemoryPrompt.text(facts: store.rememberedFacts()))
+        }
+        let budget = contextBudget
+        let tools = toolbox?.definitions ?? []
+        let turns = recordTurns(note: nil, budget: budget, characters: budget.characters)
+        _ = try? await compact(turns, tools: tools, tailTokens: budget.verbatimTail)
+        reportContext(recordTurns(note: nil, budget: budget, characters: budget.characters), tools: tools,
+                      budget: budget)
+    }
+
+    /// Adds the messages the person moved into this answer; whether any.
+    private func takeSteered() throws -> Bool {
+        guard let host else { return false }
+        let steered = host.takeSteeredMessages(conversationID: conversation.id)
+        for message in steered {
+            let saved = try store.append(to: conversation, role: .user, content: message.text, now: now()) {
+                $0.attachments = message.attachments
+            }
+            host.appendFinished(saved, conversationID: conversation.id)
+        }
+        return !steered.isEmpty
     }
 
     /// A request on Apple's model, as the chat always built it: one system
@@ -543,6 +785,7 @@ public final class ChatRunner {
         let stream = service.generate(model: model, turns: turns, options: options)
         let clock = self.clock
         let started = clock.now
+        let answerStarted = self.answerStarted
         let round = Task { [weak self] () async throws -> (GenerationSummary?, Duration?) in
             var summary: GenerationSummary?
             var firstToken: Duration?
@@ -550,7 +793,7 @@ public final class ChatRunner {
                 guard let self, let host = self.host else { break }
                 switch update {
                 case .content, .reasoning, .toolCall:
-                    if firstToken == nil { firstToken = clock.now - started }
+                    if firstToken == nil { firstToken = clock.now - answerStarted }
                 case .prepared, .completed:
                     break
                 }

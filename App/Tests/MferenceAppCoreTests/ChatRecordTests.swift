@@ -1,5 +1,5 @@
 import Foundation
-import MferenceAppCore
+@testable import MferenceAppCore
 import SwiftData
 import Testing
 
@@ -45,9 +45,9 @@ import Testing
                 }
                 previous = number
                 explained = false
-            case .rewrite, .rewind, .sections:
+            case .rewrite, .rewind, .sections, .summary:
                 explained = true
-            case .note:
+            case .note, .aside:
                 break
             }
         }
@@ -201,11 +201,14 @@ import Testing
         #expect(!record.rewrites.contains(ChatRecord.unexplained))
     }
 
+    /// When no summary can be written (here the model writes none), the
+    /// oldest results are shortened instead, and that is logged.
     @Test func toolResultsShortenedToFitAreARewriteWithItsReason() async throws {
         let rounds = 8
         let service = ScriptedEngineService(
             replies: (1...rounds).map { .init(content: "", toolCalls: [Self.search("q\($0)")]) }
-                + [.init(content: "Here is all of it [1].")])
+                + [.init(content: "Here is all of it [1].")],
+            chooser: { turns, _ in ChatBudgetTests.isSummaryRequest(turns) ? .init(content: "") : nil })
         let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox(size: 20_000))
         chat.setWebEnabled(true)
         await Self.ask(chat, "Read them all")
@@ -219,13 +222,14 @@ import Testing
 
     // MARK: Attachments
 
-    @Test func earlierFilesStayAsSentUntilTheyNoLongerFit() async throws {
+    @Test func earlierFilesStayAsSentUntilTheChatIsSummarized() async throws {
         let folder = try FindTempFolder()
         let budget = ChatAttachment.characterBudget(for: .quick)
-        let service = ScriptedEngineService(fallback: .init(content: "Read."))
+        let service = ScriptedEngineService(fallback: .init(content: "Read."), chooser: ChatBudgetTests.summarizer)
         let (chat, _) = try ChatAttachmentFlowTests.viewModel(service)
-        // Quick's request holds about 100,000 characters: three such files fit.
-        for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        // Two such files fit as sent; with the third the request reaches
+        // the summary trigger (about 92,000 characters on Quick).
+        for name in ["a.txt", "b.txt", "c.txt"] {
             let file = try folder.write(name, String(repeating: "x", count: budget))
             chat.draft = "Read \(name)"
             chat.attach([file])
@@ -236,14 +240,16 @@ import Testing
 
         let id = try #require(chat.selectedID)
         let record = try #require(chat.chatRecords[id])
-        // Three files fit as sent: the later requests repeat the first file whole.
+        // The second request repeats the first file whole.
         let firstFile = try #require(service.requests[0].turns[1].content)
         #expect(service.requests[1].turns[1].content == firstFile)
-        #expect(service.requests[2].turns[1].content == firstFile)
-        // The fourth does not: the earlier files get the smaller share, and that is logged.
+        // The third does not fit as it is: the older messages are
+        // summarized, the newest file stays whole, and nothing is shortened.
         let third = try #require(service.requests.last)
-        #expect((third.turns[1].content?.count ?? 0) < firstFile.count)
-        #expect(record.rewrites == ["Older attachments were shortened to fit."])
+        #expect(record.summary != nil)
+        #expect(third.turns[1].content?.hasPrefix(ChatRequestBuilder.summaryHeading) == true)
+        #expect(third.turns.contains { $0.content?.contains("c.txt") == true })
+        #expect(record.rewrites.isEmpty)
         Self.expectEachRequestExtendsTheLast(service, record)
     }
 

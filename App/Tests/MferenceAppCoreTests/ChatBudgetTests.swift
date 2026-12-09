@@ -1,0 +1,463 @@
+import Foundation
+@testable import MferenceAppCore
+import SwiftData
+import Testing
+
+/// P2 of the chat runtime (spec 3.1) on the fake engine: the context
+/// budget, summaries of older messages, head-and-tail tool results, the
+/// repeat guard, bad arguments and the busy chat (queue, Steer, Stop).
+@MainActor
+@Suite struct ChatBudgetTests {
+    nonisolated static let summaryText = "## Requests\n- earlier questions\n## Answers and decisions\n- none\n"
+        + "## Facts and numbers found\n- none\n## Files and pages used\n- none\n## Open questions\n- none"
+
+    /// Answers every summary request with `summaryText`; nil otherwise.
+    nonisolated static let summarizer: @Sendable ([ChatTurn], GenerationOptions) -> ScriptedEngineService.Reply? = { turns, _ in
+        isSummaryRequest(turns) ? .init(content: summaryText) : nil
+    }
+
+    nonisolated static func isSummaryRequest(_ turns: [ChatTurn]) -> Bool {
+        turns.last?.content?.hasPrefix("Before you go on, write a summary") == true
+    }
+
+    nonisolated static func search(_ id: String, query: String? = nil) -> ToolCall {
+        let query = query ?? id
+        return ToolCall(id: id, name: "web_search", arguments: .object(["query": .string(query)]),
+                        argumentsJSON: "{\"query\":\"\(query)\"}")
+    }
+
+    /// A chat whose model list says Quick runs with `context` tokens.
+    static func chat(_ service: ScriptedEngineService, tools: (any ChatToolboxProvider)? = nil)
+        async throws -> (ChatViewModel, ModelContainer) {
+        let (chat, container) = try ChatViewModelTests.viewModel(service, tools: tools)
+        chat.refreshModels()
+        for _ in 0..<500 where chat.option(for: .quick)?.availability != .ready {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        return (chat, container)
+    }
+
+    static func service(context: Int, replies: [ScriptedEngineService.Reply] = [],
+                        fallback: ScriptedEngineService.Reply = .init(content: "Sure."),
+                        contextCharacters: Int? = nil) -> ScriptedEngineService {
+        ScriptedEngineService(options: [ModelOption(model: .quick, availability: .ready, contextLength: context)],
+                              replies: replies, fallback: fallback, contextCharacters: contextCharacters,
+                              chooser: summarizer)
+    }
+
+    static func ask(_ chat: ChatViewModel, _ text: String) async {
+        chat.draft = text
+        chat.send()
+        await chat.waitUntilIdle()
+    }
+
+    static func record(_ chat: ChatViewModel) throws -> ChatRecord {
+        let id = try #require(chat.selectedID)
+        return try #require(chat.chatRecords[id])
+    }
+
+    /// Every tool result in a request follows the call it answers.
+    static func callsStayWithTheirResults(_ turns: [ChatTurn]) -> Bool {
+        var open: Set<String> = []
+        for turn in turns {
+            switch turn.role {
+            case .assistant: open.formUnion(turn.toolCalls.map(\.id))
+            case .tool: guard let id = turn.toolCallID, open.contains(id) else { return false }
+            default: break
+            }
+        }
+        return true
+    }
+
+    // MARK: The budget
+
+    @Test func theBudgetFollowsTheWindow() {
+        let quick = ContextBudget(model: .quick, listed: 0)
+        #expect(quick.window == 32_768)
+        #expect(quick.output == 4_096)
+        #expect(quick.headroom == 2_048)
+        // floor(min(W x 0.8, W - O - headroom))
+        #expect(quick.trigger == 26_214)
+        #expect(quick.verbatimTail == (32_768 - 4_096) * 16 / 100)
+        let small = ContextBudget(model: .quick, listed: 8_192)
+        #expect(small.window == 8_192)
+        #expect(small.output == 2_048)
+        #expect(small.trigger == 8_192 - 2_048 - 512)
+        #expect(ContextBudget.tokens(characters: 3_500) == 1_000)
+    }
+
+    // MARK: Summaries
+
+    @Test func aLongChatIsSummarizedAndKeepsItsNewestMessages() async throws {
+        let answer = String(repeating: "a", count: 4_000)
+        let service = Self.service(context: 8_192, fallback: .init(content: answer))
+        let (chat, _) = try await Self.chat(service)
+        for number in 1...6 { await Self.ask(chat, "Question \(number)") }
+
+        #expect(chat.errorMessage == nil)
+        let record = try Self.record(chat)
+        let summary = try #require(record.summary)
+        #expect(summary.text == Self.summaryText)
+        #expect(record.events.contains { if case .summary = $0 { true } else { false } })
+        // The summary request repeats the request before it and adds the instruction.
+        let index = try #require(service.requests.firstIndex { Self.isSummaryRequest($0.turns) })
+        let asked = service.requests[index]
+        #expect(asked.options.tools == service.requests[index - 1].options.tools)
+        #expect(ChatRecord.extends(asked.turns, service.requests[index - 1].turns))
+        // Later requests show the summary in place of older messages; the
+        // newest stay word for word (at least the previous answer).
+        let after = service.requests[index + 1].turns
+        #expect(after[1].content?.hasPrefix(ChatRequestBuilder.summaryHeading) == true)
+        #expect(after.contains { $0.role == .assistant && $0.content == answer })
+        #expect(after.count < asked.turns.count)
+        // The chat itself keeps every message.
+        #expect(chat.messages.count == 12)
+        ChatRecordTests.expectEachRequestExtendsTheLast(service, record)
+        #expect(!record.rewrites.contains(ChatRecord.unexplained))
+    }
+
+    /// The C2 script's shape on the fake engine: 30 turns on an 8K context,
+    /// every third one searching. Summaries keep every request within the
+    /// window, never split a call from its result, and each request extends
+    /// the one before unless a summary (or note) was logged.
+    @Test func aThirtyTurnChatStaysWithinItsContext() async throws {
+        let budget = ContextBudget(model: .quick, listed: 8_192)
+        let service = ScriptedEngineService(
+            options: [ModelOption(model: .quick, availability: .ready, contextLength: 8_192)],
+            chooser: { turns, _ in
+                if Self.isSummaryRequest(turns) { return .init(content: Self.summaryText) }
+                // Every third question searches once, then answers.
+                let question = turns.last { $0.role == .user }?.content ?? ""
+                let number = question.firstMatch(of: /Question (\d+)/).flatMap { Int($0.1) } ?? 0
+                if number % 3 == 0, turns.last?.role == .user {
+                    return .init(content: "", toolCalls: [Self.search("s\(number)", query: "topic \(number)")])
+                }
+                return .init(content: "Answer \(number): " + String(repeating: "w", count: 900) + " [1].")
+            })
+        let (chat, _) = try await Self.chat(service, tools: GrowingToolbox(size: 1_200))
+        chat.setWebEnabled(true)
+        for number in 1...30 { await Self.ask(chat, "Question \(number)") }
+
+        #expect(chat.errorMessage == nil)
+        #expect(chat.messages.filter { $0.role == .user }.count == 30)
+        let record = try Self.record(chat)
+        let summaries = record.events.filter { if case .summary = $0 { true } else { false } }
+        #expect(summaries.count >= 2)
+        for request in service.requests {
+            #expect(ContextBudget.tokens(request.turns, tools: request.options.tools) <= budget.window - budget.output)
+            #expect(Self.callsStayWithTheirResults(request.turns))
+        }
+        #expect(ChatRecordTests.expectEachRequestExtendsTheLast(service, record) > 20)
+        #expect(!record.rewrites.contains(ChatRecord.unexplained))
+    }
+
+    @Test func aSummaryNeverSplitsACallFromItsResult() async throws {
+        let rounds = 6
+        let service = Self.service(
+            context: 8_192,
+            replies: (1...rounds).map { .init(content: "", toolCalls: [Self.search("q\($0)")]) }
+                + [.init(content: "From the pages [1].")])
+        let (chat, _) = try await Self.chat(service, tools: GrowingToolbox(size: 3_500))
+        chat.setWebEnabled(true)
+        await Self.ask(chat, "Read them all")
+
+        #expect(chat.errorMessage == nil)
+        #expect(chat.messages.last?.content == "From the pages [1].")
+        let record = try Self.record(chat)
+        #expect(record.summary != nil)
+        for request in service.requests {
+            #expect(Self.callsStayWithTheirResults(request.turns))
+        }
+        ChatRecordTests.expectEachRequestExtendsTheLast(service, record)
+    }
+
+    @Test func aRequestTheEngineRefusesIsSummarizedOnceAndTriedAgain() async throws {
+        let answer = String(repeating: "b", count: 4_000)
+        // Two answers fit; the third question's request does not.
+        let limit = ChatSystemPrompt.base(model: .quick).count + 7_000
+        // The refused request takes its scripted reply with it: the retry
+        // gets the fallback.
+        let service = Self.service(context: 0, replies: [.init(content: answer), .init(content: answer)],
+                                   fallback: .init(content: "Third."), contextCharacters: limit)
+        let (chat, _) = try await Self.chat(service)
+        for number in 1...3 { await Self.ask(chat, "Question \(number)") }
+
+        #expect(chat.errorMessage == nil)
+        #expect(chat.messages.last?.content == "Third.")
+        let record = try Self.record(chat)
+        let summary = try #require(record.summary)
+        // Summarized as far as it goes: all but the newest question.
+        let question = try #require(chat.messages.last { $0.role == .user })
+        #expect(question.content == "Question 3")
+        #expect(summary.through == 3)
+        let last = try #require(service.requests.last)
+        #expect(last.turns.count == 3)
+        #expect(last.turns[2].content?.hasPrefix("Question 3") == true)
+    }
+
+    @Test func summarizeNowSummarizesWithoutAnAnswer() async throws {
+        let answer = String(repeating: "c", count: 2_000)
+        let service = Self.service(context: 0, fallback: .init(content: answer))
+        let (chat, _) = try await Self.chat(service)
+        for number in 1...3 { await Self.ask(chat, "Question \(number)") }
+        let answers = chat.chatStats?.answers.count
+        #expect(chat.canSummarizeNow)
+
+        chat.summarizeNow()
+        #expect(chat.isSummarizing)
+        #expect(!chat.canSend)
+        await chat.waitUntilIdle()
+
+        #expect(!chat.isSummarizing)
+        #expect(try Self.record(chat).summary != nil)
+        #expect(chat.messages.count == 6)
+        #expect(chat.chatStats?.answers.count == answers)
+        await Self.ask(chat, "Question 4")
+        let last = try #require(service.requests.last)
+        #expect(last.turns[1].content?.hasPrefix(ChatRequestBuilder.summaryHeading) == true)
+        #expect(chat.contextUsage?.summary ?? 0 > 0)
+    }
+
+    @Test func aChatFromBeforeARelaunchIsARewriteWithItsReason() async throws {
+        let service = ScriptedEngineService(fallback: .init(content: "Hi."))
+        let (first, container) = try ChatViewModelTests.viewModel(service)
+        await Self.ask(first, "Hello")
+        let id = try #require(first.selectedID)
+
+        let relaunched = ChatViewModel(service: service, store: ConversationStore(container: container))
+        relaunched.select(id)
+        await Self.ask(relaunched, "Again")
+        let record = try #require(relaunched.chatRecords[id])
+        #expect(record.rewrites == [ChatRecord.restored])
+    }
+
+    // MARK: Tool results
+
+    @Test func aLongToolResultIsSentAsItsHeadAndTail() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.search("q1")]),
+            .init(content: "Read it [1]."),
+        ])
+        let (chat, container) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox(size: 40_000))
+        chat.setWebEnabled(true)
+        await Self.ask(chat, "Read it")
+
+        let result = try #require(service.requests.last?.turns.last { $0.role == .tool }?.content)
+        let limit = ContextBudget.characters(tokens: ContextBudget(model: .quick, listed: 0).toolResultTokens)
+        #expect(result.count < limit + 100)
+        #expect(result.contains("characters left out"))
+        #expect(result.hasSuffix("<<<END WEB CONTENT 0a1b2c3d>>>"))
+        // The chat keeps the whole result.
+        let stored = try ChatViewModelTests.storedMessages(container).first { $0.role == .tool }
+        #expect((stored?.content.count ?? 0) > 40_000)
+    }
+
+    /// A head-and-tail cut never splits a marker: one the head would cut is
+    /// left out, and a closing marker the tail would start inside stays whole.
+    @Test func aHeadAndTailCutKeepsMarkersWhole() {
+        let content = String(repeating: "x", count: 64) + "<<<WEB CONTENT ab12>>>" + String(repeating: "y", count: 500)
+            + "<<<END WEB CONTENT ab12>>>"
+        let cut = ChatRequestBuilder.headAndTail(content, limit: 105)
+        #expect(cut.hasPrefix(String(repeating: "x", count: 64) + "\n\u{2026}"))
+        #expect(cut.hasSuffix("<<<END WEB CONTENT ab12>>>"))
+        #expect(!cut.contains("<<<WEB CONTENT"))
+        #expect(cut.contains("characters left out"))
+        #expect(ChatRequestBuilder.headAndTail("short", limit: 105) == "short")
+    }
+
+    // MARK: The repeat guard
+
+    @Test func identicalCallsGetRemindersAt3_5And8AndAreNeverRefused() async throws {
+        let same = { (id: String) in Self.search(id, query: "same") }
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [same("a1"), same("a2"), same("a3")]),
+            .init(content: "", toolCalls: [same("b1"), same("b2"), same("b3")]),
+            .init(content: "", toolCalls: [same("c1"), same("c2"), same("c3")]),
+            .init(content: "From the page [1]."),
+        ])
+        let (chat, container) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox())
+        chat.setWebEnabled(true)
+        await Self.ask(chat, "Look it up")
+
+        #expect(chat.errorMessage == nil)
+        #expect(chat.messages.last?.content == "From the page [1].")
+        let results = try ChatViewModelTests.storedMessages(container).filter { $0.role == .tool }
+        #expect(results.count == 9)
+        #expect(results.allSatisfy { !$0.content.hasPrefix("Not run") })
+        try #require(service.requests.count == 4)
+        func reminders(_ request: Int) -> [Int] {
+            let text = service.requests[request].turns.compactMap(\.content).joined()
+            return ToolRoundGuard.reminderCounts.filter {
+                text.contains(ToolRoundGuard.reminder(tool: "web_search", count: $0))
+            }
+        }
+        #expect(reminders(1) == [3])
+        #expect(reminders(2) == [3, 5])
+        #expect(reminders(3) == [3, 5, 8])
+        // Past the last reminder the session is a runaway: the model answers.
+        #expect(service.requests[3].turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == true)
+        ChatRecordTests.expectEachRequestExtendsTheLast(service, try Self.record(chat))
+    }
+
+    @Test func theRepeatChainCountsIdenticalCallsInARow() {
+        var guardrail = ToolRoundGuard()
+        let a = Self.search("1", query: "a")
+        let b = Self.search("2", query: "b")
+        #expect(guardrail.record(a) == nil)
+        #expect(guardrail.record(a) == nil)
+        #expect(guardrail.record(a) == 3)
+        #expect(guardrail.record(b) == nil)
+        #expect(guardrail.repeatChain == 1)
+        // Argument order does not matter.
+        let one = ToolCall(id: "x", name: "t", arguments: .object(["p": .integer(1), "q": .integer(2)]),
+                           argumentsJSON: "{\"p\":1,\"q\":2}")
+        let other = ToolCall(id: "y", name: "t", arguments: .object(["q": .integer(2), "p": .integer(1)]),
+                             argumentsJSON: "{\"q\":2,\"p\":1}")
+        _ = guardrail.record(one)
+        _ = guardrail.record(other)
+        #expect(guardrail.repeatChain == 2)
+        guardrail.resetRepeats()
+        #expect(guardrail.repeatChain == 0)
+    }
+
+    // MARK: Bad arguments
+
+    @Test func badArgumentsComeBackAsAResultTheModelCanFix() async throws {
+        let bad = ToolCall(id: "bad", name: "web_search", arguments: .object(["query": .integer(5)]),
+                           argumentsJSON: "{\"query\":5}")
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [bad]),
+            .init(content: "", toolCalls: [Self.search("good")]),
+            .init(content: "Found it [1]."),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: ArgumentToolbox())
+        chat.setWebEnabled(true)
+        await Self.ask(chat, "Find it")
+
+        #expect(chat.errorMessage == nil)
+        #expect(chat.messages.last?.content == "Found it [1].")
+        let result = try #require(service.requests[1].turns.last?.content)
+        #expect(result.hasPrefix("Not run: the arguments do not fit web_search: `query` must be a string"))
+        #expect(chat.chatStats?.last?.toolCalls == 1)
+    }
+
+    @Test func argumentChecksCoverTheSchemaTheToolsUse() {
+        let schema = ToolJSON.object([
+            "type": .string("object"),
+            "properties": .object([
+                "query": .object(["type": .string("string")]),
+                "count": .object(["type": .string("integer")]),
+                "kind": .object(["type": .string("string"), "enum": .array([.string("news"), .string("web")])]),
+                "date": .object(["type": .string("string"), "format": .string("date")]),
+            ]),
+            "required": .array([.string("query")]),
+        ])
+        #expect(ToolArgumentCheck.problems(.object(["query": .string("x")]), schema: schema).isEmpty)
+        #expect(ToolArgumentCheck.problems(.object(["query": .string("x"), "count": .number(3)]), schema: schema)
+                    .isEmpty)
+        #expect(ToolArgumentCheck.problems(.object([:]), schema: schema) == ["`query` is required (a string)"])
+        #expect(ToolArgumentCheck.problems(.string("x"), schema: schema) == ["the arguments must be a JSON object"])
+        #expect(ToolArgumentCheck.problems(.object(["query": .string("x"), "count": .number(2.5)]), schema: schema)
+                    == ["`count` must be an integer"])
+        #expect(ToolArgumentCheck.problems(.object(["query": .string("x"), "kind": .string("maps")]), schema: schema)
+                    == ["`kind` must be one of \"news\", \"web\""])
+        #expect(ToolArgumentCheck.problems(.object(["query": .string("x"), "date": .string("9 Dec")]), schema: schema)
+                    == ["`date` must be a date written YYYY-MM-DD"])
+    }
+
+    // MARK: Busy chat
+
+    @Test func aMessageSentWhileAnsweringWaitsAndIsSentNext() async throws {
+        let service = ScriptedEngineService(replies: [.init(content: "First."), .init(content: "Second.")])
+        let (chat, _) = try ChatViewModelTests.viewModel(service)
+        chat.draft = "One"
+        chat.send()
+        #expect(chat.isGenerating)
+        chat.draft = "Two"
+        #expect(chat.canQueue)
+        chat.send()
+        #expect(chat.queuedMessages.map(\.text) == ["Two"])
+        #expect(chat.draft.isEmpty)
+        await chat.waitUntilIdle()
+
+        #expect(chat.queuedMessages.isEmpty)
+        #expect(chat.messages.map(\.content) == ["One", "First.", "Two", "Second."])
+        #expect(service.requests.count == 2)
+    }
+
+    @Test func steerGoesIntoTheRunningAnswerAtItsNextStep() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.search("q1")]),
+            .init(content: "Under $500: the Duo [1]."),
+        ])
+        let (chat, container) = try ChatViewModelTests.viewModel(service, tools: StubToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "Best desk deal?"
+        chat.send()
+        chat.draft = "Under $500 please"
+        chat.send()
+        let queued = try #require(chat.queuedMessages.first)
+        chat.steer(queued.id)
+        #expect(chat.queuedMessages.isEmpty)
+        await chat.waitUntilIdle()
+
+        #expect(service.requests.count == 2)
+        #expect(service.requests[1].turns.last?.role == .user)
+        #expect(service.requests[1].turns.last?.content == "Under $500 please")
+        let stored = try ChatViewModelTests.storedMessages(container).map(\.role)
+        #expect(stored == [.user, .assistant, .tool, .user, .assistant])
+        #expect(chat.messages.map(\.content).suffix(2) == ["Under $500 please", "Under $500: the Duo [1]."])
+        ChatRecordTests.expectEachRequestExtendsTheLast(service, try Self.record(chat))
+    }
+
+    @Test func steerAfterTheLastStepIsSentNext() async throws {
+        let service = ScriptedEngineService(replies: [.init(content: "First."), .init(content: "Second.")])
+        let (chat, _) = try ChatViewModelTests.viewModel(service)
+        chat.draft = "One"
+        chat.send()
+        chat.draft = "Two"
+        chat.send()
+        chat.steer(try #require(chat.queuedMessages.first).id)
+        await chat.waitUntilIdle()
+
+        #expect(chat.messages.map(\.content) == ["One", "First.", "Two", "Second."])
+    }
+
+    @Test func stopKeepsTheQueueWaiting() async throws {
+        let service = ScriptedEngineService(replies: [.init(content: "A long answer", delay: .milliseconds(50))])
+        let (chat, _) = try ChatViewModelTests.viewModel(service)
+        chat.draft = "One"
+        chat.send()
+        chat.draft = "Two"
+        chat.send()
+        chat.stop()
+        await chat.waitUntilIdle()
+
+        #expect(service.requests.count == 1)
+        #expect(chat.queuedMessages.map(\.text) == ["Two"])
+        // Sent when the person asks.
+        chat.steer(try #require(chat.queuedMessages.first).id)
+        await chat.waitUntilIdle()
+        #expect(service.requests.count == 2)
+        #expect(chat.queuedMessages.isEmpty)
+    }
+}
+
+/// `web_search` with a schema: `query` is a required string.
+struct ArgumentToolbox: ChatToolbox, ChatToolboxProvider {
+    func systemPrompt(now: Date) -> String? { "Use the tools." }
+
+    var definitions: [ToolDefinition] {
+        [ToolDefinition(name: "web_search", description: "Search", parameters: .object([
+            "type": .string("object"),
+            "properties": .object(["query": .object(["type": .string("string")])]),
+            "required": .array([.string("query")]),
+        ]))]
+    }
+
+    func run(_ call: ToolCall) async -> ToolOutcome { await StubToolbox().run(call) }
+    func makeToolbox(webEnabled: Bool) -> (any ChatToolbox)? { webEnabled ? self : nil }
+    func webUsageChanged(enabled: Bool) {}
+    var needsWebConsent: Bool { false }
+    func grantWebConsent() {}
+}

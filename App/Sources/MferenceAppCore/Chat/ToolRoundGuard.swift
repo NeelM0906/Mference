@@ -3,12 +3,17 @@ import Foundation
 /// Ends a tool session that has stopped making progress. There is no fixed
 /// number of tool rounds: the model searches and reads for as long as each
 /// round brings something new, and the person can end it with Answer now or
-/// Stop. Tool use ends here only for a runaway: the same call made again and
-/// again, or several rounds in a row that found nothing it did not have.
+/// Stop. Tool use ends here only for a runaway: the same call made again
+/// and again past the last reminder, or several rounds in a row that found
+/// nothing it did not have.
+///
+/// The repeat guard (spec 3.1) follows the chain of identical calls in a
+/// row (same tool, same arguments in any key order): at 3, 5 and 8 the
+/// model gets a reminder after the results. A reminder only advises; it
+/// never refuses a call.
 struct ToolRoundGuard {
-    /// Calls that repeat an earlier call of the answer (same tool, same
-    /// arguments) before tool use ends.
-    static let maxRepeatedCalls = 3
+    /// Identical calls in a row at which the model is reminded.
+    static let reminderCounts = [3, 5, 8]
     /// Rounds in a row that bring nothing new before tool use ends.
     static let maxIdleRounds = 3
 
@@ -17,24 +22,45 @@ struct ToolRoundGuard {
         let arguments: ToolJSON
     }
 
-    private var calls: Set<Call> = []
+    /// Tools whose calls are bookkeeping, not lookups: never a repeat.
+    private let skipped: Set<String>
+    private var lastCall: Call?
+    /// Identical calls in a row, the latest included.
+    private(set) var repeatChain = 0
     private var sources: Set<URL> = []
     private var pages: Set<URL> = []
     private var fileSearches: Set<String> = []
-    private(set) var repeatedCalls = 0
     private(set) var idleRounds = 0
     private var roundBroughtSomethingNew = false
 
     /// Sources and pages the answer already has (Answer from what it read
     /// carries them), so finding them again is nothing new.
-    init(steps: [ChatStep] = [], citations: [ChatCitation] = []) {
+    init(steps: [ChatStep] = [], citations: [ChatCitation] = [], skipping skipped: Set<String> = []) {
+        self.skipped = skipped
         sources = Set(citations.map(\.url))
         pages = Set(steps.compactMap { $0.kind == .readPage ? $0.url : nil })
     }
 
-    /// Counts a call that repeats an earlier one of this answer.
-    mutating func record(_ call: ToolCall) {
-        if !calls.insert(Call(name: call.name, arguments: call.arguments)).inserted { repeatedCalls += 1 }
+    /// Counts a call that runs. Returns the chain's length when this call
+    /// makes it 3, 5 or 8 identical calls in a row (time for a reminder).
+    mutating func record(_ call: ToolCall) -> Int? {
+        guard !skipped.contains(call.name) else { return nil }
+        let key = Call(name: call.name, arguments: call.arguments)
+        repeatChain = key == lastCall ? repeatChain + 1 : 1
+        lastCall = key
+        return Self.reminderCounts.contains(repeatChain) ? repeatChain : nil
+    }
+
+    /// The person wrote again (Steer): the chain starts over.
+    mutating func resetRepeats() {
+        lastCall = nil
+        repeatChain = 0
+    }
+
+    /// The reminder after `count` identical calls of `tool`.
+    static func reminder(tool: String, count: Int) -> String {
+        "(You have called \(tool) with the same arguments \(count) times in a row, and it gives the same "
+            + "result each time. Use what it returned, try other arguments or another tool, or write the answer.)"
     }
 
     /// Notes what a call's result brought: a source or page not seen before
@@ -65,7 +91,7 @@ struct ToolRoundGuard {
 
     /// The session is a runaway: tool use ends and the model answers.
     var shouldEndToolUse: Bool {
-        repeatedCalls >= Self.maxRepeatedCalls || idleRounds >= Self.maxIdleRounds
+        repeatChain > (Self.reminderCounts.last ?? 0) || idleRounds >= Self.maxIdleRounds
     }
 }
 
