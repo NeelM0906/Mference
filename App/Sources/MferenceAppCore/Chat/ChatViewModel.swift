@@ -902,7 +902,7 @@ public final class ChatViewModel {
         errorMessage = nil
         do {
             try store.deleteMessages(in: conversation, from: lastUser.index + 1)
-            rewindRecord(conversation.id, from: lastUser.index + 1)
+            rewindRecord(conversation, from: lastUser.index + 1)
         } catch {
             errorMessage = "Mference could not change this chat. \(error.localizedDescription)"
             return
@@ -935,7 +935,7 @@ public final class ChatViewModel {
         errorMessage = nil
         do {
             try store.deleteMessages(in: conversation, from: cut.index)
-            rewindRecord(conversation.id, from: cut.index)
+            rewindRecord(conversation, from: cut.index)
         } catch {
             errorMessage = "Mference could not change this chat. \(error.localizedDescription)"
             return
@@ -983,7 +983,7 @@ public final class ChatViewModel {
         errorMessage = nil
         do {
             try store.deleteMessages(in: conversation, from: stopped.index)
-            rewindRecord(conversation.id, from: stopped.index)
+            rewindRecord(conversation, from: stopped.index)
         } catch {
             errorMessage = "Mference could not change this chat. \(error.localizedDescription)"
             return
@@ -994,9 +994,11 @@ public final class ChatViewModel {
 
     /// Deleted messages take their notes with them (their indices are used
     /// again by the next messages).
-    private func rewindRecord(_ id: UUID, from index: Int) {
-        guard chatRecords[id] != nil else { return }
-        chatRecords.update(id) { $0.rewind(from: index) }
+    private func rewindRecord(_ conversation: Conversation, from index: Int) {
+        chatRecords.load(conversation)
+        guard chatRecords[conversation.id] != nil else { return }
+        chatRecords.update(conversation.id) { $0.rewind(from: index) }
+        chatRecords.save(conversation, in: store)
     }
 
     /// Waits for the running answer, if any (tests, quit).

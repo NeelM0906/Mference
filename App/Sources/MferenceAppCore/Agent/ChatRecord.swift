@@ -8,14 +8,15 @@ import Foundation
 /// `ChatRequestBuilder` renders a request from the two, the same way each
 /// time, so each request extends the one before unless a rewrite is logged.
 ///
-/// Kept in memory for now (saving it is a SwiftData schema version, a
-/// contract change); after a relaunch a chat's record starts again from its
-/// stored messages, logged as a rewrite, when the engine's cache is cold
-/// anyway.
-public struct ChatRecord: Sendable, Hashable {
+/// Saved with the chat (`Conversation.recordJSON`, schema V5) after each
+/// answer, so a summary survives a relaunch. After a relaunch the engine's
+/// cache is cold and the last request is not known: the record carries on,
+/// logged as a rewrite ("Restored after relaunch."). A chat with no saved
+/// record starts again from its stored messages, logged the same way.
+public struct ChatRecord: Sendable, Hashable, Codable {
     /// One part of the system turn.
-    public struct Section: Sendable, Hashable {
-        public enum Kind: String, Sendable, Hashable {
+    public struct Section: Sendable, Hashable, Codable {
+        public enum Kind: String, Sendable, Hashable, Codable {
             /// Who the assistant is (`ChatSystemPrompt.base`).
             case base
             /// The tools' instructions.
@@ -36,7 +37,7 @@ public struct ChatRecord: Sendable, Hashable {
         }
     }
 
-    public enum Event: Sendable, Hashable {
+    public enum Event: Sendable, Hashable, Codable {
         /// The system turn's sections: when the chat first answers (in this
         /// run of the app), and again when the model or its tools change.
         case sections([Section])
@@ -61,7 +62,7 @@ public struct ChatRecord: Sendable, Hashable {
     }
 
     /// The summary later requests show in place of older messages.
-    public struct Summary: Sendable, Hashable {
+    public struct Summary: Sendable, Hashable, Codable {
         public var text: String
         /// The index of the last stored message it covers.
         public var through: Int
@@ -91,6 +92,50 @@ public struct ChatRecord: Sendable, Hashable {
     }
 
     public init() {}
+
+    // MARK: Saving
+
+    private enum CodingKeys: String, CodingKey {
+        case events, sections, notes, knownMemory, knownDate, requestCount, summary
+    }
+
+    /// The last request and a pending reason are not saved: after a
+    /// relaunch nothing is cached to extend.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        events = try container.decode([Event].self, forKey: .events)
+        sections = try container.decode([Section].self, forKey: .sections)
+        notes = try container.decode([Int: [String]].self, forKey: .notes)
+        knownMemory = try container.decodeIfPresent(String.self, forKey: .knownMemory)
+        knownDate = try container.decodeIfPresent(String.self, forKey: .knownDate)
+        requestCount = try container.decode(Int.self, forKey: .requestCount)
+        summary = try container.decodeIfPresent(Summary.self, forKey: .summary)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(events, forKey: .events)
+        try container.encode(sections, forKey: .sections)
+        try container.encode(notes, forKey: .notes)
+        try container.encodeIfPresent(knownMemory, forKey: .knownMemory)
+        try container.encodeIfPresent(knownDate, forKey: .knownDate)
+        try container.encode(requestCount, forKey: .requestCount)
+        try container.encodeIfPresent(summary, forKey: .summary)
+    }
+
+    /// The record saved as JSON, or nil if it cannot be.
+    public var saved: Data? { try? JSONEncoder().encode(self) }
+
+    /// A saved record, carrying on after a relaunch: logged as a rewrite,
+    /// with notes and a summary past the chat's last stored message
+    /// (`lastIndex`) dropped. Nil if `data` does not decode.
+    static func restored(from data: Data?, lastIndex: Int) -> ChatRecord? {
+        guard let data, var record = try? JSONDecoder().decode(ChatRecord.self, from: data) else { return nil }
+        record.notes = record.notes.filter { $0.key <= lastIndex }
+        if let through = record.summary?.through, through > lastIndex { record.summary = nil }
+        record.events.append(.rewrite(reason: Self.restored))
+        return record
+    }
 
     /// Rewrites logged so far, in order.
     public var rewrites: [String] {
@@ -247,7 +292,28 @@ public final class ChatRecordBook {
         change(&records[id, default: ChatRecord()])
     }
 
+    /// The chat's saved record, read once per run of the app (before its
+    /// first answer, rewind or summary here).
+    func load(_ conversation: Conversation) {
+        let id = conversation.id
+        guard records[id] == nil, !loaded.contains(id) else { return }
+        loaded.insert(id)
+        let lastIndex = conversation.messages.map(\.index).max() ?? -1
+        if let record = ChatRecord.restored(from: conversation.recordJSON, lastIndex: lastIndex) {
+            records[id] = record
+        }
+    }
+
+    /// Saves the chat's record with it.
+    func save(_ conversation: Conversation, in store: ConversationStore) {
+        guard let data = records[conversation.id]?.saved, data != conversation.recordJSON else { return }
+        try? store.update(conversation) { $0.recordJSON = data }
+    }
+
+    private var loaded: Set<UUID> = []
+
     func remove(_ id: UUID) {
         records[id] = nil
+        loaded.remove(id)
     }
 }

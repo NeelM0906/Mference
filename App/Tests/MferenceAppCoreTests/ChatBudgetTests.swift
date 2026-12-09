@@ -231,6 +231,48 @@ import Testing
         #expect(record.rewrites == [ChatRecord.restored])
     }
 
+    /// The record is saved with the chat: after a relaunch the summary is
+    /// still used, and the restart is logged as a rewrite.
+    @Test func aSummaryIsKeptAcrossARelaunch() async throws {
+        let answer = String(repeating: "d", count: 2_000)
+        let service = Self.service(context: 0, fallback: .init(content: answer))
+        let (first, container) = try await Self.chat(service)
+        for number in 1...3 { await Self.ask(first, "Question \(number)") }
+        first.summarizeNow()
+        await first.waitUntilIdle()
+        let id = try #require(first.selectedID)
+        let summary = try #require(try Self.record(first).summary)
+        let stored = try #require(try ConversationStore(container: container).conversation(id: id))
+        #expect(stored.recordJSON != nil)
+
+        let relaunched = ChatViewModel(service: service, store: ConversationStore(container: container))
+        relaunched.refreshModels()
+        relaunched.select(id)
+        await Self.ask(relaunched, "Question 4")
+        let record = try #require(relaunched.chatRecords[id])
+        #expect(record.summary == summary)
+        #expect(record.rewrites.last == ChatRecord.restored)
+        let last = try #require(service.requests.last)
+        #expect(last.turns[1].content == ChatRequestBuilder.summaryHeading + "\n\n" + summary.text)
+    }
+
+    @Test func aSavedRecordReadsBackAndDropsWhatIsPastTheChat() throws {
+        var record = ChatRecord()
+        record.prepare(base: "Base", tools: "Tools", memory: "Likes tea", context: [], date: "(Today.)", anchor: 0)
+        record.add("(A note.)", after: 4)
+        record.summarize("Summary", through: 2)
+        let data = try #require(record.saved)
+
+        let kept = try #require(ChatRecord.restored(from: data, lastIndex: 6))
+        #expect(kept.sections == record.sections && kept.summary == record.summary)
+        #expect(kept.notes == record.notes)
+        #expect(kept.rewrites == [ChatRecord.restored])
+        let cut = try #require(ChatRecord.restored(from: data, lastIndex: 1))
+        #expect(cut.summary == nil && cut.notes[4] == nil)
+        #expect(ChatRecord.restored(from: Data("{".utf8), lastIndex: 6) == nil)
+        #expect(ChatRecord.restored(from: nil, lastIndex: 6) == nil)
+    }
+
     // MARK: Tool results
 
     @Test func aLongToolResultIsSentAsItsHeadAndTail() async throws {

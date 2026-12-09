@@ -240,13 +240,17 @@ public final class ChatRunner {
         // The answer sent back to search first: kept if the second try is
         // stopped or fails before it writes anything or runs a tool.
         var firstTry: GenerationSummary?
-        defer { host?.finishGeneration(conversationID: conversation.id) }
+        defer {
+            records.save(conversation, in: store)
+            host?.finishGeneration(conversationID: conversation.id)
+        }
         // Runs before the one above: whether this answer ended with its
         // tool use over.
         defer {
             host?.answerEnded(toolsEnded: toolSession && toolsWithdrawn(round: round),
                               conversationID: conversation.id)
         }
+        records.load(conversation)
 
         do {
             // What the person asked Mference to remember (Settings > Memory),
@@ -703,6 +707,8 @@ public final class ChatRunner {
     func summarizeNow() async {
         guard usesRecord else { return }
         countsStats = false
+        records.load(conversation)
+        defer { records.save(conversation, in: store) }
         if records[conversation.id] == nil {
             prepareRecord(memory: ChatMemoryPrompt.text(facts: store.rememberedFacts()))
         }
