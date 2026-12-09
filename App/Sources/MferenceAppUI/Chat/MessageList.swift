@@ -23,7 +23,9 @@ struct MessageList: View {
                         MessageView(message: message,
                                     isLastAnswer: message.id == lastAnswerID && !model.isGenerating,
                                     stepsExpanded: stepsExpanded,
-                                    onRegenerate: { model.regenerate() })
+                                    onRegenerate: { model.regenerate() },
+                                    onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
+                                        ? { model.answerNow() } : nil)
                     }
                     if let streaming = model.visibleStreaming {
                         MessageView(message: streaming, isLastAnswer: false, stepsExpanded: false, onRegenerate: {})
@@ -133,6 +135,8 @@ struct MessageView: View {
     let isLastAnswer: Bool
     let stepsExpanded: Bool
     let onRegenerate: () -> Void
+    /// Set only on a cut-off answer that "Answer now" can replace.
+    var onAnswerNow: (() -> Void)? = nil
 
     var body: some View {
         switch message.role {
@@ -181,6 +185,12 @@ struct MessageView: View {
             if !message.content.isEmpty {
                 MarkdownView(text: message.content, citations: message.citations)
             }
+            if message.endedWithoutAnswer {
+                ThinkingCutoffNotice(
+                    reachedLimit: message.finish == .length,
+                    thought: !(message.reasoning ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    answerNow: onAnswerNow)
+            }
             if !message.citations.isEmpty, !message.isStreaming {
                 SourcesRow(citations: message.citations)
             }
@@ -201,9 +211,11 @@ struct MessageView: View {
                         .font(MFFont.caption)
                         .foregroundStyle(MFColor.preview)
                 }
-                QuietButton(title: "Copy", systemImage: "doc.on.doc") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(message.content, forType: .string)
+                if !message.content.isEmpty {
+                    QuietButton(title: "Copy", systemImage: "doc.on.doc") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(message.content, forType: .string)
+                    }
                 }
                 if isLastAnswer {
                     QuietButton(title: "Regenerate", systemImage: "arrow.clockwise", action: onRegenerate)
@@ -222,9 +234,48 @@ struct MessageView: View {
     private var finishNote: String? {
         switch message.finish {
         case .cancelled: "Stopped"
-        case .length: "Cut off at the length limit"
+        case .length: message.endedWithoutAnswer ? nil : "Cut off at the length limit"
         case .failed: "Did not finish"
         default: nil
+        }
+    }
+}
+
+/// In place of an answer that ended with no text (the model reached the
+/// length limit while thinking, or ended its turn after thinking): what
+/// happened, and "Answer now" on the last answer.
+struct ThinkingCutoffNotice: View {
+    let reachedLimit: Bool
+    /// The model wrote reasoning before it stopped.
+    let thought: Bool
+    let answerNow: (() -> Void)?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: MFSpacing.s) {
+            Image(systemName: "text.badge.xmark")
+                .foregroundStyle(MFColor.preview)
+                .accessibilityHidden(true)
+            Text(Self.text(reachedLimit: reachedLimit, thought: thought))
+                .font(MFFont.callout)
+                .foregroundStyle(MFColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let answerNow {
+                Button("Answer now", action: answerNow)
+                    .buttonStyle(.plain)
+                    .font(MFFont.calloutEmphasis)
+                    .foregroundStyle(MFColor.accent)
+                    .help("Write the answer from the thinking so far, without thinking further")
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    static func text(reachedLimit: Bool, thought: Bool) -> String {
+        switch (reachedLimit, thought) {
+        case (true, true): "Ran out of room while thinking, before writing an answer."
+        case (true, false): "Reached the length limit before writing an answer."
+        case (false, true): "Finished thinking without writing an answer."
+        case (false, false): "Ended without writing an answer."
         }
     }
 }

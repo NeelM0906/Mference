@@ -50,6 +50,15 @@ public struct ChatMessageItem: Sendable, Hashable, Identifiable {
         return isStreaming && content.isEmpty && steps.isEmpty ? "Thinking…" : title
     }
 
+    /// The answer ended with no text: the model reached the length cap
+    /// while thinking (`length`) or ended its turn after thinking (`stop`).
+    /// The chat says so and offers "Answer now" instead of showing an
+    /// empty answer.
+    public var endedWithoutAnswer: Bool {
+        role == .assistant && !isStreaming && (finish == .length || finish == .stop)
+            && content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// Display rows for stored messages, in order.
     public static func items(from messages: [StoredMessage]) -> [ChatMessageItem] {
         messages.compactMap { message in
@@ -727,6 +736,37 @@ public final class ChatViewModel {
         answer(in: conversation)
     }
 
+    /// The last answer ended without text ("Answer now").
+    public var canAnswerNow: Bool {
+        !isGenerating && messages.last?.endedWithoutAnswer == true
+    }
+
+    /// Answers the last question again with thinking off, from the thinking
+    /// the cut-off answer got through; that answer is replaced.
+    public func answerNow() {
+        guard canAnswerNow, let conversation = selectedConversation,
+              let cut = conversation.orderedMessages.last, cut.role == .assistant,
+              let finish = cut.finish, finish == .length || finish == .stop
+        else { return }
+        // Tool rounds this answer already used (assistant turns that called
+        // tools since the question), so the round limit still holds.
+        let question = conversation.orderedMessages.last(where: { $0.role == .user })?.index ?? -1
+        let rounds = conversation.orderedMessages.filter {
+            $0.index > question && $0.role == .assistant && !$0.toolCalls.isEmpty
+        }.count
+        let carried = CarriedThinking(thinking: cut.reasoning ?? "", finish: finish, round: rounds,
+                                      steps: cut.steps, citations: cut.citations)
+        errorMessage = nil
+        do {
+            try store.deleteMessages(in: conversation, from: cut.index)
+        } catch {
+            errorMessage = "Mference could not change this chat. \(error.localizedDescription)"
+            return
+        }
+        messages = ChatMessageItem.items(from: conversation.orderedMessages)
+        answer(in: conversation, carrying: carried)
+    }
+
     /// Stops the answer being written; what was written so far is kept.
     public func stop() {
         generationTask?.cancel()
@@ -741,18 +781,31 @@ public final class ChatViewModel {
 
     // MARK: Generation
 
-    private func answer(in conversation: Conversation) {
+    /// What an "Answer now" request starts from: the cut-off answer's
+    /// thinking, how it ended, the tool rounds used, and the steps and
+    /// sources it showed.
+    private struct CarriedThinking {
+        var thinking: String
+        var finish: ChatFinish
+        var round: Int
+        var steps: [ChatStep]
+        var citations: [ChatCitation]
+    }
+
+    private func answer(in conversation: Conversation, carrying carried: CarriedThinking? = nil) {
         let model = conversation.model
         // Apple's model answers without tools (web needs Quick or Deep).
         let toolbox = model.isEngineModel ? makeToolbox(for: conversation) : nil
         historyTrimmed = false
         isGenerating = true
         generatingConversationID = conversation.id
-        streaming = ChatMessageItem(role: .assistant, content: "", model: model, isStreaming: true)
+        streaming = ChatMessageItem(role: .assistant, content: "", reasoning: carried?.thinking,
+                                    steps: carried?.steps ?? [], citations: carried?.citations ?? [],
+                                    model: model, isStreaming: true)
         pendingContent = ""
         pendingReasoning = ""
         generationTask = Task { [weak self] in
-            await self?.runAnswer(conversation: conversation, model: model, toolbox: toolbox)
+            await self?.runAnswer(conversation: conversation, model: model, toolbox: toolbox, carrying: carried)
         }
     }
 
@@ -769,12 +822,18 @@ public final class ChatViewModel {
         }
     }
 
-    private func runAnswer(conversation: Conversation, model: AppModel, toolbox: (any ChatToolbox)?) async {
-        var steps: [ChatStep] = []
-        var citations: [ChatCitation] = []
-        var round = 0
+    private func runAnswer(conversation: Conversation, model: AppModel, toolbox: (any ChatToolbox)?,
+                           carrying carried: CarriedThinking? = nil) async {
+        var carried = carried
+        var steps: [ChatStep] = carried?.steps ?? []
+        var citations: [ChatCitation] = carried?.citations ?? []
+        var round = carried?.round ?? 0
         var content = ""
         var reasoning = ""
+        // How the thinking ended without an answer, while the answer request
+        // is under way: stopped or failed before any text, the answer is
+        // saved as it was (with "Answer now"), not as stopped or failed.
+        var cutOff: ChatFinish?
         // Calls the model made that have no tool result yet; a stop answers
         // them with "Stopped." so the history stays well formed.
         var unanswered: [ToolCall] = []
@@ -798,26 +857,35 @@ public final class ChatViewModel {
                 let options = GenerationOptions(tools: offerTools ? toolbox?.definitions ?? [] : [])
                 content = ""
                 reasoning = ""
-                var summary: GenerationSummary?
-                for try await update in service.generate(model: model, turns: turns, options: options) {
-                    switch update {
-                    case .prepared, .toolCall:
-                        break
-                    case .content(let text):
-                        content += text
-                        enqueue(content: text)
-                    case .reasoning(let text):
-                        reasoning += text
-                        enqueue(reasoning: text)
-                    case .completed(let done):
-                        summary = done
+                cutOff = nil
+                var summary: GenerationSummary
+                if let carrying = carried {
+                    // "Answer now": straight to the answer, from the cut-off thinking.
+                    carried = nil
+                    reasoning = carrying.thinking
+                    cutOff = carrying.finish
+                    summary = try await answerAfterThinking(model: model, turns: turns, options: options,
+                                                            content: &content, reasoning: &reasoning)
+                } else {
+                    summary = try await stream(model: model, turns: turns, options: options,
+                                               content: &content, reasoning: &reasoning)
+                    if ChatThinkingCutoff.endedWithoutAnswer(summary) {
+                        cutOff = ChatFinish(summary.finish)
+                        let thinkingTokens = summary.completionTokens
+                        summary = try await answerAfterThinking(model: model, turns: turns, options: options,
+                                                                content: &content, reasoning: &reasoning)
+                        summary.completionTokens += thinkingTokens
                     }
                 }
+                // Still no text: it says it ran out of room if either request did.
+                if cutOff == .length, ChatThinkingCutoff.endedWithoutAnswer(summary) { summary.finish = .length }
                 try Task.checkCancellation()
-                guard let summary else { throw ChatError.endedEarly }
                 flushNow()
 
                 if offerTools, let toolbox, summary.finish == .toolCalls, !summary.toolCalls.isEmpty {
+                    // An answer request that called tools did act: a stop from
+                    // here on is an ordinary stop, not a cut-off answer.
+                    cutOff = nil
                     try store.append(to: conversation, role: .assistant, content: summary.content,
                                      reasoning: summary.reasoning, model: model, now: now()) {
                         $0.toolCalls = summary.toolCalls
@@ -842,8 +910,13 @@ public final class ChatViewModel {
                     continue
                 }
 
-                let sources = Self.cited(citations, in: summary.content)
-                let saved = try store.append(to: conversation, role: .assistant, content: summary.content,
+                // A cut-off answer has no text to cite from yet: it keeps every
+                // source, for the answer "Answer now" writes.
+                let noAnswer = ChatThinkingCutoff.endedWithoutAnswer(summary)
+                let sources = noAnswer ? citations : Self.cited(citations, in: summary.content)
+                // Whitespace alone is no answer text: stored empty.
+                let saved = try store.append(to: conversation, role: .assistant,
+                                             content: noAnswer ? "" : summary.content,
                                              reasoning: summary.reasoning, model: model, now: now()) {
                     $0.steps = steps
                     $0.citations = sources
@@ -858,13 +931,61 @@ public final class ChatViewModel {
         } catch {
             let cancelled = error is CancellationError || Task.isCancelled
             answerUnanswered(unanswered, in: conversation, with: cancelled ? "Stopped." : "Failed.")
+            // An answer request the chat is too long for would fail again:
+            // that answer is failed (the error says why), with no "Answer now".
+            let tooLong = if case EngineServiceError.requestTooLarge = error { true } else { false }
+            let keepsCutOff = !tooLong && content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             savePartial(conversation: conversation, model: model, content: content, reasoning: reasoning,
-                        steps: steps, citations: citations, finish: cancelled ? .cancelled : .failed)
+                        steps: steps, citations: citations,
+                        finish: (keepsCutOff ? cutOff : nil) ?? (cancelled ? .cancelled : .failed))
             if !cancelled, selectedID == conversation.id {
                 errorMessage = Self.message(for: error)
                 canRetryAfterError = true
             }
         }
+    }
+
+    /// One generation, streamed into the answer being written.
+    private func stream(model: AppModel, turns: [ChatTurn], options: GenerationOptions,
+                        content: inout String, reasoning: inout String) async throws -> GenerationSummary {
+        var summary: GenerationSummary?
+        for try await update in service.generate(model: model, turns: turns, options: options) {
+            switch update {
+            case .prepared, .toolCall:
+                break
+            case .content(let text):
+                content += text
+                enqueue(content: text)
+            case .reasoning(let text):
+                reasoning += text
+                enqueue(reasoning: text)
+            case .completed(let done):
+                summary = done
+            }
+        }
+        try Task.checkCancellation()
+        guard let summary else { throw ChatError.endedEarly }
+        return summary
+    }
+
+    /// The thinking in `reasoning` ended before any answer text: ask once
+    /// more with thinking off and the same tools, its end given as notes
+    /// (`ChatThinkingCutoff`). The thinking stays on the answer. If this also
+    /// ends without text, the answer shows "Answer now".
+    private func answerAfterThinking(model: AppModel, turns: [ChatTurn], options: GenerationOptions,
+                                     content: inout String, reasoning: inout String) async throws
+        -> GenerationSummary {
+        try Task.checkCancellation()
+        flushNow()
+        // Whitespace the first request wrote before the cap is no answer.
+        content = ""
+        updateStreaming { $0.content = "" }
+        var answer = try await stream(model: model,
+                                      turns: ChatThinkingCutoff.answerTurns(turns, thinking: reasoning),
+                                      options: ChatThinkingCutoff.answerOptions(after: options),
+                                      content: &content, reasoning: &reasoning)
+        answer.reasoning = reasoning.isEmpty ? nil : reasoning
+        return answer
     }
 
     private func answerUnanswered(_ calls: [ToolCall], in conversation: Conversation, with text: String) {
@@ -879,7 +1000,9 @@ public final class ChatViewModel {
     private func savePartial(conversation: Conversation, model: AppModel, content: String, reasoning: String,
                              steps: [ChatStep], citations: [ChatCitation], finish: ChatFinish) {
         flushNow()
-        guard !content.isEmpty || !reasoning.isEmpty || !steps.isEmpty else { return }
+        // A cut-off answer is saved even when empty, so "Answer now" stays.
+        guard !content.isEmpty || !reasoning.isEmpty || !steps.isEmpty || finish == .length || finish == .stop
+        else { return }
         guard let saved = try? store.append(to: conversation, role: .assistant, content: content,
                                             reasoning: reasoning, model: model, now: now(), configure: {
                                                 $0.steps = steps

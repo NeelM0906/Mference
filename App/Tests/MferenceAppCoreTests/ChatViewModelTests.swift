@@ -56,8 +56,8 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
 
 @MainActor
 @Suite struct ChatViewModelTests {
-    static func fakeService(_ script: FakeEngineScript) -> EngineService {
-        let journal = FakeEngineJournal()
+    static func fakeService(_ script: FakeEngineScript,
+                            journal: FakeEngineJournal = FakeEngineJournal()) -> EngineService {
         let scripts = Dictionary(uniqueKeysWithValues: AppModel.allCases.map { ($0.modelID, script) })
         let native = FakeEngineBackend(engine: .mference, journal: journal, scripts: scripts)
         let llama = FakeEngineBackend(engine: .llamaCpp, journal: journal, scripts: scripts)
@@ -463,6 +463,380 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         await chat.waitUntilIdle()
         #expect(service.requests.count == 3)
         #expect(service.requests[2].options.tools.isEmpty)
+    }
+
+    // MARK: Thinking past the length cap
+
+    static let longThinking = String(repeating: "Consider the loop invariant again. ", count: 400)
+
+    @Test func thinkingPastTheCapStillEndsInAnAnswer() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length),
+            .init(content: "Use a binary search.", reasoning: "\n\n")])
+        let (chat, container) = try Self.viewModel(service)
+        chat.draft = "Fix my search code"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        #expect(chat.errorMessage == nil)
+        try #require(service.requests.count == 2)
+        let answerPhase = service.requests[1]
+        #expect(answerPhase.options.thinking == false)
+        #expect(answerPhase.options.tools.isEmpty)
+        // The cut-off thinking reaches the answer phase as notes on the last turn, bounded.
+        let last = try #require(answerPhase.turns.last)
+        #expect(last.role == .user)
+        #expect(last.content?.hasPrefix("Fix my search code") == true)
+        #expect(last.content?.contains("Consider the loop invariant again.") == true)
+        let lastContent = try #require(last.content)
+        #expect(lastContent.count < ChatThinkingCutoff.notesLimit + 1_000)
+        #expect(answerPhase.turns.count == service.requests[0].turns.count)
+
+        let answer = try #require(chat.messages.last)
+        #expect(answer.content == "Use a binary search.")
+        #expect(answer.finish == .stop)
+        #expect(answer.reasoning?.hasPrefix(Self.longThinking) == true)
+        #expect(!answer.endedWithoutAnswer)
+        let stored = try Self.storedMessages(container)
+        #expect(stored.map(\.role) == [.user, .assistant])
+        #expect(stored[1].content == "Use a binary search.")
+        #expect(stored[1].finish == .stop)
+        // The person's message is stored as they wrote it; the notes were for one request only.
+        #expect(stored[0].content == "Fix my search code")
+    }
+
+    @Test func thinkingPastTheCapTwiceShowsTheCutOffState() async throws {
+        // Through the real service path: 4,100 reasoning tokens against the 4,096 cap, every time.
+        let journal = FakeEngineJournal()
+        let service = Self.fakeService(FakeEngineScript(
+            events: Array(repeating: .reasoning("hmm "), count: 4_100)), journal: journal)
+        let (chat, container) = try Self.viewModel(service)
+        chat.draft = "A long question"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        #expect(chat.errorMessage == nil)
+        // The first request and one answer request, then the cut-off state: no loop.
+        let generations = journal.entries.filter { if case .generationStarted = $0 { true } else { false } }
+        #expect(generations.count == 2)
+        let answer = try #require(chat.messages.last)
+        #expect(answer.role == .assistant)
+        #expect(answer.content.isEmpty)
+        #expect(answer.finish == .length)
+        #expect(answer.endedWithoutAnswer)
+        #expect(chat.canAnswerNow)
+        let stored = try Self.storedMessages(container)
+        #expect(stored.map(\.role) == [.user, .assistant])
+        #expect(stored[1].finish == .length)
+    }
+
+    @Test func anEmptyAnswerAfterTheCapIsStoredEmptyAndCutOff() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length),
+            .init(content: "\n\n")])
+        let (chat, container) = try Self.viewModel(service)
+        chat.draft = "A long question"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 2)
+        let answer = try #require(chat.messages.last)
+        #expect(answer.content == "")
+        #expect(answer.finish == .length)
+        #expect(answer.endedWithoutAnswer)
+        let stored = try #require(try Self.storedMessages(container).last)
+        #expect(stored.content == "")
+        #expect(stored.finish == .length)
+    }
+
+    @Test func answerNowReplacesTheCutOffAnswer() async throws {
+        let cut = ScriptedEngineService.Reply(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length)
+        let service = ScriptedEngineService(replies: [cut, cut, .init(content: "Here is the fix.")])
+        let (chat, container) = try Self.viewModel(service)
+        chat.draft = "Fix my search code"
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(chat.messages.last?.endedWithoutAnswer == true)
+        #expect(chat.canAnswerNow)
+
+        chat.answerNow()
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 3)
+        let request = service.requests[2]
+        #expect(request.options.thinking == false)
+        #expect(request.options.tools.isEmpty)
+        #expect(request.turns.filter { $0.role == .assistant }.isEmpty)
+        #expect(request.turns.last?.content?.contains("Consider the loop invariant again.") == true)
+        #expect(chat.messages.map(\.content) == ["Fix my search code", "Here is the fix."])
+        #expect(chat.messages.last?.reasoning?.contains("Consider the loop invariant again.") == true)
+        #expect(!chat.canAnswerNow)
+        #expect(try Self.storedMessages(container).map(\.content) == ["Fix my search code", "Here is the fix."])
+    }
+
+    @Test func thinkingThatStopsWithoutAnAnswerAlsoGetsOne() async throws {
+        // Seen on Qwen 4: a short think block, then end of turn with no answer text.
+        let service = ScriptedEngineService(replies: [
+            .init(content: "\n\n", reasoning: "The user wants step 3 in more detail."),
+            .init(content: "Step 3 in detail: ...")])
+        let (chat, _) = try Self.viewModel(service)
+        chat.draft = "Elaborate step 3"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 2)
+        #expect(service.requests[1].options.thinking == false)
+        #expect(service.requests[1].turns.last?.content?.contains("The user wants step 3 in more detail.") == true)
+        #expect(chat.messages.last?.content == "Step 3 in detail: ...")
+        #expect(chat.messages.last?.finish == .stop)
+    }
+
+    @Test func anAnswerThatStopsEmptyTwiceShowsAnswerNow() async throws {
+        let empty = ScriptedEngineService.Reply(content: "", reasoning: "Thinking briefly.")
+        let service = ScriptedEngineService(replies: [empty, empty, .init(content: "Now the answer.")])
+        let (chat, container) = try Self.viewModel(service)
+        chat.draft = "Elaborate step 3"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        #expect(service.requests.count == 2)
+        let answer = try #require(chat.messages.last)
+        #expect(answer.content.isEmpty)
+        #expect(answer.finish == .stop)
+        #expect(answer.endedWithoutAnswer)
+        #expect(chat.canAnswerNow)
+
+        chat.answerNow()
+        await chat.waitUntilIdle()
+        #expect(service.requests.count == 3)
+        #expect(chat.messages.map(\.content) == ["Elaborate step 3", "Now the answer."])
+        #expect(try Self.storedMessages(container).map(\.content) == ["Elaborate step 3", "Now the answer."])
+    }
+
+    @Test func theAnswerRequestAfterToolsAsksInAUserTurn() async throws {
+        let call = ToolCall(id: "c1", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", reasoning: "Search first.", toolCalls: [call]),
+            .init(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length),
+            .init(content: "The Oakline Duo [1].")])
+        let (chat, _) = try Self.viewModel(service, tools: StubToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "Best desk deal?"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 3)
+        // The answer request keeps the round's tools: the system turn still asks for them, and
+        // a call to a tool that was not offered fails in the engine's parser.
+        #expect(service.requests[1].options.tools.isEmpty == false)
+        #expect(service.requests[2].options.tools == service.requests[1].options.tools)
+        #expect(service.requests[2].options.thinking == false)
+        let turns = service.requests[2].turns.filter { $0.role != .system }
+        try #require(turns.map(\.role) == [.user, .assistant, .tool, .user])
+        // The tool result reaches the model as the tool returned it.
+        #expect(turns[2].content == "[1] Oakline Duo sale, $499")
+        #expect(turns[3].content?.contains("Consider the loop invariant again.") == true)
+        #expect(chat.messages.last?.content == "The Oakline Duo [1].")
+        #expect(chat.messages.last?.citations.map(\.number) == [1])
+    }
+
+    @Test func aSearchFromTheAnswerRequestRunsAsAToolRound() async throws {
+        // The model thought past the cap before its first search; with thinking off it searches now.
+        let call = ToolCall(id: "c1", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length),
+            .init(content: "", toolCalls: [call]),
+            .init(content: "The Oakline Duo [1].")])
+        let (chat, container) = try Self.viewModel(service, tools: StubToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "Best desk deal?"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        #expect(chat.errorMessage == nil)
+        try #require(service.requests.count == 3)
+        #expect(service.requests[1].options.tools.isEmpty == false)
+        #expect(service.requests[1].options.thinking == false)
+        // The next round is an ordinary one, with the tool result in history.
+        #expect(service.requests[2].options.thinking == nil)
+        #expect(service.requests[2].turns.last?.role == .tool)
+        #expect(chat.messages.last?.content == "The Oakline Duo [1].")
+        #expect(chat.messages.last?.citations.map(\.number) == [1])
+        let stored = try Self.storedMessages(container)
+        #expect(stored.map(\.role) == [.user, .assistant, .tool, .assistant])
+        #expect(stored[1].toolCalls.map(\.id) == ["c1"])
+    }
+
+    @Test func stoppingASearchTheAnswerRequestStartedIsStopped() async throws {
+        let call = ToolCall(id: "c1", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
+        let started = FakeEngineLatch()
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length),
+            .init(content: "", toolCalls: [call])])
+        let (chat, container) = try Self.viewModel(service, tools: HangingToolbox(started: started))
+        chat.setWebEnabled(true)
+        chat.draft = "Best desk deal?"
+        chat.send()
+        try await started.wait()
+        chat.stop()
+        await chat.waitUntilIdle()
+
+        // The answer request did act (it searched): this answer was stopped, not cut off.
+        let answer = try #require(chat.messages.last)
+        #expect(answer.finish == .cancelled)
+        #expect(!answer.endedWithoutAnswer)
+        #expect(!chat.canAnswerNow)
+        let stored = try Self.storedMessages(container)
+        #expect(stored.map(\.role) == [.user, .assistant, .tool, .assistant])
+        #expect(stored[2].toolCallID == "c1")
+        #expect(stored.last?.finish == .cancelled)
+    }
+
+    @Test func answerNowKeepsTheToolRoundsAlreadyUsed() async throws {
+        let call = ToolCall(id: "c1", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
+        let cut = ScriptedEngineService.Reply(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length)
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [call]), cut, cut, .init(content: "Done.")])
+        let (chat, _) = try Self.viewModel(service, tools: StubToolbox())
+        chat.maxToolRounds = 1
+        chat.setWebEnabled(true)
+        chat.draft = "Best desk deal?"
+        chat.send()
+        await chat.waitUntilIdle()
+        try #require(service.requests.count == 3)
+        // Round 1 was the last allowed: its requests offer no tools.
+        #expect(service.requests[1].options.tools.isEmpty)
+        #expect(chat.canAnswerNow)
+
+        chat.answerNow()
+        await chat.waitUntilIdle()
+        try #require(service.requests.count == 4)
+        #expect(service.requests[3].options.tools.isEmpty)
+        #expect(chat.messages.last?.content == "Done.")
+    }
+
+    @Test func answerNowAfterASearchKeepsItsSources() async throws {
+        let call = ToolCall(id: "c1", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
+        let cut = ScriptedEngineService.Reply(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length)
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", reasoning: "Search first.", toolCalls: [call]), cut, cut,
+            .init(content: "The Oakline Duo [1].")])
+        let (chat, container) = try Self.viewModel(service, tools: StubToolbox())
+        chat.setWebEnabled(true)
+        chat.draft = "Best desk deal?"
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(chat.messages.last?.endedWithoutAnswer == true)
+        #expect(chat.messages.last?.steps.isEmpty == false)
+
+        chat.answerNow()
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 4)
+        #expect(service.requests[1].options.tools.isEmpty == false)
+        #expect(service.requests[2].options.tools == service.requests[1].options.tools)
+        #expect(service.requests[3].options.tools == service.requests[1].options.tools)
+        let answer = try #require(chat.messages.last)
+        #expect(answer.content == "The Oakline Duo [1].")
+        #expect(answer.citations.map(\.number) == [1])
+        #expect(answer.steps.isEmpty == false)
+        let stored = try #require(try Self.storedMessages(container).last)
+        #expect(stored.citations.map(\.number) == [1])
+    }
+
+    @Test func aChatTooLongForTheAnswerRequestSaysSoWithoutAnswerNow() async throws {
+        // The context filled before the cap; the notes make the answer request too large.
+        let cut = ScriptedEngineService.Reply(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length)
+        let tooLarge = ScriptedEngineService.Reply(content: "", error: .requestTooLarge("Start a new chat."))
+        let service = ScriptedEngineService(replies: [cut, tooLarge])
+        let (chat, container) = try Self.viewModel(service)
+        chat.draft = "One more question"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        #expect(service.requests.count == 2)
+        #expect(chat.errorMessage?.contains("too long") == true)
+        let answer = try #require(chat.messages.last)
+        #expect(answer.finish == .failed)
+        #expect(!answer.endedWithoutAnswer)
+        #expect(!chat.canAnswerNow)
+        #expect(try Self.storedMessages(container).last?.finish == .failed)
+    }
+
+    @Test func stoppingAnswerNowWithNoThinkingKeepsTheCutOffAnswer() async throws {
+        // A cut-off answer with no text and no thinking at all (the cap ran out inside a tool-call block).
+        let empty = ScriptedEngineService.Reply(content: "", finish: .length)
+        let slow = ScriptedEngineService.Reply(content: "Never shown", delay: .seconds(30))
+        let service = ScriptedEngineService(replies: [empty, empty, slow])
+        let (chat, container) = try Self.viewModel(service)
+        chat.draft = "Question"
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(chat.canAnswerNow)
+
+        chat.answerNow()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while service.requests.count < 3, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(service.requests.count == 3)
+        chat.stop()
+        await chat.waitUntilIdle()
+
+        #expect(chat.messages.count == 2)
+        #expect(chat.messages.last?.endedWithoutAnswer == true)
+        #expect(chat.canAnswerNow)
+        #expect(try Self.storedMessages(container).last?.finish == .length)
+    }
+
+    @Test func stoppingTheAnswerRequestKeepsAnswerNow() async throws {
+        let cut = ScriptedEngineService.Reply(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length)
+        // The answer request is recorded as soon as it starts; its first update waits 30 s.
+        let slow = ScriptedEngineService.Reply(content: "Never shown", delay: .seconds(30))
+        let service = ScriptedEngineService(replies: [cut, slow])
+        let (chat, container) = try Self.viewModel(service)
+        chat.draft = "Fix my search code"
+        chat.send()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while service.requests.count < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(service.requests.count == 2)
+        chat.stop()
+        await chat.waitUntilIdle()
+
+        // Stopped before any answer text: still the cut-off answer, with Answer now.
+        let answer = try #require(chat.messages.last)
+        #expect(answer.content.isEmpty)
+        #expect(answer.finish == .length)
+        #expect(answer.reasoning?.hasPrefix(Self.longThinking) == true)
+        #expect(chat.canAnswerNow)
+        #expect(try Self.storedMessages(container).last?.finish == .length)
+    }
+
+    @Test func aShortAnswerIsOneRequestWithTheModelsDefaults() async throws {
+        let service = ScriptedEngineService(replies: [.init(content: "Paris.", reasoning: "Easy.")])
+        let (chat, _) = try Self.viewModel(service)
+        chat.draft = "Capital of France?"
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(service.requests.count == 1)
+        #expect(service.requests[0].options.thinking == nil)
+        #expect(service.requests[0].options.maximumCompletionTokens == 4_096)
+        #expect(!chat.canAnswerNow)
+    }
+
+    @Test func aCutOffAnswerWithTextIsNotRewritten() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "The first half of a long answer", reasoning: "Plan.", finish: .length)])
+        let (chat, _) = try Self.viewModel(service)
+        chat.draft = "Write a lot"
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(service.requests.count == 1)
+        #expect(chat.messages.last?.finish == .length)
+        #expect(chat.messages.last?.endedWithoutAnswer == false)
+        #expect(!chat.canAnswerNow)
     }
 
     @Test func modelChoiceIsPerChatAndNotInstalledIsRefused() async throws {
