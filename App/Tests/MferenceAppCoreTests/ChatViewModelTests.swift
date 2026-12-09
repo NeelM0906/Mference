@@ -116,7 +116,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         chat.draft = "Long question"
         chat.send()
         try await reached.wait()
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while chat.streaming?.content != "Partial answer", ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -805,7 +805,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.canAnswerNow)
 
         chat.answerNow()
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while service.requests.count < 3, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -822,12 +822,14 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
     @Test func stoppingTheAnswerRequestKeepsAnswerNow() async throws {
         let cut = ScriptedEngineService.Reply(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length)
         // The answer request is recorded as soon as it starts; its first update waits 30 s.
+        // (The waits below are wall-clock and generous: a full parallel run can hold the main
+        // actor for seconds.)
         let slow = ScriptedEngineService.Reply(content: "Never shown", delay: .seconds(30))
         let service = ScriptedEngineService(replies: [cut, slow])
         let (chat, container) = try Self.viewModel(service)
         chat.draft = "Fix my search code"
         chat.send()
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while service.requests.count < 2, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
