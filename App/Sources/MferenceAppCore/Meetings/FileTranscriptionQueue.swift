@@ -138,6 +138,12 @@ public final class FileTranscriptionQueue {
 
     private func enqueue(_ url: URL, fileName: String, noteID: UUID, options: FileImportOptions,
                          createNote: Bool) async -> UUID? {
+        // Speaker labels need their download, installed before the file
+        // starts (as Record meeting checks): without it the file goes
+        // without them and the note says so, never a silent "Speaker 1".
+        var options = options
+        let leavesOutLabels = options.speakerLabels && !speech.status.speakerLabels.isReady
+        if leavesOutLabels { options.speakerLabels = false }
         if createNote {
             do {
                 try writer.createNote(id: noteID, kind: .file, title: MeetingCopy.fileTitle(fileName), createdAt: now())
@@ -154,6 +160,11 @@ public final class FileTranscriptionQueue {
                                 fraction: 0))
                 return nil
             }
+        }
+        if leavesOutLabels {
+            // Saved too, so a relaunch restarts it the same way and says it once.
+            saveOptions(options, noteID: noteID)
+            try? writer.appendParagraph(MeetingCopy.fileWithoutSpeakerLabels, to: noteID)
         }
         upsertRow(Row(noteID: noteID, fileName: fileName, phase: .queued, fraction: 0))
         let job: FileJob

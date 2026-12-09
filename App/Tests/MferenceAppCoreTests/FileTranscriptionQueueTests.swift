@@ -155,6 +155,38 @@ import Testing
         #expect(queue.rows.isEmpty)
     }
 
+    /// Speaker labels asked for while their download is missing or still
+    /// running: the file is transcribed without them, and its note says so
+    /// (the speech service would otherwise drop them without a word).
+    @Test(arguments: [SpeechModelState.notInstalled, .downloading(progress: 0.4), .paused(progress: 0.4)])
+    func speakerLabelsWithoutTheirDownloadAreLeftOutAndSaid(state: SpeechModelState) async throws {
+        let speech = FakeSpeechService(status: SpeechStatus(speech: .ready, speakerLabels: state))
+        let h = try harness(speech)
+        let id = try #require(await h.queue.add([URL(filePath: "/tmp/call.m4a")],
+                                                options: FileImportOptions(speakerLabels: true)).first)
+        let asked = speech.calls.compactMap { call -> FileTranscriptionOptions? in
+            if case .transcribeFile(_, let options) = call { options } else { nil }
+        }
+        #expect(asked.map(\.speakerLabels) == [false])
+        let lines = h.writer.body(of: id).paragraphs
+        #expect(lines.count == 1)
+        #expect(lines.first?.contains("without speaker labels") == true)
+        #expect(lines.allSatisfy(MeetingCopy.isMeetingLine), "kept out of the summary's input")
+    }
+
+    /// With the download installed, labels run and the note has no such line.
+    @Test func speakerLabelsWithTheirDownloadRun() async throws {
+        let speech = FakeSpeechService(status: SpeechStatus(speech: .ready, speakerLabels: .ready))
+        let h = try harness(speech)
+        let id = try #require(await h.queue.add([URL(filePath: "/tmp/call.m4a")],
+                                                options: FileImportOptions(speakerLabels: true)).first)
+        let asked = speech.calls.compactMap { call -> FileTranscriptionOptions? in
+            if case .transcribeFile(_, let options) = call { options } else { nil }
+        }
+        #expect(asked.map(\.speakerLabels) == [true])
+        #expect(h.writer.body(of: id).paragraphs.isEmpty)
+    }
+
     @Test func quitLeavesQueuedFilesForTheNextLaunch() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "n4-quit-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

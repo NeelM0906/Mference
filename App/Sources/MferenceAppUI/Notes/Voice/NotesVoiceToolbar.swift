@@ -22,6 +22,7 @@ public struct NotesVoiceToolbar: View {
             .help("Transcribe audio files (⇧⌘O, in the Edit menu)")
             .sheet(isPresented: $voice.showsImportSheet) {
                 TranscribeFilesSheet(queue: voice.fileQueue, preferences: voice.preferences,
+                                     speakerLabels: voice.settings,
                                      onOpenNote: { noteID in
                                          voice.showsImportSheet = false
                                          voice.openNote?(noteID)

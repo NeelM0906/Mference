@@ -44,8 +44,13 @@ public struct SpeechSettingsView: View {
             Button("Download") { model.downloadSpeakerLabels() }
             Button("Not now", role: .cancel) {}
         } message: {
-            Text("Speaker labels download (\(VoiceFormat.size(model.speakerLabelsBytes))) from Hugging Face to this Mac and run here. Nothing else is sent.")
+            Text(Self.speakerLabelsApproval(bytes: model.speakerLabelsBytes))
         }
+    }
+
+    /// The speaker-labels download's approval (here and in the import sheet).
+    static func speakerLabelsApproval(bytes: Int64) -> String {
+        "Speaker labels download (\(VoiceFormat.size(bytes))) from Hugging Face to this Mac and run here. Nothing else is sent."
     }
 
     static func removeMessage(bytes: Int64) -> String {
