@@ -369,6 +369,20 @@ extension WebToolboxTests {
 
     /// Ask 2: source numbers with no source behind them are removed; real
     /// ones, links, code and indexes stay.
+    /// Numbers from 100 up are markers only once the chat numbers its
+    /// sources across answers (web answers v6 live); before that, "[404]"
+    /// in an answer is prose and stays.
+    @Test func numbersFrom100CountOnlyWithChatWideNumbering() {
+        let live = WebAnswersSpec.currentVersion >= WebAnswersSpec.chatWideVersion
+        #expect(CitationMarkers.maxNumber == (live ? 999 : 99))
+        #expect(CitationMarkers.removingUnknown("It returned [404] and [7].", valid: [], upTo: 99)
+                == "It returned [404] and.")
+        #expect(CitationMarkers.removingUnknown("It returned [404] and [7].", valid: [], upTo: 999)
+                == "It returned and.")
+        #expect(CitationMarkers.removingUnknown("See [99] and [100].", valid: [])
+                == (live ? "See and." : "See and [100]."))
+    }
+
     @Test func markersWithoutASourceAreRemoved() {
         #expect(CitationMarkers.removingUnknown("The latest is X [1]. More [3] here.", valid: [])
                 == "The latest is X. More here.")
@@ -378,8 +392,9 @@ extension WebToolboxTests {
                 == "First.\nParis is big.")
         // Line endings are kept as written.
         #expect(CitationMarkers.removingUnknown("Line [1].\r\nNext.", valid: []) == "Line.\r\nNext.")
-        // A long chat numbers past 99; four digits stay a year.
-        #expect(CitationMarkers.removingUnknown("Old [100] and [999], gone [123].", valid: [100, 999])
+        // A long chat numbers past 99 (once chat-wide numbering is live);
+        // four digits stay a year.
+        #expect(CitationMarkers.removingUnknown("Old [100] and [999], gone [123].", valid: [100, 999], upTo: 999)
                 == "Old [100] and [999], gone.")
         #expect(CitationMarkers.removingUnknown("In [2024] it rose.", valid: []) == "In [2024] it rose.")
         #expect(CitationMarkers.segments("See [120].", valid: [120]) == [.text("See "), .citation(120), .text(".")])

@@ -156,12 +156,20 @@ public enum CitationMarkers {
         case citation(Int)
     }
 
-    /// `text` without single source markers ("[1]" to "[999]") that have no
-    /// source in `valid`: a model that wrote "[1]" with nothing behind it.
+    /// The highest number a source marker can have. A chat numbers its
+    /// sources across answers once its runner keeps earlier tool results
+    /// (web answers v6), so a long chat passes 99; until then a number from
+    /// 100 up is prose ("error [404]"), never a marker.
+    public static var maxNumber: Int {
+        WebAnswersSpec.currentVersion >= WebAnswersSpec.chatWideVersion ? 999 : 99
+    }
+
+    /// `text` without single source markers ("[1]" to "[`maxNumber`]") that
+    /// have no source in `valid`: a model that wrote "[1]" with nothing behind it.
     /// Lists, intervals and years ("[1, 2]", "[0, 1]", "[2024]"), links and
     /// reference definitions, indexes ("a[1]"), and code (fenced, indented
     /// or in backticks) are kept; line endings stay as written.
-    public static func removingUnknown(_ text: String, valid: Set<Int>) -> String {
+    public static func removingUnknown(_ text: String, valid: Set<Int>, upTo maxNumber: Int = maxNumber) -> String {
         var result = ""
         var line = ""
         var fence: String?
@@ -177,7 +185,7 @@ public enum CitationMarkers {
             } else if line.hasPrefix("    ") || line.hasPrefix("\t") {
                 result += line
             } else {
-                let cleaned = removingUnknown(inLine: line, valid: valid)
+                let cleaned = removingUnknown(inLine: line, valid: valid, upTo: maxNumber)
                 if cleaned != line { changed = true }
                 result += cleaned
             }
@@ -195,7 +203,7 @@ public enum CitationMarkers {
         return changed ? result : text
     }
 
-    private static func removingUnknown(inLine line: String, valid: Set<Int>) -> String {
+    private static func removingUnknown(inLine line: String, valid: Set<Int>, upTo maxNumber: Int) -> String {
         let characters = Array(line)
         var result = ""
         var index = 0
@@ -209,7 +217,7 @@ public enum CitationMarkers {
                 result += String(characters[index..<end])
                 index = end
                 continue
-            } else if character == "[", let number = marker(in: characters, at: index),
+            } else if character == "[", let number = marker(in: characters, at: index, upTo: maxNumber),
                       !valid.contains(number.value) {
                 let isIndex = result.last.map { $0.isLetter || $0.isNumber || "_])".contains($0) } ?? false
                 let next = number.end < characters.count ? characters[number.end] : nil
@@ -260,14 +268,15 @@ public enum CitationMarkers {
     /// "[n]" with n from 1 to 999 at `start` (a chat numbers its sources
     /// across answers, so a long chat passes 99): the number and the index
     /// after "]". Four digits ("[2024]") are never a marker.
-    private static func marker(in characters: [Character], at start: Int) -> (value: Int, end: Int)? {
+    private static func marker(in characters: [Character], at start: Int, upTo maxNumber: Int)
+        -> (value: Int, end: Int)? {
         var index = start + 1
         var digits = ""
         while index < characters.count, characters[index].isASCII, characters[index].isNumber, digits.count < 3 {
             digits.append(characters[index])
             index += 1
         }
-        guard index < characters.count, characters[index] == "]", let value = Int(digits), (1...999).contains(value),
+        guard index < characters.count, characters[index] == "]", let value = Int(digits), (1...maxNumber).contains(value),
               !digits.hasPrefix("0") else { return nil }
         return (value, index + 1)
     }
