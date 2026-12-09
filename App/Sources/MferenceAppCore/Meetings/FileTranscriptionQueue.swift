@@ -242,7 +242,8 @@ public final class FileTranscriptionQueue {
         var summarize = false
         if let record = fetchNote(noteID)?.recording {
             record.segments = result.segments.filter(\.isFinal)
-            record.speakers = result.speakers
+            // Named once, here: "Speaker 1", … (a file has no "You" or "Others").
+            record.speakers = RecordingSpeakers.fileNames(result.speakers)
             record.tracks = result.tracks
             record.gaps = result.gaps
             record.duration = result.duration

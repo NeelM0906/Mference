@@ -34,8 +34,6 @@ enum NotesMetrics {
     static let separatorHeight: CGFloat = 18
     /// `.rec` dot on Record meeting.
     static let recordDot: CGFloat = 9
-    /// The transcript under a finished meeting's note before it scrolls.
-    static let transcriptMaxHeight: CGFloat = 260
     /// Empty states are at most this wide.
     static let emptyStateWidth: CGFloat = 320
     static let emptyStateIcon: CGFloat = 24
@@ -97,6 +95,15 @@ struct NotesScreen: View {
             Button("Cancel", role: .cancel) { model.summaries?.cancelRedo() }
         } message: {
             Text("The summary, decisions and action items are replaced. Your own notes stay.")
+        }
+        .confirmationDialog(model.summaries?.switchConfirmation.map { MeetingSummaries.switchTitle(for: $0.kind) } ?? "",
+                            isPresented: Binding(get: { model.summaries?.switchConfirmation != nil },
+                                                 set: { if !$0 { model.summaries?.cancelSwitch() } }),
+                            titleVisibility: .visible) {
+            Button("Rewrite") { model.summaries?.confirmSwitch() }
+            Button("Cancel", role: .cancel) { model.summaries?.cancelSwitch() }
+        } message: {
+            Text(MeetingSummaries.switchMessage)
         }
         .modifier(NotesScreenChrome(model: model))
     }

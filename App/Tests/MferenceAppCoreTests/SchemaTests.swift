@@ -100,7 +100,11 @@ import Testing
     @Test func unknownKindsReadAsPlainNotes() {
         #expect(NoteKind(rawValue: "meeting") == .meeting)
         #expect(NoteKind.allCases.map(\.rawValue) == ["note", "meeting", "file"])
-        #expect(RecordingSummaryState.allCases.map(\.rawValue) == ["none", "pending", "written", "failed"])
+        #expect(RecordingSummaryState.allCases.map(\.rawValue) == ["none", "pending", "written", "failed", "writing"])
+        // A value this build doesn't know reads as no summary.
+        let recording = NoteRecording()
+        recording.summaryStateRawValue = "later"
+        #expect(recording.summaryState == .none)
         #expect(TranscriptionState.allCases.map(\.rawValue) == ["none", "queued", "running", "live", "done", "failed"])
         #expect(NoteRecording().transcriptionState == .none)
     }

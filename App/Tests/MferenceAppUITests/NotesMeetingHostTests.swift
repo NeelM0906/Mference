@@ -10,7 +10,7 @@ import Testing
 /// and the purge on opening Notes waiting for launch recovery.
 @MainActor
 @Suite(.serialized) struct NotesMeetingHostTests {
-    static let summary = #"{"summary": ["Notes uses three panes: folders, a list grouped by day, and the editor.", "Dictation inserts text after each pause."], "decisions": [], "actionItems": [{"text": "Draw the empty state for Meetings", "owner": "Sam"}, {"text": "Check call-audio permission copy", "owner": "You"}]}"#
+    static let summary = #"{"whatHappened": "Notes uses three panes: folders, a list grouped by day, and the editor. Dictation inserts text after each pause.", "decisions": [], "actionItems": [{"text": "Draw the empty state for Meetings", "owner": "Sam", "due": null}, {"text": "Check call-audio permission copy", "owner": "You", "due": "Friday"}]}"#
 
     func services(speech: FakeSpeechService = FakeSpeechService()) throws -> AppServices {
         AppServices(engine: ScriptedEngineService(fallback: .init(content: Self.summary)),

@@ -483,9 +483,12 @@ public final class MeetingSession {
     /// let it go) can never put back names renamed since.
     private func saveRenames(_ model: TranscriptModel, noteID: UUID) {
         guard let record = fetchNote(noteID)?.recording else { return }
+        let summaryUnchanged = MeetingSummaryDigest.isUnchanged(record, noteID: noteID, writer: writer)
         var stored = record.speakers
+        var changed: [(old: String, new: String)] = []
         for (id, name) in model.renames {
             if let index = stored.firstIndex(where: { $0.id == id }) {
+                if stored[index].name != name { changed.append((stored[index].name, name)) }
                 stored[index].name = name
             } else if let speaker = model.speakers.first(where: { $0.id == id }) {
                 stored.append(speaker)
@@ -496,6 +499,13 @@ public final class MeetingSession {
         }
         record.speakers = stored
         try? context.save()
+        // The written summary names the speaker as the transcript now does.
+        for rename in changed { try? writer.renameSpeaker(from: rename.old, to: rename.new, in: noteID) }
+        // A rename is not the person's change to the summary: a switch still rewrites at once.
+        if summaryUnchanged, !changed.isEmpty {
+            record.summaryDigestRawValue = MeetingSummaryDigest.current(in: noteID, writer: writer)
+            try? context.save()
+        }
         // A cached model of this note other than `model` shows the new name too.
         if let cached = transcripts[noteID], cached !== model { cached.reload(from: record) }
     }

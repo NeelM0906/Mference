@@ -65,6 +65,30 @@ Rules that follow from them:
   owned by the feature and stored as `Data` in the schema's `*JSON` fields, so
   a feature can evolve them without a schema migration.
 
+## SwiftData schema V4 (Notes summaries, 2026-12-07)
+
+`MferenceSchemaV4` is V3 plus three optional strings on `NoteRecording`:
+`detectedKindRawValue` (the kind a recording's transcript was detected as
+when its summary was written: meeting, talk, lecture or memo),
+`summaryKindRawValue` (the kind the person picked instead) and
+`summaryDigestRawValue` (the SHA-256, in hex, of the summary as Quick last
+wrote it: one canonical line per block, with its kind, tick, formatting and
+text, without the invisible end line; a kind switch rewrites at once only
+while the summary still matches it, and asks first otherwise). The V3 to V4 stage is lightweight;
+existing notes open with all three nil. A nil kind means "not detected yet":
+their summary stays as written until someone summarizes them again, and
+detection never runs on them by itself. A nil digest counts as changed, so a
+switch on those notes asks first. A store migrated to V4
+cannot be opened by an app built on V3 (0.2.4 and earlier), so this ships in
+a batched update. Test: `SchemaV4MigrationTests`.
+
+`RecordingSummaryState` (stored as its raw value in
+`NoteRecording.summaryStateRawValue`) gains `writing`, stored while Quick
+writes a summary, instead of `failed`. Found at launch it means the app quit
+mid-write: it shows Retry and is never resumed by itself. A raw value a build
+doesn't know reads as `none`. No new field and no migration stage. Test:
+`SchemaTests/unknownKindsReadAsPlainNotes`.
+
 ## Speech: call audio heard (N2, 2026-11-20)
 
 macOS can't report whether call audio (the Core Audio process tap) was

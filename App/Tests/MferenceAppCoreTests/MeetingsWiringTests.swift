@@ -56,7 +56,7 @@ import Testing
         // The same model, now with the transcript.
         #expect(services.meetings.transcript(for: id) === shown)
         #expect(shown.segments.map(\.text) == ["Welcome to week three."])
-        #expect(shown.speaker(for: shown.segments[0]).name == "Others")
+        #expect(shown.speaker(for: shown.segments[0]).name == "Speaker 1") // a file's one voice is named, not "Others"
     }
 
     @Test func launchRecoveryRunsOnce() async throws {

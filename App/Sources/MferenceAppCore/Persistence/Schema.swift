@@ -418,6 +418,159 @@ public enum MferenceSchemaV3: VersionedSchema {
     }
 }
 
+/// Version 4 (recording kinds, 2026-12-07): V3 unchanged except that
+/// `NoteRecording` gains `detectedKindRawValue`, `summaryKindRawValue` and
+/// `summaryDigestRawValue` (Notes summarises a meeting, talk, lecture or
+/// memo in its own shape). The note classes are copied, since their
+/// relationships name each other. Migration V3 → V4 is lightweight (three
+/// optional attributes added). V1–V3
+/// stay frozen.
+public enum MferenceSchemaV4: VersionedSchema {
+    public static let versionIdentifier = Schema.Version(4, 0, 0)
+
+    public static var models: [any PersistentModel.Type] {
+        [MferenceSchemaV3.Conversation.self, MferenceSchemaV3.StoredMessage.self, MferenceSchemaV1.MemoryItem.self,
+         MferenceSchemaV1.ScanRecord.self, MferenceSchemaV1.MailBucket.self,
+         MferenceSchemaV1.MailBucketAssignment.self,
+         NoteFolder.self, Note.self, NoteRecording.self]
+    }
+
+    /// A folder in the Notes sidebar (one level, no nesting in v1).
+    @Model
+    public final class NoteFolder {
+        @Attribute(.unique) public var id: UUID
+        public var name: String
+        /// Position in the sidebar; the person reorders by dragging.
+        public var sortOrder: Int
+        public var createdAt: Date
+        /// Deleting a folder leaves its notes in All notes.
+        @Relationship(deleteRule: .nullify, inverse: \Note.folder)
+        public var notes: [Note] = []
+
+        public init(id: UUID = UUID(), name: String, sortOrder: Int, createdAt: Date = .now) {
+            self.id = id
+            self.name = name
+            self.sortOrder = sortOrder
+            self.createdAt = createdAt
+        }
+    }
+
+    /// One note: typed, dictated, a meeting, or a transcribed file.
+    @Model
+    public final class Note {
+        #Index<Note>([\.updatedAt], [\.deletedAt])
+
+        @Attribute(.unique) public var id: UUID
+        /// The title the person gave it; empty means the list shows the first line.
+        public var title: String
+        /// JSON `NoteDocument` (block list, versioned; owned by Notes, N1).
+        @Attribute(.externalStorage) public var bodyJSON: Data?
+        /// Title, body text and transcript text, flattened for search
+        /// (spec 6.6); rewritten on every save.
+        public var searchText: String
+        public var createdAt: Date
+        /// Last edit; the list sorts and groups by it.
+        public var updatedAt: Date
+        public var folder: NoteFolder?
+        public var isPinned: Bool
+        /// Set while the note is in Recently deleted; purged 30 days later.
+        public var deletedAt: Date?
+        /// `NoteKind.rawValue`.
+        public var kindRawValue: String
+        /// Some of the body was dictated (the list's microphone mark).
+        public var hasDictation: Bool
+        /// The meeting or file recording, for `.meeting` and `.file` notes.
+        @Relationship(deleteRule: .cascade, inverse: \NoteRecording.note)
+        public var recording: NoteRecording?
+
+        public init(id: UUID = UUID(), title: String = "", kind: NoteKind = .note,
+                    createdAt: Date = .now, folder: NoteFolder? = nil) {
+            self.id = id
+            self.title = title
+            self.searchText = title
+            self.createdAt = createdAt
+            self.updatedAt = createdAt
+            self.folder = folder
+            self.isPinned = false
+            self.kindRawValue = kind.rawValue
+            self.hasDictation = false
+        }
+
+        public var kind: NoteKind {
+            get { NoteKind(rawValue: kindRawValue) ?? .note }
+            set { kindRawValue = newValue.rawValue }
+        }
+    }
+
+    /// The audio and transcript behind a meeting or transcribed-file note.
+    /// Audio files live in `Recordings/<note-id>/` (spec 7); this row holds
+    /// their names, never the audio.
+    @Model
+    public final class NoteRecording {
+        @Attribute(.unique) public var id: UUID
+        public var note: Note?
+        public var startedAt: Date
+        /// Set when capture ended (stopped, or closed after a crash). Nil
+        /// means a meeting is still recording, or the app quit mid-meeting
+        /// and the next launch must close it (spec 6.3).
+        public var endedAt: Date?
+        /// Recorded length in seconds, pauses excluded.
+        public var duration: TimeInterval
+        /// The language detected (or pinned), BCP 47 ("en", "de").
+        public var languageCode: String?
+        /// JSON `[RecordedTrack]`: file name, track kind, start offset (Speech, N2).
+        public var tracksJSON: Data?
+        /// JSON `[TranscriptSegment]` (Speech contract; Meetings, N4).
+        /// Rewritten as segments arrive; large, so kept outside the database.
+        @Attribute(.externalStorage) public var transcriptJSON: Data?
+        /// JSON `[SpeakerInfo]`: id, name, colour index.
+        public var speakersJSON: Data?
+        /// JSON `[RecordingGap]`: stretches with no capture (Mac asleep).
+        public var gapsJSON: Data?
+        /// `TranscriptionState.rawValue`: where transcribing stands, so a
+        /// relaunch can resume or fail a file job the app quit in.
+        public var transcriptionStateRawValue: String
+        /// `RecordingSummaryState.rawValue`.
+        public var summaryStateRawValue: String
+        /// The audio files are kept (Settings › Speech › Keep audio, D4).
+        public var audioKept: Bool
+        /// The imported file's original name (file transcripts only).
+        public var sourceFileName: String?
+        /// When the action items went to To-dos; nil until then.
+        public var todosAddedAt: Date?
+        /// `RecordingKind.rawValue` the transcript was detected as (added in V4).
+        public var detectedKindRawValue: String?
+        /// `RecordingKind.rawValue` the person picked on the "Summarised as"
+        /// switcher; nil follows the detected kind (added in V4).
+        public var summaryKindRawValue: String?
+        /// SHA-256 (hex) of the summary as Quick last wrote it, so a kind
+        /// switch can tell whether the person changed it; nil when unknown
+        /// (summaries written before V4 count as changed) (added in V4).
+        public var summaryDigestRawValue: String?
+
+        public init(id: UUID = UUID(), startedAt: Date = .now, audioKept: Bool = true,
+                    sourceFileName: String? = nil) {
+            self.id = id
+            self.startedAt = startedAt
+            self.duration = 0
+            self.summaryStateRawValue = RecordingSummaryState.none.rawValue
+            self.transcriptionStateRawValue = TranscriptionState.none.rawValue
+            self.audioKept = audioKept
+            self.sourceFileName = sourceFileName
+        }
+
+        public var summaryState: RecordingSummaryState {
+            get { RecordingSummaryState(rawValue: summaryStateRawValue) ?? .none }
+            set { summaryStateRawValue = newValue.rawValue }
+        }
+
+        public var transcriptionState: TranscriptionState {
+            get { TranscriptionState(rawValue: transcriptionStateRawValue) ?? .none }
+            set { transcriptionStateRawValue = newValue.rawValue }
+        }
+    }
+}
+
 /// What a note is, for the sidebar's Library rows and the list's kind marks.
 public enum NoteKind: String, Sendable, Hashable, Codable, CaseIterable {
     /// Typed (and maybe dictated).
@@ -434,9 +587,11 @@ public enum TranscriptionState: String, Sendable, Hashable, Codable, CaseIterabl
     case none, queued, running, live, done, failed
 }
 
-/// Where a recording's summary stands (spec 4.5, 6.5).
+/// Where a recording's summary stands (spec 4.5, 6.5). `writing` is stored
+/// while Quick writes it (added with V4): found at launch, the app quit
+/// mid-write, so it shows Retry and is not resumed by itself.
 public enum RecordingSummaryState: String, Sendable, Hashable, Codable, CaseIterable {
-    case none, pending, written, failed
+    case none, pending, written, failed, writing
 }
 
 public typealias Conversation = MferenceSchemaV3.Conversation
@@ -445,24 +600,25 @@ public typealias MemoryItem = MferenceSchemaV1.MemoryItem
 public typealias ScanRecord = MferenceSchemaV1.ScanRecord
 public typealias MailBucket = MferenceSchemaV1.MailBucket
 public typealias MailBucketAssignment = MferenceSchemaV1.MailBucketAssignment
-public typealias NoteFolder = MferenceSchemaV2.NoteFolder
-public typealias Note = MferenceSchemaV2.Note
-public typealias NoteRecording = MferenceSchemaV2.NoteRecording
+public typealias NoteFolder = MferenceSchemaV4.NoteFolder
+public typealias Note = MferenceSchemaV4.Note
+public typealias NoteRecording = MferenceSchemaV4.NoteRecording
 
 public enum MferenceMigrationPlan: SchemaMigrationPlan {
     public static var schemas: [any VersionedSchema.Type] {
-        [MferenceSchemaV1.self, MferenceSchemaV2.self, MferenceSchemaV3.self]
+        [MferenceSchemaV1.self, MferenceSchemaV2.self, MferenceSchemaV3.self, MferenceSchemaV4.self]
     }
     /// V1 → V2 adds the note models only; V2 → V3 adds one optional
-    /// attribute. Both are lightweight.
+    /// attribute, V3 → V4 three. All are lightweight.
     public static var stages: [MigrationStage] {
         [.lightweight(fromVersion: MferenceSchemaV1.self, toVersion: MferenceSchemaV2.self),
-         .lightweight(fromVersion: MferenceSchemaV2.self, toVersion: MferenceSchemaV3.self)]
+         .lightweight(fromVersion: MferenceSchemaV2.self, toVersion: MferenceSchemaV3.self),
+         .lightweight(fromVersion: MferenceSchemaV3.self, toVersion: MferenceSchemaV4.self)]
     }
 }
 
 /// The schema the app opens: always the newest version.
-public typealias MferenceCurrentSchema = MferenceSchemaV3
+public typealias MferenceCurrentSchema = MferenceSchemaV4
 
 /// Where the app keeps its data (spec 4.4).
 public enum AppStorageLocation {
