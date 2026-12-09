@@ -24,6 +24,37 @@ import Testing
     func makeFilesToolbox() -> (any ChatToolbox)? { nil }
 }
 
+/// An engine whose status stream delivers `statuses` and then ends, and
+/// whose model list is `rows`; everything else is a scripted engine's.
+final class EndingStatusService: EngineServicing {
+    let rows: [ModelOption]
+    let statuses: [EngineServiceStatus]
+    let inner: ScriptedEngineService
+
+    init(rows: [ModelOption], statuses: [EngineServiceStatus]) {
+        self.rows = rows
+        self.statuses = statuses
+        inner = ScriptedEngineService(options: rows)
+    }
+
+    func models() async -> [ModelOption] { rows }
+    func refreshCatalog() async {}
+    var status: EngineServiceStatus { statuses.last ?? .empty }
+    func statusUpdates() -> AsyncStream<EngineServiceStatus> {
+        let (stream, continuation) = AsyncStream<EngineServiceStatus>.makeStream()
+        for status in statuses { continuation.yield(status) }
+        continuation.finish()
+        return stream
+    }
+    func load(_ model: AppModel) async throws { try await inner.load(model) }
+    func unload() async throws { try await inner.unload() }
+    func generate(model: AppModel, turns: [ChatTurn], options: GenerationOptions) -> GenerationStream {
+        inner.generate(model: model, turns: turns, options: options)
+    }
+    func cancelActiveGeneration() async { await inner.cancelActiveGeneration() }
+    func shutdown() async { await inner.shutdown() }
+}
+
 /// Issue #6 (owner decision 2026-12-06): a new chat keeps the model last
 /// picked and the Files setting; Web stays per chat. Both are saved in
 /// settings, and a remembered model that is gone falls back to the default
@@ -280,6 +311,28 @@ import Testing
         chat.send()
         await chat.waitUntilIdle()
         #expect(service.requests.last?.model == .quick)
+        chat.stopObserving()
+    }
+
+    /// Send is never left off for good: the first model list is read on its
+    /// own, whatever the status stream does, so Send turns on when it
+    /// arrives, even empty: (a) a first update without a model list and an
+    /// empty list, (b) an engine reporting an error with no catalog, (c) a
+    /// stream that ends at once.
+    @Test(arguments: [
+        (rows: [ModelOption](), statuses: [EngineServiceStatus.empty]),
+        (rows: [ModelOption](), statuses: [EngineServiceStatus(lastLoadFailure: "The model could not be loaded.",
+                                                               lastLoadFailureModel: .quick)]),
+        (rows: [ModelOption(model: .quick, availability: .ready)], statuses: [EngineServiceStatus]()),
+    ])
+    func sendIsNeverLeftOff(rows: [ModelOption], statuses: [EngineServiceStatus]) async throws {
+        let settings = AppSettings(store: InMemorySettingsStore())
+        let chat = try Self.chat(EndingStatusService(rows: rows, statuses: statuses), settings: settings)
+        chat.draft = "Hello"
+        chat.start()
+        #expect(!chat.canSend, "the list is not read yet")
+        for _ in 0..<2_000 where !chat.canSend { await Task.yield() }
+        #expect(chat.canSend, "Send turns on once the list is read")
         chat.stopObserving()
     }
 
