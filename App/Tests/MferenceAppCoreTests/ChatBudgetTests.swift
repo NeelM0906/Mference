@@ -273,6 +273,48 @@ import Testing
         #expect(ChatRecord.restored(from: nil, lastIndex: 6) == nil)
     }
 
+    /// Sources keep their numbers across a summary: the "Files and pages
+    /// used" section lists each by its number, title and link, whatever the
+    /// model wrote there, and later requests show it.
+    @Test func sourceNumbersSurviveASummary() async throws {
+        // Each long answer outweighs the verbatim tail, so the first answer is summarized.
+        let long = String(repeating: "e", count: 12_000)
+        let service = Self.service(context: 0, replies: [
+            .init(content: "", toolCalls: [Self.search("q1")]),
+            .init(content: "The Duo is $499 [1]."),
+        ], fallback: .init(content: long))
+        let (chat, _) = try await Self.chat(service, tools: StubToolbox())
+        chat.setWebEnabled(true)
+        await Self.ask(chat, "Desk deals?")
+        for number in 2...3 { await Self.ask(chat, "Question \(number)") }
+        chat.summarizeNow()
+        await chat.waitUntilIdle()
+
+        let summary = try #require(try Self.record(chat).summary)
+        let line = "- [1] Oakline Duo sale — https://oakline.example/sale"
+        #expect(summary.text.contains(ChatRunner.sourcesHeading + "\n" + line + "\n## Open questions"))
+        #expect(!summary.text.contains("used\n- none"))
+        await Self.ask(chat, "Is it still on sale? Cite it.")
+        let lead = try #require(service.requests.last?.turns[1].content)
+        #expect(lead.hasPrefix(ChatRequestBuilder.summaryHeading) && lead.contains(line))
+    }
+
+    @Test func theSourcesSectionIsFilledFromTheCitations() {
+        let page = ChatCitation(number: 3, url: URL(string: "https://a.example/x")!, title: "Page A")
+        let file = ChatCitation(number: 4, url: URL(fileURLWithPath: "/tmp/notes.txt"), title: "")
+        let written = "## Requests\n- r\n## Files and pages used\n- [9] made up\n- the attached budget\n"
+            + "## Open questions\n- none"
+        #expect(ChatRunner.summary(written, listing: [page, file, page]) == "## Requests\n- r\n"
+                    + "## Files and pages used\n- [3] Page A — https://a.example/x\n- [4] /tmp/notes.txt\n"
+                    + "- the attached budget\n## Open questions\n- none")
+        // No such heading: added before the open questions.
+        #expect(ChatRunner.summary("## Requests\n- r\n## Open questions\n- none", listing: [page])
+                    == "## Requests\n- r\n## Files and pages used\n- [3] Page A — https://a.example/x\n"
+                    + "## Open questions\n- none")
+        // No sources: the text as written.
+        #expect(ChatRunner.summary(written, listing: []) == written)
+    }
+
     // MARK: Tool results
 
     @Test func aLongToolResultIsSentAsItsHeadAndTail() async throws {

@@ -591,7 +591,39 @@ public final class ChatRunner {
             + "Use exactly these headings, each followed by short bullet points, or \"- none\":\n"
             + "## Requests\n## Answers and decisions\n## Facts and numbers found\n## Files and pages used\n"
             + "## Open questions\n"
+            + "Under Files and pages used, give each source its number as cited, its title and its link. "
             + "Keep names, numbers, dates, file names and links exactly as written. Write nothing else."
+    }
+
+    static let sourcesHeading = "## Files and pages used"
+
+    /// `text` with its "Files and pages used" section listing `sources`
+    /// (the citations of the messages it covers) as the app numbered them,
+    /// so later answers can cite them by the same numbers. Lines the model
+    /// wrote there that are not numbered sources stay after the list.
+    static func summary(_ text: String, listing sources: [ChatCitation]) -> String {
+        var seen: Set<String> = []
+        let listed = sources.compactMap { source -> String? in
+            let link = source.url.isFileURL ? source.url.path : source.url.absoluteString
+            guard seen.insert("\(source.number) \(link)").inserted else { return nil }
+            let title = source.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "- [\(source.number)] " + (title.isEmpty ? link : "\(title) — \(link)")
+        }
+        guard !listed.isEmpty else { return text }
+        var lines = text.components(separatedBy: "\n")
+        let isHeading = { (line: String) in line.trimmingCharacters(in: .whitespaces).hasPrefix("## ") }
+        if let start = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == sourcesHeading }) {
+            let end = lines[(start + 1)...].firstIndex(where: isHeading) ?? lines.endIndex
+            let kept = lines[(start + 1)..<end].filter {
+                let line = $0.trimmingCharacters(in: .whitespaces)
+                return !line.isEmpty && line != "- none" && !line.hasPrefix("- [")
+            }
+            lines.replaceSubrange((start + 1)..<end, with: listed + kept)
+        } else {
+            let open = lines.firstIndex { $0.trimmingCharacters(in: .whitespaces) == "## Open questions" }
+            lines.insert(contentsOf: [sourcesHeading] + listed, at: open ?? lines.endIndex)
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// Where the kept messages start when older ones are summarized: the
@@ -647,7 +679,11 @@ public final class ChatRunner {
                 summaryFailed = true
                 return false
             }
-            records.update(conversation.id) { $0.summarize(text, through: through) }
+            // The sources keep their numbers: listed from the citations of
+            // every message the summary covers (earlier summaries' too).
+            let sources = conversation.orderedMessages.filter { $0.index <= through }.flatMap(\.citations)
+            let written = Self.summary(text, listing: sources)
+            records.update(conversation.id) { $0.summarize(written, through: through) }
             return true
         } catch {
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
