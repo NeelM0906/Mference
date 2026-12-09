@@ -391,6 +391,17 @@ extension WebToolboxTests {
         }
     }
 
+    /// PR review: a code span opened by a run of backticks closes only at a
+    /// run of the same length, so "[1]" inside ``…`` is code and stays.
+    @Test func codeSpansOfAnyBacktickRunKeepTheirMarkers() {
+        for text in ["Use ``a[1]`` or ``[1]`` here.", "Write ``x `y` [1]`` as is.", "Say ```[2]``` inline"] {
+            #expect(CitationMarkers.removingUnknown(text, valid: []) == text, "\(text)")
+        }
+        // An unmatched backtick is plain text, not the start of code.
+        #expect(CitationMarkers.removingUnknown("It costs 5` [1].", valid: []) == "It costs 5`.")
+        #expect(CitationMarkers.removingUnknown("A ``b` [1].", valid: []) == "A ``b`.")
+    }
+
     @Test func bracketedNumbersDoNotSendTheAnswerBack() async throws {
         let service = ScriptedEngineService(replies: [.init(content: "A probability is in [0, 1].")])
         let (chat, _) = try ChatViewModelTests.viewModel(service, tools: WebSearchUnavailableChatTests.EndingToolbox())

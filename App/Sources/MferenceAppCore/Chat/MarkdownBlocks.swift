@@ -198,13 +198,18 @@ public enum CitationMarkers {
     private static func removingUnknown(inLine line: String, valid: Set<Int>) -> String {
         let characters = Array(line)
         var result = ""
-        var inCode = false
         var index = 0
         while index < characters.count {
             let character = characters[index]
             if character == "`" {
-                inCode.toggle()
-            } else if !inCode, character == "[", let number = marker(in: characters, at: index),
+                // A code span opens with a run of backticks and closes at the
+                // next run of the same length; an unmatched run is plain text.
+                let run = backtickRun(in: characters, at: index)
+                let end = closingRun(in: characters, after: index + run, length: run) ?? index + run
+                result += String(characters[index..<end])
+                index = end
+                continue
+            } else if character == "[", let number = marker(in: characters, at: index),
                       !valid.contains(number.value) {
                 let isIndex = result.last.map { $0.isLetter || $0.isNumber || "_])".contains($0) } ?? false
                 let next = number.end < characters.count ? characters[number.end] : nil
@@ -227,6 +232,29 @@ public enum CitationMarkers {
             index += 1
         }
         return result
+    }
+
+    /// How many backticks run from `start`.
+    private static func backtickRun(in characters: [Character], at start: Int) -> Int {
+        var index = start
+        while index < characters.count, characters[index] == "`" { index += 1 }
+        return index - start
+    }
+
+    /// The index after the first run of exactly `length` backticks at or
+    /// after `start`, or nil when the span never closes.
+    private static func closingRun(in characters: [Character], after start: Int, length: Int) -> Int? {
+        var index = start
+        while index < characters.count {
+            if characters[index] == "`" {
+                let run = backtickRun(in: characters, at: index)
+                if run == length { return index + run }
+                index += run
+            } else {
+                index += 1
+            }
+        }
+        return nil
     }
 
     /// "[n]" with n from 1 to 99 at `start`: the number and the index after "]".
