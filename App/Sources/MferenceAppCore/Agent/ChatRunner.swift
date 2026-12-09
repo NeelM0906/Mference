@@ -50,6 +50,10 @@ public final class ChatRunner {
     static func isUndeclaredToolCall(_ message: String) -> Bool {
         message.hasPrefix("unknownTool(")
     }
+    /// Rounds in which the model may still call tools after tool use ended
+    /// (each call answered "Not run"); one more and the answer ends cut off,
+    /// with Answer now: the runaway guard for a model that will not write.
+    static let maxClosedToolRounds = 2
     /// Told to the model, at the end of the request's last turn (never stored,
     /// and not in the system turn, which stays the same every round so the
     /// engine reuses its prompt prefix), once its tools are withdrawn
@@ -205,10 +209,11 @@ public final class ChatRunner {
         // Divides the characters of tool results a request holds, after a
         // request the model's context could not take.
         var resultShrink = 1
-        // The next request lists every tool, so a call to one the request
-        // would not offer can be read; and how often that was needed.
-        var listEveryTool = false
+        // How often a round was asked again after a call to a tool no
+        // toolbox has (the engine cannot read such a call).
         var undeclaredCallRetries = 0
+        // Rounds after tool use ended in which the model called tools anyway.
+        var closedToolRounds = 0
         // The answer sent back to search first: kept if the second try is
         // stopped or fails before it writes anything or runs a tool.
         var firstTry: GenerationSummary?
@@ -258,13 +263,13 @@ public final class ChatRunner {
                 if let note = withdrawn ?? searchNote, let last = turns.indices.last {
                     turns[last].content = [turns[last].content, note].compactMap { $0 }.joined(separator: "\n\n")
                 }
-                // A call to a tool this request would not list fails in the
-                // engine; after such a failure every tool is listed, and the
-                // app answers the call "Not run".
-                let listed = offerTools ? offered(toolbox) : []
+                // Every request of the answer lists the same tools, also once
+                // tool use has ended (the note above says so): the template
+                // renders them at the top of the prompt, so a changed list
+                // would make the engine read the whole prompt again. A call
+                // after the end, or to a withdrawn tool, is answered "Not run".
                 let options = GenerationOptions(thinking: quickly && model.supportsThinking ? false : nil,
-                                                tools: listEveryTool ? toolbox?.definitions ?? listed : listed)
-                listEveryTool = false
+                                                tools: toolbox?.definitions ?? [])
                 host?.updateProgress { $0.canAnswerNow = offerTools; $0.isWriting = false; $0.activity = nil }
 
                 cutOff = nil
@@ -304,23 +309,18 @@ public final class ChatRunner {
                 } catch EngineServiceError.generationFailed(let message)
                             where toolSession && Self.isUndeclaredToolCall(message)
                                 && undeclaredCallRetries < Self.maxUndeclaredCallRetries && !Task.isCancelled {
-                    // A call to a tool this request did not list (tool use
-                    // had ended, or that tool was withdrawn): asked again
-                    // with every tool listed, so the call can be read and
-                    // answered "Not run"; a tool no toolbox has is asked
-                    // again as it was.
+                    // A call to a tool the request does not list: every
+                    // request lists the answer's tools, so a name no toolbox
+                    // has. Asked again as it was.
                     undeclaredCallRetries += 1
-                    listEveryTool = options.tools.count < (toolbox?.definitions.count ?? 0)
                     discardRound()
                     continue
                 }
                 // Still no text: it says it ran out of room if either request did.
                 if cutOff == .length, ChatThinkingCutoff.endedWithoutAnswer(summary) { summary.finish = .length }
 
-                // Calls after tool use ended (from a request that listed
-                // every tool) are stored and answered "Not run".
-                if let toolbox, offerTools || !options.tools.isEmpty,
-                   summary.finish == .toolCalls, !summary.toolCalls.isEmpty {
+                // Calls after tool use ended are stored and answered "Not run".
+                if let toolbox, summary.finish == .toolCalls, !summary.toolCalls.isEmpty {
                     // An answer request that called tools did act: a stop from
                     // here on is an ordinary stop, not a cut-off answer.
                     cutOff = nil
@@ -378,6 +378,11 @@ public final class ChatRunner {
                     if offerTools {
                         progress.endRound()
                         if progress.shouldEndToolUse { toolSessionEnded = true }
+                    } else {
+                        // Told to answer and calling tools again: past the
+                        // guard, the answer ends cut off with Answer now.
+                        closedToolRounds += 1
+                        if closedToolRounds > Self.maxClosedToolRounds { throw ChatRunnerEnd.keptCallingTools }
                     }
                     round += 1
                     host?.updateStreaming { $0.content = ""; $0.reasoning = nil }
@@ -418,12 +423,14 @@ public final class ChatRunner {
         } catch {
             let cancelled = error is CancellationError || Task.isCancelled
             answerUnanswered(unanswered, with: cancelled ? "Stopped." : "Failed.")
-            // The model kept calling tools the request did not list (after
-            // tool use ended): the answer is left cut off with "Answer now"
+            // The model kept calling tools after tool use ended (or tools
+            // no toolbox has): the answer is left cut off with "Answer now"
             // (a line it wrote before the call is no answer; an answer sent
             // back to search first is kept), never an error. Other failures show.
-            let failedAfterTools = if case EngineServiceError.generationFailed(let message) = error,
-                                      toolSession, !cancelled, Self.isUndeclaredToolCall(message) { true } else { false }
+            let failedAfterTools = if error is ChatRunnerEnd { true }
+                else if case EngineServiceError.generationFailed(let message) = error,
+                        toolSession, !cancelled, Self.isUndeclaredToolCall(message) { true }
+                else { false }
             if failedAfterTools { toolSessionEnded = true }
             let first = firstTry.flatMap { (roundContent.isEmpty || failedAfterTools) && !ranTool ? $0 : nil }
             // A line written before a call that could not be read is no answer.
@@ -643,6 +650,12 @@ public final class ChatRunner {
         }
         return citations.filter { used.contains($0.number) || $0.isRead }
     }
+}
+
+/// How the runner ends an answer early on its own.
+enum ChatRunnerEnd: Error {
+    /// Tool use had ended and the model kept calling tools.
+    case keptCallingTools
 }
 
 enum ChatError: Error {

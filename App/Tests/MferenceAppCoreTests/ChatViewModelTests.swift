@@ -459,9 +459,10 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         chat.stopObserving()
     }
 
-    /// The backstop (far above any real task; lowered here) withdraws the
-    /// tools; a model that keeps calling is answered "Not run" and the answer
-    /// ends cut off with Answer now, never an error.
+    /// The backstop (far above any real task; lowered here) ends tool use;
+    /// the tools stay listed, so the prompt prefix holds. A model that keeps
+    /// calling is answered "Not run" and the answer ends cut off with Answer
+    /// now, never an error.
     @Test func theToolRoundBackstopEndsInAnAnswerState() async throws {
         let call = ToolCall(id: "c", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
         let service = ScriptedEngineService(fallback: .init(content: "", toolCalls: [call]))
@@ -473,9 +474,10 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         await chat.waitUntilIdle()
         try #require(service.requests.count >= 3)
         #expect(service.requests[1].options.tools.isEmpty == false)
-        #expect(service.requests[2].options.tools.isEmpty)
-        // Two retries with the tools listed, each failing round between them.
-        #expect(service.requests.count == 7)
+        #expect(service.requests.allSatisfy { $0.options.tools == service.requests[0].options.tools })
+        #expect(service.requests[2].turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == true)
+        // Two rounds of calls answered "Not run" after the end, then cut off.
+        #expect(service.requests.count == 5)
         #expect(chat.errorMessage == nil)
         #expect(chat.messages.last?.endedWithoutAnswer == true)
         #expect(chat.canAnswerNow)
@@ -720,14 +722,15 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         chat.send()
         await chat.waitUntilIdle()
         try #require(service.requests.count == 3)
-        // Round 1 was the last allowed: its requests offer no tools.
-        #expect(service.requests[1].options.tools.isEmpty)
+        // Round 1 was the last allowed: its requests still list the tools, and say they ended.
+        #expect(service.requests[1].options.tools == service.requests[0].options.tools)
+        #expect(service.requests[1].turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == true)
         #expect(chat.canAnswerNow)
 
         chat.answerNow()
         await chat.waitUntilIdle()
         try #require(service.requests.count == 4)
-        #expect(service.requests[3].options.tools.isEmpty)
+        #expect(service.requests[3].options.tools == service.requests[0].options.tools)
         #expect(chat.messages.last?.content == "Done.")
     }
 

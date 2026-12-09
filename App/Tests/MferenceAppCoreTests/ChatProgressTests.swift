@@ -156,7 +156,8 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(stored[4].steps.contains(.search("partial", results: 3)))
         #expect(service.requests.count == 2)
         let final = service.requests[1]
-        #expect(final.options.tools.isEmpty)
+        // The same tools stay listed (prompt-prefix reuse); the note says they ended.
+        #expect(final.options.tools == service.requests[0].options.tools)
         #expect(final.turns.last?.content?.hasSuffix(
             ChatViewModel.toolsWithdrawnNote + " " + ChatViewModel.shortAnswerNote) == true)
         // The system turn is the same every round (prompt-prefix reuse).
@@ -181,7 +182,7 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         await chat.waitUntilIdle()
 
         #expect(service.requests.count == 2)
-        #expect(service.requests[1].options.tools.isEmpty)
+        #expect(service.requests[1].options.tools == service.requests[0].options.tools)
         let stored = try ChatViewModelTests.storedMessages(container)
         #expect(stored.map(\.role) == [.user, .assistant])
         #expect(stored[1].content == "Answered from memory.")
@@ -284,7 +285,7 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(stored[3].citations.map(\.number) == [1])
         #expect(stored[3].steps.contains(.search("oakline duo sale", results: 3)))
         let final = try #require(service.requests.last)
-        #expect(final.options.tools.isEmpty)
+        #expect(final.options.tools.map(\.name) == ["web_search"])
         #expect(final.turns.contains { $0.role == .tool })
         // Answer from what it read is quick too.
         #expect(final.options.thinking == false)
@@ -456,7 +457,7 @@ extension ChatProgressTests {
         await chat.waitUntilIdle()
 
         let last = try #require(service.requests.last?.turns.last?.content)
-        #expect(service.requests.last?.options.tools.isEmpty == true)
+        #expect(service.requests.last?.options.tools == service.requests.first?.options.tools)
         #expect(!last.contains(ChatViewModel.toolsWithdrawnNote))
         #expect(last.hasSuffix(ChatViewModel.noToolResultsNote + " " + ChatViewModel.shortAnswerNote))
         #expect(service.requests.last?.options.thinking == false)

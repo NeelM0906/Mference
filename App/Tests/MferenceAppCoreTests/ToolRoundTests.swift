@@ -70,10 +70,9 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.messages.last?.content == "All nine, from the pages [1].")
     }
 
-    /// The engine cannot read a call to a tool the request does not list:
-    /// after tool use ended (here the backstop), a model that still calls a
-    /// tool is asked again with its tools listed, the call is answered "Not
-    /// run", and it then writes the answer.
+    /// After tool use ended (here the backstop) the tools stay listed; a
+    /// model that still calls one is answered "Not run" and then writes the
+    /// answer.
     @Test func aToolCallAfterToolsEndedStillEndsInAnAnswer() async throws {
         let service = ScriptedEngineService(replies: [
             .init(content: "", toolCalls: [Self.search("q1")]),
@@ -89,14 +88,11 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.errorMessage == nil)
         #expect(chat.messages.last?.content == "From what it found [1].")
         try #require(service.requests.count == 4)
-        #expect(service.requests[1].options.tools.isEmpty)
-        // Asked again with the tools listed, so the call can be read.
-        #expect(service.requests[2].options.tools.map(\.name) == ["web_search"])
-        #expect(service.requests[3].options.tools.isEmpty)
+        #expect(service.requests.allSatisfy { $0.options.tools.map(\.name) == ["web_search"] })
         #expect(service.requests[3].turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == true)
         let tools = try ChatViewModelTests.storedMessages(container).filter { $0.role == .tool }
-        #expect(tools.map(\.content.isEmpty) == [false, false])
-        #expect(tools.last?.content == ChatViewModel.notRunNote)
+        #expect(tools.count == 3)
+        #expect(tools.dropFirst().allSatisfy { $0.content == ChatViewModel.notRunNote })
     }
 
     /// A model that calls the same tool with the same arguments again and
@@ -110,10 +106,10 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
 
         #expect(chat.errorMessage == nil)
         #expect(!chat.canRetryAfterError)
-        // Four rounds (the fourth repeats the call a third time), then twice
-        // a failing round and its retry with the tools listed, then the last
-        // failing round.
-        #expect(service.requests.count == 9)
+        // Four rounds (the fourth repeats the call a third time), then three
+        // in which it calls tools after tool use ended (answered "Not run");
+        // past that guard the answer ends cut off.
+        #expect(service.requests.count == 7)
         let last = try #require(chat.messages.last)
         #expect(last.endedWithoutAnswer)
         #expect(chat.canAnswerNow)
@@ -223,8 +219,8 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.errorMessage == nil)
         // One round that found the source, three that found nothing new.
         try #require(service.requests.count >= 5)
-        #expect(service.requests[3].options.tools.isEmpty == false)
-        #expect(service.requests[4].options.tools.isEmpty)
+        #expect(service.requests[3].turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) != true)
+        #expect(service.requests[4].options.tools == service.requests[3].options.tools)
         #expect(service.requests[4].turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == true)
         #expect(chat.messages.last?.content == "The Oakline Duo [1].")
         // Not the person's Answer now: the model's own thinking, no short note.
@@ -265,10 +261,13 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
     /// answers from what it has instead of the chat showing "too long".
     @Test func aRequestTooLargeDuringToolsStillEndsInAnAnswer() async throws {
         // The model searches while it may, and answers once tools are withdrawn.
+        let withdrawn = ChatViewModel.toolsWithdrawnNote
         let service = ScriptedEngineService(
             replies: (1...12).map { .init(content: "", toolCalls: [Self.search("q\($0)")]) },
             contextCharacters: 45_000,
-            chooser: { _, options in options.tools.isEmpty ? .init(content: "From the pages read [1].") : nil })
+            chooser: { turns, _ in
+                turns.last?.content?.contains(withdrawn) == true ? .init(content: "From the pages read [1].") : nil
+            })
         let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox(size: 12_000))
         Self.start(chat, "Read them all")
         await chat.waitUntilIdle()
@@ -276,7 +275,8 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.errorMessage == nil)
         #expect(chat.messages.last?.content == "From the pages read [1].")
         let last = try #require(service.requests.last)
-        #expect(last.options.tools.isEmpty)
+        // Once the context was full, tool use ended (the tools stay listed).
+        #expect(last.options.tools == service.requests[0].options.tools)
         #expect(last.turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == true)
         #expect(last.turns.reduce(0) { $0 + ($1.content?.count ?? 0) } <= 45_000)
         // Some request was too large: the session had outgrown the context.
@@ -299,7 +299,11 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         await chat.waitUntilIdle()
         #expect(chat.errorMessage == nil)
         #expect(service.requests.count == before + 1)
-        #expect(service.requests.last?.options.tools.isEmpty == true)
+        // Without tools: the tools stay listed and the request says they
+        // ended (on the turn before the cut-off thinking it continues).
+        let last = try #require(service.requests.last)
+        #expect(last.options.tools == service.requests[0].options.tools)
+        #expect(last.turns.contains { $0.content?.contains(ChatViewModel.toolsWithdrawnNote) == true })
         #expect(chat.messages.last?.content == "From what it found [1].")
     }
 

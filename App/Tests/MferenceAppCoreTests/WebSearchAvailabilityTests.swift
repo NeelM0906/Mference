@@ -270,7 +270,7 @@ extension WebToolboxTests {
 
         #expect(service.requests.count == 2)
         let final = service.requests[1]
-        #expect(final.options.tools.isEmpty)
+        #expect(final.options.tools == service.requests[0].options.tools)
         // R12-4, R13-1: the note carries the result that ended tool use (the
         // last turn is a later call's "Not run"), not "from the tool results
         // above", which would contradict it.
@@ -302,7 +302,8 @@ extension WebToolboxTests {
         await chat.waitUntilIdle()
 
         #expect(service.requests.count == 2)
-        #expect(service.requests[1].options.tools.map(\.name) == ["search_files"])
+        // The withdrawn web search stays listed (its calls are answered "Not run").
+        #expect(service.requests[1].options.tools == service.requests[0].options.tools)
         // No closing note while Files is offered: the last turn is the tool result as stored.
         #expect(service.requests[1].turns.last?.content == ChatViewModel.toolNoLongerAvailableNote)
         let stored = try ChatViewModelTests.storedMessages(container)
