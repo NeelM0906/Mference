@@ -225,6 +225,7 @@ public final class ChatViewModel {
         reloadConversations()
         rememberedCount = store.rememberedCount()
         guard statusTask == nil else { return }
+        if !hasLoadedOptions { isReadingFirstModelList = true }
         let updates = service.statusUpdates()
         statusTask = Task { [weak self] in
             for await status in updates {
@@ -419,6 +420,7 @@ public final class ChatViewModel {
     private func applyOptions(_ options: [ModelOption]) {
         modelOptions = options
         hasLoadedOptions = true
+        if isReadingFirstModelList { isReadingFirstModelList = false }
         fallBackIfModelHidden()
         // A new chat started on the model picked last before the list was
         // read: if that model is gone, move to the default now, with a note.
@@ -469,6 +471,9 @@ public final class ChatViewModel {
     }
 
     @ObservationIgnored private var hasLoadedOptions = false
+    /// `start()` asked for the model list and it has not arrived yet;
+    /// observed, so Send turns on when it does.
+    private var isReadingFirstModelList = false
     /// "Use Quick instead" waiting for the cancelled answer to end; Stop and
     /// `stopObserving()` drop it.
     @ObservationIgnored var quickRetryTask: Task<Void, Never>?
@@ -591,8 +596,11 @@ public final class ChatViewModel {
 
     // MARK: Sending
 
+    /// Off from `start()` until the first model list is read: the model
+    /// picked last may be gone, and a chat stored on it could not be answered.
     public var canSend: Bool {
-        guard !isGenerating, !pendingAttachments.contains(where: \.isReading) else { return false }
+        guard !isReadingFirstModelList, !isGenerating,
+              !pendingAttachments.contains(where: \.isReading) else { return false }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || pendingAttachments.contains { $0.attachment != nil }
     }

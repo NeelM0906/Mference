@@ -255,6 +255,34 @@ import Testing
         chat.stopObserving()
     }
 
+    /// Codex review on PR 298: before the first model list is read, the
+    /// model picked last may be gone; Send waits for the list, so a chat is
+    /// never stored on a model that cannot answer.
+    @Test func sendWaitsForTheModelList() async throws {
+        let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.lastChatModel: AppModel.qwen4.rawValue]))
+        let service = ScriptedEngineService(options: [
+            ModelOption(model: .quick, availability: .ready),
+            ModelOption(model: .qwen4, availability: .notInstalled(reason: "Not installed.")),
+        ])
+        let chat = try Self.chat(service, settings: settings)
+        chat.draft = "Hello"
+        chat.start()
+        #expect(chat.model == .qwen4, "the list is not read yet")
+        #expect(!chat.canSend, "Send waits for the model list")
+        chat.send()
+        #expect(chat.selectedID == nil, "no chat stored on a model that is gone")
+        await chat.waitUntilIdle()
+        #expect(service.requests.isEmpty)
+
+        for _ in 0..<500 where chat.model != .quick { await Task.yield() }
+        #expect(chat.model == .quick)
+        #expect(chat.canSend)
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(service.requests.last?.model == .quick)
+        chat.stopObserving()
+    }
+
     @Test func withoutSavedDefaultsNewChatsUseTheDefaultModel() async throws {
         let container = try AppModelContainer.inMemory()
         let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container),
