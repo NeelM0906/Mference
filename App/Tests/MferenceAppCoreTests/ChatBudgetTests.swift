@@ -525,6 +525,44 @@ import Testing
         #expect(service.requests.count == 2)
         #expect(chat.queuedMessages.isEmpty)
     }
+
+    /// A stopped chat's queue stays with that chat: queuing in another chat
+    /// never sends it there, and it is back when its chat is opened again.
+    @Test func aStoppedQueueNeverMovesIntoAnotherChat() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "A long answer", delay: .milliseconds(50)),
+            .init(content: "B answer."),
+            .init(content: "B again."),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service)
+        chat.draft = "In A"
+        chat.send()
+        let chatA = try #require(chat.selectedID)
+        chat.draft = "Left in A"
+        chat.send()
+        chat.stop()
+        await chat.waitUntilIdle()
+        #expect(chat.queuedMessages.map(\.text) == ["Left in A"])
+
+        chat.newChat()
+        chat.draft = "In B"
+        chat.send()
+        let chatB = try #require(chat.selectedID)
+        #expect(chatB != chatA)
+        chat.draft = "Queued in B"
+        #expect(chat.canQueue)
+        chat.send()
+        #expect(chat.queuedMessages.map(\.text) == ["Queued in B"])
+        #expect(chat.queueConversationID == chatB)
+        await chat.waitUntilIdle()
+
+        #expect(service.requests.count == 3)
+        #expect(chat.messages.map(\.content) == ["In B", "B answer.", "Queued in B", "B again."])
+        #expect(!service.requests.flatMap(\.turns).contains { $0.content == "Left in A" })
+        chat.select(chatA)
+        #expect(chat.queuedMessages.map(\.text) == ["Left in A"])
+        #expect(chat.queueConversationID == chatA)
+    }
 }
 
 /// `web_search` with a schema: `query` is a required string.
