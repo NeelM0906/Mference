@@ -264,6 +264,33 @@ import Testing
         #expect(chat.contextUsage?.summary ?? 0 > 0)
     }
 
+    /// Deleting the chat while Summarize now runs stops the summary and
+    /// waits for it, so nothing writes to the deleted chat.
+    @Test func deletingAChatStopsItsSummarizeNowFirst() async throws {
+        let answer = String(repeating: "e", count: 2_000)
+        let service = ScriptedEngineService(
+            options: [ModelOption(model: .quick, availability: .ready, contextLength: 0)],
+            fallback: .init(content: answer),
+            chooser: { turns, _ in
+                Self.isSummaryRequest(turns) ? .init(content: Self.summaryText, delay: .seconds(5)) : nil
+            })
+        let (chat, container) = try await Self.chat(service)
+        for number in 1...3 { await Self.ask(chat, "Question \(number)") }
+        let id = try #require(chat.selectedID)
+        #expect(chat.canSummarizeNow)
+
+        chat.summarizeNow()
+        try await ChatPipelineTests.waitUntil { service.requests.contains { Self.isSummaryRequest($0.turns) } }
+        #expect(chat.isSummarizing)
+        await chat.delete(id)
+
+        #expect(!chat.isSummarizing, "delete waited for the summary to stop")
+        #expect(chat.chatRecords[id] == nil)
+        #expect(try ConversationStore(container: container).conversation(id: id) == nil)
+        await chat.waitUntilIdle()
+        #expect(chat.chatRecords[id] == nil, "the stopped summary wrote nothing back")
+    }
+
     @Test func aChatFromBeforeARelaunchIsARewriteWithItsReason() async throws {
         let service = ScriptedEngineService(fallback: .init(content: "Hi."))
         let (first, container) = try ChatViewModelTests.viewModel(service)
