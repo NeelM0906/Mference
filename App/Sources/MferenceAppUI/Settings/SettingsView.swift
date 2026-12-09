@@ -54,7 +54,7 @@ public struct SettingsView: View {
     /// Settings › Speech's model (team N3); nil shows the pane's "not available" state.
     @Environment(VoiceModels.self) private var voice: VoiceModels?
     /// The pane Settings opened at: a static render (snapshot) starts there.
-    private let initialPane: Pane
+    let initialPane: Pane
     @Environment(FindService.self) private var find: FindService?
 
     /// A nil input shows that section's honest "not available yet" state.
@@ -68,7 +68,7 @@ public struct SettingsView: View {
         self.updates = updates
         self.tools = tools
         // A pane that is not shown opens Settings at the top instead.
-        let start: Pane = tools == nil && Self.harnessPanes.contains(pane) ? .models : pane
+        let start: Pane = Self.hiddenPanes(toolsWired: tools != nil).contains(pane) ? .models : pane
         _position = State(initialValue: ScrollPosition(id: start, anchor: .top))
         initialPane = start
         _showsLibrary = State(initialValue: showsLibrary)
@@ -173,17 +173,18 @@ public struct SettingsView: View {
         }
     }
 
-    /// Chat and Tools (harness adoption, App/CONTRACTS.md) are added before
-    /// their screens are wired; until then they stay out of the sidebar and
-    /// the page, so nothing shows that does not work yet.
-    static let harnessPanes: Set<Pane> = [.chat, .tools]
-
-    /// Whether Chat and Tools are wired: once their model is passed.
-    var showsHarnessPanes: Bool { tools != nil }
+    /// Panes added before their screens are wired (harness adoption,
+    /// App/CONTRACTS.md) stay out of the sidebar and the page, so nothing
+    /// shows that does not work yet. Chat shows since composer v2 is wired;
+    /// Tools waits for the tool pipeline, which passes `tools`.
+    static func hiddenPanes(toolsWired: Bool) -> Set<Pane> {
+        toolsWired ? [] : [.tools]
+    }
 
     /// The sidebar's sections, top to bottom.
     var visiblePanes: [Pane] {
-        Pane.allCases.filter { showsHarnessPanes || !Self.harnessPanes.contains($0) }
+        let hidden = Self.hiddenPanes(toolsWired: tools != nil)
+        return Pane.allCases.filter { !hidden.contains($0) }
     }
 
     // MARK: Sidebar
@@ -228,10 +229,10 @@ public struct SettingsView: View {
             // opened at, as the scroll view would show it.
             let first = rendersStatically ? initialPane : .models
             if first <= .models { modelsSection.id(Pane.models) }
-            if showsHarnessPanes, first <= .chat {
+            if first <= .chat {
                 section("Chat", ChatSettingsSection.subtitle) { ChatSettingsSection() }.id(Pane.chat)
             }
-            if showsHarnessPanes, first <= .tools {
+            if tools != nil, first <= .tools {
                 section("Tools", ToolsSettingsSection.subtitle) { ToolsSettingsSection(tools: tools) }.id(Pane.tools)
             }
             if first <= .find { FindSettingsSection(find: find).id(Pane.find) }

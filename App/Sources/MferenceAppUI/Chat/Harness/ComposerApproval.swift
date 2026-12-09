@@ -173,16 +173,18 @@ struct ComposerQueueList: View {
 
     private func row(_ message: QueuedChatMessage) -> some View {
         HStack(spacing: MFSpacing.snug) {
-            Text(message.text)
+            Text(message.displayText)
                 .font(MFFont.callout)
                 .foregroundStyle(MFColor.ink)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Edit") {
-                if let text = queue.edit(message.id) { onEdit(text) }
+            if message.isEditable {
+                Button("Edit") {
+                    if let text = queue.edit(message.id) { onEdit(text) }
+                }
+                .buttonStyle(QueueButtonStyle(kind: .quiet))
+                .accessibilityHint("Moves it back into the message box")
             }
-            .buttonStyle(QueueButtonStyle(kind: .quiet))
-            .accessibilityHint("Moves it back into the message box")
             if ComposerLayout.queueActions(isAnswering: queue.isAnswering).contains(.steerNow) {
                 Button("Steer now") { queue.steerNow(message.id) }
                     .buttonStyle(QueueButtonStyle(kind: .accent))

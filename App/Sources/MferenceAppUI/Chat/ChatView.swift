@@ -67,13 +67,16 @@ public struct ChatView: View {
 struct ChatDetail: View {
     @Bindable var model: ChatViewModel
     let actions: ChatActions
-    @State private var pickerOpen: Bool
+    /// The seat menu hanging over the messages, if one is open.
+    @State private var menu: ComposerMenu?
+    @State private var harness: LiveChatHarness
 
     init(model: ChatViewModel, actions: ChatActions, presentation: ChatPresentation) {
         self.model = model
         self.actions = actions
         self.presentation = presentation
-        _pickerOpen = State(initialValue: presentation.pickerOpen)
+        _menu = State(initialValue: presentation.pickerOpen ? .model(.models) : nil)
+        _harness = State(initialValue: LiveChatHarness(chat: model))
     }
 
     let presentation: ChatPresentation
@@ -86,31 +89,19 @@ struct ChatDetail: View {
                     .fill(MFColor.hairlineFaint)
                     .frame(height: ChatMetrics.hairlineWidth)
                     .accessibilityHidden(true)
-                MessageList(model: model, stepsExpanded: presentation.stepsExpanded)
+                MessageList(model: model, stepsExpanded: presentation.stepsExpanded, harness: harness)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .overlay {
-                if pickerOpen {
-                    // Clicking anywhere outside the picker closes it.
+                if menu != nil {
+                    // Clicking anywhere outside the seat menu closes it.
                     Color.clear
                         .contentShape(Rectangle())
-                        .onTapGesture { pickerOpen = false }
+                        .onTapGesture { menu = nil }
                         .accessibilityHidden(true)
                 }
             }
             VStack(alignment: .leading, spacing: MFSpacing.m) {
-                // A zero-height anchor on the composer's top edge: the picker
-                // hangs from it upward, over the messages (mockup 02b).
-                Color.clear
-                    .frame(height: 0)
-                    .overlay(alignment: .bottomLeading) {
-                        if pickerOpen {
-                            ModelPicker(model: model, isOpen: $pickerOpen, actions: actions)
-                                .padding(.bottom, MFSpacing.s)
-                                .transition(.opacity)
-                        }
-                    }
-                    .padding(.bottom, -MFSpacing.m)
                 if model.historyTrimmed {
                     LongChatNotice(model: model)
                 }
@@ -120,7 +111,7 @@ struct ChatDetail: View {
                 if let load = model.visibleLoad {
                     ModelLoadCard(model: model, load: load)
                 }
-                Composer(model: model, pickerOpen: $pickerOpen)
+                Composer(model: model, harness: harness, menu: $menu, actions: actions)
                 SuggestionChips(model: model, actions: actions)
             }
             .frame(maxWidth: ChatMetrics.columnWidth)

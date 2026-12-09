@@ -37,11 +37,14 @@ import Testing
                 == ["Models", "Chat", "Tools", "Find", "Memory", "Privacy", "Connections", "Speech", "Shortcuts", "Updates", "iPhone"])
     }
 
-    @Test func chatAndToolsStayHiddenUntilWired() {
+    @Test func toolsStaysHiddenUntilThePipelineIsWired() {
         #expect(SettingsView().visiblePanes
-                == [.models, .find, .memory, .privacy, .connections, .speech, .shortcuts, .updates, .iPhone])
-        // Wiring passes the tools model, and both panes show.
+            == [.models, .chat, .find, .memory, .privacy, .connections, .speech, .shortcuts, .updates, .iPhone])
         #expect(SettingsView(tools: HarnessPreviewTools()).visiblePanes == SettingsView.Pane.allCases)
+        // Opened at a hidden pane, Settings starts at the top.
+        #expect(SettingsView(pane: .tools).initialPane == .models)
+        #expect(SettingsView(pane: .chat).initialPane == .chat)
+        #expect(SettingsView(tools: HarnessPreviewTools(), pane: .tools).initialPane == .tools)
     }
 
     @Test func memoryAddEditDelete() throws {

@@ -4,87 +4,75 @@ import MferenceDesign
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The message box: attached files, text, + (attach), Web on/off, model
-/// button, send / stop.
+/// The message box: composer v2 (`HarnessComposer`) over the chat model,
+/// with today's attachments (+ menu, drop, ⌘V), Web and Files chips and the
+/// web and image-understanding questions. The model seat replaces the
+/// picker; the permission seat and approvals wait for the tool pipeline.
 struct Composer: View {
     @Bindable var model: ChatViewModel
-    @Binding var pickerOpen: Bool
-    @FocusState private var focused: Bool
-    @State private var pasteMonitor: Any?
+    let harness: LiveChatHarness
+    @Binding var menu: ComposerMenu?
+    let actions: ChatActions
     /// The open panel being shown: files or images.
     @State private var importing: ChatAttachment.Kind?
     @State private var dropTargeted = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: MFSpacing.s) {
-            if !model.pendingAttachments.isEmpty {
-                attachmentRow
+        HarnessComposer(draft: $model.draft, models: HarnessComposerModels(chat: harness),
+                        web: webChip, files: model.offersFiles ? filesChip : nil,
+                        canSend: model.canSend, onSend: model.send,
+                        placeholder: model.webEnabled && model.webBlockedReason == nil
+                            ? "Ask anything. Web searches go out through SearXNG."
+                            : "Ask anything. It stays on this Mac.",
+                        attachments: model.pendingAttachments.isEmpty ? nil : AnyView(attachmentRow),
+                        attachControl: AnyView(moreMenu),
+                        pasteAttachment: {
+                            guard let content = ChatPasteContent.read(.general) else { return false }
+                            model.paste(content)
+                            return true
+                        },
+                        onManageModels: actions.openModelLibrary,
+                        menu: $menu)
+            .overlay {
+                if dropTargeted {
+                    RoundedRectangle(cornerRadius: MFRadius.xl)
+                        .strokeBorder(MFColor.accent)
+                        .allowsHitTesting(false)
+                }
             }
-            TextField(model.webEnabled && model.webBlockedReason == nil ? "Ask anything. Web searches go out through SearXNG."
-                                        : "Ask anything. It stays on this Mac.",
-                      text: $model.draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(MFFont.body)
-                .foregroundStyle(MFColor.ink)
-                .lineLimit(ChatMetrics.composerLines)
-                .focused($focused)
-                .onSubmit { model.send() }
-                .accessibilityLabel("Message")
-            HStack(spacing: MFSpacing.xs + MFSpacing.xxs) {
-                moreMenu
-                webChip
-                if model.offersFiles { filesChip }
-                Spacer(minLength: MFSpacing.s)
-                modelButton
-                sendButton
+            .dropDestination(for: URL.self) { urls, _ in
+                let files = urls.filter(\.isFileURL)
+                guard !files.isEmpty else { return false }
+                model.attach(files)
+                return true
+            } isTargeted: { dropTargeted = $0 }
+            .fileImporter(isPresented: Binding(get: { importing != nil }, set: { if !$0 { importing = nil } }),
+                          allowedContentTypes: Self.contentTypes(for: importing ?? .document),
+                          allowsMultipleSelection: true) { result in
+                if case .success(let urls) = result { model.attach(urls) }
             }
-        }
-        .padding(.leading, MFSpacing.l)
-        .padding(.trailing, MFSpacing.m)
-        .padding(.top, MFSpacing.m)
-        .padding(.bottom, MFSpacing.s + MFSpacing.xxs)
-        .background(MFColor.surface, in: RoundedRectangle(cornerRadius: MFRadius.xl))
-        .overlay(RoundedRectangle(cornerRadius: MFRadius.xl)
-            .strokeBorder(dropTargeted ? MFColor.accent : MFColor.hairlineStrong))
-        .dropDestination(for: URL.self) { urls, _ in
-            let files = urls.filter(\.isFileURL)
-            guard !files.isEmpty else { return false }
-            model.attach(files)
-            return true
-        } isTargeted: { dropTargeted = $0 }
-        .fileImporter(isPresented: Binding(get: { importing != nil }, set: { if !$0 { importing = nil } }),
-                      allowedContentTypes: Self.contentTypes(for: importing ?? .document),
-                      allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { model.attach(urls) }
-        }
-        .shadow(color: MFColor.ink.opacity(0.05), radius: MFSpacing.m, y: MFSpacing.xs)
-        .onAppear {
-            focused = true
-            installPasteMonitor()
-        }
-        .onDisappear(perform: removePasteMonitor)
-        .confirmationDialog("Turn on web search?", isPresented: Binding(
-            get: { model.webConsentRequested },
-            set: { if !$0 { model.declineWebConsent() } })) {
-            Button("Turn on web search") { model.confirmWebConsent() }
-            Button("Not now", role: .cancel) { model.declineWebConsent() }
-        } message: {
-            Text("The model still runs on this Mac. When it searches, its queries, which can include words from your chat, go to search engines through SearXNG on this Mac, and the pages it reads are fetched from this Mac. You can turn this off in Settings > Privacy.")
-        }
-        .confirmationDialog(model.imageUnderstandingOffer?.title ?? "", isPresented: Binding(
-            get: { model.imageUnderstandingOffer != nil },
-            set: { if !$0 { model.declineImageUnderstandingOffer() } }),
-            presenting: model.imageUnderstandingOffer) { _ in
-            Button("Download") { model.acceptImageUnderstandingOffer() }
-            Button("Not now", role: .cancel) { model.declineImageUnderstandingOffer() }
-        } message: { offer in
-            Text(offer.message)
-        }
-        .onKeyPress(.escape) {
-            guard pickerOpen else { return .ignored }
-            pickerOpen = false
-            return .handled
-        }
+            .onChange(of: menu) { _, open in
+                // The seat's list re-reads the models as it opens: Apple
+                // Intelligence may have been turned on since.
+                if case .model = open { model.refreshModels() }
+            }
+            .confirmationDialog("Turn on web search?", isPresented: Binding(
+                get: { model.webConsentRequested },
+                set: { if !$0 { model.declineWebConsent() } })) {
+                Button("Turn on web search") { model.confirmWebConsent() }
+                Button("Not now", role: .cancel) { model.declineWebConsent() }
+            } message: {
+                Text("The model still runs on this Mac. When it searches, its queries, which can include words from your chat, go to search engines through SearXNG on this Mac, and the pages it reads are fetched from this Mac. You can turn this off in Settings > Privacy.")
+            }
+            .confirmationDialog(model.imageUnderstandingOffer?.title ?? "", isPresented: Binding(
+                get: { model.imageUnderstandingOffer != nil },
+                set: { if !$0 { model.declineImageUnderstandingOffer() } }),
+                presenting: model.imageUnderstandingOffer) { _ in
+                Button("Download") { model.acceptImageUnderstandingOffer() }
+                Button("Not now", role: .cancel) { model.declineImageUnderstandingOffer() }
+            } message: { offer in
+                Text(offer.message)
+            }
     }
 
     /// "+": attach files or images to the next message.
@@ -108,7 +96,8 @@ struct Composer: View {
                 .font(MFFont.calloutEmphasis)
                 .foregroundStyle(MFColor.secondary)
                 .frame(width: ChatMetrics.controlHeight, height: ChatMetrics.controlHeight)
-                .background(MFColor.fill, in: Circle())
+                .overlay(Circle().strokeBorder(MFColor.hairline))
+                .contentShape(Circle())
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -141,127 +130,27 @@ struct Composer: View {
         return extensions.compactMap { UTType(filenameExtension: $0) }.filter { seen.insert($0).inserted }
     }
 
-    /// ⌘V with a Finder file or a picture on the clipboard attaches it; text
-    /// still pastes into the field. A key monitor, because the field's own
-    /// editor takes paste: before a SwiftUI paste handler would see it.
-    private func installPasteMonitor() {
-        guard pasteMonitor == nil else { return }
-        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let isPaste = event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
-                && event.charactersIgnoringModifiers?.lowercased() == "v"
-            guard isPaste else { return event }
-            let attached = MainActor.assumeIsolated { () -> Bool in
-                guard focused, let content = ChatPasteContent.read(.general) else { return false }
-                model.paste(content)
-                return true
-            }
-            return attached ? nil : event
-        }
-    }
-
-    private func removePasteMonitor() {
-        if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
-        pasteMonitor = nil
-    }
-
-    private var webChip: some View {
+    private var webChip: ComposerChipState {
         let blocked = model.webBlockedReason
-        let isOn = model.webEnabled && blocked == nil
-        return Button {
-            model.setWebEnabled(!model.webEnabled)
-        } label: {
-            HStack(spacing: MFSpacing.xs + 1) {
-                Image(systemName: blocked == nil || model.webBlockedByModel ? "globe" : "wifi.slash").imageScale(.small)
-                Text(blocked ?? (isOn ? "Web on" : "Web off"))
-            }
-            .font(MFFont.chip)
-            .foregroundStyle(isOn ? MFColor.accent : (blocked == nil ? MFColor.secondary : MFColor.tertiary))
-            .padding(.horizontal, MFSpacing.s + 1)
-            .frame(height: ChatMetrics.controlHeight)
-            .background(isOn ? MFColor.accentFill : MFColor.fill, in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .disabled(blocked != nil)
-        .accessibilityLabel("Web search")
-        .accessibilityValue(blocked ?? (isOn ? "On" : "Off"))
-        .accessibilityHint(blocked == nil ? "Searches go through SearXNG on this Mac; pages are fetched from this Mac"
-                           : model.webBlockedByModel ? "Apple’s model answers without the web. Choose Quick or Deep to search"
-                           : "Turn off offline mode in Settings to search the web")
+        return ComposerChipState(
+            title: "Web",
+            systemImage: blocked == nil || model.webBlockedByModel ? "globe" : "wifi.slash",
+            isOn: model.webEnabled, blockedReason: blocked, accessibilityLabel: "Web search",
+            accessibilityHint: blocked == nil ? "Searches go through SearXNG on this Mac; pages are fetched from this Mac"
+                : model.webBlockedByModel ? "Apple’s model answers without the web. Choose Quick or Deep to search"
+                : "Turn off offline mode in Settings to search the web",
+            toggle: { model.setWebEnabled(!model.webEnabled) })
     }
 
     /// Files: answer from this Mac's files with Find (per chat, like Web).
-    private var filesChip: some View {
+    private var filesChip: ComposerChipState {
         let blocked = model.filesBlockedReason
-        let isOn = model.filesEnabled && blocked == nil
-        return Button {
-            model.setFilesEnabled(!model.filesEnabled)
-        } label: {
-            HStack(spacing: MFSpacing.xs + 1) {
-                Image(systemName: "folder").imageScale(.small)
-                Text(blocked ?? (isOn ? "Files on" : "Files off"))
-            }
-            .font(MFFont.chip)
-            .foregroundStyle(isOn ? MFColor.accent : (blocked == nil ? MFColor.secondary : MFColor.tertiary))
-            .padding(.horizontal, MFSpacing.s + 1)
-            .frame(height: ChatMetrics.controlHeight)
-            .background(isOn ? MFColor.accentFill : MFColor.fill, in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .disabled(blocked != nil)
-        .accessibilityLabel("Answer from your files")
-        .accessibilityValue(blocked ?? (isOn ? "On" : "Off"))
-        .accessibilityHint(blocked == nil ? "Searches the files on this Mac with Find; nothing leaves this Mac"
-                           : "Turn on Find to answer from your files")
-    }
-
-    private var modelButton: some View {
-        Button {
-            pickerOpen.toggle()
-        } label: {
-            HStack(spacing: MFSpacing.xs) {
-                Text(model.model.shortName)
-                Image(systemName: "chevron.down").imageScale(.small)
-            }
-            .font(MFFont.chip)
-            .foregroundStyle(MFColor.ink)
-            .padding(.horizontal, MFSpacing.s + MFSpacing.xxs)
-            .frame(height: ChatMetrics.controlHeight)
-            .background(MFColor.fill.opacity(0.7), in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Model, \(model.model.shortName)")
-        .accessibilityHint("Choose the model for this chat")
-    }
-
-    @ViewBuilder
-    private var sendButton: some View {
-        if model.isGenerating {
-            Button(action: model.stop) {
-                Image(systemName: "stop.fill")
-                    .font(MFFont.calloutEmphasis)
-                    .foregroundStyle(MFColor.onInk)
-                    .frame(width: ChatMetrics.sendSize, height: ChatMetrics.sendSize)
-                    .background(MFColor.ink, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(".", modifiers: .command)
-            .accessibilityLabel("Stop")
-            .accessibilityHint("Command period")
-        } else {
-            Button(action: model.send) {
-                Image(systemName: "arrow.up")
-                    .font(MFFont.bodyEmphasis)
-                    .foregroundStyle(MFColor.onInk)
-                    .frame(width: ChatMetrics.sendSize, height: ChatMetrics.sendSize)
-                    .background(MFColor.ink.opacity(model.canSend ? 1 : 0.35), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!model.canSend)
-            .accessibilityLabel("Send")
-        }
+        return ComposerChipState(
+            title: "Files", systemImage: "folder", isOn: model.filesEnabled, blockedReason: blocked,
+            accessibilityLabel: "Answer from your files",
+            accessibilityHint: blocked == nil ? "Searches the files on this Mac with Find; nothing leaves this Mac"
+                : "Turn on Find to answer from your files",
+            toggle: { model.setFilesEnabled(!model.filesEnabled) })
     }
 }
 

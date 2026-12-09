@@ -605,10 +605,24 @@ public struct ApprovalGate: Equatable, Sendable {
 public struct QueuedChatMessage: Sendable, Hashable, Identifiable {
     public var id: UUID
     public var text: String
+    /// Files sent with it.
+    public var attachmentCount: Int
 
-    public init(id: UUID = UUID(), text: String) {
+    public init(id: UUID = UUID(), text: String, attachmentCount: Int = 0) {
         self.id = id
         self.text = text
+        self.attachmentCount = attachmentCount
+    }
+
+    /// Edit gives back text only: a message with files stays queued rather
+    /// than lose them.
+    public var isEditable: Bool { attachmentCount == 0 }
+
+    /// "Draft a reply · 2 files".
+    public var displayText: String {
+        guard attachmentCount > 0 else { return text }
+        let files = MetricsFormat.plural(attachmentCount, "file")
+        return text.isEmpty ? files : "\(text) · \(files)"
     }
 
     /// The composer's text after Edit takes `edited` back from the queue:
@@ -622,14 +636,19 @@ public struct QueuedChatMessage: Sendable, Hashable, Identifiable {
 public protocol ChatQueueModel: AnyObject, Observable {
     var isAnswering: Bool { get }
     var queued: [QueuedChatMessage] { get }
-    /// Adds the composer's text to the queue.
-    func enqueue(_ text: String)
+    /// Answer now can run: tools are still offered and the answer's text has
+    /// not started.
+    var canAnswerNow: Bool { get }
+    /// Adds the composer's text to the queue; false when it could not, and
+    /// the text stays in the composer.
+    @discardableResult func enqueue(_ text: String) -> Bool
     /// Takes a queued message back into the composer and out of the queue.
     func edit(_ id: QueuedChatMessage.ID) -> String?
     /// Injects a queued message into the running answer at its next step.
     func steerNow(_ id: QueuedChatMessage.ID)
-    /// Injects the composer's text at once, without queueing it.
-    func steer(_ text: String)
+    /// Injects the composer's text at the running answer's next step; false
+    /// when it could not, and the text stays in the composer.
+    @discardableResult func steer(_ text: String) -> Bool
     func remove(_ id: QueuedChatMessage.ID)
     /// Ends tool use and writes the answer from what it has.
     func answerNow()

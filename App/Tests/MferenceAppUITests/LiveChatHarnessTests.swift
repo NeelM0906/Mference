@@ -1,0 +1,151 @@
+import Foundation
+@testable import MferenceAppCore
+@testable import MferenceAppUI
+import Testing
+
+/// Composer v2 over the live chat model (harness adoption, team U wiring),
+/// model-free.
+@Suite struct LiveChatHarnessTests {
+    private static func answer(requests: Int, prompt: Int, cached: Int?, written: Int, decode: Double?,
+                               prefill: Double? = nil, firstToken: Duration? = nil) -> AnswerStats {
+        var stats = AnswerStats()
+        stats.requests = requests
+        stats.promptTokens = prompt
+        stats.cachedPromptTokens = cached
+        stats.completionTokens = written
+        stats.decodeSeconds = decode
+        stats.prefillSeconds = prefill
+        stats.timeToFirstToken = firstToken
+        stats.modelTime = .seconds(3)
+        stats.toolTime = .seconds(2)
+        return stats
+    }
+
+    @Test func metricsShowTheLatestAnswerAndTheChatTotals() throws {
+        var stats = ChatStats()
+        stats.update(current: Self.answer(requests: 1, prompt: 1_000, cached: 0, written: 100, decode: 4,
+                                          firstToken: .seconds(2)))
+        stats.finishCurrent()
+        var current = Self.answer(requests: 3, prompt: 3_000, cached: 2_400, written: 200, decode: 5, prefill: 2,
+                                  firstToken: .seconds(1))
+        current.draftTokensProposed = 100
+        current.draftTokensAccepted = 60
+        stats.update(current: current)
+        let context = ContextUsage(window: 32_768, trigger: 26_214, instructions: 1_200, tools: 800, summary: 0,
+                                   conversation: 5_000)
+        let metrics = LiveChatMapping.metrics(stats: stats, context: context)
+
+        let speed = try #require(metrics.speed)
+        #expect(speed.turns == 2 && speed.steps == 3)
+        #expect(speed.writingTokensPerSecond == 40)
+        #expect(speed.readingTokensPerSecond == 300)
+        #expect(speed.firstTokenLast == 1 && speed.firstTokenAverage == 1.5)
+        #expect(speed.modelTime == 3 && speed.toolTime == 2)
+        #expect(speed.draftAcceptance == 0.6)
+        let cache = try #require(metrics.cache)
+        #expect(cache.lastPrompt == 3_000 && cache.lastReused == 2_400 && cache.lastWritten == 200)
+        #expect(cache.chatRead == 4_000 && cache.chatReused == 2_400)
+        let shown = try #require(metrics.context)
+        #expect(shown.used == 7_000 && shown.window == 32_768 && shown.isEstimate)
+        #expect(abs(shown.summarizeAt - 0.8) < 0.001)
+    }
+
+    @Test func metricsLeaveOutWhatTheEngineDidNotReport() {
+        var stats = ChatStats()
+        // Apple's model: no decode timing, no cache reuse.
+        stats.update(current: Self.answer(requests: 1, prompt: 500, cached: nil, written: 50, decode: nil))
+        let metrics = LiveChatMapping.metrics(stats: stats, context: ContextUsage(
+            window: 0, trigger: 0, instructions: 10, tools: 0, summary: 0, conversation: 10))
+        #expect(metrics.speed == nil && metrics.cache == nil && metrics.context == nil)
+        #expect(LiveChatMapping.metrics(stats: nil, context: nil) == ChatMetricsSnapshot())
+    }
+
+    @Test func busyOnlyInTheChatWhoseAnswerRuns() {
+        let a = UUID(), b = UUID()
+        #expect(LiveChatMapping.isAnswering(isGenerating: true, selected: a, generating: a))
+        #expect(!LiveChatMapping.isAnswering(isGenerating: true, selected: b, generating: a))
+        #expect(!LiveChatMapping.isAnswering(isGenerating: false, selected: a, generating: a))
+        #expect(!LiveChatMapping.isAnswering(isGenerating: true, selected: nil, generating: nil))
+    }
+
+    @Test func theQueueStaysWithItsChatAndKeepsItsFiles() {
+        let a = UUID(), b = UUID()
+        let file = ChatAttachment(filename: "notes.pdf", kind: .document, byteCount: 1, text: "x")
+        let messages = [QueuedMessage(text: "First"), QueuedMessage(text: "With a file", attachments: [file])]
+        #expect(LiveChatMapping.queued(messages, owner: a, selected: b).isEmpty)
+        let shown = LiveChatMapping.queued(messages, owner: a, selected: a)
+        #expect(shown.map(\.text) == ["First", "With a file"])
+        #expect(shown.map(\.isEditable) == [true, false])
+        #expect(shown[1].displayText == "With a file · 1 file")
+        #expect(!LiveChatMapping.isEditable(messages[1]))
+    }
+
+    @Test func queueingWhileIdleLeavesTheDraftAlone() throws {
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container))
+        let harness = LiveChatHarness(chat: chat)
+        chat.draft = "Keep me"
+        #expect(!harness.enqueue(chat.draft))
+        #expect(!harness.steer(chat.draft))
+        #expect(chat.draft == "Keep me" && chat.queuedMessages.isEmpty)
+        #expect(!harness.isAnswering && !harness.canAnswerNow)
+        #expect(harness.thinkingChoices.isEmpty)
+    }
+
+    @Test func toolStepsGroupUnderTheirAnswerWithTheirOutput() throws {
+        let question = UUID(), callTurn = UUID(), result = UUID(), page = UUID(), answer = UUID()
+        let search = ToolCall(id: "c1", name: "web_search", arguments: .object(["query": .string("tides")]),
+                              argumentsJSON: "{}")
+        let open = ToolCall(id: "c2", name: "open_page",
+                            arguments: .object(["url": .string("https://example.com/tides")]), argumentsJSON: "{}")
+        let output = (1...40).map { "line \($0)" }.joined(separator: "\n")
+        let layout = LongChatLayout([
+            .init(id: question, index: 0, role: .user, content: "When is high tide?"),
+            .init(id: callTurn, index: 1, role: .assistant, content: "", toolCalls: [search, open]),
+            .init(id: result, index: 2, role: .tool, content: output, toolCallID: "c1", toolName: "web_search"),
+            .init(id: page, index: 3, role: .tool, content: "Page", toolCallID: "c2", toolName: "open_page"),
+            .init(id: answer, index: 4, role: .assistant, content: "At 6.",
+                  steps: [.search("tides", results: 8), .elapsed(seconds: 12)]),
+        ], summary: nil, reminders: [3: 3], shortened: [2])
+
+        let group = try #require(layout.groups[answer])
+        #expect(layout.groups.count == 1 && layout.divider == nil)
+        #expect(group.rows.map(\.kind) == [.webSearch, .readPage])
+        #expect(group.rows.map(\.subject) == ["tides", "https://example.com/tides"])
+        #expect(group.rows[0].outcome == .shortened)
+        #expect(group.rows[1].outcome == .reminded(repeatCount: 3))
+        #expect(group.duration == 12)
+        // The full output is kept; the row folds it to head and tail.
+        #expect(group.rows[0].output == output)
+        #expect(OutputFold(try #require(group.rows[0].output)).isFolded)
+    }
+
+    @Test func searchesShowTheirResultCount() throws {
+        let answer = UUID()
+        let search = ToolCall(id: "c1", name: "web_search", arguments: .object(["query": .string("tides")]),
+                              argumentsJSON: "{}")
+        let layout = LongChatLayout([
+            .init(id: UUID(), index: 0, role: .user, content: "Q"),
+            .init(id: UUID(), index: 1, role: .assistant, content: "", toolCalls: [search]),
+            .init(id: UUID(), index: 2, role: .tool, content: "r", toolCallID: "c1", toolName: "web_search"),
+            .init(id: answer, index: 3, role: .assistant, content: "A", steps: [.search("tides", results: 8)]),
+        ], summary: nil)
+        #expect(try #require(layout.groups[answer]).rows.first?.outcome == .done("8 results"))
+    }
+
+    @Test func theDividerFollowsTheLastSummarizedMessage() {
+        let ids = (0..<6).map { _ in UUID() }
+        let messages: [LongChatLayout.Stored] = [
+            .init(id: ids[0], index: 0, role: .user, content: "Q1"),
+            .init(id: ids[1], index: 1, role: .assistant, content: "A1"),
+            .init(id: ids[2], index: 2, role: .user, content: "Q2"),
+            .init(id: ids[3], index: 3, role: .assistant, content: "A2"),
+            .init(id: ids[4], index: 4, role: .user, content: "Q3"),
+            .init(id: ids[5], index: 5, role: .assistant, content: "A3"),
+        ]
+        let layout = LongChatLayout(messages, summary: ("Earlier: tides.", 3))
+        #expect(layout.dividerAfter == ids[3])
+        #expect(layout.divider?.messageCount == 4 && layout.divider?.summary == "Earlier: tides.")
+        #expect(LongChatLayout(messages, summary: nil).divider == nil)
+    }
+}

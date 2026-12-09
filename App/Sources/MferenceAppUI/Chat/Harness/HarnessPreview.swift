@@ -95,14 +95,18 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
 
     // Queue
 
-    public func enqueue(_ text: String) {
+    public var canAnswerNow: Bool { isAnswering }
+
+    @discardableResult
+    public func enqueue(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return false }
         queued.append(QueuedChatMessage(text: trimmed))
+        return true
     }
 
     public func edit(_ id: QueuedChatMessage.ID) -> String? {
-        guard let index = queued.firstIndex(where: { $0.id == id }) else { return nil }
+        guard let index = queued.firstIndex(where: { $0.id == id }), queued[index].isEditable else { return nil }
         return queued.remove(at: index).text
     }
 
@@ -111,10 +115,12 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
         steered.append(queued.remove(at: index).text)
     }
 
-    public func steer(_ text: String) {
+    @discardableResult
+    public func steer(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return false }
         steered.append(trimmed)
+        return true
     }
 
     public func remove(_ id: QueuedChatMessage.ID) {

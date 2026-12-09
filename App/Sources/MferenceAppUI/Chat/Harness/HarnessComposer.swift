@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MferenceAppCore
 import MferenceDesign
@@ -6,9 +7,11 @@ import SwiftUI
 /// The view-facing models composer v2 reads, one set per chat.
 struct HarnessComposerModels {
     var seat: any ModelSeatModel
-    var permission: any PermissionSeatModel
+    /// Nil until the tool pipeline reads it: no permission seat shows.
+    var permission: (any PermissionSeatModel)?
     var metrics: any ChatMetricsSource
-    var approvals: any ToolApprovalModel
+    /// Nil until the tool pipeline asks: no question card shows.
+    var approvals: (any ToolApprovalModel)?
     var queue: any ChatQueueModel
 
     /// Every model from one object (the preview chat, or one adapter).
@@ -18,6 +21,16 @@ struct HarnessComposerModels {
         metrics = all
         approvals = all
         queue = all
+    }
+
+    /// The live chat before the tool pipeline: the model seat, the metrics
+    /// row and the queue, without the permission seat or approvals.
+    init(chat: some ModelSeatModel & ChatMetricsSource & ChatQueueModel) {
+        seat = chat
+        permission = nil
+        metrics = chat
+        approvals = nil
+        queue = chat
     }
 }
 
@@ -29,6 +42,7 @@ struct ComposerChipState {
     /// Why it cannot be turned on ("Offline"), or nil.
     var blockedReason: String?
     var accessibilityLabel: String
+    var accessibilityHint: String = ""
     var toggle: () -> Void
 }
 
@@ -77,12 +91,21 @@ struct HarnessComposer: View {
     var files: ComposerChipState?
     var canSend: Bool
     var onSend: () -> Void
+    var placeholder = "Message Mference"
+    /// Files waiting to be sent, above the text.
+    var attachments: AnyView?
+    /// Replaces the plain + button (the live chat's Add files / Add images menu).
+    var attachControl: AnyView?
+    /// ⌘V while the field has focus: true when it attached what the
+    /// clipboard holds (a file, a picture); text still pastes.
+    var pasteAttachment: (() -> Bool)?
     var onAttach: () -> Void = {}
     var onManageModels: () -> Void = {}
     var onToolSettings: () -> Void = {}
     @Binding var menu: ComposerMenu?
     @AppStorage(MetricsRowStyle.storageKey) private var metricsStyle: MetricsRowStyle = MetricsRowStyle.defaultStyle
     @State private var keys = BusyComposerKeys()
+    @State private var pasteMonitor: Any?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -92,8 +115,8 @@ struct HarnessComposer: View {
             Color.clear
                 .frame(height: 0)
                 .overlay(alignment: .bottomLeading) {
-                    if case .permission(let confirming) = shownMenu {
-                        PermissionSeatMenu(model: models.permission,
+                    if case .permission(let confirming) = shownMenu, let permission = models.permission {
+                        PermissionSeatMenu(model: permission,
                                            confirming: confirming ? .allowChanges : nil,
                                            onToolSettings: onToolSettings) { menu = nil }
                             .padding(.bottom, MFSpacing.s)
@@ -110,9 +133,9 @@ struct HarnessComposer: View {
             if ComposerLayout.showsQueue(queuedCount: models.queue.queued.count) {
                 ComposerQueueList(queue: models.queue) { draft = QueuedChatMessage.draftAfterEditing($0, current: draft) }
             }
-            if let request = models.approvals.pendingApproval {
+            if let approvals = models.approvals, let request = approvals.pendingApproval {
                 ComposerApprovalCard(request: request, onTyped: { draft += $0 }) {
-                    models.approvals.answer(request, with: $0)
+                    approvals.answer(request, with: $0)
                 }
                     .id(request.id)
             } else {
@@ -120,7 +143,11 @@ struct HarnessComposer: View {
             }
             MetricsRow(source: models.metrics, style: metricsStyle)
         }
-        .onAppear { focused = fieldTakesFocus }
+        .onAppear {
+            focused = fieldTakesFocus
+            installPasteMonitor()
+        }
+        .onDisappear(perform: removePasteMonitor)
         .onChange(of: fieldTakesFocus) { _, takes in
             if takes { focused = true }
         }
@@ -136,12 +163,35 @@ struct HarnessComposer: View {
     }
 
     private var fieldTakesFocus: Bool {
-        ComposerLayout.focusesField(menu: shownMenu, hasPendingApproval: models.approvals.pendingApproval != nil)
+        ComposerLayout.focusesField(menu: shownMenu, hasPendingApproval: models.approvals?.pendingApproval != nil)
+    }
+
+    /// ⌘V with a file or a picture on the clipboard attaches it. A key
+    /// monitor, because the field's own editor takes paste before a SwiftUI
+    /// paste handler would see it.
+    private func installPasteMonitor() {
+        guard pasteMonitor == nil, pasteAttachment != nil else { return }
+        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let isPaste = event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
+                && event.charactersIgnoringModifiers?.lowercased() == "v"
+            guard isPaste else { return event }
+            let attached = MainActor.assumeIsolated { () -> Bool in
+                guard focused, let pasteAttachment else { return false }
+                return pasteAttachment()
+            }
+            return attached ? nil : event
+        }
+    }
+
+    private func removePasteMonitor() {
+        if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
+        pasteMonitor = nil
     }
 
     private var card: some View {
         VStack(alignment: .leading, spacing: MFSpacing.s) {
-            TextField(models.queue.isAnswering ? "Add to the queue" : "Message Mference",
+            if let attachments { attachments }
+            TextField(models.queue.isAnswering ? "Add to the queue" : placeholder,
                       text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(MFFont.body)
@@ -179,23 +229,29 @@ struct HarnessComposer: View {
 
     private var controlRow: some View {
         HStack(spacing: MFSpacing.snug) {
-            Button(action: onAttach) {
-                Image(systemName: "plus")
-                    .font(MFFont.calloutEmphasis)
-                    .foregroundStyle(MFColor.secondary)
-                    .frame(width: ChatMetrics.controlHeight, height: ChatMetrics.controlHeight)
-                    .overlay(Circle().strokeBorder(MFColor.hairline))
-                    .contentShape(Circle())
+            if let attachControl {
+                attachControl
+            } else {
+                Button(action: onAttach) {
+                    Image(systemName: "plus")
+                        .font(MFFont.calloutEmphasis)
+                        .foregroundStyle(MFColor.secondary)
+                        .frame(width: ChatMetrics.controlHeight, height: ChatMetrics.controlHeight)
+                        .overlay(Circle().strokeBorder(MFColor.hairline))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Attach files")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Attach files")
-            PermissionSeatButton(model: models.permission, isOpen: isPermissionOpen) {
-                menu = isPermissionOpen ? nil : .permission(confirming: false)
+            if let permission = models.permission {
+                PermissionSeatButton(model: permission, isOpen: isPermissionOpen) {
+                    menu = isPermissionOpen ? nil : .permission(confirming: false)
+                }
+                Rectangle()
+                    .fill(MFColor.hairline)
+                    .frame(width: ChatMetrics.hairlineWidth, height: HarnessMetrics.seatDividerHeight)
+                    .accessibilityHidden(true)
             }
-            Rectangle()
-                .fill(MFColor.hairline)
-                .frame(width: ChatMetrics.hairlineWidth, height: HarnessMetrics.seatDividerHeight)
-                .accessibilityHidden(true)
             if let web { chip(web) }
             if let files { chip(files) }
             Spacer(minLength: MFSpacing.s)
@@ -228,6 +284,7 @@ struct HarnessComposer: View {
             Spacer(minLength: MFSpacing.s)
             Button("Answer now") { models.queue.answerNow() }
                 .buttonStyle(.mfSecondary)
+                .disabled(!models.queue.canAnswerNow)
                 .accessibilityHint("Stops using tools and answers from what it has")
             Button {
                 models.queue.stop()
@@ -264,6 +321,7 @@ struct HarnessComposer: View {
         .disabled(state.blockedReason != nil)
         .accessibilityLabel(state.accessibilityLabel)
         .accessibilityValue(state.blockedReason ?? (isOn ? "On" : "Off"))
+        .accessibilityHint(state.accessibilityHint)
         .accessibilityAddTraits(.isToggle)
     }
 
@@ -280,11 +338,10 @@ struct HarnessComposer: View {
             onSend()
         case .closeMenu: menu = nil
         case .queue:
-            models.queue.enqueue(draft)
-            draft = ""
+            // The text stays when it could not queue (a file still being read).
+            if models.queue.enqueue(draft) { draft = "" }
         case .steer:
-            models.queue.steer(draft)
-            draft = ""
+            if models.queue.steer(draft) { draft = "" }
         case .stop:
             models.queue.stop()
         }

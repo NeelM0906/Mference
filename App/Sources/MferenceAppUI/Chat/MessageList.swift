@@ -7,6 +7,10 @@ import SwiftUI
 struct MessageList: View {
     @Bindable var model: ChatViewModel
     let stepsExpanded: Bool
+    /// The long-chat rows' source; nil keeps today's steps disclosure.
+    var harness: LiveChatHarness?
+    /// Tool steps under answers and the summary divider (long chats).
+    @State private var layout = LongChatLayout()
 
     private static let bottomID = "chat-bottom"
     /// Whether the list showed its end, as last scrolled.
@@ -24,11 +28,15 @@ struct MessageList: View {
                         MessageView(message: message,
                                     isLastAnswer: isLast,
                                     stepsExpanded: stepsExpanded,
+                                    toolGroup: layout.groups[message.id],
                                     onRegenerate: { model.regenerate() },
                                     onAnswerFromGathered: isLast && model.canAnswerFromGathered
                                         ? { model.answerFromGathered() } : nil,
                                     onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
                                         ? { model.answerNow() } : nil)
+                        if message.id == layout.dividerAfter, let divider = layout.divider {
+                            SummaryDividerView(item: divider)
+                        }
                     }
                     if let streaming = model.visibleStreaming {
                         if let progress = model.visibleAnswerProgress, !progress.isWriting {
@@ -66,6 +74,10 @@ struct MessageList: View {
                 Task { @MainActor in proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             }
             .onChange(of: model.messages.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            .onChange(of: LayoutKey(chat: model.selectedID, messages: model.messages.map(\.id),
+                                    summarizing: model.isSummarizing), initial: true) {
+                if let harness { layout = harness.longChatLayout() }
+            }
             .onChange(of: model.visibleStreaming?.content.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             .onChange(of: model.visibleStreaming?.steps.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
         }
@@ -142,10 +154,20 @@ struct ErrorLine: View {
 }
 
 /// One user bubble or one answer.
+/// What the long-chat layout is read again for.
+private struct LayoutKey: Equatable {
+    var chat: UUID?
+    var messages: [UUID]
+    var summarizing: Bool
+}
+
 struct MessageView: View {
     let message: ChatMessageItem
     let isLastAnswer: Bool
     let stepsExpanded: Bool
+    /// The answer's tool steps with their output (long-chat rows); nil
+    /// lists the steps in the disclosure as before.
+    var toolGroup: ToolStepGroup? = nil
     let onRegenerate: () -> Void
     /// "Answer from what it read", on a last answer stopped before any text.
     var onAnswerFromGathered: (() -> Void)? = nil
@@ -202,7 +224,14 @@ struct MessageView: View {
 
     private var writtenAnswer: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
-            if let title = message.disclosureTitle {
+            if let toolGroup {
+                ToolStepGroupView(group: toolGroup, isExpanded: stepsExpanded ? true : nil)
+                // The reasoning keeps its own disclosure.
+                if let reasoning = message.reasoning, !reasoning.isEmpty,
+                   let title = ChatStepsSummary.title(steps: [], hasReasoning: true) {
+                    StepsDisclosure(title: title, steps: [], reasoning: reasoning, isExpanded: stepsExpanded)
+                }
+            } else if let title = message.disclosureTitle {
                 StepsDisclosure(title: title, steps: message.steps, reasoning: message.reasoning,
                                 isExpanded: stepsExpanded)
             }
