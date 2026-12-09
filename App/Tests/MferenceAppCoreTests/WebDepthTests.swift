@@ -536,8 +536,12 @@ extension WebToolboxTests {
         let prompt = spec.systemPrompt(now: WebToolboxTests.december2026)
         #expect(!prompt.contains("no longer here"))
         #expect(!prompt.contains("no longer points to anything"))
-        #expect(prompt.contains("Pages read for earlier answers stay in this chat above, with the source numbers "
-                                + "they had."))
+        // Until a summary of earlier messages, their pages stay above; after
+        // one, the summary lists each source's number, title and URL only.
+        #expect(prompt.contains("Pages read for earlier answers stay in this chat above, or are listed with their "
+                                + "numbers in a summary of earlier messages."))
+        #expect(prompt.contains("When you need a detail that is not in front of you"))
+        #expect(!prompt.contains("with the source numbers they had"))
         #expect(prompt.contains("cite them with the same numbers"))
         #expect(prompt.contains("Sources keep their number for the whole chat; new results get new numbers."))
         #expect(prompt.contains("search again, with a query for that new detail"))
