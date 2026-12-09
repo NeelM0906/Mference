@@ -1,0 +1,162 @@
+import Foundation
+@testable import MferenceAppCore
+import Testing
+
+/// The mode × effect table of canvas board 3, with per-tool settings and
+/// "allow for this chat" on top.
+@Suite struct ToolPermissionTests {
+    typealias Rule = ToolPermissionPolicy.ModeRule
+
+    @Test(arguments: [
+        (ToolEffect.reads, ToolPermissionMode.readOnly, Rule.runs),
+        (.reads, .askFirst, .runs),
+        (.reads, .allowChanges, .runs),
+        (.leavesMac, .readOnly, .runs),
+        (.leavesMac, .askFirst, .runs),
+        (.leavesMac, .allowChanges, .runs),
+        (.changes, .readOnly, .never),
+        (.changes, .askFirst, .asks),
+        (.changes, .allowChanges, .runs),
+        (.sends, .readOnly, .never),
+        (.sends, .askFirst, .asks),
+        (.sends, .allowChanges, .asks),
+        (.deletes, .readOnly, .never),
+        (.deletes, .askFirst, .asks),
+        (.deletes, .allowChanges, .asks),
+    ])
+    func modeTable(effect: ToolEffect, mode: ToolPermissionMode, rule: Rule) {
+        #expect(ToolPermissionPolicy.rule(for: effect, in: mode) == rule)
+        let decision = ToolPermissionPolicy.decide(effect: effect, mode: mode, setting: nil, webEnabled: true)
+        switch rule {
+        case .runs: #expect(decision == .run)
+        case .asks: #expect(decision == .ask(mayAllowForChat: !effect.alwaysAsks))
+        case .never: #expect(decision == .refuse(.readOnly))
+        }
+    }
+
+    @Test(arguments: ToolPermissionMode.allCases)
+    func leavingTheMacNeedsTheWebChip(mode: ToolPermissionMode) {
+        let off = ToolPermissionPolicy.decide(effect: .leavesMac, mode: mode, setting: nil, webEnabled: false)
+        #expect(off == .refuse(.webOff))
+        #expect(!off.isOffered)
+        #expect(ToolPermissionPolicy.decide(effect: .reads, mode: mode, setting: nil, webEnabled: false) == .run)
+    }
+
+    @Test(arguments: ToolPermissionMode.allCases)
+    func offIsNeverOffered(mode: ToolPermissionMode) {
+        for effect in ToolEffect.allCases {
+            let decision = ToolPermissionPolicy.decide(effect: effect, mode: mode, setting: .off, webEnabled: true)
+            #expect(decision == .refuse(.turnedOff))
+            #expect(!decision.isOffered)
+        }
+    }
+
+    @Test func readOnlyRefusalsStayOfferedSoTheModelHearsWhy() {
+        let decision = ToolPermissionPolicy.decide(effect: .changes, mode: .readOnly, setting: nil, webEnabled: true)
+        #expect(decision.isOffered)
+        #expect(ToolRefusal.readOnly.message(tool: "Add an event").contains("Read only"))
+    }
+
+    @Test func askSettingAsksEvenWhereTheModeRuns() {
+        #expect(ToolPermissionPolicy.decide(effect: .reads, mode: .askFirst, setting: .ask, webEnabled: true)
+                == .ask(mayAllowForChat: true))
+        #expect(ToolPermissionPolicy.decide(effect: .changes, mode: .allowChanges, setting: .ask, webEnabled: true)
+                == .ask(mayAllowForChat: true))
+    }
+
+    @Test func allowSettingRunsChangesButNeverWidensTheMode() {
+        #expect(ToolPermissionPolicy.decide(effect: .changes, mode: .askFirst, setting: .allow, webEnabled: true)
+                == .run)
+        #expect(ToolPermissionPolicy.decide(effect: .changes, mode: .readOnly, setting: .allow, webEnabled: true)
+                == .refuse(.readOnly))
+        #expect(ToolPermissionPolicy.decide(effect: .sends, mode: .allowChanges, setting: .allow, webEnabled: true)
+                == .ask(mayAllowForChat: false))
+        #expect(ToolPermissionPolicy.decide(effect: .deletes, mode: .askFirst, setting: .allow, webEnabled: true)
+                == .ask(mayAllowForChat: false))
+    }
+
+    @Test func chatGrantCoversChangesButNotSendsOrDeletes() {
+        #expect(ToolPermissionPolicy.decide(effect: .changes, mode: .askFirst, setting: nil, webEnabled: true,
+                                            grantedForChat: true) == .run)
+        #expect(ToolPermissionPolicy.decide(effect: .reads, mode: .askFirst, setting: .ask, webEnabled: true,
+                                            grantedForChat: true) == .run)
+        #expect(ToolPermissionPolicy.decide(effect: .sends, mode: .allowChanges, setting: nil, webEnabled: true,
+                                            grantedForChat: true) == .ask(mayAllowForChat: false))
+        #expect(ToolPermissionPolicy.decide(effect: .changes, mode: .readOnly, setting: nil, webEnabled: true,
+                                            grantedForChat: true) == .refuse(.readOnly))
+    }
+
+    @Test func modesHaveCopy() {
+        #expect(ToolPermissionMode.default == .askFirst)
+        #expect(ToolPermissionMode.allCases.map(\.title) == ["Read only", "Ask first", "Allow changes"])
+        #expect(ToolPermissionMode.allowChanges.needsConfirmation)
+        #expect(!ToolPermissionMode.askFirst.needsConfirmation)
+        #expect(ToolEffect.allCases.map(\.label) == ["Reads", "Leaves the Mac", "Changes", "Sends", "Deletes"])
+    }
+}
+
+@Suite struct ToolArgumentsTests {
+    static let schema: ToolJSON = .object([
+        "type": .string("object"),
+        "properties": .object([
+            "title": .object(["type": .string("string")]),
+            "date": .object(["type": .string("string"), "format": .string("date")]),
+            "start": .object(["type": .string("string"), "format": .string("date-time")]),
+            "count": .object(["type": .string("integer")]),
+            "kind": .object(["type": .string("string"), "enum": .array([.string("event"), .string("reminder")])]),
+            "tags": .object(["type": .string("array"), "items": .object(["type": .string("string")])]),
+        ]),
+        "required": .array([.string("title"), .string("date")]),
+    ])
+
+    func problem(_ arguments: [String: ToolJSON]) -> String? {
+        ToolArguments.problem(with: .object(arguments), schema: Self.schema)
+    }
+
+    @Test func validArgumentsPass() {
+        #expect(problem(["title": .string("Dentist"), "date": .string("2026-12-10")]) == nil)
+        #expect(problem(["title": .string("Dentist"), "date": .string("2026-12-10"), "count": .number(3),
+                         "start": .string("2026-12-10T15:00"), "kind": .string("event"),
+                         "tags": .array([.string("a")]), "extra": .bool(true)]) == nil)
+        #expect(problem(["title": .string("x"), "date": .string("2026-12-10"),
+                         "start": .string("2026-12-10T15:00:00Z")]) == nil)
+    }
+
+    @Test func missingRequiredIsNamed() {
+        #expect(problem(["title": .string("Dentist")]) == "\"date\" is required.")
+        #expect(problem(["title": .string("Dentist"), "date": .null]) == "\"date\" is required.")
+        #expect(ToolArguments.problem(with: .null, schema: Self.schema) == "\"title\" is required.")
+    }
+
+    @Test func wrongTypesAndFormatsAreNamed() {
+        #expect(problem(["title": .string("x"), "date": .string("10/12/2026")])
+                == "\"date\" must be a date written YYYY-MM-DD.")
+        #expect(problem(["title": .string("x"), "date": .string("2026-02-30")])
+                == "\"date\" must be a date written YYYY-MM-DD.")
+        #expect(problem(["title": .integer(4), "date": .string("2026-12-10")]) == "\"title\" must be a string.")
+        #expect(problem(["title": .string("x"), "date": .string("2026-12-10"), "count": .number(2.5)])
+                == "\"count\" must be a whole number.")
+        #expect(problem(["title": .string("x"), "date": .string("2026-12-10"), "kind": .string("note")])
+                == "\"kind\" must be one of: event, reminder.")
+        #expect(problem(["title": .string("x"), "date": .string("2026-12-10"), "tags": .array([.integer(1)])])
+                == "\"tags[0]\" must be a string.")
+        #expect(problem(["title": .string("x"), "date": .string("2026-12-10"), "start": .string("tomorrow")])
+                == "\"start\" must be a date and time written YYYY-MM-DDTHH:MM.")
+        #expect(ToolArguments.problem(with: .string("x"), schema: Self.schema) == "The arguments must be an object.")
+    }
+
+    @Test func noSchemaAcceptsAnything() {
+        #expect(ToolArguments.problem(with: .null, schema: .null) == nil)
+        #expect(ToolArguments.problem(with: .string("x"), schema: .object([:])) == nil)
+    }
+
+    @Test func webAndFilesSchemasCheckTheirQuery() throws {
+        let spec = try WebAnswersSpec.load()
+        for definition in spec.tools + FilesToolbox.toolDefinitions {
+            #expect(ToolArguments.problem(with: .object([:]), schema: definition.parameters) != nil,
+                    "\(definition.name) has a required argument")
+        }
+        let search = try #require(spec.tools.first { $0.name == "web_search" })
+        #expect(ToolArguments.problem(with: .object(["query": .string("weather")]), schema: search.parameters) == nil)
+    }
+}

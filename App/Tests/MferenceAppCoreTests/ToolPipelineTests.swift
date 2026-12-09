@@ -1,0 +1,343 @@
+import Foundation
+@testable import MferenceAppCore
+import Synchronization
+import Testing
+
+/// Answers approval requests from a script and remembers what was asked.
+final class ScriptedApprover: ToolApprovalAsking {
+    private let state: Mutex<(answers: [ToolApprovalAnswer], asked: [ToolApprovalRequest], granted: Set<String>)>
+
+    init(_ answers: [ToolApprovalAnswer] = [], granted: Set<String> = []) {
+        state = Mutex((answers, [], granted))
+    }
+
+    var asked: [ToolApprovalRequest] { state.withLock { $0.asked } }
+
+    func approvalGranted(tool: String, conversation: UUID?) async -> Bool {
+        state.withLock { $0.granted.contains(tool) }
+    }
+
+    func requestApproval(_ request: ToolApprovalRequest) async -> ToolApprovalAnswer {
+        state.withLock { state in
+            state.asked.append(request)
+            let answer = state.answers.isEmpty ? .decline : state.answers.removeFirst()
+            if answer == .allowForChat { state.granted.insert(request.toolName) }
+            return answer
+        }
+    }
+}
+
+/// Collects pipeline events.
+final class EventLog: Sendable {
+    private let events = Mutex<[ToolPipelineEvent]>([])
+    var all: [ToolPipelineEvent] { events.withLock { $0 } }
+    func append(_ event: ToolPipelineEvent) { events.withLock { $0.append(event) } }
+
+    /// "call", "asked", "answered", "result" in order.
+    var kinds: [String] {
+        all.map {
+            switch $0 {
+            case .call: "call"
+            case .permissionAsked: "asked"
+            case .permissionAnswered: "answered"
+            case .result: "result"
+            }
+        }
+    }
+}
+
+@MainActor
+@Suite struct ToolPipelineTests {
+    static let calendar = FakeToolPlugin(id: "calendar", tools: [
+        FakeToolPlugin.spec("read_events", .reads),
+        FakeToolPlugin.spec("create_event", .changes, required: ["title"]),
+        FakeToolPlugin.spec("send_invite", .sends),
+    ])
+
+    func answer(_ plugins: [any ToolPlugin], mode: ToolPermissionMode = .askFirst, chips: Set<ToolChip> = [],
+                settings: [String: ToolSetting] = [:], conversation: UUID? = UUID()) throws -> ToolAnswer {
+        let registry = ToolRegistry()
+        for plugin in plugins { _ = try registry.register(plugin) }
+        return try #require(registry.makeAnswer(for: ToolRequest(conversation: conversation, mode: mode, chips: chips,
+                                                                 settings: settings)))
+    }
+
+    @Test func readsRunAndAreRecorded() async throws {
+        let log = EventLog()
+        let pipeline = ToolPipeline(record: log.append)
+        let result = await pipeline.run(toolCall("read_events"), in: try answer([Self.calendar]))
+        #expect(result.status == .ran)
+        #expect(result.outcome.content == "ran read_events")
+        #expect(result.pluginID == "calendar")
+        #expect(result.effect == .reads)
+        #expect(log.kinds == ["call", "result"])
+    }
+
+    @Test func badArgumentsComeBackAsAnErrorAndDoNotRun() async throws {
+        let ran = Mutex(false)
+        var plugin = Self.calendar
+        plugin.handler = { _ in ran.withLock { $0 = true }; return ToolOutcome(content: "ran") }
+        let approver = ScriptedApprover([.approveOnce])
+        let result = await ToolPipeline(approvals: approver).run(toolCall("create_event"), in: try answer([plugin]))
+        #expect(result.status == .badArguments)
+        #expect(result.outcome.content == "create_event was not run: \"title\" is required. Fix the arguments and "
+                + "call it again.")
+        #expect(result.outcome.steps.first?.kind == .failed)
+        #expect(!ran.withLock { $0 })
+        #expect(approver.asked.isEmpty, "nothing is asked for a call that cannot run")
+    }
+
+    @Test func unknownToolIsAnErrorResult() async throws {
+        let result = await ToolPipeline().run(toolCall("teleport"), in: try answer([Self.calendar]))
+        #expect(result.status == .unknownTool)
+        #expect(result.outcome.content == "There is no tool named teleport.")
+    }
+
+    @Test func readOnlyRefusesChangesWithAReason() async throws {
+        let approver = ScriptedApprover([.approveOnce])
+        let result = await ToolPipeline(approvals: approver)
+            .run(toolCall("create_event", ["title": "Dentist"]), in: try answer([Self.calendar], mode: .readOnly))
+        #expect(result.status == .refused)
+        #expect(result.outcome.content.contains("Read only"))
+        #expect(approver.asked.isEmpty)
+    }
+
+    @Test func turnedOffToolIsRefusedByName() async throws {
+        let result = await ToolPipeline().run(toolCall("read_events"),
+                                              in: try answer([Self.calendar], settings: ["read_events": .off]))
+        #expect(result.status == .refused)
+        #expect(result.outcome.content == "Read events is turned off in Settings, so it was not run. Answer without it.")
+    }
+
+    @Test func askFirstAsksThenRuns() async throws {
+        let log = EventLog()
+        let approver = ScriptedApprover([.approveOnce])
+        let conversation = UUID()
+        let result = await ToolPipeline(approvals: approver, record: log.append)
+            .run(toolCall("create_event", ["title": "Dentist"]),
+                 in: try answer([Self.calendar], conversation: conversation))
+        #expect(result.status == .ran)
+        #expect(log.kinds == ["call", "asked", "answered", "result"])
+        let request = try #require(approver.asked.first)
+        #expect(request.toolName == "create_event")
+        #expect(request.conversation == conversation)
+        #expect(request.effect == .changes)
+        #expect(request.mayAllowForChat)
+        #expect(request.presentation.summary == "Dentist")
+    }
+
+    @Test func declinedIsNotRun() async throws {
+        let ran = Mutex(false)
+        var plugin = Self.calendar
+        plugin.handler = { _ in ran.withLock { $0 = true }; return ToolOutcome(content: "ran") }
+        let result = await ToolPipeline(approvals: ScriptedApprover([.decline]))
+            .run(toolCall("create_event", ["title": "Dentist"]), in: try answer([plugin]))
+        #expect(result.status == .declined)
+        #expect(result.outcome.content.hasPrefix("The person declined, so create event was not run."))
+        #expect(!ran.withLock { $0 })
+    }
+
+    @Test func noApproverMeansNoChange() async throws {
+        let result = await ToolPipeline().run(toolCall("create_event", ["title": "x"]), in: try answer([Self.calendar]))
+        #expect(result.status == .refused)
+    }
+
+    @Test func allowForChatStopsAskingForThatTool() async throws {
+        let approver = ScriptedApprover([.allowForChat])
+        let pipeline = ToolPipeline(approvals: approver)
+        let answer = try answer([Self.calendar])
+        #expect(await pipeline.run(toolCall("create_event", ["title": "a"]), in: answer).status == .ran)
+        #expect(await pipeline.run(toolCall("create_event", ["title": "b"], id: "c2"), in: answer).status == .ran)
+        #expect(approver.asked.count == 1)
+        // Sends ask every time and never offer "allow for this chat".
+        _ = await pipeline.run(toolCall("send_invite"), in: answer)
+        #expect(approver.asked.last?.mayAllowForChat == false)
+    }
+
+    @Test func allowChangesRunsChangesAndStillAsksToSend() async throws {
+        let approver = ScriptedApprover([.approveOnce])
+        let pipeline = ToolPipeline(approvals: approver)
+        let answer = try answer([Self.calendar], mode: .allowChanges)
+        #expect(await pipeline.run(toolCall("create_event", ["title": "a"]), in: answer).status == .ran)
+        #expect(approver.asked.isEmpty)
+        #expect(await pipeline.run(toolCall("send_invite"), in: answer).status == .ran)
+        #expect(approver.asked.map(\.toolName) == ["send_invite"])
+    }
+
+    @Test func longResultsKeepHeadAndTailAndTheWholeText() async throws {
+        let text = (1...400).map { "line \($0) " + String(repeating: "x", count: 40) }.joined(separator: "\n")
+        var plugin = Self.calendar
+        plugin.handler = { _ in ToolOutcome(content: text) }
+        let limits = ToolPipelineLimits(maxResultCharacters: 2_000)
+        let result = await ToolPipeline(limits: limits).run(toolCall("read_events"), in: try answer([plugin]))
+        #expect(result.fullContent == text)
+        #expect(result.charactersLeftOut > 0)
+        #expect(result.outcome.content.hasPrefix("line 1 "))
+        #expect(result.outcome.content.hasSuffix(String(text.suffix(30))))
+        #expect(result.outcome.content.contains("characters left out"))
+        #expect(result.outcome.content.count < 2_100)
+        let count = result.charactersLeftOut.formatted(.number.locale(Locale(identifier: "en_US")))
+        #expect(result.outcome.content.contains("\n… \(count) characters left out …\n"))
+    }
+
+    @Test func shortenLeavesShortTextAlone() {
+        let (text, leftOut) = ToolPipeline.shorten("short", limits: ToolPipelineLimits(maxResultCharacters: 500))
+        #expect(text == "short")
+        #expect(leftOut == 0)
+        let long = String(repeating: "a", count: 1_000)
+        let (cut, cutOut) = ToolPipeline.shorten(long, limits: ToolPipelineLimits(maxResultCharacters: 500))
+        #expect(cutOut == 500)
+        #expect(cut == String(repeating: "a", count: 350) + "\n… 500 characters left out …\n"
+                + String(repeating: "a", count: 150))
+    }
+
+    @Test func timeoutCancelsAndKeepsWhatTheToolHad() async throws {
+        var plugin = Self.calendar
+        plugin.handler = { _ in
+            try? await Task.sleep(for: .seconds(30))
+            return ToolOutcome(content: Task.isCancelled ? "partial" : "full")
+        }
+        let limits = ToolPipelineLimits(callTimeout: .milliseconds(50), cancelGrace: .seconds(5))
+        let started = ContinuousClock.now
+        let result = await ToolPipeline(limits: limits).run(toolCall("read_events"), in: try answer([plugin]))
+        #expect(result.status == .timedOut)
+        #expect(result.outcome.content == "partial")
+        #expect(ContinuousClock.now - started < .seconds(5))
+    }
+
+    @Test func aToolThatIgnoresCancellationIsLeftBehind() async throws {
+        var plugin = Self.calendar
+        plugin.handler = { _ in
+            // Ignores cancellation for a while.
+            let end = ContinuousClock.now + .seconds(3)
+            while ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(10)); _ = Task.isCancelled }
+            return ToolOutcome(content: "late")
+        }
+        let limits = ToolPipelineLimits(callTimeout: .milliseconds(50), cancelGrace: .milliseconds(50))
+        let started = ContinuousClock.now
+        let result = await ToolPipeline(limits: limits).run(toolCall("read_events"), in: try answer([plugin]))
+        #expect(result.status == .timedOut)
+        #expect(result.outcome.content.hasPrefix("Read events took longer than 1 second and was stopped."))
+        #expect(result.outcome.steps.first?.kind == .failed)
+        #expect(ContinuousClock.now - started < .seconds(2))
+    }
+
+    @Test func noTimeoutWaitsForTheTool() async throws {
+        var plugin = Self.calendar
+        plugin.handler = { _ in try? await Task.sleep(for: .milliseconds(100)); return ToolOutcome(content: "done") }
+        let result = await ToolPipeline(limits: ToolPipelineLimits(callTimeout: nil))
+            .run(toolCall("read_events"), in: try answer([plugin]))
+        #expect(result.status == .ran)
+        #expect(result.outcome.content == "done")
+    }
+
+    @Test func cancellingTheAnswerStopsTheCall() async throws {
+        var plugin = Self.calendar
+        plugin.handler = { _ in
+            try? await Task.sleep(for: .seconds(30))
+            return ToolOutcome(content: Task.isCancelled ? "what it had" : "full")
+        }
+        let answer = try answer([plugin])
+        let task = Task { await ToolPipeline(limits: ToolPipelineLimits(callTimeout: nil)).run(toolCall("read_events"), in: answer) }
+        try await Task.sleep(for: .milliseconds(50))
+        task.cancel()
+        let result = await task.value
+        #expect(result.outcome.content == "what it had")
+    }
+
+    @Test func hooksCanAnswerAndSeeResults() async throws {
+        final class Guard: ToolCallHook {
+            let seen = Mutex<[ToolCallStatus]>([])
+            func willRun(_ call: ToolCall, spec: ToolSpec, in answer: ToolAnswer) async -> ToolOutcome? {
+                call.id == "blocked" ? ToolOutcome(content: "You already did this.") : nil
+            }
+            func didRun(_ result: ToolCallResult, in answer: ToolAnswer) async {
+                seen.withLock { $0.append(result.status) }
+            }
+        }
+        let hook = Guard()
+        let pipeline = ToolPipeline(hooks: [hook])
+        let answer = try answer([Self.calendar])
+        let blocked = await pipeline.run(toolCall("read_events", id: "blocked"), in: answer)
+        #expect(blocked.status == .answeredByHook)
+        #expect(blocked.outcome.content == "You already did this.")
+        _ = await pipeline.run(toolCall("read_events"), in: answer)
+        #expect(hook.seen.withLock { $0 } == [.answeredByHook, .ran])
+    }
+
+    @Test func sourcesAreNumberedAcrossPlugins() async throws {
+        let citation: @Sendable (Int, String) -> ChatCitation = { n, host in
+            ChatCitation(number: n, url: URL(string: "https://\(host).example")!, title: host)
+        }
+        var web = FakeToolPlugin(id: "web", tools: [FakeToolPlugin.spec("web_search", .leavesMac)], chip: .web)
+        web.handler = { _ in ToolOutcome(content: "[1] A\n[2] B", citations: [citation(1, "a"), citation(2, "b")]) }
+        var files = FakeToolPlugin(id: "files", tools: [FakeToolPlugin.spec("search_files", .reads)], chip: .files)
+        files.handler = { _ in ToolOutcome(content: "[1] Lease.pdf", citations: [citation(1, "lease")]) }
+        let pipeline = ToolPipeline()
+        let both = try answer([web, files], chips: [.web, .files])
+        #expect(await pipeline.run(toolCall("web_search"), in: both).outcome.citations.map(\.number) == [1, 2])
+        let file = await pipeline.run(toolCall("search_files"), in: both).outcome
+        #expect(file.citations.map(\.number) == [3])
+        #expect(file.content == "[3] Lease.pdf")
+        // One plugin keeps its own numbers.
+        let alone = try answer([files], chips: [.files])
+        #expect(await pipeline.run(toolCall("search_files"), in: alone).outcome.content == "[1] Lease.pdf")
+    }
+
+    @Test func closedToolsAnswerWithoutRunningAndKeepTheList() async throws {
+        let ran = Mutex(0)
+        var plugin = Self.calendar
+        plugin.handler = { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "ran") }
+        let approver = ScriptedApprover([.approveOnce])
+        let answer = try answer([plugin])
+        let before = answer.toolsSignature
+        answer.closeTools()
+        #expect(answer.toolsClosed)
+        for name in ["read_events", "create_event", "teleport"] {
+            let result = await ToolPipeline(approvals: approver).run(toolCall(name, ["title": "x"]), in: answer)
+            #expect(result.status == .closed)
+            #expect(result.outcome.content == ToolPipeline.closedMessage)
+        }
+        #expect(ran.withLock { $0 } == 0)
+        #expect(approver.asked.isEmpty)
+        #expect(answer.toolsSignature == before)
+        #expect(answer.definitions.count == 3)
+    }
+
+    @Test func withdrawnToolsStayListedAndAreAnsweredWithoutRunning() async throws {
+        let ran = Mutex(0)
+        var plugin = Self.calendar
+        plugin.handler = { call in
+            ran.withLock { $0 += 1 }
+            return ToolOutcome(content: "nothing to read", withdrawnTools: ["read_events"])
+        }
+        let answer = try answer([plugin])
+        let before = answer.toolsSignature
+        let first = await ToolPipeline().run(toolCall("read_events"), in: answer)
+        #expect(first.status == .ran)
+        #expect(first.outcome.withdrawnTools == ["read_events"])
+        #expect(answer.withdrawnTools == ["read_events"])
+        let second = await ToolPipeline().run(toolCall("read_events", id: "c2"), in: answer)
+        #expect(second.status == .withdrawn)
+        #expect(second.outcome.content.hasPrefix("Read events cannot help any more in this answer"))
+        #expect(ran.withLock { $0 } == 1)
+        #expect(answer.toolsSignature == before)
+    }
+
+    @Test func approvalsServiceDrivesThePipeline() async throws {
+        let approvals = ToolApprovals()
+        let conversation = UUID()
+        let answer = try answer([Self.calendar], conversation: conversation)
+        let task = Task { await ToolPipeline(approvals: approvals).run(toolCall("create_event", ["title": "x"]), in: answer) }
+        await waitUntil("the request shows") { approvals.current(for: conversation) != nil }
+        let request = try #require(approvals.current(for: conversation))
+        #expect(approvals.answer(request.id, with: .allowForChat))
+        #expect(!approvals.answer(request.id, with: .decline), "a second answer is ignored")
+        #expect(await task.value.status == .ran)
+        #expect(approvals.isAllowedForChat("create_event", in: conversation))
+        // Granted: the next call does not ask.
+        let next = await ToolPipeline(approvals: approvals).run(toolCall("create_event", ["title": "y"]), in: answer)
+        #expect(next.status == .ran)
+        #expect(approvals.pending.isEmpty)
+    }
+}

@@ -45,7 +45,10 @@ public final class FilesToolbox: ChatToolbox {
         """
     }
 
-    public var definitions: [ToolDefinition] {
+    public var definitions: [ToolDefinition] { Self.toolDefinitions }
+
+    /// The tools, without a toolbox (the registry's Files plugin lists them).
+    public static var toolDefinitions: [ToolDefinition] {
         [ToolDefinition(
             name: "search_files",
             description: "Search the files on this Mac by what they contain (meaning and words). Returns the best "

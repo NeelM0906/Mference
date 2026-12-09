@@ -1,0 +1,373 @@
+import Foundation
+import Synchronization
+
+/// Limits the caller sets per model (harness spec 3.1, 3.2).
+public struct ToolPipelineLimits: Sendable, Hashable {
+    /// Longest tool text the model reads; longer text keeps its head and
+    /// tail with a marker between. The whole text goes back in the result.
+    public var maxResultCharacters: Int
+    /// Share of `maxResultCharacters` kept from the start (the rest from the end).
+    public var headShare: Double
+    /// A call still running after this is cancelled; nil means no limit.
+    /// Per call, never a budget for the whole answer.
+    public var callTimeout: Duration?
+    /// After cancelling (timeout, Answer now, Stop), how long to wait for the
+    /// tool to hand back what it has before giving up on it.
+    public var cancelGrace: Duration
+
+    public init(maxResultCharacters: Int = 16_000, headShare: Double = 0.7, callTimeout: Duration? = .seconds(120),
+                cancelGrace: Duration = .seconds(3)) {
+        self.maxResultCharacters = max(maxResultCharacters, 200)
+        self.headShare = min(max(headShare, 0), 1)
+        self.callTimeout = callTimeout
+        self.cancelGrace = cancelGrace
+    }
+
+    public static let standard = ToolPipelineLimits()
+}
+
+/// How a call ended.
+public enum ToolCallStatus: String, Sendable, Hashable, Codable {
+    /// The tool ran (its outcome may still report a failure).
+    case ran
+    /// No tool has this name.
+    case unknownTool
+    /// The arguments did not fit the schema; the tool did not run.
+    case badArguments
+    /// A hook answered for the tool.
+    case answeredByHook
+    /// The mode or a setting refused it.
+    case refused
+    /// The person declined.
+    case declined
+    /// It ran past the call timeout and was cancelled.
+    case timedOut
+    /// Tool use is closed for this answer (`ToolAnswer.closeTools()`).
+    case closed
+    /// The tool was withdrawn earlier in this answer (it cannot help any more).
+    case withdrawn
+}
+
+/// One finished call: what the model reads, and the whole text for the
+/// chat's record and the tool row.
+public struct ToolCallResult: Sendable, Hashable {
+    public var call: ToolCall
+    public var status: ToolCallStatus
+    /// `content` is what the model reads (shortened when long).
+    public var outcome: ToolOutcome
+    /// The tool's whole text.
+    public var fullContent: String
+    /// Characters left out of `outcome.content`.
+    public var charactersLeftOut: Int
+    public var pluginID: String?
+    public var effect: ToolEffect?
+    public var presentation: ToolPresentation
+
+    public init(call: ToolCall, status: ToolCallStatus, outcome: ToolOutcome, fullContent: String,
+                charactersLeftOut: Int = 0, pluginID: String? = nil, effect: ToolEffect? = nil,
+                presentation: ToolPresentation) {
+        self.call = call
+        self.status = status
+        self.outcome = outcome
+        self.fullContent = fullContent
+        self.charactersLeftOut = charactersLeftOut
+        self.pluginID = pluginID
+        self.effect = effect
+        self.presentation = presentation
+    }
+}
+
+/// What the pipeline records, in order, for the chat's log.
+public enum ToolPipelineEvent: Sendable, Hashable {
+    case call(ToolCall)
+    case permissionAsked(ToolApprovalRequest)
+    case permissionAnswered(requestID: UUID, ToolApprovalAnswer)
+    case result(ToolCallResult)
+}
+
+/// An internal extension point around each call (the repeat guard, audit).
+public protocol ToolCallHook: Sendable {
+    /// Before the permission check. Return an outcome to answer the call
+    /// without running it.
+    func willRun(_ call: ToolCall, spec: ToolSpec, in answer: ToolAnswer) async -> ToolOutcome?
+    /// After the result is final.
+    func didRun(_ result: ToolCallResult, in answer: ToolAnswer) async
+}
+
+extension ToolCallHook {
+    public func willRun(_ call: ToolCall, spec: ToolSpec, in answer: ToolAnswer) async -> ToolOutcome? { nil }
+    public func didRun(_ result: ToolCallResult, in answer: ToolAnswer) async {}
+}
+
+/// The one path every tool call takes (harness spec 3.2): record the call →
+/// check its arguments → check permission → ask if needed → run with a
+/// timeout → shorten the result → record the result. Never throws: every
+/// failure is a result the model can read.
+public struct ToolPipeline: Sendable {
+    public var limits: ToolPipelineLimits
+    public var approvals: (any ToolApprovalAsking)?
+    public var hooks: [any ToolCallHook]
+    /// Receives each event as it happens.
+    public var record: @Sendable (ToolPipelineEvent) -> Void
+
+    public init(limits: ToolPipelineLimits = .standard, approvals: (any ToolApprovalAsking)? = nil,
+                hooks: [any ToolCallHook] = [], record: @escaping @Sendable (ToolPipelineEvent) -> Void = { _ in }) {
+        self.limits = limits
+        self.approvals = approvals
+        self.hooks = hooks
+        self.record = record
+    }
+
+    public func run(_ call: ToolCall, in answer: ToolAnswer,
+                    progress: @escaping @Sendable (ToolProgress) -> Void = { _ in }) async -> ToolCallResult {
+        record(.call(call))
+        if answer.toolsClosed {
+            let spec = answer.known[call.name]
+            return await finish(call, .closed, ToolOutcome(content: Self.closedMessage), plugin: spec?.plugin,
+                                spec: spec?.spec, presentation: spec?.plugin.presentation(of: call)
+                                    ?? ToolPresentation(title: call.name, summary: ""), in: answer)
+        }
+        guard let known = answer.known[call.name] else {
+            let message = "There is no tool named \(call.name)."
+            return await finish(call, .unknownTool, Self.failure(message), plugin: nil, spec: nil,
+                                presentation: ToolPresentation(title: call.name, summary: ""), in: answer)
+        }
+        let spec = known.spec
+        let presentation = known.plugin.presentation(of: call)
+        func done(_ status: ToolCallStatus, _ outcome: ToolOutcome) async -> ToolCallResult {
+            await finish(call, status, outcome, plugin: known.plugin, spec: spec, presentation: presentation,
+                         in: answer)
+        }
+
+        if answer.withdrawnTools.contains(call.name) {
+            return await done(.withdrawn, ToolOutcome(
+                content: "\(spec.title) cannot help any more in this answer, so it was not run. Answer from what "
+                    + "you have."))
+        }
+        if let problem = ToolArguments.problem(with: call.arguments, schema: spec.definition.parameters) {
+            return await done(.badArguments, Self.failure(
+                "\(call.name) was not run: \(problem) Fix the arguments and call it again.",
+                detail: "\(spec.title): \(problem)"))
+        }
+        for hook in hooks {
+            if let outcome = await hook.willRun(call, spec: spec, in: answer) {
+                return await done(.answeredByHook, outcome)
+            }
+        }
+
+        let granted = await approvals?.approvalGranted(tool: call.name, conversation: answer.request.conversation)
+            ?? false
+        switch answer.request.decision(for: spec, grantedForChat: granted) {
+        case .refuse(let refusal):
+            return await done(.refused, Self.failure(refusal.message(tool: spec.title)))
+        case .ask(let mayAllowForChat):
+            guard let approvals else {
+                return await done(.refused, Self.failure(
+                    "\(spec.title) needs the person's approval, which cannot be asked here. Answer without it."))
+            }
+            let request = ToolApprovalRequest(conversation: answer.request.conversation, toolName: call.name,
+                                              pluginID: known.plugin.id, effect: spec.effect,
+                                              presentation: presentation, mayAllowForChat: mayAllowForChat)
+            record(.permissionAsked(request))
+            let reply = await approvals.requestApproval(request)
+            record(.permissionAnswered(requestID: request.id, reply))
+            guard reply.approves else {
+                return await done(.declined, ToolOutcome(
+                    content: "The person declined, so \(spec.title.lowercasedFirst) was not run. Do not try it "
+                        + "again unless they ask; answer without it.",
+                    steps: [ChatStep(kind: .failed, detail: "Declined: \(spec.title)")]))
+            }
+        case .run:
+            break
+        }
+
+        guard let session = known.session else {
+            return await done(.refused, Self.failure(ToolRefusal.unavailable.message(tool: spec.title)))
+        }
+        let context = ToolRunContext(conversation: answer.request.conversation, progress: progress)
+        let (raw, ending) = await Self.runCancellable(limits: limits) { await session.run(call, context: context) }
+        switch ending {
+        case .finished:
+            return await done(.ran, answer.numbered(raw ?? Self.failure("\(spec.title) returned nothing."),
+                                                    from: known.plugin.id))
+        case .timedOut:
+            let seconds = max(1, Int(((limits.callTimeout ?? .zero) / .seconds(1)).rounded(.up)))
+            let outcome = raw.map { answer.numbered($0, from: known.plugin.id) }
+                ?? Self.failure("\(spec.title) took longer than \(seconds) \(seconds == 1 ? "second" : "seconds") "
+                    + "and was stopped. Answer without it, or try something simpler.")
+            return await done(.timedOut, outcome)
+        case .cancelled:
+            return await done(.ran, raw.map { answer.numbered($0, from: known.plugin.id) }
+                              ?? ToolOutcome(content: "Stopped before \(spec.title.lowercasedFirst) finished."))
+        }
+    }
+
+    private func finish(_ call: ToolCall, _ status: ToolCallStatus, _ outcome: ToolOutcome,
+                        plugin: (any ToolPlugin)?, spec: ToolSpec?, presentation: ToolPresentation,
+                        in answer: ToolAnswer) async -> ToolCallResult {
+        answer.withdraw(outcome.withdrawnTools)
+        let full = outcome.content
+        let (short, leftOut) = Self.shorten(full, limits: limits)
+        var shortened = outcome
+        shortened.content = short
+        let result = ToolCallResult(call: call, status: status, outcome: shortened, fullContent: full,
+                                    charactersLeftOut: leftOut, pluginID: plugin?.id, effect: spec?.effect,
+                                    presentation: presentation)
+        for hook in hooks { await hook.didRun(result, in: answer) }
+        record(.result(result))
+        return result
+    }
+
+    /// What a call gets once tools are closed for the answer.
+    public static let closedMessage = "Tools are closed for this answer, so the call was not run. Write your "
+        + "answer now from what you already have."
+
+    static func failure(_ message: String, detail: String? = nil) -> ToolOutcome {
+        ToolOutcome(content: message, steps: [ChatStep(kind: .failed, detail: detail ?? message)])
+    }
+
+    // MARK: Shortening
+
+    /// Head and tail of `text` with "… N characters left out …" between
+    /// (harness spec 3.1). Cuts at line ends when one is near, so a line is
+    /// not split. Deterministic, so the same result always reads the same.
+    public static func shorten(_ text: String, limits: ToolPipelineLimits) -> (text: String, leftOut: Int) {
+        let total = text.count
+        guard total > limits.maxResultCharacters else { return (text, 0) }
+        let budget = limits.maxResultCharacters
+        var headCount = Int((Double(budget) * limits.headShare).rounded(.down))
+        var tailCount = budget - headCount
+        let slack = budget / 10
+        // Prefer ending the head, and starting the tail, at a line break.
+        let headEnd = text.index(text.startIndex, offsetBy: headCount)
+        if let newline = text[..<headEnd].lastIndex(of: "\n"),
+           text.distance(from: newline, to: headEnd) <= slack {
+            headCount = text.distance(from: text.startIndex, to: newline)
+        }
+        let tailStart = text.index(text.endIndex, offsetBy: -tailCount)
+        if let newline = text[tailStart...].firstIndex(of: "\n"),
+           text.distance(from: tailStart, to: newline) <= slack {
+            tailCount = text.distance(from: text.index(after: newline), to: text.endIndex)
+        }
+        let leftOut = total - headCount - tailCount
+        let number = leftOut.formatted(.number.locale(Locale(identifier: "en_US")))
+        let head = text.prefix(headCount)
+        let tail = text.suffix(tailCount)
+        return ("\(head)\n… \(number) characters left out …\n\(tail)", leftOut)
+    }
+
+    // MARK: Running
+
+    enum Ending: Sendable, Hashable {
+        case finished
+        case timedOut
+        /// The caller's task was cancelled (Stop, Answer now).
+        case cancelled
+    }
+
+    /// Runs `work` in its own task. On timeout or cancellation it cancels the
+    /// work and waits `cancelGrace` for what the tool has so far; a tool that
+    /// ignores cancellation is left behind (nil outcome), not waited on.
+    static func runCancellable(limits: ToolPipelineLimits,
+                               _ work: @escaping @Sendable () async -> ToolOutcome) async -> (ToolOutcome?, Ending) {
+        let race = Race(task: Task { await work() }, grace: limits.cancelGrace)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<(ToolOutcome?, Ending), Never>) in
+                race.start(continuation)
+                race.addTimer(Task { race.resolve(await race.task.value) })
+                if let timeout = limits.callTimeout {
+                    race.addTimer(Task {
+                        try? await Task.sleep(for: timeout)
+                        guard !Task.isCancelled else { return }
+                        race.stop(.timedOut)
+                    })
+                }
+            }
+        } onCancel: {
+            race.stop(.cancelled)
+        }
+    }
+
+    /// The first of: the work's outcome, or the end of the grace period after
+    /// a stop. Resumes its continuation exactly once.
+    private final class Race: Sendable {
+        private struct State {
+            var continuation: CheckedContinuation<(ToolOutcome?, Ending), Never>?
+            var ending: Ending = .finished
+            var done = false
+            /// A stop that came before `start` (the caller was already cancelled).
+            var earlyStop: Ending?
+            var timers: [Task<Void, Never>] = []
+        }
+
+        let task: Task<ToolOutcome, Never>
+        private let grace: Duration
+        private let state = Mutex(State())
+
+        init(task: Task<ToolOutcome, Never>, grace: Duration) {
+            self.task = task
+            self.grace = grace
+        }
+
+        func start(_ continuation: CheckedContinuation<(ToolOutcome?, Ending), Never>) {
+            let early = state.withLock { state -> Ending? in
+                state.continuation = continuation
+                defer { state.earlyStop = nil }
+                return state.earlyStop
+            }
+            if let early { stop(early) }
+        }
+
+        func addTimer(_ timer: Task<Void, Never>) {
+            let cancelNow = state.withLock { state -> Bool in
+                if state.done { return true }
+                state.timers.append(timer)
+                return false
+            }
+            if cancelNow { timer.cancel() }
+        }
+
+        func resolve(_ outcome: ToolOutcome?) {
+            let resumed = state.withLock { state
+                -> (CheckedContinuation<(ToolOutcome?, Ending), Never>, Ending, [Task<Void, Never>])? in
+                guard !state.done, let continuation = state.continuation else { return nil }
+                state.done = true
+                state.continuation = nil
+                defer { state.timers = [] }
+                return (continuation, state.ending, state.timers)
+            }
+            guard let (continuation, ending, timers) = resumed else { return }
+            timers.forEach { $0.cancel() }
+            continuation.resume(returning: (outcome, ending))
+        }
+
+        /// Cancels the work; after the grace period gives up waiting for it.
+        func stop(_ ending: Ending) {
+            let proceed = state.withLock { state -> Bool in
+                guard !state.done else { return false }
+                guard state.continuation != nil else {
+                    state.earlyStop = state.earlyStop ?? ending
+                    return false
+                }
+                if state.ending == .finished { state.ending = ending }
+                return true
+            }
+            guard proceed else { return }
+            task.cancel()
+            let grace = self.grace
+            addTimer(Task {
+                try? await Task.sleep(for: grace)
+                guard !Task.isCancelled else { return }
+                self.resolve(nil)
+            })
+        }
+    }
+}
+
+extension String {
+    /// "Search the web" → "search the web", for use mid-sentence.
+    var lowercasedFirst: String {
+        guard let first else { return self }
+        return first.lowercased() + dropFirst()
+    }
+}

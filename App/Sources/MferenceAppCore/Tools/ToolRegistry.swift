@@ -1,0 +1,238 @@
+import Foundation
+import Synchronization
+
+/// What one answer asks the registry for: the chat, its permission mode,
+/// its chips and the per-tool settings.
+public struct ToolRequest: Sendable, Hashable {
+    public var conversation: UUID?
+    public var mode: ToolPermissionMode
+    public var chips: Set<ToolChip>
+    /// The person's per-tool choices by tool name; a tool missing here uses
+    /// its `ToolSpec.defaultSetting`.
+    public var settings: [String: ToolSetting]
+
+    public init(conversation: UUID?, mode: ToolPermissionMode = .default, chips: Set<ToolChip> = [],
+                settings: [String: ToolSetting] = [:]) {
+        self.conversation = conversation
+        self.mode = mode
+        self.chips = chips
+        self.settings = settings
+    }
+
+    public var webEnabled: Bool { chips.contains(.web) }
+
+    /// The setting that applies to `spec` (nil follows the mode).
+    public func setting(for spec: ToolSpec) -> ToolSetting? {
+        settings[spec.name] ?? spec.defaultSetting
+    }
+
+    /// The decision before any "allow for this chat" grant.
+    public func decision(for spec: ToolSpec, grantedForChat: Bool = false) -> ToolDecision {
+        ToolPermissionPolicy.decide(effect: spec.effect, mode: mode, setting: setting(for: spec),
+                                    webEnabled: webEnabled, grantedForChat: grantedForChat)
+    }
+}
+
+public enum ToolRegistryError: Error, Hashable, CustomStringConvertible {
+    /// Another plugin already offers a tool with this name.
+    case duplicateTool(String)
+    case duplicatePlugin(String)
+
+    public var description: String {
+        switch self {
+        case .duplicateTool(let name): "A tool named \(name) is already registered."
+        case .duplicatePlugin(let id): "A plugin with id \(id) is already registered."
+        }
+    }
+}
+
+/// The app's tools (harness spec 3.2). Plugins register once at start-up;
+/// each answer gets a `ToolAnswer` with the tools on in that chat. Replaces
+/// `ChatToolbox` / `CombinedToolbox` once the chat runner moves over.
+public final class ToolRegistry: Sendable {
+    private struct Entry: Sendable {
+        let token: UUID
+        let plugin: any ToolPlugin
+    }
+
+    private let entries = Mutex<[Entry]>([])
+
+    public init() {}
+
+    /// Adds a plugin. The returned registration removes it again; keep it.
+    /// Throws if the plugin's id or one of its tool names is taken.
+    public func register(_ plugin: any ToolPlugin) throws -> ToolRegistration {
+        let token = UUID()
+        try entries.withLock { entries in
+            if entries.contains(where: { $0.plugin.id == plugin.id }) {
+                throw ToolRegistryError.duplicatePlugin(plugin.id)
+            }
+            let taken = Set(entries.flatMap { $0.plugin.tools.map(\.name) })
+            var seen: Set<String> = []
+            for spec in plugin.tools where taken.contains(spec.name) || !seen.insert(spec.name).inserted {
+                throw ToolRegistryError.duplicateTool(spec.name)
+            }
+            entries.append(Entry(token: token, plugin: plugin))
+        }
+        return ToolRegistration { [weak self] in
+            self?.entries.withLock { $0.removeAll { $0.token == token } }
+        }
+    }
+
+    /// The registered plugins, in registration order.
+    public var plugins: [any ToolPlugin] {
+        entries.withLock { $0.map(\.plugin) }
+    }
+
+    /// The plugin offering `tool`, and its spec.
+    public func lookup(tool name: String) -> (plugin: any ToolPlugin, spec: ToolSpec)? {
+        for plugin in plugins {
+            if let spec = plugin.tools.first(where: { $0.name == name }) { return (plugin, spec) }
+        }
+        return nil
+    }
+
+    /// The tools the model is offered for `request`: a plugin whose chip is
+    /// off offers nothing, a tool set to Off is left out, and tools that
+    /// leave the Mac need the Web chip. Read only still lists change tools,
+    /// so a call is refused with a message the model can pass on.
+    public func tools(for request: ToolRequest) -> [ToolSpec] {
+        plugins.flatMap { plugin -> [ToolSpec] in
+            guard Self.chipIsOn(plugin, in: request) else { return [] }
+            return plugin.tools.filter { request.decision(for: $0).isOffered }
+        }
+    }
+
+    /// The tools for one answer, with a fresh session per plugin that offers
+    /// any (so sources are numbered from 1). Nil when no tool is offered.
+    @MainActor
+    public func makeAnswer(for request: ToolRequest) -> ToolAnswer? {
+        let context = ToolSessionContext(conversation: request.conversation, chips: request.chips)
+        var parts: [ToolAnswer.Part] = []
+        var known: [String: ToolAnswer.Known] = [:]
+        for plugin in plugins {
+            let offered = Self.chipIsOn(plugin, in: request)
+                ? plugin.tools.filter { request.decision(for: $0).isOffered } : []
+            let session = offered.isEmpty ? nil : plugin.makeSession(context)
+            if let session { parts.append(ToolAnswer.Part(plugin: plugin, session: session, tools: offered)) }
+            for spec in plugin.tools {
+                known[spec.name] = ToolAnswer.Known(plugin: plugin, spec: spec,
+                                                    session: session != nil && offered.contains(spec) ? session : nil)
+            }
+        }
+        guard !parts.isEmpty else { return nil }
+        return ToolAnswer(request: request, parts: parts, known: known)
+    }
+
+    private static func chipIsOn(_ plugin: any ToolPlugin, in request: ToolRequest) -> Bool {
+        plugin.chip.map { request.chips.contains($0) } ?? true
+    }
+}
+
+/// Removes a registered plugin. Removing twice does nothing.
+public final class ToolRegistration: Sendable {
+    private let removal: Mutex<(@Sendable () -> Void)?>
+
+    init(_ remove: @escaping @Sendable () -> Void) {
+        removal = Mutex(remove)
+    }
+
+    public func remove() {
+        let remove = removal.withLock { removal -> (@Sendable () -> Void)? in
+            defer { removal = nil }
+            return removal
+        }
+        remove?()
+    }
+}
+
+/// The tools of one answer: what the model is offered, the plugins' sessions,
+/// and one numbering of sources across plugins.
+public final class ToolAnswer: Sendable {
+    struct Part: Sendable {
+        let plugin: any ToolPlugin
+        let session: any ToolSession
+        let tools: [ToolSpec]
+    }
+
+    /// Every registered tool, offered or not, so a call to a tool that is
+    /// off is refused by name instead of reported as unknown.
+    struct Known: Sendable {
+        let plugin: any ToolPlugin
+        let spec: ToolSpec
+        /// Nil when the tool is not offered in this answer.
+        let session: (any ToolSession)?
+    }
+
+    public let request: ToolRequest
+    let parts: [Part]
+    let known: [String: Known]
+    private let numbering = Mutex<[String: Int]>([:])
+    private let closing = Mutex<(closed: Bool, withdrawn: Set<String>)>((false, []))
+
+    init(request: ToolRequest, parts: [Part], known: [String: Known]) {
+        self.request = request
+        self.parts = parts
+        self.known = known
+    }
+
+    /// The offered tools: plugins in registration order, each plugin's
+    /// tools in its own order. The same request gives the same list, and
+    /// nothing during the answer changes it (the templates render it at the
+    /// top of the prompt, so it must stay byte-stable).
+    public var tools: [ToolSpec] { parts.flatMap(\.tools) }
+
+    public var definitions: [ToolDefinition] { tools.map(\.definition) }
+
+    /// The offered tools as canonical JSON (keys sorted, fixed number
+    /// format), to check that the list a request sends has not changed.
+    public var toolsSignature: String { ToolJSON.canonicalText(of: definitions) }
+
+    /// Closes tool use for the rest of this answer (its final round). The
+    /// list stays as it was; a call after this gets a "tools are closed"
+    /// result instead of running.
+    public func closeTools() {
+        closing.withLock { $0.closed = true }
+    }
+
+    public var toolsClosed: Bool { closing.withLock { $0.closed } }
+
+    /// Tools that cannot help any more in this answer (`ToolOutcome.withdrawnTools`).
+    /// They stay listed; a call to one is answered without running it.
+    public func withdraw(_ tools: Set<String>) {
+        guard !tools.isEmpty else { return }
+        closing.withLock { $0.withdrawn.formUnion(tools) }
+    }
+
+    public var withdrawnTools: Set<String> { closing.withLock { $0.withdrawn } }
+
+    /// The sessions' instructions, in plugin order.
+    public func systemPrompt(now: Date) -> String? {
+        let prompts = parts.compactMap { $0.session.systemPrompt(now: now) }
+        return prompts.isEmpty ? nil : prompts.joined(separator: "\n\n")
+    }
+
+    /// Gives sources one sequence across plugins, as `CombinedToolbox` did: a
+    /// source keeps its number all answer, and "[n]" in the text matches.
+    /// With one plugin the numbers stay as the plugin gave them.
+    func numbered(_ outcome: ToolOutcome, from pluginID: String) -> ToolOutcome {
+        guard parts.count > 1, !outcome.citations.isEmpty else { return outcome }
+        var map: [Int: Int] = [:]
+        numbering.withLock { numbers in
+            for citation in outcome.citations {
+                let key = "\(pluginID):\(citation.number)"
+                let global = numbers[key] ?? (numbers.count + 1)
+                numbers[key] = global
+                map[citation.number] = global
+            }
+        }
+        var outcome = outcome
+        outcome.citations = outcome.citations.map {
+            var citation = $0
+            citation.number = map[$0.number] ?? $0.number
+            return citation
+        }
+        outcome.content = CombinedToolbox.renumber(outcome.content, map: map)
+        return outcome
+    }
+}
