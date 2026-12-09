@@ -85,8 +85,8 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
     func grantWebConsent() {}
 }
 
-/// Review issue #7: long tool loops show their steps, can be cut short with
-/// Answer now, stop at a time budget, and a stop before any text says so.
+/// Review issue #7: long tool loops show their steps and can be cut short
+/// with Answer now (there is no time limit), and a stop before any text says so.
 @MainActor
 @Suite struct ChatProgressTests {
     static let searchCall = ToolCall(id: "call-1", name: "web_search",
@@ -199,37 +199,6 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.messages.last?.content == "No tools here.")
     }
 
-    @Test func theTimeBudgetEndsToolWorkAndTheModelAnswers() async throws {
-        let started = FakeEngineLatch()
-        let service = ScriptedEngineService(replies: [
-            .init(content: "", toolCalls: [Self.searchCall]),
-            .init(content: "Within budget."),
-        ])
-        let (chat, container) = try ChatViewModelTests.viewModel(service, tools: CancellableToolbox(started: started))
-        // Long enough for the call to start on a loaded machine; the tool
-        // itself would run 30 s.
-        chat.toolTimeBudget = .seconds(2)
-        chat.setWebEnabled(true)
-        chat.draft = "Slow search"
-        let clock = ContinuousClock()
-        let sent = clock.now
-        chat.send()
-        try await started.wait()
-        await chat.waitUntilIdle()
-        #expect(clock.now - sent < .seconds(20))
-
-        let stored = try ChatViewModelTests.storedMessages(container)
-        #expect(stored.map(\.role) == [.user, .assistant, .tool, .assistant])
-        #expect(stored[2].content == "partial results")
-        #expect(stored[3].content == "Within budget.")
-        #expect(service.requests[1].options.tools.isEmpty)
-        #expect(service.requests[1].turns.last?.content?.hasSuffix(ChatViewModel.toolsWithdrawnNote) == true)
-        #expect(service.requests[1].turns.first == service.requests[0].turns.first)
-        // Only the person's Answer now asks for a short, unthought answer.
-        #expect(service.requests[1].options.thinking == nil)
-        #expect(service.requests[1].turns.last?.content?.contains(ChatViewModel.shortAnswerNote) == false)
-    }
-
     /// Round 2: after Answer now the reply is short and fast, so the model
     /// does not think first and is asked for a brief answer.
     @Test func answerNowAsksForAShortAnswerWithoutThinking() async throws {
@@ -257,26 +226,32 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(final.turns.first == service.requests[0].turns.first)
     }
 
-    @Test func theBudgetCountsTimeAcrossRounds() async throws {
+    /// There is no time limit on tool use (owner decision): ten minutes of
+    /// tool work across rounds leaves the tools offered, and the model
+    /// decides when it has enough. Answer now and Stop stay the person's.
+    @Test func longToolWorkDoesNotEndToolUse() async throws {
         let clock = ToolClock(Date(timeIntervalSince1970: 0))
+        let second = ToolCall(id: "call-2", name: "web_search", arguments: .object(["query": .string("desk deals")]),
+                              argumentsJSON: "{\"query\":\"desk deals\"}")
         let service = ScriptedEngineService(replies: [
             .init(content: "", toolCalls: [Self.searchCall]),
+            .init(content: "", toolCalls: [second]),
             .init(content: "Done."),
         ])
         let (chat, container) = try ChatViewModelTests.viewModel(
-            service, tools: SlowClockToolbox(clock: clock, advance: 61))
+            service, tools: SlowClockToolbox(clock: clock, advance: 300))
         chat.now = { clock.now }
         chat.setWebEnabled(true)
         chat.draft = "Search"
         chat.send()
         await chat.waitUntilIdle()
 
-        // 61 s of tool work used the 60 s budget: the next round has no tools.
         let stored = try ChatViewModelTests.storedMessages(container)
-        #expect(stored.map(\.role) == [.user, .assistant, .tool, .assistant])
-        #expect(stored[3].content == "Done.")
-        #expect(service.requests.count == 2)
-        #expect(service.requests[1].options.tools.isEmpty)
+        #expect(stored.map(\.role) == [.user, .assistant, .tool, .assistant, .tool, .assistant])
+        #expect(stored.filter { $0.role == .tool }.allSatisfy { $0.content != ChatViewModel.notRunNote })
+        #expect(stored.last?.content == "Done.")
+        try #require(service.requests.count == 3)
+        #expect(service.requests.allSatisfy { !$0.options.tools.isEmpty })
     }
 
     @Test func aStopBeforeAnyTextOffersToAnswerFromWhatItRead() async throws {
@@ -364,7 +339,6 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
             .init(content: "On sale [1]."),
         ])
         let (chat, _) = try ChatViewModelTests.viewModel(service, tools: SlowClockToolbox(clock: clock, advance: 72))
-        chat.toolTimeBudget = .seconds(600)
         chat.now = { clock.now }
         chat.setWebEnabled(true)
         chat.draft = "Sale?"
@@ -445,8 +419,8 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
 
 /// Pre-PR review round 1.
 extension ChatProgressTests {
-    /// R1-1: the budget is for tool work. A slow first round (prefill and
-    /// reasoning) must not use it up before the first search runs.
+    /// R1-1: a slow first round (prefill and reasoning) still runs the
+    /// search it asks for.
     @Test func aSlowFirstRoundStillRunsTheSearch() async throws {
         let service = ScriptedEngineService(replies: [
             .init(content: "", reasoning: String(repeating: "Mulling it over. ", count: 2), toolCalls: [Self.searchCall],
@@ -454,8 +428,6 @@ extension ChatProgressTests {
             .init(content: "Found it [1]."),
         ])
         let (chat, container) = try ChatViewModelTests.viewModel(service, tools: StubToolbox())
-        // The first round alone takes about 1.7 s.
-        chat.toolTimeBudget = .seconds(1)
         chat.setWebEnabled(true)
         chat.draft = "Is the Oakline Duo on sale?"
         chat.send()
@@ -526,7 +498,10 @@ struct SearchThenReadToolbox: ChatToolbox, ChatToolboxProvider {
     static let page = URL(string: "https://ref.example/bridge")!
 
     func systemPrompt(now: Date) -> String? { nil }
-    var definitions: [ToolDefinition] { StubToolbox().definitions }
+    var definitions: [ToolDefinition] {
+        StubToolbox().definitions
+            + [ToolDefinition(name: "open_page", description: "Read", parameters: .object(["type": .string("object")]))]
+    }
 
     func run(_ call: ToolCall) async -> ToolOutcome {
         if call.name == "open_page" {
@@ -567,7 +542,7 @@ extension ChatProgressTests {
 }
 
 /// R4-1: the Files tool shows its step while it runs, and a search cut short
-/// by Answer now or the budget is not a failure.
+/// by Answer now is not a failure.
 @Suite struct FilesToolProgressTests {
     final class Log: Sendable {
         let events = Mutex<[ToolProgress]>([])

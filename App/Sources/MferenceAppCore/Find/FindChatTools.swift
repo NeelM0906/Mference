@@ -65,7 +65,7 @@ public final class FilesToolbox: ChatToolbox {
     public func run(_ call: ToolCall) async -> ToolOutcome { await run(call, progress: { _ in }) }
 
     /// Shows "Searching your files" while it runs; a search cut short (Answer
-    /// now, the time budget) is not a failure.
+    /// now) is not a failure.
     public func run(_ call: ToolCall, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome {
         guard call.name == "search_files" else {
             return failure("There is no tool named \(call.name).")

@@ -363,7 +363,7 @@ public final class WebToolbox: ChatToolbox {
 
     /// Reads up to `autoReadPages` of the best results in parallel, within
     /// `readDeadline`; a page that fails is replaced by the next result. On
-    /// cancellation (Answer now, the budget) it returns what it has.
+    /// cancellation (Answer now) it returns what it has.
     private func readTopPages(of results: [WebSearchResult], progress: @escaping @Sendable (ToolProgress) -> Void)
         async -> (pages: [(WebSearchResult, ReadablePage)], wanted: Int, isEmpty: Bool, turnedOff: TurnedOff?) {
         let (candidates, terms, wanted) = state.withLock { state in
@@ -418,7 +418,7 @@ public final class WebToolbox: ChatToolbox {
                         turnedOff = .whileReading
                         break
                     }
-                    // Answer now or the budget during the check.
+                    // Answer now during the check.
                     if !Task.isCancelled { start() }
                 }
                 if reading.isEmpty { break }

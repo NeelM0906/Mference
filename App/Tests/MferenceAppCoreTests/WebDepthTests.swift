@@ -261,7 +261,7 @@ extension WebToolboxTests {
         #expect(again.content.contains("snippet one"))
     }
 
-    /// R1-4: a search cut short (Answer now, the budget) records no failed step.
+    /// R1-4: a search cut short (Answer now) records no failed step.
     @Test func aSearchCutShortIsNotAFailure() async throws {
         StubURLProtocol.reset([Self.searchKey: .init(hangs: true)])
         let toolbox = try Self.depthToolbox()

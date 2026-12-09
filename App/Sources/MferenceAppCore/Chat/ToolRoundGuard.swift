@@ -1,0 +1,194 @@
+import Foundation
+
+/// Ends a tool session that has stopped making progress. There is no fixed
+/// number of tool rounds: the model searches and reads for as long as each
+/// round brings something new, and the person can end it with Answer now or
+/// Stop. Tool use ends here only for a runaway: the same call made again and
+/// again, or several rounds in a row that found nothing it did not have.
+struct ToolRoundGuard {
+    /// Calls that repeat an earlier call of the answer (same tool, same
+    /// arguments) before tool use ends.
+    static let maxRepeatedCalls = 3
+    /// Rounds in a row that bring nothing new before tool use ends.
+    static let maxIdleRounds = 3
+
+    private struct Call: Hashable {
+        let name: String
+        let arguments: ToolJSON
+    }
+
+    private var calls: Set<Call> = []
+    private var sources: Set<URL> = []
+    private var pages: Set<URL> = []
+    private var fileSearches: Set<String> = []
+    private(set) var repeatedCalls = 0
+    private(set) var idleRounds = 0
+    private var roundBroughtSomethingNew = false
+
+    /// Sources and pages the answer already has (Answer from what it read
+    /// carries them), so finding them again is nothing new.
+    init(steps: [ChatStep] = [], citations: [ChatCitation] = []) {
+        sources = Set(citations.map(\.url))
+        pages = Set(steps.compactMap { $0.kind == .readPage ? $0.url : nil })
+    }
+
+    /// Counts a call that repeats an earlier one of this answer.
+    mutating func record(_ call: ToolCall) {
+        if !calls.insert(Call(name: call.name, arguments: call.arguments)).inserted { repeatedCalls += 1 }
+    }
+
+    /// Notes what a call's result brought: a source or page not seen before
+    /// in this answer, or files found for a new search.
+    mutating func record(_ outcome: ToolOutcome) {
+        for citation in outcome.citations where sources.insert(citation.url).inserted {
+            roundBroughtSomethingNew = true
+        }
+        for step in outcome.steps {
+            switch step.kind {
+            case .readPage:
+                if let url = step.url, pages.insert(url).inserted { roundBroughtSomethingNew = true }
+            case .searchFiles:
+                if (step.resultCount ?? 0) > 0, fileSearches.insert(step.query ?? "").inserted {
+                    roundBroughtSomethingNew = true
+                }
+            case .search, .failed, .elapsed:
+                break
+            }
+        }
+    }
+
+    /// Ends a round of calls.
+    mutating func endRound() {
+        idleRounds = roundBroughtSomethingNew ? 0 : idleRounds + 1
+        roundBroughtSomethingNew = false
+    }
+
+    /// The session is a runaway: tool use ends and the model answers.
+    var shouldEndToolUse: Bool {
+        repeatedCalls >= Self.maxRepeatedCalls || idleRounds >= Self.maxIdleRounds
+    }
+}
+
+/// How much of an answer's tool results a request holds. Every round sends
+/// the results gathered so far, so a long session would outgrow the model's
+/// context; the oldest results are shortened first, and the newest stay
+/// whole as long as they fit.
+public enum ToolResultBudget {
+    /// The context the engine runs `model` with, in tokens: llama.cpp models
+    /// at 32,768 and Mference's own engine at 16,384 (the engine's load
+    /// defaults), never more than the model's own `listed` context.
+    public static func contextTokens(for model: AppModel, listed: Int) -> Int {
+        let runtime = switch model {
+        case .quick, .deep, .bonsai27b, .qwen4, .minicpm5_15b: 32_768
+        case .inkling2Mini, .minicpm5, .minicpm5_1b, .maple: 16_384
+        case .apple: 4_096
+        }
+        return listed > 0 ? min(listed, runtime) : runtime
+    }
+
+    /// Characters of the request's turns that fit `model`'s context with
+    /// room for the answer, at about 3.5 characters a token (English text
+    /// runs near 4; page excerpts with numbers and markup lower). Text that
+    /// packs denser still is caught by the engine's too-large error, after
+    /// which the results are shortened further.
+    public static func characters(for model: AppModel, listed: Int, maximumCompletionTokens: Int) -> Int {
+        let tokens = contextTokens(for: model, listed: listed) - maximumCompletionTokens
+        return max(4_000, tokens * 7 / 2)
+    }
+
+    /// What a shortened result ends with.
+    static let shortenedNote = "\n[Shortened to fit: an earlier result of this answer.]"
+    /// What stands in for a result left out to fit.
+    public static let droppedNote = "[Left out to fit: an earlier result of this answer.]"
+
+    /// Characters a turn adds to the request: its text, its thinking (the
+    /// chat templates replay the thinking of this answer's turns) and its
+    /// calls' arguments.
+    public static func size(of turn: ChatTurn) -> Int {
+        (turn.content?.count ?? 0) + (turn.reasoning?.count ?? 0)
+            + turn.toolCalls.reduce(0) { $0 + $1.name.count + $1.argumentsJSON.count }
+    }
+
+    /// `turns` made to hold at most `budget` characters by trimming this
+    /// answer's tool session (the turns after the last user turn), least
+    /// needed first, stopping as soon as it fits (`shrink` divides the
+    /// session's share of the budget):
+    /// 1. the thinking of earlier tool-call turns;
+    /// 2. earlier rounds' results, oldest first, cut to their start (a result
+    ///    list or a page's first lines), to `lengths[0]` then `lengths[1]`
+    ///    characters, then left out;
+    /// 3. the thinking of the last tool-call turn, then the newest round's
+    ///    results, cut the same way.
+    /// The rest of the chat is left as it is. Only the request changes;
+    /// stored results stay whole.
+    public static func fit(_ turns: [ChatTurn], characters budget: Int, shrink: Int = 1,
+                           lengths: [Int] = [1_500, 400]) -> [ChatTurn] {
+        var turns = turns
+        let lastUser = turns.lastIndex { $0.role == .user } ?? -1
+        // `shrink` (after a request the context could not take) divides
+        // only the session's share: the chat around it stays as it is.
+        let outside = turns.prefix(lastUser + 1).reduce(0) { $0 + size(of: $1) }
+        let budget = outside + max(0, budget - outside) / max(1, shrink)
+        var total = turns.reduce(0) { $0 + size(of: $1) }
+        guard total > budget else { return turns }
+        let session = turns.indices.filter { $0 > lastUser }
+        let lastCaller = session.last { turns[$0].role == .assistant && !turns[$0].toolCalls.isEmpty } ?? lastUser
+        let callers = session.filter { turns[$0].role == .assistant && !turns[$0].toolCalls.isEmpty }
+        let results = session.filter { turns[$0].role == .tool }
+        let earlier = results.filter { $0 < lastCaller }
+        let newest = results.filter { $0 > lastCaller }
+
+        func set(_ index: Int, content: String?, reasoning: String?) {
+            let before = size(of: turns[index])
+            turns[index].content = content
+            turns[index].reasoning = reasoning
+            total += size(of: turns[index]) - before
+        }
+        func dropThinking(_ indices: [Int]) {
+            for index in indices where total > budget && turns[index].reasoning != nil {
+                set(index, content: turns[index].content, reasoning: nil)
+            }
+        }
+        func trim(_ indices: [Int]) {
+            for length in lengths {
+                for index in indices where total > budget {
+                    guard let content = turns[index].content else { continue }
+                    let short = shortened(content, to: length)
+                    if short.count < content.count { set(index, content: short, reasoning: turns[index].reasoning) }
+                }
+            }
+        }
+        dropThinking(callers.filter { $0 != lastCaller })
+        trim(earlier)
+        for index in earlier where total > budget && (turns[index].content?.count ?? 0) > droppedNote.count {
+            set(index, content: droppedNote, reasoning: nil)
+        }
+        dropThinking([lastCaller].filter { callers.contains($0) })
+        trim(newest)
+        return turns
+    }
+
+    /// `content` cut to its first `length` characters with a note, keeping
+    /// the data fenced: a web or file block the cut leaves open is closed
+    /// with its own end marker before the note, and a marker the cut splits
+    /// is removed.
+    public static func shortened(_ content: String, to length: Int) -> String {
+        guard content.count > length + shortenedNote.count else { return content }
+        var head = String(content.prefix(length))
+        if let open = head.range(of: "<<<", options: .backwards),
+           !head[open.lowerBound...].contains(">>>") {
+            head = String(head[..<open.lowerBound])
+        }
+        var closing = ""
+        let starts = head.matches(of: #/<<<WEB CONTENT ([0-9a-zA-Z]+)>>>/#).map { String($0.output.1) }
+        if let code = starts.last, !head.contains("<<<END WEB CONTENT \(code)>>>") {
+            closing = "\n<<<END WEB CONTENT \(code)>>>"
+        }
+        if let start = head.range(of: "<<<FILE CONTENT>>>", options: .backwards),
+           !head[start.upperBound...].contains("<<<END FILE CONTENT>>>") {
+            closing = "\n<<<END FILE CONTENT>>>"
+        }
+        // The note is the app's, so it follows the closed block.
+        return head + closing + shortenedNote
+    }
+}

@@ -459,7 +459,10 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         chat.stopObserving()
     }
 
-    @Test func toolRoundsAreBounded() async throws {
+    /// The backstop (far above any real task; lowered here) withdraws the
+    /// tools; a model that keeps calling is answered "Not run" and the answer
+    /// ends cut off with Answer now, never an error.
+    @Test func theToolRoundBackstopEndsInAnAnswerState() async throws {
         let call = ToolCall(id: "c", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
         let service = ScriptedEngineService(fallback: .init(content: "", toolCalls: [call]))
         let (chat, _) = try Self.viewModel(service, tools: StubToolbox())
@@ -468,8 +471,14 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         chat.draft = "Loop"
         chat.send()
         await chat.waitUntilIdle()
-        #expect(service.requests.count == 3)
+        try #require(service.requests.count >= 3)
+        #expect(service.requests[1].options.tools.isEmpty == false)
         #expect(service.requests[2].options.tools.isEmpty)
+        // Two retries with the tools listed, each failing round between them.
+        #expect(service.requests.count == 7)
+        #expect(chat.errorMessage == nil)
+        #expect(chat.messages.last?.endedWithoutAnswer == true)
+        #expect(chat.canAnswerNow)
     }
 
     // MARK: Thinking past the length cap

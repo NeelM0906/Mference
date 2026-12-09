@@ -35,7 +35,7 @@ public protocol ChatToolbox: Sendable {
     func run(_ call: ToolCall) async -> ToolOutcome
     /// Runs one call, reporting what it is doing as it goes (the answer's
     /// step list). Cancelling the task asks the tool to stop and return what
-    /// it has so far ("Answer now", the time budget). The default reports
+    /// it has so far ("Answer now"). The default reports
     /// nothing and forwards to `run(_:)`.
     func run(_ call: ToolCall, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome
 }
