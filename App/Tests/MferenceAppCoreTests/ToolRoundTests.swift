@@ -162,14 +162,41 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
     /// calls a tool that does not exist.
     @Test func aFirstAnswerIsKeptWhenTheSecondTryOnlyCallsAnInventedTool() async throws {
         let invented = ToolCall(id: "call-x", name: "lookup", arguments: .object([:]), argumentsJSON: "{}")
+        // Each try writes a line before its call: that line is no answer.
         let service = ScriptedEngineService(replies: [.init(content: "The most recent one is X [1].")],
-                                            fallback: .init(content: "", toolCalls: [invented]))
+                                            fallback: .init(content: "Let me look that up.", toolCalls: [invented]))
         let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox())
         Self.start(chat, "What is the most recent one?")
         await chat.waitUntilIdle()
 
         #expect(chat.errorMessage == nil)
         #expect(chat.messages.last?.content == "The most recent one is X.")
+    }
+
+    /// Answer from what it read with the web turned off since (no toolbox,
+    /// the results it gathered): a stray tool call there ends cut off with
+    /// Answer now, not in an error.
+    @Test func aToolCallInAnAnswerFromWhatItReadEndsCutOff() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.search("q1")]),
+            .init(content: "Late.", reasoning: "Thinking it over for a long while.", chunk: 2, delay: .milliseconds(100)),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox())
+        Self.start(chat, "Find it")
+        try await ChatProgressTests.eventually { service.requests.count == 2 }
+        chat.stop()
+        await chat.waitUntilIdle()
+        try #require(chat.canAnswerFromGathered)
+
+        chat.setWebEnabled(false)
+        for _ in 0..<3 { service.enqueue(.init(content: "", toolCalls: [Self.search("q2")])) }
+        chat.answerFromGathered()
+        await chat.waitUntilIdle()
+
+        #expect(chat.errorMessage == nil)
+        #expect(service.requests.last?.options.tools.isEmpty == true)
+        #expect(chat.messages.last?.endedWithoutAnswer == true)
+        #expect(chat.canAnswerNow)
     }
 
     /// Rounds that bring nothing new (the same source each time) end tool
@@ -195,7 +222,7 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
     }
 
     /// Many rounds of long results: the older ones are shortened so every
-    /// request fits Quick's context (32,768 tokens at about 2.5 characters a
+    /// request fits Quick's context (32,768 tokens at about 3.5 characters a
     /// token, with room for a 4,096-token answer); the newest result is
     /// whole, and a shortened web result keeps its closing marker.
     @Test func aLongToolSessionKeepsEveryRequestWithinTheContext() async throws {
@@ -211,7 +238,7 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.errorMessage == nil)
         #expect(chat.messages.last?.content == "Here is all of it [1].")
         try #require(service.requests.count == rounds + 1)
-        let limit = (32_768 - 4_096) * 5 / 2
+        let limit = (32_768 - 4_096) * 7 / 2
         for request in service.requests {
             #expect(request.turns.reduce(0) { $0 + ($1.content?.count ?? 0) } <= limit)
         }
@@ -313,6 +340,20 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
     }
 
     static func total(_ turns: [ChatTurn]) -> Int { turns.reduce(0) { $0 + ToolResultBudget.size(of: $1) } }
+
+    /// An ordinary long chat is not trimmed: on a 16,384-token model, 20,000
+    /// characters of earlier chat and one 10,000-character result are about
+    /// 8,000 tokens (English runs near 4 characters a token), and the result
+    /// stays whole.
+    @Test func anOrdinaryLongChatKeepsItsResult() {
+        let turns = [ChatTurn(role: .system, content: String(repeating: "s", count: 5_000)),
+                     ChatTurn(role: .user, content: String(repeating: "u", count: 8_500)),
+                     ChatTurn(role: .assistant, content: String(repeating: "a", count: 8_500)),
+                     ChatTurn(role: .user, content: "And today?"),
+                     Self.caller("a"), Self.result("a", String(repeating: "r", count: 10_000))]
+        let budget = ToolResultBudget.characters(for: .minicpm5, listed: 0, maximumCompletionTokens: 4_096)
+        #expect(ToolResultBudget.fit(turns, characters: budget).last?.content == turns.last?.content)
+    }
 
     /// Thinking counts: the chat templates send this answer's thinking
     /// back, so earlier rounds' thinking goes first.

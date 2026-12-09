@@ -87,11 +87,13 @@ public enum ToolResultBudget {
     }
 
     /// Characters of the request's turns that fit `model`'s context with
-    /// room for the answer, at about 2.5 characters a token (web text runs
-    /// near 4; page excerpts with numbers and markup lower).
+    /// room for the answer, at about 3.5 characters a token (English text
+    /// runs near 4; page excerpts with numbers and markup lower). Text that
+    /// packs denser still is caught by the engine's too-large error, after
+    /// which the results are shortened further.
     public static func characters(for model: AppModel, listed: Int, maximumCompletionTokens: Int) -> Int {
         let tokens = contextTokens(for: model, listed: listed) - maximumCompletionTokens
-        return max(4_000, tokens * 5 / 2)
+        return max(4_000, tokens * 7 / 2)
     }
 
     /// What a shortened result ends with.

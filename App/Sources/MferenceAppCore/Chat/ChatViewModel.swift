@@ -1217,12 +1217,6 @@ public final class ChatViewModel {
         } catch {
             let cancelled = error is CancellationError || Task.isCancelled
             answerUnanswered(unanswered, in: conversation, with: cancelled ? "Stopped." : "Failed.")
-            let first = firstTry.flatMap { roundContent.isEmpty && !ranTool ? $0 : nil }
-            let partial = first.map { CitationMarkers.removingUnknown($0.content, valid: []) } ?? roundContent
-            // An answer request the chat is too long for would fail again:
-            // that answer is failed (the error says why), with no "Answer now".
-            let tooLong = if case EngineServiceError.requestTooLarge = error { true } else { false }
-            let keepsCutOff = !tooLong && partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             // The model kept calling tools the request did not list (after
             // tool use ended): the answer is left cut off with "Answer now"
             // (a line it wrote before the call is no answer; an answer sent
@@ -1230,6 +1224,12 @@ public final class ChatViewModel {
             let failedAfterTools = if case EngineServiceError.generationFailed(let message) = error,
                                       toolSession, !cancelled, Self.isUndeclaredToolCall(message) { true } else { false }
             if failedAfterTools { toolSessionEnded = true }
+            let first = firstTry.flatMap { (roundContent.isEmpty || failedAfterTools) && !ranTool ? $0 : nil }
+            let partial = first.map { CitationMarkers.removingUnknown($0.content, valid: []) } ?? roundContent
+            // An answer request the chat is too long for would fail again:
+            // that answer is failed (the error says why), with no "Answer now".
+            let tooLong = if case EngineServiceError.requestTooLarge = error { true } else { false }
+            let keepsCutOff = !tooLong && partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             // Stopped after a tool ran in this answer, even one that reported
             // no step (stopped during its first call): the answer keeps its
             // time, so the chat shows it stopped instead of nothing.
