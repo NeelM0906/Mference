@@ -551,9 +551,9 @@ public struct ApprovalGate: Equatable, Sendable {
         answered.insert(request.id).inserted
     }
 
-    /// Return and Escape wait this long after a card appears, so a key meant
-    /// for the queue field it replaced, or held across two cards, answers
-    /// nothing. Clicks answer at once.
+    /// Keys and clicks wait this long after a card appears, so a key meant
+    /// for the queue field it replaced, a double-click across two cards, or
+    /// a click on Stop as a card takes its place answers nothing.
     public static let keyArmDelay: TimeInterval = 0.5
 
     /// True once the card has been on screen for `keyArmDelay`.
@@ -570,6 +570,11 @@ public struct ApprovalGate: Equatable, Sendable {
     public static func keyAnswer(_ key: Key, isRepeat: Bool, armed: Bool) -> ApprovalDecision? {
         guard armed, !isRepeat else { return nil }
         return key == .returnKey ? .allowOnce : .decline
+    }
+
+    /// A click on one of the card's buttons answers only once it is armed.
+    public static func clickAnswer(_ decision: ApprovalDecision, armed: Bool) -> ApprovalDecision? {
+        armed ? decision : nil
     }
 }
 

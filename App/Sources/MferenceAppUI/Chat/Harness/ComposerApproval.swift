@@ -37,7 +37,7 @@ struct ComposerApprovalCard: View {
             }
             HStack(spacing: MFSpacing.s) {
                 Button {
-                    answer(.decline)
+                    click(.decline)
                 } label: {
                     HStack(spacing: MFSpacing.snug) {
                         Text("Decline")
@@ -48,11 +48,11 @@ struct ComposerApprovalCard: View {
                 .accessibilityLabel("Decline")
                 .accessibilityHint("Escape. The model is told you declined")
                 Spacer(minLength: MFSpacing.s)
-                Button("Allow for this chat") { answer(.allowForChat) }
+                Button("Allow for this chat") { click(.allowForChat) }
                     .buttonStyle(.mfSecondary)
                     .accessibilityHint("Allows this tool without asking for the rest of this chat")
                 Button {
-                    answer(.allowOnce)
+                    click(.allowOnce)
                 } label: {
                     HStack(spacing: MFSpacing.snug) {
                         Text("Allow once")
@@ -111,6 +111,10 @@ struct ComposerApprovalCard: View {
         .background(MFColor.surface, in: RoundedRectangle(cornerRadius: MFRadius.m))
         .overlay(RoundedRectangle(cornerRadius: MFRadius.m).strokeBorder(MFColor.approvalBorder))
         .accessibilityElement(children: .combine)
+    }
+
+    private func click(_ decision: ApprovalDecision) {
+        if let decision = ApprovalGate.clickAnswer(decision, armed: keysArmed) { answer(decision) }
     }
 
     private func answer(_ decision: ApprovalDecision) {

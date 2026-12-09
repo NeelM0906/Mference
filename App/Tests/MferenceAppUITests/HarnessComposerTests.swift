@@ -395,6 +395,15 @@ import Testing
         #expect(ApprovalGate.keyAnswer(.returnKey, isRepeat: false, armed: false) == nil)
     }
 
+    @Test func aClickBeforeTheCardArmsAnswersNothing() {
+        // A double-click across two cards, or a click on Stop just as a card
+        // takes its place, lands before the delay and grants nothing.
+        #expect(ApprovalGate.clickAnswer(.allowOnce, armed: false) == nil)
+        #expect(ApprovalGate.clickAnswer(.allowForChat, armed: false) == nil)
+        #expect(ApprovalGate.clickAnswer(.allowForChat, armed: true) == .allowForChat)
+        #expect(ApprovalGate.clickAnswer(.decline, armed: true) == .decline)
+    }
+
     @Test func steerNowOnlyWhileAnAnswerRuns() {
         #expect(ComposerLayout.queueActions(isAnswering: true) == [.edit, .steerNow, .remove])
         #expect(ComposerLayout.queueActions(isAnswering: false) == [.edit, .remove])
