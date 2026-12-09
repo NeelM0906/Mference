@@ -1,22 +1,19 @@
-import AppKit
 import MferenceDesign
 import SwiftUI
 
 /// A tool's question in the composer's place (board 5): no modal, where the
 /// person is already looking. Return allows once; "Allow for this chat"
-/// needs its own click; Escape declines. Return and Escape arm only after
-/// `ApprovalGate.keyArmDelay`, so a key meant for the field this card
-/// replaced answers nothing, and their key repeats are swallowed, so a key
-/// held across two cards answers only the first.
+/// needs its own click; Escape declines. The card handles those keys itself
+/// while it has focus, never as window-wide shortcuts, so Return or Escape
+/// typed in another control answers nothing. They arm only after
+/// `ApprovalGate.keyArmDelay`, and key repeats never answer, so a key held
+/// across two cards answers only the first.
 struct ComposerApprovalCard: View {
     let request: ToolApprovalRequest
     let onAnswer: (ApprovalDecision) -> Void
     @State private var gate = ApprovalGate()
     @State private var keysArmed = false
-    @State private var repeatMonitor: Any?
-
-    /// Return, keypad Enter and Escape.
-    private static let answerKeyCodes: Set<UInt16> = [36, 76, 53]
+    @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
@@ -48,7 +45,6 @@ struct ComposerApprovalCard: View {
                     }
                 }
                 .buttonStyle(.mfSecondary)
-                .keyboardShortcut(keysArmed ? .cancelAction : nil)
                 .accessibilityLabel("Decline")
                 .accessibilityHint("Escape. The model is told you declined")
                 Spacer(minLength: MFSpacing.s)
@@ -64,7 +60,6 @@ struct ComposerApprovalCard: View {
                     }
                 }
                 .buttonStyle(.mfPrimary)
-                .keyboardShortcut(keysArmed ? .defaultAction : nil)
                 .accessibilityLabel("Allow once")
                 .accessibilityHint("Return")
             }
@@ -81,15 +76,16 @@ struct ComposerApprovalCard: View {
             try? await Task.sleep(for: .seconds(ApprovalGate.keyArmDelay))
             keysArmed = ApprovalGate.keysArmed(shownAt: shownAt, now: ProcessInfo.processInfo.systemUptime)
         }
-        .onAppear {
-            repeatMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                guard Self.answerKeyCodes.contains(event.keyCode) else { return event }
-                return ApprovalGate.passesKey(isRepeat: event.isARepeat, armed: true) ? event : nil
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focused)
+        .onAppear { focused = true }
+        .onKeyPress(keys: [.return, .escape], phases: [.down, .repeat]) { press in
+            let key: ApprovalGate.Key = press.key == .escape ? .escape : .returnKey
+            if let decision = ApprovalGate.keyAnswer(key, isRepeat: press.phase == .repeat, armed: keysArmed) {
+                answer(decision)
             }
-        }
-        .onDisappear {
-            if let repeatMonitor { NSEvent.removeMonitor(repeatMonitor) }
-            repeatMonitor = nil
+            return .handled
         }
     }
 
@@ -159,9 +155,11 @@ struct ComposerQueueList: View {
             }
             .buttonStyle(QueueButtonStyle(kind: .quiet))
             .accessibilityHint("Moves it back into the message box")
-            Button("Steer now") { queue.steerNow(message.id) }
-                .buttonStyle(QueueButtonStyle(kind: .accent))
-                .accessibilityHint("Sends it into the running answer at its next step")
+            if ComposerLayout.queueActions(isAnswering: queue.isAnswering).contains(.steerNow) {
+                Button("Steer now") { queue.steerNow(message.id) }
+                    .buttonStyle(QueueButtonStyle(kind: .accent))
+                    .accessibilityHint("Sends it into the running answer at its next step")
+            }
             Button {
                 queue.remove(message.id)
             } label: {

@@ -44,11 +44,19 @@ enum ComposerLayout {
     /// after Stop.
     static func showsQueue(queuedCount: Int) -> Bool { queuedCount > 0 }
 
-    /// The model seat closes while an answer runs: switching would unload
-    /// the model mid-answer. Permission can still be narrowed.
+    /// The seat menus close while an answer runs: the busy row has no
+    /// seats (board 5), switching models would unload the model mid-answer,
+    /// and an open menu must not take keys meant for an approval.
     static func visibleMenu(_ menu: ComposerMenu?, isAnswering: Bool) -> ComposerMenu? {
-        if isAnswering, case .model = menu { return nil }
-        return menu
+        isAnswering ? nil : menu
+    }
+
+    enum QueueAction: Equatable { case edit, steerNow, remove }
+
+    /// A queued message's buttons: Steer now only while an answer runs to
+    /// steer; after Stop, Edit and Remove stay.
+    static func queueActions(isAnswering: Bool) -> [QueueAction] {
+        isAnswering ? [.edit, .steerNow, .remove] : [.edit, .remove]
     }
 
     /// The field takes focus back once no menu or question covers it, so
@@ -116,6 +124,8 @@ struct HarnessComposer: View {
         }
         .onChange(of: models.queue.isAnswering) { _, answering in
             menu = ComposerLayout.visibleMenu(menu, isAnswering: answering)
+            // An Escape from the last answer never counts toward stopping this one.
+            keys = BusyComposerKeys()
         }
     }
 
@@ -143,6 +153,8 @@ struct HarnessComposer: View {
                     return .handled
                 }
                 .onKeyPress(.escape) {
+                    // Idle with no menu open, Escape is not the composer's.
+                    guard models.queue.isAnswering || menu != nil else { return .ignored }
                     submit(.escape)
                     return .handled
                 }
@@ -188,7 +200,10 @@ struct HarnessComposer: View {
             ModelSeatButton(model: models.seat, isOpen: isModelOpen) {
                 menu = isModelOpen ? nil : .model(.root)
             }
-            Button(action: onSend) {
+            Button {
+                menu = nil
+                onSend()
+            } label: {
                 Image(systemName: "arrow.up")
                     .font(MFFont.bodyEmphasis)
                     .foregroundStyle(MFColor.onInk)

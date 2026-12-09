@@ -384,11 +384,20 @@ import Testing
         #expect(ContextPanel.barWidths(unknown, width: 100) == [0, 0, 0, 0])
     }
 
-    @Test func aHeldKeyNeverReachesTheNextCard() {
-        // Key repeats of Return or Escape are swallowed while a card shows.
-        #expect(!ApprovalGate.passesKey(isRepeat: true, armed: true))
-        #expect(!ApprovalGate.passesKey(isRepeat: false, armed: false))
-        #expect(ApprovalGate.passesKey(isRepeat: false, armed: true))
+    @Test func onlyAFreshKeyOnAnArmedCardAnswers() {
+        // The card handles these keys itself, only while it has focus.
+        #expect(ApprovalGate.keyAnswer(.returnKey, isRepeat: false, armed: true) == .allowOnce)
+        #expect(ApprovalGate.keyAnswer(.escape, isRepeat: false, armed: true) == .decline)
+        // Held since the last card: repeats answer nothing.
+        #expect(ApprovalGate.keyAnswer(.returnKey, isRepeat: true, armed: true) == nil)
+        #expect(ApprovalGate.keyAnswer(.escape, isRepeat: true, armed: true) == nil)
+        // Typed for the field the card replaced: not armed yet.
+        #expect(ApprovalGate.keyAnswer(.returnKey, isRepeat: false, armed: false) == nil)
+    }
+
+    @Test func steerNowOnlyWhileAnAnswerRuns() {
+        #expect(ComposerLayout.queueActions(isAnswering: true) == [.edit, .steerNow, .remove])
+        #expect(ComposerLayout.queueActions(isAnswering: false) == [.edit, .remove])
     }
 
     @Test func queuedMessagesStayVisibleAfterStop() {
@@ -396,11 +405,12 @@ import Testing
         #expect(!ComposerLayout.showsQueue(queuedCount: 0))
     }
 
-    @Test func theModelSeatClosesWhileAnAnswerRuns() {
+    @Test func theSeatMenusCloseWhileAnAnswerRuns() {
+        // The busy row has no seats (board 5), and a menu left open must not
+        // take Return or Escape meant for an approval.
         #expect(ComposerLayout.visibleMenu(.model(.models), isAnswering: true) == nil)
+        #expect(ComposerLayout.visibleMenu(.permission(confirming: false), isAnswering: true) == nil)
         #expect(ComposerLayout.visibleMenu(.model(.models), isAnswering: false) == .model(.models))
-        // Narrowing permission mid-answer stays possible.
-        #expect(ComposerLayout.visibleMenu(.permission(confirming: false), isAnswering: true) == .permission(confirming: false))
     }
 
     @Test func theFieldTakesFocusBackWhenNothingCoversIt() {

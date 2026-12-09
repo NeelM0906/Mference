@@ -561,10 +561,15 @@ public struct ApprovalGate: Equatable, Sendable {
         now - shownAt >= keyArmDelay
     }
 
-    /// A Return or Escape reaches the card only as a fresh press once armed:
-    /// a key held since the last card repeats, and repeats never answer.
-    public static func passesKey(isRepeat: Bool, armed: Bool) -> Bool {
-        armed && !isRepeat
+    /// The keys the card answers to, only while it has focus.
+    public enum Key: Sendable { case returnKey, escape }
+
+    /// Return allows once and Escape declines, but only as a fresh press on
+    /// an armed card: a key held since the last card repeats, and repeats
+    /// never answer.
+    public static func keyAnswer(_ key: Key, isRepeat: Bool, armed: Bool) -> ApprovalDecision? {
+        guard armed, !isRepeat else { return nil }
+        return key == .returnKey ? .allowOnce : .decline
     }
 }
 

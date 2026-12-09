@@ -122,9 +122,11 @@ struct ToolsSettingsSection: View {
                             set: { mode in
                                 switch PermissionSeatPick.resolve(mode, current: tools.defaultPermissionMode,
                                                                   confirmedBefore: false) {
-                                case .nothing: break
+                                case .nothing: confirmingDefault = nil
                                 case .confirm(let target): confirmingDefault = target
-                                case .apply(let target): tools.defaultPermissionMode = target
+                                case .apply(let target):
+                                    tools.defaultPermissionMode = target
+                                    confirmingDefault = nil
                                 }
                             })) {
                             ForEach(ComposerPermissionMode.allCases) { mode in
