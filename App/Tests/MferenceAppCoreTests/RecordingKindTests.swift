@@ -412,6 +412,176 @@ import Testing
         #expect(RecordingKindDetector.detect(lecture).kind == .lecture)
     }
 
+    /// Lines timed by how long each takes to say (words), so turns land
+    /// unevenly through the recording as they do in real speech.
+    static func spokenAtLength(_ lines: [String], duration: TimeInterval) -> [TranscriptSegment] {
+        let words = lines.map { Double($0.split(separator: " ").count) + 2 }
+        let total = words.reduce(0, +)
+        var start: TimeInterval = 0
+        return zip(lines, words).map { line, count in
+            let length = duration * count / total
+            defer { start += length }
+            return TranscriptSegment(track: .file, start: start, end: start + length * 0.95,
+                                     speakerID: SpeakerInfo.othersID, text: line, isFinal: true)
+        }
+    }
+
+    /// A 30-minute release meeting the speaker pass heard as one voice, as
+    /// speech recognition writes it: fillers, replies run into longer turns,
+    /// questions often without a question mark, names said without a comma.
+    static var oneVoiceReleaseMeeting: [TranscriptSegment] {
+        spokenAtLength([
+            "Okay um so I think we can start, uh, the agenda is the release, the bug list and then, you know, hiring.",
+            "Tomas, can you give us the, uh, the status on the release branch.",
+            "Yeah so, um, the branch is cut, we're still seeing the crash on older phones, mm, about one in fifty launches I think.",
+            "Right right. And did you, uh, did you get the logs from support.",
+            "Some of them yeah, Ifeoma sent a batch yesterday, I haven't gone through all of it.",
+            "Okay. Ifeoma do you think it's the same crash as last month or is it, like, a new one.",
+            "Um honestly I think it's new, the stack is different, mm, it's in the image cache this time.",
+            "Okay so that's, yeah, that's a blocker then. Who can, uh, who can own that.",
+            "I can take it, I'll pair with Kenji on it if he's free.",
+            "Yeah yeah I'm free after Wednesday, mm.",
+            "Great. So action item, Tomas and Kenji on the image cache crash, and, um, we'll check in on it by Friday.",
+            "Mm. Uh, sorry, one thing, the, the translations aren't in yet either.",
+            "Oh right, Rhea you said the vendor was late again?",
+            "They were, yeah, they promised Tuesday and then nothing, I chased them this morning.",
+            "Okay. Um. Can you, like, give them a hard date, because we can't ship half translated.",
+            "Sure, I'll tell them Thursday or we ship English only for those two languages.",
+            "Mm-hm. Yeah that's fair.",
+            "Okay, um, bug list. So there's, uh, forty one open, I went through them last night, most are small.",
+            "Forty one, wow, okay.",
+            "Yeah but like, thirty of them are cosmetic, you know, spacing and stuff.",
+            "Kenji how many of those are yours, roughly.",
+            "Uh, maybe ten? I can, um, I can do the spacing ones in a day probably.",
+            "Okay good, let's, uh, put the cosmetic ones after the release then, unless they're on the first screen.",
+            "Yeah, mm, the first screen ones should go in.",
+            "So, uh, Rhea do you have a view on the onboarding one, the, the one where the button is hidden.",
+            "I do, I think that one's actually serious, people can't get past it on the small phones.",
+            "Okay, then that one's in. Um, Ifeoma can you add it to the release list.",
+            "Done, yeah, it's on there.",
+            "Mm. Okay. Hiring. Uh, we have two candidates for the support role, I talked to both.",
+            "And, um, what did you think, like, is either of them good.",
+            "The second one, I think, she's done support for a similar app, she was, uh, really calm with the scenario.",
+            "Okay. Can we get her in for the, uh, the team interview next week.",
+            "Yeah I'll set it up, Tomas you're in that one right.",
+            "Yep, I'm in, just not Monday.",
+            "Okay, so not Monday. Um. Anything else, any other business.",
+            "Uh, just, the offsite, are we still, you know, doing it in March.",
+            "I think so, yeah, I'll confirm at the next meeting, I need to check the budget first.",
+            "Okay, mm, okay. So, uh, recap, crash to Tomas and Kenji, translations Rhea by Thursday, cosmetic bugs after release, interview next week.",
+            "Sounds good.",
+            "Great, thanks everyone, um, I'll send the minutes round this afternoon.",
+        ], duration: 30 * 60)
+    }
+
+    /// A 24-minute volunteer rota call heard as one voice: people addressed
+    /// by name and asked things all through it, but few meeting words.
+    static var oneVoiceRotaCall: [TranscriptSegment] {
+        spokenAtLength([
+            "Hi everyone, um, thanks for dialing in, I know it's late.",
+            "So, uh, the main thing is the Saturday shifts at the food bank, we're short again.",
+            "Marisol you did the last two Saturdays, right, are you okay to do another.",
+            "I can do the morning, um, not the afternoon, my daughter has a match.",
+            "Okay that's fine, mm, morning is the busy one anyway.",
+            "Dev could you take the afternoon, or is that, uh, is that too much with the van.",
+            "I could, yeah, if someone else drives the van back, I don't like parking it at night.",
+            "Hm. Okay. Who else has a licence for the van, does anyone know.",
+            "Bea does I think, Bea are you still on the call.",
+            "Yeah sorry, I'm here, I was on mute, um, yes I can drive it back.",
+            "Oh great, thank you, that, that sorts the afternoon then.",
+            "Mm, wait, the, the cold store, did you get the key back from the church.",
+            "Not yet, uh, Marisol you said the vicar had it.",
+            "He did, I'll, I'll pop round tomorrow, he's always in in the morning.",
+            "Okay, lovely. Um, the other thing, the school drive, how did that go, Dev.",
+            "Really well actually, like, way more tins than last year, we filled the van twice.",
+            "Wow, okay, that's, yeah, that's brilliant, mm.",
+            "The only thing, um, a lot of it is close to the date, so we need to, you know, move it quickly.",
+            "Right, so could you, uh, could you put the near ones at the front of the shelves this week.",
+            "Yeah, yeah, I'll do it on Thursday when I'm in.",
+            "Okay. Bea do you think we need more bags, or, uh, are we okay for a month.",
+            "We're okay for maybe two weeks, I'll ask the supermarket again, they gave us loads last time.",
+            "Mm, okay, thanks. Um, anything else from anyone.",
+            "Just, uh, thank you for doing the rota, honestly it's so much easier when you send it round.",
+            "Aw, thanks. Okay, um, I'll update it tonight and, yeah, see you all Saturday.",
+        ], duration: 24 * 60)
+    }
+
+    /// Speech recognition merges a meeting's voices and writes its turns
+    /// unevenly: people addressed by name, asked things ("can you", "do you
+    /// think") all through it, and meeting words still read as a meeting.
+    @Test func aLongMeetingHeardAsOneUnevenVoiceIsAMeeting() {
+        for (name, meeting) in [("release", Self.oneVoiceReleaseMeeting), ("rota", Self.oneVoiceRotaCall)] {
+            let duration = meeting.map(\.end).max()! - meeting.map(\.start).min()!
+            // The back-and-forth cues alone miss it, as on real meeting speech.
+            #expect(!RecordingKindDetector.isConversation(meeting, duration: duration), "\(name)")
+            #expect(RecordingKindDetector.detect(meeting)
+                == RecordingKindDetection(kind: .meeting, reason: "Several people heard"), "\(name)")
+        }
+    }
+
+    /// Who is addressed: a name before "you", "can you", "how many" and the
+    /// like, after "thanks" or "hi", or at the end of a question. Words
+    /// that start a sentence ("Okay", "So", "Can") are not names.
+    @Test func peopleAddressedByNameAreCounted() {
+        let lines = ["Tomas, can you give us the status.", "Ifeoma do you think it's new.",
+                     "Okay you said Friday.", "So how many are left.", "Can you send it, Rhea?",
+                     "Thanks Kenji.", "Darwin wrote about finches.", "Imagine you are on the island."]
+        let segments = Self.transcript(lines, speakers: [SpeakerInfo.othersID], duration: 8 * 60)
+        #expect(RecordingKindDetector.addressedPeople(segments) == ["Ifeoma", "Kenji", "Rhea", "Tomas"])
+    }
+
+    /// A long talk that names many people, says "you" to the audience, and
+    /// takes questions by name only at the end is still a talk.
+    @Test func aLongTalkNamingPeopleIsATalk() {
+        let body = [
+            "Tonight I want to tell you how the first vaccine was, um, actually tested.",
+            "Jenner had heard that milkmaids who caught cowpox didn't get smallpox.",
+            "Now you might think that was common knowledge, and in a way it was.",
+            "But nobody had, uh, tested it on purpose, and that's the step that matters.",
+            "In 1796 he took material from a cowpox sore on a milkmaid's hand.",
+            "He scratched it into the arm of a boy, the gardener's son.",
+            "Have you ever wondered how anyone agreed to that, I certainly have.",
+            "Weeks later Jenner exposed the boy to smallpox, and, mm, nothing happened.",
+            "Pasteur picked the idea up almost a century later and gave it the name we use.",
+            "He worked with weakened germs, chicken cholera first, then rabies.",
+            "What do you think people made of a man injecting a disease on purpose.",
+            "They were, um, horrified, and some of them were right to be cautious.",
+            "The early methods were dangerous, and, you know, some patients died.",
+            "It took careful trials, and many more names than I can mention, to make it safe.",
+            "So when you roll up your sleeve, that's two centuries of slow, careful work.",
+        ] + Array(repeating: "Each step built on someone else's notebooks, and, uh, their mistakes.", count: 10)
+        let questions = [
+            "Okay, um, I think we have time for questions. Yes, Daniel?",
+            "Did Jenner know why it worked?",
+            "No, nobody knew about the immune system then, he just saw that it did.",
+            "Thanks Priya, you had one.",
+            "Can you say more about the boy, what happened to him?",
+            "He lived a long life, as far as we know. Thank you all for coming.",
+        ]
+        let talk = Self.transcript(body, speakers: [SpeakerInfo.othersID], duration: 30 * 60)
+            + Self.transcript(questions, speakers: [SpeakerInfo.othersID], duration: 6 * 60).map {
+                TranscriptSegment(track: $0.track, start: $0.start + 30 * 60, end: $0.end + 30 * 60,
+                                  speakerID: $0.speakerID, text: $0.text, isFinal: true)
+            }
+        #expect(RecordingKindDetector.detect(talk).kind == .talk)
+    }
+
+    /// A lecturer who calls on students by name and checks they follow,
+    /// all through a class, is still lecturing.
+    @Test func aLecturerCallingOnStudentsIsALecture() {
+        var lines: [String] = []
+        let names = ["Maria", "Sam", "Joel", "Aisha"]
+        for (index, name) in names.enumerated() {
+            lines += ["In this course we keep coming back to the equation for, um, momentum, part \(index + 1).",
+                      "\(name), can you tell me what happens when the mass doubles.",
+                      "It doubles too, yeah, good, and that will be on the exam.",
+                      "Can you all see the board at the back, okay.",
+                      "So, uh, the homework is the problems at the end of the chapter, by Friday."]
+        }
+        let lecture = Self.transcript(lines, speakers: [SpeakerInfo.othersID], duration: 40 * 60)
+        #expect(RecordingKindDetector.detect(lecture).kind == .lecture)
+    }
+
     /// "For example", "assignment" and "definition" are everyday words: on
     /// their own they do not make a talk a lecture.
     @Test func everydayTeachingWordsAloneDoNotMakeALecture() {
