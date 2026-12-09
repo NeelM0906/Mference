@@ -1109,6 +1109,22 @@ public final class ChatViewModel {
         return registry.makeAnswer(for: request)
     }
 
+    /// Every tool a chat can have, for Settings > Tools: Web, Files and
+    /// each registered plugin, whatever any chat's Web and Files chips say.
+    /// Read-only: answers build their own registry with the chat's chips.
+    /// Web is listed only while its spec loads (it ships in the app).
+    public func settingsRegistry() -> ToolRegistry {
+        let registry = ToolRegistry()
+        if let spec = try? WebAnswersSpec.load() {
+            _ = try? registry.register(ToolboxPlugin.web(spec: spec) { [weak self] _ in
+                self?.tools?.makeToolbox(webEnabled: true)
+            })
+        }
+        _ = try? registry.register(ToolboxPlugin.files { [weak self] _ in self?.files?.makeFilesToolbox() })
+        for plugin in plugins { _ = try? registry.register(plugin) }
+        return registry
+    }
+
     /// Web's or Files' toolbox for one answer as a plugin, with the tools it
     /// lists: Web's leave the Mac and need the Web chip, Files' read.
     private static func plugin(_ toolbox: any ChatToolbox, web: Bool) -> ToolboxPlugin {

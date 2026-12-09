@@ -182,6 +182,22 @@ import Testing
         #expect(!result.content.contains("declined"))
     }
 
+    // MARK: Settings > Tools
+
+    @Test func theSettingsRegistryListsEveryPluginWhateverTheChips() throws {
+        let (chat, _) = try Self.viewModel(ScriptedEngineService(replies: []), tools: StubToolbox(),
+                                           plugins: [NotesPlugin(log: NotesLog())])
+        #expect(!chat.webEnabled && !chat.filesEnabled)
+
+        let registry = chat.settingsRegistry()
+        #expect(registry.plugins.map(\.id) == ["web", "files", "notes"])
+        let names = Set(registry.plugins.flatMap(\.tools).map(\.name))
+        #expect(names.isSuperset(of: ["web_search", "open_page", "search_files", "create_note"]))
+        // The Web plugin needs the Web chip in an answer, Files the Files chip.
+        #expect(registry.plugins.first { $0.id == "web" }?.chip == .web)
+        #expect(registry.plugins.first { $0.id == "files" }?.chip == .files)
+    }
+
     // MARK: Thinking per chat
 
     @Test func theChatsThinkingChoiceReachesEachRequestAndIsLogged() async throws {
