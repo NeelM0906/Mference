@@ -52,16 +52,22 @@ public struct TranscribeFilesSheet: View {
     /// Nil where the file queue is not wired yet: the drop zone says so.
     let queue: (any FileQueueModel)?
     let preferences: SpeechPreferences
+    /// The speaker-labels download (Settings' own model); nil where not
+    /// wired, and the switch then shows the remembered choice.
+    let speakerLabels: SpeechSettingsModel?
     let onOpenNote: (UUID) -> Void
     let onClose: () -> Void
     @State private var choosesFiles = false
+    @State private var confirmsLabelsDownload = false
     @State private var isTargeted = false
     @Environment(\.mfRendersStatically) private var rendersStatically
 
     public init(queue: (any FileQueueModel)?, preferences: SpeechPreferences,
+                speakerLabels: SpeechSettingsModel? = nil,
                 onOpenNote: @escaping (UUID) -> Void, onClose: @escaping () -> Void) {
         self.queue = queue
         self.preferences = preferences
+        self.speakerLabels = speakerLabels
         self.onOpenNote = onOpenNote
         self.onClose = onClose
     }
@@ -133,6 +139,41 @@ public struct TranscribeFilesSheet: View {
         }
     }
 
+    /// Whether the Speaker labels switch shows on: the remembered choice,
+    /// once their download is installed (`state` nil: not wired).
+    static func speakerLabelsOn(preference: Bool, state: SpeechModelState?) -> Bool {
+        preference && (state?.isReady ?? true)
+    }
+
+    /// The line under the options while speaker labels can't run yet;
+    /// `failure` is Settings' failure line for the download.
+    static func speakerLabelsLine(_ state: SpeechModelState, bytes: Int64, offline: Bool,
+                                  failure: String? = nil) -> String? {
+        let size = bytes > 0 ? "\(VoiceFormat.size(bytes)) " : ""
+        var line: String
+        switch state {
+        case .ready: return nil
+        case .notInstalled:
+            if let failure {
+                line = failure + " Files added now are transcribed without speaker labels."
+                break
+            }
+            line = "Speaker labels need a one-time \(size)download. Files added before then are transcribed without them."
+        case .failed(let error):
+            line = error.message + " Files added now are transcribed without speaker labels."
+        case .downloading(let progress):
+            return "Downloading speaker labels · \(SpeechSetupCard.percent(progress)). "
+                + "Files added before it finishes are transcribed without them."
+        case .paused(let progress):
+            line = "Speaker labels download paused at \(SpeechSetupCard.percent(progress)). "
+                + "Files added now are transcribed without them."
+        case .preparing:
+            return "Preparing speaker labels. Files added before they're ready are transcribed without them."
+        }
+        if offline { line += " " + SpeechError.offline.message }
+        return line
+    }
+
     /// Queues the accepted files; false when none qualifies or no queue is wired.
     @discardableResult
     private func add(_ urls: [URL]) -> Bool {
@@ -181,29 +222,75 @@ public struct TranscribeFilesSheet: View {
 
     private var options: some View {
         @Bindable var preferences = preferences
-        return HStack(spacing: MFSpacing.l) {
-            Text("Language")
-                .font(MFFont.callout)
-                .foregroundStyle(MFColor.secondary)
-            VoiceMenuField(SpeechSettingsView.languageName(preferences.language), accessibilityLabel: "Language") {
-                Button("Automatic") { preferences.language = .automatic }
-                Divider()
-                ForEach(VoiceFormat.languages, id: \.code) { language in
-                    Button(language.name) { preferences.language = .fixed(language.code) }
+        return VStack(alignment: .leading, spacing: MFSpacing.m) {
+            HStack(spacing: MFSpacing.l) {
+                Text("Language")
+                    .font(MFFont.callout)
+                    .foregroundStyle(MFColor.secondary)
+                VoiceMenuField(SpeechSettingsView.languageName(preferences.language), accessibilityLabel: "Language") {
+                    Button("Automatic") { preferences.language = .automatic }
+                    Divider()
+                    ForEach(VoiceFormat.languages, id: \.code) { language in
+                        Button(language.name) { preferences.language = .fixed(language.code) }
+                    }
+                }
+                HStack(spacing: MFSpacing.s) {
+                    Toggle("Speaker labels", isOn: Binding(
+                        get: { Self.speakerLabelsOn(preference: preferences.fileSpeakerLabels,
+                                                    state: speakerLabels?.speakerLabelsState) },
+                        set: { preferences.fileSpeakerLabels = $0 }))
+                        .toggleStyle(.mf)
+                        .disabled(!(speakerLabels?.speakerLabelsState.isReady ?? true))
+                    Text("Speaker labels").accessibilityHidden(true)
+                }
+                HStack(spacing: MFSpacing.s) {
+                    Toggle("Write a summary", isOn: $preferences.fileSummary).toggleStyle(.mf)
+                    Text("Write a summary").accessibilityHidden(true)
+                }
+                Spacer()
+            }
+            .font(MFFont.callout)
+            .foregroundStyle(MFColor.ink)
+            speakerLabelsOffer
+        }
+    }
+
+    /// Why Speaker labels is off, and the download that turns it on
+    /// (Settings › Speech's own, with its approval).
+    @ViewBuilder
+    private var speakerLabelsOffer: some View {
+        if let model = speakerLabels,
+           let line = Self.speakerLabelsLine(model.speakerLabelsState, bytes: model.speakerLabelsBytes,
+                                             offline: model.setup.offline,
+                                             failure: model.speakerLabelsFailure) {
+            HStack(alignment: .firstTextBaseline, spacing: MFSpacing.m) {
+                Text(line)
+                    .font(MFFont.preview)
+                    .foregroundStyle(MFColor.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                switch model.speakerLabelsState {
+                case .notInstalled, .failed:
+                    Button(model.speakerLabelsFailure == nil ? "Download" : "Try again") { confirmsLabelsDownload = true }
+                        .buttonStyle(.mfSecondary)
+                        .disabled(model.setup.offline || !model.speechState.isReady)
+                        .accessibilityLabel("Download speaker labels")
+                case .paused:
+                    Button("Resume") { model.downloadSpeakerLabels() }
+                        .buttonStyle(.mfSecondary)
+                        .disabled(model.setup.offline)
+                        .accessibilityLabel("Resume the speaker labels download")
+                case .downloading, .preparing, .ready:
+                    EmptyView()
                 }
             }
-            HStack(spacing: MFSpacing.s) {
-                Toggle("Speaker labels", isOn: $preferences.fileSpeakerLabels).toggleStyle(.mf)
-                Text("Speaker labels").accessibilityHidden(true)
+            .confirmationDialog("Download speaker labels?", isPresented: $confirmsLabelsDownload) {
+                Button("Download") { model.downloadSpeakerLabels() }
+                Button("Not now", role: .cancel) {}
+            } message: {
+                Text(SpeechSettingsView.speakerLabelsApproval(bytes: model.speakerLabelsBytes))
             }
-            HStack(spacing: MFSpacing.s) {
-                Toggle("Write a summary", isOn: $preferences.fileSummary).toggleStyle(.mf)
-                Text("Write a summary").accessibilityHidden(true)
-            }
-            Spacer()
         }
-        .font(MFFont.callout)
-        .foregroundStyle(MFColor.ink)
     }
 }
 

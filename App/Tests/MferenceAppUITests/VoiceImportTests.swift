@@ -121,6 +121,56 @@ final class FakeFileQueue: FileQueueModel {
             }, name: "notes-06-import", colorScheme: colorScheme)
     }
 
+    /// Speaker labels without their download: the switch shows off and the
+    /// sheet says why, offering the download; once installed it is on again
+    /// (the remembered choice never changes).
+    @Test func speakerLabelsSwitchFollowsTheirDownload() {
+        #expect(!TranscribeFilesSheet.speakerLabelsOn(preference: true, state: .notInstalled))
+        #expect(!TranscribeFilesSheet.speakerLabelsOn(preference: true, state: .downloading(progress: 0.5)))
+        #expect(TranscribeFilesSheet.speakerLabelsOn(preference: true, state: .ready))
+        #expect(!TranscribeFilesSheet.speakerLabelsOn(preference: false, state: .ready))
+        #expect(TranscribeFilesSheet.speakerLabelsOn(preference: true, state: nil), "not wired: as before")
+
+        let missing = TranscribeFilesSheet.speakerLabelsLine(.notInstalled, bytes: 67_000_000, offline: false)
+        #expect(missing == "Speaker labels need a one-time 67 MB download. Files added before then are transcribed without them.")
+        #expect(TranscribeFilesSheet.speakerLabelsLine(.downloading(progress: 0.4), bytes: 67_000_000, offline: false)
+                == "Downloading speaker labels · 40%. Files added before it finishes are transcribed without them.")
+        #expect(TranscribeFilesSheet.speakerLabelsLine(.paused(progress: 0.4), bytes: 67_000_000, offline: false)?
+            .hasPrefix("Speaker labels download paused at 40%.") == true)
+        #expect(TranscribeFilesSheet.speakerLabelsLine(.notInstalled, bytes: 67_000_000, offline: true)?
+            .hasSuffix(SpeechError.offline.message) == true)
+        #expect(TranscribeFilesSheet.speakerLabelsLine(.ready, bytes: 67_000_000, offline: false) == nil)
+        // A download that failed without a failed state (the row says "Try
+        // again") gives its reason, as Settings does.
+        #expect(TranscribeFilesSheet.speakerLabelsLine(.notInstalled, bytes: 67_000_000, offline: false,
+                                                       failure: "Not enough disk space.")
+                == "Not enough disk space. Files added now are transcribed without speaker labels.")
+    }
+
+    /// The sheet's download is Settings' own (one installer, one flow).
+    @Test func sheetDownloadsSpeakerLabelsThroughSettings() async {
+        let speech = FakeSpeechService(status: SpeechStatus(speech: .ready, speakerLabels: .notInstalled))
+        let voice = voice(speech)
+        voice.setup.start()
+        defer { voice.setup.stop() }
+        voice.settings.downloadSpeakerLabels()
+        await voice.settings.waitForSpeakerLabels()
+        #expect(speech.calls.contains { if case .install(.speakerLabels) = $0 { true } else { false } })
+        await waitUntil("speaker labels ready") { voice.settings.speakerLabelsState.isReady }
+        #expect(TranscribeFilesSheet.speakerLabelsOn(preference: voice.preferences.fileSpeakerLabels,
+                                                     state: voice.settings.speakerLabelsState))
+    }
+
+    @Test(arguments: [SpeechModelState.notInstalled, .downloading(progress: 0.4)])
+    func importSheetWithoutSpeakerLabels(state: SpeechModelState) throws {
+        let speech = FakeSpeechService(status: SpeechStatus(speech: .ready, speakerLabels: state))
+        let voice = voice(speech)
+        try Snapshot.render(TranscribeFilesSheet(queue: FakeFileQueue(), preferences: voice.preferences,
+                                                 speakerLabels: voice.settings, onOpenNote: { _ in }, onClose: {}),
+                            name: "notes-06-import-no-labels-\(state == .notInstalled ? "missing" : "downloading")",
+                            framing: .fill)
+    }
+
     @Test func importSheetUnwired() throws {
         try Snapshot.render(TranscribeFilesSheet(queue: nil, preferences: SpeechPreferences(store: InMemorySettingsStore()),
                                                  onOpenNote: { _ in }, onClose: {}),

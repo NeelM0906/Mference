@@ -565,9 +565,14 @@ public enum MeetingCopy {
 
     public static let micOnly = "Call audio was off, so only your microphone was recorded."
 
+    /// A file imported with Speaker labels on while their download was
+    /// missing or unfinished: it is transcribed without them.
+    public static let fileWithoutSpeakerLabels = "Transcribed without speaker labels, which weren't downloaded yet. "
+        + "To tell speakers apart, download them in Settings › Speech and add the file again."
+
     /// A line this layer wrote into the note (not the person's own notes).
     public static func isMeetingLine(_ line: String) -> Bool {
-        line == micOnly || line.hasPrefix("Recording ended unexpectedly at ")
+        line == micOnly || line == fileWithoutSpeakerLabels || line.hasPrefix("Recording ended unexpectedly at ")
             || (line.hasPrefix("Call audio stopped at ") && line.hasSuffix("recorded after that."))
     }
 
