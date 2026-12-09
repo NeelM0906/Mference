@@ -491,6 +491,19 @@ import Testing
         #expect(h.todos.added.count == 1)
     }
 
+    /// The due text the recording named stays with the to-do, in its
+    /// title (a to-do's due is a date; "Friday" or "before the beta" is not).
+    @Test func aToDoKeepsItsDueText() async throws {
+        let reply = #"{"whatHappened": "Launch prep.", "decisions": [], "actionItems": [{"text": "Send the deck", "owner": "Sam", "due": "Friday"}, {"text": "Book the room", "owner": "Sam", "due": null}]}"#
+        let h = try harness(replies: [.init(content: reply)])
+        let id = try meeting(h)
+        h.summaries.summarize(id)
+        await h.summaries.waitUntilIdle()
+        #expect(h.summaries.addActionItemsToTodos(for: id) == 2)
+        #expect(h.todos.added.map(\.title) == ["Send the deck (due Friday)", "Book the room"])
+        #expect(h.todos.added.allSatisfy { $0.due == nil })
+    }
+
     @Test func noActionItemsAddNothing() async throws {
         let h = try harness()
         let id = try meeting(h)

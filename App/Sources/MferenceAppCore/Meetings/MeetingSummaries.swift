@@ -381,7 +381,7 @@ public final class MeetingSummaries {
         let label = note.title.isEmpty ? "Meeting" : note.title
         let created = now()
         for row in rows {
-            todos.addTodo(TodoItem(title: row.item.text,
+            todos.addTodo(TodoItem(title: Self.todoTitle(row.item),
                                    source: ItemSource(kind: .meeting, label: label,
                                                       reference: "note:\(noteID.uuidString):\(row.item.text)"),
                                    createdAt: created))
@@ -389,6 +389,16 @@ public final class MeetingSummaries {
         record.todosAddedAt = created
         try? context.save()
         return rows.count
+    }
+
+    /// A to-do's title: the action item, with the due text the recording
+    /// named ("Send the deck (due Friday)"). A to-do's due is a date, and
+    /// "Friday" or "before the beta" is not one, so it stays in words.
+    static func todoTitle(_ item: MeetingActionItem) -> String {
+        guard let due = item.due?.trimmingCharacters(in: .whitespacesAndNewlines), !due.isEmpty else {
+            return item.text
+        }
+        return "\(item.text) (due \(due))"
     }
 
     private func fetchNote(_ id: UUID) -> Note? {
