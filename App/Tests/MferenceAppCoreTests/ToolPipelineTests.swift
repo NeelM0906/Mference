@@ -42,8 +42,14 @@ final class EventLog: Sendable {
             case .permissionAnswered: "answered"
             case .permissionCancelled: "cancelled"
             case .result: "result"
+            case .finishedLater: "late"
             }
         }
+    }
+
+    /// The true outcome of a call that was still running when the answer stopped.
+    var late: ToolCallResult? {
+        all.lazy.compactMap { if case .finishedLater(let result) = $0 { result } else { nil } }.first
     }
 }
 
@@ -517,7 +523,7 @@ final class EventLog: Sendable {
         #expect(ran.withLock { $0 } == 0)
     }
 
-    @Test func aStopLetsAChangeFinishUncancelled() async throws {
+    @Test func aStopReturnsAtOnceAndTheWriteGoesOnUncancelled() async throws {
         let started = Mutex(false)
         let release = Mutex(false)
         var plugin = Self.calendar
@@ -529,14 +535,35 @@ final class EventLog: Sendable {
             // A multi-step write checks between steps.
             return ToolOutcome(content: Task.isCancelled ? "half made" : "event and alarms created")
         }
+        let log = EventLog()
         let answer = try answer([plugin], mode: .allowChanges)
-        let task = Task { await ToolPipeline().run(toolCall("create_event", ["title": "x"]), in: answer) }
+        let task = Task {
+            await ToolPipeline(record: log.append).run(toolCall("create_event", ["title": "x"], id: "c1"), in: answer)
+        }
         await waitUntil("the write starts") { started.withLock { $0 } }
         task.cancel()
-        release.withLock { $0 = true }
+        // Stop returns while the write is still held up.
         let result = await task.value
+        #expect(result.status == .stillRunning)
+        #expect(result.outcome.content.contains("outcome is not known yet"))
+        #expect(!log.all.contains { if case .finishedLater = $0 { true } else { false } })
+        release.withLock { $0 = true }
+        await waitUntil("the true outcome arrives") { log.late != nil }
+        let late = try #require(log.late)
+        #expect(late.status == .ran)
+        #expect(late.call.id == "c1")
+        #expect(late.outcome.content == "event and alarms created", "the write was not cancelled")
+        #expect(ToolPipeline.lateNote(for: late).hasSuffix("What it returned:\nevent and alarms created"))
+    }
+
+    @Test func aWriteThatFinishesFirstIsReportedAsRun() async throws {
+        var plugin = Self.calendar
+        plugin.handler = { _ in ToolOutcome(content: "created") }
+        let log = EventLog()
+        let result = await ToolPipeline(record: log.append)
+            .run(toolCall("create_event", ["title": "x"]), in: try answer([plugin], mode: .allowChanges))
         #expect(result.status == .ran)
-        #expect(result.outcome.content == "event and alarms created")
+        #expect(!log.all.contains { if case .finishedLater = $0 { true } else { false } })
     }
 
     @Test func wideningMidAnswerApplies() async throws {
@@ -547,23 +574,23 @@ final class EventLog: Sendable {
         #expect(answer.request.mode == .readOnly, "the request keeps the values the answer started with")
     }
 
-    @Test func aStopWaitsForAChangeInProgress() async throws {
+    @Test func aStopNeverWaitsOnAHungWrite() async throws {
         let started = Mutex(false)
         var plugin = Self.calendar
         plugin.handler = { _ in
             started.withLock { $0 = true }
-            // A write that cannot be cut short.
-            await Task.detached { try? await Task.sleep(for: .milliseconds(300)) }.value
+            // A write that hangs (a consent sheet nobody answers).
+            await Task.detached { try? await Task.sleep(for: .seconds(30)) }.value
             return ToolOutcome(content: "created")
         }
-        let limits = ToolPipelineLimits(callTimeout: .milliseconds(20), cancelGrace: .milliseconds(20))
         let answer = try answer([plugin], mode: .allowChanges)
-        let task = Task { await ToolPipeline(limits: limits).run(toolCall("create_event", ["title": "x"]), in: answer) }
+        let task = Task { await ToolPipeline().run(toolCall("create_event", ["title": "x"]), in: answer) }
         await waitUntil("the write starts") { started.withLock { $0 } }
+        let stopped = ContinuousClock.now
         task.cancel()
         let result = await task.value
-        #expect(result.status == .ran, "the write finished: the row must not say it stopped")
-        #expect(result.outcome.content == "created", "the model hears what the write did")
+        #expect(result.status == .stillRunning)
+        #expect(ContinuousClock.now - stopped < .seconds(10), "Stop returns without waiting for the write")
     }
 
     @Test func stoppingDuringAQuestionIsNotADecline() async throws {

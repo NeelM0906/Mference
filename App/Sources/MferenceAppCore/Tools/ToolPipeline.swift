@@ -49,6 +49,10 @@ public enum ToolCallStatus: String, Sendable, Hashable, Codable {
     /// The answer was stopped (Stop, Answer now) before the call finished,
     /// or while its question was waiting.
     case cancelled
+    /// The answer was stopped while a change, send or delete was running.
+    /// The call is never cut off: it goes on, and its true outcome comes
+    /// later as `ToolPipelineEvent.finishedLater`.
+    case stillRunning
 }
 
 /// One finished call: what the model reads, and the whole text for the
@@ -88,6 +92,11 @@ public enum ToolPipelineEvent: Sendable, Hashable {
     /// The answer was stopped while the question waited; the person did not answer.
     case permissionCancelled(requestID: UUID)
     case result(ToolCallResult)
+    /// A call that was `.stillRunning` when the answer stopped has finished:
+    /// its true outcome, status `.ran`, same call id. The chat shows it on
+    /// the call's row and gives the model `ToolPipeline.lateNote(for:)`
+    /// before its next request.
+    case finishedLater(ToolCallResult)
 }
 
 /// An internal extension point around each call (the repeat guard, audit).
@@ -139,9 +148,9 @@ public struct ToolPipeline: Sendable {
         }
         let spec = known.spec
         let presentation = known.plugin.presentation(of: call)
-        func done(_ status: ToolCallStatus, _ outcome: ToolOutcome) async -> ToolCallResult {
+        func done(_ status: ToolCallStatus, _ outcome: ToolOutcome, late: Bool = false) async -> ToolCallResult {
             await finish(call, status, outcome, plugin: known.plugin, spec: spec, presentation: presentation,
-                         in: answer)
+                         in: answer, late: late)
         }
 
         if answer.withdrawnTools.contains(call.name) {
@@ -223,17 +232,24 @@ public struct ToolPipeline: Sendable {
         let context = ToolRunContext(conversation: answer.request.conversation) { event in
             open.withLock { isOpen in if isOpen { progress(event) } }
         }
-        // A change, send or delete is never cut off or left running behind
-        // the model's back: it gets no timeout, and a stop waits for it.
+        // A change, send or delete is never cut off: it gets no timeout and
+        // is not cancelled. A stop returns at once and the write goes on.
         let abandons = spec.effect == .reads || spec.effect == .leavesMac
-        let (raw, ending) = await Self.runCancellable(limits: limits, abandons: abandons) {
+        let (raw, ending, work) = await Self.runCancellable(limits: limits, abandons: abandons) {
             await session.run(call, context: context)
         }
         open.withLock { $0 = false }
-        // A change, send or delete was waited for: what it returned is what
-        // happened, so it is reported as run even if a stop came meanwhile.
-        if !abandons, let raw {
-            return await done(.ran, answer.numbered(raw))
+        if !abandons {
+            // It finished first: what it returned is what happened.
+            if let raw { return await done(.ran, answer.numbered(raw)) }
+            // Stopped while it runs: say the outcome is not known yet, and
+            // report the true one when it comes.
+            let pending = await done(.stillRunning, ToolOutcome(content: Self.stillRunningMessage(spec.title)))
+            Task {
+                let outcome = await work.value
+                _ = await done(.ran, answer.numbered(outcome), late: true)
+            }
+            return pending
         }
         switch ending {
         case .finished:
@@ -252,7 +268,7 @@ public struct ToolPipeline: Sendable {
 
     private func finish(_ call: ToolCall, _ status: ToolCallStatus, _ outcome: ToolOutcome,
                         plugin: (any ToolPlugin)?, spec: ToolSpec?, presentation: ToolPresentation,
-                        in answer: ToolAnswer) async -> ToolCallResult {
+                        in answer: ToolAnswer, late: Bool = false) async -> ToolCallResult {
         answer.withdraw(outcome.withdrawnTools)
         let full = outcome.content
         let (short, leftOut) = plugin?.mayShortenResults == false ? (full, 0) : Self.shorten(full, limits: limits)
@@ -262,8 +278,23 @@ public struct ToolPipeline: Sendable {
                                     charactersLeftOut: leftOut, pluginID: plugin?.id, effect: spec?.effect,
                                     presentation: presentation)
         for hook in hooks { await hook.didRun(result, in: answer) }
-        record(.result(result))
+        record(late ? .finishedLater(result) : .result(result))
         return result
+    }
+
+    /// What the model reads when the answer stopped during a change, send
+    /// or delete that goes on.
+    static func stillRunningMessage(_ title: String) -> String {
+        "\(title) was still running when the answer stopped, so its outcome is not known yet. It was not "
+            + "cancelled and may still finish. Do not say it was done or that it failed, and do not run it again; "
+            + "its result will be added to this chat when it finishes."
+    }
+
+    /// The note the chat gives the model before its next request, once a
+    /// `.stillRunning` call has finished (`ToolPipelineEvent.finishedLater`).
+    public static func lateNote(for result: ToolCallResult) -> String {
+        "\(result.presentation.title) was still running when an earlier answer stopped. It has finished now "
+            + "(call \(result.call.id)). What it returned:\n\(result.outcome.content)"
     }
 
     /// What a call gets once tools are closed for the answer.
@@ -314,15 +345,17 @@ public struct ToolPipeline: Sendable {
         case cancelled
     }
 
-    /// Runs `work` in its own task. On timeout or cancellation it cancels the
-    /// work and waits `cancelGrace` for what the tool has so far; a tool that
-    /// ignores cancellation is left behind (nil outcome), not waited on.
-    /// With `abandons` false there is no timeout, and a stop lets the work
-    /// finish (it is not cancelled) and waits for it.
+    /// Runs `work` in its own task, returned so the caller can follow it. On
+    /// timeout or cancellation it cancels the work and waits `cancelGrace`
+    /// for what the tool has so far; a tool that ignores cancellation is left
+    /// behind (nil outcome), not waited on. With `abandons` false there is no
+    /// timeout, and a stop returns at once (nil outcome) without cancelling
+    /// the work, which goes on.
     static func runCancellable(limits: ToolPipelineLimits, abandons: Bool = true,
-                               _ work: @escaping @Sendable () async -> ToolOutcome) async -> (ToolOutcome?, Ending) {
+                               _ work: @escaping @Sendable () async -> ToolOutcome)
+        async -> (ToolOutcome?, Ending, Task<ToolOutcome, Never>) {
         let race = Race(task: Task { await work() }, grace: abandons ? limits.cancelGrace : nil)
-        return await withTaskCancellationHandler {
+        let (outcome, ending) = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<(ToolOutcome?, Ending), Never>) in
                 race.start(continuation)
                 race.addTimer(Task { race.resolve(await race.task.value) })
@@ -337,6 +370,7 @@ public struct ToolPipeline: Sendable {
         } onCancel: {
             race.stop(.cancelled)
         }
+        return (outcome, ending, race.task)
     }
 
     /// The first of: the work's outcome, or the end of the grace period after
@@ -352,7 +386,7 @@ public struct ToolPipeline: Sendable {
         }
 
         let task: Task<ToolOutcome, Never>
-        /// Nil: never give up on the work.
+        /// Nil: never cancel the work; a stop returns at once and it goes on.
         private let grace: Duration?
         private let state = Mutex(State())
 
@@ -404,9 +438,13 @@ public struct ToolPipeline: Sendable {
                 if state.ending == .finished { state.ending = ending }
                 return true
             }
-            // Work that is never given up on is not cancelled either: a change
-            // half made is worse than one finished.
-            guard proceed, let grace else { return }
+            guard proceed else { return }
+            // Work that is never cut off is not cancelled: a change half made
+            // is worse than one finished. The caller hears now that it goes on.
+            guard let grace else {
+                resolve(nil)
+                return
+            }
             task.cancel()
             addTimer(Task {
                 try? await Task.sleep(for: grace)

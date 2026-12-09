@@ -155,8 +155,10 @@ public protocol ToolSession: Sendable {
     /// Instructions for the system turn, if the tools need any.
     func systemPrompt(now: Date) -> String?
     /// Runs one call. Never throws: failures become a tool message the model
-    /// can read and a `.failed` step. Cancelling the task asks the call to
-    /// stop and return what it has.
+    /// can read and a `.failed` step. For reads and web calls, cancelling the
+    /// task asks the call to stop and return what it has; a change, send or
+    /// delete is never cancelled by the pipeline and should finish what it
+    /// started.
     func run(_ call: ToolCall, context: ToolRunContext) async -> ToolOutcome
 }
 
