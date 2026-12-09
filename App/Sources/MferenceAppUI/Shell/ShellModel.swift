@@ -56,7 +56,7 @@ public final class ShellModel {
 
     /// - Parameter defaults: where the appearance choice persists; nil keeps it in memory (tests).
     public init(selection: AppSection = .chat, defaults: UserDefaults? = .standard) {
-        self.selection = selection
+        self.selection = Self.shown(selection)
         self.defaults = defaults
         appearance = defaults?.string(forKey: Self.appearanceKey).flatMap(Appearance.init(rawValue:)) ?? .system
         hasCompletedOnboarding = defaults?.bool(forKey: Self.onboardingKey) ?? false
@@ -141,6 +141,7 @@ public final class ShellModel {
     func waitForPendingSwitch() async { await pendingLeave?.value }
 
     private func switchTo(_ section: AppSection) {
+        let section = Self.shown(section)
         if section == .settings, selection != .settings {
             sectionBeforeSettings = selection
         }
@@ -158,9 +159,19 @@ public final class ShellModel {
         show(selection == .settings ? sectionBeforeSettings : .settings)
     }
 
-    /// The keyboard shortcut for a section: ⌘1-⌘7 for the pills, ⌘, for Settings.
+    /// The sections the shell offers: the pills without the ones still to
+    /// come (Errands, issue #10). `AppSection` is a shared contract and keeps
+    /// them; the pill bar, the Go menu, ⌘K and the shortcuts use this list.
+    public static let sections: [AppSection] = AppSection.pills.filter { !$0.isComingLater }
+
+    /// A section the shell does not offer opens Chat instead.
+    static func shown(_ section: AppSection) -> AppSection {
+        section.isComingLater ? .chat : section
+    }
+
+    /// The keyboard shortcut for a section: ⌘1-⌘6 for the pills, ⌘, for Settings.
     public static func shortcut(for section: AppSection) -> KeyEquivalent {
-        if let index = AppSection.pills.firstIndex(of: section) {
+        if let index = sections.firstIndex(of: section) {
             return KeyEquivalent(Character(String(index + 1)))
         }
         return ","

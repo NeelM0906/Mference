@@ -13,7 +13,7 @@ struct ShellSearchPanel: View {
     @FocusState private var focused: Bool
 
     private var matches: [AppSection] {
-        let all = AppSection.pills + [.settings]
+        let all = ShellModel.sections + [.settings]
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return all }
         return all.filter { $0.title.localizedCaseInsensitiveContains(trimmed) }

@@ -115,6 +115,11 @@ public final class ChatViewModel {
     /// The model a new chat starts with (Settings' default model), read each
     /// time a chat is started so a change applies to the next one.
     @ObservationIgnored private let defaultModel: @MainActor () -> AppModel
+    /// The model picked last and the Files setting, which new chats start
+    /// with (issue #6); nil keeps every new chat on `defaultModel`, Files off.
+    @ObservationIgnored private let newChatDefaults: (any NewChatDefaults)?
+    /// Load times measured on this Mac, for the loading card's estimate.
+    @ObservationIgnored let loadTimes: (any ModelLoadTimes)?
     /// Reads attached files into text on this Mac.
     @ObservationIgnored private let attachmentReader: ChatAttachmentReader
     /// Where pictures pasted as data are kept until they are read.
@@ -167,6 +172,12 @@ public final class ChatViewModel {
     /// The chat answers from the person's files with Find (`search_files`).
     public private(set) var filesEnabled = false
     public private(set) var isPrivate = false
+    /// Why this new chat is not on the model picked last (it is no longer
+    /// installed); shown above the composer until a model is picked.
+    public private(set) var modelNote: String?
+    /// The model the engine is loading, whichever chat asked (issue #9);
+    /// `visibleLoad` is the one this chat shows.
+    public internal(set) var loadProgress: ModelLoadProgress?
     public private(set) var title = Conversation.defaultTitle
     /// The person turned web on for the first time: ask before enabling (L7).
     public private(set) var webConsentRequested = false
@@ -189,6 +200,8 @@ public final class ChatViewModel {
                 tools: (any ChatToolboxProvider)? = nil,
                 files: (any ChatFilesProviding)? = nil,
                 defaultModel: @escaping @MainActor () -> AppModel = { .quick },
+                newChatDefaults: (any NewChatDefaults)? = nil,
+                loadTimes: (any ModelLoadTimes)? = nil,
                 attachmentReader: ChatAttachmentReader = ChatAttachmentReader(),
                 imageUnderstanding: (any ImageUnderstandingOffering)? = nil) {
         self.service = service
@@ -198,7 +211,12 @@ public final class ChatViewModel {
         self.tools = tools
         self.files = files
         self.defaultModel = defaultModel
-        model = defaultModel()
+        self.newChatDefaults = newChatDefaults
+        self.loadTimes = loadTimes
+        // The list of models is not read yet: start on the model picked last
+        // and check it once the list arrives (`applyOptions`).
+        model = newChatDefaults?.lastChatModel ?? defaultModel()
+        filesEnabled = newChatFilesEnabled
     }
 
     /// Loads the sidebar and follows engine status. Call once when the
@@ -207,18 +225,24 @@ public final class ChatViewModel {
         reloadConversations()
         rememberedCount = store.rememberedCount()
         guard statusTask == nil else { return }
+        if !hasLoadedOptions { isReadingFirstModelList = true }
         let updates = service.statusUpdates()
         statusTask = Task { [weak self] in
             for await status in updates {
                 guard let self else { return }
                 self.engineStatus = status
                 self.applyOptions(await self.service.models())
+                self.observeLoad(status)
             }
         }
         Task { [weak self] in
             guard let self else { return }
             self.applyOptions(await self.service.models())
         }
+        // Find may have opened since this model was built; later changes
+        // are followed from here on.
+        if selectedID == nil { filesEnabled = newChatFilesEnabled }
+        followFilesAvailability()
     }
 
     /// Stops following status; the generation, if any, is stopped too.
@@ -242,7 +266,8 @@ public final class ChatViewModel {
     }
 
     /// Starts an empty chat; it is stored when its first message is sent.
-    /// It uses the default model unless that one is not installed. Web
+    /// It keeps the model picked last and the Files setting (issue #6); a
+    /// model no longer installed falls back to the default, with a note. Web
     /// search starts off: each chat opts in on its own (L7), so one chat's
     /// opt-in never carries into another, private or not.
     public func newChat(isPrivate: Bool = false) {
@@ -250,10 +275,15 @@ public final class ChatViewModel {
         messages = []
         errorMessage = nil
         historyTrimmed = false
-        let preferred = defaultModel()
-        if case .notInstalled = option(for: preferred)?.availability {} else { model = preferred }
+        modelNote = nil
+        let preferred = newChatDefaults?.lastChatModel ?? defaultModel()
+        if !hasLoadedOptions || isUsable(preferred) {
+            model = preferred
+        } else {
+            fallBackForNewChat(from: preferred)
+        }
         webEnabled = false
-        filesEnabled = false
+        filesEnabled = newChatFilesEnabled
         self.isPrivate = isPrivate
         title = Conversation.defaultTitle
         pendingAttachments = []
@@ -265,6 +295,7 @@ public final class ChatViewModel {
         selectedID = id
         errorMessage = nil
         historyTrimmed = false
+        modelNote = nil
         model = conversation.model
         fallBackIfModelHidden()
         webEnabled = conversation.webEnabled
@@ -326,11 +357,25 @@ public final class ChatViewModel {
         imageUnderstandingOffer = ImageUnderstandingOffer(model: model, sizeBytes: size)
     }
 
+    /// Moves the chat to `model` while its answer is being stopped ("Use
+    /// Quick instead"): saved at once, so the answer that follows uses it.
+    func selectModelWhileStopping(_ model: AppModel) {
+        historyTrimmed = false
+        self.model = model
+        modelNote = nil
+        newChatDefaults?.lastChatModel = model
+        if let conversation = selectedConversation {
+            try? store.update(conversation) { $0.model = model }
+        }
+    }
+
     public func selectModel(_ model: AppModel) {
         if case .notInstalled = option(for: model)?.availability { return }
         guard option(for: model) != nil || model.isEngineModel else { return }
         historyTrimmed = false
         self.model = model
+        modelNote = nil
+        newChatDefaults?.lastChatModel = model
         if let conversation = selectedConversation {
             try? store.update(conversation) { $0.model = model }
         }
@@ -375,10 +420,64 @@ public final class ChatViewModel {
     private func applyOptions(_ options: [ModelOption]) {
         modelOptions = options
         hasLoadedOptions = true
+        if isReadingFirstModelList { isReadingFirstModelList = false }
         fallBackIfModelHidden()
+        // A new chat started on the model picked last before the list was
+        // read: if that model is gone, move to the default now, with a note.
+        if selectedID == nil, !isGenerating, !isUsable(model) { fallBackForNewChat(from: model) }
+    }
+
+    /// Installed and listed (Apple's row only while it is offered).
+    private func isUsable(_ model: AppModel) -> Bool {
+        guard let availability = option(for: model)?.availability else { return false }
+        if case .notInstalled = availability { return false }
+        return true
+    }
+
+    /// Find opens after this screen is built (and may be turned off later):
+    /// a new chat takes the saved Files choice again whenever Files becomes
+    /// available or not. Stops with `stopObserving()`.
+    private func followFilesAvailability() {
+        guard let files else { return }
+        withObservationTracking { _ = files.filesUnavailableReason } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.statusTask != nil else { return }
+                if self.selectedID == nil { self.filesEnabled = self.newChatFilesEnabled }
+                self.followFilesAvailability()
+            }
+        }
+    }
+
+    /// Files for a new chat: as last switched, while Find can serve it on
+    /// the chat's model.
+    private var newChatFilesEnabled: Bool {
+        guard files != nil, newChatDefaults?.filesInNewChats == true else { return false }
+        return filesBlockedReason == nil
+    }
+
+    /// Puts a new chat on the default model because `missing` is not
+    /// installed; when the default is gone too, on Deep, then Quick, then
+    /// any installed model (Quick when none is); says so when `missing` was
+    /// the model picked last.
+    private func fallBackForNewChat(from missing: AppModel) {
+        let candidates = [defaultModel(), .deep, .quick] + AppModel.engineModels
+        let fallback = candidates.first { $0 != missing && isUsable($0) } ?? .quick
+        model = fallback
+        filesEnabled = newChatFilesEnabled
+        if missing != fallback, missing == newChatDefaults?.lastChatModel {
+            var reason: String?
+            if case .notInstalled(let why)? = option(for: missing)?.availability { reason = why }
+            modelNote = Self.modelGoneNote(missing, fallback: fallback, reason: reason)
+        }
     }
 
     @ObservationIgnored private var hasLoadedOptions = false
+    /// `start()` asked for the model list and it has not arrived yet;
+    /// observed, so Send turns on when it does.
+    private var isReadingFirstModelList = false
+    /// "Use Quick instead" waiting for the cancelled answer to end; Stop and
+    /// `stopObserving()` drop it.
+    @ObservationIgnored var quickRetryTask: Task<Void, Never>?
 
     private func fallBackIfModelHidden() {
         guard hasLoadedOptions, !model.isEngineModel, option(for: model) == nil else { return }
@@ -419,6 +518,7 @@ public final class ChatViewModel {
     public func setFilesEnabled(_ enabled: Bool) {
         if enabled, filesBlockedReason != nil { return }
         filesEnabled = enabled
+        newChatDefaults?.filesInNewChats = enabled
         if let selectedID { files?.setFilesEnabled(enabled, for: selectedID) }
     }
 
@@ -497,8 +597,11 @@ public final class ChatViewModel {
 
     // MARK: Sending
 
+    /// Off from `start()` until the first model list is read: the model
+    /// picked last may be gone, and a chat stored on it could not be answered.
     public var canSend: Bool {
-        guard !isGenerating, !pendingAttachments.contains(where: \.isReading) else { return false }
+        guard !isReadingFirstModelList, !isGenerating,
+              !pendingAttachments.contains(where: \.isReading) else { return false }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || pendingAttachments.contains { $0.attachment != nil }
     }
@@ -592,6 +695,8 @@ public final class ChatViewModel {
                 selectedID = conversation.id
             }
             if filesEnabled { files?.setFilesEnabled(true, for: conversation.id) }
+            // The model a message is sent with is the one picked last.
+            newChatDefaults?.lastChatModel = conversation.model
             let message = try store.append(to: conversation, role: .user, content: text, now: now()) {
                 $0.attachments = attachments
             }
@@ -625,6 +730,8 @@ public final class ChatViewModel {
     /// Stops the answer being written; what was written so far is kept.
     public func stop() {
         generationTask?.cancel()
+        quickRetryTask?.cancel()
+        quickRetryTask = nil
     }
 
     /// Waits for the running answer, if any (tests, quit).

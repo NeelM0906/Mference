@@ -13,7 +13,7 @@ nonisolated enum OnboardingMotion {
         return x * x * (3 - 2 * x)
     }
 
-    /// Welcome: tile `index` of four flies in, one after another.
+    /// Welcome: tile `index` of five flies in, one after another.
     static func tile(_ index: Int, at t: Double) -> Double {
         settle(t, delay: 0.2 + 0.18 * Double(index), duration: 0.7)
     }
@@ -89,7 +89,7 @@ struct OnboardingPicture: View {
 
     static func description(_ step: OnboardingView.Step) -> String {
         switch step {
-        case .welcome: "Chat, Mail, Calendar and Scan, all on this Mac."
+        case .welcome: "Chat, Find, Notes, Mail and Calendar, all on this Mac."
         case .models: "This Mac's memory, with room for the models, and Quick's download."
         case .permissions: "Calendar, Reminders, Full Disk Access and Camera, each asked only when first needed."
         case .mail: "Mail sorted from the Inbox into Important and To-dos."
@@ -99,8 +99,8 @@ struct OnboardingPicture: View {
 
 enum OnboardingPictureMetrics {
     static let height: CGFloat = 212
-    static let tile = CGSize(width: 92, height: 72)
-    static let screen = CGSize(width: 452, height: 112)
+    static let tile = CGSize(width: 84, height: 72)
+    static let screen = CGSize(width: 500, height: 112)
     static let screenStand = CGSize(width: 96, height: 10)
     static let tileTravel: CGFloat = 70
     static let barHeight: CGFloat = 26
@@ -116,9 +116,10 @@ enum OnboardingPictureMetrics {
     static let letter = CGSize(width: 148, height: 22)
     static let tiles: [(String, String)] = [
         ("Chat", "bubble.left.and.bubble.right"),
+        ("Find", "doc.text.magnifyingglass"),
+        ("Notes", "note.text"),
         ("Mail", "envelope"),
         ("Calendar", "calendar"),
-        ("Scan", "doc.viewfinder"),
     ]
     static let permissions: [(String, String, String)] = [
         ("Calendar", "calendar", "When you open Calendar"),
@@ -135,7 +136,7 @@ enum OnboardingPictureMetrics {
     ]
 }
 
-/// Welcome: Chat, Mail, Calendar and Scan settle into a Mac.
+/// Welcome: Chat, Find, Notes, Mail and Calendar settle into a Mac.
 private struct WelcomePicture: View {
     let t: Double
 
@@ -178,7 +179,7 @@ private struct WelcomePicture: View {
                     .foregroundStyle(MFColor.secondary)
             }
             .font(MFFont.caption)
-            .opacity(OnboardingMotion.tile(4, at: t))
+            .opacity(OnboardingMotion.tile(OnboardingPictureMetrics.tiles.count, at: t))
         }
     }
 }

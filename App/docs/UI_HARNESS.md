@@ -64,10 +64,10 @@ Every file is optional. `App/Fixtures/UIHarness/default` uses all of them.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `models` | every model ready | `[{"model": "quick", "state": "ready" \| "notInstalled", "reason": "...", "loadError": "..."}]`. Models left out are not installed. `loadError` makes the load, and any generation, fail with that message (an install that is there but broken). `model` is an `AppModel` raw value: `quick`, `deep`, `bonsai27b`, `inkling2Mini`, `qwen4`, `minicpm5_15b`, `minicpm5`, `minicpm5_1b`, `maple`. |
+| `models` | every model ready | `[{"model": "quick", "state": "ready" \| "notInstalled", "reason": "...", "loadError": "...", "loadSeconds": 30}]`. Models left out are not installed. `loadError` makes the load, and any generation, fail with that message (an install that is there but broken); `loadSeconds` makes a chat on that model load it first for that long, with the engine status `loading` meanwhile (the chat's load card). `model` is an `AppModel` raw value: `quick`, `deep`, `bonsai27b`, `inkling2Mini`, `qwen4`, `minicpm5_15b`, `minicpm5`, `minicpm5_1b`, `maple`. |
 | `defaultModel` | Settings' default | The model new chats use. |
 | `calendar` | `filled` | `filled` (a week of sample events around today), `empty`, or `noAccess`. |
-| `mail` | `filled` | `filled` (six sample messages, two with bodies), `empty`, or `needsFullDiskAccess`. |
+| `mail` | `filled` | `filled` (six sample messages, two with bodies), `empty`, `needsFullDiskAccess`, or `notSetUp` (no account in the Mail app). |
 | `firstRunDone` | `true` | `false` shows first run at launch. |
 | `webSearchEnabled` | `true` | Settings > Privacy > Web search. |
 | `findFolder` | none (Find off) | A folder inside the fixture for Find to index; a path that leaves the fixture is an error. |
@@ -173,3 +173,10 @@ is unsummarized. No audio is kept.
 - Notes: a three-speaker meeting with a written summary, a single-speaker talk
   transcribed from a file (no summary), two typed notes.
 - Mail and Calendar filled.
+
+## Models and first-run fixture
+
+`App/Fixtures/UIHarness/models-firstrun`: first run at launch; Quick, Qwen 4
+(loads for 30 s), MiniCPM5 15B and Bonsai (loads for 20 s) installed; Maple
+found but unusable (moved after install); Mail with no account; Calendar not
+asked yet. Every chat gets one short fallback reply.

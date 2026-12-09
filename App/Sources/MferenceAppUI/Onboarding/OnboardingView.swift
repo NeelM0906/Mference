@@ -47,6 +47,9 @@ public struct OnboardingView: View {
     /// Deep is offered only where L4 allows it (`ModelEntry.isOffered`).
     var offersDeep: Bool { deep?.isOffered(on: library.machine) ?? false }
 
+    /// The step whose arrival starts Quick's download (the models step).
+    static func downloadsQuick(on step: Step) -> Bool { step == .models }
+
     /// "Quick installs now": starts Quick's download when it is missing and
     /// fits on disk with a margin. Returns whether it started.
     @discardableResult
@@ -81,8 +84,7 @@ public struct OnboardingView: View {
                         content
                     }
                     .id(step)
-                    .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity),
-                                            removal: .opacity))
+                    .transition(Self.stepTransition)
                     .padding(.top, OnboardingMetrics.contentTop)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -92,7 +94,7 @@ public struct OnboardingView: View {
             .background(MFColor.surface)
         }
         .onChange(of: step, initial: true) { _, step in
-            if step == .models { startQuickIfNeeded() }
+            if Self.downloadsQuick(on: step) { startQuickIfNeeded() }
         }
     }
 
@@ -108,14 +110,65 @@ public struct OnboardingView: View {
 
     // MARK: Steps
 
+    /// A step change: the new step slides in and the old one goes at once.
+    /// Fading the old one out while the new one moved in drew both on top
+    /// of each other for a moment (issue #10, the ghosting).
+    static let stepTransition: AnyTransition = .asymmetric(
+        insertion: .move(edge: .trailing).combined(with: .opacity), removal: .identity)
+
+    /// Board 8: one card for each thing Mference does.
+    struct Feature: Identifiable, Equatable {
+        let title: String
+        let systemImage: String
+        let detail: String
+        let note: String
+        var id: String { title }
+    }
+
+    /// Chat, Find, Notes, and Mail and Calendar. Chat's note follows Quick's
+    /// state; none of them asks for anything here.
+    static func features(quick: ModelEntry?) -> [Feature] {
+        let quickNote: String = switch quick?.state {
+        case nil: "Add a model in Settings > Models"
+        case .loaded, .ready, .loading: "Quick is installed and ready"
+        case .loadFailed: "Quick is installed; the next step says why it didn't load"
+        case .notInstalled, .downloading, .paused, .downloadFailed: "Quick installs on the next step"
+        }
+        return [
+            Feature(title: "Chat", systemImage: AppSection.chat.systemImage,
+                    detail: "Write, plan and ask. Turn on Web for a question that needs today's news.",
+                    note: quickNote),
+            Feature(title: "Find", systemImage: AppSection.find.systemImage,
+                    detail: "Search inside your documents by meaning, then ask about them in chat.",
+                    note: "Choose the folders in Find when you want it"),
+            Feature(title: "Notes", systemImage: AppSection.notes.systemImage,
+                    detail: "Record a meeting, a talk or a video playing on your Mac and get a summary that fits it.",
+                    note: "Start a recording from Notes"),
+            Feature(title: "Mail and Calendar", systemImage: AppSection.mail.systemImage,
+                    detail: "Catch up on mail and ask about your week. Connect them when you want.",
+                    note: "Asks for access only when you open them"),
+        ]
+    }
+
+    static let welcomeBadge = "Runs on this Mac"
+    static let welcomeText = "Mference answers, searches what's on your Mac and summarises what you record. Nothing you type or record leaves this Mac unless you turn on Web."
+
     private var welcome: some View {
         VStack(alignment: .leading, spacing: MFSpacing.l) {
-            pageTitle("Welcome to Mference")
-            pageText("An assistant that runs entirely on this Mac. Your chats, mail and files stay here.")
-            MFCard {
-                MFListRow("Runs on this Mac", subtitle: "The model runs on this computer. Nothing you type is sent to a server, unless you turn on web search.")
-                MFListRow("No account", subtitle: "Nothing to sign up for, and no usage data sent anywhere.")
-                MFListRow("You decide what it sees", subtitle: "Calendar, mail and the web stay off until you turn them on.")
+            VStack(alignment: .leading, spacing: MFSpacing.s) {
+                MFBadge(.custom(Self.welcomeBadge, .success))
+                pageTitle("Your assistant, your files, your recordings")
+                pageText(Self.welcomeText)
+            }
+            Grid(horizontalSpacing: MFSpacing.m, verticalSpacing: MFSpacing.m) {
+                let features = Self.features(quick: quick)
+                ForEach(Array(stride(from: 0, to: features.count, by: 2)), id: \.self) { row in
+                    GridRow {
+                        ForEach(features[row..<min(row + 2, features.count)]) { feature in
+                            FeatureCard(feature: feature)
+                        }
+                    }
+                }
             }
         }
     }
@@ -362,7 +415,7 @@ public struct OnboardingView: View {
                         .buttonStyle(MFButtonStyle(.secondary, size: .large))
                         .keyboardShortcut(.cancelAction)
                 }
-                Button(step == .mail ? "Start using Mference" : "Continue") {
+                Button(step == .mail ? Self.finishTitle : "Continue") {
                     if step == .mail { onFinish() } else { move(by: 1) }
                 }
                 .buttonStyle(MFButtonStyle(.primary, size: .large))
@@ -371,6 +424,9 @@ public struct OnboardingView: View {
             .padding(.vertical, MFSpacing.l)
         }
     }
+
+    /// The last step's button (board 8).
+    static let finishTitle = "Start chatting"
 
     /// "Downloading now: Quick, 37%", from the entries' states.
     static func downloadingSummary(_ entries: [ModelEntry]) -> String? {
@@ -417,6 +473,7 @@ enum OnboardingMetrics {
 
 /// The left column: mark, promise, steps, and the "No account" note.
 struct OnboardingSidebar: View {
+    static let promise = "Chat, search, notes, mail and your calendar, run by a model on your computer."
     let step: OnboardingView.Step
     @Environment(\.mfRendersStatically) private var rendersStatically
 
@@ -433,7 +490,7 @@ struct OnboardingSidebar: View {
                 Text("Your own AI,\non this Mac.")
                     .font(MFFont.largeTitle)
                     .foregroundStyle(MFColor.ink)
-                Text("Mail, calendar, scanning and web answers, run by a model on your computer.")
+                Text(Self.promise)
                     .font(MFFont.body)
                     .foregroundStyle(MFColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -556,5 +613,39 @@ struct ModelChoiceCard<Accessory: View>: View {
                           lineWidth: isSelected ? MFLayout.strokeEmphasis : MFLayout.hairline))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(entry.productName)\(isSelected ? ", selected" : "")")
+    }
+}
+
+/// A welcome card (board 8): icon, name, what it does, and a quiet note.
+struct FeatureCard: View {
+    let feature: OnboardingView.Feature
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MFSpacing.s) {
+            HStack(spacing: MFSpacing.s) {
+                Image(systemName: feature.systemImage)
+                    .font(MFFont.calloutSemibold)
+                    .foregroundStyle(MFColor.accent)
+                    .accessibilityHidden(true)
+                Text(feature.title)
+                    .font(MFFont.sectionTitle)
+                    .foregroundStyle(MFColor.ink)
+            }
+            Text(feature.detail)
+                .font(MFFont.bodySmall)
+                .foregroundStyle(MFColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Text(feature.note)
+                .font(MFFont.caption)
+                .foregroundStyle(MFColor.tertiary)
+        }
+        .padding(.horizontal, OnboardingMetrics.cardPadding.width)
+        .padding(.vertical, OnboardingMetrics.cardPadding.height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: MFRadius.l).fill(MFColor.surface))
+        .overlay(RoundedRectangle(cornerRadius: MFRadius.l)
+            .strokeBorder(MFColor.hairline, lineWidth: MFLayout.hairline))
+        .accessibilityElement(children: .combine)
     }
 }

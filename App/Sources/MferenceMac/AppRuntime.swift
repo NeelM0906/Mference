@@ -142,6 +142,8 @@ final class AppRuntime {
                              tools: web,
                              files: services.find,
                              defaultModel: { [settings = services.settings] in settings.defaultModel },
+                             newChatDefaults: services.settings,
+                             loadTimes: services.settings,
                              imageUnderstanding: services.imageDownloads.map {
                                  ImageUnderstandingDownloads(settings: services.settings, downloads: $0)
                              })
@@ -169,6 +171,10 @@ final class AppRuntime {
             // First: a relaunch waiting for an update is dropped, so the
             // steps below stopping work never set it off mid-quit.
             { updates.shutdown() },
+            // The chat starts nothing new while the rest shuts down: an
+            // answer waiting behind a load ("Use Quick instead") is dropped.
+            // No wait: a load in progress cannot be interrupted.
+            { [weak chatModel] in chatModel?.stopObserving() },
             // Dictation's last phrase, then the speech service's quick
             // shutdown (meetings finish at the next launch), then the meeting
             // session saves: all inside the quit deadline.

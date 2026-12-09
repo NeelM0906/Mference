@@ -167,7 +167,9 @@ public final class FindService: ChatFilesProviding {
     public private(set) var photosCount: Int?
 
     @ObservationIgnored private let dependencies: Dependencies
-    @ObservationIgnored private var index: FindIndex?
+    /// Observed: opening it at launch makes Files available to chat
+    /// (`filesUnavailableReason`), which a new chat follows.
+    private var index: FindIndex?
     @ObservationIgnored private var indexer: FindIndexer?
     @ObservationIgnored private var embedder: (any FindTextEmbedding)?
     @ObservationIgnored private var watcher: FindFolderWatcher?

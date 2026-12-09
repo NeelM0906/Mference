@@ -242,7 +242,7 @@ public struct ShellCommands: Commands {
                 .keyboardShortcut(ShellModel.shortcut(for: .settings), modifiers: .command)
         }
         CommandMenu("Go") {
-            ForEach(AppSection.pills) { section in
+            ForEach(ShellModel.sections) { section in
                 Button(section.title) { model.show(section) }
                     .keyboardShortcut(ShellModel.shortcut(for: section), modifiers: .command)
             }

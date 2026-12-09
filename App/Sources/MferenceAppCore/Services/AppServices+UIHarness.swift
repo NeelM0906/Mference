@@ -14,8 +14,10 @@ public struct UIHarnessSettings: Decodable, Sendable {
         public var reason: String?
         /// The install is there but fails to load with this message.
         public var loadError: String?
+        /// A chat on this model first loads it for this many seconds.
+        public var loadSeconds: Double?
 
-        enum CodingKeys: String, CodingKey { case model, state, reason, loadError }
+        enum CodingKeys: String, CodingKey { case model, state, reason, loadError, loadSeconds }
 
         public init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -23,11 +25,13 @@ public struct UIHarnessSettings: Decodable, Sendable {
             state = try container.decodeIfPresent(State.self, forKey: .state) ?? .ready
             reason = try container.decodeIfPresent(String.self, forKey: .reason)
             loadError = try container.decodeIfPresent(String.self, forKey: .loadError)
+            loadSeconds = try container.decodeIfPresent(Double.self, forKey: .loadSeconds)
         }
     }
 
     public enum CalendarData: String, Decodable, Sendable { case filled, empty, noAccess }
-    public enum MailData: String, Decodable, Sendable { case filled, empty, needsFullDiskAccess }
+    /// `notSetUp`: no account in the Mail app on this Mac.
+    public enum MailData: String, Decodable, Sendable { case filled, empty, needsFullDiskAccess, notSetUp }
 
     /// Nil: every engine model installed and ready. Models left out are not installed.
     public var models: [Model]?
@@ -88,6 +92,15 @@ public struct UIHarnessSettings: Decodable, Sendable {
             }
         }
         return (options, failures)
+    }
+
+    /// How long each model takes to load (`loadSeconds`).
+    func loadDelays() -> [AppModel: Duration] {
+        var delays: [AppModel: Duration] = [:]
+        for entry in models ?? [] {
+            if let seconds = entry.loadSeconds, seconds > 0 { delays[entry.model] = .milliseconds(Int(seconds * 1_000)) }
+        }
+        return delays
     }
 
     static func ready(_ model: AppModel) -> ModelOption {
@@ -223,7 +236,8 @@ extension AppServices {
 
         let (options, loadFailures) = fixture.settings.engineOptions()
         let script = fixture.script
-        let engine = ScriptedEngineService(options: options, loadFailures: loadFailures, recordsRequests: false,
+        let engine = ScriptedEngineService(options: options, loadFailures: loadFailures,
+                                           loadDelays: fixture.settings.loadDelays(), recordsRequests: false,
                                            chooser: { script.reply(for: $0, tools: Set($1.tools.map(\.name))) })
         let physicalMemory = fixture.settings.physicalMemoryGB.map { UInt64($0) << 30 } ?? fakePhysicalMemory
         let scratch = FileManager.default.temporaryDirectory.appending(path: "mference-ui-harness-\(getpid())")
@@ -247,6 +261,7 @@ extension AppServices {
                                          bodies: UIHarnessSamples.bodies, accounts: UIHarnessSamples.accounts)
         case .empty: InMemoryMailSource(accounts: UIHarnessSamples.accounts)
         case .needsFullDiskAccess: InMemoryMailSource(status: .needsFullDiskAccess)
+        case .notSetUp: InMemoryMailSource(status: .notFound)
         }
 
         let findSettings = FindSettings(store: InMemorySettingsStore())

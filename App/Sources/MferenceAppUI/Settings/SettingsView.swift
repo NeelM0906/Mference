@@ -557,7 +557,7 @@ public struct SettingsView: View {
     private var shortcutsSection: some View {
         section("Shortcuts", "Keyboard shortcuts in the Mference window.") {
             MFCard {
-                ForEach(AppSection.pills + [.settings]) { section in
+                ForEach(ShellModel.sections + [.settings]) { section in
                     MFListRow(section == .settings ? "Open Settings" : "Go to \(section.title)") {
                         MFKeycap("⌘\(String(ShellModel.shortcut(for: section).character))")
                     }

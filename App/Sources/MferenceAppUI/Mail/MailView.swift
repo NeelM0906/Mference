@@ -68,8 +68,7 @@ struct MailContent: View {
             case .needsFullDiskAccess:
                 MailAccessState(model: model)
             case .notFound:
-                AppleEmptyState(systemImage: "envelope", title: "Apple Mail is not set up",
-                                message: "Add an account in Apple Mail first. Mference reads it here, on this Mac.")
+                AppleEmptyState(Self.notSetUp) { model.addAccountInMail() }
             case .unsupported:
                 AppleEmptyState(systemImage: "exclamationmark.triangle", title: "This Mail version is not supported yet",
                                 message: model.status?.userMessage ?? "")
@@ -89,6 +88,14 @@ struct MailContent: View {
     }
 
     private var divider: some View { Rectangle().fill(MFColor.hairline).frame(width: 1) }
+
+    /// Board 9: no Mail account on this Mac yet. The one action opens the
+    /// Mail app to add one (no macOS prompt); coming back looks again.
+    static let notSetUp = EmptyStateCopy(
+        systemImage: "envelope", title: "Catch up on your mail here",
+        message: "Mference reads the accounts in the Mail app on this Mac, sorts what needs a reply and drafts answers. Nothing is sent without you.",
+        actionTitle: "Open Mail",
+        note: "No account in the Mail app yet? Add one in Mail first, then come back.")
 }
 
 // MARK: Sidebar
