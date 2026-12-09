@@ -73,7 +73,7 @@ public final class ScriptedEngineService: EngineServicing {
     /// falls through.
     private let chooser: (@Sendable ([ChatTurn], GenerationOptions) -> Reply?)?
     private let recordsRequests: Bool
-    /// The most characters of turn text a request may hold; past it the
+    /// The most characters of turn text and thinking a request may hold; past it the
     /// request fails with `.requestTooLarge`, as the engine does past its
     /// context. Nil: no limit.
     private let contextCharacters: Int?
@@ -84,7 +84,7 @@ public final class ScriptedEngineService: EngineServicing {
     /// with the message. `loadDelays` makes a generation on a model that is
     /// not resident load it first, for that long. `recordsRequests: false`
     /// keeps no history of requests (a long-running UI harness session).
-    /// `contextCharacters` limits a request's turn text (`.requestTooLarge`).
+    /// `contextCharacters` limits a request's turn text and thinking (`.requestTooLarge`).
     /// Like the engine, a reply's tool call to a tool the request does not
     /// list fails the generation (the engine cannot read such a call).
     public init(options: [ModelOption]? = nil, status: EngineServiceStatus = .empty,
@@ -244,7 +244,7 @@ public final class ScriptedEngineService: EngineServicing {
                     if let loadFailure { throw EngineServiceError.loadFailed(loadFailure) }
                     try await self.loadIfSlow(model)
                     if let limit = self.contextCharacters,
-                       turns.reduce(0, { $0 + ($1.content?.count ?? 0) }) > limit {
+                       turns.reduce(0, { $0 + ($1.content?.count ?? 0) + ($1.reasoning?.count ?? 0) }) > limit {
                         throw EngineServiceError.requestTooLarge("The request is longer than the model's context.")
                     }
                     let declared = Set(options.tools.map(\.name))

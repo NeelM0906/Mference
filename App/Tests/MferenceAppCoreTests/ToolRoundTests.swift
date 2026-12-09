@@ -137,6 +137,7 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(service.requests[3].options.tools.isEmpty == false)
         #expect(service.requests[4].options.tools.isEmpty)
         #expect(service.requests[4].turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == true)
+        #expect(chat.messages.last?.content == "The Oakline Duo [1].")
     }
 
     /// Many rounds of long results: the older ones are shortened so every
@@ -168,13 +169,14 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
     }
 
     /// A request the model's context cannot hold, during a tool session:
-    /// the results are shortened further and the model answers from what
-    /// it has, instead of the chat showing "too long".
+    /// the results are shortened further and tool use ends, and the model
+    /// answers from what it has instead of the chat showing "too long".
     @Test func aRequestTooLargeDuringToolsStillEndsInAnAnswer() async throws {
+        // The model searches while it may, and answers once tools are withdrawn.
         let service = ScriptedEngineService(
-            replies: (1...6).map { .init(content: "", toolCalls: [Self.search("q\($0)")]) }
-                + [.init(content: "From the pages read [1].")],
-            contextCharacters: 45_000)
+            replies: (1...12).map { .init(content: "", toolCalls: [Self.search("q\($0)")]) },
+            contextCharacters: 45_000,
+            chooser: { _, options in options.tools.isEmpty ? .init(content: "From the pages read [1].") : nil })
         let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox(size: 12_000))
         Self.start(chat, "Read them all")
         await chat.waitUntilIdle()
@@ -182,10 +184,129 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.errorMessage == nil)
         #expect(chat.messages.last?.content == "From the pages read [1].")
         let last = try #require(service.requests.last)
+        #expect(last.options.tools.isEmpty)
+        #expect(last.turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == true)
         #expect(last.turns.reduce(0) { $0 + ($1.content?.count ?? 0) } <= 45_000)
-        // Once the context was full, tools were withdrawn.
-        #expect(service.requests.contains {
-            $0.options.tools.isEmpty && $0.turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == true
-        })
+        // Some request was too large: the session had outgrown the context.
+        #expect(service.requests.contains { $0.turns.reduce(0) { $0 + ($1.content?.count ?? 0) } > 45_000 })
+    }
+
+    /// Answer now on an answer left cut off after tool use ended writes
+    /// without tools, instead of starting the session again.
+    @Test func answerNowAfterToolUseEndedWritesWithoutTools() async throws {
+        let service = ScriptedEngineService(
+            fallback: .init(content: "", toolCalls: [Self.search("loop")]),
+            chooser: { _, options in options.thinking == false ? .init(content: "From what it found [1].") : nil })
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox())
+        Self.start(chat, "Loop")
+        await chat.waitUntilIdle()
+        try #require(chat.canAnswerNow)
+        let before = service.requests.count
+
+        chat.answerNow()
+        await chat.waitUntilIdle()
+        #expect(chat.errorMessage == nil)
+        #expect(service.requests.count == before + 1)
+        #expect(service.requests.last?.options.tools.isEmpty == true)
+        #expect(chat.messages.last?.content == "From what it found [1].")
+    }
+
+    /// Only a call to a tool the request did not list is retried and kept
+    /// from the chat: any other engine failure after tools ended shows.
+    @Test func anEngineFailureAfterToolsEndedStillShows() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.search("q1")]),
+            .init(content: "", error: EngineServiceError.generationFailed("The GPU stopped responding.")),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox())
+        chat.maxToolRounds = 1
+        Self.start(chat, "Find it")
+        await chat.waitUntilIdle()
+
+        #expect(service.requests.count == 2)
+        #expect(chat.errorMessage?.contains("The GPU stopped responding.") == true)
+        #expect(chat.canRetryAfterError)
+    }
+
+    /// A call to a tool no toolbox has (small models invent names) is asked
+    /// again with the same tools, and the model then answers.
+    @Test func aCallToAnInventedToolIsAskedAgain() async throws {
+        let invented = ToolCall(id: "call-x", name: "lookup", arguments: .object([:]), argumentsJSON: "{}")
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [invented]),
+            .init(content: "From what I know."),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox())
+        Self.start(chat, "Find it")
+        await chat.waitUntilIdle()
+
+        #expect(chat.errorMessage == nil)
+        #expect(chat.messages.last?.content == "From what I know.")
+        try #require(service.requests.count == 2)
+        #expect(service.requests[1].options.tools == service.requests[0].options.tools)
+    }
+}
+
+/// How a long tool session is made to fit the model's context.
+@Suite struct ToolResultBudgetTests {
+    static func caller(_ id: String, thinking: String? = nil) -> ChatTurn {
+        ChatTurn(role: .assistant, content: "", reasoning: thinking,
+                 toolCalls: [ToolCall(id: id, name: "web_search", arguments: .object([:]), argumentsJSON: "{}")])
+    }
+
+    static func result(_ id: String, _ text: String) -> ChatTurn {
+        ChatTurn(role: .tool, content: text, toolCallID: id, toolName: "web_search")
+    }
+
+    static func total(_ turns: [ChatTurn]) -> Int { turns.reduce(0) { $0 + ToolResultBudget.size(of: $1) } }
+
+    /// Thinking counts: the chat templates send this answer's thinking
+    /// back, so earlier rounds' thinking goes first.
+    @Test func earlierThinkingIsLeftOutFirst() {
+        let turns = [ChatTurn(role: .user, content: "q"),
+                     Self.caller("a", thinking: String(repeating: "t", count: 10_000)), Self.result("a", "one"),
+                     Self.caller("b", thinking: String(repeating: "u", count: 10_000)), Self.result("b", "two")]
+        let fitted = ToolResultBudget.fit(turns, characters: 12_000)
+        #expect(fitted[1].reasoning == nil)
+        #expect(fitted[3].reasoning == turns[3].reasoning)
+        #expect(fitted[2].content == "one" && fitted[4].content == "two")
+        #expect(Self.total(fitted) <= 12_000)
+    }
+
+    /// Past the shortest cut, earlier results are left out; the newest
+    /// round's result stays whole while that is enough.
+    @Test func earlierResultsAreLeftOutBeforeTheNewest() {
+        var turns = [ChatTurn(role: .user, content: "q")]
+        for round in 0..<30 {
+            turns += [Self.caller("c\(round)"), Self.result("c\(round)", String(repeating: "r", count: 5_000))]
+        }
+        let fitted = ToolResultBudget.fit(turns, characters: 10_000)
+        #expect(Self.total(fitted) <= 10_000)
+        #expect(fitted.last?.content == turns.last?.content)
+        #expect(fitted[2].content == ToolResultBudget.droppedNote)
+    }
+
+    /// A web result holds several fenced blocks: a cut inside the first
+    /// closes that block with its own code, not the last block's.
+    @Test func aCutWebResultClosesTheBlockItCutInto() {
+        let content = "<<<WEB CONTENT aaaa1111>>>\n" + String(repeating: "x", count: 2_000)
+            + "\n<<<END WEB CONTENT aaaa1111>>>\n<<<WEB CONTENT dddd4444>>>\npage\n<<<END WEB CONTENT dddd4444>>>"
+        let short = ToolResultBudget.shortened(content, to: 400)
+        #expect(short.hasSuffix("<<<END WEB CONTENT aaaa1111>>>"))
+        #expect(!short.contains("dddd4444"))
+    }
+
+    @Test func aCutFileResultClosesItsBlock() {
+        let content = "Files matching \u{201C}lease\u{201D}:\n<<<FILE CONTENT>>>\n" + String(repeating: "f", count: 2_000)
+            + "\n<<<END FILE CONTENT>>>"
+        #expect(ToolResultBudget.shortened(content, to: 400).hasSuffix("<<<END FILE CONTENT>>>"))
+    }
+
+    /// A cut through a marker removes the piece of it.
+    @Test func aCutThroughAMarkerRemovesIt() {
+        let content = String(repeating: "x", count: 395) + "<<<WEB CONTENT abcd1234>>>\n" + String(repeating: "y", count: 2_000)
+        let short = ToolResultBudget.shortened(content, to: 400)
+        #expect(!short.contains("<<<"))
+        #expect(short.hasPrefix(String(repeating: "x", count: 395)))
     }
 }

@@ -166,6 +166,12 @@ public final class ChatViewModel {
     /// did not list (the engine cannot read such a call) is asked again with
     /// every tool listed, so the call can be answered "Not run".
     static let maxUndeclaredCallRetries = 2
+
+    /// The engine's failure for a call to a tool the request did not list
+    /// (`ToolCallParserError.unknownTool`, as `EngineService` passes it on).
+    static func isUndeclaredToolCall(_ message: String) -> Bool {
+        message.hasPrefix("unknownTool(")
+    }
     /// Told to the model, at the end of the request's last turn (never stored,
     /// and not in the system turn, which stays the same every round so the
     /// engine reuses its prompt prefix), once its tools are withdrawn
@@ -286,6 +292,9 @@ public final class ChatViewModel {
     /// The session stopped making progress (`ToolRoundGuard`), or the
     /// model's context is full of results: the model answers now.
     @ObservationIgnored private var toolSessionEnded = false
+    /// Chats whose last answer was saved after its tool use ended: Answer
+    /// now on it keeps the tools withdrawn.
+    @ObservationIgnored private var toolsEndedForLastAnswer: Set<UUID> = []
     /// The answer was sent back once to search before citing.
     @ObservationIgnored private var askedToSearch = false
     /// Cuts short the tool call in progress (it returns what it has).
@@ -843,7 +852,8 @@ public final class ChatViewModel {
             $0.index > question && $0.role == .assistant && !$0.toolCalls.isEmpty
         }.count
         let carried = CarriedThinking(thinking: cut.reasoning ?? "", finish: finish, round: rounds,
-                                      steps: cut.steps, citations: cut.citations)
+                                      steps: cut.steps, citations: cut.citations,
+                                      toolsEnded: toolsEndedForLastAnswer.contains(conversation.id))
         errorMessage = nil
         do {
             try store.deleteMessages(in: conversation, from: cut.index)
@@ -919,6 +929,9 @@ public final class ChatViewModel {
         var round: Int
         var steps: [ChatStep]
         var citations: [ChatCitation]
+        /// Tool use had ended for this answer: Answer now writes without
+        /// tools, as the answer would have.
+        var toolsEnded = false
     }
 
     /// `withoutTools` writes the answer from the tool results already in the
@@ -942,7 +955,7 @@ public final class ChatViewModel {
         answerNowRequested = withoutTools
         toolUseEnded = false
         toolUseEndedBy = ""
-        toolSessionEnded = false
+        toolSessionEnded = carried?.toolsEnded ?? false
         askedToSearch = false
         withdrawnToolNames = []
         answerProgress = toolbox == nil ? nil : AnswerProgress(startedAt: now(), canAnswerNow: !withoutTools)
@@ -991,12 +1004,19 @@ public final class ChatViewModel {
         // would not offer can be read; and how often that was needed.
         var listEveryTool = false
         var undeclaredCallRetries = 0
-        // Whether the round in progress offered tools.
-        var roundOfferedTools = true
         // The answer sent back to search first: kept if the second try is
         // stopped or fails before it writes anything or runs a tool.
         var firstTry: GenerationSummary?
         defer { finishGeneration(conversationID: conversation.id) }
+        // Runs before the reset above: whether this answer ended with its
+        // tool use over.
+        defer {
+            if toolbox != nil, toolsWithdrawn(round: round) {
+                toolsEndedForLastAnswer.insert(conversation.id)
+            } else {
+                toolsEndedForLastAnswer.remove(conversation.id)
+            }
+        }
 
         do {
             // What the person asked Mference to remember (Settings > Memory),
@@ -1043,7 +1063,6 @@ public final class ChatViewModel {
                 let options = GenerationOptions(thinking: quickly && model.supportsThinking ? false : nil,
                                                 tools: listEveryTool ? toolbox?.definitions ?? listed : listed)
                 listEveryTool = false
-                roundOfferedTools = offerTools
                 updateProgress { $0.canAnswerNow = offerTools; $0.isWriting = false; $0.activity = nil }
 
                 cutOff = nil
@@ -1051,11 +1070,12 @@ public final class ChatViewModel {
                 do {
                     if let carrying = carried {
                         // "Answer now" on a cut-off answer: straight to the
-                        // answer, from the cut-off thinking.
-                        carried = nil
+                        // answer, from the cut-off thinking (kept for a retry
+                        // until that request goes through).
                         cutOff = carrying.finish
                         summary = try await answerAfterThinking(model: model, turns: turns, options: options,
                                                                 thinking: carrying.thinking, mayCallTools: offerTools)
+                        carried = nil
                     } else {
                         summary = try await generateRound(model: model, turns: turns, options: options,
                                                           mayCallTools: offerTools)
@@ -1080,14 +1100,16 @@ public final class ChatViewModel {
                     toolSessionEnded = true
                     discardRound()
                     continue
-                } catch EngineServiceError.generationFailed
-                            where toolbox != nil && undeclaredCallRetries < Self.maxUndeclaredCallRetries
-                                && options.tools.count < (toolbox?.definitions.count ?? 0) && !Task.isCancelled {
-                    // Most likely a call to a tool this request did not list
-                    // (tool use had ended, or that tool was withdrawn): ask
-                    // again with every tool listed.
+                } catch EngineServiceError.generationFailed(let message)
+                            where toolbox != nil && Self.isUndeclaredToolCall(message)
+                                && undeclaredCallRetries < Self.maxUndeclaredCallRetries && !Task.isCancelled {
+                    // A call to a tool this request did not list (tool use
+                    // had ended, or that tool was withdrawn): asked again
+                    // with every tool listed, so the call can be read and
+                    // answered "Not run"; a tool no toolbox has is asked
+                    // again as it was.
                     undeclaredCallRetries += 1
-                    listEveryTool = true
+                    listEveryTool = options.tools.count < (toolbox?.definitions.count ?? 0)
                     discardRound()
                     continue
                 }
@@ -1198,11 +1220,12 @@ public final class ChatViewModel {
             // that answer is failed (the error says why), with no "Answer now".
             let tooLong = if case EngineServiceError.requestTooLarge = error { true } else { false }
             let keepsCutOff = !tooLong && partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            // Tool use had ended and the model still would not write (it
-            // kept calling tools): it ends with what it wrote, or cut off
-            // with "Answer now", never an error.
-            let failedAfterTools = if case EngineServiceError.generationFailed = error,
-                                      toolbox != nil, !roundOfferedTools { true } else { false }
+            // The model kept calling tools the request did not list (after
+            // tool use ended): the answer ends with what it wrote, or cut
+            // off with "Answer now", never an error. Other failures show.
+            let failedAfterTools = if case EngineServiceError.generationFailed(let message) = error,
+                                      toolbox != nil, Self.isUndeclaredToolCall(message) { true } else { false }
+            if failedAfterTools { toolSessionEnded = true }
             // Stopped after a tool ran in this answer, even one that reported
             // no step (stopped during its first call): the answer keeps its
             // time, so the chat shows it stopped instead of nothing.
