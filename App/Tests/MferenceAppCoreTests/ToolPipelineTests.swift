@@ -222,8 +222,10 @@ final class EventLog: Sendable {
     @Test func aToolThatIgnoresCancellationIsLeftBehind() async throws {
         var plugin = Self.calendar
         plugin.handler = { _ in
-            // Ignores cancellation for a while (a detached sleep is not cancelled with it).
-            await Task.detached { try? await Task.sleep(for: .seconds(3)) }.value
+            // Ignores cancellation for far longer than the test's bound (a
+            // detached sleep is not cancelled with it), so a busy machine
+            // cannot blur "left behind" with "waited for".
+            await Task.detached { try? await Task.sleep(for: .seconds(30)) }.value
             return ToolOutcome(content: "late")
         }
         let limits = ToolPipelineLimits(callTimeout: .milliseconds(50), cancelGrace: .milliseconds(50))
@@ -232,7 +234,7 @@ final class EventLog: Sendable {
         #expect(result.status == .timedOut)
         #expect(result.outcome.content.hasPrefix("Read events took longer than 1 second and was stopped."))
         #expect(result.outcome.steps.first?.kind == .failed)
-        #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(ContinuousClock.now - started < .seconds(10))
     }
 
     @Test func noTimeoutWaitsForTheTool() async throws {
