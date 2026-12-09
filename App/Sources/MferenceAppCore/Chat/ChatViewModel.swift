@@ -725,9 +725,13 @@ public final class ChatViewModel {
     }
 
     /// The last answer was stopped after searching and before any text:
-    /// "Answer from what it read" can write it from the results.
+    /// "Answer from what it read" can write it from the results. Not when
+    /// it was stopped before its first search or read reported anything
+    /// (only its time is kept): there is nothing to answer from, so the
+    /// card offers Retry alone.
     public var canAnswerFromGathered: Bool {
-        !isGenerating && messages.last?.isStoppedBeforeAnswering == true
+        guard !isGenerating, let last = messages.last, last.isStoppedBeforeAnswering else { return false }
+        return last.steps.contains { $0.kind != .elapsed }
     }
 
     /// "Answer from what it read": replaces the stopped answer with one
@@ -948,8 +952,9 @@ public final class ChatViewModel {
             let cancelled = error is CancellationError || Task.isCancelled
             answerUnanswered(unanswered, in: conversation, with: cancelled ? "Stopped." : "Failed.")
             let first = firstTry.flatMap { roundContent.isEmpty && !ranTool ? $0 : nil }
-            // Stopped while the first tool ran, before it reported a step:
-            // the answer still keeps its time, so the chat shows it stopped.
+            // Stopped after a tool ran in this answer, even one that reported
+            // no step (stopped during its first call): the answer keeps its
+            // time, so the chat shows it stopped instead of nothing.
             let stoppedInTool = cancelled && ranTool
             savePartial(conversation: conversation, model: model,
                         content: first.map { CitationMarkers.removingUnknown($0.content, valid: []) } ?? roundContent,

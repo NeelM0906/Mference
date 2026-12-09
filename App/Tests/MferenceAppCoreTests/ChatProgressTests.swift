@@ -647,8 +647,12 @@ extension ChatProgressTests {
         let stopped = try #require(chat.messages.last)
         #expect(stopped.role == .assistant)
         #expect(stopped.isStoppedBeforeAnswering)
-        #expect(chat.canAnswerFromGathered)
         #expect(ChatStepsSummary.stoppedDetail(steps: stopped.steps)
                 == "It started looking things up, then you stopped it. Nothing was written yet.")
+        // Nothing was gathered: no "Answer from what it read" (Retry stays).
+        #expect(!chat.canAnswerFromGathered)
+        chat.answerFromGathered()
+        #expect(!chat.isGenerating)
+        #expect(service.requests.count == 1)
     }
 }
