@@ -167,7 +167,8 @@ public final class ChatRunner {
     private var cancelToolWork: (() -> Void)?
     /// Cuts short a round in which the model may still call tools.
     private var cancelToolRound: (() -> Void)?
-    /// A summary request of this answer failed: no other is tried.
+    /// A summary request of this answer failed: no other is tried, except
+    /// the one from half a request the engine refused.
     private var summaryFailed = false
     /// The engine said a request was too large, and the chat was summarized
     /// as far as it goes once.
@@ -698,7 +699,9 @@ public final class ChatRunner {
     /// `turns` too large). Returns whether a summary was recorded.
     private func compact(_ turns: [ChatTurn], tools: [ToolDefinition], tailTokens: Int,
                          fitCharacters: Int? = nil) async throws -> Bool {
-        guard usesRecord, !summaryFailed else { return false }
+        // After a failed summary only the one from half a refused request is
+        // tried (once per answer): it is much smaller than the one that failed.
+        guard usesRecord, fitCharacters != nil || !summaryFailed else { return false }
         let covered = records[conversation.id]?.summary?.through ?? -1
         let history = conversation.orderedMessages.filter { $0.role != .system && $0.index > covered }
         guard let cut = Self.cutPoint(history, tailCharacters: ContextBudget.characters(tokens: tailTokens))

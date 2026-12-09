@@ -1,6 +1,7 @@
 import Foundation
 @testable import MferenceAppCore
 import SwiftData
+import Synchronization
 import Testing
 
 /// P2 of the chat runtime (spec 3.1) on the fake engine: the context
@@ -193,6 +194,51 @@ import Testing
         let last = try #require(service.requests.last)
         #expect(last.turns.count == 3)
         #expect(last.turns[2].content?.hasPrefix("Question 3") == true)
+    }
+
+    /// The summary at the trigger is refused, then the step's own request:
+    /// the chat is still summarized from half the request, the step is tried
+    /// again, and the answer is written (no context overflow).
+    @Test func aRefusedTriggerSummaryStillRecoversThroughTheRetry() async throws {
+        let answer = String(repeating: "d", count: 4_000)
+        let refusals = Refusals()
+        let tooLarge = ScriptedEngineService.Reply(content: "", error: .requestTooLarge("Too long for the model."))
+        let service = ScriptedEngineService(
+            options: [ModelOption(model: .quick, availability: .ready, contextLength: 8_192)],
+            fallback: .init(content: answer),
+            chooser: { turns, _ in
+                if Self.isSummaryRequest(turns) {
+                    return refusals.first(\.summary) ? tooLarge : .init(content: Self.summaryText)
+                }
+                return refusals.summaryRefused && refusals.first(\.main) ? tooLarge : nil
+            })
+        let (chat, _) = try await Self.chat(service)
+        for number in 1...6 { await Self.ask(chat, "Question \(number)") }
+
+        #expect(refusals.summaryRefused && refusals.mainRefused, "both refusals happened")
+        #expect(chat.errorMessage == nil)
+        #expect(chat.messages.count == 12)
+        #expect(chat.messages.last?.content == answer)
+        let summaries = service.requests.filter { Self.isSummaryRequest($0.turns) }
+        #expect(summaries.count == 2, "the refused one, then the one from half the request")
+        #expect(try Self.record(chat).summary?.text == Self.summaryText)
+        let last = try #require(service.requests.last)
+        #expect(last.turns[1].content?.hasPrefix(ChatRequestBuilder.summaryHeading) == true)
+    }
+
+    /// Which scripted refusals have happened (the chooser runs off the main actor).
+    final class Refusals: Sendable {
+        struct State { var summary = false; var main = false }
+        private let state = Mutex(State())
+        var summaryRefused: Bool { state.withLock { $0.summary } }
+        var mainRefused: Bool { state.withLock { $0.main } }
+        /// True the first time, and marks it done.
+        func first(_ flag: WritableKeyPath<State, Bool>) -> Bool {
+            state.withLock { state in
+                defer { state[keyPath: flag] = true }
+                return !state[keyPath: flag]
+            }
+        }
     }
 
     @Test func summarizeNowSummarizesWithoutAnAnswer() async throws {
@@ -505,6 +551,47 @@ import Testing
         await chat.waitUntilIdle()
 
         #expect(chat.messages.map(\.content) == ["One", "First.", "Two", "Second."])
+    }
+
+    /// After Stop the person decides about the queue: the chat's next answer,
+    /// ending by itself, never sends what was kept. The message the person
+    /// sends goes first, one queued during that answer is still sent next,
+    /// and the kept one waits for Edit, Steer now or Remove.
+    @Test func aQueueKeptAfterStopIsNotSentByTheNextAnswer() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "A long answer", delay: .milliseconds(50)),
+            .init(content: "Second.", delay: .milliseconds(100)),
+            .init(content: "Third."),
+            .init(content: "Fourth."),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service)
+        chat.draft = "One"
+        chat.send()
+        chat.draft = "Kept"
+        chat.send()
+        chat.stop()
+        await chat.waitUntilIdle()
+        #expect(chat.queuedMessages.map(\.text) == ["Kept"])
+
+        chat.draft = "Two"
+        chat.send()
+        #expect(chat.isGenerating, "the person's new message goes first")
+        chat.draft = "Queued"
+        #expect(chat.canQueue)
+        chat.send()
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 3)
+        #expect(service.requests[1].turns.last?.content == "Two")
+        #expect(service.requests[2].turns.last?.content == "Queued")
+        #expect(!service.requests.flatMap(\.turns).contains { $0.content == "Kept" })
+        #expect(chat.queuedMessages.map(\.text) == ["Kept"])
+        // Steer now sends it.
+        chat.steer(try #require(chat.queuedMessages.first).id)
+        await chat.waitUntilIdle()
+        try #require(service.requests.count == 4)
+        #expect(service.requests[3].turns.last?.content == "Kept")
+        #expect(chat.queuedMessages.isEmpty)
     }
 
     @Test func stopKeepsTheQueueWaiting() async throws {

@@ -282,6 +282,9 @@ public final class ChatViewModel {
     /// Stopped chats' queues set aside while another chat queues: each is
     /// back, unsent, when its chat is opened again.
     @ObservationIgnored private var parkedQueues: [UUID: [QueuedMessage]] = [:]
+    /// Queued messages kept after Stop: the person decides (Edit, Steer now,
+    /// Remove); an answer that ends by itself never sends them.
+    @ObservationIgnored private var heldAfterStop: Set<UUID> = []
     /// "Summarize now" is running (no answer is).
     @ObservationIgnored private var summarizingNow = false
     @ObservationIgnored private var statusTask: Task<Void, Never>?
@@ -432,8 +435,10 @@ public final class ChatViewModel {
         statsByConversation[id] = nil
         contextByConversation[id] = nil
         chatRecords.remove(id)
+        heldAfterStop.subtract((parkedQueues[id] ?? []).map(\.id))
         parkedQueues[id] = nil
         if queueConversationID == id {
+            heldAfterStop.subtract(queuedMessages.map(\.id))
             queuedMessages = []
             queueConversationID = nil
         }
@@ -892,6 +897,7 @@ public final class ChatViewModel {
         guard let index = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
         if isGenerating {
             guard generatingConversationID == queueConversationID else { return }
+            heldAfterStop.remove(id)
             steeredMessages.append(queuedMessages.remove(at: index))
         } else if let conversationID = queueConversationID {
             let message = queuedMessages.remove(at: index)
@@ -902,6 +908,7 @@ public final class ChatViewModel {
     /// Takes a message off the queue.
     public func removeQueued(_ id: UUID) {
         queuedMessages.removeAll { $0.id == id }
+        heldAfterStop.remove(id)
         // A steered message still waiting for its answer keeps the owner.
         if queuedMessages.isEmpty, steeredMessages.isEmpty { queueConversationID = nil }
     }
@@ -914,6 +921,7 @@ public final class ChatViewModel {
 
     /// Sends a queued message in its chat, on screen or not.
     private func sendQueued(_ queued: QueuedMessage, to conversationID: UUID) {
+        heldAfterStop.remove(queued.id)
         if queuedMessages.isEmpty { queueConversationID = nil }
         guard let conversation = try? store.conversation(id: conversationID) else { return }
         errorMessage = nil
@@ -1319,13 +1327,16 @@ public final class ChatViewModel {
         generationTask = nil
         reloadConversations()
         // Steered messages the answer did not reach go first in the queue;
-        // an answer that ended by itself sends the next one.
+        // an answer that ended by itself sends the next one not kept after a
+        // Stop. After a Stop the person decides about the whole queue.
         queuedMessages = steeredMessages + queuedMessages
         steeredMessages = []
         let stopped = stoppedByPerson
         stoppedByPerson = false
-        if !stopped, errorMessage == nil, conversationID == queueConversationID, !queuedMessages.isEmpty {
-            sendQueued(queuedMessages.removeFirst(), to: conversationID)
+        if stopped { heldAfterStop.formUnion(queuedMessages.map(\.id)) }
+        if !stopped, errorMessage == nil, conversationID == queueConversationID,
+           let next = queuedMessages.firstIndex(where: { !heldAfterStop.contains($0.id) }) {
+            sendQueued(queuedMessages.remove(at: next), to: conversationID)
         }
         // The chat on screen gets its set-aside queue back once the queue is free.
         if let selectedID { unparkQueue(of: selectedID) }
