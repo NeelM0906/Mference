@@ -138,7 +138,11 @@ Every file is optional. `App/Fixtures/UIHarness/default` uses all of them.
 `web_search` answers with the first search whose `match` the query contains
 (a plain case-insensitive substring, unlike `chat.json`'s whole words);
 `open_page` with the page of that exact URL, or a failed step. Each call
-waits `delayMs` so the step's progress shows. Nothing reaches the network:
+waits `delayMs` so the step's progress shows: like the real web tools, it
+reports "Searching the web" or "Reading" when it starts and the finished step
+after the delay, and a page it opens counts as read (the "Read N pages"
+strip under the answer). Answer now or Stop during the delay ends the call at
+once with no step, as with the real tools. Nothing reaches the network:
 the harness gives chat its own web toolbox and never starts SearXNG.
 
 ### `recordings.json`: Notes

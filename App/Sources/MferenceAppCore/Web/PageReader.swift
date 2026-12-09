@@ -22,6 +22,11 @@ public struct SearXNGClient: Sendable {
     }
 
     public func search(_ query: String, base: URL, limit: Int = 8) async throws -> [WebSearchResult] {
+        try await searchResponse(query, base: base, limit: limit).results
+    }
+
+    /// The results, and the engines that did not answer.
+    public func searchResponse(_ query: String, base: URL, limit: Int = 8) async throws -> SearXNGResponse {
         var components = URLComponents(url: base.appending(path: "search"), resolvingAgainstBaseURL: false)!
         components.queryItems = [
             URLQueryItem(name: "q", value: query),
@@ -31,7 +36,41 @@ public struct SearXNGClient: Sendable {
         ]
         guard let url = components.url else { throw WebError.searchUnavailable("bad query") }
         let (data, _) = try await http.get(url, accept: "application/json")
-        return try Self.parse(data, limit: limit)
+        return try Self.parseResponse(data, limit: limit)
+    }
+
+    /// SearXNG's answer: the results, and the engines that did not answer.
+    public static func parseResponse(_ data: Data, limit: Int) throws -> SearXNGResponse {
+        let results = try parse(data, limit: limit)
+        // `[[name, reason], ...]`; read leniently, it only explains an empty answer.
+        let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let engines = (root?["unresponsive_engines"] as? [Any] ?? []).compactMap { entry -> SearXNGResponse.Engine? in
+            guard let pair = entry as? [Any], let name = pair.first as? String else { return nil }
+            return SearXNGResponse.Engine(name: name, reason: pair.dropFirst().first as? String ?? "")
+        }
+        return SearXNGResponse(results: results, unresponsiveEngines: engines)
+    }
+
+    /// The enabled engines that search the web, from SearXNG's `/config`.
+    public func webEngines(base: URL) async throws -> Set<String> {
+        let (data, _) = try await http.get(base.appending(path: "config"), accept: "application/json")
+        return try Self.parseWebEngines(data)
+    }
+
+    /// From SearXNG's `/config`: the enabled engines in both "general" and
+    /// "web". "General" alone also holds Wikipedia, Wikidata, and currency
+    /// and dictionary engines that run only for queries they match.
+    public static func parseWebEngines(_ data: Data) throws -> Set<String> {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let engines = root["engines"] as? [[String: Any]] else {
+            throw WebError.searchUnavailable("SearXNG sent an unreadable configuration.")
+        }
+        return Set(engines.compactMap { engine -> String? in
+            let categories = engine["categories"] as? [String] ?? []
+            guard engine["enabled"] as? Bool == true, categories.contains("general"), categories.contains("web")
+            else { return nil }
+            return engine["name"] as? String
+        })
     }
 
     public static func parse(_ data: Data, limit: Int) throws -> [WebSearchResult] {
@@ -62,6 +101,50 @@ public struct SearXNGClient: Sendable {
     }
 }
 
+/// One SearXNG search: its results, and the engines that did not answer
+/// (SearXNG's `unresponsive_engines`: suspended for too many requests, a
+/// CAPTCHA, access denied, a timeout).
+public struct SearXNGResponse: Sendable, Hashable {
+    public struct Engine: Sendable, Hashable {
+        public var name: String
+        public var reason: String
+    }
+
+    public var results: [WebSearchResult]
+    public var unresponsiveEngines: [Engine]
+
+    /// SearXNG's error texts for a provider refusing this Mac.
+    static let refusals = ["captcha", "too many requests", "access denied"]
+
+    /// The engines whose provider refused this Mac (a rate limit, a
+    /// CAPTCHA, access denied). SearXNG reports the refusal itself, then
+    /// "Suspended: " and the same text while it holds the engine back; it
+    /// also holds engines back after a timeout or a network error
+    /// ("Suspended: timeout"), and those are not refusals.
+    public var refusingEngines: Set<String> {
+        Set(unresponsiveEngines.filter { engine in
+            var reason = Substring(engine.reason.lowercased())
+            if reason.hasPrefix("suspended:") { reason = reason.dropFirst("suspended:".count) }
+            let error = reason.trimmingCharacters(in: .whitespaces)
+            return Self.refusals.contains(error)
+        }.map(\.name))
+    }
+
+    /// Nothing came back because every engine that searches the web
+    /// (`webEngines`, from SearXNG's `/config`) refused: the search
+    /// providers are refusing this Mac, not merely finding nothing.
+    public func isBlocked(webEngines: Set<String>) -> Bool {
+        results.isEmpty && !webEngines.isEmpty && webEngines.isSubset(of: refusingEngines)
+    }
+
+    /// Nothing came back and every engine that searches the web failed,
+    /// refusals or not (a timeout, a challenge page): the web was not
+    /// checked, which is not the same as having nothing.
+    public func webEnginesFailed(_ webEngines: Set<String>) -> Bool {
+        results.isEmpty && !webEngines.isEmpty && webEngines.isSubset(of: Set(unresponsiveEngines.map(\.name)))
+    }
+}
+
 /// A page reduced to readable text.
 public struct ReadablePage: Sendable, Hashable {
     public var url: URL
@@ -85,20 +168,33 @@ public struct PageReader: Sendable {
         self.maxCharacters = maxCharacters
     }
 
+    /// The page's opening `maxCharacters` characters.
     public func read(_ url: URL) async throws -> ReadablePage {
+        let (title, text) = try await fetchText(url)
+        return Self.bound(ReadablePage(url: url, title: title, text: text, isTruncated: false), to: maxCharacters)
+    }
+
+    /// At most `limit` characters of the page, chosen around `terms` (the
+    /// question's words) when the page is longer (`PageExcerpt`).
+    public func read(_ url: URL, focus terms: [String], limit: Int) async throws -> ReadablePage {
+        let (title, text) = try await fetchText(url)
+        guard !terms.isEmpty else {
+            return Self.bound(ReadablePage(url: url, title: title, text: text, isTruncated: false), to: limit)
+        }
+        let excerpt = PageExcerpt.select(text, terms: terms, limit: limit)
+        return ReadablePage(url: url, title: title, text: excerpt.text, isTruncated: excerpt.isTruncated)
+    }
+
+    private func fetchText(_ url: URL) async throws -> (title: String?, text: String) {
         let (data, response) = try await http.get(url, accept: "text/html,application/xhtml+xml,text/plain;q=0.8")
         let type = (response.value(forHTTPHeaderField: "Content-Type") ?? "text/html").lowercased()
         guard type.contains("html") || type.contains("text/plain") || type.contains("xml") else {
             throw WebError.unsupportedContent
         }
         let html = Self.decode(data, contentType: type)
-        if type.contains("text/plain") {
-            return Self.bound(ReadablePage(url: url, title: nil, text: Self.collapse(html), isTruncated: false),
-                              to: maxCharacters)
-        }
+        if type.contains("text/plain") { return (nil, Self.collapse(html)) }
         let extracted = try HTMLText.extract(html, checkCancellation: true)
-        return Self.bound(ReadablePage(url: url, title: extracted.title, text: extracted.text, isTruncated: false),
-                          to: maxCharacters)
+        return (extracted.title, extracted.text)
     }
 
     static func decode(_ data: Data, contentType: String) -> String {

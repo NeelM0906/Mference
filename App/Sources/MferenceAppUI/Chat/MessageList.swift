@@ -20,15 +20,26 @@ struct MessageList: View {
                         EmptyChat(model: model)
                     }
                     ForEach(model.messages) { message in
+                        let isLast = message.id == lastAnswerID && !model.isGenerating
                         MessageView(message: message,
-                                    isLastAnswer: message.id == lastAnswerID && !model.isGenerating,
+                                    isLastAnswer: isLast,
                                     stepsExpanded: stepsExpanded,
                                     onRegenerate: { model.regenerate() },
+                                    onAnswerFromGathered: isLast && model.canAnswerFromGathered
+                                        ? { model.answerFromGathered() } : nil,
                                     onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
                                         ? { model.answerNow() } : nil)
                     }
                     if let streaming = model.visibleStreaming {
-                        MessageView(message: streaming, isLastAnswer: false, stepsExpanded: false, onRegenerate: {})
+                        if let progress = model.visibleAnswerProgress, !progress.isWriting {
+                            // Board 2: the steps while tools may run, until
+                            // the answer's text starts.
+                            AnswerProgressCard(progress: progress, steps: streaming.steps,
+                                               onAnswerNow: { model.stopToolsAndAnswer() }, onStop: { model.stop() })
+                        } else {
+                            MessageView(message: streaming, isLastAnswer: false, stepsExpanded: false,
+                                        onRegenerate: {})
+                        }
                     }
                     if let error = model.errorMessage {
                         ErrorLine(message: error, retry: model.canRetryAfterError ? { model.regenerate() } : nil)
@@ -56,6 +67,7 @@ struct MessageList: View {
             }
             .onChange(of: model.messages.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             .onChange(of: model.visibleStreaming?.content.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            .onChange(of: model.visibleStreaming?.steps.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
         }
     }
 
@@ -135,6 +147,8 @@ struct MessageView: View {
     let isLastAnswer: Bool
     let stepsExpanded: Bool
     let onRegenerate: () -> Void
+    /// "Answer from what it read", on a last answer stopped before any text.
+    var onAnswerFromGathered: (() -> Void)? = nil
     /// Set only on a cut-off answer that "Answer now" can replace.
     var onAnswerNow: (() -> Void)? = nil
 
@@ -176,11 +190,24 @@ struct MessageView: View {
         .accessibilityLabel("You: \(message.content)")
     }
 
+    @ViewBuilder
     private var answer: some View {
+        if message.isStoppedBeforeAnswering {
+            StoppedBeforeAnsweringCard(steps: message.steps, onAnswer: onAnswerFromGathered,
+                                       onRetry: isLastAnswer ? onRegenerate : nil)
+        } else {
+            writtenAnswer
+        }
+    }
+
+    private var writtenAnswer: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
             if let title = message.disclosureTitle {
                 StepsDisclosure(title: title, steps: message.steps, reasoning: message.reasoning,
                                 isExpanded: stepsExpanded)
+            }
+            if let notice = message.webNotice {
+                WebNoticeLine(text: notice)
             }
             if !message.content.isEmpty {
                 MarkdownView(text: message.content, citations: message.citations)
@@ -192,7 +219,7 @@ struct MessageView: View {
                     answerNow: onAnswerNow)
             }
             if !message.citations.isEmpty, !message.isStreaming {
-                SourcesRow(citations: message.citations)
+                SourcesSection(citations: message.citations, steps: message.steps)
             }
             footer
         }
@@ -298,5 +325,25 @@ struct QuietButton: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// The app's own line in an answer whose searches were all refused: shown
+/// whatever the model wrote.
+struct WebNoticeLine: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: MFSpacing.s) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(MFFont.caption.weight(.semibold))
+                .foregroundStyle(MFColor.preview)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(MFFont.caption)
+                .foregroundStyle(MFColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
     }
 }

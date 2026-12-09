@@ -8,11 +8,17 @@ public struct ToolOutcome: Sendable, Hashable {
     public var steps: [ChatStep]
     /// Sources the answer may cite, numbered for this answer.
     public var citations: [ChatCitation]
+    /// Tools not to offer again in this answer, because calling them cannot
+    /// help (web search is unavailable, or keeps finding nothing). Other
+    /// tools stay; with none left, the model answers.
+    public var withdrawnTools: Set<String>
 
-    public init(content: String, steps: [ChatStep] = [], citations: [ChatCitation] = []) {
+    public init(content: String, steps: [ChatStep] = [], citations: [ChatCitation] = [],
+                withdrawnTools: Set<String> = []) {
         self.content = content
         self.steps = steps
         self.citations = citations
+        self.withdrawnTools = withdrawnTools
     }
 }
 
@@ -27,6 +33,36 @@ public protocol ChatToolbox: Sendable {
     /// Runs one call. Never throws: failures become a tool message the model
     /// can read and a `.failed` step.
     func run(_ call: ToolCall) async -> ToolOutcome
+    /// Runs one call, reporting what it is doing as it goes (the answer's
+    /// step list). Cancelling the task asks the tool to stop and return what
+    /// it has so far ("Answer now", the time budget). The default reports
+    /// nothing and forwards to `run(_:)`.
+    func run(_ call: ToolCall, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome
+}
+
+extension ChatToolbox {
+    public func run(_ call: ToolCall, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome {
+        await run(call)
+    }
+}
+
+/// What a tool is doing right now, for the step list while it works.
+public enum ToolActivity: Sendable, Hashable {
+    /// A web search for this query.
+    case searching(String)
+    /// These pages are being read.
+    case reading([URL])
+    /// A search of the person's files (Find).
+    case searchingFiles(String)
+}
+
+/// One progress report from a running tool call.
+public enum ToolProgress: Sendable, Hashable {
+    /// Work started (it replaces the previous activity).
+    case started(ToolActivity)
+    /// A step finished; it shows in the list at once. The call's
+    /// `ToolOutcome.steps` replace these when the call returns.
+    case finished(ChatStep)
 }
 
 /// Makes one `ChatToolbox` per answer.

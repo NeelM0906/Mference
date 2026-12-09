@@ -24,17 +24,12 @@ public final class FindEmbedderLive: FindTextEmbedding {
     }
 
     private let queue = DispatchQueue(label: "ai.mference.find.embedder", qos: .utility)
-    private let slot = Slot()
+    private let slot = ModelSlot<LlamaEmbedder>()
     /// User-initiated while Find works through a large backlog.
     private let hurry = Atomic<Bool>(false)
 
     public func setHurry(_ hurry: Bool) async {
         self.hurry.store(hurry, ordering: .relaxed)
-    }
-
-    /// The loaded embedder, if any (a class so closures can share the lock).
-    private final class Slot: Sendable {
-        let embedder = Mutex<LlamaEmbedder?>(nil)
     }
 
     public init(modelPath: URL, mediaModelPath: URL? = nil) {
@@ -63,7 +58,7 @@ public final class FindEmbedderLive: FindTextEmbedding {
     }
 
     public func unload() async {
-        let loaded = slot.embedder.withLock { embedder -> LlamaEmbedder? in
+        let loaded = slot.model.withLock { embedder -> LlamaEmbedder? in
             defer { embedder = nil }
             return embedder
         }
@@ -85,20 +80,94 @@ public final class FindEmbedderLive: FindTextEmbedding {
         let path = modelPath
         let mediaPath = mediaModelPath
         let qos: DispatchQoS = hurry.load(ordering: .relaxed) ? .userInitiated : .utility
-        return try await withCheckedThrowingContinuation { continuation in
-            queue.async(qos: qos, flags: .enforceQoS) { [slot] in
-                do {
-                    let model = try slot.embedder.withLock { embedder -> LlamaEmbedder in
-                        if let embedder { return embedder }
-                        let loaded = try LlamaEmbedder(modelPath: path, mediaModelPath: mediaPath)
-                        embedder = loaded
-                        return loaded
-                    }
-                    continuation.resume(returning: try body(model))
-                } catch {
-                    continuation.resume(throwing: error)
+        return try await Self.withLoaded(slot, on: queue, qos: qos, load: {
+            try LlamaEmbedder(modelPath: path, mediaModelPath: mediaPath)
+        }, body)
+    }
+
+    /// Runs `body` on `queue` with the model in `slot`, loading it first when
+    /// the slot is empty. A load that a cancelled caller left running still
+    /// fills the slot, so the next call uses it without loading again.
+    static func withLoaded<Model: Sendable, T: Sendable>(_ slot: ModelSlot<Model>, on queue: DispatchQueue, qos: DispatchQoS,
+                                               load: @escaping @Sendable () throws -> Model,
+                                               _ body: @escaping @Sendable (Model) throws -> T) async throws -> T {
+        try await queueWork(on: queue, qos: qos) { try body(slot.loaded(load)) }
+    }
+
+    /// Runs `body` on `queue` and returns its result. A cancelled caller
+    /// (Answer now or Stop during a Files search) stops waiting at once with
+    /// `CancellationError`: work that has not started is skipped, and work
+    /// already running finishes on the queue with its result dropped.
+    static func queueWork<T: Sendable>(on queue: DispatchQueue, qos: DispatchQoS,
+                                       _ body: @escaping @Sendable () throws -> T) async throws -> T {
+        let waiter = QueueWaiter<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard waiter.install(continuation) else { return }
+                queue.async(qos: qos, flags: .enforceQoS) {
+                    guard !waiter.isCancelled else { return }
+                    waiter.resume(with: Result { try body() })
                 }
             }
+        } onCancel: {
+            waiter.cancel()
         }
+    }
+}
+
+/// A lazily loaded model shared by the work on one queue (a class so
+/// closures can share the lock).
+final class ModelSlot<Model: Sendable>: Sendable {
+    let model = Mutex<Model?>(nil)
+
+    /// The model, loaded with `load` first when the slot is empty.
+    func loaded(_ load: () throws -> Model) throws -> Model {
+        try model.withLock { model -> Model in
+            if let model { return model }
+            let loaded = try load()
+            model = loaded
+            return loaded
+        }
+    }
+}
+
+/// The one continuation a `queueWork` caller waits on, resumed once: by the
+/// work's result or by the caller's cancellation, whichever comes first.
+final class QueueWaiter<T: Sendable>: Sendable {
+    private struct State {
+        var continuation: CheckedContinuation<T, any Error>?
+        var cancelled = false
+    }
+
+    private let state = Mutex(State())
+
+    /// Keeps `continuation`, or resumes it at once when already cancelled.
+    func install(_ continuation: CheckedContinuation<T, any Error>) -> Bool {
+        let cancelled = state.withLock { state -> Bool in
+            if state.cancelled { return true }
+            state.continuation = continuation
+            return false
+        }
+        if cancelled { continuation.resume(throwing: CancellationError()) }
+        return !cancelled
+    }
+
+    var isCancelled: Bool { state.withLock { $0.cancelled } }
+
+    func cancel() {
+        let continuation = state.withLock { state -> CheckedContinuation<T, any Error>? in
+            state.cancelled = true
+            defer { state.continuation = nil }
+            return state.continuation
+        }
+        continuation?.resume(throwing: CancellationError())
+    }
+
+    func resume(with result: Result<T, any Error>) {
+        let continuation = state.withLock { state -> CheckedContinuation<T, any Error>? in
+            defer { state.continuation = nil }
+            return state.continuation
+        }
+        continuation?.resume(with: result)
     }
 }

@@ -211,14 +211,65 @@ public final class WebHTTP: Sendable {
         return (data, http)
     }
 
-    static func requirePublic(_ url: URL, resolver: HostPolicy.Resolver) async throws {
+    static func requirePublic(_ url: URL, resolver: @escaping HostPolicy.Resolver) async throws {
         guard let host = url.host() else { throw WebError.notAllowed(url) }
         if let literal = IPAddress(host) {
             guard literal.isPublic else { throw WebError.notAllowed(url) }
             return
         }
-        let addresses = try await resolver(host)
+        let addresses = try await returningOnCancel { try await resolver(host) }
         guard !addresses.isEmpty, addresses.allSatisfy(\.isPublic) else { throw WebError.notAllowed(url) }
+    }
+
+    /// Runs `operation`, but throws `CancellationError` as soon as the caller
+    /// is cancelled, even when the operation itself ignores cancellation (the
+    /// system resolver blocks in getaddrinfo). The operation finishes on its
+    /// own; its result is dropped. Keeps the read deadline, Answer now and
+    /// Stop prompt.
+    static func returningOnCancel<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T)
+        async throws -> T {
+        let once = ResumeOnce<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                once.set(continuation)
+                if Task.isCancelled {
+                    once.resume(with: .failure(CancellationError()))
+                    return
+                }
+                Task.detached {
+                    do { once.resume(with: .success(try await operation())) } catch { once.resume(with: .failure(error)) }
+                }
+            }
+        } onCancel: {
+            once.resume(with: .failure(CancellationError()))
+        }
+    }
+}
+
+/// A continuation resumed at most once, by whichever side gets there first.
+private final class ResumeOnce<T: Sendable>: Sendable {
+    private let state = Mutex<(continuation: CheckedContinuation<T, any Error>?, early: Result<T, any Error>?)>((nil, nil))
+
+    func set(_ continuation: CheckedContinuation<T, any Error>) {
+        let early = state.withLock { state -> Result<T, any Error>? in
+            if let early = state.early { return early }
+            state.continuation = continuation
+            return nil
+        }
+        if let early { continuation.resume(with: early) }
+    }
+
+    func resume(with result: Result<T, any Error>) {
+        let continuation = state.withLock { state -> CheckedContinuation<T, any Error>? in
+            guard let continuation = state.continuation else {
+                if state.early == nil { state.early = result }
+                return nil
+            }
+            state.continuation = nil
+            state.early = result
+            return continuation
+        }
+        continuation?.resume(with: result)
     }
 }
 

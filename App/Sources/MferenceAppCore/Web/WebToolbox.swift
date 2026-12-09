@@ -7,7 +7,7 @@ import Synchronization
 /// reply language) in the same system turn; an evaluation that reproduces
 /// what the app sends needs both.
 public struct WebAnswersSpec: Sendable {
-    public static let currentVersion = 3
+    public static let currentVersion = 5
 
     public let version: Int
     public let systemPromptTemplate: String
@@ -52,7 +52,9 @@ public struct WebAnswersSpec: Sendable {
 
     public func systemPrompt(now: Date) -> String {
         let date = now.formatted(.dateTime.weekday(.wide).day().month(.wide).year())
+        let year = String(Calendar.current.component(.year, from: now))
         return systemPromptTemplate.replacingOccurrences(of: "{{date}}", with: date)
+            .replacingOccurrences(of: "{{year}}", with: year)
     }
 }
 
@@ -80,6 +82,12 @@ extension ToolJSON {
 
 /// Runs `web_search` and `open_page` for one answer. Sources get numbers in
 /// the order they first appear, so "[2]" means the same page all answer long.
+///
+/// From prompt v4 a search also reads the best few results itself, in
+/// parallel and within `readDeadline`, and hands the model excerpts around
+/// the question (review #3): a small model rarely chose to open a page.
+/// v5 adds follow-ups (earlier pages are gone, so search again), lists from a
+/// page, and a one-sentence lead for every answer.
 public final class WebToolbox: ChatToolbox {
     public let spec: WebAnswersSpec
     private let searchBase: (@Sendable () async throws -> URL)?
@@ -89,9 +97,20 @@ public final class WebToolbox: ChatToolbox {
     private let http: WebHTTP
     private let client: SearXNGClient
     private let reader: PageReader
+    private let now: @Sendable () -> Date
+    private let readDeadline: Duration
     private let state = Mutex(State())
-    /// Pages read per answer.
-    public static let maxPages = 4
+    /// Pages read per answer, by the app after a search and by `open_page`.
+    public static let maxPages = 6
+    /// Pages the app reads itself after each search.
+    public static let autoReadPages = 3
+    /// Results tried per search to read `autoReadPages` (some fail).
+    public static let maxReadAttempts = 6
+    /// Characters of each page read after a search (an excerpt around the
+    /// question when the page is longer).
+    public static let excerptCharacters = 2_500
+    /// Characters of a page read with `open_page`.
+    public static let openPageCharacters = 6_000
     /// Longest query sent to SearXNG.
     public static let maxQueryLength = 200
     /// Markers around everything taken from the web (prompt v2: untrusted),
@@ -106,18 +125,55 @@ public final class WebToolbox: ChatToolbox {
         var numbers: [String: Int] = [:]
         var citations: [Int: ChatCitation] = [:]
         var pagesRead = 0
+        /// Pages already read in this answer (allowlist keys).
+        var readKeys: Set<String> = []
+        /// Searches already made (normalized), so a repeat is not sent.
+        var queries: Set<String> = []
+        /// The words of the latest search, for `open_page` excerpts.
+        var focus: [String] = []
+        /// The search providers refused this Mac: no more searches this answer.
+        var blocked = false
+        /// Searches that found nothing, and whether any found something.
+        var emptySearches = 0
+        var foundResults = false
+        /// An empty search came back with every web engine failing.
+        var providersFailed = false
     }
+
+    /// The tools withdrawn when web search cannot help any more: both when
+    /// nothing was found, only the search when there are results to open.
+    static let webTools: Set<String> = ["web_search", "open_page"]
+    static let searchTool: Set<String> = ["web_search"]
+    /// Searches that may all come back empty before searching stops.
+    public static let maxEmptySearches = 2
+    /// The base prompt gives today's date; a blocked answer still opened
+    /// with it (round 16).
+    static let noDate = "Do not state today's date or the current year unless asked."
+    /// Other tools (Files) may still be offered beside the web.
+    static let answerWithoutWeb = "Answer without the web (use your other tools if you have any, and what you "
+        + "know), and say plainly that the web could not be checked. " + noDate
+    static let answerWithNothingFound = "Answer without the web (use your other tools if you have any, and what "
+        + "you know), and say that the web had nothing on it. " + noDate
+    static let unavailableNote = "Web search is temporarily unavailable: the search providers are refusing "
+        + "requests from this Mac for now (rate limits). Searching again will not help. " + answerWithoutWeb
+    /// After earlier searches found results: the answer comes from those.
+    static let unavailableAfterResultsNote = "Web search is now unavailable: the search providers are refusing "
+        + "requests from this Mac for now (rate limits). Do not search again. Answer from the results and pages "
+        + "above, and say plainly what the web could not be checked for. " + noDate
 
     /// `searchBase` returns the running SearXNG's base URL (starting it if
     /// needed); nil when this build has no SearXNG, and the tools say so.
     public init(spec: WebAnswersSpec, http: WebHTTP, searchBase: (@Sendable () async throws -> URL)?,
-                isAllowed: (@Sendable () async -> Bool)? = nil) {
+                isAllowed: (@Sendable () async -> Bool)? = nil, now: @escaping @Sendable () -> Date = { .now },
+                readDeadline: Duration = .seconds(15)) {
         self.isAllowed = isAllowed
         self.spec = spec
         self.searchBase = searchBase
         self.http = http
         self.client = SearXNGClient(http: http)
-        self.reader = PageReader(http: http)
+        self.reader = PageReader(http: http, maxCharacters: Self.openPageCharacters)
+        self.now = now
+        self.readDeadline = readDeadline
     }
 
     public func systemPrompt(now: Date) -> String? { spec.systemPrompt(now: now) }
@@ -125,6 +181,10 @@ public final class WebToolbox: ChatToolbox {
     public var definitions: [ToolDefinition] { spec.tools }
 
     public func run(_ call: ToolCall) async -> ToolOutcome {
+        await run(call, progress: { _ in })
+    }
+
+    public func run(_ call: ToolCall, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome {
         if let isAllowed, !(await isAllowed()) {
             return failure("Web search was turned off (Settings or offline mode); answer without the web.")
         }
@@ -135,12 +195,12 @@ public final class WebToolbox: ChatToolbox {
                 return failure("web_search needs a non-empty \"query\".")
             }
             let query = String(raw.split(whereSeparator: \.isNewline).joined(separator: " ").prefix(Self.maxQueryLength))
-            return await search(query)
+            return await search(WebQuery.withCurrentYear(query, now: now()), progress: progress)
         case "open_page":
             guard let string = call.arguments[string: "url"], let url = URL(string: string) else {
                 return failure("open_page needs the \"url\" of a search result.")
             }
-            return await open(url)
+            return await open(url, progress: progress)
         default:
             return failure("There is no tool named \(call.name).")
         }
@@ -148,78 +208,324 @@ public final class WebToolbox: ChatToolbox {
 
     // MARK: Tools
 
-    private func search(_ query: String) async -> ToolOutcome {
+    private func search(_ query: String, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome {
         guard let searchBase else {
             return failure(WebError.searchUnavailable("it is not included in this build of Mference.").message)
         }
+        enum Refusal { case blocked, blockedAfterResults, nothingFound, providersFailed }
+        let refusal = state.withLock { state -> Refusal? in
+            if state.blocked { return state.foundResults ? .blockedAfterResults : .blocked }
+            if !state.foundResults, state.emptySearches >= Self.maxEmptySearches {
+                return state.providersFailed ? .providersFailed : .nothingFound
+            }
+            return nil
+        }
+        // No request: the answer is to be written without the web now.
+        switch refusal {
+        case .blocked:
+            return ToolOutcome(content: "Web search is still unavailable; do not search again. " + Self.answerWithoutWeb,
+                               withdrawnTools: Self.webTools)
+        case .blockedAfterResults:
+            return ToolOutcome(content: "Web search is still unavailable; do not search again. Answer from the "
+                + "results and pages above, and say plainly what the web could not be checked for. " + Self.noDate,
+                withdrawnTools: Self.searchTool)
+        case .nothingFound:
+            return ToolOutcome(content: "Searches are finding nothing; do not search again. "
+                + Self.answerWithNothingFound, withdrawnTools: Self.webTools)
+        case .providersFailed:
+            return ToolOutcome(content: "Searches are coming back empty because the search providers did not "
+                + "answer; do not search again. " + Self.answerWithoutWeb, withdrawnTools: Self.webTools)
+        case nil:
+            break
+        }
+        let normalized = query.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let isNew = state.withLock { state -> Bool in
+            state.focus = PageExcerpt.terms(from: query)
+            return state.queries.insert(normalized).inserted
+        }
+        guard isNew else {
+            return ToolOutcome(content: "You already searched for “\(query)”; its results and pages are above. "
+                + "Answer from them, or search for something different.")
+        }
+        progress(.started(.searching(query)))
+        let response: SearXNGResponse
+        var blocked = false
+        var providersFailed = false
+        /// Engines failed and SearXNG's engine list could not be read: the
+        /// web may not have been checked.
+        var coverageUnknown = false
         do {
-            let base = try await searchBase()
+            // Starting SearXNG can take a while and ignores cancellation:
+            // Answer now and Stop do not wait for it.
+            let base = try await WebHTTP.returningOnCancel { try await searchBase() }
             http.allowlist.setSearchBase(base)
-            let results = try await client.search(query, base: base)
-            guard !results.isEmpty else {
-                return ToolOutcome(content: "No results for “\(query)”.", steps: [.search(query, results: 0)])
+            response = try await client.searchResponse(query, base: base)
+            // An empty answer with engines failing: blocked if every engine
+            // that searches the web refused, not answered if they all failed
+            // (SearXNG's engine list, read here; unreadable: the web may not
+            // have been checked).
+            if response.results.isEmpty, !response.unresponsiveEngines.isEmpty {
+                let web = try? await client.webEngines(base: base)
+                // Answer now or Stop while the engine list was read.
+                try Task.checkCancellation()
+                if let web {
+                    blocked = response.isBlocked(webEngines: web)
+                    providersFailed = response.webEnginesFailed(web)
+                } else {
+                    coverageUnknown = true
+                }
             }
-            let markers = Self.markers()
-            var lines = ["Results for “\(query)”:", markers.start]
-            var cited: [ChatCitation] = []
-            for result in results {
-                http.allowlist.allowPage(result.url)
-                let citation = register(result.url, title: result.title, snippet: result.content)
-                cited.append(citation)
-                lines.append("")
-                lines.append("[\(citation.number)] \(Self.neutralize(result.title))")
-                lines.append(result.url.absoluteString)
-                if let snippet = result.content { lines.append(Self.neutralize(String(snippet.prefix(300)))) }
-            }
-            lines.append(markers.end)
-            return ToolOutcome(content: lines.joined(separator: "\n"),
-                               steps: [.search(query, results: results.count)], citations: cited)
         } catch {
+            // Not searched after all: the model may try the same query again.
+            _ = state.withLock { $0.queries.remove(normalized) }
+            if Task.isCancelled { return ToolOutcome(content: "Stopped before the search returned.") }
+            return failure(Self.message(error))
+        }
+        if blocked {
+            let foundResults = state.withLock { state -> Bool in
+                state.blocked = true
+                return state.foundResults
+            }
+            progress(.finished(.webSearchUnavailable))
+            return foundResults
+                ? ToolOutcome(content: Self.unavailableAfterResultsNote, steps: [.webSearchUnavailable],
+                              withdrawnTools: Self.searchTool)
+                : ToolOutcome(content: Self.unavailableNote, steps: [.webSearchUnavailable],
+                              withdrawnTools: Self.webTools)
+        }
+        let results = response.results
+        let searchStep = ChatStep.search(query, results: results.count)
+        progress(.finished(searchStep))
+        guard !results.isEmpty else {
+            let (capped, anyFailed) = state.withLock { state -> (Bool, Bool) in
+                state.emptySearches += 1
+                if providersFailed || coverageUnknown { state.providersFailed = true }
+                return (!state.foundResults && state.emptySearches >= Self.maxEmptySearches, state.providersFailed)
+            }
+            let empty = providersFailed
+                ? "No results for “\(query)”: the search providers did not answer this search."
+                : coverageUnknown
+                ? "No results for “\(query)”: some search providers did not answer, so the web may not have been checked."
+                : "No results for “\(query)”."
+            guard capped else { return ToolOutcome(content: empty, steps: [searchStep]) }
+            return ToolOutcome(content: empty + " \(Self.maxEmptySearches) searches found nothing"
+                + (anyFailed ? ", and the search providers did not answer: do not search again. " + Self.answerWithoutWeb
+                    : ": do not search again. " + Self.answerWithNothingFound),
+                steps: [searchStep], withdrawnTools: Self.webTools)
+        }
+        state.withLock { $0.foundResults = true }
+        let markers = Self.markers()
+        var lines = ["Results for “\(query)”:", markers.start]
+        var cited: [ChatCitation] = []
+        for result in results {
+            http.allowlist.allowPage(result.url)
+            let citation = register(result.url, title: result.title, snippet: result.content)
+            cited.append(citation)
+            lines.append("")
+            lines.append("[\(citation.number)] \(Self.neutralize(result.title))")
+            lines.append(Self.neutralize(result.url.absoluteString))
+            if let snippet = result.content {
+                lines.append(Self.neutralize(Self.withoutFootnotes(String(snippet.prefix(300)))))
+            }
+        }
+        lines.append(markers.end)
+        var content = lines.joined(separator: "\n")
+        var steps = [searchStep]
+
+        let read = await readTopPages(of: results, progress: progress)
+        if read.isEmpty {
+            if let turnedOff = read.turnedOff {
+                content += "\n\nWeb search was turned off " + (turnedOff == .beforeReading ? "before" : "while")
+                    + " the pages were read; answer from the snippets above."
+            } else if Task.isCancelled {
+                content += "\n\nStopped before any page was read; answer from the snippets above."
+            } else if read.wanted > 0 {
+                content += "\n\nNo page could be read in time; answer from the snippets above, or call open_page "
+                    + "with the URL of one result."
+            }
+        } else {
+            content += "\n\nThe app read the top results for you. Excerpts from each page, around the question:"
+            for (result, page) in read.pages {
+                let citation = register(result.url, title: page.title ?? result.title, snippet: result.content,
+                                        read: true)
+                Self.replace(citation, in: &cited)
+                content += "\n\n" + Self.pageBlock(citation: citation, url: result.url, page: page,
+                                                   fallbackTitle: result.title)
+                steps.append(.readPage(result.url, title: page.title ?? result.title))
+            }
+            if read.turnedOff != nil {
+                content += "\n\nWeb search was turned off while the pages were read; answer from the snippets and "
+                    + "excerpts above."
+            }
+        }
+        return ToolOutcome(content: content, steps: steps, citations: cited)
+    }
+
+    /// Reads up to `autoReadPages` of the best results in parallel, within
+    /// `readDeadline`; a page that fails is replaced by the next result. On
+    /// cancellation (Answer now, the budget) it returns what it has.
+    private func readTopPages(of results: [WebSearchResult], progress: @escaping @Sendable (ToolProgress) -> Void)
+        async -> (pages: [(WebSearchResult, ReadablePage)], wanted: Int, isEmpty: Bool, turnedOff: TurnedOff?) {
+        let (candidates, terms, wanted) = state.withLock { state in
+            let fresh = WebSourceRank.readOrder(results).filter { result in
+                !state.readKeys.contains(WebAllowlist.key(result.url) ?? result.url.absoluteString)
+            }
+            return (Array(fresh.prefix(Self.maxReadAttempts)), state.focus,
+                    min(Self.autoReadPages, max(0, Self.maxPages - state.pagesRead)))
+        }
+        // Nothing to read (all skipped or already read): no "could not be read".
+        guard wanted > 0, !candidates.isEmpty else { return ([], 0, true, nil) }
+        // Web turned off (Settings or offline mode) since the tool call
+        // began: no page is fetched, none is started after it, and a page
+        // that arrives after it is not used.
+        guard await allowed() else { return ([], wanted, true, .beforeReading) }
+        var turnedOff: TurnedOff?
+        let reader = self.reader
+        let deadline = readDeadline
+        var pages: [Int: ReadablePage] = [:]
+        await withTaskGroup(of: (Int, ReadablePage?).self) { group in
+            var next = 0
+            var reading: [Int] = []
+            func start() {
+                let index = next
+                next += 1
+                reading.append(index)
+                let url = candidates[index].url
+                group.addTask {
+                    (index, try? await reader.read(url, focus: terms, limit: Self.excerptCharacters))
+                }
+            }
+            // The deadline is a child too: its result ends the wait.
+            group.addTask {
+                try? await Task.sleep(for: deadline)
+                return (-1, nil)
+            }
+            while next < candidates.count, reading.count < wanted { start() }
+            progress(.started(.reading(reading.map { candidates[$0].url })))
+            for await (index, page) in group {
+                if index < 0 { break }
+                reading.removeAll { $0 == index }
+                if let page {
+                    guard await allowed() else {
+                        turnedOff = .whileReading
+                        break
+                    }
+                    pages[index] = page
+                    progress(.finished(.readPage(candidates[index].url, title: page.title ?? candidates[index].title)))
+                    if pages.count >= wanted { break }
+                } else if !Task.isCancelled, next < candidates.count {
+                    guard await allowed() else {
+                        turnedOff = .whileReading
+                        break
+                    }
+                    // Answer now or the budget during the check.
+                    if !Task.isCancelled { start() }
+                }
+                if reading.isEmpty { break }
+                progress(.started(.reading(reading.map { candidates[$0].url })))
+            }
+            group.cancelAll()
+        }
+        let ordered = pages.keys.sorted().map { (candidates[$0], pages[$0]!) }
+        state.withLock { state in
+            state.pagesRead += ordered.count
+            for (result, _) in ordered { state.readKeys.insert(WebAllowlist.key(result.url) ?? result.url.absoluteString) }
+        }
+        return (ordered, wanted, ordered.isEmpty, turnedOff)
+    }
+
+    /// When Web was found turned off during a search's automatic reads.
+    enum TurnedOff { case beforeReading, whileReading }
+
+    /// The live Web setting (nil `isAllowed`: always on).
+    private func allowed() async -> Bool {
+        guard let isAllowed else { return true }
+        return await isAllowed()
+    }
+
+    private func open(_ url: URL, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome {
+        guard http.allowlist.isAllowedPage(url) else { return failure(WebError.notAllowed(url).message) }
+        let key = WebAllowlist.key(url) ?? url.absoluteString
+        enum Admission { case alreadyRead, overLimit, allowed([String]) }
+        let admission = state.withLock { state -> Admission in
+            if state.readKeys.contains(key) { return .alreadyRead }
+            guard state.pagesRead < Self.maxPages else { return .overLimit }
+            state.pagesRead += 1
+            state.readKeys.insert(key)
+            return .allowed(state.focus)
+        }
+        let terms: [String]
+        switch admission {
+        case .alreadyRead:
+            let number = state.withLock { $0.numbers[key] }
+            return ToolOutcome(content: "Page \(number.map { "[\($0)]" } ?? "") was already read above for this "
+                + "answer; use that text.")
+        case .overLimit:
+            return failure("Already read \(Self.maxPages) pages for this answer. Answer with what you have.")
+        case .allowed(let focus):
+            terms = focus
+        }
+        progress(.started(.reading([url])))
+        do {
+            let page = try await reader.read(url, focus: terms, limit: Self.openPageCharacters)
+            let citation = register(url, title: page.title, snippet: nil, read: true)
+            let step = ChatStep.readPage(url, title: page.title)
+            progress(.finished(step))
+            return ToolOutcome(content: Self.pageBlock(citation: citation, url: url, page: page,
+                                                       fallbackTitle: citation.title),
+                               steps: [step], citations: [citation])
+        } catch {
+            state.withLock { state in
+                state.pagesRead -= 1
+                state.readKeys.remove(key)
+            }
+            if Task.isCancelled { return ToolOutcome(content: "Stopped before the page was read.") }
             return failure(Self.message(error))
         }
     }
 
-    private func open(_ url: URL) async -> ToolOutcome {
-        guard http.allowlist.isAllowedPage(url) else { return failure(WebError.notAllowed(url).message) }
-        let allowed = state.withLock { state -> Bool in
-            guard state.pagesRead < Self.maxPages else { return false }
-            state.pagesRead += 1
-            return true
-        }
-        guard allowed else {
-            return failure("Already read \(Self.maxPages) pages for this answer. Answer with what you have.")
-        }
-        do {
-            let page = try await reader.read(url)
-            let citation = register(url, title: page.title, snippet: nil)
-            let markers = Self.markers()
-            var content = "Page [\(citation.number)]: \(url.absoluteString)\n\(markers.start)\n"
-            content += "\(Self.neutralize(page.title ?? citation.title))\n\n\(Self.neutralize(page.text))\n\(markers.end)"
-            if page.isTruncated { content += "\n(The page continues; this is the first part.)" }
-            return ToolOutcome(content: content, steps: [.readPage(url, title: page.title)], citations: [citation])
-        } catch {
-            return failure(Self.message(error))
+    /// One page in its own untrusted block.
+    static func pageBlock(citation: ChatCitation, url: URL, page: ReadablePage, fallbackTitle: String) -> String {
+        let markers = markers()
+        let label = page.isTruncated ? "Page [\(citation.number)] (excerpt)" : "Page [\(citation.number)]"
+        // The URL came from a search result: inside the block, like the results.
+        return "\(label):\n\(markers.start)\n\(neutralize(String(url.absoluteString.prefix(500))))\n"
+            + "\(neutralize(page.title ?? fallbackTitle))\n\n\(neutralize(withoutFootnotes(page.text)))\n\(markers.end)"
+    }
+
+    static func replace(_ citation: ChatCitation, in citations: inout [ChatCitation]) {
+        if let index = citations.firstIndex(where: { $0.number == citation.number }) {
+            citations[index] = citation
+        } else {
+            citations.append(citation)
         }
     }
 
     // MARK: Helpers
 
-    private func register(_ url: URL, title: String?, snippet: String?) -> ChatCitation {
+    private func register(_ url: URL, title: String?, snippet: String?, read: Bool = false) -> ChatCitation {
         let key = WebAllowlist.key(url) ?? url.absoluteString
         return state.withLock { state in
             if let number = state.numbers[key], var citation = state.citations[number] {
                 if citation.snippet == nil { citation.snippet = snippet }
                 if let title, !title.isEmpty, citation.title == citation.url.host() { citation.title = title }
+                if read { citation.wasRead = true }
                 state.citations[number] = citation
                 return citation
             }
             let number = state.numbers.count + 1
             state.numbers[key] = number
             let citation = ChatCitation(number: number, url: url, title: title ?? url.host() ?? url.absoluteString,
-                                        snippet: snippet)
+                                        snippet: snippet, isRead: read)
             state.citations[number] = citation
             return citation
         }
+    }
+
+    /// A page's own footnote markers ("[2]") removed, so they are not read as
+    /// the app's source numbers (or renumbered as if they were).
+    static func withoutFootnotes(_ text: String) -> String {
+        text.replacing(/\[\d{1,4}\]/, with: "")
     }
 
     /// Page text cannot close the untrusted-content block early.

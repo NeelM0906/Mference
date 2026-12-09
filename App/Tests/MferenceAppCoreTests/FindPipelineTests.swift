@@ -194,6 +194,6 @@ extension FindIndexer {
         #expect(ChatStepsSummary.title(steps: [.searchFiles("lease", results: 2)], hasReasoning: false)
                 == "Searched your files")
         #expect(ChatStepsSummary.title(steps: [.search("x", results: 1), .searchFiles("y", results: 1)],
-                                       hasReasoning: false) == "Searched the web · 1 search · your files")
+                                       hasReasoning: false) == "1 search · your files")
     }
 }

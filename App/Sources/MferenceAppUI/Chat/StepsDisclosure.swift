@@ -18,14 +18,15 @@ struct StepsDisclosure: View {
         _isExpanded = State(initialValue: isExpanded)
     }
 
-    private var usedWeb: Bool { steps.contains { $0.kind != .searchFiles } }
-    private var onlyFiles: Bool { !steps.isEmpty && !usedWeb }
+    private var usedWeb: Bool { steps.contains { $0.kind == .search || $0.kind == .readPage || $0.kind == .failed } }
+    private var onlyFiles: Bool { steps.contains { $0.kind == .searchFiles } && !usedWeb }
     /// Whether opening the chip would show anything; a chip with nothing
     /// behind it opens nothing.
     private var hasDetails: Bool { Self.hasDetails(steps: steps, reasoning: reasoning) }
 
     static func hasDetails(steps: [ChatStep], reasoning: String?) -> Bool {
-        !steps.isEmpty || !(reasoning ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        steps.contains { $0.kind != .elapsed }
+            || !(reasoning ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -74,7 +75,7 @@ struct StepsDisclosure: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: MFSpacing.xs + MFSpacing.xxs) {
-            ForEach(Array(steps.filter { $0.kind != .readPage }.enumerated()), id: \.offset) { _, step in
+            ForEach(Array(steps.filter { $0.kind != .readPage && $0.kind != .elapsed }.enumerated()), id: \.offset) { _, step in
                 stepLine(step)
             }
             if let pages = pagesLine {
@@ -148,6 +149,8 @@ struct StepsDisclosure: View {
             Text(step.detail ?? "A web step failed.")
                 .font(MFFont.preview)
                 .foregroundStyle(MFColor.preview)
+        case .elapsed:
+            EmptyView()
         }
     }
 

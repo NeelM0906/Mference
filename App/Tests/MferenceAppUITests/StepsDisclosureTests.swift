@@ -34,7 +34,7 @@ import Testing
     @Test func stepsKeepTheirTitleWhileStreaming() {
         let item = ChatMessageItem(role: .assistant, content: "", steps: [.search("weather lisbon", results: 3)],
                                    model: .quick, isStreaming: true)
-        #expect(item.disclosureTitle == "Searched the web · 1 search")
+        #expect(item.disclosureTitle == "1 search")
     }
 }
 
