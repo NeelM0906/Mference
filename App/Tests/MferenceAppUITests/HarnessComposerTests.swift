@@ -385,14 +385,26 @@ import Testing
     }
 
     @Test func onlyAFreshKeyOnAnArmedCardAnswers() {
-        // The card handles these keys itself, only while it has focus.
-        #expect(ApprovalGate.keyAnswer(.returnKey, isRepeat: false, armed: true) == .allowOnce)
-        #expect(ApprovalGate.keyAnswer(.escape, isRepeat: false, armed: true) == .decline)
+        // The card handles keys itself, only while it has focus.
+        #expect(ApprovalGate.cardKey(.returnKey, isRepeat: false, armed: true) == .answer(.allowOnce))
+        #expect(ApprovalGate.cardKey(.escape, isRepeat: false, armed: true) == .answer(.decline))
         // Held since the last card: repeats answer nothing.
-        #expect(ApprovalGate.keyAnswer(.returnKey, isRepeat: true, armed: true) == nil)
-        #expect(ApprovalGate.keyAnswer(.escape, isRepeat: true, armed: true) == nil)
-        // Typed for the field the card replaced: not armed yet.
-        #expect(ApprovalGate.keyAnswer(.returnKey, isRepeat: false, armed: false) == nil)
+        #expect(ApprovalGate.cardKey(.returnKey, isRepeat: true, armed: true) == .ignore)
+        #expect(ApprovalGate.cardKey(.escape, isRepeat: true, armed: true) == .ignore)
+        // Typed for the field the card replaced: not armed yet, and it waits again.
+        #expect(ApprovalGate.cardKey(.returnKey, isRepeat: false, armed: false) == .rearm)
+    }
+
+    @Test func typingIntoTheCardNeverEndsInAGrant() {
+        // Still typing the message the card interrupted: every other key
+        // restarts the wait, so the Return that ends the sentence, right after
+        // its last letter, answers nothing.
+        #expect(ApprovalGate.cardKey(nil, isRepeat: false, armed: true) == .rearm)
+        #expect(ApprovalGate.cardKey(nil, isRepeat: true, armed: false) == .rearm)
+        // The letters go back to the draft instead of being dropped.
+        #expect(ApprovalGate.typedText("s", command: false) == "s")
+        #expect(ApprovalGate.typedText("\u{7F}", command: false) == nil)
+        #expect(ApprovalGate.typedText("c", command: true) == nil)
     }
 
     @Test func aClickBeforeTheCardArmsAnswersNothing() {

@@ -111,7 +111,9 @@ struct HarnessComposer: View {
                 ComposerQueueList(queue: models.queue) { draft = QueuedChatMessage.draftAfterEditing($0, current: draft) }
             }
             if let request = models.approvals.pendingApproval {
-                ComposerApprovalCard(request: request) { models.approvals.answer(request, with: $0) }
+                ComposerApprovalCard(request: request, onTyped: { draft += $0 }) {
+                    models.approvals.answer(request, with: $0)
+                }
                     .id(request.id)
             } else {
                 card

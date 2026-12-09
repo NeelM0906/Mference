@@ -564,12 +564,34 @@ public struct ApprovalGate: Equatable, Sendable {
     /// The keys the card answers to, only while it has focus.
     public enum Key: Sendable { case returnKey, escape }
 
-    /// Return allows once and Escape declines, but only as a fresh press on
-    /// an armed card: a key held since the last card repeats, and repeats
-    /// never answer.
-    public static func keyAnswer(_ key: Key, isRepeat: Bool, armed: Bool) -> ApprovalDecision? {
-        guard armed, !isRepeat else { return nil }
-        return key == .returnKey ? .allowOnce : .decline
+    public enum KeyOutcome: Equatable, Sendable {
+        /// Answer the card.
+        case answer(ApprovalDecision)
+        /// Disarm and wait `keyArmDelay` again from now.
+        case rearm
+        /// Nothing: a repeat of a key held since before.
+        case ignore
+    }
+
+    /// A key on the focused card. Return allows once and Escape declines,
+    /// only as a fresh press on an armed card. Any other key (`nil`), or
+    /// Return or Escape before the card is armed, means the person is still
+    /// typing the message the card interrupted: the wait starts again, so the
+    /// Return that ends their sentence answers nothing. Repeats never answer.
+    public static func cardKey(_ key: Key?, isRepeat: Bool, armed: Bool) -> KeyOutcome {
+        guard let key else { return .rearm }
+        if isRepeat { return .ignore }
+        guard armed else { return .rearm }
+        return .answer(key == .returnKey ? .allowOnce : .decline)
+    }
+
+    /// Text typed into the card after it took the field's place, handed back
+    /// to the draft: printable characters only, never a ⌘ shortcut.
+    public static func typedText(_ characters: String, command: Bool) -> String? {
+        guard !command, !characters.isEmpty,
+              characters.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) && $0.value != 0x7F })
+        else { return nil }
+        return characters
     }
 
     /// A click on one of the card's buttons answers only once it is armed.

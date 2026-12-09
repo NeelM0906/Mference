@@ -10,9 +10,13 @@ import SwiftUI
 /// across two cards answers only the first.
 struct ComposerApprovalCard: View {
     let request: ToolApprovalRequest
+    /// Letters typed into the card, for the draft it took the place of.
+    var onTyped: (String) -> Void = { _ in }
     let onAnswer: (ApprovalDecision) -> Void
     @State private var gate = ApprovalGate()
     @State private var keysArmed = false
+    /// Bumped by every key that restarts the wait.
+    @State private var armRound = 0
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -70,7 +74,7 @@ struct ComposerApprovalCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(request.question + (request.positionText.map { ", \($0)" } ?? ""))
         .accessibilityAddTraits(.isModal)
-        .task(id: request.id) {
+        .task(id: ArmID(request: request.id, round: armRound)) {
             keysArmed = false
             let shownAt = ProcessInfo.processInfo.systemUptime
             try? await Task.sleep(for: .seconds(ApprovalGate.keyArmDelay))
@@ -80,13 +84,33 @@ struct ComposerApprovalCard: View {
         .focusEffectDisabled()
         .focused($focused)
         .onAppear { focused = true }
-        .onKeyPress(keys: [.return, .escape], phases: [.down, .repeat]) { press in
-            let key: ApprovalGate.Key = press.key == .escape ? .escape : .returnKey
-            if let decision = ApprovalGate.keyAnswer(key, isRepeat: press.phase == .repeat, armed: keysArmed) {
+        .onKeyPress(phases: [.down, .repeat]) { press in
+            // ⌘ shortcuts and Tab (to the card's buttons) pass through.
+            if press.modifiers.contains(.command) || press.key == .tab { return .ignored }
+            let key: ApprovalGate.Key? = switch press.key {
+            case .return: .returnKey
+            case .escape: .escape
+            default: nil
+            }
+            switch ApprovalGate.cardKey(key, isRepeat: press.phase == .repeat, armed: keysArmed) {
+            case .answer(let decision):
                 answer(decision)
+            case .rearm:
+                keysArmed = false
+                armRound += 1
+                if key == nil, let text = ApprovalGate.typedText(press.characters, command: false) {
+                    onTyped(text)
+                }
+            case .ignore:
+                break
             }
             return .handled
         }
+    }
+
+    private struct ArmID: Hashable {
+        let request: UUID
+        let round: Int
     }
 
     private var preview: some View {
