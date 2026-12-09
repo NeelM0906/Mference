@@ -219,11 +219,4 @@ import Testing
         harness.setThinking(.off)
         #expect(chat.thinking == false && harness.thinking == .off)
     }
-
-    @Test func summarizeNowStaysHiddenInTheLiveApp() throws {
-        let container = try AppModelContainer.inMemory()
-        let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container))
-        #expect(!LiveChatHarness(chat: chat).offersSummarizeNow)
-        #expect(HarnessPreviewChat().offersSummarizeNow)
-    }
 }

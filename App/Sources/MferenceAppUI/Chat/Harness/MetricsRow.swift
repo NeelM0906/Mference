@@ -98,8 +98,7 @@ struct MetricsRow: View {
         .accessibilityValue(MetricsFormat.contextUsed(context) + " tokens")
         .accessibilityHint("Shows what fills the context")
         .popover(isPresented: binding(.context), arrowEdge: .top) {
-            ContextPanel(context: context, offersSummarize: source.offersSummarizeNow,
-                         canSummarize: source.canSummarizeNow) {
+            ContextPanel(context: context, canSummarize: source.canSummarizeNow) {
                 open = nil
                 source.summarizeNow()
             }
@@ -253,7 +252,6 @@ struct CachePanel: View {
 
 struct ContextPanel: View {
     let context: ChatMetricsSnapshot.Context
-    var offersSummarize = true
     let canSummarize: Bool
     let summarize: () -> Void
 
@@ -330,12 +328,10 @@ struct ContextPanel: View {
                     .foregroundStyle(MFColor.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                if offersSummarize {
-                    Button("Summarize now", action: summarize)
-                        .buttonStyle(.mfSecondary)
-                        .disabled(!canSummarize)
-                        .accessibilityHint("Replaces the oldest messages the model reads with one summary")
-                }
+                Button("Summarize now", action: summarize)
+                    .buttonStyle(.mfSecondary)
+                    .disabled(!canSummarize)
+                    .accessibilityHint("Replaces the oldest messages the model reads with one summary")
             }
         }
         .accessibilityElement(children: .contain)

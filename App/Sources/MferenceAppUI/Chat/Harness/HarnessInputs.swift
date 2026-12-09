@@ -402,15 +402,9 @@ public struct ChatMetricsSnapshot: Sendable, Hashable {
 /// per-answer usage and timings, engine ask E2).
 public protocol ChatMetricsSource: AnyObject, Observable {
     var metrics: ChatMetricsSnapshot { get }
-    /// Whether the context panel shows "Summarize now" at all.
-    var offersSummarizeNow: Bool { get }
     /// Whether "Summarize now" can run (not while an answer runs).
     var canSummarizeNow: Bool { get }
     func summarizeNow()
-}
-
-public extension ChatMetricsSource {
-    var offersSummarizeNow: Bool { true }
 }
 
 /// Plain-words formatting for the metrics row and its panels.

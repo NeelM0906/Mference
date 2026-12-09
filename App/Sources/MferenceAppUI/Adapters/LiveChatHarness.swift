@@ -75,8 +75,6 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
         LiveChatMapping.metrics(stats: chat.chatStats, context: chat.contextUsage)
     }
 
-    /// Hidden until deleting a chat waits for its Summarize-now run (R).
-    public var offersSummarizeNow: Bool { false }
     public var canSummarizeNow: Bool { chat.canSummarizeNow }
 
     public func summarizeNow() { chat.summarizeNow() }
