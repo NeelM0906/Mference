@@ -140,6 +140,11 @@ final class FakeFileQueue: FileQueueModel {
         #expect(TranscribeFilesSheet.speakerLabelsLine(.notInstalled, bytes: 67_000_000, offline: true)?
             .hasSuffix(SpeechError.offline.message) == true)
         #expect(TranscribeFilesSheet.speakerLabelsLine(.ready, bytes: 67_000_000, offline: false) == nil)
+        // A download that failed without a failed state (the row says "Try
+        // again") gives its reason, as Settings does.
+        #expect(TranscribeFilesSheet.speakerLabelsLine(.notInstalled, bytes: 67_000_000, offline: false,
+                                                       failure: "Not enough disk space.")
+                == "Not enough disk space. Files added now are transcribed without speaker labels.")
     }
 
     /// The sheet's download is Settings' own (one installer, one flow).

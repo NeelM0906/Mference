@@ -145,13 +145,19 @@ public struct TranscribeFilesSheet: View {
         preference && (state?.isReady ?? true)
     }
 
-    /// The line under the options while speaker labels can't run yet.
-    static func speakerLabelsLine(_ state: SpeechModelState, bytes: Int64, offline: Bool) -> String? {
+    /// The line under the options while speaker labels can't run yet;
+    /// `failure` is Settings' failure line for the download.
+    static func speakerLabelsLine(_ state: SpeechModelState, bytes: Int64, offline: Bool,
+                                  failure: String? = nil) -> String? {
         let size = bytes > 0 ? "\(VoiceFormat.size(bytes)) " : ""
         var line: String
         switch state {
         case .ready: return nil
         case .notInstalled:
+            if let failure {
+                line = failure + " Files added now are transcribed without speaker labels."
+                break
+            }
             line = "Speaker labels need a one-time \(size)download. Files added before then are transcribed without them."
         case .failed(let error):
             line = error.message + " Files added now are transcribed without speaker labels."
@@ -255,7 +261,8 @@ public struct TranscribeFilesSheet: View {
     private var speakerLabelsOffer: some View {
         if let model = speakerLabels,
            let line = Self.speakerLabelsLine(model.speakerLabelsState, bytes: model.speakerLabelsBytes,
-                                             offline: model.setup.offline) {
+                                             offline: model.setup.offline,
+                                             failure: model.speakerLabelsFailure) {
             HStack(alignment: .firstTextBaseline, spacing: MFSpacing.m) {
                 Text(line)
                     .font(MFFont.preview)
