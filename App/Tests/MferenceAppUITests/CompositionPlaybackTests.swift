@@ -97,4 +97,50 @@ extension CompositionPlaybackTests {
         #expect(ended, "AVPlayerItemDidPlayToEndTime reaches onEnded")
         playback.pause()
     }
+
+    @Test func waitingForReadyFailsWhenThereIsNoItemOrItFailed() async {
+        #expect(await CompositionPlayback().waitUntilReady() == false, "nothing loaded")
+        var checks = 0
+        let failed = await CompositionPlayback.waitUntilReady(timeout: .seconds(5)) {
+            checks += 1
+            return .failed
+        }
+        #expect(failed == false)
+        #expect(checks == 1, "a failed item ends the wait at once")
+    }
+
+    @Test func waitingForReadyTimesOutWhenTheItemNeverLoads() async {
+        let start = ContinuousClock.now
+        let ready = await CompositionPlayback.waitUntilReady(timeout: .milliseconds(200)) { .unknown }
+        #expect(ready == false)
+        #expect(ContinuousClock.now - start >= .milliseconds(200))
+    }
+
+    @Test func waitingForReadyReturnsOnceTheItemIsReady() async {
+        var checks = 0
+        let ready = await CompositionPlayback.waitUntilReady(timeout: .seconds(5)) {
+            checks += 1
+            return checks < 3 ? .unknown : .readyToPlay
+        }
+        #expect(ready)
+        #expect(checks == 3)
+    }
+
+    /// Time the main actor spends elsewhere between two checks counts for
+    /// at most `maxCountedGap`, so a busy full run does not time out an
+    /// item that loads meanwhile.
+    @Test func timeTheMainActorWasBusyDoesNotUseUpTheWait() async {
+        var checks = 0
+        let ready = await CompositionPlayback.waitUntilReady(timeout: .milliseconds(100),
+                                                             maxCountedGap: .milliseconds(30)) {
+            checks += 1
+            if checks == 2 {
+                // Stands in for another suite holding the main actor.
+                let until = ContinuousClock.now + .milliseconds(300)
+                while ContinuousClock.now < until {}
+            }
+            return checks < 4 ? .unknown : .readyToPlay
+        }
+        #expect(ready, "a 300 ms block counts as 30 ms of a 100 ms wait")
+    }
 }

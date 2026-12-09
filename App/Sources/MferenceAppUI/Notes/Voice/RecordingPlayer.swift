@@ -57,12 +57,31 @@ public final class CompositionPlayback: AudioPlayback {
 
     /// Waits until the item can seek and play (tests).
     func waitUntilReady(timeout: Duration = .seconds(5)) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if player.currentItem?.status == .readyToPlay { return true }
+        await Self.waitUntilReady(timeout: timeout) { [player] in player.currentItem?.status }
+    }
+
+    /// True once `status` reads `.readyToPlay`; false at once when there is
+    /// no item or it failed, and false when it is still unknown after
+    /// `timeout`. The timeout counts at most `maxCountedGap` per gap between
+    /// checks, so time the main actor spends on other work (a full test run)
+    /// does not use it up before the item has had a chance to load.
+    static func waitUntilReady(timeout: Duration,
+                               maxCountedGap: Duration = .milliseconds(250),
+                               status: () -> AVPlayerItem.Status?) async -> Bool {
+        var counted: Duration = .zero
+        var lastCheck = ContinuousClock.now
+        while true {
+            switch status() {
+            case .readyToPlay: return true
+            case .failed, nil: return false
+            default: break
+            }
+            let now = ContinuousClock.now
+            counted += min(now - lastCheck, maxCountedGap)
+            lastCheck = now
+            if counted >= timeout { return false }
             try? await Task.sleep(for: .milliseconds(20))
         }
-        return false
     }
 
     public func load(tracks: [RecordedTrack], directory: URL) async throws -> TimeInterval {
