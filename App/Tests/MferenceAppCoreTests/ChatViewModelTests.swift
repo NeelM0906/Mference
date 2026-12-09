@@ -116,10 +116,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         chat.draft = "Long question"
         chat.send()
         try await reached.wait()
-        let deadline = ContinuousClock.now + .seconds(30)
-        while chat.streaming?.content != "Partial answer", ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await waitUntil("the partial answer", timeout: .seconds(5)) { chat.streaming?.content == "Partial answer" }
         chat.stop()
         await chat.waitUntilIdle()
 
@@ -805,10 +802,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.canAnswerNow)
 
         chat.answerNow()
-        let deadline = ContinuousClock.now + .seconds(30)
-        while service.requests.count < 3, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await waitUntil("the third request", timeout: .seconds(5)) { service.requests.count >= 3 }
         try #require(service.requests.count == 3)
         chat.stop()
         await chat.waitUntilIdle()
@@ -829,10 +823,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         let (chat, container) = try Self.viewModel(service)
         chat.draft = "Fix my search code"
         chat.send()
-        let deadline = ContinuousClock.now + .seconds(30)
-        while service.requests.count < 2, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await waitUntil("the answer request", timeout: .seconds(5)) { service.requests.count >= 2 }
         try #require(service.requests.count == 2)
         chat.stop()
         await chat.waitUntilIdle()

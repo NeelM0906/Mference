@@ -299,8 +299,7 @@ import Testing
         try await Task.sleep(for: .milliseconds(30))
         #expect(!installed)
         harness.holds = []
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !installed, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil("the install", timeout: .seconds(5)) { installed }
         #expect(installed && service.pendingInstall == nil)
     }
 
@@ -406,10 +405,7 @@ import Testing
 
         gate.open()
         try await answer.value
-        let deadline = ContinuousClock.now + .seconds(5)
-        while services.engine.status.isGenerating, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await waitUntil("the generation to end", timeout: .seconds(5)) { !services.engine.status.isGenerating }
         services.updates.recheckPendingInstall()
         #expect(installed && services.updates.pendingInstall == nil)
     }
@@ -425,8 +421,7 @@ import Testing
             for try await _ in chat.generate(model: .apple, turns: [ChatTurn(role: .user, content: "hi")],
                                              options: GenerationOptions()) {}
         }
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !apple.started, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil("Apple's model to start", timeout: .seconds(5)) { apple.started }
         #expect(apple.started)
         var installed = false
         #expect(services.updates.updaterShouldPostponeRelaunch(version: "0.3.1") { installed = true })
@@ -486,8 +481,7 @@ import Testing
         let service = AppleModelService(primary: model, fallback: nil)
         #expect(!service.isRunningOnApple)
         let job = Task { try await service.title(for: "Notes from the planning meeting") }
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !model.hasStarted, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        await waitUntil("the model to start", timeout: .seconds(5)) { model.hasStarted }
         #expect(service.isRunningOnApple)
         model.release()
         _ = try await job.value
