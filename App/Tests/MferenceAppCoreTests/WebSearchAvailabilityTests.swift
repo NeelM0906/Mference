@@ -254,7 +254,10 @@ extension WebToolboxTests {
     @MainActor
     @Test func aToolThatEndsToolUseMakesTheModelAnswer() async throws {
         let second = ToolCall(id: "call-2", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
-        let unknown = ToolCall(id: "call-5", name: "lookup", arguments: .object([:]), argumentsJSON: "{}")
+        // A third call in the same round (a call to a tool no toolbox has
+        // cannot reach the app: the engine fails that generation).
+        let unknown = ToolCall(id: "call-5", name: "web_search", arguments: .object(["query": .string("ferry")]),
+                               argumentsJSON: "{\"query\":\"ferry\"}")
         let service = ScriptedEngineService(replies: [
             .init(content: "", toolCalls: [ChatProgressTests.searchCall, second, unknown]),
             .init(content: "I could not check the web just now."),

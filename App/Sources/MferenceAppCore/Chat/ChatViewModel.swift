@@ -157,8 +157,15 @@ public final class ChatViewModel {
     @ObservationIgnored private let imageUnderstanding: (any ImageUnderstandingOffering)?
     /// How often streamed text reaches the view.
     @ObservationIgnored public var flushInterval: Duration = .milliseconds(30)
-    /// Tool rounds per answer before the model must answer without tools.
-    @ObservationIgnored public var maxToolRounds = 6
+    /// A backstop far above any real task, not a limit on how much the model
+    /// may look up: tool use ends when the model answers, on Answer now or
+    /// Stop, or when the session stops making progress (`ToolRoundGuard`).
+    /// Past it the model answers from what it gathered.
+    @ObservationIgnored public var maxToolRounds = 40
+    /// Times a round that failed because the model called a tool the request
+    /// did not list (the engine cannot read such a call) is asked again with
+    /// every tool listed, so the call can be answered "Not run".
+    static let maxUndeclaredCallRetries = 2
     /// Time for tool work per answer, from its first tool call (the model's
     /// first round, prefill and reasoning, does not count). After it, a tool call
     /// in progress is cut short (keeping what it found), no further calls
@@ -167,7 +174,7 @@ public final class ChatViewModel {
     /// Told to the model, at the end of the request's last turn (never stored,
     /// and not in the system turn, which stays the same every round so the
     /// engine reuses its prompt prefix), once its tools are withdrawn
-    /// (Answer now, the time budget, the round cap).
+    /// (Answer now, the time budget, a runaway session, a full context).
     public static let toolsWithdrawnNote = "Tools are no longer available for this answer. Write the answer now "
         + "from what the tool results above say; where they do not cover something, say so."
     /// Told to the model instead when a tool's own result withdrew the last
@@ -283,6 +290,9 @@ public final class ChatViewModel {
     @ObservationIgnored private var toolUseEnded = false
     /// The result of the call that withdrew the last tools.
     @ObservationIgnored private var toolUseEndedBy = ""
+    /// The session stopped making progress (`ToolRoundGuard`), or the
+    /// model's context is full of results: the model answers now.
+    @ObservationIgnored private var toolSessionEnded = false
     /// The answer was sent back once to search before citing.
     @ObservationIgnored private var askedToSearch = false
     @ObservationIgnored private var budgetTask: Task<Void, Never>?
@@ -941,6 +951,7 @@ public final class ChatViewModel {
         budgetExpired = false
         toolUseEnded = false
         toolUseEndedBy = ""
+        toolSessionEnded = false
         askedToSearch = false
         withdrawnToolNames = []
         answerProgress = toolbox == nil ? nil : AnswerProgress(startedAt: now(), canAnswerNow: !withoutTools)
@@ -982,6 +993,17 @@ public final class ChatViewModel {
         var toolsStartedAt: Date?
         // Whether any tool call actually ran (not just "Not run").
         var ranTool = false
+        // Ends a runaway session (no fixed round count).
+        var progress = ToolRoundGuard(steps: steps, citations: citations)
+        // Divides the characters of tool results a request holds, after a
+        // request the model's context could not take.
+        var resultShrink = 1
+        // The next request lists every tool, so a call to one the request
+        // would not offer can be read; and how often that was needed.
+        var listEveryTool = false
+        var undeclaredCallRetries = 0
+        // Whether the round in progress offered tools.
+        var roundOfferedTools = true
         // The answer sent back to search first: kept if the second try is
         // stopped or fails before it writes anything or runs a tool.
         var firstTry: GenerationSummary?
@@ -1013,13 +1035,26 @@ public final class ChatViewModel {
                 let system = [ChatSystemPrompt.text(model: model, now: now()),
                               toolbox?.systemPrompt(now: now()), memory].compactMap { $0 } + stored
                 turns.insert(ChatTurn(role: .system, content: system.joined(separator: "\n\n")), at: 0)
+                // Many rounds of results: the oldest are shortened to fit.
+                if toolbox != nil {
+                    let budget = ToolResultBudget.characters(
+                        for: model, listed: option(for: model)?.contextLength ?? 0,
+                        maximumCompletionTokens: GenerationOptions().maximumCompletionTokens)
+                    turns = ToolResultBudget.fit(turns, characters: budget / resultShrink)
+                }
                 // Sent back to search: said on this request only.
                 let searchNote = askedToSearch && offerTools && !ranTool ? Self.searchBeforeCitingNote : nil
                 if let note = withdrawn ?? searchNote, let last = turns.indices.last {
                     turns[last].content = [turns[last].content, note].compactMap { $0 }.joined(separator: "\n\n")
                 }
+                // A call to a tool this request would not list fails in the
+                // engine; after such a failure every tool is listed, and the
+                // app answers the call "Not run".
+                let listed = offerTools ? offered(toolbox) : []
                 let options = GenerationOptions(thinking: quickly && model.supportsThinking ? false : nil,
-                                                tools: offerTools ? offered(toolbox) : [])
+                                                tools: listEveryTool ? toolbox?.definitions ?? listed : listed)
+                listEveryTool = false
+                roundOfferedTools = offerTools
                 updateProgress { $0.canAnswerNow = offerTools; $0.isWriting = false; $0.activity = nil }
 
                 cutOff = nil
@@ -1048,11 +1083,32 @@ public final class ChatViewModel {
                     // up: drop that round and write the answer without tools.
                     discardRound()
                     continue
+                } catch EngineServiceError.requestTooLarge
+                            where toolbox != nil && hasResults && resultShrink < 16 && !Task.isCancelled {
+                    // The results outgrew the model's context: shorten them
+                    // further and answer from what was gathered.
+                    resultShrink *= 2
+                    toolSessionEnded = true
+                    discardRound()
+                    continue
+                } catch EngineServiceError.generationFailed
+                            where toolbox != nil && undeclaredCallRetries < Self.maxUndeclaredCallRetries
+                                && options.tools.count < (toolbox?.definitions.count ?? 0) && !Task.isCancelled {
+                    // Most likely a call to a tool this request did not list
+                    // (tool use had ended, or that tool was withdrawn): ask
+                    // again with every tool listed.
+                    undeclaredCallRetries += 1
+                    listEveryTool = true
+                    discardRound()
+                    continue
                 }
                 // Still no text: it says it ran out of room if either request did.
                 if cutOff == .length, ChatThinkingCutoff.endedWithoutAnswer(summary) { summary.finish = .length }
 
-                if offerTools, let toolbox, summary.finish == .toolCalls, !summary.toolCalls.isEmpty {
+                // Calls after tool use ended (from a request that listed
+                // every tool) are stored and answered "Not run".
+                if let toolbox, offerTools || !options.tools.isEmpty,
+                   summary.finish == .toolCalls, !summary.toolCalls.isEmpty {
                     // An answer request that called tools did act: a stop from
                     // here on is an ordinary stop, not a cut-off answer.
                     cutOff = nil
@@ -1085,7 +1141,9 @@ public final class ChatViewModel {
                         } else if toolsWithdrawn(round: round, toolsStartedAt: toolsStartedAt) {
                             outcome = ToolOutcome(content: Self.notRunNote)
                         } else {
+                            progress.record(call)
                             outcome = await runTool(call, in: toolbox, after: steps)
+                            progress.record(outcome)
                             ranTool = true
                             // Web search is unavailable, or keeps finding
                             // nothing: those tools go; with none left, the
@@ -1106,6 +1164,10 @@ public final class ChatViewModel {
                         updateStreaming { $0.steps = steps; $0.citations = citations }
                     }
                     try Task.checkCancellation()
+                    if offerTools {
+                        progress.endRound()
+                        if progress.shouldEndToolUse { toolSessionEnded = true }
+                    }
                     round += 1
                     updateStreaming { $0.content = ""; $0.reasoning = nil }
                     continue
@@ -1151,16 +1213,23 @@ public final class ChatViewModel {
             // that answer is failed (the error says why), with no "Answer now".
             let tooLong = if case EngineServiceError.requestTooLarge = error { true } else { false }
             let keepsCutOff = !tooLong && partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            // Tool use had ended and the model still would not write (it
+            // kept calling tools): it ends with what it wrote, or cut off
+            // with "Answer now", never an error.
+            let failedAfterTools = if case EngineServiceError.generationFailed = error,
+                                      toolbox != nil, !roundOfferedTools { true } else { false }
             // Stopped after a tool ran in this answer, even one that reported
             // no step (stopped during its first call): the answer keeps its
             // time, so the chat shows it stopped instead of nothing.
             let stoppedInTool = cancelled && ranTool
             savePartial(conversation: conversation, model: model,
-                        content: partial,
+                        content: failedAfterTools
+                            ? CitationMarkers.removingUnknown(partial, valid: Set(citations.map(\.number))) : partial,
                         reasoning: first?.reasoning ?? roundReasoning,
                         steps: withElapsed(steps, since: startedAt, always: stoppedInTool), citations: citations,
-                        finish: (keepsCutOff ? cutOff : nil) ?? (cancelled ? .cancelled : .failed))
-            if !cancelled, selectedID == conversation.id {
+                        finish: (keepsCutOff ? cutOff : nil) ?? (failedAfterTools ? .stop
+                            : cancelled ? .cancelled : .failed))
+            if !cancelled, !failedAfterTools, selectedID == conversation.id {
                 errorMessage = Self.message(for: error)
                 canRetryAfterError = true
             }
@@ -1172,9 +1241,12 @@ public final class ChatViewModel {
         (toolbox?.definitions ?? []).filter { !withdrawnToolNames.contains($0.name) }
     }
 
-    /// Answer now, the time budget or the round cap has ended tool use.
+    /// Answer now, the time budget, a runaway session (`ToolRoundGuard`), a
+    /// full context or the backstop has ended tool use.
     private func toolsWithdrawn(round: Int, toolsStartedAt: Date?) -> Bool {
-        if answerNowRequested || budgetExpired || toolUseEnded || round >= maxToolRounds { return true }
+        if answerNowRequested || budgetExpired || toolUseEnded || toolSessionEnded || round >= maxToolRounds {
+            return true
+        }
         guard let toolsStartedAt else { return false }
         return now().timeIntervalSince(toolsStartedAt) >= toolTimeBudget / .seconds(1)
     }
@@ -1362,6 +1434,7 @@ public final class ChatViewModel {
         budgetExpired = false
         toolUseEnded = false
         toolUseEndedBy = ""
+        toolSessionEnded = false
         askedToSearch = false
         withdrawnToolNames = []
         answerProgress = nil
