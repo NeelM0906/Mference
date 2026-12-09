@@ -229,6 +229,11 @@ public final class ChatViewModel {
     /// A picture was attached on a model that could see it with its image
     /// understanding, which is not installed: offer the download (once).
     public private(set) var imageUnderstandingOffer: ImageUnderstandingOffer?
+    /// Each chat's numbers since it was opened in this run of the app (the
+    /// metrics row under the composer); `chatStats` is the one on screen.
+    public private(set) var statsByConversation: [UUID: ChatStats] = [:]
+    /// The numbers of the chat on screen, once it has answered in this run.
+    public var chatStats: ChatStats? { selectedID.flatMap { statsByConversation[$0] } }
     /// How many times streamed text was pushed to the view (tests check the
     /// batching with it).
     @ObservationIgnored public private(set) var flushCount = 0
@@ -367,6 +372,7 @@ public final class ChatViewModel {
         }
         guard let conversation = try? store.conversation(id: id) else { return }
         try? store.delete(conversation)
+        statsByConversation[id] = nil
         if selectedID == id { newChat() }
         reloadConversations()
     }
@@ -942,7 +948,12 @@ public final class ChatViewModel {
         }
     }
 
+    func answerStatsChanged(_ stats: AnswerStats, conversationID: UUID) {
+        statsByConversation[conversationID, default: ChatStats()].update(current: stats)
+    }
+
     func finishGeneration(conversationID: UUID) {
+        statsByConversation[conversationID]?.finishCurrent()
         flushTask?.cancel()
         flushTask = nil
         pendingContent = ""

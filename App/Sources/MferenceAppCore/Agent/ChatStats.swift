@@ -1,0 +1,132 @@
+import Foundation
+
+/// One answer's numbers for the metrics row under the composer (spec 5.4),
+/// summed over the model requests it made. Counts are the engine's own; a
+/// field the app path does not carry yet is nil, never estimated.
+public struct AnswerStats: Sendable, Hashable {
+    /// Model requests the answer made (the "steps" of the Detailed row).
+    public var requests = 0
+    /// Tool calls that ran (not those answered "Not run").
+    public var toolCalls = 0
+    public var promptTokens = 0
+    public var completionTokens = 0
+    /// Prompt tokens the engine reused from its cached prefix. Nil until the
+    /// app's engine path reports them (engine ask E2).
+    public var cachedPromptTokens: Int?
+    /// Engine-measured prompt reading and writing time, summed over the
+    /// requests that reported it.
+    public var prefillSeconds: Double?
+    public var decodeSeconds: Double?
+    /// Draft tokens proposed and accepted (models with MTP draft decoding).
+    /// Nil until the app's engine path reports them (engine ask E2).
+    public var draftTokensProposed: Int?
+    public var draftTokensAccepted: Int?
+    /// From sending the answer's first request to its first streamed token
+    /// (thinking, text or a tool call), as the person waits for it.
+    public var timeToFirstToken: Duration?
+    /// Wall time spent in model requests and in tool calls.
+    public var modelTime: Duration = .zero
+    public var toolTime: Duration = .zero
+
+    public init() {}
+
+    /// Output tokens per second of decoding, when the engine timed it.
+    public var decodeTokensPerSecond: Double? {
+        guard let decodeSeconds, decodeSeconds > 0, completionTokens > 0 else { return nil }
+        return Double(completionTokens) / decodeSeconds
+    }
+
+    /// Prompt tokens read per second (those not reused from the cache),
+    /// when the engine timed it.
+    public var prefillTokensPerSecond: Double? {
+        guard let prefillSeconds, prefillSeconds > 0 else { return nil }
+        let read = promptTokens - (cachedPromptTokens ?? 0)
+        return read > 0 ? Double(read) / prefillSeconds : nil
+    }
+
+    /// The share of prompt tokens reused from the cache, 0...1; nil while
+    /// the engine path does not report reuse.
+    public var cacheReuse: Double? {
+        guard let cachedPromptTokens, promptTokens > 0 else { return nil }
+        return min(1, Double(cachedPromptTokens) / Double(promptTokens))
+    }
+
+    /// Adds one finished model request: its summary, its wall time and how
+    /// long its first token took.
+    mutating func add(_ summary: GenerationSummary, elapsed: Duration, firstToken: Duration?) {
+        requests += 1
+        promptTokens += summary.promptTokens
+        completionTokens += summary.completionTokens
+        prefillSeconds = Self.sum(prefillSeconds, summary.prefillSeconds)
+        decodeSeconds = Self.sum(decodeSeconds, summary.decodeSeconds)
+        modelTime += elapsed
+        if timeToFirstToken == nil, requests == 1 { timeToFirstToken = firstToken }
+    }
+
+    /// Adds another answer's numbers (a chat's total).
+    mutating func add(_ other: AnswerStats) {
+        requests += other.requests
+        toolCalls += other.toolCalls
+        promptTokens += other.promptTokens
+        completionTokens += other.completionTokens
+        cachedPromptTokens = Self.sum(cachedPromptTokens, other.cachedPromptTokens)
+        prefillSeconds = Self.sum(prefillSeconds, other.prefillSeconds)
+        decodeSeconds = Self.sum(decodeSeconds, other.decodeSeconds)
+        draftTokensProposed = Self.sum(draftTokensProposed, other.draftTokensProposed)
+        draftTokensAccepted = Self.sum(draftTokensAccepted, other.draftTokensAccepted)
+        modelTime += other.modelTime
+        toolTime += other.toolTime
+    }
+
+    private static func sum<T: AdditiveArithmetic>(_ a: T?, _ b: T?) -> T? {
+        switch (a, b) {
+        case (nil, nil): nil
+        case (let a?, nil): a
+        case (nil, let b?): b
+        case (let a?, let b?): a + b
+        }
+    }
+}
+
+/// A chat's numbers since it was opened in this run of the app: each
+/// finished answer, and the one being written. The metrics row reads it
+/// (`ChatViewModel.chatStats`).
+public struct ChatStats: Sendable, Hashable {
+    /// Finished answers, oldest first (stopped and failed ones included).
+    public private(set) var answers: [AnswerStats] = []
+    /// The answer being written, while one is.
+    public private(set) var current: AnswerStats?
+
+    public init() {}
+
+    /// The answer being written, else the last one.
+    public var last: AnswerStats? { current ?? answers.last }
+
+    /// Answers counted, the one being written included.
+    public var turns: Int { answers.count + (current == nil ? 0 : 1) }
+
+    /// Every answer's numbers summed, the one being written included.
+    public var total: AnswerStats {
+        var total = AnswerStats()
+        for answer in answers { total.add(answer) }
+        if let current { total.add(current) }
+        return total
+    }
+
+    /// The mean time to first token over the answers that have one.
+    public var averageTimeToFirstToken: Duration? {
+        let times = (answers + [current].compactMap { $0 }).compactMap(\.timeToFirstToken)
+        guard !times.isEmpty else { return nil }
+        return times.reduce(.zero, +) / times.count
+    }
+
+    mutating func update(current stats: AnswerStats) {
+        current = stats
+    }
+
+    /// The answer being written is over; it counts if it made a request.
+    mutating func finishCurrent() {
+        if let current, current.requests > 0 { answers.append(current) }
+        current = nil
+    }
+}

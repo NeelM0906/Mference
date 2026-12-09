@@ -23,6 +23,9 @@ protocol ChatRunnerHost: AnyObject {
     func answerTrimmedHistory(conversationID: UUID)
     /// The answer failed with an error the chat shows, with "Try again".
     func answerFailed(_ error: any Error, conversationID: UUID)
+    /// The answer's numbers so far (the metrics row), after each model
+    /// request and tool call.
+    func answerStatsChanged(_ stats: AnswerStats, conversationID: UUID)
     /// The answer is over, however it ended.
     func finishGeneration(conversationID: UUID)
     /// Whether the answer just saved ended with its tool use over: Answer
@@ -136,6 +139,9 @@ public final class ChatRunner {
     private var cancelToolWork: (() -> Void)?
     /// Cuts short a round in which the model may still call tools.
     private var cancelToolRound: (() -> Void)?
+    /// This answer's numbers for the metrics row.
+    private(set) var stats = AnswerStats()
+    private let clock = ContinuousClock()
 
     /// `withoutTools` writes the answer from the tool results already in the
     /// chat (Answer from what it read), carrying their `steps` and
@@ -473,10 +479,19 @@ public final class ChatRunner {
         roundContent = ""
         roundReasoning = thinking
         let stream = service.generate(model: model, turns: turns, options: options)
-        let round = Task { [weak self] () async throws -> GenerationSummary? in
+        let clock = self.clock
+        let started = clock.now
+        let round = Task { [weak self] () async throws -> (GenerationSummary?, Duration?) in
             var summary: GenerationSummary?
+            var firstToken: Duration?
             for try await update in stream {
                 guard let self, let host = self.host else { break }
+                switch update {
+                case .content, .reasoning, .toolCall:
+                    if firstToken == nil { firstToken = clock.now - started }
+                case .prepared, .completed:
+                    break
+                }
                 switch update {
                 case .prepared, .toolCall:
                     break
@@ -494,14 +509,14 @@ public final class ChatRunner {
                 }
             }
             try Task.checkCancellation()
-            return summary
+            return (summary, firstToken)
         }
         if mayCallTools {
             cancelToolRound = { round.cancel() }
             if answerNowRequested { round.cancel() }
         }
         defer { cancelToolRound = nil }
-        let summary = try await withTaskCancellationHandler {
+        let (summary, firstToken) = try await withTaskCancellationHandler {
             try await round.value
         } onCancel: {
             round.cancel()
@@ -509,6 +524,8 @@ public final class ChatRunner {
         try Task.checkCancellation()
         guard let summary else { throw ChatError.endedEarly }
         host?.flushNow()
+        stats.add(summary, elapsed: clock.now - started, firstToken: firstToken)
+        host?.answerStatsChanged(stats, conversationID: conversation.id)
         return summary
     }
 
@@ -538,6 +555,7 @@ public final class ChatRunner {
                 }
             }
         }
+        let started = clock.now
         let work = Task { await toolbox.run(call) { continuation.yield($0) } }
         cancelToolWork = { work.cancel() }
         if answerNowRequested { work.cancel() }
@@ -550,6 +568,9 @@ public final class ChatRunner {
         continuation.finish()
         await consumer.value
         host?.updateProgress { $0.activity = nil }
+        stats.toolCalls += 1
+        stats.toolTime += clock.now - started
+        host?.answerStatsChanged(stats, conversationID: conversation.id)
         return outcome
     }
 
