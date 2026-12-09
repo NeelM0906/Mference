@@ -40,6 +40,7 @@ final class EventLog: Sendable {
             case .call: "call"
             case .permissionAsked: "asked"
             case .permissionAnswered: "answered"
+            case .permissionCancelled: "cancelled"
             case .result: "result"
             }
         }
@@ -195,6 +196,8 @@ final class EventLog: Sendable {
         #expect(clamped.leftOut == 1_800)
         wild.headShare = .nan
         #expect(ToolPipeline.shorten(String(repeating: "b", count: 2_000), limits: wild).leftOut == 1_800)
+        wild.maxResultCharacters = .max
+        #expect(ToolPipeline.shorten(String(repeating: "b", count: 2_000), limits: wild).leftOut == 0)
         let long = String(repeating: "a", count: 1_000)
         let (cut, cutOut) = ToolPipeline.shorten(long, limits: ToolPipelineLimits(maxResultCharacters: 500))
         #expect(cutOut == 500)
@@ -394,6 +397,36 @@ final class EventLog: Sendable {
         #expect(ran.withLock { $0 } == 0)
     }
 
+    @Test func aStopLetsAChangeFinishUncancelled() async throws {
+        let started = Mutex(false)
+        let release = Mutex(false)
+        var plugin = Self.calendar
+        plugin.handler = { _ in
+            started.withLock { $0 = true }
+            while !release.withLock({ $0 }) {
+                await Task.detached { try? await Task.sleep(for: .milliseconds(5)) }.value
+            }
+            // A multi-step write checks between steps.
+            return ToolOutcome(content: Task.isCancelled ? "half made" : "event and alarms created")
+        }
+        let answer = try answer([plugin], mode: .allowChanges)
+        let task = Task { await ToolPipeline().run(toolCall("create_event", ["title": "x"]), in: answer) }
+        await waitUntil("the write starts") { started.withLock { $0 } }
+        task.cancel()
+        release.withLock { $0 = true }
+        let result = await task.value
+        #expect(result.status == .ran)
+        #expect(result.outcome.content == "event and alarms created")
+    }
+
+    @Test func wideningMidAnswerApplies() async throws {
+        let answer = try answer([Self.calendar], mode: .readOnly)
+        #expect(await ToolPipeline().run(toolCall("create_event", ["title": "x"]), in: answer).status == .refused)
+        answer.updatePermissions(mode: .allowChanges, settings: [:])
+        #expect(await ToolPipeline().run(toolCall("create_event", ["title": "x"]), in: answer).status == .ran)
+        #expect(answer.request.mode == .readOnly, "the request keeps the values the answer started with")
+    }
+
     @Test func aStopWaitsForAChangeInProgress() async throws {
         let started = Mutex(false)
         var plugin = Self.calendar
@@ -417,12 +450,19 @@ final class EventLog: Sendable {
         let approvals = ToolApprovals()
         let conversation = UUID()
         let answer = try answer([Self.calendar], conversation: conversation)
-        let task = Task { await ToolPipeline(approvals: approvals).run(toolCall("create_event", ["title": "x"]), in: answer) }
+        let log = EventLog()
+        let task = Task {
+            await ToolPipeline(approvals: approvals, record: log.append)
+                .run(toolCall("create_event", ["title": "x"]), in: answer)
+        }
         await waitUntil("the request shows") { approvals.current(for: conversation) != nil }
         task.cancel()
         let result = await task.value
         #expect(result.status == .cancelled)
         #expect(!result.outcome.content.contains("declined"))
+        #expect(log.all.contains { if case .permissionCancelled = $0 { true } else { false } })
+        #expect(!log.all.contains { if case .permissionAnswered = $0 { true } else { false } },
+                "the log does not say the person declined")
     }
 
     @Test func closedToolsAnswerWithoutRunningAndKeepTheList() async throws {

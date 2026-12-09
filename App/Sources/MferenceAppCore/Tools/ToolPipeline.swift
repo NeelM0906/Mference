@@ -85,6 +85,8 @@ public enum ToolPipelineEvent: Sendable, Hashable {
     case call(ToolCall)
     case permissionAsked(ToolApprovalRequest)
     case permissionAnswered(requestID: UUID, ToolApprovalAnswer)
+    /// The answer was stopped while the question waited; the person did not answer.
+    case permissionCancelled(requestID: UUID)
     case result(ToolCallResult)
 }
 
@@ -180,11 +182,12 @@ public struct ToolPipeline: Sendable {
                                               presentation: presentation, mayAllowForChat: mayAllowForChat)
             record(.permissionAsked(request))
             let reply = await approvals.requestApproval(request)
-            record(.permissionAnswered(requestID: request.id, reply))
             if Task.isCancelled {
+                record(.permissionCancelled(requestID: request.id))
                 return await done(.cancelled, ToolOutcome(
                     content: "Stopped before \(spec.title.lowercasedFirst) was answered, so it was not run."))
             }
+            record(.permissionAnswered(requestID: request.id, reply))
             guard reply.approves else {
                 return await done(.declined, ToolOutcome(
                     content: "The person declined, so \(spec.title.lowercasedFirst) was not run. Do not try it "
@@ -276,7 +279,7 @@ public struct ToolPipeline: Sendable {
     /// not split. Deterministic, so the same result always reads the same.
     public static func shorten(_ text: String, limits: ToolPipelineLimits) -> (text: String, leftOut: Int) {
         let total = text.count
-        let budget = max(limits.maxResultCharacters, 200)
+        let budget = min(max(limits.maxResultCharacters, 200), Int.max / 2)
         // Cutting less than the marker's own length would only add text.
         guard total > budget + 64 else { return (text, 0) }
         let share = limits.headShare.isFinite ? min(max(limits.headShare, 0), 1) : 0.7
@@ -312,8 +315,8 @@ public struct ToolPipeline: Sendable {
     /// Runs `work` in its own task. On timeout or cancellation it cancels the
     /// work and waits `cancelGrace` for what the tool has so far; a tool that
     /// ignores cancellation is left behind (nil outcome), not waited on.
-    /// With `abandons` false there is no timeout, and a stop cancels the work
-    /// and waits for it however long it takes.
+    /// With `abandons` false there is no timeout, and a stop lets the work
+    /// finish (it is not cancelled) and waits for it.
     static func runCancellable(limits: ToolPipelineLimits, abandons: Bool = true,
                                _ work: @escaping @Sendable () async -> ToolOutcome) async -> (ToolOutcome?, Ending) {
         let race = Race(task: Task { await work() }, grace: abandons ? limits.cancelGrace : nil)
@@ -399,9 +402,10 @@ public struct ToolPipeline: Sendable {
                 if state.ending == .finished { state.ending = ending }
                 return true
             }
-            guard proceed else { return }
+            // Work that is never given up on is not cancelled either: a change
+            // half made is worse than one finished.
+            guard proceed, let grace else { return }
             task.cancel()
-            guard let grace else { return }
             addTimer(Task {
                 try? await Task.sleep(for: grace)
                 guard !Task.isCancelled else { return }
