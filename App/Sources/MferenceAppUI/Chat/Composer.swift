@@ -18,7 +18,7 @@ struct Composer: View {
     @State private var dropTargeted = false
 
     var body: some View {
-        HarnessComposer(draft: $model.draft, models: HarnessComposerModels(chat: harness),
+        HarnessComposer(draft: $model.draft, models: HarnessComposerModels(harness),
                         web: webChip, files: model.offersFiles ? filesChip : nil,
                         canSend: model.canSend, onSend: model.send,
                         placeholder: model.webEnabled && model.webBlockedReason == nil
@@ -32,6 +32,7 @@ struct Composer: View {
                             return true
                         },
                         onManageModels: actions.openModelLibrary,
+                        onToolSettings: actions.openToolSettings,
                         menu: $menu)
             .overlay {
                 if dropTargeted {

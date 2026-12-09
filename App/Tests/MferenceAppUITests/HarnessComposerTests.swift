@@ -186,7 +186,7 @@ import Testing
 
     @Test func positionShowsOnlyForSeveral() {
         #expect(HarnessPreview.eventApproval.positionText == "1 of 2")
-        #expect(ToolApprovalRequest(question: "Add this note?", systemImage: "note.text").positionText == nil)
+        #expect(ApprovalCardRequest(question: "Add this note?", systemImage: "note.text").positionText == nil)
     }
 
     @Test func answeringMovesToTheNextQuestion() {

@@ -20,9 +20,9 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
     public var metrics: ChatMetricsSnapshot
     public var isAnswering: Bool
     public var queued: [QueuedChatMessage]
-    public var pendingApprovals: [ToolApprovalRequest]
+    public var pendingApprovals: [ApprovalCardRequest]
     /// Every answer, newest last, for tests.
-    public private(set) var answers: [(ToolApprovalRequest, ApprovalDecision)] = []
+    public private(set) var answers: [(ApprovalCardRequest, ApprovalDecision)] = []
     public private(set) var steered: [String] = []
     public private(set) var summarizeCount = 0
     public private(set) var answerNowCount = 0
@@ -36,7 +36,7 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
                 metrics: ChatMetricsSnapshot = HarnessPreview.metrics,
                 isAnswering: Bool = false,
                 queued: [QueuedChatMessage] = [],
-                pendingApprovals: [ToolApprovalRequest] = []) {
+                pendingApprovals: [ApprovalCardRequest] = []) {
         self.currentModel = currentModel
         self.offeredModels = offeredModels
         self.facts = facts
@@ -85,9 +85,9 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
 
     // Approvals
 
-    public var pendingApproval: ToolApprovalRequest? { pendingApprovals.first }
+    public var pendingApproval: ApprovalCardRequest? { pendingApprovals.first }
 
-    public func answer(_ request: ToolApprovalRequest, with decision: ApprovalDecision) {
+    public func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision) {
         guard let index = pendingApprovals.firstIndex(where: { $0.id == request.id }) else { return }
         pendingApprovals.remove(at: index)
         answers.append((request, decision))
@@ -137,7 +137,7 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
 
 /// Settings › Tools with preview data.
 @Observable
-public final class HarnessPreviewTools: ToolSettingsModel {
+public final class HarnessPreviewTools: ToolSettingsPage {
     public var defaultPermissionMode: ComposerPermissionMode
     public var plugins: [ToolPluginSettings]
 
@@ -174,12 +174,12 @@ public enum HarnessPreview {
         context: .init(window: 32_768, instructions: 1_200, tools: 2_400, conversation: 7_000, summaries: 500,
                        isEstimate: true))
 
-    public static let eventApproval = ToolApprovalRequest(
+    public static let eventApproval = ApprovalCardRequest(
         question: "Add this event to Calendar?", systemImage: "calendar",
         previewTitle: "Lisbon: Casa do Patio", previewDetail: "Sat 14 – Wed 18 March · all day · Personal",
         position: 1, total: 2)
 
-    public static let reminderApproval = ToolApprovalRequest(
+    public static let reminderApproval = ApprovalCardRequest(
         question: "Add this reminder?", systemImage: "checklist",
         previewTitle: "Pay the Casa do Patio deposit", previewDetail: "Friday 9:00 · Reminders",
         position: 2, total: 2)

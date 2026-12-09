@@ -2,13 +2,15 @@ import Foundation
 import MferenceAppCore
 import Observation
 
-/// Composer v2 over the app's one chat model: the model seat, the metrics row
-/// and the busy-chat queue read `ChatViewModel` (team R's runtime). The
-/// permission seat, approvals and Settings › Tools wait for the tool
-/// pipeline (R's P3) and are not shown until then.
+/// Composer v2 over the app's one chat model (team R's runtime): the model
+/// seat with Thinking, the permission seat, the metrics row, the tool
+/// pipeline's questions and the busy-chat queue all read `ChatViewModel`.
 @Observable
-public final class LiveChatHarness: ModelSeatModel, ChatMetricsSource, ChatQueueModel {
+public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMetricsSource, ToolApprovalModel,
+    ChatQueueModel {
     @ObservationIgnored let chat: ChatViewModel
+    /// Chats where Allow changes was confirmed in this run of the app.
+    private var confirmedAllowChanges: Set<UUID> = []
 
     public init(chat: ChatViewModel) {
         self.chat = chat
@@ -24,17 +26,48 @@ public final class LiveChatHarness: ModelSeatModel, ChatMetricsSource, ChatQueue
         LiveChatMapping.fact(chat.option(for: model))
     }
 
-    /// No Thinking row yet: requests do not carry a thinking setting until
-    /// the runtime takes one, so the row would change nothing (D5 hides it).
-    public var thinkingChoices: [ThinkingLevel] { [] }
-    public var thinking: ThinkingLevel { .off }
+    /// On / Off for models with a thinking switch; none for the rest (D5).
+    public var thinkingChoices: [ThinkingLevel] { LiveChatMapping.thinkingChoices(chat.model) }
+
+    public var thinking: ThinkingLevel { LiveChatMapping.thinking(chat.thinking, model: chat.model) }
 
     public func selectModel(_ model: AppModel) {
         guard model != chat.model else { return }
         chat.selectModel(model)
     }
 
-    public func setThinking(_ level: ThinkingLevel) {}
+    /// Applies from the next request; a running answer keeps its setting.
+    public func setThinking(_ level: ThinkingLevel) {
+        guard thinkingChoices.contains(level) else { return }
+        chat.setThinking(level == .on)
+    }
+
+    // MARK: Permission seat
+
+    public var permissionMode: ComposerPermissionMode { LiveChatMapping.mode(chat.permissionMode) }
+
+    public var hasConfirmedAllowChanges: Bool {
+        chat.selectedID.map(confirmedAllowChanges.contains) ?? false
+    }
+
+    public func setPermissionMode(_ mode: ComposerPermissionMode) {
+        if mode == .allowChanges, let id = chat.selectedID { confirmedAllowChanges.insert(id) }
+        chat.setPermissionMode(LiveChatMapping.mode(mode))
+    }
+
+    // MARK: Approvals
+
+    /// The oldest question of the chat on screen.
+    public var pendingApproval: ApprovalCardRequest? {
+        let approvals = chat.toolApprovals
+        let waiting = approvals.pending.filter { $0.conversation == chat.selectedID }
+        guard let first = waiting.first else { return nil }
+        return LiveChatMapping.card(first, position: 1, total: waiting.count)
+    }
+
+    public func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision) {
+        chat.toolApprovals.answer(request.id, with: LiveChatMapping.answer(decision))
+    }
 
     // MARK: Metrics
 
@@ -114,7 +147,14 @@ public final class LiveChatHarness: ModelSeatModel, ChatMetricsSource, ChatQueue
                                   toolCalls: $0.toolCalls, toolCallID: $0.toolCallID, toolName: $0.toolName,
                                   steps: $0.steps, finish: $0.finish)
         }
-        return LongChatLayout(turns, summary: summary.map { ($0.text, $0.through) })
+        let record = chat.chatRecords[conversation.id]
+            ?? conversation.recordJSON.flatMap { try? JSONDecoder().decode(ChatRecord.self, from: $0) }
+        var reminders: [Int: Int] = [:]
+        for message in conversation.orderedMessages where message.role == .tool {
+            if let count = record?.reminderCount(after: message.index) { reminders[message.index] = count }
+        }
+        return LongChatLayout(turns, summary: summary.map { ($0.text, $0.through) }, reminders: reminders,
+                              shortened: chat.contextUsage?.shortenedResults ?? [])
     }
 }
 
@@ -232,6 +272,59 @@ struct LongChatLayout: Equatable {
 
 /// The pure part of `LiveChatHarness`, tested without a chat.
 enum LiveChatMapping {
+    static func thinkingChoices(_ model: AppModel) -> [ThinkingLevel] {
+        model.supportsThinking ? ThinkingLevel.switchChoices : []
+    }
+
+    /// nil is the model's default: a model with a thinking switch thinks
+    /// unless told not to.
+    static func thinking(_ value: Bool?, model: AppModel) -> ThinkingLevel {
+        guard model.supportsThinking else { return .off }
+        return value == false ? .off : .on
+    }
+
+    static func mode(_ mode: ToolPermissionMode) -> ComposerPermissionMode {
+        switch mode {
+        case .readOnly: .readOnly
+        case .askFirst: .askFirst
+        case .allowChanges: .allowChanges
+        }
+    }
+
+    static func mode(_ mode: ComposerPermissionMode) -> ToolPermissionMode {
+        switch mode {
+        case .readOnly: .readOnly
+        case .askFirst: .askFirst
+        case .allowChanges: .allowChanges
+        }
+    }
+
+    static func answer(_ decision: ApprovalDecision) -> ToolApprovalAnswer {
+        switch decision {
+        case .decline: .decline
+        case .allowOnce: .approveOnce
+        case .allowForChat: .allowForChat
+        }
+    }
+
+    /// The card for one of the pipeline's questions.
+    static func card(_ request: ToolApprovalRequest, position: Int, total: Int) -> ApprovalCardRequest {
+        let presentation = request.presentation
+        let (question, image): (String, String) = switch presentation.kind {
+        case .event: ("Add this event to Calendar?", "calendar")
+        case .reminder: ("Add this reminder?", "checklist")
+        case .note: ("Create this note?", "note.text")
+        case .mailDraft: ("Write this draft in Mail?", "envelope")
+        case .web: ("\(presentation.title)?", "globe")
+        case .file: ("\(presentation.title)?", "doc")
+        case .generic: ("\(presentation.title)?", "wrench.and.screwdriver")
+        }
+        return ApprovalCardRequest(id: request.id, question: question, systemImage: image,
+                                   previewTitle: presentation.summary.isEmpty ? nil : presentation.summary,
+                                   previewDetail: presentation.preview, position: position, total: total,
+                                   mayAllowForChat: request.mayAllowForChat)
+    }
+
     static func fact(_ option: ModelOption?) -> ModelSeatFact {
         option.map { ModelSeatFact($0.availability) } ?? .download
     }

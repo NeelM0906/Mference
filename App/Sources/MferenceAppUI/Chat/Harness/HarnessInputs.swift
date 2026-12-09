@@ -495,7 +495,7 @@ public enum MetricsFormat {
 // MARK: - Approval in the composer
 
 /// One question a tool asks before it acts (Ask first, or anything that sends).
-public struct ToolApprovalRequest: Sendable, Hashable, Identifiable {
+public struct ApprovalCardRequest: Sendable, Hashable, Identifiable {
     public var id: UUID
     /// "Add this event to Calendar?"
     public var question: String
@@ -506,9 +506,12 @@ public struct ToolApprovalRequest: Sendable, Hashable, Identifiable {
     /// "1 of 2" when several wait.
     public var position: Int
     public var total: Int
+    /// "Allow for this chat" is offered (never for sends and deletes).
+    public var mayAllowForChat: Bool
 
     public init(id: UUID = UUID(), question: String, systemImage: String, previewTitle: String? = nil,
-                previewDetail: String? = nil, position: Int = 1, total: Int = 1) {
+                previewDetail: String? = nil, position: Int = 1, total: Int = 1, mayAllowForChat: Bool = true) {
+        self.mayAllowForChat = mayAllowForChat
         self.id = id
         self.question = question
         self.systemImage = systemImage
@@ -535,8 +538,8 @@ public enum ApprovalDecision: String, Sendable, Hashable {
 /// Waiting approvals for one chat. The model reads a decline as a tool result.
 public protocol ToolApprovalModel: AnyObject, Observable {
     /// The question on screen now, or nil.
-    var pendingApproval: ToolApprovalRequest? { get }
-    func answer(_ request: ToolApprovalRequest, with decision: ApprovalDecision)
+    var pendingApproval: ApprovalCardRequest? { get }
+    func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision)
 }
 
 /// Lets one answer through per question, so a double click or a held Return
@@ -547,7 +550,7 @@ public struct ApprovalGate: Equatable, Sendable {
     public init() {}
 
     /// True the first time for `request`, false after.
-    public mutating func admit(_ request: ToolApprovalRequest) -> Bool {
+    public mutating func admit(_ request: ApprovalCardRequest) -> Bool {
         answered.insert(request.id).inserted
     }
 

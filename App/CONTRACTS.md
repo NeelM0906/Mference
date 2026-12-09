@@ -67,7 +67,7 @@ Rules that follow from them:
   under the composer; Settings › Tools: permission for new chats and per-tool
   Ask, Allow or Off). Chat shows since composer v2 is wired; Tools stays out
   of the sidebar and the page (`SettingsView.hiddenPanes`) until the tool
-  pipeline passes `SettingsView(tools:)` (a `ToolSettingsModel`), and Settings
+  pipeline passes `SettingsView(tools:)` (a `ToolSettingsPage`), and Settings
   opened at a hidden pane starts at Models.
 - Rich per-feature values (citations, steps, scan fields) are Codable types
   owned by the feature and stored as `Data` in the schema's `*JSON` fields, so

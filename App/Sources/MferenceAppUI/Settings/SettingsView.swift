@@ -41,7 +41,7 @@ public struct SettingsView: View {
     let updates: (any UpdateServicing)?
     /// Settings › Tools; passing it marks composer v2 as wired, which shows
     /// Settings › Chat and Settings › Tools.
-    let tools: (any ToolSettingsModel)?
+    let tools: (any ToolSettingsPage)?
 
     @State var showsLibrary: Bool
     @State private var position: ScrollPosition
@@ -60,7 +60,7 @@ public struct SettingsView: View {
     /// A nil input shows that section's honest "not available yet" state.
     public init(library: (any ModelLibraryModel)? = nil, memory: (any MemoryListModel)? = nil,
                 settings: (any AppSettingsModel)? = nil, updates: (any UpdateServicing)? = nil,
-                tools: (any ToolSettingsModel)? = nil,
+                tools: (any ToolSettingsPage)? = nil,
                 pane: Pane = .models, showsLibrary: Bool = false) {
         self.library = library
         self.memory = memory

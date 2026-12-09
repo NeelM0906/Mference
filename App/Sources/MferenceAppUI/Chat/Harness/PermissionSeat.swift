@@ -38,14 +38,15 @@ struct PermissionSeatButton: View {
 /// confirmation for Allow changes, and a link to Settings › Tools.
 struct PermissionSeatMenu: View {
     let model: any PermissionSeatModel
-    var onToolSettings: () -> Void = {}
+    /// Nil hides the link (Settings › Tools not shown yet).
+    var onToolSettings: (() -> Void)?
     let onClose: () -> Void
     @State private var highlight: Int
     @State private var confirming: ComposerPermissionMode?
     @FocusState private var focused: Bool
 
     init(model: any PermissionSeatModel, confirming: ComposerPermissionMode? = nil,
-         onToolSettings: @escaping () -> Void = {}, onClose: @escaping () -> Void) {
+         onToolSettings: (() -> Void)? = {}, onClose: @escaping () -> Void) {
         self.model = model
         self.onToolSettings = onToolSettings
         self.onClose = onClose
@@ -105,16 +106,18 @@ struct PermissionSeatMenu: View {
                 .frame(height: ChatMetrics.hairlineWidth)
                 .padding(.horizontal, MFSpacing.xs)
                 .padding(.vertical, MFSpacing.snug)
-            Button("Tool settings…") {
-                onClose()
-                onToolSettings()
+            if let onToolSettings {
+                Button("Tool settings…") {
+                    onClose()
+                    onToolSettings()
+                }
+                .buttonStyle(.plain)
+                .font(MFFont.caption.weight(.medium))
+                .foregroundStyle(MFColor.accent)
+                .padding(.horizontal, MFSpacing.compact)
+                .padding(.bottom, MFSpacing.snug)
+                .accessibilityHint("Opens Settings › Tools")
             }
-            .buttonStyle(.plain)
-            .font(MFFont.caption.weight(.medium))
-            .foregroundStyle(MFColor.accent)
-            .padding(.horizontal, MFSpacing.compact)
-            .padding(.bottom, MFSpacing.snug)
-            .accessibilityHint("Opens Settings › Tools")
         }
         .padding(MFSpacing.snug)
     }

@@ -3,7 +3,7 @@ import MferenceDesign
 import SwiftUI
 
 // Settings › Tools (board 7) and the metrics setting in Settings › Chat
-// (board 4). The tool registry (team T) fills `ToolSettingsModel` through
+// (board 4). The tool registry (team T) fills `ToolSettingsPage` through
 // `Adapters/`; until then `HarnessPreviewTools` does.
 
 /// Whether a tool runs, asks first, or is never offered to the model.
@@ -93,7 +93,7 @@ public struct ToolPluginSettings: Sendable, Hashable, Identifiable {
 }
 
 /// Settings › Tools' state.
-public protocol ToolSettingsModel: AnyObject, Observable {
+public protocol ToolSettingsPage: AnyObject, Observable {
     /// Where new chats' permission seat starts (D2: Ask first).
     var defaultPermissionMode: ComposerPermissionMode { get set }
     var plugins: [ToolPluginSettings] { get }
@@ -104,7 +104,7 @@ public protocol ToolSettingsModel: AnyObject, Observable {
 /// Settings › Tools: the permission new chats start with, then each plugin's
 /// tools with Ask / Allow / Off.
 struct ToolsSettingsSection: View {
-    let tools: (any ToolSettingsModel)?
+    let tools: (any ToolSettingsPage)?
     /// Allow changes for every new chat waits for this confirmation.
     @State private var confirmingDefault: ComposerPermissionMode?
 
@@ -174,7 +174,7 @@ struct ToolsSettingsSection: View {
         }
     }
 
-    private func pluginCard(_ plugin: ToolPluginSettings, tools: any ToolSettingsModel) -> some View {
+    private func pluginCard(_ plugin: ToolPluginSettings, tools: any ToolSettingsPage) -> some View {
         MFCard {
             HStack(spacing: MFSpacing.s) {
                 Image(systemName: plugin.systemImage)

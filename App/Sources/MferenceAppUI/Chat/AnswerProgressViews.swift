@@ -150,12 +150,18 @@ struct SourcesSection: View {
     let citations: [ChatCitation]
     let steps: [ChatStep]
 
-    private var read: [ChatCitation] { citations.filter(\.isRead) }
-    private var skimmed: [ChatCitation] { citations.filter { !$0.isRead } }
+    /// A chat numbers its sources across answers: each answer's chips show
+    /// the chat's numbers, which may start above 1 and skip, in order.
+    static func ordered(_ citations: [ChatCitation]) -> [ChatCitation] {
+        citations.sorted { $0.number < $1.number }
+    }
+
+    private var read: [ChatCitation] { Self.ordered(citations).filter(\.isRead) }
+    private var skimmed: [ChatCitation] { Self.ordered(citations).filter { !$0.isRead } }
 
     var body: some View {
         if read.isEmpty {
-            SourcesRow(citations: citations)
+            SourcesRow(citations: Self.ordered(citations))
         } else {
             VStack(alignment: .leading, spacing: MFSpacing.s) {
                 Text(read.count == 1 ? "READ 1 PAGE" : "READ \(read.count) PAGES")

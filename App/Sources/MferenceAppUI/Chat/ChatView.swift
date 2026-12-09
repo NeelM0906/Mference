@@ -11,10 +11,15 @@ public struct ChatActions {
     public var openModelLibrary: @MainActor () -> Void
     /// Suggestion chips that belong to another screen ("Scan a document").
     public var openSection: @MainActor (AppSection) -> Void
+    /// "Tool settings…" in the permission seat: Settings › Tools; nil hides
+    /// the link while that pane is not shown.
+    public var openToolSettings: (@MainActor () -> Void)?
 
     public init(openMemorySettings: @escaping @MainActor () -> Void = {},
                 openModelLibrary: @escaping @MainActor () -> Void = {},
-                openSection: @escaping @MainActor (AppSection) -> Void = { _ in }) {
+                openSection: @escaping @MainActor (AppSection) -> Void = { _ in },
+                openToolSettings: (@MainActor () -> Void)? = nil) {
+        self.openToolSettings = openToolSettings
         self.openMemorySettings = openMemorySettings
         self.openModelLibrary = openModelLibrary
         self.openSection = openSection

@@ -9,7 +9,7 @@ import SwiftUI
 /// `ApprovalGate.keyArmDelay`, and key repeats never answer, so a key held
 /// across two cards answers only the first.
 struct ComposerApprovalCard: View {
-    let request: ToolApprovalRequest
+    let request: ApprovalCardRequest
     /// Letters typed into the card, for the draft it took the place of.
     var onTyped: (String) -> Void = { _ in }
     let onAnswer: (ApprovalDecision) -> Void
@@ -52,9 +52,11 @@ struct ComposerApprovalCard: View {
                 .accessibilityLabel("Decline")
                 .accessibilityHint("Escape. The model is told you declined")
                 Spacer(minLength: MFSpacing.s)
-                Button("Allow for this chat") { click(.allowForChat) }
-                    .buttonStyle(.mfSecondary)
-                    .accessibilityHint("Allows this tool without asking for the rest of this chat")
+                if request.mayAllowForChat {
+                    Button("Allow for this chat") { click(.allowForChat) }
+                        .buttonStyle(.mfSecondary)
+                        .accessibilityHint("Allows this tool without asking for the rest of this chat")
+                }
                 Button {
                     click(.allowOnce)
                 } label: {

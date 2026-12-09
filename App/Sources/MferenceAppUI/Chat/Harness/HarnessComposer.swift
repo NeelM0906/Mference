@@ -101,7 +101,7 @@ struct HarnessComposer: View {
     var pasteAttachment: (() -> Bool)?
     var onAttach: () -> Void = {}
     var onManageModels: () -> Void = {}
-    var onToolSettings: () -> Void = {}
+    var onToolSettings: (() -> Void)? = {}
     @Binding var menu: ComposerMenu?
     @AppStorage(MetricsRowStyle.storageKey) private var metricsStyle: MetricsRowStyle = MetricsRowStyle.defaultStyle
     @State private var keys = BusyComposerKeys()

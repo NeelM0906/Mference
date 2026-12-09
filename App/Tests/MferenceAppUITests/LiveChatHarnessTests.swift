@@ -89,7 +89,6 @@ import Testing
         #expect(!harness.steer(chat.draft))
         #expect(chat.draft == "Keep me" && chat.queuedMessages.isEmpty)
         #expect(!harness.isAnswering && !harness.canAnswerNow)
-        #expect(harness.thinkingChoices.isEmpty)
     }
 
     @Test func toolStepsGroupUnderTheirAnswerWithTheirOutput() throws {
@@ -147,5 +146,76 @@ import Testing
         #expect(layout.dividerAfter == ids[3])
         #expect(layout.divider?.messageCount == 4 && layout.divider?.summary == "Earlier: tides.")
         #expect(LongChatLayout(messages, summary: nil).divider == nil)
+    }
+
+    @Test func thinkingShowsOnlyForModelsWithASwitch() {
+        #expect(LiveChatMapping.thinkingChoices(.quick) == [.off, .on])
+        #expect(LiveChatMapping.thinkingChoices(.maple).isEmpty)
+        // nil is the model's default, which thinks.
+        #expect(LiveChatMapping.thinking(nil, model: .quick) == .on)
+        #expect(LiveChatMapping.thinking(false, model: .quick) == .off)
+        #expect(LiveChatMapping.thinking(true, model: .maple) == .off)
+    }
+
+    @Test func permissionModesAndAnswersMapOneToOne() {
+        for mode in ComposerPermissionMode.allCases {
+            #expect(LiveChatMapping.mode(LiveChatMapping.mode(mode)) == mode)
+            #expect(LiveChatMapping.mode(mode).rawValue == mode.rawValue)
+        }
+        #expect(LiveChatMapping.answer(.allowOnce) == .approveOnce)
+        #expect(LiveChatMapping.answer(.allowForChat) == .allowForChat)
+        #expect(LiveChatMapping.answer(.decline) == .decline)
+    }
+
+    @Test func aChangeToolsQuestionBecomesTheCard() {
+        let request = ToolApprovalRequest(
+            conversation: UUID(), toolName: "create_event", pluginID: "calendar", effect: .changes,
+            presentation: ToolPresentation(title: "Add an event", summary: "Dentist · Tue 10:00", kind: .event,
+                                           preview: "Dentist\nTue 10:00 – 11:00"),
+            mayAllowForChat: true)
+        let card = LiveChatMapping.card(request, position: 1, total: 2)
+        #expect(card.id == request.id && card.question == "Add this event to Calendar?")
+        #expect(card.systemImage == "calendar" && card.positionText == "1 of 2")
+        #expect(card.previewTitle == "Dentist · Tue 10:00" && card.previewDetail == "Dentist\nTue 10:00 – 11:00")
+        #expect(card.mayAllowForChat)
+        let send = ToolApprovalRequest(
+            conversation: UUID(), toolName: "send_mail", pluginID: "mail", effect: .sends,
+            presentation: ToolPresentation(title: "Send mail", summary: "", kind: .mailDraft), mayAllowForChat: true)
+        #expect(!LiveChatMapping.card(send, position: 1, total: 1).mayAllowForChat)
+        #expect(LiveChatMapping.card(send, position: 1, total: 1).previewTitle == nil)
+    }
+
+    @Test func theCardAnswersThePipelinesQuestion() async throws {
+        let container = try AppModelContainer.inMemory()
+        let approvals = ToolApprovals()
+        let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container),
+                                 toolApprovals: approvals)
+        let harness = LiveChatHarness(chat: chat)
+        let request = ToolApprovalRequest(
+            conversation: nil, toolName: "create_note", pluginID: "notes", effect: .changes,
+            presentation: ToolPresentation(title: "Create a note", summary: "Groceries", kind: .note),
+            mayAllowForChat: false)
+        let asking = Task { await approvals.ask(request) }
+        while approvals.pending.isEmpty { await Task.yield() }
+        let card = try #require(harness.pendingApproval)
+        #expect(card.id == request.id && card.question == "Create this note?")
+        harness.answer(card, with: .allowOnce)
+        #expect(await asking.value == .approveOnce)
+        #expect(harness.pendingApproval == nil)
+        // A second answer to the same card does nothing.
+        harness.answer(card, with: .decline)
+        #expect(approvals.pending.isEmpty)
+    }
+
+    @Test func theSeatsSetTheChatsModeAndThinking() throws {
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container))
+        let harness = LiveChatHarness(chat: chat)
+        #expect(harness.permissionMode == .askFirst)
+        harness.setPermissionMode(.readOnly)
+        #expect(chat.permissionMode == .readOnly && harness.permissionMode == .readOnly)
+        #expect(harness.thinkingChoices == [.off, .on] && harness.thinking == .on)
+        harness.setThinking(.off)
+        #expect(chat.thinking == false && harness.thinking == .off)
     }
 }
