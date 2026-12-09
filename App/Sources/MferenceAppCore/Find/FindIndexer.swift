@@ -75,6 +75,7 @@ public actor FindIndexer {
     /// Starts the background loop (idempotent).
     public func start() {
         guard worker == nil else { return }
+        stopped = false
         let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         wake = continuation
         worker = Task(priority: .utility) { [weak self] in
@@ -88,6 +89,10 @@ public actor FindIndexer {
 
     /// Stops the loop and the extraction helper.
     public func stop() async {
+        stopped = true
+        progressTask?.cancel()
+        progressTask = nil
+        progressPending = false
         worker?.cancel()
         wake?.finish()
         worker = nil
@@ -305,6 +310,7 @@ public actor FindIndexer {
                 case .skipped(let reason):
                     try await index.markSkipped(fileID: file.id, reason: reason)
                 }
+                noteProgress()
                 if !Task.isCancelled, let file = next.next() {
                     group.addTask { (file, await extractor.extract(file.url, kind: file.kind, options: options)) }
                 }
@@ -411,6 +417,7 @@ public actor FindIndexer {
             try await index.storeVectors(stored)
         }
         try await index.dropPending(chunkIDs: failed)
+        noteProgress()
         return true
     }
 
@@ -419,6 +426,39 @@ public actor FindIndexer {
     private func setPhase(_ phase: FindIndexStatus.Phase, reason: String? = nil) {
         self.phase = phase
         pauseReason = reason
+    }
+
+    /// Least time between two progress updates while files are read or
+    /// learned (each is a count query on the index).
+    var progressInterval: Duration = .milliseconds(400)
+    private var nextProgress = ContinuousClock.now
+    private var progressPending = false
+    /// An update is waiting on the interval (tests).
+    var progressIsPending: Bool { progressPending }
+    private var progressTask: Task<Void, Never>?
+    /// Set by `stop()`: no status goes out afterwards, so a late update
+    /// cannot overwrite the banner of Find turned off or rebuilt.
+    private var stopped = false
+
+    /// Tells `onStatus` how far reading and learning are, at most once per
+    /// `progressInterval`; a file done sooner is told at the end of it, so
+    /// the banner never stays on an old count while a slow file is open.
+    func noteProgress() {
+        guard !stopped, !progressPending else { return }
+        let now = ContinuousClock.now
+        let due = max(now, nextProgress)
+        progressPending = true
+        progressTask = Task {
+            if due > now { try? await Task.sleep(until: due, clock: .continuous) }
+            await self.publishDeferredProgress()
+        }
+    }
+
+    private func publishDeferredProgress() async {
+        guard !stopped, !Task.isCancelled else { return }
+        progressPending = false
+        nextProgress = ContinuousClock.now + progressInterval
+        await publish()
     }
 
     /// The status now, and tells `onStatus`.
@@ -448,7 +488,7 @@ public actor FindIndexer {
                                      learnedFiles: counts.learned, skippedFiles: counts.skipped,
                                      pauseReason: phase == .paused ? pauseReason : nil,
                                      indexBytes: await index.sizeOnDisk())
-        onStatus(status)
+        if !stopped { onStatus(status) }
         return status
     }
 

@@ -1,0 +1,27 @@
+{
+  "tokenDelayMs": 20,
+  "chunkCharacters": 4,
+  "rules": [
+    {
+      "match": "third year",
+      "rounds": [
+        {
+          "toolCalls": [
+            {
+              "name": "search_files",
+              "arguments": {
+                "query": "PTO days per year third year"
+              }
+            }
+          ]
+        },
+        {
+          "reply": "In years 3 to 5 you get **20 days** of paid time off a year [1]."
+        }
+      ]
+    }
+  ],
+  "fallback": {
+    "reply": "Scripted reply."
+  }
+}

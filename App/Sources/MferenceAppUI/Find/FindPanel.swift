@@ -238,7 +238,10 @@ struct FindPanelView: View {
     @ViewBuilder
     private var preview: some View {
         if let selected = model.selected {
-            FindPreview(result: selected, askAbout: askAbout)
+            FindPreview(result: selected, askAbout: askAbout, query: model.query,
+                        focus: { [find = model.find, query = model.query] in
+                            await find.focusedPassage($0, query: query)
+                        })
                 .padding(MFSpacing.l)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(MFColor.canvas)

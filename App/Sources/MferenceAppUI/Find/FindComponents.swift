@@ -15,6 +15,9 @@ enum FindMetrics {
     static let panelSize = CGSize(width: 960, height: 600)
     static let panelListWidth: CGFloat = 440
     static let thumbnail = CGSize(width: 300, height: 220)
+    /// The thumbnail's height when the passage opens at a match, so the
+    /// passage gets the room.
+    static let thumbnailBesideMatch: CGFloat = 96
     static let audioHeight: CGFloat = 56
     static let setupMaxWidth: CGFloat = 540
     static let setupSideWidth: CGFloat = 400
@@ -174,7 +177,39 @@ struct FindResultRow: View {
 struct FindPreview: View {
     let result: FindResult
     let askAbout: (URL) -> Void
+    /// The query the results are for.
+    var query = ""
+    /// Finds where a match by meaning alone is in the passage.
+    var focus: (FindResult) async -> FindResult = { $0 }
     @State private var thumbnail: NSImage?
+    /// Where a meaning-only match was found, for the passage and query it
+    /// was found for.
+    @State private var focused: (key: FindPassageKey, query: String, matches: [FindPassageMatch], best: Int?)?
+    /// The match stepped to with previous and next, for the passage shown.
+    @State private var stepped: (key: FindPassageKey, index: Int)?
+
+    private var shown: FindResult { Self.applying(focused, to: result, query: query) }
+    /// The match shown (an index into `shown.matches`).
+    private var current: Int? { Self.currentMatch(stepped: stepped, shown: shown) }
+
+    /// The result with a focus found for its passage and this query; a focus
+    /// found for another passage or query is ignored.
+    static func applying(_ focus: (key: FindPassageKey, query: String, matches: [FindPassageMatch], best: Int?)?,
+                         to result: FindResult, query: String) -> FindResult {
+        guard let focus, focus.key == result.passageKey, focus.query == query else { return result }
+        var focused = result
+        focused.matches = focus.matches
+        focused.bestMatch = focus.best.flatMap { focus.matches.indices.contains($0) ? $0 : nil }
+        return focused
+    }
+
+    /// The match stepped to while that passage is shown, else the best one.
+    static func currentMatch(stepped: (key: FindPassageKey, index: Int)?, shown: FindResult) -> Int? {
+        if let stepped, stepped.key == shown.passageKey, shown.matches.indices.contains(stepped.index) {
+            return stepped.index
+        }
+        return shown.bestMatch
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
@@ -196,19 +231,14 @@ struct FindPreview: View {
                 Image(nsImage: thumbnail)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: .infinity, maxHeight: FindMetrics.thumbnail.height)
+                    .frame(maxWidth: .infinity,
+                           maxHeight: shown.matches.isEmpty ? FindMetrics.thumbnail.height : FindMetrics.thumbnailBesideMatch)
                     .clipShape(RoundedRectangle(cornerRadius: MFRadius.s))
                     .overlay(RoundedRectangle(cornerRadius: MFRadius.s).strokeBorder(MFColor.hairline))
                     .accessibilityLabel("Preview of \(result.name)")
             }
             if !result.passage.isEmpty {
-                ScrollView {
-                    passage
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(MFSpacing.comfortable)
-                }
-                .background(MFColor.surface, in: RoundedRectangle(cornerRadius: MFRadius.s))
-                .overlay(RoundedRectangle(cornerRadius: MFRadius.s).strokeBorder(MFColor.hairline))
+                passage
             } else {
                 Spacer(minLength: 0)
             }
@@ -222,25 +252,116 @@ struct FindPreview: View {
             thumbnail = result.kind == .audio || (result.kind == .video && result.time != nil)
                 ? nil : await Self.thumbnail(for: result.url)
         }
+        .task(id: FocusRequest(key: result.passageKey, query: query)) {
+            let key = result.passageKey
+            let query = query
+            // Arrowing through results or typing settles first, so a focus
+            // (an embedding) runs only for the result that stays shown.
+            try? await Task.sleep(for: Self.focusDelay)
+            guard !Task.isCancelled else { return }
+            let focusedResult = await focus(result)
+            guard !Task.isCancelled, focusedResult.passageKey != key else { return }
+            focused = (key, query, focusedResult.matches, focusedResult.bestMatch)
+        }
     }
 
-    /// The whole passage, with the hit in ink.
+    static let matchID = "find-preview-match"
+    static let focusDelay = Duration.milliseconds(250)
+
+    private struct FocusRequest: Hashable {
+        let key: FindPassageKey
+        let query: String
+    }
+
+    /// The passage, opened at the match shown, which is highlighted; the
+    /// other matches are in ink, and previous and next step through them.
     private var passage: some View {
-        let text = result.passage
-        let attributed: AttributedString = {
-            var attributed = AttributedString(text)
-            let hit = result.hit.hasSuffix("…") ? String(result.hit.dropLast()) : result.hit
-            if !hit.isEmpty, let range = attributed.range(of: hit.prefix(120)) {
-                attributed[range].foregroundColor = MFColor.ink
-                attributed[range].backgroundColor = MFColor.accentFill
+        let layout = FindPassageLayout(passage: shown.passage, matches: shown.matches, current: current)
+        return VStack(alignment: .leading, spacing: MFSpacing.s) {
+            if layout.count > 0 {
+                matchBar(layout)
             }
-            return attributed
-        }()
-        return Text(attributed)
-            .font(MFFont.preview)
-            .foregroundStyle(MFColor.secondary)
-            .lineSpacing(MFLineSpacing.normal)
-            .textSelection(.enabled)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: MFSpacing.xs) {
+                        if !layout.before.isEmpty {
+                            Text(Self.marked(layout.before, layout.beforeMarks))
+                        }
+                        if !layout.match.isEmpty {
+                            Text(layout.match)
+                                .foregroundStyle(MFColor.ink)
+                                .padding(.horizontal, MFSpacing.xs)
+                                .padding(.vertical, MFSpacing.xxs)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(MFColor.accentFill, in: RoundedRectangle(cornerRadius: MFRadius.xs))
+                                .overlay(RoundedRectangle(cornerRadius: MFRadius.xs)
+                                    .strokeBorder(MFColor.accent, lineWidth: MFLayout.hairline))
+                                .id(Self.matchID)
+                                .accessibilityLabel("Matched passage: \(layout.match)")
+                        }
+                        if !layout.after.isEmpty {
+                            Text(Self.marked(layout.after, layout.afterMarks))
+                        }
+                    }
+                    .font(MFFont.preview)
+                    .foregroundStyle(MFColor.secondary)
+                    .lineSpacing(MFLineSpacing.normal)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(MFSpacing.comfortable)
+                }
+                // A new passage starts a new scroll position.
+                .id(shown.passageKey)
+                .background(MFColor.surface, in: RoundedRectangle(cornerRadius: MFRadius.s))
+                .overlay(RoundedRectangle(cornerRadius: MFRadius.s).strokeBorder(MFColor.hairline))
+                .task(id: layout) {
+                    guard !layout.match.isEmpty else { return }
+                    // Once laid out, open at the match.
+                    await Task.yield()
+                    proxy.scrollTo(Self.matchID, anchor: .center)
+                }
+            }
+        }
+    }
+
+    private func matchBar(_ layout: FindPassageLayout) -> some View {
+        HStack(spacing: MFSpacing.s) {
+            Text(layout.counter)
+                .font(MFFont.caption)
+                .foregroundStyle(MFColor.tertiary)
+            Spacer(minLength: 0)
+            if layout.count > 1 {
+                Button {
+                    stepped = (shown.passageKey, FindPassageLayout.step(current ?? 0, by: -1, count: layout.count))
+                } label: {
+                    Image(systemName: "chevron.up")
+                }
+                .buttonStyle(.mfSecondary)
+                .accessibilityLabel("Previous match")
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+                Button {
+                    stepped = (shown.passageKey, FindPassageLayout.step(current ?? 0, by: 1, count: layout.count))
+                } label: {
+                    Image(systemName: "chevron.down")
+                }
+                .buttonStyle(.mfSecondary)
+                .accessibilityLabel("Next match")
+                .keyboardShortcut("g", modifiers: .command)
+            }
+        }
+    }
+
+    /// `text` with the spans at `marks` (character offsets) in ink; only the
+    /// match shown is a highlighted block.
+    static func marked(_ text: String, _ marks: [Range<Int>]) -> AttributedString {
+        var attributed = AttributedString(text)
+        let count = attributed.characters.count
+        for mark in marks where mark.lowerBound >= 0 && mark.upperBound <= count && !mark.isEmpty {
+            let lower = attributed.characters.index(attributed.startIndex, offsetBy: mark.lowerBound)
+            let upper = attributed.characters.index(attributed.startIndex, offsetBy: mark.upperBound)
+            attributed[lower..<upper].foregroundColor = MFColor.ink
+        }
+        return attributed
     }
 
     static func reasonLine(_ result: FindResult) -> String {
@@ -304,6 +425,77 @@ struct FindMediaPreview: View {
             self.player = player
         }
         .onDisappear { player?.pause() }
+    }
+}
+
+/// What identifies a passage and its matches: the same file, text and
+/// matches from a later search keep the match stepped to.
+struct FindPassageKey: Hashable {
+    let url: URL
+    let passage: String
+    let matches: [FindPassageMatch]
+}
+
+extension FindResult {
+    var passageKey: FindPassageKey { FindPassageKey(url: url, passage: passage, matches: matches) }
+}
+
+/// A passage split around the match shown: the text before it, the match,
+/// and the text after, with the other matches' spans in each.
+struct FindPassageLayout: Hashable {
+    var before = ""
+    var match = ""
+    var after = ""
+    /// Other matches, as character offsets into `before` and `after`.
+    var beforeMarks: [Range<Int>] = []
+    var afterMarks: [Range<Int>] = []
+    var count = 0
+    var current: Int?
+    /// Whether the one match was chosen by meaning, not by words.
+    var byMeaning = false
+
+    init(passage: String, matches: [FindPassageMatch], current: Int?) {
+        let chars = Array(passage)
+        // Indices point into `matches` as given, so one bad range voids them
+        // all rather than shifting which match an index means.
+        let inRange = matches.allSatisfy { $0.range.lowerBound >= 0 && $0.range.upperBound <= chars.count }
+        let valid = inRange ? matches : []
+        count = valid.count
+        guard let current, valid.indices.contains(current) else {
+            before = passage
+            beforeMarks = valid.map(\.range)
+            self.current = nil
+            return
+        }
+        self.current = current
+        byMeaning = valid.count == 1 && valid[0].score == 0
+        let shown = valid[current].range
+        before = String(String(chars[..<shown.lowerBound]).reversed().drop(while: \.isWhitespace).reversed())
+        match = String(chars[shown])
+        let rest = chars[shown.upperBound...]
+        let skipped = rest.prefix(while: \.isWhitespace).count
+        after = String(rest.dropFirst(skipped))
+        let afterStart = shown.upperBound + skipped
+        for (offset, other) in valid.enumerated() where offset != current {
+            if other.range.upperBound <= before.count {
+                beforeMarks.append(other.range)
+            } else if other.range.lowerBound >= afterStart {
+                afterMarks.append((other.range.lowerBound - afterStart)..<(other.range.upperBound - afterStart))
+            }
+        }
+    }
+
+    /// "Match 2 of 3", "1 match", or "Closest in meaning".
+    var counter: String {
+        if byMeaning { return "Closest in meaning" }
+        if count == 1 { return "1 match" }
+        return "Match \((current ?? 0) + 1) of \(count)"
+    }
+
+    /// The next or previous match, round the ends.
+    static func step(_ current: Int, by offset: Int, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return ((current + offset) % count + count) % count
     }
 }
 
