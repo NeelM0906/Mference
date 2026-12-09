@@ -155,6 +155,27 @@ import Testing
                 == "\"start\" must be a date and time written YYYY-MM-DDTHH:MM.")
     }
 
+    @Test func dateTimesAreCheckedInFull() {
+        func start(_ value: String) -> String? {
+            problem(["title": .string("x"), "date": .string("2026-12-10"), "start": .string(value)])
+        }
+        for good in ["2026-12-09T15:00", "2026-12-09T15:00Z", "2026-12-09T15:00+01:00", "2026-12-09T15:00:30.5-0500"] {
+            #expect(start(good) == nil, "\(good)")
+        }
+        for bad in ["2026-12-09T25:61", "2026-12-09T15:60", "2026-13-09T10:00", "2026-12-09 15:00"] {
+            #expect(start(bad) == "\"start\" must be a date and time written YYYY-MM-DDTHH:MM.", "\(bad)")
+        }
+    }
+
+    @Test func numericEnumsMatchByValue() {
+        let schema: ToolJSON = .object(["type": .string("object"), "properties": .object([
+            "count": .object(["type": .string("integer"), "enum": .array([.integer(1), .integer(2)])]),
+        ])])
+        #expect(ToolArguments.problem(with: .object(["count": .number(1)]), schema: schema) == nil)
+        #expect(ToolArguments.problem(with: .object(["count": .integer(3)]), schema: schema)
+                == "\"count\" must be one of: 1, 2.")
+    }
+
     @Test func noSchemaAcceptsAnything() {
         #expect(ToolArguments.problem(with: .null, schema: .null) == nil)
         #expect(ToolArguments.problem(with: .string("x"), schema: .object([:])) == nil)

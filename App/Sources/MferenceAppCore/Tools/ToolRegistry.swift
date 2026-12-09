@@ -169,11 +169,29 @@ public final class ToolAnswer: Sendable {
     let known: [String: Known]
     private let numbering = Mutex<[String: Int]>([:])
     private let closing = Mutex<(closed: Bool, withdrawn: Set<String>)>((false, []))
+    /// The mode and per-tool settings calls are decided by; they may narrow
+    /// mid-answer. The offered list stays as it was built.
+    private let permissions: Mutex<(mode: ToolPermissionMode, settings: [String: ToolSetting])>
 
     init(request: ToolRequest, parts: [Part], known: [String: Known]) {
         self.request = request
         self.parts = parts
         self.known = known
+        permissions = Mutex((request.mode, request.settings))
+    }
+
+    /// Applies a mode or settings change to the rest of this answer (the
+    /// person narrowed the chat's mode, or turned a tool off). Calls are
+    /// decided on the new values; the list the model sees does not change.
+    public func updatePermissions(mode: ToolPermissionMode, settings: [String: ToolSetting]) {
+        permissions.withLock { $0 = (mode, settings) }
+    }
+
+    /// The decision for a call now, from the current mode and settings.
+    public func decision(for spec: ToolSpec, grantedForChat: Bool) -> ToolDecision {
+        var current = request
+        (current.mode, current.settings) = permissions.withLock { ($0.mode, $0.settings) }
+        return current.decision(for: spec, grantedForChat: grantedForChat)
     }
 
     /// The offered tools: plugins in registration order, each plugin's

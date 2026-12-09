@@ -152,7 +152,7 @@ public struct ToolPipeline: Sendable {
         // invitation to fix the arguments of a call that would be refused.
         let granted = await approvals?.approvalGranted(tool: call.name, conversation: answer.request.conversation)
             ?? false
-        let decision = answer.request.decision(for: spec, grantedForChat: granted)
+        let decision = answer.decision(for: spec, grantedForChat: granted)
         if case .refuse(let refusal) = decision {
             return await done(.refused, Self.failure(refusal.message(tool: spec.title)))
         }
@@ -191,15 +191,39 @@ public struct ToolPipeline: Sendable {
                         + "again unless they ask; answer without it.",
                     steps: [ChatStep(kind: .failed, detail: "Declined: \(spec.title)")]))
             }
+            // Things may have changed while the question waited.
+            if answer.toolsClosed {
+                return await done(.closed, ToolOutcome(content: Self.closedMessage))
+            }
+            if answer.withdrawnTools.contains(call.name) {
+                return await done(.withdrawn, ToolOutcome(
+                    content: "\(spec.title) cannot help any more in this answer, so it was not run. Answer from "
+                        + "what you have."))
+            }
+            if case .refuse(let refusal) = answer.decision(for: spec, grantedForChat: true) {
+                return await done(.refused, Self.failure(refusal.message(tool: spec.title)))
+            }
         }
 
-        let context = ToolRunContext(conversation: answer.request.conversation, progress: progress)
+        // A stopped answer starts nothing new.
+        if Task.isCancelled {
+            return await done(.cancelled, ToolOutcome(
+                content: "Stopped before \(spec.title.lowercasedFirst) started, so it was not run."))
+        }
+
+        // Progress stops with the call: a tool given up on cannot post into
+        // later steps.
+        let open = Mutex(true)
+        let context = ToolRunContext(conversation: answer.request.conversation) { event in
+            if open.withLock({ $0 }) { progress(event) }
+        }
         // A change, send or delete is never cut off or left running behind
         // the model's back: it gets no timeout, and a stop waits for it.
         let abandons = spec.effect == .reads || spec.effect == .leavesMac
         let (raw, ending) = await Self.runCancellable(limits: limits, abandons: abandons) {
             await session.run(call, context: context)
         }
+        open.withLock { $0 = false }
         switch ending {
         case .finished:
             return await done(.ran, answer.numbered(raw ?? Self.failure("\(spec.title) returned nothing."),
@@ -247,9 +271,11 @@ public struct ToolPipeline: Sendable {
     /// not split. Deterministic, so the same result always reads the same.
     public static func shorten(_ text: String, limits: ToolPipelineLimits) -> (text: String, leftOut: Int) {
         let total = text.count
-        guard total > limits.maxResultCharacters else { return (text, 0) }
-        let budget = limits.maxResultCharacters
-        var headCount = Int((Double(budget) * limits.headShare).rounded(.down))
+        let budget = max(limits.maxResultCharacters, 200)
+        // Cutting less than the marker's own length would only add text.
+        guard total > budget + 64 else { return (text, 0) }
+        let share = min(max(limits.headShare, 0), 1)
+        var headCount = min(Int((Double(budget) * share).rounded(.down)), budget)
         var tailCount = budget - headCount
         let slack = budget / 10
         // Prefer ending the head, and starting the tail, at a line break.
@@ -265,9 +291,8 @@ public struct ToolPipeline: Sendable {
         }
         let leftOut = total - headCount - tailCount
         let number = leftOut.formatted(.number.locale(Locale(identifier: "en_US")))
-        let head = text.prefix(headCount)
-        let tail = text.suffix(tailCount)
-        return ("\(head)\n… \(number) characters left out …\n\(tail)", leftOut)
+        let noun = leftOut == 1 ? "character" : "characters"
+        return ("\(text.prefix(headCount))\n… \(number) \(noun) left out …\n\(text.suffix(tailCount))", leftOut)
     }
 
     // MARK: Running

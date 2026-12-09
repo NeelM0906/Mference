@@ -184,6 +184,15 @@ final class EventLog: Sendable {
         let (text, leftOut) = ToolPipeline.shorten("short", limits: ToolPipelineLimits(maxResultCharacters: 500))
         #expect(text == "short")
         #expect(leftOut == 0)
+        // Just over the budget: cutting would only add the marker.
+        let barely = String(repeating: "a", count: 520)
+        #expect(ToolPipeline.shorten(barely, limits: ToolPipelineLimits(maxResultCharacters: 500)).text == barely)
+        // Out-of-range limits set after init are clamped, not trapped on.
+        var wild = ToolPipelineLimits(maxResultCharacters: 500)
+        wild.headShare = 1.5
+        wild.maxResultCharacters = -10
+        let clamped = ToolPipeline.shorten(String(repeating: "b", count: 2_000), limits: wild)
+        #expect(clamped.leftOut == 1_800)
         let long = String(repeating: "a", count: 1_000)
         let (cut, cutOut) = ToolPipeline.shorten(long, limits: ToolPipelineLimits(maxResultCharacters: 500))
         #expect(cutOut == 500)
@@ -208,9 +217,8 @@ final class EventLog: Sendable {
     @Test func aToolThatIgnoresCancellationIsLeftBehind() async throws {
         var plugin = Self.calendar
         plugin.handler = { _ in
-            // Ignores cancellation for a while.
-            let end = ContinuousClock.now + .seconds(3)
-            while ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(10)); _ = Task.isCancelled }
+            // Ignores cancellation for a while (a detached sleep is not cancelled with it).
+            await Task.detached { try? await Task.sleep(for: .seconds(3)) }.value
             return ToolOutcome(content: "late")
         }
         let limits = ToolPipelineLimits(callTimeout: .milliseconds(50), cancelGrace: .milliseconds(50))
@@ -242,6 +250,7 @@ final class EventLog: Sendable {
         try await Task.sleep(for: .milliseconds(50))
         task.cancel()
         let result = await task.value
+        #expect(result.status == .cancelled)
         #expect(result.outcome.content == "what it had")
     }
 
@@ -309,9 +318,8 @@ final class EventLog: Sendable {
     @Test func changeToolsAreNeverAbandonedMidRun() async throws {
         var plugin = Self.calendar
         plugin.handler = { _ in
-            // Ignores cancellation, as a write in progress may.
-            let end = ContinuousClock.now + .milliseconds(400)
-            while ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(10)) }
+            // Slower than the timeout: a change is never timed out.
+            await Task.detached { try? await Task.sleep(for: .milliseconds(400)) }.value
             return ToolOutcome(content: "created")
         }
         let limits = ToolPipelineLimits(callTimeout: .milliseconds(50), cancelGrace: .milliseconds(50))
@@ -319,6 +327,86 @@ final class EventLog: Sendable {
             .run(toolCall("create_event", ["title": "Dentist"]), in: try answer([plugin]))
         #expect(result.status == .ran)
         #expect(result.outcome.content == "created")
+    }
+
+    @Test func aStoppedAnswerStartsNoChange() async throws {
+        let ran = Mutex(0)
+        var plugin = Self.calendar
+        plugin.handler = { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "created") }
+        let answer = try answer([plugin], mode: .allowChanges)
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await ToolPipeline().run(toolCall("create_event", ["title": "Dentist"]), in: answer)
+        }
+        let result = await task.value
+        #expect(result.status == .cancelled)
+        #expect(ran.withLock { $0 } == 0)
+    }
+
+    @Test func closingWhileAQuestionWaitsStopsTheChange() async throws {
+        let ran = Mutex(0)
+        var plugin = Self.calendar
+        plugin.handler = { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "created") }
+        let approvals = ToolApprovals()
+        let conversation = UUID()
+        let answer = try answer([plugin], conversation: conversation)
+        let task = Task { await ToolPipeline(approvals: approvals).run(toolCall("create_event", ["title": "x"]), in: answer) }
+        await waitUntil("the request shows") { approvals.current(for: conversation) != nil }
+        answer.closeTools()
+        let request = try #require(approvals.current(for: conversation))
+        approvals.answer(request.id, with: .approveOnce)
+        #expect(await task.value.status == .closed)
+        #expect(ran.withLock { $0 } == 0)
+    }
+
+    @Test func narrowingTheModeMidAnswerApplies() async throws {
+        let ran = Mutex(0)
+        var plugin = Self.calendar
+        plugin.handler = { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "created") }
+        let answer = try answer([plugin], mode: .allowChanges)
+        let before = answer.toolsSignature
+        answer.updatePermissions(mode: .readOnly, settings: [:])
+        let refused = await ToolPipeline().run(toolCall("create_event", ["title": "x"]), in: answer)
+        #expect(refused.status == .refused)
+        answer.updatePermissions(mode: .allowChanges, settings: ["read_events": .off])
+        #expect(await ToolPipeline().run(toolCall("read_events"), in: answer).status == .refused)
+        #expect(ran.withLock { $0 } == 0)
+        #expect(answer.toolsSignature == before, "the list the model sees does not change")
+    }
+
+    @Test func narrowingWhileAQuestionWaitsRefusesTheApprovedCall() async throws {
+        let ran = Mutex(0)
+        var plugin = Self.calendar
+        plugin.handler = { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "created") }
+        let approvals = ToolApprovals()
+        let conversation = UUID()
+        let answer = try answer([plugin], conversation: conversation)
+        let task = Task { await ToolPipeline(approvals: approvals).run(toolCall("create_event", ["title": "x"]), in: answer) }
+        await waitUntil("the request shows") { approvals.current(for: conversation) != nil }
+        answer.updatePermissions(mode: .readOnly, settings: [:])
+        let request = try #require(approvals.current(for: conversation))
+        approvals.answer(request.id, with: .approveOnce)
+        #expect(await task.value.status == .refused)
+        #expect(ran.withLock { $0 } == 0)
+    }
+
+    @Test func aStopWaitsForAChangeInProgress() async throws {
+        let started = Mutex(false)
+        var plugin = Self.calendar
+        plugin.handler = { _ in
+            started.withLock { $0 = true }
+            // A write that cannot be cut short.
+            await Task.detached { try? await Task.sleep(for: .milliseconds(300)) }.value
+            return ToolOutcome(content: "created")
+        }
+        let limits = ToolPipelineLimits(callTimeout: .milliseconds(20), cancelGrace: .milliseconds(20))
+        let answer = try answer([plugin], mode: .allowChanges)
+        let task = Task { await ToolPipeline(limits: limits).run(toolCall("create_event", ["title": "x"]), in: answer) }
+        await waitUntil("the write starts") { started.withLock { $0 } }
+        task.cancel()
+        let result = await task.value
+        #expect(result.status == .cancelled)
+        #expect(result.outcome.content == "created", "the model hears what the write did")
     }
 
     @Test func stoppingDuringAQuestionIsNotADecline() async throws {

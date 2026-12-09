@@ -21,7 +21,7 @@ public enum ToolArguments {
         if !allowed.isEmpty, !allowed.contains(where: { matches(value, type: $0) }) {
             return "\(name) must be \(describe(allowed))."
         }
-        if case .array(let options)? = schema["enum"], !options.contains(value) {
+        if case .array(let options)? = schema["enum"], !options.contains(where: { same($0, value) }) {
             let list = options.map(display).joined(separator: ", ")
             return "\(name) must be one of: \(list)."
         }
@@ -87,6 +87,14 @@ public enum ToolArguments {
         }
     }
 
+    /// Equal as JSON values: 1 and 1.0 are the same number.
+    private static func same(_ a: ToolJSON, _ b: ToolJSON) -> Bool {
+        switch (a, b) {
+        case (.integer(let x), .number(let y)), (.number(let y), .integer(let x)): Double(x) == y
+        default: a == b
+        }
+    }
+
     private static func describe(_ types: [String]) -> String {
         let words = types.map { type -> String in
             switch type {
@@ -119,13 +127,13 @@ public enum ToolArguments {
         case "date":
             return isDate(string) ? nil : "must be a date written YYYY-MM-DD."
         case "date-time":
-            let plain = ISO8601DateFormatter()
-            let fractional = ISO8601DateFormatter()
-            fractional.formatOptions.insert(.withFractionalSeconds)
-            if plain.date(from: string) != nil || fractional.date(from: string) != nil { return nil }
-            // Local times without a zone ("2026-12-09T15:00") are common and clear.
-            if let regex = try? Regex(#"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?$"#),
-               (try? regex.wholeMatch(in: string)) != nil, isDate(String(string.prefix(10))) {
+            // YYYY-MM-DDTHH:MM, optional :SS and fraction, optional Z or ±HH:MM.
+            let pattern = #"^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}):([0-9]{2})(:([0-9]{2})(\.[0-9]+)?)?(Z|[+-][0-9]{2}:?[0-9]{2})?$"#
+            if let regex = try? Regex(pattern), let match = try? regex.wholeMatch(in: string),
+               let day = match.output[1].substring, isDate(String(day)),
+               let hour = match.output[2].substring.flatMap({ Int($0) }), hour < 24,
+               let minute = match.output[3].substring.flatMap({ Int($0) }), minute < 60,
+               (match.output[5].substring.flatMap { Int($0) } ?? 0) < 61 {
                 return nil
             }
             return "must be a date and time written YYYY-MM-DDTHH:MM."
