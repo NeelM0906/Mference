@@ -581,8 +581,8 @@ extension WebToolboxTests {
                                               ("https://three.example/c", "Three", "s"),
                                               ("https://four.example/d", "Four", "s")]),
             "https://one.example/a": Self.page("One", "Ferries leave hourly."),
-            "https://two.example/b": .init(status: 404, delay: 0.5),
-            "https://three.example/c": .init(status: 404, delay: 0.5),
+            "https://two.example/b": .init(status: 404, delay: 2),
+            "https://three.example/c": .init(status: 404, delay: 2),
             "https://four.example/d": Self.page("Four", "Ferries leave hourly."),
         ])
         // Checks: the call, before the reads, page one (on), then off.

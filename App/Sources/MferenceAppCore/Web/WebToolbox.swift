@@ -262,7 +262,8 @@ public final class WebToolbox: ChatToolbox {
             response = try await client.searchResponse(query, base: base)
             // An empty answer with engines failing: blocked if every engine
             // that searches the web refused, not answered if they all failed
-            // (SearXNG's engine list, read here; unreadable means neither).
+            // (SearXNG's engine list, read here; unreadable: the web may not
+            // have been checked).
             if response.results.isEmpty, !response.unresponsiveEngines.isEmpty {
                 let web = try? await client.webEngines(base: base)
                 // Answer now or Stop while the engine list was read.
