@@ -498,7 +498,10 @@ struct SearchThenReadToolbox: ChatToolbox, ChatToolboxProvider {
     static let page = URL(string: "https://ref.example/bridge")!
 
     func systemPrompt(now: Date) -> String? { nil }
-    var definitions: [ToolDefinition] { StubToolbox().definitions }
+    var definitions: [ToolDefinition] {
+        StubToolbox().definitions
+            + [ToolDefinition(name: "open_page", description: "Read", parameters: .object(["type": .string("object")]))]
+    }
 
     func run(_ call: ToolCall) async -> ToolOutcome {
         if call.name == "open_page" {
