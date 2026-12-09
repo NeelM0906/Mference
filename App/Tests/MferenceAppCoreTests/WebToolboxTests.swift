@@ -493,6 +493,21 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         await process.stop()
     }
 
+    /// PR #301: the empty-search judgement reads SearXNG's engine list; on
+    /// the bundled runtime it must read, with the web engines in it.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MFERENCE_SEARXNG_DIR"] != nil))
+    func theBundledEngineListReads() async throws {
+        let runtime = try #require(SearXNGRuntime.locate())
+        let pidFile = FileManager.default.temporaryDirectory.appending(path: "mference-test-\(UUID()).pid")
+        let process = SearXNGProcess(runtime: runtime, pidFile: pidFile)
+        let base = try await process.ensureRunning()
+        let http = WebHTTP(allowlist: WebAllowlist())
+        http.allowlist.setSearchBase(base)
+        let engines = try await SearXNGClient(http: http).webEngines(base: base)
+        await process.stop()
+        #expect(engines == ["brave", "duckduckgo", "google cse"])
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MFERENCE_SEARXNG_DIR"] != nil))
     func startsOnLoopbackAndStops() async throws {
         let runtime = try #require(SearXNGRuntime.locate())

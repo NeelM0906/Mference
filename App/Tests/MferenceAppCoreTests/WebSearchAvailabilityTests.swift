@@ -548,8 +548,51 @@ extension WebToolboxTests {
         let outcome = await toolbox.run(Self.call("web_search", ["query": "ferry times"]))
         #expect(Self.pageRequests.isEmpty, "\(Self.pageRequests)")
         #expect(outcome.content.contains("Results for"))
-        #expect(outcome.content.contains("Web search was turned off"))
+        #expect(outcome.content.contains("Web search was turned off before the pages were read"))
         #expect(!outcome.steps.contains { $0.kind == .readPage })
+    }
+
+    /// Reads already under way when Web is turned off are not used.
+    @Test func pagesArrivingAfterWebIsTurnedOffAreNotUsed() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([("https://one.example/a", "One", "s"),
+                                              ("https://two.example/b", "Two", "s"),
+                                              ("https://three.example/c", "Three", "s")]),
+            "https://one.example/a": Self.page("One", "Ferries leave hourly."),
+            "https://two.example/b": Self.page("Two", "Ferries leave hourly."),
+            "https://three.example/c": Self.page("Three", "Ferries leave hourly."),
+        ])
+        // Checks: the call and before the reads (on), then off.
+        let web = TurnsOff(after: 2)
+        let toolbox = try Self.toolbox { web.isAllowed() }
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "ferry times"]))
+        #expect(!outcome.steps.contains { $0.kind == .readPage })
+        #expect(!outcome.content.contains("Ferries leave hourly"))
+        #expect(outcome.content.contains("Web search was turned off while the pages were read; answer from the "
+            + "snippets above."))
+    }
+
+    /// Pages read before Web was turned off are kept; a page that arrives
+    /// after it is not used, and no replacement starts.
+    @Test func webTurnedOffWhileReadingKeepsThePagesReadBefore() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([("https://one.example/a", "One", "s"),
+                                              ("https://two.example/b", "Two", "s"),
+                                              ("https://three.example/c", "Three", "s"),
+                                              ("https://four.example/d", "Four", "s")]),
+            "https://one.example/a": Self.page("One", "Ferries leave hourly."),
+            "https://two.example/b": .init(status: 404, delay: 0.5),
+            "https://three.example/c": .init(status: 404, delay: 0.5),
+            "https://four.example/d": Self.page("Four", "Ferries leave hourly."),
+        ])
+        // Checks: the call, before the reads, page one (on), then off.
+        let web = TurnsOff(after: 3)
+        let toolbox = try Self.toolbox { web.isAllowed() }
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "ferry times"]))
+        #expect(outcome.steps.filter { $0.kind == .readPage }.map(\.url) == [URL(string: "https://one.example/a")])
+        #expect(!Self.pageRequests.contains { $0.host() == "four.example" })
+        #expect(outcome.content.contains("Web search was turned off while the pages were read; answer from the "
+            + "snippets and excerpts above."))
     }
 
     @Test func webTurnedOffWhileReadingStartsNoFurtherPages() async throws {
@@ -565,8 +608,11 @@ extension WebToolboxTests {
         let web = TurnsOff(after: 2)
         let toolbox = try Self.toolbox { web.isAllowed() }
         let outcome = await toolbox.run(Self.call("web_search", ["query": "ferry times"]))
-        #expect(Self.pageRequests.count == WebToolbox.autoReadPages, "\(Self.pageRequests)")
-        #expect(outcome.content.contains("Web search was turned off"))
+        // A read cancelled before its request is sent makes none, so only
+        // the bound and the replacement are certain.
+        #expect(Self.pageRequests.count <= WebToolbox.autoReadPages, "\(Self.pageRequests)")
+        #expect(!Self.pageRequests.contains { $0.host() == "four.example" })
+        #expect(outcome.content.contains("Web search was turned off while the pages were read"))
 
         // With Web on throughout, the fourth result is read in their place.
         StubURLProtocol.reset([
@@ -579,6 +625,37 @@ extension WebToolboxTests {
         let open = try Self.toolbox { true }
         _ = await open.run(Self.call("web_search", ["query": "ferry times"]))
         #expect(Self.pageRequests.count == WebToolbox.autoReadPages + 1)
+    }
+
+    /// With Web on throughout, rechecking the setting changes nothing: the
+    /// same pages are read and the result text is the same as with no check.
+    @Test func webOnThroughoutReadsTheSamePagesAndSaysTheSame() async throws {
+        let replies: [String: StubURLProtocol.Reply] = [
+            Self.searchKey: Self.searchReply([("https://one.example/a", "One", "snippet one"),
+                                              ("https://two.example/b", "Two", "snippet two"),
+                                              ("https://three.example/c", "Three", "snippet three"),
+                                              ("https://four.example/d", "Four", "snippet four")]),
+            "https://one.example/a": Self.page("One", "Ferries leave hourly from the north pier."),
+            "https://three.example/c": Self.page("Three", "The first ferry leaves at six."),
+            "https://four.example/d": Self.page("Four", "Ferries run until midnight."),
+        ]
+        StubURLProtocol.reset(replies)
+        let unchecked = await (try Self.depthToolbox()).run(Self.call("web_search", ["query": "ferry times"]))
+        let uncheckedPages = Set(Self.pageRequests)
+        StubURLProtocol.reset(replies)
+        let web = TurnsOff(after: .max)
+        let checked = await (try Self.toolbox { web.isAllowed() }).run(Self.call("web_search", ["query": "ferry times"]))
+        #expect(Set(Self.pageRequests) == uncheckedPages)
+        #expect(uncheckedPages.count == 4)
+        // The content boundary carries a fresh random code on each call.
+        func fixed(_ text: String) -> String {
+            text.replacing(/WEB CONTENT [0-9a-f]{8}>>>/, with: "WEB CONTENT x>>>")
+        }
+        #expect(fixed(checked.content) == fixed(unchecked.content))
+        #expect(checked.steps == unchecked.steps)
+        #expect(checked.citations == unchecked.citations)
+        #expect(!checked.content.contains("turned off"))
+        #expect(checked.steps.filter { $0.kind == .readPage }.count == WebToolbox.autoReadPages)
     }
 
     /// Empty with engines failing and SearXNG's engine list unreadable: the

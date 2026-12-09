@@ -333,8 +333,9 @@ public final class WebToolbox: ChatToolbox {
 
         let read = await readTopPages(of: results, progress: progress)
         if read.isEmpty {
-            if read.turnedOff {
-                content += "\n\nWeb search was turned off before the pages were read; answer from the snippets above."
+            if let turnedOff = read.turnedOff {
+                content += "\n\nWeb search was turned off " + (turnedOff == .beforeReading ? "before" : "while")
+                    + " the pages were read; answer from the snippets above."
             } else if Task.isCancelled {
                 content += "\n\nStopped before any page was read; answer from the snippets above."
             } else if read.wanted > 0 {
@@ -351,7 +352,7 @@ public final class WebToolbox: ChatToolbox {
                                                    fallbackTitle: result.title)
                 steps.append(.readPage(result.url, title: page.title ?? result.title))
             }
-            if read.turnedOff {
+            if read.turnedOff != nil {
                 content += "\n\nWeb search was turned off while the pages were read; answer from the snippets and "
                     + "excerpts above."
             }
@@ -363,7 +364,7 @@ public final class WebToolbox: ChatToolbox {
     /// `readDeadline`; a page that fails is replaced by the next result. On
     /// cancellation (Answer now, the budget) it returns what it has.
     private func readTopPages(of results: [WebSearchResult], progress: @escaping @Sendable (ToolProgress) -> Void)
-        async -> (pages: [(WebSearchResult, ReadablePage)], wanted: Int, isEmpty: Bool, turnedOff: Bool) {
+        async -> (pages: [(WebSearchResult, ReadablePage)], wanted: Int, isEmpty: Bool, turnedOff: TurnedOff?) {
         let (candidates, terms, wanted) = state.withLock { state in
             let fresh = WebSourceRank.readOrder(results).filter { result in
                 !state.readKeys.contains(WebAllowlist.key(result.url) ?? result.url.absoluteString)
@@ -372,11 +373,12 @@ public final class WebToolbox: ChatToolbox {
                     min(Self.autoReadPages, max(0, Self.maxPages - state.pagesRead)))
         }
         // Nothing to read (all skipped or already read): no "could not be read".
-        guard wanted > 0, !candidates.isEmpty else { return ([], 0, true, false) }
+        guard wanted > 0, !candidates.isEmpty else { return ([], 0, true, nil) }
         // Web turned off (Settings or offline mode) since the tool call
-        // began: no page is fetched, and none is started after it.
-        guard await allowed() else { return ([], wanted, true, true) }
-        var turnedOff = false
+        // began: no page is fetched, none is started after it, and a page
+        // that arrives after it is not used.
+        guard await allowed() else { return ([], wanted, true, .beforeReading) }
+        var turnedOff: TurnedOff?
         let reader = self.reader
         let deadline = readDeadline
         var pages: [Int: ReadablePage] = [:]
@@ -403,15 +405,20 @@ public final class WebToolbox: ChatToolbox {
                 if index < 0 { break }
                 reading.removeAll { $0 == index }
                 if let page {
+                    guard await allowed() else {
+                        turnedOff = .whileReading
+                        break
+                    }
                     pages[index] = page
                     progress(.finished(.readPage(candidates[index].url, title: page.title ?? candidates[index].title)))
                     if pages.count >= wanted { break }
                 } else if !Task.isCancelled, next < candidates.count {
                     guard await allowed() else {
-                        turnedOff = true
+                        turnedOff = .whileReading
                         break
                     }
-                    start()
+                    // Answer now or the budget during the check.
+                    if !Task.isCancelled { start() }
                 }
                 if reading.isEmpty { break }
                 progress(.started(.reading(reading.map { candidates[$0].url })))
@@ -425,6 +432,9 @@ public final class WebToolbox: ChatToolbox {
         }
         return (ordered, wanted, ordered.isEmpty, turnedOff)
     }
+
+    /// When Web was found turned off during a search's automatic reads.
+    enum TurnedOff { case beforeReading, whileReading }
 
     /// The live Web setting (nil `isAllowed`: always on).
     private func allowed() async -> Bool {
