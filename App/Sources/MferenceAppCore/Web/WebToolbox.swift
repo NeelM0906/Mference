@@ -251,6 +251,9 @@ public final class WebToolbox: ChatToolbox {
         let response: SearXNGResponse
         var blocked = false
         var providersFailed = false
+        /// Engines failed and SearXNG's engine list could not be read: the
+        /// web may not have been checked.
+        var coverageUnknown = false
         do {
             // Starting SearXNG can take a while and ignores cancellation:
             // Answer now and Stop do not wait for it.
@@ -267,6 +270,8 @@ public final class WebToolbox: ChatToolbox {
                 if let web {
                     blocked = response.isBlocked(webEngines: web)
                     providersFailed = response.webEnginesFailed(web)
+                } else {
+                    coverageUnknown = true
                 }
             }
         } catch {
@@ -293,11 +298,13 @@ public final class WebToolbox: ChatToolbox {
         guard !results.isEmpty else {
             let (capped, anyFailed) = state.withLock { state -> (Bool, Bool) in
                 state.emptySearches += 1
-                if providersFailed { state.providersFailed = true }
+                if providersFailed || coverageUnknown { state.providersFailed = true }
                 return (!state.foundResults && state.emptySearches >= Self.maxEmptySearches, state.providersFailed)
             }
             let empty = providersFailed
                 ? "No results for “\(query)”: the search providers did not answer this search."
+                : coverageUnknown
+                ? "No results for “\(query)”: some search providers did not answer, so the web may not have been checked."
                 : "No results for “\(query)”."
             guard capped else { return ToolOutcome(content: empty, steps: [searchStep]) }
             return ToolOutcome(content: empty + " \(Self.maxEmptySearches) searches found nothing"
@@ -326,7 +333,9 @@ public final class WebToolbox: ChatToolbox {
 
         let read = await readTopPages(of: results, progress: progress)
         if read.isEmpty {
-            if Task.isCancelled {
+            if read.turnedOff {
+                content += "\n\nWeb search was turned off before the pages were read; answer from the snippets above."
+            } else if Task.isCancelled {
                 content += "\n\nStopped before any page was read; answer from the snippets above."
             } else if read.wanted > 0 {
                 content += "\n\nNo page could be read in time; answer from the snippets above, or call open_page "
@@ -342,6 +351,10 @@ public final class WebToolbox: ChatToolbox {
                                                    fallbackTitle: result.title)
                 steps.append(.readPage(result.url, title: page.title ?? result.title))
             }
+            if read.turnedOff {
+                content += "\n\nWeb search was turned off while the pages were read; answer from the snippets and "
+                    + "excerpts above."
+            }
         }
         return ToolOutcome(content: content, steps: steps, citations: cited)
     }
@@ -350,7 +363,7 @@ public final class WebToolbox: ChatToolbox {
     /// `readDeadline`; a page that fails is replaced by the next result. On
     /// cancellation (Answer now, the budget) it returns what it has.
     private func readTopPages(of results: [WebSearchResult], progress: @escaping @Sendable (ToolProgress) -> Void)
-        async -> (pages: [(WebSearchResult, ReadablePage)], wanted: Int, isEmpty: Bool) {
+        async -> (pages: [(WebSearchResult, ReadablePage)], wanted: Int, isEmpty: Bool, turnedOff: Bool) {
         let (candidates, terms, wanted) = state.withLock { state in
             let fresh = WebSourceRank.readOrder(results).filter { result in
                 !state.readKeys.contains(WebAllowlist.key(result.url) ?? result.url.absoluteString)
@@ -359,7 +372,11 @@ public final class WebToolbox: ChatToolbox {
                     min(Self.autoReadPages, max(0, Self.maxPages - state.pagesRead)))
         }
         // Nothing to read (all skipped or already read): no "could not be read".
-        guard wanted > 0, !candidates.isEmpty else { return ([], 0, true) }
+        guard wanted > 0, !candidates.isEmpty else { return ([], 0, true, false) }
+        // Web turned off (Settings or offline mode) since the tool call
+        // began: no page is fetched, and none is started after it.
+        guard await allowed() else { return ([], wanted, true, true) }
+        var turnedOff = false
         let reader = self.reader
         let deadline = readDeadline
         var pages: [Int: ReadablePage] = [:]
@@ -390,6 +407,10 @@ public final class WebToolbox: ChatToolbox {
                     progress(.finished(.readPage(candidates[index].url, title: page.title ?? candidates[index].title)))
                     if pages.count >= wanted { break }
                 } else if !Task.isCancelled, next < candidates.count {
+                    guard await allowed() else {
+                        turnedOff = true
+                        break
+                    }
                     start()
                 }
                 if reading.isEmpty { break }
@@ -402,7 +423,13 @@ public final class WebToolbox: ChatToolbox {
             state.pagesRead += ordered.count
             for (result, _) in ordered { state.readKeys.insert(WebAllowlist.key(result.url) ?? result.url.absoluteString) }
         }
-        return (ordered, wanted, ordered.isEmpty)
+        return (ordered, wanted, ordered.isEmpty, turnedOff)
+    }
+
+    /// The live Web setting (nil `isAllowed`: always on).
+    private func allowed() async -> Bool {
+        guard let isAllowed else { return true }
+        return await isAllowed()
     }
 
     private func open(_ url: URL, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome {

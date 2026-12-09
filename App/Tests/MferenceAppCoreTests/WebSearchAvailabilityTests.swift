@@ -1,5 +1,6 @@
 import Foundation
 import MferenceAppCore
+import Synchronization
 import Testing
 
 /// The model check's held-out run: after many searches every provider
@@ -508,5 +509,90 @@ extension WebToolboxTests {
         #expect(prompt.contains("It is 2026 now: use it to reason about time and in search queries; "
                                 + "do not state the current year unless asked."))
         #expect(!prompt.contains("do not state it unless asked"))
+    }
+}
+
+/// PR #301 review: Web turned off (Settings or offline mode) after a search
+/// returned stops the automatic page reads, and an empty search whose engine
+/// list could not be read is not "the web had nothing on it". An extension
+/// of the serialized `WebToolboxTests`: the stub transport's table is shared.
+extension WebToolboxTests {
+    /// Allows the first `allowed` permission checks, then says Web is off.
+    final class TurnsOff: Sendable {
+        private let checks = Mutex(0)
+        let allowed: Int
+        init(after allowed: Int) { self.allowed = allowed }
+        func isAllowed() -> Bool { checks.withLock { $0 += 1; return $0 <= allowed } }
+    }
+
+    static func toolbox(isAllowed: @escaping @Sendable () async -> Bool) throws -> WebToolbox {
+        let http = WebHTTP(allowlist: WebAllowlist(), protocolClasses: [StubURLProtocol.self],
+                           resolver: FakeDNS().resolver, requiresConnectedAddress: false)
+        return WebToolbox(spec: try WebAnswersSpec.load(), http: http, searchBase: { base }, isAllowed: isAllowed,
+                          now: { december2026 }, readDeadline: .seconds(10))
+    }
+
+    static var pageRequests: [URL] {
+        StubURLProtocol.requests.filter { $0.host() != base.host() }
+    }
+
+    @Test func webTurnedOffAfterTheSearchReadsNoPages() async throws {
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([("https://one.example/a", "One", "snippet one"),
+                                              ("https://two.example/b", "Two", "snippet two")]),
+            "https://one.example/a": Self.page("One", "Ferries leave hourly."),
+            "https://two.example/b": Self.page("Two", "Ferries leave hourly."),
+        ])
+        let web = TurnsOff(after: 1)
+        let toolbox = try Self.toolbox { web.isAllowed() }
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "ferry times"]))
+        #expect(Self.pageRequests.isEmpty, "\(Self.pageRequests)")
+        #expect(outcome.content.contains("Results for"))
+        #expect(outcome.content.contains("Web search was turned off"))
+        #expect(!outcome.steps.contains { $0.kind == .readPage })
+    }
+
+    @Test func webTurnedOffWhileReadingStartsNoFurtherPages() async throws {
+        // Three reads start at once; each fails, and with Web still on the
+        // fourth result would be tried in their place.
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([("https://one.example/a", "One", "s"),
+                                              ("https://two.example/b", "Two", "s"),
+                                              ("https://three.example/c", "Three", "s"),
+                                              ("https://four.example/d", "Four", "s")]),
+            "https://four.example/d": Self.page("Four", "Ferries leave hourly."),
+        ])
+        let web = TurnsOff(after: 2)
+        let toolbox = try Self.toolbox { web.isAllowed() }
+        let outcome = await toolbox.run(Self.call("web_search", ["query": "ferry times"]))
+        #expect(Self.pageRequests.count == WebToolbox.autoReadPages, "\(Self.pageRequests)")
+        #expect(outcome.content.contains("Web search was turned off"))
+
+        // With Web on throughout, the fourth result is read in their place.
+        StubURLProtocol.reset([
+            Self.searchKey: Self.searchReply([("https://one.example/a", "One", "s"),
+                                              ("https://two.example/b", "Two", "s"),
+                                              ("https://three.example/c", "Three", "s"),
+                                              ("https://four.example/d", "Four", "s")]),
+            "https://four.example/d": Self.page("Four", "Ferries leave hourly."),
+        ])
+        let open = try Self.toolbox { true }
+        _ = await open.run(Self.call("web_search", ["query": "ferry times"]))
+        #expect(Self.pageRequests.count == WebToolbox.autoReadPages + 1)
+    }
+
+    /// Empty with engines failing and SearXNG's engine list unreadable: the
+    /// web may not have been checked, so the cap does not say it had nothing.
+    @Test func anUnreadableEngineListIsNotNothingOnTheWeb() async throws {
+        StubURLProtocol.reset([Self.searchKey: Self.blockedReply([["brave", "timeout"], ["duckduckgo", "CAPTCHA"]])])
+        let toolbox = try Self.depthToolbox()
+        let first = await toolbox.run(Self.call("web_search", ["query": "ferry times"]))
+        #expect(first.content.hasPrefix("No results for"))
+        #expect(first.content.contains("may not have been checked"))
+        #expect(first.withdrawnTools.isEmpty)
+        let second = await toolbox.run(Self.call("web_search", ["query": "ferry timetable"]))
+        #expect(second.withdrawnTools == Self.webTools)
+        #expect(second.content.contains("say plainly that the web could not be checked"))
+        #expect(!second.content.contains("had nothing on it"))
     }
 }
