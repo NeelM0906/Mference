@@ -527,13 +527,16 @@ extension WebToolboxTests {
 /// Harness adoption: earlier answers' tool results stay in the history with
 /// their source numbers, and a chat numbers its sources once.
 @Suite struct WebAnswersV6Tests {
-    /// The chat's current runner still drops earlier tool results and starts
-    /// every answer's sources at [1], so it keeps v5 until the pipeline
-    /// runner, which keeps them, takes over.
-    @Test func theLiveChatKeepsV5UntilTheRunnerSwitches() throws {
-        #expect(WebAnswersSpec.currentVersion == 5)
+    /// The chat runs on the pipeline runner, which keeps earlier tool
+    /// results and numbers sources once per chat: the live chat loads v6.
+    /// v5 stays for evaluations.
+    @Test func theLiveChatLoadsV6OnThePipelineRunner() throws {
+        #expect(WebAnswersSpec.currentVersion == WebAnswersSpec.chatWideVersion)
         let prompt = try WebAnswersSpec.load().systemPrompt(now: WebToolboxTests.december2026)
-        #expect(prompt.contains("pages read for earlier answers in this chat are no longer here"))
+        #expect(!prompt.contains("no longer here"))
+        #expect(prompt.contains("Sources keep their number for the whole chat"))
+        let v5 = try WebAnswersSpec.load(version: 5).systemPrompt(now: WebToolboxTests.december2026)
+        #expect(v5.contains("pages read for earlier answers in this chat are no longer here"))
     }
 
     @Test func v6KeepsEarlierPagesForThePipelineRunner() throws {

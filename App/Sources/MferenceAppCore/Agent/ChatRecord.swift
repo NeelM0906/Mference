@@ -85,6 +85,12 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     public private(set) var requestCount = 0
     /// The latest summary of older messages, if any.
     public private(set) var summary: Summary?
+    /// Repeat reminders by the stored tool result they follow: how many
+    /// identical calls in a row the longest one counted.
+    private(set) var reminders: [Int: Int] = [:]
+    /// The chat's thinking choice for models that have a thinking switch:
+    /// nil is the model's default.
+    public private(set) var thinking: Bool?
 
     struct Sent: Sendable, Hashable {
         var turns: [ChatTurn]
@@ -96,7 +102,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     // MARK: Saving
 
     private enum CodingKeys: String, CodingKey {
-        case events, sections, notes, knownMemory, knownDate, requestCount, summary
+        case events, sections, notes, knownMemory, knownDate, requestCount, summary, reminders, thinking
     }
 
     /// The last request and a pending reason are not saved: after a
@@ -110,6 +116,8 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         knownDate = try container.decodeIfPresent(String.self, forKey: .knownDate)
         requestCount = try container.decode(Int.self, forKey: .requestCount)
         summary = try container.decodeIfPresent(Summary.self, forKey: .summary)
+        reminders = try container.decodeIfPresent([Int: Int].self, forKey: .reminders) ?? [:]
+        thinking = try container.decodeIfPresent(Bool.self, forKey: .thinking)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -121,6 +129,8 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         try container.encodeIfPresent(knownDate, forKey: .knownDate)
         try container.encode(requestCount, forKey: .requestCount)
         try container.encodeIfPresent(summary, forKey: .summary)
+        if !reminders.isEmpty { try container.encode(reminders, forKey: .reminders) }
+        try container.encodeIfPresent(thinking, forKey: .thinking)
     }
 
     /// The record saved as JSON, or nil if it cannot be.
@@ -132,6 +142,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     static func restored(from data: Data?, lastIndex: Int) -> ChatRecord? {
         guard let data, var record = try? JSONDecoder().decode(ChatRecord.self, from: data) else { return nil }
         record.notes = record.notes.filter { $0.key <= lastIndex }
+        record.reminders = record.reminders.filter { $0.key <= lastIndex }
         if let through = record.summary?.through, through > lastIndex { record.summary = nil }
         record.events.append(.rewrite(reason: Self.restored))
         return record
@@ -193,9 +204,39 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         events.append(.note(note, after: index))
     }
 
+    /// The repeat guard's reminder (`ToolRoundGuard.reminder`) after the
+    /// stored tool result `index`, for `count` identical calls in a row.
+    mutating func addReminder(_ note: String, count: Int, after index: Int) {
+        add(note, after: index)
+        reminders[index] = max(reminders[index] ?? 0, count)
+    }
+
+    /// How many identical calls in a row the repeat reminder after the
+    /// stored tool result `index` counted (3, 5 or 8); nil when none follows it.
+    public func reminderCount(after index: Int) -> Int? {
+        reminders[index]
+    }
+
+    /// The chat's thinking choice. A change after the chat's first request
+    /// changes how the prompt is rendered, so it is logged as a rewrite.
+    mutating func setThinking(_ value: Bool?) {
+        guard value != thinking else { return }
+        thinking = value
+        if requestCount > 0 { events.append(.rewrite(reason: Self.thinkingChanged(value))) }
+    }
+
+    static func thinkingChanged(_ value: Bool?) -> String {
+        switch value {
+        case true?: "Thinking was turned on."
+        case false?: "Thinking was turned off."
+        case nil: "Thinking went back to the model's default."
+        }
+    }
+
     /// Stored messages from `index` on were deleted.
     mutating func rewind(from index: Int) {
         notes = notes.filter { $0.key < index }
+        reminders = reminders.filter { $0.key < index }
         if let through = summary?.through, through >= index { summary = nil }
         events.append(.rewind(from: index))
     }

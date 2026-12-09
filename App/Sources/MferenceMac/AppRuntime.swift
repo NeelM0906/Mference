@@ -147,7 +147,11 @@ final class AppRuntime {
                              loadTimes: services.settings,
                              imageUnderstanding: services.imageDownloads.map {
                                  ImageUnderstandingDownloads(settings: services.settings, downloads: $0)
-                             })
+                             },
+                             // The change tools (`AppleChangeTools`) join once the
+                             // composer shows their questions (the approval card).
+                             toolApprovals: services.toolApprovals,
+                             toolSettings: services.toolSettings)
         screenModels = ScreenModels.live(services: services)
         voice = VoiceModels.live(services: services)
         // The voice screens talk to N4's meeting session and file queue, and

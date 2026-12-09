@@ -20,6 +20,8 @@ enum ChatRequestBuilder {
         var shortened: String?
         /// Whether the turn after the system turn is the record's summary.
         var hasSummary: Bool
+        /// The stored tool results (message indices) sent shorter than they are.
+        var shortenedResults: Set<Int> = []
     }
 
     static let toolResultsShortened = "Older tool results were shortened to fit."
@@ -55,6 +57,12 @@ enum ChatRequestBuilder {
                 shortened = attachmentsShortened
             }
         }
+        // Results sent shorter than stored (before notes are added).
+        var shortenedResults: Set<Int> = []
+        for (offset, message) in history.enumerated()
+        where message.role == .tool && turns[offset + lead.count].content != message.content {
+            shortenedResults.insert(message.index)
+        }
         // Notes go on after any shortening, so a cut never takes them.
         for (offset, message) in history.enumerated() {
             guard let notes = record.notes[message.index], !notes.isEmpty else { continue }
@@ -62,7 +70,8 @@ enum ChatRequestBuilder {
             let content = turns[at].content ?? ""
             turns[at].content = ([content].filter { !$0.isEmpty } + notes).joined(separator: "\n\n")
         }
-        return Request(turns: turns, shortened: shortened, hasSummary: record.summary != nil)
+        return Request(turns: turns, shortened: shortened, hasSummary: record.summary != nil,
+                       shortenedResults: shortenedResults)
     }
 
     static func summaryTurn(_ text: String) -> String {
