@@ -89,6 +89,7 @@ import Testing
         #expect(!harness.steer(chat.draft))
         #expect(chat.draft == "Keep me" && chat.queuedMessages.isEmpty)
         #expect(!harness.isAnswering && !harness.canAnswerNow)
+        #expect(harness.canSendQueuedNow)
     }
 
     @Test func toolStepsGroupUnderTheirAnswerWithTheirOutput() throws {

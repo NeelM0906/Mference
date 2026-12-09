@@ -96,6 +96,9 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
 
     public var canAnswerNow: Bool { isAnswering && chat.visibleAnswerProgress?.canAnswerNow == true }
 
+    /// While another chat answers, a kept message waits (`steer` does nothing).
+    public var canSendQueuedNow: Bool { !chat.isGenerating }
+
     /// The composer's text is the chat's draft: `send()` queues it while the
     /// answer runs, attachments included.
     @discardableResult

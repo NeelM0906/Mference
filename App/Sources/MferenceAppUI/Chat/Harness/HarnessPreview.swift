@@ -97,6 +97,8 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
 
     public var canAnswerNow: Bool { isAnswering }
 
+    public var canSendQueuedNow: Bool { !isAnswering }
+
     @discardableResult
     public func enqueue(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

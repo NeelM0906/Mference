@@ -648,12 +648,16 @@ public protocol ChatQueueModel: AnyObject, Observable {
     /// Answer now can run: tools are still offered and the answer's text has
     /// not started.
     var canAnswerNow: Bool { get }
+    /// No answer runs in any chat: a message kept after Stop can be sent
+    /// now (`steerNow` sends it).
+    var canSendQueuedNow: Bool { get }
     /// Adds the composer's text to the queue; false when it could not, and
     /// the text stays in the composer.
     @discardableResult func enqueue(_ text: String) -> Bool
     /// Takes a queued message back into the composer and out of the queue.
     func edit(_ id: QueuedChatMessage.ID) -> String?
-    /// Injects a queued message into the running answer at its next step.
+    /// Injects a queued message into the running answer at its next step;
+    /// with no answer running, sends it now.
     func steerNow(_ id: QueuedChatMessage.ID)
     /// Injects the composer's text at the running answer's next step; false
     /// when it could not, and the text stays in the composer.

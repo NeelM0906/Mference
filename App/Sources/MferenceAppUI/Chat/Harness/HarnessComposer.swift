@@ -65,12 +65,14 @@ enum ComposerLayout {
         isAnswering ? nil : menu
     }
 
-    enum QueueAction: Equatable { case edit, steerNow, remove }
+    enum QueueAction: Equatable { case edit, steerNow, sendNow, remove }
 
-    /// A queued message's buttons: Steer now only while an answer runs to
-    /// steer; after Stop, Edit and Remove stay.
-    static func queueActions(isAnswering: Bool) -> [QueueAction] {
-        isAnswering ? [.edit, .steerNow, .remove] : [.edit, .remove]
+    /// A queued message's buttons: Steer now while an answer runs to steer.
+    /// Stop keeps the queue: then Send now while no chat answers, so a
+    /// message with files (which Edit cannot take back) can still go.
+    static func queueActions(isAnswering: Bool, canSendNow: Bool = false) -> [QueueAction] {
+        if isAnswering { return [.edit, .steerNow, .remove] }
+        return canSendNow ? [.edit, .sendNow, .remove] : [.edit, .remove]
     }
 
     /// The field takes focus back once no menu or question covers it, so

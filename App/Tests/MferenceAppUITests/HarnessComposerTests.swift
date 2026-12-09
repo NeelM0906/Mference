@@ -419,6 +419,8 @@ import Testing
     @Test func steerNowOnlyWhileAnAnswerRuns() {
         #expect(ComposerLayout.queueActions(isAnswering: true) == [.edit, .steerNow, .remove])
         #expect(ComposerLayout.queueActions(isAnswering: false) == [.edit, .remove])
+        #expect(ComposerLayout.queueActions(isAnswering: true, canSendNow: true) == [.edit, .steerNow, .remove])
+        #expect(ComposerLayout.queueActions(isAnswering: false, canSendNow: true) == [.edit, .sendNow, .remove])
     }
 
     @Test func queuedMessagesStayVisibleAfterStop() {

@@ -149,7 +149,8 @@ struct ComposerApprovalCard: View {
     }
 }
 
-/// Messages queued while an answer runs (board 5): Edit, Steer now, Remove.
+/// Messages queued while an answer runs (board 5): Edit, Steer now, Remove;
+/// kept after Stop, Send now in place of Steer now.
 struct ComposerQueueList: View {
     let queue: any ChatQueueModel
     /// Edit puts the text back in the composer.
@@ -187,10 +188,16 @@ struct ComposerQueueList: View {
                 .buttonStyle(QueueButtonStyle(kind: .quiet))
                 .accessibilityHint("Moves it back into the message box")
             }
-            if ComposerLayout.queueActions(isAnswering: queue.isAnswering).contains(.steerNow) {
+            let actions = ComposerLayout.queueActions(isAnswering: queue.isAnswering,
+                                                      canSendNow: queue.canSendQueuedNow)
+            if actions.contains(.steerNow) {
                 Button("Steer now") { queue.steerNow(message.id) }
                     .buttonStyle(QueueButtonStyle(kind: .accent))
                     .accessibilityHint("Sends it into the running answer at its next step")
+            } else if actions.contains(.sendNow) {
+                Button("Send now") { queue.steerNow(message.id) }
+                    .buttonStyle(QueueButtonStyle(kind: .accent))
+                    .accessibilityHint("Sends it as the next message")
             }
             Button {
                 queue.remove(message.id)
