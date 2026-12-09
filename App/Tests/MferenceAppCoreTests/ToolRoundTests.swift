@@ -110,7 +110,10 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
 
         #expect(chat.errorMessage == nil)
         #expect(!chat.canRetryAfterError)
-        #expect(service.requests.count < 15)
+        // Four rounds (the fourth repeats the call a third time), then twice
+        // a failing round and its retry with the tools listed, then the last
+        // failing round.
+        #expect(service.requests.count == 9)
         let last = try #require(chat.messages.last)
         #expect(last.endedWithoutAnswer)
         #expect(chat.canAnswerNow)
@@ -136,6 +139,37 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(last.content.isEmpty)
         #expect(last.endedWithoutAnswer)
         #expect(chat.canAnswerNow)
+    }
+
+    /// A chat with no tools (web and files off): a stray tool call is an
+    /// engine failure as before, with its error and Retry, not hidden.
+    @Test func aToolCallInAChatWithoutToolsStillShowsTheError() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "Paris.", toolCalls: [Self.search("q1")]),
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service)
+        chat.draft = "Capital of France?"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        #expect(service.requests.count == 1)
+        #expect(chat.errorMessage?.contains("unknownTool") == true)
+        #expect(chat.canRetryAfterError)
+        #expect(chat.messages.last?.content == "Paris.")
+    }
+
+    /// The answer sent back to search first is kept when the second try only
+    /// calls a tool that does not exist.
+    @Test func aFirstAnswerIsKeptWhenTheSecondTryOnlyCallsAnInventedTool() async throws {
+        let invented = ToolCall(id: "call-x", name: "lookup", arguments: .object([:]), argumentsJSON: "{}")
+        let service = ScriptedEngineService(replies: [.init(content: "The most recent one is X [1].")],
+                                            fallback: .init(content: "", toolCalls: [invented]))
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox())
+        Self.start(chat, "What is the most recent one?")
+        await chat.waitUntilIdle()
+
+        #expect(chat.errorMessage == nil)
+        #expect(chat.messages.last?.content == "The most recent one is X.")
     }
 
     /// Rounds that bring nothing new (the same source each time) end tool
@@ -308,18 +342,22 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
 
     /// A web result holds several fenced blocks: a cut inside the first
     /// closes that block with its own code, not the last block's.
-    @Test func aCutWebResultClosesTheBlockItCutInto() {
+    @Test func aCutWebResultClosesTheBlockItCutInto() throws {
         let content = "<<<WEB CONTENT aaaa1111>>>\n" + String(repeating: "x", count: 2_000)
             + "\n<<<END WEB CONTENT aaaa1111>>>\n<<<WEB CONTENT dddd4444>>>\npage\n<<<END WEB CONTENT dddd4444>>>"
         let short = ToolResultBudget.shortened(content, to: 400)
-        #expect(short.hasSuffix("<<<END WEB CONTENT aaaa1111>>>"))
         #expect(!short.contains("dddd4444"))
+        // The app's note follows the closed block: it is not page data.
+        let closed = try #require(short.range(of: "<<<END WEB CONTENT aaaa1111>>>"))
+        #expect(short[closed.upperBound...].contains("[Shortened to fit"))
+        #expect(!short[..<closed.lowerBound].contains("[Shortened to fit"))
     }
 
     @Test func aCutFileResultClosesItsBlock() {
         let content = "Files matching \u{201C}lease\u{201D}:\n<<<FILE CONTENT>>>\n" + String(repeating: "f", count: 2_000)
             + "\n<<<END FILE CONTENT>>>"
-        #expect(ToolResultBudget.shortened(content, to: 400).hasSuffix("<<<END FILE CONTENT>>>"))
+        let short = ToolResultBudget.shortened(content, to: 400)
+        #expect(short.contains("<<<END FILE CONTENT>>>\n[Shortened to fit"))
     }
 
     /// A cut through a marker removes the piece of it.

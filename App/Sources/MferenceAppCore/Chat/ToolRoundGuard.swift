@@ -163,7 +163,8 @@ public enum ToolResultBudget {
 
     /// `content` cut to its first `length` characters with a note, keeping
     /// the data fenced: a web or file block the cut leaves open is closed
-    /// with its own end marker, and a marker the cut splits is removed.
+    /// with its own end marker before the note, and a marker the cut splits
+    /// is removed.
     public static func shortened(_ content: String, to length: Int) -> String {
         guard content.count > length + shortenedNote.count else { return content }
         var head = String(content.prefix(length))
@@ -180,6 +181,7 @@ public enum ToolResultBudget {
            !head[start.upperBound...].contains("<<<END FILE CONTENT>>>") {
             closing = "\n<<<END FILE CONTENT>>>"
         }
-        return head + shortenedNote + closing
+        // The note is the app's, so it follows the closed block.
+        return head + closing + shortenedNote
     }
 }

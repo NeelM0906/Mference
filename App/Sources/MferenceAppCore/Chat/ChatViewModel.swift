@@ -997,6 +997,10 @@ public final class ChatViewModel {
         var ranTool = false
         // Ends a runaway session (no fixed round count).
         var progress = ToolRoundGuard(steps: steps, citations: citations)
+        // The answer has a tool session: tools offered, or tool results it
+        // writes from (Answer from what it read, with the web turned off
+        // since). A stray tool call in a chat with neither stays an error.
+        let toolSession = toolbox != nil || steps.contains { $0.kind != .elapsed }
         // Divides the characters of tool results a request holds, after a
         // request the model's context could not take.
         var resultShrink = 1
@@ -1011,7 +1015,7 @@ public final class ChatViewModel {
         // Runs before the reset above: whether this answer ended with its
         // tool use over.
         defer {
-            if toolbox != nil, toolsWithdrawn(round: round) {
+            if toolSession, toolsWithdrawn(round: round) {
                 toolsEndedForLastAnswer.insert(conversation.id)
             } else {
                 toolsEndedForLastAnswer.remove(conversation.id)
@@ -1100,7 +1104,7 @@ public final class ChatViewModel {
                     discardRound()
                     continue
                 } catch EngineServiceError.generationFailed(let message)
-                            where Self.isUndeclaredToolCall(message)
+                            where toolSession && Self.isUndeclaredToolCall(message)
                                 && undeclaredCallRetries < Self.maxUndeclaredCallRetries && !Task.isCancelled {
                     // A call to a tool this request did not list (tool use
                     // had ended, or that tool was withdrawn): asked again
@@ -1221,17 +1225,17 @@ public final class ChatViewModel {
             let keepsCutOff = !tooLong && partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             // The model kept calling tools the request did not list (after
             // tool use ended): the answer is left cut off with "Answer now"
-            // (a line it wrote before the call is no answer), never an
-            // error. Other failures show.
+            // (a line it wrote before the call is no answer; an answer sent
+            // back to search first is kept), never an error. Other failures show.
             let failedAfterTools = if case EngineServiceError.generationFailed(let message) = error,
-                                      !cancelled, Self.isUndeclaredToolCall(message) { true } else { false }
+                                      toolSession, !cancelled, Self.isUndeclaredToolCall(message) { true } else { false }
             if failedAfterTools { toolSessionEnded = true }
             // Stopped after a tool ran in this answer, even one that reported
             // no step (stopped during its first call): the answer keeps its
             // time, so the chat shows it stopped instead of nothing.
             let stoppedInTool = cancelled && ranTool
             savePartial(conversation: conversation, model: model,
-                        content: failedAfterTools ? "" : partial,
+                        content: failedAfterTools && first == nil ? "" : partial,
                         reasoning: first?.reasoning ?? roundReasoning,
                         steps: withElapsed(steps, since: startedAt, always: stoppedInTool), citations: citations,
                         finish: (keepsCutOff ? cutOff : nil) ?? (failedAfterTools ? .stop
