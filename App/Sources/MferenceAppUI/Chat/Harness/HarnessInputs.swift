@@ -1,5 +1,6 @@
 import Foundation
 import MferenceAppCore
+import SwiftUI
 
 // View-facing inputs for composer v2 and the long-chat rows (harness adoption
 // spec, sections 3.3 and 5). The views read only these protocols and values;
@@ -694,6 +695,26 @@ public struct BusyComposerKeys: Equatable, Sendable {
             return .none
         }
     }
+}
+
+/// Return in the composer's field (owner bugs 2026-12-10): Return sends
+/// (or queues), ⌘Return sends (or steers), Shift+Return and Option+Return
+/// start a new line, and while an input method composes, Return is its own.
+/// The composer handles Return itself rather than through `onSubmit`, whose
+/// end of editing selected the whole field and could write the sent text
+/// back.
+public enum ComposerReturnKey {
+    public enum Action: Equatable, Sendable { case submit(BusyComposerKeys.Key), newline, passThrough }
+
+    public static func action(modifiers: EventModifiers, composing: Bool) -> Action {
+        if composing { return .passThrough }
+        if modifiers.contains(.command) { return .submit(.commandReturn) }
+        if modifiers.contains(.shift) || modifiers.contains(.option) { return .newline }
+        return .submit(.returnKey)
+    }
+
+    /// A new line when the field's editor is not at hand: at the end.
+    public static func appendingNewline(to draft: String) -> String { draft + "\n" }
 }
 
 /// Where a key in the composer's field goes: idle, Return and ⌘Return send

@@ -200,11 +200,21 @@ struct HarnessComposer: View {
                 .foregroundStyle(MFColor.ink)
                 .lineLimit(ChatMetrics.composerLines)
                 .focused($focused)
-                .onSubmit { submit(.returnKey) }
                 .onKeyPress(.return, phases: .down) { press in
-                    guard press.modifiers.contains(.command) else { return .ignored }
-                    submit(.commandReturn)
-                    return .handled
+                    let editor = NSApp.keyWindow?.firstResponder as? NSTextView
+                    switch ComposerReturnKey.action(modifiers: press.modifiers,
+                                                    composing: editor?.hasMarkedText() == true) {
+                    case .passThrough:
+                        return .ignored
+                    case .newline:
+                        // At the caret, replacing any selection, with undo.
+                        if let editor { editor.insertNewlineIgnoringFieldEditor(nil) }
+                        else { draft = ComposerReturnKey.appendingNewline(to: draft) }
+                        return .handled
+                    case .submit(let key):
+                        submit(key)
+                        return .handled
+                    }
                 }
                 .onKeyPress(.escape) {
                     // Idle with no menu open, Escape is not the composer's.
