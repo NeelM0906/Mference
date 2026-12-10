@@ -59,14 +59,30 @@ extension ChatRunnerHost {
 @MainActor
 public final class ChatRunner {
     /// Times a round that failed because the model called a tool the request
-    /// did not list (the engine cannot read such a call) is asked again with
-    /// every tool listed, so the call can be answered "Not run".
+    /// did not list (the engine cannot read such a call) is asked again,
+    /// with a note that the tool is not available (`toolUnavailableNote`).
     static let maxUndeclaredCallRetries = 2
 
     /// The engine's failure for a call to a tool the request did not list
     /// (`ToolCallParserError.unknownTool`, as `EngineService` passes it on).
     static func isUndeclaredToolCall(_ message: String) -> Bool {
         message.hasPrefix("unknownTool(")
+    }
+    /// The tool an undeclared call named, from the engine's failure
+    /// (`unknownTool("create_note")`); nil when it cannot be read.
+    static func undeclaredToolName(_ message: String) -> String? {
+        guard isUndeclaredToolCall(message), let open = message.firstIndex(of: "("),
+              let close = message.lastIndex(of: ")"), open < close else { return nil }
+        let name = message[message.index(after: open)..<close].trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+        return name.isEmpty ? nil : name
+    }
+    /// Told to the model with the request asked again after it called a
+    /// tool this chat does not list (switched Off in Settings › Tools, not
+    /// allowed by the chat's mode, or not one it has), so it answers
+    /// without it instead of calling it again.
+    nonisolated public static func toolUnavailableNote(named name: String) -> String {
+        "The tool \u{201C}\(name)\u{201D} is not available in this chat (it is switched off or not offered), "
+            + "so it was not run. Do not call it; use a listed tool, or answer and say what you could not do."
     }
     /// Rounds in which the model may still call tools after tool use ended
     /// (each call answered "Not run"); one more and the answer ends cut off,
@@ -269,6 +285,9 @@ public final class ChatRunner {
         // How often a round was asked again after a call to a tool no
         // tool list has (the engine cannot read such a call).
         var undeclaredCallRetries = 0
+        // Said with the request asked again after a call to a tool this
+        // chat does not list.
+        var unavailableNote: String?
         // Rounds after tool use ended in which the model called tools anyway.
         var closedToolRounds = 0
         // The answer sent back to search first: kept if the second try is
@@ -316,8 +335,10 @@ public final class ChatRunner {
                 if usesRecord, let last = conversation.orderedMessages.last(where: { $0.role != .system }) {
                     for text in late { records.update(conversation.id) { $0.add(text, after: last.index) } }
                 }
-                let note = usesRecord || late.isEmpty ? withdrawn ?? searchNote
-                    : (late + [withdrawn ?? searchNote].compactMap { $0 }).joined(separator: "\n\n")
+                let closing = [unavailableNote, withdrawn ?? searchNote].compactMap { $0 }
+                let closingNote = closing.isEmpty ? nil : closing.joined(separator: "\n\n")
+                let note = usesRecord || late.isEmpty ? closingNote
+                    : (late + [closingNote].compactMap { $0 }).joined(separator: "\n\n")
                 // Every request of the answer lists the same tools, also once
                 // tool use has ended (the note above says so): the template
                 // renders them at the top of the prompt, so a changed list
@@ -395,10 +416,11 @@ public final class ChatRunner {
                 } catch EngineServiceError.generationFailed(let message)
                             where toolSession && Self.isUndeclaredToolCall(message)
                                 && undeclaredCallRetries < Self.maxUndeclaredCallRetries && !Task.isCancelled {
-                    // A call to a tool the request does not list: every
-                    // request lists the answer's tools, so a name no plugin
-                    // has. Asked again as it was.
+                    // A call to a tool the request does not list (switched
+                    // Off, not allowed by the mode, or a name no plugin has):
+                    // asked again, telling the model it is not available.
                     undeclaredCallRetries += 1
+                    unavailableNote = Self.undeclaredToolName(message).map(Self.toolUnavailableNote(named:))
                     discardRound()
                     continue
                 }

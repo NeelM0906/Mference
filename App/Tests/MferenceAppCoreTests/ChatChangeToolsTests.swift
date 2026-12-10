@@ -167,6 +167,33 @@ import Testing
         #expect(try services.notes.notes(in: .all).isEmpty, "the note was created after its tool was switched Off")
     }
 
+    /// A tool already Off is not listed; when the model calls it anyway
+    /// (it saw it earlier in the chat), it is told the tool is not
+    /// available here and answers, instead of ending cut off.
+    @Test func aCallToAToolThatIsOffIsExplainedAndAnswered() async throws {
+        let services = AppServices.preview()
+        services.toolSettings.setSetting(.off, for: "create_note")
+        let call = toolCall("create_note", ["title": "Groceries", "text": "Eggs"], id: "c1")
+        let service = ScriptedEngineService(chooser: { turns, _ in
+            let told = turns.last?.content?.contains(ChatRunner.toolUnavailableNote(named: "create_note")) == true
+            return told ? .init(content: "Notes are switched off for chats, so I did not add it.")
+                : .init(content: "", toolCalls: [call])
+        })
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: services.modelContainer),
+                                 toolApprovals: services.toolApprovals, toolSettings: services.toolSettings,
+                                 plugins: services.changeTools)
+        chat.setPermissionMode(.allowChanges)
+        chat.draft = "Note groceries"
+        chat.send()
+        await chat.waitUntilIdle()
+
+        #expect(chat.errorMessage == nil)
+        let last = try #require(chat.messages.last)
+        #expect(last.content == "Notes are switched off for chats, so I did not add it.")
+        #expect(!last.endedWithoutAnswer)
+        #expect(try services.notes.notes(in: .all).isEmpty)
+    }
+
     // MARK: Each result's mark (the row's "Draft ready" / "Open in Mail")
 
     /// A call that worked is done; one that ran and failed is failed; one
