@@ -33,6 +33,37 @@ import Testing
         #expect(ComposerReturnKey.action(modifiers: .shift, composing: false) == .newline)
     }
 
+    /// A held key repeats: a held Shift+Return keeps adding lines; a held
+    /// Return or ⌘Return sends once and never reaches the field's editor,
+    /// whose own Return would select the whole field (review R2-1).
+    @Test func heldKeysNeverReachTheFieldsEditor() {
+        #expect(ComposerReturnKey.action(modifiers: .shift, composing: false, isRepeat: true) == .newline)
+        #expect(ComposerReturnKey.action(modifiers: [], composing: false, isRepeat: true) == .swallow)
+        #expect(ComposerReturnKey.action(modifiers: .command, composing: false, isRepeat: true) == .swallow)
+        #expect(ComposerReturnKey.action(modifiers: [], composing: true, isRepeat: true) == .passThrough)
+    }
+
+    /// The keypad's Enter is Return too (review R2-2).
+    @Test func theKeypadEnterIsReturn() {
+        #expect(ComposerReturnKey.keys.contains(.return))
+        #expect(ComposerReturnKey.keys.contains(KeyEquivalent("\u{3}")))
+    }
+
+    /// On the approval card that replaced the field, Shift+Return or
+    /// Option+Return is a line in the message being typed, never Allow
+    /// once (review R2-3).
+    @Test func shiftReturnOnTheApprovalCardIsALineNotAnAnswer() {
+        #expect(ApprovalGate.key(for: .return, modifiers: []) == .returnKey)
+        #expect(ApprovalGate.key(for: KeyEquivalent("\u{3}"), modifiers: []) == .returnKey)
+        #expect(ApprovalGate.key(for: .return, modifiers: .shift) == nil)
+        #expect(ApprovalGate.key(for: .return, modifiers: .option) == nil)
+        #expect(ApprovalGate.key(for: .escape, modifiers: []) == .escape)
+        #expect(ApprovalGate.cardKey(ApprovalGate.key(for: .return, modifiers: .shift), isRepeat: false, armed: true)
+                == .rearm)
+        #expect(ApprovalGate.typedNewline(for: .return, modifiers: .shift) == "\n")
+        #expect(ApprovalGate.typedNewline(for: .return, modifiers: []) == nil)
+    }
+
     /// Without the field's editor at hand, a new line goes at the end.
     @Test func aNewLineWithoutAnEditorGoesAtTheEnd() {
         #expect(ComposerReturnKey.appendingNewline(to: "Line one") == "Line one\n")

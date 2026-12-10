@@ -90,6 +90,36 @@ import Testing
         #expect(follow.autoScrolls)
     }
 
+    /// Scrolled fully down, the list's own `scrollTo(.bottom)` settles
+    /// 24 points up (the list's bottom padding): that is not the person
+    /// scrolling up (review R1-1).
+    @Test func settlingFromTheTrueEndToTheRestPointKeepsFollowing() {
+        var follow = ChatScrollFollow()
+        follow.observe(G(offsetY: 900, visibleHeight: 600, contentHeight: 2000))
+        follow.observe(G(offsetY: 1400, visibleHeight: 600, contentHeight: 2000))
+        #expect(follow.autoScrolls)
+        follow.observe(Self.end)
+        #expect(follow.autoScrolls)
+        #expect(!follow.showsJumpToLatest)
+    }
+
+    /// The elastic bounce past either edge springs back: not a scroll up
+    /// (review R1-2).
+    @Test func theBounceAtAnEdgeIsNotAScrollUp() {
+        var follow = ChatScrollFollow()
+        follow.observe(G(offsetY: 1400, visibleHeight: 600, contentHeight: 2000))
+        follow.observe(G(offsetY: 1460, visibleHeight: 600, contentHeight: 2000))
+        follow.observe(G(offsetY: 1400, visibleHeight: 600, contentHeight: 2000))
+        #expect(follow.autoScrolls)
+        // A chat shorter than the list bounces at its top.
+        var short = ChatScrollFollow()
+        short.observe(G(offsetY: 0, visibleHeight: 600, contentHeight: 300))
+        short.observe(G(offsetY: -30, visibleHeight: 600, contentHeight: 300))
+        short.observe(G(offsetY: 0, visibleHeight: 600, contentHeight: 300))
+        #expect(short.autoScrolls)
+        #expect(!short.showsJumpToLatest)
+    }
+
     /// Sending, and opening a chat, jump to the end and follow; an answer
     /// that finishes does not move a reader who scrolled up.
     @MainActor
@@ -116,9 +146,20 @@ import Testing
     /// Reasoning and tool rows grow the answer too, so they scroll it while
     /// following.
     @MainActor
-    @Test func reasoningAndToolRowsCountAsGrowth() {
-        let a = ChatScrollFollow.Growth(content: 10, reasoning: 0, steps: 0)
-        #expect(a != ChatScrollFollow.Growth(content: 10, reasoning: 5, steps: 0))
-        #expect(a != ChatScrollFollow.Growth(content: 10, reasoning: 0, steps: 1))
+    @Test func reasoningAndToolRowsCountAsGrowth() async throws {
+        let container = try AppModelContainer.inMemory()
+        let service = ScriptedEngineService(replies: [
+            .init(content: "Done.", reasoning: String(repeating: "Think. ", count: 30), chunk: 2,
+                  delay: .milliseconds(10)),
+        ])
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: container))
+        #expect(ChatScrollFollow.growth(chat) == nil)
+        chat.draft = "Why?"
+        chat.send()
+        await waitUntil("reasoning on screen") { (ChatScrollFollow.growth(chat)?.reasoning ?? 0) > 0 }
+        let thinking = try #require(ChatScrollFollow.growth(chat))
+        #expect(thinking.content == 0, "reasoning alone grows the answer")
+        await chat.waitUntilIdle()
+        #expect(ChatScrollFollow.growth(chat) == nil)
     }
 }

@@ -598,6 +598,21 @@ public struct ApprovalGate: Equatable, Sendable {
         return characters
     }
 
+    /// The card's key for a press: Return (or the keypad's Enter) and
+    /// Escape; Shift+Return or Option+Return is a line in the message being
+    /// typed (`nil`, like any other typing), never Allow once.
+    public static func key(for key: KeyEquivalent, modifiers: EventModifiers) -> Key? {
+        if ComposerReturnKey.keys.contains(key) {
+            return ComposerReturnKey.isNewline(modifiers) ? nil : .returnKey
+        }
+        return key == .escape ? .escape : nil
+    }
+
+    /// The line break Shift+Return or Option+Return hands back to the draft.
+    public static func typedNewline(for key: KeyEquivalent, modifiers: EventModifiers) -> String? {
+        ComposerReturnKey.keys.contains(key) && ComposerReturnKey.isNewline(modifiers) ? "\n" : nil
+    }
+
     /// A click on one of the card's buttons answers only once it is armed.
     public static func clickAnswer(_ decision: ApprovalDecision, armed: Bool) -> ApprovalDecision? {
         armed ? decision : nil
@@ -704,13 +719,25 @@ public struct BusyComposerKeys: Equatable, Sendable {
 /// end of editing selected the whole field and could write the sent text
 /// back.
 public enum ComposerReturnKey {
-    public enum Action: Equatable, Sendable { case submit(BusyComposerKeys.Key), newline, passThrough }
+    public enum Action: Equatable, Sendable {
+        case submit(BusyComposerKeys.Key), newline, passThrough
+        /// A held Return or ⌘Return: nothing, and not the field editor's.
+        case swallow
+    }
 
-    public static func action(modifiers: EventModifiers, composing: Bool) -> Action {
+    /// Return and the keypad's Enter.
+    public static let keys: Set<KeyEquivalent> = [.return, KeyEquivalent("\u{3}")]
+
+    public static func action(modifiers: EventModifiers, composing: Bool, isRepeat: Bool = false) -> Action {
         if composing { return .passThrough }
-        if modifiers.contains(.command) { return .submit(.commandReturn) }
-        if modifiers.contains(.shift) || modifiers.contains(.option) { return .newline }
-        return .submit(.returnKey)
+        if isNewline(modifiers) { return .newline }
+        if isRepeat { return .swallow }
+        return .submit(modifiers.contains(.command) ? .commandReturn : .returnKey)
+    }
+
+    /// Shift or Option with Return (and not ⌘): a new line.
+    public static func isNewline(_ modifiers: EventModifiers) -> Bool {
+        !modifiers.contains(.command) && (modifiers.contains(.shift) || modifiers.contains(.option))
     }
 
     /// A new line when the field's editor is not at hand: at the end.

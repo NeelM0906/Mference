@@ -98,8 +98,12 @@ struct MessageList: View {
             // The answer's text, reasoning and tool rows grow it; the list
             // follows only while the person is at its end.
             .onChange(of: ChatScrollFollow.growth(model)) {
-                guard follow.autoScrolls else { return }
-                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                // After this update's scroll callbacks: a wheel tick that
+                // came with the token stops following first (review R1-3).
+                Task { @MainActor in
+                    guard follow.autoScrolls else { return }
+                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                }
             }
             .onChange(of: model.messages.count) {
                 guard follow.autoScrolls else { return }

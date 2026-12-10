@@ -200,12 +200,15 @@ struct HarnessComposer: View {
                 .foregroundStyle(MFColor.ink)
                 .lineLimit(ChatMetrics.composerLines)
                 .focused($focused)
-                .onKeyPress(.return, phases: .down) { press in
+                .onKeyPress(keys: ComposerReturnKey.keys, phases: [.down, .repeat]) { press in
                     let editor = NSApp.keyWindow?.firstResponder as? NSTextView
                     switch ComposerReturnKey.action(modifiers: press.modifiers,
-                                                    composing: editor?.hasMarkedText() == true) {
+                                                    composing: editor?.hasMarkedText() == true,
+                                                    isRepeat: press.phase == .repeat) {
                     case .passThrough:
                         return .ignored
+                    case .swallow:
+                        return .handled
                     case .newline:
                         // At the caret, replacing any selection, with undo.
                         if let editor { editor.insertNewlineIgnoringFieldEditor(nil) }

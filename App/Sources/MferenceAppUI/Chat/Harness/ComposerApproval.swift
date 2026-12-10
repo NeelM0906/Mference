@@ -89,18 +89,16 @@ struct ComposerApprovalCard: View {
         .onKeyPress(phases: [.down, .repeat]) { press in
             // ⌘ shortcuts and Tab (to the card's buttons) pass through.
             if press.modifiers.contains(.command) || press.key == .tab { return .ignored }
-            let key: ApprovalGate.Key? = switch press.key {
-            case .return: .returnKey
-            case .escape: .escape
-            default: nil
-            }
+            let key = ApprovalGate.key(for: press.key, modifiers: press.modifiers)
             switch ApprovalGate.cardKey(key, isRepeat: press.phase == .repeat, armed: keysArmed) {
             case .answer(let decision):
                 answer(decision)
             case .rearm:
                 keysArmed = false
                 armRound += 1
-                if key == nil, let text = ApprovalGate.typedText(press.characters, command: false) {
+                if let newline = ApprovalGate.typedNewline(for: press.key, modifiers: press.modifiers) {
+                    onTyped(newline)
+                } else if key == nil, let text = ApprovalGate.typedText(press.characters, command: false) {
                     onTyped(text)
                 }
             case .ignore:
