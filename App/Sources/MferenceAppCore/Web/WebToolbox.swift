@@ -238,7 +238,7 @@ public final class WebToolbox: ChatToolbox {
             return await search(WebQuery.withCurrentYear(query, now: now()), progress: progress)
         case "open_page":
             guard let string = call.arguments[string: "url"], let url = URL(string: string) else {
-                return failure("open_page needs the \"url\" of a search result.")
+                return failure("open_page needs the \"url\" of a search result or of a link the person wrote.")
             }
             return await open(url, progress: progress)
         default:

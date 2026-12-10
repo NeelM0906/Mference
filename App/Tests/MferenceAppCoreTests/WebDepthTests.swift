@@ -544,7 +544,17 @@ extension WebToolboxTests {
         let spec = try WebAnswersSpec.load(version: WebAnswersSpec.chatWideVersion)
         #expect(spec.version == 6)
         #expect(spec.tools.map(\.name) == ["web_search", "open_page"])
-        #expect(spec.tools == (try WebAnswersSpec.load(version: 5)).tools, "only the prompt changes")
+        // Only the prompt and open_page's text change from v5: a link the
+        // person wrote may be opened too (Quick and Qwen 4 follow the tool
+        // text over the prompt).
+        let v5 = try WebAnswersSpec.load(version: 5).tools
+        #expect(spec.tools.filter { $0.name != "open_page" } == v5.filter { $0.name != "open_page" })
+        let open = try #require(spec.tools.first { $0.name == "open_page" })
+        let v5Open = try #require(v5.first { $0.name == "open_page" })
+        #expect(open.description.contains("a search result that was not already read, or a link the person "
+                                          + "wrote in this chat"), "\(open.description)")
+        let urlText = "The URL of a search result, or a link the person wrote in this chat."
+        #expect(open.parameters == v5Open.parameters.replacingURLDescription(with: urlText), "\(open.parameters)")
         let prompt = spec.systemPrompt(now: WebToolboxTests.december2026)
         #expect(!prompt.contains("no longer here"))
         #expect(!prompt.contains("no longer points to anything"))
@@ -559,5 +569,17 @@ extension WebToolboxTests {
         #expect(prompt.contains("search again, with a query for that new detail"))
         #expect(prompt.contains("unless it is in a tool result in this chat"))
         #expect(!prompt.contains("{{"))
+    }
+}
+
+extension ToolJSON {
+    /// `open_page`'s parameters with another text for `url`.
+    func replacingURLDescription(with text: String) -> ToolJSON {
+        guard case .object(var root) = self, case .object(var properties)? = root["properties"],
+              case .object(var url)? = properties["url"] else { return self }
+        url["description"] = .string(text)
+        properties["url"] = .object(url)
+        root["properties"] = .object(properties)
+        return .object(root)
     }
 }
