@@ -339,6 +339,75 @@ import Testing
         #expect(await fixture.service.storedEvents.count == 4)
     }
 
+    // MARK: Approval cards and series (U's review)
+
+    /// Two events share a title: the card says which by its day and time,
+    /// read from Calendar.
+    @Test func theDeleteCardShowsTheEventsDayAndTime() async throws {
+        let other = CalendarEvent(id: "dentist-2", title: "Dentist", start: Self.at("2026-12-11T10:00"),
+                                  end: Self.at("2026-12-11T10:30"))
+        let fixture = try Access.fixture(Self.all + [other])
+        let approver = ScriptedApprover([.approveOnce])
+        _ = try await run(fixture, call("delete_event", ["id": .string("dentist-2"),
+                                                         "current_title": .string("Dentist")]),
+                          approver: approver)
+        let card = try #require(approver.asked.first?.presentation)
+        #expect(card.summary == "\u{201C}Dentist\u{201D} · Friday 11 December 2026, 10:00 to 10:30")
+        #expect(await stored(fixture, "dentist") != nil, "the other Dentist stays")
+    }
+
+    @Test func theEditCardShowsOldAndNew() async throws {
+        let fixture = try Access.fixture(Self.all)
+        let approver = ScriptedApprover([.approveOnce])
+        _ = try await run(fixture, call("edit_event", [
+            "id": .string(Self.standup10.id), "current_title": .string("Standup"),
+            "title": .string("Team standup"), "start": .string("2026-12-10T10:00"),
+        ]), mode: .askFirst, approver: approver)
+        let card = try #require(approver.asked.first?.presentation)
+        #expect(card.summary
+            == "\u{201C}Standup\u{201D} · Thursday 10 December 2026, 09:00 to 09:15 · this occurrence only")
+        #expect(card.preview == "Title: Standup → Team standup\n"
+            + "When: Thursday 10 December 2026, 09:00 to 09:15 → Thursday 10 December 2026, 10:00 to 10:15")
+    }
+
+    /// The 11th's standup was moved to 11:00 on its own. Moving the whole
+    /// series to 14:00 puts every occurrence at 14:00, measured from the
+    /// series' own 09:00, not the moved occurrence's 11:00.
+    @Test func aSeriesMovesFromItsOwnTimeNotAMovedOccurrence() async throws {
+        var moved = Self.standup11
+        moved.start = Self.at("2026-12-11T11:00")
+        moved.end = Self.at("2026-12-11T11:15")
+        let fixture = try Access.fixture([Self.dentist, Self.standup10, moved, Self.lunch])
+        let result = try await run(fixture, call("edit_event", [
+            "id": .string(moved.id), "current_title": .string("Standup"),
+            "start": .string("2026-12-11T14:00"), "whole_series": .bool(true),
+        ]))
+        #expect(result.status == .ran, "\(result.outcome.content)")
+        let standups = await fixture.service.storedEvents.filter { $0.eventID == "standup" }
+        #expect(standups.map(\.start) == [Self.at("2026-12-10T14:00"), Self.at("2026-12-11T14:00")])
+        #expect(standups.map(\.end) == [Self.at("2026-12-10T14:15"), Self.at("2026-12-11T14:15")])
+    }
+
+    /// Calendar cannot load the series: nothing changes, and the tool says
+    /// so, never "every occurrence".
+    @Test func aSeriesCalendarCannotReachIsNeverReportedAsChanged() async throws {
+        let fixture = try Access.fixture(Self.all)
+        await fixture.service.makeSeriesUnreachable("standup")
+        let edit = try await run(fixture, call("edit_event", [
+            "id": .string(Self.standup10.id), "current_title": .string("Standup"),
+            "title": .string("Sync"), "whole_series": .bool(true),
+        ]))
+        let delete = try await run(fixture, call("delete_event", [
+            "id": .string(Self.standup10.id), "current_title": .string("Standup"), "whole_series": .bool(true),
+        ]), approver: ScriptedApprover([.approveOnce]))
+        for result in [edit, delete] {
+            #expect(result.outcome.steps.first?.kind == .failed)
+            #expect(!result.outcome.content.contains("every occurrence"), "\(result.outcome.content)")
+            #expect(result.outcome.content.contains("nothing was changed"))
+        }
+        #expect(await fixture.service.storedEvents == Self.all)
+    }
+
     @Test func cardsArePureAndNameTheEvent() throws {
         let fixture = try Access.fixture()
         let delete = call("delete_event", ["id": .string("dentist"), "current_title": .string("Dentist")])

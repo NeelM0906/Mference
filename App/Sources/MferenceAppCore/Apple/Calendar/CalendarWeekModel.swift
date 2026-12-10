@@ -463,6 +463,13 @@ public final class CalendarWeekModel {
         return try await service.event(reference)
     }
 
+    /// The event as Calendar has it now, for an approval card: nil without
+    /// Calendar access, and never asks for it.
+    public func eventWithoutAsking(_ reference: EventReference) async -> CalendarEvent? {
+        guard await service.calendarAccess() == .granted else { return nil }
+        return try? await service.event(reference)
+    }
+
     /// Adds an event a chat asked for. Throws instead of setting
     /// `errorMessage`: the chat says why, not this screen.
     public func addEventForChat(title: String, start: Date, end: Date) async throws -> CalendarEvent {

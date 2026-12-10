@@ -267,6 +267,38 @@ public struct CalendarChangePlugin: ToolPlugin {
         }
     }
 
+    /// The card for an edit or a delete, read from Calendar without asking
+    /// for access: the event's title, day and time, how far it reaches, and
+    /// for an edit what changes, old → new. Falls back to the pure card when
+    /// the event cannot be read or is not the one named (the call then
+    /// refuses anyway).
+    public func approvalPresentation(of call: ToolCall) async -> ToolPresentation {
+        let pure = presentation(of: call)
+        guard call.name == Self.editEvent.name || call.name == Self.deleteEvent.name,
+              let id = AppleChangeTools.string(call, "id"),
+              let currentTitle = AppleChangeTools.string(call, "current_title"),
+              let event = await calendar.eventWithoutAsking(EventReference(id: id)), event.id == id,
+              event.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                .compare(currentTitle, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+        else { return pure }
+        let scope = event.occurrenceDate == nil ? ""
+            : AppleChangeTools.flag(call, "whole_series") ? " · every occurrence in the series" : " · this occurrence only"
+        let was = Self.when(event.start, event.end, allDay: event.isAllDay)
+        let summary = "\u{201C}\(event.title)\u{201D} · \(was)\(scope)"
+        guard call.name == Self.editEvent.name, case .success(let request) = Self.editRequest(call) else {
+            return ToolPresentation(title: pure.title, summary: summary, kind: .event)
+        }
+        let times = Self.newTimes(request, for: event)
+        let now = Self.when(times.start, times.end, allDay: event.isAllDay)
+        let lines: [String?] = [
+            request.title.map { "Title: \(event.title) → \($0)" },
+            now == was ? nil : "When: \(was) → \(now)",
+            request.location.map { "Place: \(event.location ?? "none") → \($0.isEmpty ? "none" : $0)" },
+        ]
+        return ToolPresentation(title: pure.title, summary: summary, kind: .event,
+                                preview: lines.compactMap { $0 }.joined(separator: "\n"))
+    }
+
     /// "“Standup” · this occurrence only": the event an edit or delete
     /// names, and for an occurrence of a repeating event how far it reaches.
     static func whichEvent(_ call: ToolCall) -> String {
@@ -296,6 +328,9 @@ public struct CalendarChangePlugin: ToolPlugin {
                 + "to find it again.")
         case .saveFailed(let detail)?:
             return AppleChangeTools.failure("Calendar could not save the change, so nothing was changed: \(detail)")
+        case .seriesUnavailable?:
+            return AppleChangeTools.failure("Calendar could not reach the whole repeating series, so nothing was "
+                + "changed. Change one occurrence at a time, or the person can change the series in Calendar.")
         case nil:
             return AppleChangeTools.failure("Calendar could not do it: \(error.localizedDescription)")
         }
@@ -410,42 +445,66 @@ public struct CalendarChangePlugin: ToolPlugin {
         return .success((reference, event))
     }
 
-    static func editEvent(_ call: ToolCall, in calendar: CalendarWeekModel) async -> ToolOutcome {
-        var change = EventChange(title: AppleChangeTools.string(call, "title"),
-                                 location: AppleChangeTools.rawString(call, "location")
+    /// What an edit asks for, before the event is read.
+    struct EditRequest {
+        var title: String?
+        var location: String?
+        var start: Date?
+        var end: Date?
+    }
+
+    static func editRequest(_ call: ToolCall) -> Result<EditRequest, ToolFailure> {
+        var request = EditRequest(title: AppleChangeTools.string(call, "title"),
+                                  location: AppleChangeTools.rawString(call, "location")
                                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-        var newStart: Date?
         if let text = AppleChangeTools.string(call, "start") {
             guard let date = AppleChangeTools.dateTime(text) else {
-                return AppleChangeTools.failure("start must be written YYYY-MM-DDTHH:MM.")
+                return .failure(ToolFailure(AppleChangeTools.failure("start must be written YYYY-MM-DDTHH:MM.")))
             }
-            newStart = date
+            request.start = date
         }
-        var newEnd: Date?
         if let text = AppleChangeTools.string(call, "end") {
             guard let date = AppleChangeTools.dateTime(text) else {
-                return AppleChangeTools.failure("end must be written YYYY-MM-DDTHH:MM.")
+                return .failure(ToolFailure(AppleChangeTools.failure("end must be written YYYY-MM-DDTHH:MM.")))
             }
-            newEnd = date
+            request.end = date
         }
-        guard change.title != nil || change.location != nil || newStart != nil || newEnd != nil else {
-            return AppleChangeTools.failure("edit_event needs at least one of title, start, end or location.")
+        guard request.title != nil || request.location != nil || request.start != nil || request.end != nil else {
+            return .failure(ToolFailure(AppleChangeTools.failure(
+                "edit_event needs at least one of title, start, end or location.")))
+        }
+        return .success(request)
+    }
+
+    /// The occurrence's new start and end: a new start alone keeps its length.
+    static func newTimes(_ request: EditRequest, for event: CalendarEvent) -> (start: Date, end: Date) {
+        let start = request.start ?? event.start
+        let end = request.end ?? (request.start != nil
+            ? start.addingTimeInterval(event.end.timeIntervalSince(event.start)) : event.end)
+        return (start, end)
+    }
+
+    static func editEvent(_ call: ToolCall, in calendar: CalendarWeekModel) async -> ToolOutcome {
+        let request: EditRequest
+        switch editRequest(call) {
+        case .failure(let failure): return failure.outcome
+        case .success(let parsed): request = parsed
         }
         let reference: EventReference, event: CalendarEvent
         switch await named(call, verb: "edit_event", in: calendar) {
         case .failure(let failure): return failure.outcome
         case .success(let found): (reference, event) = found
         }
-        let start = newStart ?? event.start
-        let end = newEnd ?? (newStart != nil ? start.addingTimeInterval(event.end.timeIntervalSince(event.start)) : event.end)
+        let (start, end) = newTimes(request, for: event)
         guard end > start else {
             return AppleChangeTools.failure("The end must be after the start, so nothing was changed.")
         }
-        if newStart != nil || newEnd != nil {
-            change.start = start
-            change.end = end
-        }
         let series = event.occurrenceDate != nil && AppleChangeTools.flag(call, "whole_series")
+        // A series keeps its own length when only the start moves (an
+        // occurrence moved on its own may have another).
+        let change = EventChange(title: request.title, start: request.start,
+                                 end: request.end ?? (series || request.start == nil ? nil : end),
+                                 location: request.location)
         do {
             _ = try await calendar.changeEventForChat(reference, change, span: series ? .wholeSeries : .thisOccurrence)
         } catch {
@@ -453,7 +512,8 @@ public struct CalendarChangePlugin: ToolPlugin {
         }
         let scope = event.occurrenceDate == nil ? "" : series ? " (every occurrence)" : " (this occurrence only)"
         let place = (change.location ?? event.location).flatMap { $0.isEmpty ? nil : ", at \($0)" } ?? ""
-        return ToolOutcome(content: "Changed \u{201C}\(event.title)\u{201D}\(scope). It is now \u{201C}"
+        let day = series ? "On \(AppleChangeTools.spoken(event.occurrenceDate ?? start, time: false)) it is" : "It is"
+        return ToolOutcome(content: "Changed \u{201C}\(event.title)\u{201D}\(scope). \(day) now \u{201C}"
             + "\(change.title ?? event.title)\u{201D}, \(when(start, end, allDay: event.isAllDay))\(place).")
     }
 

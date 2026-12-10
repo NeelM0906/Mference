@@ -139,15 +139,14 @@ public actor EventKitService: CalendarServicing {
         guard let occurrence = resolve(reference) else { throw CalendarServiceError.eventNotFound }
         // The whole series: its first occurrence saved with `.futureEvents`,
         // moved by as much as the referenced occurrence moves.
-        let (target, ekSpan) = seriesTarget(occurrence, reference: reference, span: span)
-        let startShift = change.start.map { $0.timeIntervalSince(occurrence.startDate) } ?? 0
-        let endShift = change.end.map { $0.timeIntervalSince(occurrence.endDate) } ?? 0
+        let (target, ekSpan) = try seriesTarget(occurrence, reference: reference, span: span)
         if let title = change.title { target.title = title }
         if let location = change.location { target.location = location.isEmpty ? nil : location }
-        let start = target.startDate.addingTimeInterval(startShift)
-        let end = target.endDate.addingTimeInterval(endShift)
-        target.startDate = start
-        target.endDate = end
+        let times = Self.newTimes(change, occurrenceStart: occurrence.startDate, occurrenceEnd: occurrence.endDate,
+                                  seriesStart: ekSpan == .futureEvents ? reference.occurrenceDate : nil,
+                                  targetStart: target.startDate, targetEnd: target.endDate)
+        target.startDate = times.start
+        target.endDate = times.end
         do { try store.save(target, span: ekSpan, commit: true) } catch {
             store.reset()
             throw CalendarServiceError.saveFailed(error.localizedDescription)
@@ -158,7 +157,7 @@ public actor EventKitService: CalendarServicing {
     public func remove(_ reference: EventReference, span: EventSpan) async throws {
         try requireAccess(.event)
         guard let occurrence = resolve(reference) else { throw CalendarServiceError.eventNotFound }
-        let (target, ekSpan) = seriesTarget(occurrence, reference: reference, span: span)
+        let (target, ekSpan) = try seriesTarget(occurrence, reference: reference, span: span)
         do { try store.remove(target, span: ekSpan, commit: true) } catch {
             store.reset()
             throw CalendarServiceError.saveFailed(error.localizedDescription)
@@ -168,13 +167,34 @@ public actor EventKitService: CalendarServicing {
     /// The event a change saves and how far it reaches: the occurrence
     /// itself, or for a whole repeating series its first occurrence with
     /// `.futureEvents`.
+    /// Throws `.seriesUnavailable` rather than changing one occurrence when
+    /// the whole series was asked for.
     private func seriesTarget(_ occurrence: EKEvent, reference: EventReference,
-                              span: EventSpan) -> (EKEvent, EKSpan) {
-        guard span == .wholeSeries, reference.occurrenceDate != nil,
-              let first = store.calendarItem(withIdentifier: reference.eventID) as? EKEvent else {
-            return (occurrence, .thisEvent)
+                              span: EventSpan) throws -> (EKEvent, EKSpan) {
+        guard span == .wholeSeries, reference.occurrenceDate != nil else { return (occurrence, .thisEvent) }
+        guard let first = store.calendarItem(withIdentifier: reference.eventID) as? EKEvent else {
+            throw CalendarServiceError.seriesUnavailable
         }
         return (first, .futureEvents)
+    }
+
+    /// An edit's new start and end for the event saved (`EventSpan`): with
+    /// `seriesStart` (the series' own start on the referenced day) the
+    /// series' first event moves by the new start minus that and keeps its
+    /// length unless an end is given; without it the occurrence takes the
+    /// new times, keeping its length when only the start changes.
+    static func newTimes(_ change: EventChange, occurrenceStart: Date, occurrenceEnd: Date, seriesStart: Date?,
+                         targetStart: Date, targetEnd: Date) -> (start: Date, end: Date) {
+        guard let seriesStart else {
+            let start = change.start ?? occurrenceStart
+            let end = change.end ?? (change.start != nil
+                ? start.addingTimeInterval(occurrenceEnd.timeIntervalSince(occurrenceStart)) : occurrenceEnd)
+            return (start, end)
+        }
+        let start = targetStart.addingTimeInterval(change.start.map { $0.timeIntervalSince(seriesStart) } ?? 0)
+        let length = change.end.map { $0.timeIntervalSince(change.start ?? seriesStart) }
+            ?? targetEnd.timeIntervalSince(targetStart)
+        return (start, start.addingTimeInterval(length))
     }
 
     /// The exact occurrence: `calendarItem(withIdentifier:)` returns a

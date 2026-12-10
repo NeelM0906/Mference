@@ -138,9 +138,16 @@ public protocol ToolPlugin: Sendable {
     /// How a call shows. Must be pure: no I/O, no clock, the same call always
     /// gives the same presentation.
     func presentation(of call: ToolCall) -> ToolPresentation
+    /// The card the person answers when the call asks first: by default the
+    /// pure `presentation(of:)`. A plugin may read what the call would act
+    /// on (an event's day and time, say) so the person knows exactly what
+    /// they allow. Must never ask for a permission or change anything.
+    func approvalPresentation(of call: ToolCall) async -> ToolPresentation
 }
 
 extension ToolPlugin {
+    public func approvalPresentation(of call: ToolCall) async -> ToolPresentation { presentation(of: call) }
+
     public var chip: ToolChip? { nil }
     public var mayShortenResults: Bool { true }
 

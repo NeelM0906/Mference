@@ -43,10 +43,15 @@ public struct EventChange: Sendable, Hashable {
 /// Which occurrences of a repeating event a change or delete reaches. For
 /// an event that does not repeat both mean that one event.
 public enum EventSpan: Sendable, Hashable {
-    /// The referenced occurrence only (`.thisEvent`).
+    /// The referenced occurrence only (`.thisEvent`). A new start without
+    /// an end keeps the occurrence's length.
     case thisOccurrence
-    /// Every occurrence. An edit's new times are those of the referenced
-    /// occurrence; every occurrence moves by the same amount.
+    /// Every occurrence. An edit's new times are the series' times on the
+    /// referenced occurrence's day: the series moves by the new start minus
+    /// its own start that day (the occurrence date), even if that
+    /// occurrence was moved on its own, and keeps its length unless an end
+    /// is given. Throws `.seriesUnavailable`, changing nothing, when the
+    /// series cannot be loaded.
     case wholeSeries
 }
 
@@ -211,6 +216,9 @@ public enum CalendarServiceError: Error, Sendable, Hashable {
     case noAccess(PermissionState)
     case eventNotFound
     case saveFailed(String)
+    /// A whole-series change, but Calendar could not load the series:
+    /// nothing was changed.
+    case seriesUnavailable
 
     public var userMessage: String {
         switch self {
@@ -219,6 +227,7 @@ public enum CalendarServiceError: Error, Sendable, Hashable {
         case .noAccess: "Mference needs access to your calendar first."
         case .eventNotFound: "That event is no longer in Calendar."
         case .saveFailed(let detail): "Calendar could not save the change: \(detail)"
+        case .seriesUnavailable: "Calendar could not reach the whole series, so nothing was changed."
         }
     }
 }

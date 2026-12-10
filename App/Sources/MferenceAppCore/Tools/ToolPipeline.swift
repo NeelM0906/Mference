@@ -188,7 +188,8 @@ public struct ToolPipeline: Sendable {
             }
             let request = ToolApprovalRequest(conversation: answer.request.conversation, toolName: call.name,
                                               pluginID: known.plugin.id, effect: spec.effect,
-                                              presentation: presentation, mayAllowForChat: mayAllowForChat)
+                                              presentation: await known.plugin.approvalPresentation(of: call),
+                                              mayAllowForChat: mayAllowForChat)
             record(.permissionAsked(request))
             let reply = await approvals.requestApproval(request)
             // Nobody answered (Stop, the chat closed): not the person's no.
