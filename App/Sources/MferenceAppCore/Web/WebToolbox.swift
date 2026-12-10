@@ -196,6 +196,17 @@ public final class WebToolbox: ChatToolbox {
         for url in Self.links(in: texts) { http.allowlist.allowPage(url) }
     }
 
+    /// The URL `open_page` was given. One without a scheme, as the person
+    /// typed it ("github.com/x"), is tried over https; the allowlist still
+    /// decides whether it opens.
+    static func pageURL(_ string: String) -> URL? {
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed) else { return nil }
+        guard url.scheme == nil else { return url }
+        let bare = trimmed.hasPrefix("//") ? String(trimmed.dropFirst(2)) : trimmed
+        return URL(string: "https://" + bare) ?? url
+    }
+
     static func links(in texts: [String]) -> [URL] {
         guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
             return []
@@ -237,7 +248,7 @@ public final class WebToolbox: ChatToolbox {
             let query = String(raw.split(whereSeparator: \.isNewline).joined(separator: " ").prefix(Self.maxQueryLength))
             return await search(WebQuery.withCurrentYear(query, now: now()), progress: progress)
         case "open_page":
-            guard let string = call.arguments[string: "url"], let url = URL(string: string) else {
+            guard let string = call.arguments[string: "url"], let url = Self.pageURL(string) else {
                 return failure("open_page needs the \"url\" of a search result or of a link the person wrote.")
             }
             return await open(url, progress: progress)
