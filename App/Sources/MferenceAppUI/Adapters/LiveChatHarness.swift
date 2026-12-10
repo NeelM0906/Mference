@@ -251,6 +251,9 @@ struct LongChatLayout: Equatable {
         case "open_page": .readPage
         case "search_files": .fileSearch
         case "create_event": .addEvent
+        case "find_events": .findEvents
+        case "edit_event": .editEvent
+        case "delete_event": .deleteEvent
         case "add_reminder": .addReminder
         case "create_note": .createNote
         case "draft_mail": .writeDraft
@@ -268,6 +271,16 @@ struct LongChatLayout: Equatable {
             (made, missed, target) = ("Draft ready", "Not written", .mailDraft)
         case .addEvent:
             (made, missed, target) = ("Event added", "Not added", .calendar(day: day(argument(call, "start"))))
+        case .editEvent:
+            (made, missed, target) = ("Event changed", "Not changed", .calendar(day: editedDay(call)))
+        case .deleteEvent:
+            // Nothing is left to open.
+            switch result {
+            case .done: return (.done("Event deleted"), nil)
+            case .failed: return (.failed("Not deleted"), nil)
+            case .declined: return (.declined, nil)
+            case .notRun: return (.done("Not run"), nil)
+            }
         case .addReminder:
             (made, missed, target) = ("Reminder added", "Not added", .todos(day: day(argument(call, "due"))))
         case .createNote:
@@ -291,6 +304,14 @@ struct LongChatLayout: Equatable {
         return value
     }
 
+    /// Where an edited event now is: its new start's day, else the day of
+    /// the occurrence its id names; nil when the call says neither.
+    static func editedDay(_ call: ToolCall?) -> Date? {
+        if let start = day(argument(call, "start")) { return start }
+        guard let id = argument(call, "id"), let occurrence = EventReference(id: id).occurrenceDate else { return nil }
+        return Calendar.current.startOfDay(for: occurrence)
+    }
+
     /// The local day a tool's "2026-12-10" or "2026-12-10T15:00" names.
     static func day(_ text: String?) -> Date? {
         guard let text = text?.trimmingCharacters(in: .whitespaces), text.count >= 10 else { return nil }
@@ -307,6 +328,11 @@ struct LongChatLayout: Equatable {
     /// What the call ran on: its query, the page it opened, or what it made.
     static func subject(_ call: ToolCall?, tool: String) -> String {
         guard case .object(let arguments)? = call?.arguments else { return "" }
+        switch tool {
+        case "edit_event", "delete_event": return argument(call, "current_title") ?? ""
+        case "find_events": return argument(call, "text") ?? argument(call, "from") ?? ""
+        default: break
+        }
         for key in ["query", "url", "path", "title", "subject"] {
             if case .string(let value)? = arguments[key] { return value }
         }

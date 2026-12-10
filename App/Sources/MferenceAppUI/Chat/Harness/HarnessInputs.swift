@@ -724,6 +724,7 @@ public enum ComposerSubmit {
 public enum ToolStepKind: String, Sendable, Hashable, CaseIterable {
     case webSearch, readPage, fileSearch, readFile
     case readCalendar, addEvent, addReminder
+    case findEvents, editEvent, deleteEvent
     case searchNotes, createNote
     case searchMail, writeDraft
     case remember, other
@@ -733,7 +734,8 @@ public enum ToolStepKind: String, Sendable, Hashable, CaseIterable {
         case .webSearch, .fileSearch, .searchNotes, .searchMail: "magnifyingglass"
         case .readPage: "doc.text"
         case .readFile: "doc"
-        case .readCalendar, .addEvent: "calendar"
+        case .readCalendar, .addEvent, .findEvents, .editEvent: "calendar"
+        case .deleteEvent: "calendar.badge.minus"
         case .addReminder: "checklist"
         case .createNote: "note.text"
         case .writeDraft: "envelope"
@@ -751,6 +753,9 @@ public enum ToolStepKind: String, Sendable, Hashable, CaseIterable {
         case .readFile: "Read file"
         case .readCalendar: "Check calendar"
         case .addEvent: "Add event"
+        case .findEvents: "Find events"
+        case .editEvent: "Edit event"
+        case .deleteEvent: "Delete event"
         case .addReminder: "Add reminder"
         case .searchNotes: "Search notes"
         case .createNote: "Create note"
@@ -930,8 +935,8 @@ public struct ToolStepGroup: Sendable, Hashable, Identifiable {
     }
 
     private enum Clause: Hashable {
-        case web, pages, fileSearch, files, calendar, events, reminders, noteSearch, notes, mailSearch, drafts,
-             memory, other
+        case web, pages, fileSearch, files, calendar, events, edits, deletions, reminders, noteSearch, notes,
+             mailSearch, drafts, memory, other
 
         init(_ kind: ToolStepKind) {
             switch kind {
@@ -939,8 +944,10 @@ public struct ToolStepGroup: Sendable, Hashable, Identifiable {
             case .readPage: self = .pages
             case .fileSearch: self = .fileSearch
             case .readFile: self = .files
-            case .readCalendar: self = .calendar
+            case .readCalendar, .findEvents: self = .calendar
             case .addEvent: self = .events
+            case .editEvent: self = .edits
+            case .deleteEvent: self = .deletions
             case .addReminder: self = .reminders
             case .searchNotes: self = .noteSearch
             case .createNote: self = .notes
@@ -959,6 +966,8 @@ public struct ToolStepGroup: Sendable, Hashable, Identifiable {
             case .files: "read " + MetricsFormat.plural(count, "file")
             case .calendar: "checked your calendar" + Self.times(count)
             case .events: "added " + (count == 1 ? "an event" : "\(count) events")
+            case .edits: "changed " + (count == 1 ? "an event" : "\(count) events")
+            case .deletions: "deleted " + (count == 1 ? "an event" : "\(count) events")
             case .reminders: "added " + (count == 1 ? "a reminder" : "\(count) reminders")
             case .noteSearch: "searched your notes" + Self.times(count)
             case .notes: "created " + (count == 1 ? "a note" : "\(count) notes")
