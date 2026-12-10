@@ -394,6 +394,13 @@ public struct CalendarChangePlugin: ToolPlugin {
         } catch {
             return .failure(ToolFailure(failure(error, id: id)))
         }
+        // A repeating event's id without its occurrence part reaches the
+        // series' first occurrence in EventKit, not the one meant.
+        guard event.id == id else {
+            return .failure(ToolFailure(AppleChangeTools.failure(
+                "\u{201C}\(event.title)\u{201D} repeats, and id \(id) does not say which occurrence, so nothing was "
+                    + "changed. Use find_events and give the id it lists for that day.")))
+        }
         guard event.title.trimmingCharacters(in: .whitespacesAndNewlines)
             .compare(currentTitle, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame else {
             return .failure(ToolFailure(AppleChangeTools.failure(

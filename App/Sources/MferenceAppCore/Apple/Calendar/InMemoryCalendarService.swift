@@ -99,16 +99,21 @@ public actor InMemoryCalendarService: CalendarServicing {
 
     public func event(_ reference: EventReference) async throws -> CalendarEvent {
         guard calendarState == .granted else { throw CalendarServiceError.noAccess(calendarState) }
-        guard let event = storedEvents.first(where: { $0.reference == reference }) else {
-            throw CalendarServiceError.eventNotFound
-        }
-        return event
+        guard let index = index(of: reference) else { throw CalendarServiceError.eventNotFound }
+        return storedEvents[index]
+    }
+
+    /// Like EventKit: a reference without an occurrence date finds a
+    /// repeating event's first occurrence.
+    private func index(of reference: EventReference) -> Int? {
+        if let exact = storedEvents.firstIndex(where: { $0.reference == reference }) { return exact }
+        guard reference.occurrenceDate == nil else { return nil }
+        return storedEvents.indices.filter { storedEvents[$0].eventID == reference.eventID }
+            .min { storedEvents[$0].start < storedEvents[$1].start }
     }
 
     public func update(_ reference: EventReference, _ change: EventChange, span: EventSpan) async throws -> CalendarEvent {
-        guard let index = storedEvents.firstIndex(where: { $0.reference == reference }) else {
-            throw CalendarServiceError.eventNotFound
-        }
+        guard let index = index(of: reference) else { throw CalendarServiceError.eventNotFound }
         let occurrence = storedEvents[index]
         let startShift = change.start.map { $0.timeIntervalSince(occurrence.start) } ?? 0
         let endShift = change.end.map { $0.timeIntervalSince(occurrence.end) } ?? 0
@@ -124,11 +129,11 @@ public actor InMemoryCalendarService: CalendarServicing {
     }
 
     public func remove(_ reference: EventReference, span: EventSpan) async throws {
-        guard storedEvents.contains(where: { $0.reference == reference }) else { throw CalendarServiceError.eventNotFound }
+        guard let index = index(of: reference) else { throw CalendarServiceError.eventNotFound }
         if span == .wholeSeries, reference.occurrenceDate != nil {
             storedEvents.removeAll { $0.eventID == reference.eventID }
         } else {
-            storedEvents.removeAll { $0.reference == reference }
+            storedEvents.remove(at: index)
         }
     }
 

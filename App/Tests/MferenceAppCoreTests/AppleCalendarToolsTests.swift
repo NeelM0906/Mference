@@ -299,6 +299,24 @@ import Testing
         #expect(await fixture.service.storedEvents.count == 4)
     }
 
+    /// A repeating event's id without its occurrence ("standup", not
+    /// "standup@…") would reach the series' first occurrence in EventKit:
+    /// it is refused, and nothing changes.
+    @Test func aSeriesIDWithoutItsOccurrenceIsRefused() async throws {
+        let fixture = try Access.fixture(Self.all)
+        let edit = try await run(fixture, call("edit_event", [
+            "id": .string("standup"), "current_title": .string("Standup"), "start": .string("2026-12-11T10:00"),
+        ]))
+        let delete = try await run(fixture, call("delete_event", [
+            "id": .string("standup"), "current_title": .string("Standup"), "whole_series": .bool(true),
+        ]), approver: ScriptedApprover([.approveOnce]))
+        for result in [edit, delete] {
+            #expect(result.outcome.steps.first?.kind == .failed)
+            #expect(result.outcome.content.contains("find_events"))
+        }
+        #expect(await fixture.service.storedEvents == Self.all)
+    }
+
     @Test func anUnknownIDSaysToFindTheEventAgain() async throws {
         let fixture = try Access.fixture(Self.all)
         let result = try await run(fixture, call("edit_event", ["id": .string("gone"),
