@@ -192,6 +192,10 @@ import Testing
         #expect(last.content == "Notes are switched off for chats, so I did not add it.")
         #expect(!last.endedWithoutAnswer)
         #expect(try services.notes.notes(in: .all).isEmpty)
+        // Said once, however many requests follow.
+        let note = ChatRunner.toolUnavailableNote(named: "create_note")
+        let sent = try #require(service.requests.last?.turns).compactMap(\.content).joined()
+        #expect(sent.components(separatedBy: note).count == 2)
     }
 
     // MARK: Each result's mark (the row's "Draft ready" / "Open in Mail")

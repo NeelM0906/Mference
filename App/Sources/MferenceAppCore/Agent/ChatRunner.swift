@@ -81,8 +81,8 @@ public final class ChatRunner {
     /// allowed by the chat's mode, or not one it has), so it answers
     /// without it instead of calling it again.
     nonisolated public static func toolUnavailableNote(named name: String) -> String {
-        "The tool \u{201C}\(name)\u{201D} is not available in this chat (it is switched off or not offered), "
-            + "so it was not run. Do not call it; use a listed tool, or answer and say what you could not do."
+        "The tool \u{201C}\(name)\u{201D} is not listed for this request (it is switched off or not offered), "
+            + "so it was not run. Do not call it now; answer with what you have, and say what you could not do."
     }
     /// Rounds in which the model may still call tools after tool use ended
     /// (each call answered "Not run"); one more and the answer ends cut off,
@@ -339,6 +339,9 @@ public final class ChatRunner {
                 let closingNote = closing.isEmpty ? nil : closing.joined(separator: "\n\n")
                 let note = usesRecord || late.isEmpty ? closingNote
                     : (late + [closingNote].compactMap { $0 }).joined(separator: "\n\n")
+                // Logged once in the record (later requests render it from
+                // there); the stored path rebuilds each request, so keeps it.
+                if usesRecord { unavailableNote = nil }
                 // Every request of the answer lists the same tools, also once
                 // tool use has ended (the note above says so): the template
                 // renders them at the top of the prompt, so a changed list
