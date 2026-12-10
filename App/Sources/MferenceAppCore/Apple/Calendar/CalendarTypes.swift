@@ -12,6 +12,42 @@ public struct EventReference: Sendable, Hashable, Codable {
         self.eventID = eventID
         self.occurrenceDate = occurrenceDate
     }
+
+    /// The reference a `CalendarEvent.id` names: "ID@seconds" for an
+    /// occurrence of a repeating event, the bare identifier otherwise.
+    public init(id: String) {
+        if let at = id.lastIndex(of: "@"), let seconds = Int(id[id.index(after: at)...]), at > id.startIndex {
+            self.init(eventID: String(id[..<at]), occurrenceDate: Date(timeIntervalSince1970: TimeInterval(seconds)))
+        } else {
+            self.init(eventID: id)
+        }
+    }
+}
+
+/// What an edit changes; nil leaves a field as it is. An empty location
+/// clears it.
+public struct EventChange: Sendable, Hashable {
+    public var title: String?
+    public var start: Date?
+    public var end: Date?
+    public var location: String?
+
+    public init(title: String? = nil, start: Date? = nil, end: Date? = nil, location: String? = nil) {
+        self.title = title
+        self.start = start
+        self.end = end
+        self.location = location
+    }
+}
+
+/// Which occurrences of a repeating event a change or delete reaches. For
+/// an event that does not repeat both mean that one event.
+public enum EventSpan: Sendable, Hashable {
+    /// The referenced occurrence only (`.thisEvent`).
+    case thisOccurrence
+    /// Every occurrence. An edit's new times are those of the referenced
+    /// occurrence; every occurrence moves by the same amount.
+    case wholeSeries
 }
 
 /// One Apple Calendar event, as the week view shows it.
@@ -204,12 +240,15 @@ public protocol CalendarServicing: Sendable {
     func openSystemSettings(for permission: AppPermission) async
 
     func events(from start: Date, to end: Date) async throws -> [CalendarEvent]
+    /// The event or occurrence as Calendar has it now (`.eventNotFound`
+    /// when it is gone).
+    func event(_ reference: EventReference) async throws -> CalendarEvent
     /// Creates the event (and removes the one it replaces, if any).
     func add(_ proposal: ProposedEvent) async throws -> CalendarEvent
-    /// Changes this occurrence only (`.thisEvent`).
-    func update(_ event: EventReference, title: String, start: Date, end: Date) async throws -> CalendarEvent
-    /// Deletes this occurrence only.
-    func remove(_ event: EventReference) async throws
+    /// Changes the occurrence, or with `.wholeSeries` every occurrence.
+    func update(_ event: EventReference, _ change: EventChange, span: EventSpan) async throws -> CalendarEvent
+    /// Deletes the occurrence, or with `.wholeSeries` the whole series.
+    func remove(_ event: EventReference, span: EventSpan) async throws
 
     /// Creates a Reminder for each new to-do in `listID` (nil: the default
     /// Reminders list) and, for linked ones, pushes only the fields Mference
@@ -224,6 +263,18 @@ public protocol CalendarServicing: Sendable {
     /// Deletes these reminders (a to-do deleted in Mference); ones already
     /// gone are skipped.
     func removeReminders(_ ids: [String]) async throws
+}
+
+extension CalendarServicing {
+    /// Changes this occurrence only (the event's popover).
+    public func update(_ event: EventReference, title: String, start: Date, end: Date) async throws -> CalendarEvent {
+        try await update(event, EventChange(title: title, start: start, end: end), span: .thisOccurrence)
+    }
+
+    /// Deletes this occurrence only (the event's popover).
+    public func remove(_ event: EventReference) async throws {
+        try await remove(event, span: .thisOccurrence)
+    }
 }
 
 /// One Reminders list, for the Settings choices.

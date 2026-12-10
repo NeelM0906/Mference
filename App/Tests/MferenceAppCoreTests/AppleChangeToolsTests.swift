@@ -46,8 +46,9 @@ import Testing
     @Test func everyToolChangesAndIsOffered() throws {
         let fixture = try fixture()
         let tools = try answer(fixture, mode: .askFirst).tools
-        #expect(tools.map(\.name) == ["create_event", "add_reminder", "create_note", "draft_mail"])
-        #expect(tools.allSatisfy { $0.effect == .changes })
+        #expect(tools.map(\.name) == ["find_events", "create_event", "edit_event", "delete_event", "add_reminder",
+                                       "create_note", "draft_mail"])
+        #expect(tools.map(\.effect) == [.reads, .changes, .changes, .deletes, .changes, .changes, .changes])
         #expect(!tools.contains { $0.name.contains("send") })
     }
 
@@ -117,7 +118,7 @@ import Testing
         let fixture = try fixture(calendarAccess: .notDetermined, grantOnRequest: false)
         let result = await ToolPipeline().run(call("create_event", Self.event),
                                               in: try answer(fixture, mode: .allowChanges))
-        #expect(result.outcome.content.hasPrefix("The event was not added:"))
+        #expect(result.outcome.content == AppleCalendarAccessTests.noAccess)
         #expect(result.outcome.steps.first?.kind == .failed)
         #expect(await fixture.service.storedEvents.isEmpty)
         #expect(fixture.calendar.errorMessage == nil, "the Calendar screen is not left showing the chat's error")
