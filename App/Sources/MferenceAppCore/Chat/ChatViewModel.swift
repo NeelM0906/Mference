@@ -192,6 +192,7 @@ public final class ChatViewModel {
     public static let noToolResultsNote = ChatRunner.noToolResultsNote
     public static let shortAnswerNote = ChatRunner.shortAnswerNote
     public static let notRunNote = ChatRunner.notRunNote
+    public static let answerOnlyNote = ChatRunner.answerOnlyNote
     public static let searchBeforeCitingNote = ChatRunner.searchBeforeCitingNote
     public static let toolNoLongerAvailableNote = ChatRunner.toolNoLongerAvailableNote
     @ObservationIgnored public var now: @MainActor () -> Date = { .now }

@@ -99,6 +99,14 @@ public final class ChatRunner {
         + "tool results give."
     /// The tool result for a call that was not run because the person asked
     /// for the answer now, or tool use had ended.
+    /// Told to the model at the end of every request that follows tool
+    /// results (never stored or logged, like a request-only note). A model
+    /// that answers without a thinking channel (Quick's template default)
+    /// otherwise writes its working notes into the answer after a long tool
+    /// run: checks it means to make, self-corrections, more searches it plans.
+    public static let answerOnlyNote = "Anything you write outside a tool call is the final answer the person "
+        + "reads: write only the answer, with no working notes, self-corrections or plans to check or look up "
+        + "more. Where the results leave something unconfirmed, say so briefly in the answer."
     public static let notRunNote = "Not run: the answer is being written now from the results above."
     /// Told to the model, once per answer, when it cited source numbers with
     /// web search offered and nothing searched (it answered from memory as
@@ -329,6 +337,9 @@ public final class ChatRunner {
                    try await compact(turns, tools: options.tools, tailTokens: budget.verbatimTail) {
                     turns = recordTurns(note: nil, budget: budget, characters: characters, shrink: resultShrink)
                 }
+                // After tool results: what it writes is the answer, not notes
+                // (before this request's note, which stays last).
+                turns = Self.addingAnswerOnlyNote(to: turns, before: note)
                 reportContext(turns, tools: options.tools, budget: budget)
                 host?.updateProgress { $0.canAnswerNow = offerTools; $0.isWriting = false; $0.activity = nil }
 
@@ -509,9 +520,11 @@ public final class ChatRunner {
                 // With tools in this answer, numbers with no source are removed.
                 // The chat numbers its sources once: an earlier answer's
                 // source cited again counts, and joins this answer's sources.
-                let content = noAnswer ? "" : tools == nil ? summary.content
+                let written = tools == nil ? summary.content
                     : CitationMarkers.removingUnknown(summary.content,
                                                       valid: Set(citations.map(\.number)).union(earlierNumbers))
+                // Cut at the token cap: it ends on its last complete line.
+                let content = noAnswer ? "" : summary.finish == .length ? CutAnswerEnding.trimmed(written) : written
                 let sources = noAnswer ? citations : Self.shown(citations, in: content, earlier: earlierSources)
                 let finalSteps = withElapsed(steps, since: startedAt)
                 let saved = try store.append(to: conversation, role: .assistant, content: content,
@@ -588,6 +601,22 @@ public final class ChatRunner {
             $0.prepare(base: base, tools: tools, memory: memory, context: context, date: date, anchor: question,
                        restoring: restoring)
         }
+    }
+
+    /// `turns` with `answerOnlyNote` on a last turn that is a tool result,
+    /// for this request only; it goes before `note` when that ends the turn,
+    /// so "write the answer now" stays last.
+    static func addingAnswerOnlyNote(to turns: [ChatTurn], before note: String?) -> [ChatTurn] {
+        guard let last = turns.indices.last, turns[last].role == .tool else { return turns }
+        var turns = turns
+        let content = turns[last].content ?? ""
+        if let note, !note.isEmpty, content.hasSuffix(note) {
+            let head = String(content.dropLast(note.count))
+            turns[last].content = head + answerOnlyNote + "\n\n" + note
+        } else {
+            turns[last].content = ([content].filter { !$0.isEmpty } + [answerOnlyNote]).joined(separator: "\n\n")
+        }
+        return turns
     }
 
     /// A request on the app's own models: `note` (tools ended, search

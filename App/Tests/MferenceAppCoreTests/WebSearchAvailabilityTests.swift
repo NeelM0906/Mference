@@ -305,7 +305,9 @@ extension WebToolboxTests {
         // The withdrawn web search stays listed (its calls are answered "Not run").
         #expect(service.requests[1].options.tools == service.requests[0].options.tools)
         // No closing note while Files is offered: the last turn is the tool result as stored.
-        #expect(service.requests[1].turns.last?.content == ChatViewModel.toolNoLongerAvailableNote)
+        // Then the answer-only note.
+        #expect(service.requests[1].turns.last?.content
+            == ChatViewModel.toolNoLongerAvailableNote + "\n\n" + ChatViewModel.answerOnlyNote)
         let stored = try ChatViewModelTests.storedMessages(container)
         #expect(stored.map(\.role) == [.user, .assistant, .tool, .tool, .tool, .assistant])
         #expect(stored[3].content == "lease.pdf: rent €1,200")
