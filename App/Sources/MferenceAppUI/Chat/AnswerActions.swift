@@ -14,7 +14,7 @@ enum AnswerActionsRow {
 }
 
 /// An icon-only action: tertiary ink, a fill only on hover, its words in the
-/// tooltip and the accessibility label. `confirmsWith` briefly swaps the
+/// tooltip and the accessibility label. `confirms` briefly swaps the
 /// icon for a checkmark after the action (Copy).
 struct AnswerActionButton: View {
     let title: String

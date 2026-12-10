@@ -77,9 +77,27 @@ struct ModelSeatButton: View {
 /// The model seat's menu (board 2): Model › and Thinking › rows, each
 /// drilling into its own list. Arrows move, Return or Tab picks, Escape goes
 /// back, then closes.
+/// How tall the model list may grow in a menu hanging upward from the
+/// composer: the space above it, less the pane's header and search field,
+/// within the usual cap and never shorter than a few rows (review R1-1: a
+/// centered composer has half the room).
+enum SeatMenuRoom {
+    static let paneChrome: CGFloat = 120
+    static let minimumList: CGFloat = 4 * HarnessMetrics.seatModelRowHeight
+    /// The chat detail's coordinate space, where the composer measures it.
+    static let space = "chat-detail"
+
+    static func listMaxHeight(spaceAbove: CGFloat?) -> CGFloat {
+        guard let spaceAbove else { return HarnessMetrics.seatMenuMaxHeight }
+        return min(HarnessMetrics.seatMenuMaxHeight, max(minimumList, spaceAbove - paneChrome))
+    }
+}
+
 struct ModelSeatMenu: View {
     let model: any ModelSeatModel
     var onManageModels: () -> Void = {}
+    /// The model list's cap: `SeatMenuRoom.listMaxHeight`.
+    var listMaxHeight: CGFloat = HarnessMetrics.seatMenuMaxHeight
     let onClose: () -> Void
     @State private var navigation: ModelSeatNavigation
     @State private var query = ""
@@ -90,9 +108,11 @@ struct ModelSeatMenu: View {
     private enum Focus: Hashable { case menu, search }
 
     init(model: any ModelSeatModel, pane: ModelSeatNavigation.Pane = .root,
-         onManageModels: @escaping () -> Void = {}, onClose: @escaping () -> Void) {
+         onManageModels: @escaping () -> Void = {},
+         listMaxHeight: CGFloat = HarnessMetrics.seatMenuMaxHeight, onClose: @escaping () -> Void) {
         self.model = model
         self.onManageModels = onManageModels
+        self.listMaxHeight = listMaxHeight
         self.onClose = onClose
         // A drilled pane opens on its current choice.
         let highlight: Int = switch pane {
@@ -249,7 +269,7 @@ struct ModelSeatMenu: View {
                     }
                 }
             }
-            .frame(maxHeight: HarnessMetrics.seatMenuMaxHeight)
+            .frame(maxHeight: listMaxHeight)
             .fixedSize(horizontal: false, vertical: true)
         }
     }

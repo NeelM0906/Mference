@@ -206,12 +206,11 @@ struct SectionContent: View {
         shell?.show(.chat)
     }
 
-    /// Where chat hands off: Settings (Memory, the model library) and other
-    /// sections (suggestion chips such as "Scan a document").
+    /// Where chat hands off: Settings (Memory, the model library, tools) and
+    /// what a change tool made.
     private var chatActions: ChatActions {
         ChatActions(openMemorySettings: { shell?.openSettings(.memory) },
                     openModelLibrary: { shell?.openSettings(.models, showingLibrary: true) },
-                    openSection: { shell?.show($0) },
                     openToolSettings: { shell?.openSettings(.tools) },
                     openToolTarget: openToolTarget)
     }

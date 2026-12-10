@@ -9,8 +9,6 @@ public struct ChatActions {
     public var openMemorySettings: @MainActor () -> Void
     /// "Manage models" in the picker: the model library.
     public var openModelLibrary: @MainActor () -> Void
-    /// Suggestion chips that belong to another screen ("Scan a document").
-    public var openSection: @MainActor (AppSection) -> Void
     /// "Tool settings…" in the permission seat: Settings › Tools; nil hides
     /// the link while that pane is not shown.
     public var openToolSettings: (@MainActor () -> Void)?
@@ -20,14 +18,12 @@ public struct ChatActions {
 
     public init(openMemorySettings: @escaping @MainActor () -> Void = {},
                 openModelLibrary: @escaping @MainActor () -> Void = {},
-                openSection: @escaping @MainActor (AppSection) -> Void = { _ in },
                 openToolSettings: (@MainActor () -> Void)? = nil,
                 openToolTarget: (@MainActor @Sendable (ToolOpenTarget) -> Void)? = nil) {
         self.openToolSettings = openToolSettings
         self.openToolTarget = openToolTarget
         self.openMemorySettings = openMemorySettings
         self.openModelLibrary = openModelLibrary
-        self.openSection = openSection
     }
 }
 
@@ -44,7 +40,7 @@ public struct ChatPresentation: Sendable, Hashable {
 }
 
 /// The Chat section (mockup 02, 02b, 02c): conversation sidebar, title bar,
-/// messages, composer with the model picker, suggestion chips.
+/// messages, composer with the model picker.
 public struct ChatView: View {
     @Bindable var model: ChatViewModel
     let actions: ChatActions
@@ -136,9 +132,6 @@ struct ChatDetail: View {
                     ModelLoadCard(model: model, load: load)
                 }
                 Composer(model: model, harness: harness, menu: $menu, actions: actions)
-                if SuggestionChips.isShown(in: model) {
-                    SuggestionChips(model: model, actions: actions)
-                }
             }
             .frame(maxWidth: ChatMetrics.columnWidth)
             .padding(.horizontal, MFSpacing.xl)
@@ -148,9 +141,20 @@ struct ChatDetail: View {
                 Spacer(minLength: 0)
             }
         }
+        // Behind everything: a click outside an open seat menu closes it,
+        // around the centered greeting and composer too.
+        .background {
+            if menu != nil {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { menu = nil }
+                    .accessibilityHidden(true)
+            }
+        }
+        .coordinateSpace(.named(SeatMenuRoom.space))
     }
 
-    private var centered: Bool { ChatEmptyLayout.isCentered(model) }
+    private var centered: Bool { ChatEmptyLayout.parts(model).contains(.greeting) }
 
     private var titleBar: some View {
         HStack(spacing: MFSpacing.s) {

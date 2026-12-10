@@ -109,6 +109,9 @@ struct HarnessComposer: View {
     @State private var keys = BusyComposerKeys()
     @State private var pasteMonitor: Any?
     @FocusState private var focused: Bool
+    /// The space above the composer in the chat detail, for the menus that
+    /// hang upward from it.
+    @State private var spaceAbove: CGFloat?
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.s) {
@@ -126,11 +129,15 @@ struct HarnessComposer: View {
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if case .model(let pane) = shownMenu {
-                        ModelSeatMenu(model: models.seat, pane: pane, onManageModels: onManageModels) { menu = nil }
+                        ModelSeatMenu(model: models.seat, pane: pane, onManageModels: onManageModels,
+                                      listMaxHeight: SeatMenuRoom.listMaxHeight(spaceAbove: spaceAbove)) { menu = nil }
                             .padding(.bottom, MFSpacing.s)
                     }
                 }
                 .padding(.bottom, -MFSpacing.s)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(SeatMenuRoom.space)).minY } action: {
+                    spaceAbove = $0
+                }
                 .zIndex(1)
             if ComposerLayout.showsQueue(queuedCount: models.queue.queued.count) {
                 ComposerQueueList(queue: models.queue) { draft = QueuedChatMessage.draftAfterEditing($0, current: draft) }

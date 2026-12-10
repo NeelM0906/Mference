@@ -66,6 +66,34 @@ import Testing
         #expect(!ChatEmptyLayout.isCentered(chat))
     }
 
+    /// The owner dropped the starter chips (2026-12-10): an empty chat is
+    /// one centered group, the greeting right above the composer (with its
+    /// metrics row), between two equal spaces; after the first message the
+    /// list fills the area and the composer sits at the bottom.
+    @Test func anEmptyChatIsOneCenteredGroupWithNoChips() async throws {
+        let container = try AppModelContainer.inMemory()
+        let service = ScriptedEngineService(fallback: .init(content: "Hi.", chunk: 1, delay: .milliseconds(5)))
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: container))
+        #expect(ChatEmptyLayout.parts(chat) == [.space, .greeting, .composer, .space])
+        chat.draft = "Hello"
+        chat.send()
+        #expect(ChatEmptyLayout.parts(chat) == [.messages, .composer])
+        await chat.waitUntilIdle()
+        #expect(ChatEmptyLayout.parts(chat) == [.messages, .composer])
+        chat.newChat()
+        #expect(ChatEmptyLayout.parts(chat) == [.space, .greeting, .composer, .space])
+    }
+
+    /// The model menu hangs upward from the composer: its list never runs
+    /// past the space above it, which the centered composer halves (review
+    /// R1-1); never shorter than a few rows.
+    @Test func theSeatMenuFitsTheSpaceAboveTheComposer() {
+        #expect(SeatMenuRoom.listMaxHeight(spaceAbove: 900) == HarnessMetrics.seatMenuMaxHeight)
+        #expect(SeatMenuRoom.listMaxHeight(spaceAbove: 314) == 314 - SeatMenuRoom.paneChrome)
+        #expect(SeatMenuRoom.listMaxHeight(spaceAbove: 100) == SeatMenuRoom.minimumList)
+        #expect(SeatMenuRoom.listMaxHeight(spaceAbove: nil) == HarnessMetrics.seatMenuMaxHeight)
+    }
+
     // MARK: Answer actions
 
     /// The latest answer always shows its actions; older answers on hover.
@@ -89,6 +117,15 @@ import Testing
         model.newChat()
         #expect(ChatEmptyLayout.isCentered(model))
         _ = try ChatSnapshotTests.render(ChatView(model: model), name: "02e-chat-empty-centered")
+    }
+
+    /// The model menu over a centered composer stays inside the window.
+    @Test func snapshotOfAnEmptyChatWithTheModelMenuOpen() async throws {
+        let (model, _) = try await ChatSnapshotTests.fixture()
+        model.now = { Self.date(hour: 19) }
+        model.newChat()
+        _ = try ChatSnapshotTests.render(ChatView(model: model, presentation: ChatPresentation(pickerOpen: true)),
+                                         name: "02g-chat-empty-model-menu")
     }
 
     @Test func snapshotOfAnAnswersActionRow() throws {

@@ -320,6 +320,14 @@ struct MessageView: View {
         }
         .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
+        // Copy for VoiceOver on every answer, hovered or not.
+        .accessibilityAction(named: "Copy") { copyAnswer() }
+    }
+
+    private func copyAnswer() {
+        guard !message.content.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(message.content, forType: .string)
     }
 
     @ViewBuilder
@@ -336,17 +344,18 @@ struct MessageView: View {
                 }
                 HStack(spacing: MFSpacing.xxs) {
                     if !message.content.isEmpty {
-                        AnswerActionButton(title: "Copy", systemImage: "doc.on.doc", confirms: true) {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(message.content, forType: .string)
-                        }
+                        AnswerActionButton(title: "Copy", systemImage: "doc.on.doc", confirms: true,
+                                           action: copyAnswer)
                     }
                     if isLastAnswer {
                         AnswerActionButton(title: "Regenerate", systemImage: "arrow.clockwise", action: onRegenerate)
                             .keyboardShortcut("r", modifiers: .command)
                     }
                 }
-                .opacity(AnswerActionsRow.showsActions(isLastAnswer: isLastAnswer, hovering: hovering) ? 1 : 0)
+                .opacity(showsActions ? 1 : 0)
+                // Hidden icons are no tab stops; the answer's Copy action
+                // still reaches VoiceOver.
+                .accessibilityHidden(!showsActions)
             }
             if let model = message.model {
                 Text("\(model.shortName) · on this Mac")
@@ -355,6 +364,10 @@ struct MessageView: View {
                     .padding(.leading, MFSpacing.xxs)
             }
         }
+    }
+
+    private var showsActions: Bool {
+        AnswerActionsRow.showsActions(isLastAnswer: isLastAnswer, hovering: hovering)
     }
 
     private var finishNote: String? {
@@ -411,7 +424,6 @@ struct ThinkingCutoffNotice: View {
     }
 }
 
-/// An outlined capsule button under an answer.
 /// The app's own line in an answer whose searches were all refused: shown
 /// whatever the model wrote.
 struct WebNoticeLine: View {
