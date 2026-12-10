@@ -3,7 +3,7 @@ import Foundation
 /// One answer's numbers for the metrics row under the composer (spec 5.4),
 /// summed over the model requests it made. Counts are the engine's own; a
 /// field the app path does not carry yet is nil, never estimated.
-public struct AnswerStats: Sendable, Hashable {
+public struct AnswerStats: Sendable, Hashable, Codable {
     /// Model requests the answer made (the "steps" of the Detailed row).
     public var requests = 0
     /// Tool calls that ran (not those answered "Not run").
@@ -92,14 +92,27 @@ public struct AnswerStats: Sendable, Hashable {
     }
 }
 
-/// A chat's numbers since it was opened in this run of the app: each
-/// finished answer, and the one being written. The metrics row reads it
-/// (`ChatViewModel.chatStats`).
-public struct ChatStats: Sendable, Hashable {
-    /// Finished answers, oldest first (stopped and failed ones included).
+/// A chat's numbers: each finished answer, and the one being written. The
+/// metrics row reads it (`ChatViewModel.chatStats`). It is saved with the
+/// chat's record, so the row keeps them after a relaunch.
+public struct ChatStats: Sendable, Hashable, Codable {
+    /// Finished answers, oldest first (stopped and failed ones included),
+    /// since the chat was opened in this run of the app; after a relaunch
+    /// the last answer from before it comes first.
     public private(set) var answers: [AnswerStats] = []
     /// The answer being written, while one is.
     public private(set) var current: AnswerStats?
+    /// Answers from before the saved last one, folded into one sum when the
+    /// numbers were saved, so a long chat's record stays small.
+    private var earlier = Earlier()
+
+    struct Earlier: Sendable, Hashable, Codable {
+        var count = 0
+        var total = AnswerStats()
+        /// Their times to first token, summed, and how many had one.
+        var firstTokenTotal: Duration = .zero
+        var firstTokenCount = 0
+    }
 
     public init() {}
 
@@ -107,11 +120,11 @@ public struct ChatStats: Sendable, Hashable {
     public var last: AnswerStats? { current ?? answers.last }
 
     /// Answers counted, the one being written included.
-    public var turns: Int { answers.count + (current == nil ? 0 : 1) }
+    public var turns: Int { earlier.count + answers.count + (current == nil ? 0 : 1) }
 
     /// Every answer's numbers summed, the one being written included.
     public var total: AnswerStats {
-        var total = AnswerStats()
+        var total = earlier.total
         for answer in answers { total.add(answer) }
         if let current { total.add(current) }
         return total
@@ -120,8 +133,9 @@ public struct ChatStats: Sendable, Hashable {
     /// The mean time to first token over the answers that have one.
     public var averageTimeToFirstToken: Duration? {
         let times = (answers + [current].compactMap { $0 }).compactMap(\.timeToFirstToken)
-        guard !times.isEmpty else { return nil }
-        return times.reduce(.zero, +) / times.count
+        let count = earlier.firstTokenCount + times.count
+        guard count > 0 else { return nil }
+        return (times.reduce(earlier.firstTokenTotal, +)) / count
     }
 
     mutating func update(current stats: AnswerStats) {
@@ -132,5 +146,32 @@ public struct ChatStats: Sendable, Hashable {
     mutating func finishCurrent() {
         if let current, current.requests > 0 { answers.append(current) }
         current = nil
+    }
+
+    // MARK: Saving
+
+    private enum CodingKeys: String, CodingKey { case last, earlier }
+
+    /// The finished answers: the last whole, the earlier ones as one sum.
+    /// The answer being written is not saved.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        var earlier = self.earlier
+        for answer in answers.dropLast() {
+            earlier.count += 1
+            earlier.total.add(answer)
+            if let time = answer.timeToFirstToken {
+                earlier.firstTokenTotal += time
+                earlier.firstTokenCount += 1
+            }
+        }
+        try container.encodeIfPresent(answers.last, forKey: .last)
+        try container.encode(earlier, forKey: .earlier)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        answers = try container.decodeIfPresent(AnswerStats.self, forKey: .last).map { [$0] } ?? []
+        earlier = try container.decodeIfPresent(Earlier.self, forKey: .earlier) ?? Earlier()
     }
 }

@@ -615,19 +615,9 @@ public final class ChatRunner {
 
     /// The request's share of the context, by part, for the metrics row.
     private func reportContext(_ turns: [ChatTurn], tools: [ToolDefinition], budget: ContextBudget) {
-        let sections = usesRecord ? records[conversation.id]?.sections ?? [] : []
-        let toolText = sections.filter { $0.kind == .tools }.reduce(0) { $0 + $1.text.count }
-        let systemText = turns.first.map { ContextBudget.characters([$0]) } ?? 0
-        let summaryText = usesRecord && records[conversation.id]?.summary != nil && turns.count > 1
-            ? ContextBudget.characters([turns[1]]) : 0
-        let rest = ContextBudget.characters(turns) - systemText - summaryText
-        let usage = ContextUsage(
-            window: budget.window, trigger: budget.trigger,
-            instructions: ContextBudget.tokens(characters: max(0, systemText - toolText)),
-            tools: ContextBudget.tokens(characters: toolText + ContextBudget.characters(tools)),
-            summary: ContextBudget.tokens(characters: summaryText),
-            conversation: ContextBudget.tokens(characters: rest),
-            shortenedResults: usesRecord ? lastShortenedResults : [])
+        let usage = ContextUsage.measured(turns, tools: tools, budget: budget,
+                                          record: usesRecord ? records[conversation.id] : nil,
+                                          shortened: usesRecord ? lastShortenedResults : [])
         host?.contextChanged(usage, conversationID: conversation.id)
     }
 

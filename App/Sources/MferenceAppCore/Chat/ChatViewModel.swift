@@ -252,15 +252,21 @@ public final class ChatViewModel {
     /// A picture was attached on a model that could see it with its image
     /// understanding, which is not installed: offer the download (once).
     public private(set) var imageUnderstandingOffer: ImageUnderstandingOffer?
-    /// Each chat's numbers since it was opened in this run of the app (the
-    /// metrics row under the composer); `chatStats` is the one on screen.
+    /// Each chat's answers' numbers (the metrics row under the composer),
+    /// saved with the chat's record so a relaunch keeps them; `chatStats`
+    /// is the one on screen.
     public private(set) var statsByConversation: [UUID: ChatStats] = [:]
-    /// The numbers of the chat on screen, once it has answered in this run.
+    /// The numbers of the chat on screen, once it has answered.
     public var chatStats: ChatStats? { selectedID.flatMap { statsByConversation[$0] } }
-    /// How full each chat's context was at its last request in this run;
+    /// How full each chat's context is: estimated from its prompt when it
+    /// opens (or its model or tools change), then as its last request was.
     /// `contextUsage` is the one on screen (the metrics row's ring).
     public private(set) var contextByConversation: [UUID: ContextUsage] = [:]
-    public var contextUsage: ContextUsage? { selectedID.flatMap { contextByConversation[$0] } }
+    public var contextUsage: ContextUsage? {
+        if let selectedID { contextByConversation[selectedID] } else { newChatContext }
+    }
+    /// The context of the new chat on screen, before it is stored.
+    public private(set) var newChatContext: ContextUsage?
     /// Older messages are being summarized (mid-answer, or Summarize now).
     public private(set) var isSummarizing = false
     /// Messages sent while the answer was written, oldest first: sent in
@@ -299,6 +305,15 @@ public final class ChatViewModel {
     /// The answer being written, while one is (`ChatRunner` holds its rounds,
     /// Answer now and every way its tool use ends).
     @ObservationIgnored private var runner: ChatRunner?
+    /// What the context on screen was last estimated for: a new model list
+    /// estimates it again only if that changed.
+    @ObservationIgnored private var estimatedFor: EstimateKey?
+
+    private struct EstimateKey: Hashable {
+        var chat: UUID?
+        var model: AppModel
+        var listed: Int
+    }
 
     public init(service: any EngineServicing, store: ConversationStore,
                 tools: (any ChatToolboxProvider)? = nil,
@@ -327,6 +342,7 @@ public final class ChatViewModel {
         // and check it once the list arrives (`applyOptions`).
         model = newChatDefaults?.lastChatModel ?? defaultModel()
         filesEnabled = newChatFilesEnabled
+        estimateContext()
     }
 
     /// Loads the sidebar and follows engine status. Call once when the
@@ -399,6 +415,7 @@ public final class ChatViewModel {
         self.isPrivate = isPrivate
         title = Conversation.defaultTitle
         pendingAttachments = []
+        estimateContext()
     }
 
     public func select(_ id: UUID) {
@@ -412,6 +429,10 @@ public final class ChatViewModel {
         fallBackIfModelHidden()
         chatRecords.load(conversation)
         thinking = chatRecords[id]?.thinking
+        // Numbers saved before this run of the app.
+        if statsByConversation[id] == nil, let saved = chatRecords[id]?.stats {
+            statsByConversation[id] = saved
+        }
         webEnabled = conversation.webEnabled
         filesEnabled = files?.filesEnabled(for: id) ?? false
         isPrivate = conversation.isPrivate
@@ -420,6 +441,7 @@ public final class ChatViewModel {
         messages = ChatMessageItem.items(from: conversation.orderedMessages)
         unparkQueue(of: id)
         warmUp(model)
+        estimateContext()
     }
 
     /// Deletes a chat. If its answer is being written, or "Summarize now"
@@ -496,6 +518,7 @@ public final class ChatViewModel {
         if let conversation = selectedConversation {
             try? store.update(conversation) { $0.model = model }
         }
+        estimateContext()
     }
 
     public func selectModel(_ model: AppModel) {
@@ -509,6 +532,7 @@ public final class ChatViewModel {
             try? store.update(conversation) { $0.model = model }
         }
         warmUp(model)
+        estimateContext()
     }
 
     /// Why the Web toggle cannot turn on now (offline mode, or Apple's model,
@@ -554,6 +578,8 @@ public final class ChatViewModel {
         // A new chat started on the model picked last before the list was
         // read: if that model is gone, move to the default now, with a note.
         if selectedID == nil, !isGenerating, !isUsable(model) { fallBackForNewChat(from: model) }
+        // The model, or its listed context, changed under the chat on screen.
+        if estimatedFor != estimateKey { estimateContext() }
     }
 
     /// Installed and listed (Apple's row only while it is offered).
@@ -632,6 +658,7 @@ public final class ChatViewModel {
             try? store.update(conversation) { $0.webEnabled = enabled }
         }
         tools?.webUsageChanged(enabled: enabled)
+        estimateContext()
     }
 
     /// Whether the Files chip is shown at all (Find is wired).
@@ -649,6 +676,7 @@ public final class ChatViewModel {
         filesEnabled = enabled
         newChatDefaults?.filesInNewChats = enabled
         if let selectedID { files?.setFilesEnabled(enabled, for: selectedID) }
+        estimateContext()
     }
 
     /// Starts a new chat about one file (Find's "Ask about this").
@@ -1132,21 +1160,57 @@ public final class ChatViewModel {
     /// Settings › Tools allow; nil when none is offered. New sources are
     /// numbered after the chat's earlier ones.
     private func makeTools(for conversation: Conversation) -> ToolAnswer? {
+        makeTools(conversationID: conversation.id, webEnabled: conversation.webEnabled,
+                  filesEnabled: files?.filesEnabled(for: conversation.id) ?? false,
+                  sources: ChatRunner.chatSources(in: conversation))
+    }
+
+    /// The tools an answer would have with these chips; `conversationID`
+    /// nil is a new chat, on the permission mode it will start with.
+    private func makeTools(conversationID: UUID?, webEnabled: Bool, filesEnabled: Bool,
+                           sources: [ChatCitation]) -> ToolAnswer? {
         let registry = ToolRegistry()
         var chips: Set<ToolChip> = []
-        if let web = tools?.makeToolbox(webEnabled: conversation.webEnabled) {
+        if let web = tools?.makeToolbox(webEnabled: webEnabled) {
             chips.insert(.web)
             _ = try? registry.register(Self.plugin(web, web: true))
         }
-        let filesOn = files != nil && (files?.filesEnabled(for: conversation.id) ?? false)
+        let filesOn = files != nil && filesEnabled
         if filesOn, filesBlockedReason == nil, let fileTools = files?.makeFilesToolbox() {
             chips.insert(.files)
             _ = try? registry.register(Self.plugin(fileTools, web: false))
         }
         for plugin in plugins { _ = try? registry.register(plugin) }
-        let request = toolSettings.request(conversation: conversation.id, chips: chips,
-                                           sources: ChatRunner.chatSources(in: conversation))
+        var request = toolSettings.request(conversation: conversationID, chips: chips, sources: sources)
+        if conversationID == nil, let mode = newChatPermissionMode { request.mode = mode }
         return registry.makeAnswer(for: request)
+    }
+
+    // MARK: Context estimate
+
+    private var estimateKey: EstimateKey {
+        EstimateKey(chat: selectedID, model: model, listed: option(for: model)?.contextLength ?? 0)
+    }
+
+    /// Estimates the context the chat on screen would fill on its next
+    /// request, without a request (the metrics row's ring): when it opens,
+    /// and when its model or tools change. While its answer runs, the
+    /// answer's requests report it instead.
+    private func estimateContext() {
+        let id = selectedID
+        if let id, generatingConversationID == id || summarizingConversationID == id { return }
+        let conversation = selectedConversation
+        if id != nil, conversation == nil { return }
+        let tools = model.isEngineModel
+            ? makeTools(conversationID: id, webEnabled: webEnabled, filesEnabled: filesEnabled,
+                        sources: conversation.map(ChatRunner.chatSources(in:)) ?? [])
+            : nil
+        let usage = ChatContextEstimate.usage(
+            conversation: conversation, record: id.flatMap { chatRecords[$0] }, model: model,
+            option: option(for: model), tools: tools, memory: ChatMemoryPrompt.text(facts: store.rememberedFacts()),
+            store: store, now: now())
+        estimatedFor = estimateKey
+        if let id { contextByConversation[id] = usage } else { newChatContext = usage }
     }
 
     /// Every tool a chat can have, for Settings > Tools: Web, Files and
@@ -1229,6 +1293,7 @@ public final class ChatViewModel {
     /// back the chat's "Allow for this chat" grants; a running answer
     /// decides its next call on the new mode.
     public func setPermissionMode(_ mode: ToolPermissionMode) {
+        defer { estimateContext() }
         guard let id = selectedID else {
             newChatPermissionMode = mode
             return
@@ -1313,6 +1378,15 @@ public final class ChatViewModel {
         statsByConversation[conversationID, default: ChatStats()].update(current: stats)
     }
 
+    /// Saves the chat's numbers with its record, so a relaunch keeps them.
+    private func saveStats(of id: UUID) {
+        guard let stats = statsByConversation[id], stats.turns > 0,
+              let conversation = try? store.conversation(id: id),
+              chatRecords[id]?.stats != stats else { return }
+        chatRecords.update(id) { $0.stats = stats }
+        chatRecords.save(conversation, in: store)
+    }
+
     func summarizingChanged(_ summarizing: Bool, conversationID: UUID) {
         isSummarizing = summarizing || summarizingNow
     }
@@ -1323,6 +1397,7 @@ public final class ChatViewModel {
 
     func finishGeneration(conversationID: UUID) {
         statsByConversation[conversationID]?.finishCurrent()
+        saveStats(of: conversationID)
         flushTask?.cancel()
         flushTask = nil
         pendingContent = ""

@@ -119,6 +119,9 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     /// The chat's thinking choice for models that have a thinking switch:
     /// nil is the model's default.
     public private(set) var thinking: Bool?
+    /// The chat's answers' numbers for the metrics row, kept across a
+    /// relaunch (`ChatViewModel` writes them when an answer ends).
+    public internal(set) var stats: ChatStats?
 
     struct Sent: Sendable, Hashable {
         var turns: [ChatTurn]
@@ -130,7 +133,8 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     // MARK: Saving
 
     private enum CodingKeys: String, CodingKey {
-        case events, sections, notes, knownMemory, knownDate, requestCount, summary, reminders, toolResults, thinking
+        case events, sections, notes, knownMemory, knownDate, requestCount, summary, reminders, toolResults, thinking,
+             stats
     }
 
     /// The last request and a pending reason are not saved: after a
@@ -147,6 +151,8 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         reminders = try container.decodeIfPresent([Int: Int].self, forKey: .reminders) ?? [:]
         toolResults = try container.decodeIfPresent([Int: ToolResultMark].self, forKey: .toolResults) ?? [:]
         thinking = try container.decodeIfPresent(Bool.self, forKey: .thinking)
+        // Saved numbers that no longer read are dropped, not the record.
+        stats = try? container.decodeIfPresent(ChatStats.self, forKey: .stats)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -161,6 +167,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         if !reminders.isEmpty { try container.encode(reminders, forKey: .reminders) }
         if !toolResults.isEmpty { try container.encode(toolResults, forKey: .toolResults) }
         try container.encodeIfPresent(thinking, forKey: .thinking)
+        try container.encodeIfPresent(stats, forKey: .stats)
     }
 
     /// The record saved as JSON, or nil if it cannot be.
