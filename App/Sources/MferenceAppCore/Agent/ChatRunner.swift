@@ -33,6 +33,9 @@ protocol ChatRunnerHost: AnyObject {
     func answerEnded(toolsEnded: Bool, conversationID: UUID)
     /// Older messages are being summarized (or that ended).
     func summarizingChanged(_ summarizing: Bool, conversationID: UUID)
+    /// A summary request beside any answer ("Summarize now") finished: its
+    /// numbers, which no answer's metrics row carries (Settings › Usage).
+    func summaryRequestFinished(_ stats: AnswerStats, model: AppModel, conversationID: UUID)
     /// How full the context was at the request just built.
     func contextChanged(_ usage: ContextUsage, conversationID: UUID)
     /// Queued messages the person moved into the running answer (Steer),
@@ -42,6 +45,10 @@ protocol ChatRunnerHost: AnyObject {
     /// stopped and have finished since (`ToolPipeline.lateNote(for:)`),
     /// handed over once, for the model before its next request.
     func takeLateNotes(conversationID: UUID) -> [String]
+}
+
+extension ChatRunnerHost {
+    func summaryRequestFinished(_ stats: AnswerStats, model: AppModel, conversationID: UUID) {}
 }
 
 /// Writes one answer: the rounds of model requests and tool calls, Answer
@@ -780,6 +787,10 @@ public final class ChatRunner {
             // Nothing of it shows: no first token for the person.
             stats.add(summary, elapsed: clock.now - started, firstToken: nil)
             host?.answerStatsChanged(stats, conversationID: conversation.id)
+        } else {
+            var own = AnswerStats()
+            own.add(summary, elapsed: clock.now - started, firstToken: nil)
+            host?.summaryRequestFinished(own, model: model, conversationID: conversation.id)
         }
         return summary
     }

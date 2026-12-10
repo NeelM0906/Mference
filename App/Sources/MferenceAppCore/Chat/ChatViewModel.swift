@@ -195,6 +195,11 @@ public final class ChatViewModel {
     public static let searchBeforeCitingNote = ChatRunner.searchBeforeCitingNote
     public static let toolNoLongerAvailableNote = ChatRunner.toolNoLongerAvailableNote
     @ObservationIgnored public var now: @MainActor () -> Date = { .now }
+    /// Settings › Usage: one numbers-only row per finished answer and
+    /// summary, private chats included; nil records nothing.
+    @ObservationIgnored public var usage: UsageLog?
+    /// The model the running answer was asked of, for its usage row.
+    @ObservationIgnored private var answeringModel: AppModel?
 
     // MARK: State
 
@@ -1135,6 +1140,7 @@ public final class ChatViewModel {
         let steps = carried?.steps ?? steps
         let citations = carried?.citations ?? citations
         let model = conversation.model
+        answeringModel = model
         // Apple's model answers without tools (web needs Quick or Deep).
         let tools = model.isEngineModel ? makeTools(for: conversation) : nil
         runningTools = tools
@@ -1401,7 +1407,18 @@ public final class ChatViewModel {
         contextByConversation[conversationID] = usage
     }
 
+    func summaryRequestFinished(_ stats: AnswerStats, model: AppModel, conversationID: UUID) {
+        if let row = UsageRecord(answer: stats, model: model, chat: conversationID, kind: .summary, at: now()) {
+            usage?.append(row)
+        }
+    }
+
     func finishGeneration(conversationID: UUID) {
+        if let answer = statsByConversation[conversationID]?.current, let model = answeringModel,
+           let row = UsageRecord(answer: answer, model: model, chat: conversationID, kind: .answer, at: now()) {
+            usage?.append(row)
+        }
+        answeringModel = nil
         statsByConversation[conversationID]?.finishCurrent()
         saveStats(of: conversationID)
         flushTask?.cancel()

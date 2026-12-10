@@ -34,12 +34,12 @@ import Testing
 
     @Test func paneTitlesFollowTheMockup() {
         #expect(SettingsView.Pane.allCases.map(\.title)
-                == ["Models", "Chat", "Tools", "Find", "Memory", "Privacy", "Connections", "Speech", "Shortcuts", "Updates", "iPhone"])
+                == ["Models", "Chat", "Tools", "Usage", "Find", "Memory", "Privacy", "Connections", "Speech", "Shortcuts", "Updates", "iPhone"])
     }
 
     @Test func toolsStaysHiddenUntilThePipelineIsWired() {
         #expect(SettingsView().visiblePanes
-            == [.models, .chat, .find, .memory, .privacy, .connections, .speech, .shortcuts, .updates, .iPhone])
+            == [.models, .chat, .usage, .find, .memory, .privacy, .connections, .speech, .shortcuts, .updates, .iPhone])
         #expect(SettingsView(tools: HarnessPreviewTools()).visiblePanes == SettingsView.Pane.allCases)
         // Opened at a hidden pane, Settings starts at the top.
         #expect(SettingsView(pane: .tools).initialPane == .models)

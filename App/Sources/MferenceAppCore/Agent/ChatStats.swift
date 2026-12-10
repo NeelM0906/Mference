@@ -13,6 +13,9 @@ public struct AnswerStats: Sendable, Hashable, Codable {
     /// Prompt tokens the engine reused from its cached prefix; nil while no
     /// request reported it (Apple's model, the native backend).
     public var cachedPromptTokens: Int?
+    /// Completion tokens spent thinking, when the engine reported it
+    /// (Settings › Usage's Thinking).
+    public var reasoningTokens: Int?
     /// Engine-measured prompt reading and writing time, summed over the
     /// requests that reported it.
     public var prefillSeconds: Double?
@@ -61,6 +64,7 @@ public struct AnswerStats: Sendable, Hashable, Codable {
         prefillSeconds = Self.sum(prefillSeconds, summary.prefillSeconds)
         decodeSeconds = Self.sum(decodeSeconds, summary.decodeSeconds)
         cachedPromptTokens = Self.sum(cachedPromptTokens, summary.cachedPromptTokens)
+        reasoningTokens = Self.sum(reasoningTokens, summary.reasoningTokens)
         draftTokensProposed = Self.sum(draftTokensProposed, summary.draftTokensProposed)
         draftTokensAccepted = Self.sum(draftTokensAccepted, summary.draftTokensAccepted)
         modelTime += elapsed
@@ -74,6 +78,7 @@ public struct AnswerStats: Sendable, Hashable, Codable {
         promptTokens += other.promptTokens
         completionTokens += other.completionTokens
         cachedPromptTokens = Self.sum(cachedPromptTokens, other.cachedPromptTokens)
+        reasoningTokens = Self.sum(reasoningTokens, other.reasoningTokens)
         prefillSeconds = Self.sum(prefillSeconds, other.prefillSeconds)
         decodeSeconds = Self.sum(decodeSeconds, other.decodeSeconds)
         draftTokensProposed = Self.sum(draftTokensProposed, other.draftTokensProposed)

@@ -271,3 +271,16 @@ chat) and each tool's Off, Ask or Allow, saved in the same store as
 `ToolSettings` over an `InMemorySettingsStore`. `PermissionBroker` is
 unchanged and stays about macOS privacy permissions: a tool that needs one
 asks the broker for it when it runs, apart from the tool's own approval.
+
+## Usage counts outside the SwiftData store (2026-12-10)
+
+Settings › Usage reads `UsageLog`. It is an append-only file of
+numbers-only rows, kept as JSON lines in
+`Application Support/Mference/Usage.jsonl`. A row is the date, the model's
+engine id, the chat id, the kind (answer or summary) and token counts and
+timings. It never holds message text. The file is not part of the SwiftData
+schema, so it needs no migration. Rows older than 90 days fold into one
+total per day, model and kind at launch. `ChatViewModel` appends one row per
+finished answer, and `ChatRunnerHost.summaryRequestFinished` adds one for
+each Summarize now. `AnswerStats.reasoningTokens` carries the thinking
+count. `AppRuntime` owns the log, and tests and previews pass none.

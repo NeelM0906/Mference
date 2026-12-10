@@ -8,7 +8,7 @@ import SwiftUI
 /// payments, other mail providers, iPhone) are shown as "Later".
 public struct SettingsView: View {
     public enum Pane: String, CaseIterable, Identifiable, Hashable, Comparable, Sendable {
-        case models, chat, tools, find, memory, privacy, connections, speech, shortcuts, updates, iPhone
+        case models, chat, tools, usage, find, memory, privacy, connections, speech, shortcuts, updates, iPhone
 
         public var id: String { rawValue }
 
@@ -22,6 +22,7 @@ public struct SettingsView: View {
             case .models: "Models"
             case .chat: "Chat"
             case .tools: "Tools"
+            case .usage: UsageSettingsSection.title
             case .find: "Find"
             case .memory: "Memory"
             case .privacy: "Privacy"
@@ -56,6 +57,8 @@ public struct SettingsView: View {
     /// The pane Settings opened at: a static render (snapshot) starts there.
     let initialPane: Pane
     @Environment(FindService.self) private var find: FindService?
+    /// Settings › Usage's counts; nil shows its empty state.
+    @Environment(UsageLog.self) private var usage: UsageLog?
 
     /// A nil input shows that section's honest "not available yet" state.
     public init(library: (any ModelLibraryModel)? = nil, memory: (any MemoryListModel)? = nil,
@@ -235,6 +238,7 @@ public struct SettingsView: View {
             if tools != nil, first <= .tools {
                 section("Tools", ToolsSettingsSection.subtitle) { ToolsSettingsSection(tools: tools) }.id(Pane.tools)
             }
+            if first <= .usage { UsageSettingsSection(usage: usage).id(Pane.usage) }
             if first <= .find { FindSettingsSection(find: find).id(Pane.find) }
             if first <= .memory { memorySection.id(Pane.memory) }
             if first <= .privacy { privacySection.id(Pane.privacy) }
