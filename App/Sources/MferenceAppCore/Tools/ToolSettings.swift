@@ -16,10 +16,16 @@ public final class ToolSettings {
     }
 
     @ObservationIgnored private let store: any SettingsStore
+    /// Told after the default mode or a tool's choice changes, so a running
+    /// answer decides its next call on the new values.
+    @ObservationIgnored private var changeHandlers: [@MainActor () -> Void] = []
 
     /// The mode new chats start in.
     public var defaultMode: ToolPermissionMode {
-        didSet { store.set(defaultMode.rawValue, forKey: Key.defaultPermissionMode) }
+        didSet {
+            store.set(defaultMode.rawValue, forKey: Key.defaultPermissionMode)
+            changed()
+        }
     }
 
     /// The person's per-tool choices; a tool missing here uses its default.
@@ -40,6 +46,17 @@ public final class ToolSettings {
     public func setSetting(_ setting: ToolSetting?, for tool: String) {
         toolSettings[tool] = setting
         store.set(Self.encode(toolSettings), forKey: Key.toolSettings)
+        changed()
+    }
+
+    /// Calls `handler` after every change to the default mode or a tool's
+    /// choice (Settings › Tools).
+    public func onChange(_ handler: @escaping @MainActor () -> Void) {
+        changeHandlers.append(handler)
+    }
+
+    private func changed() {
+        for handler in changeHandlers { handler() }
     }
 
     /// A chat's mode: its own, or the default for new chats.

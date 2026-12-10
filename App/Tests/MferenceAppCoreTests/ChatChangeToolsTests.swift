@@ -143,6 +143,30 @@ import Testing
         #expect(apple.mail.composer.isOpen && apple.mail.composer.sendState == .idle)
     }
 
+    /// A tool switched Off in Settings › Tools while an answer runs is off
+    /// for that answer's later calls too, also in Allow changes.
+    @Test func aToolSwitchedOffInSettingsIsOffForTheRunningAnswer() async throws {
+        let services = AppServices.preview()
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [toolCall("create_note", ["title": "Groceries", "text": "Eggs"], id: "c1")],
+                  delay: .milliseconds(400)),
+            .init(content: "Done."),
+        ])
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: services.modelContainer),
+                                 toolApprovals: services.toolApprovals, toolSettings: services.toolSettings,
+                                 plugins: services.changeTools)
+        chat.setPermissionMode(.allowChanges)
+        chat.draft = "Note groceries"
+        chat.send()
+        // The answer has started (its tools are decided) before the switch.
+        try await ChatPipelineTests.waitUntil { service.requests.count == 1 }
+        services.toolSettings.setSetting(.off, for: "create_note")
+        await chat.waitUntilIdle()
+
+        #expect(chat.toolApprovals.pending.isEmpty)
+        #expect(try services.notes.notes(in: .all).isEmpty, "the note was created after its tool was switched Off")
+    }
+
     // MARK: Each result's mark (the row's "Draft ready" / "Open in Mail")
 
     /// A call that worked is done; one that ran and failed is failed; one

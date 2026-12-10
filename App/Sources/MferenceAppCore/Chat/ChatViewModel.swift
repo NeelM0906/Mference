@@ -349,6 +349,15 @@ public final class ChatViewModel {
         model = newChatDefaults?.lastChatModel ?? defaultModel()
         filesEnabled = newChatFilesEnabled
         estimateContext()
+        // Settings › Tools changes reach a running answer's next call.
+        self.toolSettings.onChange { [weak self] in self?.applyToolSettingsToRunningAnswer() }
+    }
+
+    /// The running answer decides its next call on the chat's current mode
+    /// and the current per-tool choices.
+    private func applyToolSettingsToRunningAnswer() {
+        guard let id = generatingConversationID, let runningTools else { return }
+        runningTools.updatePermissions(mode: toolSettings.mode(for: id), settings: toolSettings.toolSettings)
     }
 
     /// Loads the sidebar and follows engine status. Call once when the
