@@ -1164,16 +1164,20 @@ public final class ChatViewModel {
     private func makeTools(for conversation: Conversation) -> ToolAnswer? {
         makeTools(conversationID: conversation.id, webEnabled: conversation.webEnabled,
                   filesEnabled: files?.filesEnabled(for: conversation.id) ?? false,
-                  sources: ChatRunner.chatSources(in: conversation))
+                  sources: ChatRunner.chatSources(in: conversation),
+                  personWrote: conversation.orderedMessages.filter { $0.role == .user }.map(\.content))
     }
 
     /// The tools an answer would have with these chips; `conversationID`
     /// nil is a new chat, on the permission mode it will start with.
+    /// `personWrote` is the person's messages: Web may open a link written
+    /// there.
     private func makeTools(conversationID: UUID?, webEnabled: Bool, filesEnabled: Bool,
-                           sources: [ChatCitation]) -> ToolAnswer? {
+                           sources: [ChatCitation], personWrote: [String] = []) -> ToolAnswer? {
         let registry = ToolRegistry()
         var chips: Set<ToolChip> = []
         if let web = tools?.makeToolbox(webEnabled: webEnabled) {
+            web.allowPages(writtenBy: personWrote)
             chips.insert(.web)
             _ = try? registry.register(Self.plugin(web, web: true))
         }

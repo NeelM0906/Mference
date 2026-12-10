@@ -187,6 +187,39 @@ public final class WebToolbox: ChatToolbox {
 
     public var definitions: [ToolDefinition] { spec.tools }
 
+    /// A link the person wrote in this chat opens with `open_page` like a
+    /// search result. Only web pages pass (`WebAllowlist.key`), and every
+    /// fetch still checks the host's addresses and the size and redirect
+    /// limits. A link written without its scheme ("github.com/x") may be
+    /// opened over https as well as http.
+    public func allowPages(writtenBy texts: [String]) {
+        for url in Self.links(in: texts) { http.allowlist.allowPage(url) }
+    }
+
+    static func links(in texts: [String]) -> [URL] {
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+            return []
+        }
+        var urls: [URL] = []
+        for text in texts {
+            let range = NSRange(text.startIndex..., in: text)
+            for match in detector.matches(in: text, range: range) {
+                guard let detected = match.url, let written = Range(match.range, in: text),
+                      var components = URLComponents(url: detected, resolvingAgainstBaseURL: false) else { continue }
+                // "…/Mference?" ends a question, not an empty query.
+                if components.query?.isEmpty == true { components.query = nil }
+                guard let url = components.url else { continue }
+                urls.append(url)
+                let hasScheme = text[written].range(of: "://") != nil
+                if !hasScheme, url.scheme?.lowercased() == "http" {
+                    components.scheme = "https"
+                    if let secure = components.url { urls.append(secure) }
+                }
+            }
+        }
+        return urls
+    }
+
     public func run(_ call: ToolCall) async -> ToolOutcome {
         await run(call, progress: { _ in })
     }
