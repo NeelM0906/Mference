@@ -42,8 +42,11 @@ import Testing
         let apple = try #require(services.apple)
         let plugins = services.changeTools
         #expect(plugins.map(\.id) == ["calendar", "notes", "mail"])
-        #expect(plugins.flatMap(\.tools).map(\.name) == Self.names)
-        #expect(plugins.flatMap(\.tools).allSatisfy { $0.effect == .changes })
+        // Calendar also finds, edits and deletes events (deleting always asks).
+        #expect(plugins.flatMap(\.tools).map(\.name) == ["find_events", "create_event", "edit_event", "delete_event",
+                                                          "add_reminder", "create_note", "draft_mail"])
+        #expect(plugins.flatMap(\.tools).map(\.effect)
+            == [.reads, .changes, .changes, .deletes, .changes, .changes, .changes])
         // The same models the Calendar, Notes and Mail screens show.
         let calendar = try #require(plugins[0] as? CalendarChangePlugin).calendar
         let notes = try #require(plugins[1] as? NoteChangePlugin).notes
