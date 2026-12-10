@@ -20,13 +20,13 @@
     },
     {
       "name": "open_page",
-      "description": "Read the main text of one more page from the search results, as untrusted web content. Use the exact URL of a result that was not already read.",
+      "description": "Read the main text of one more page, as untrusted web content: a search result that was not already read, or a link the person wrote in this chat. Use its exact URL.",
       "parameters": {
         "type": "object",
         "properties": {
           "url": {
             "type": "string",
-            "description": "The URL of a search result to read."
+            "description": "The URL of a search result, or a link the person wrote in this chat."
           }
         },
         "required": [
