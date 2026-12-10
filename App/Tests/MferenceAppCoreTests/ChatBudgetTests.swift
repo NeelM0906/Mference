@@ -504,6 +504,26 @@ import Testing
         #expect(guardrail.repeatChain == 0)
     }
 
+    /// A tool with no steps or sources (a calendar lookup, a change) that
+    /// returns something new is progress; the same result again, or a
+    /// failure, is not.
+    @Test func aNewPlainResultIsProgress() {
+        var guardrail = ToolRoundGuard()
+        for week in 1...(ToolRoundGuard.maxIdleRounds + 2) {
+            guardrail.record(ToolOutcome(content: "Events in week \(week):\n- \u{201C}Standup\u{201D}"))
+            guardrail.endRound()
+        }
+        #expect(!guardrail.shouldEndToolUse)
+        #expect(guardrail.idleRounds == 0)
+        for _ in 1...ToolRoundGuard.maxIdleRounds {
+            guardrail.record(ToolOutcome(content: "Events in week 1:\n- \u{201C}Standup\u{201D}"))
+            guardrail.record(ToolOutcome(content: "Calendar is not allowed.",
+                                         steps: [ChatStep(kind: .failed, detail: "Calendar is not allowed.")]))
+            guardrail.endRound()
+        }
+        #expect(guardrail.shouldEndToolUse)
+    }
+
     // MARK: Bad arguments
 
     @Test func badArgumentsComeBackAsAResultTheModelCanFix() async throws {

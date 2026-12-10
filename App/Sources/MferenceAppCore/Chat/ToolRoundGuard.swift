@@ -5,7 +5,7 @@ import Foundation
 /// round brings something new, and the person can end it with Answer now or
 /// Stop. Tool use ends here only for a runaway: the same call made again
 /// and again past the last reminder, or several rounds in a row that found
-/// nothing it did not have.
+/// nothing it did not have (no new source, page, file search or result).
 ///
 /// The repeat guard (spec 3.1) follows the chain of identical calls in a
 /// row (same tool, same arguments in any key order): at 3, 5 and 8 the
@@ -30,6 +30,9 @@ struct ToolRoundGuard {
     private var sources: Set<URL> = []
     private var pages: Set<URL> = []
     private var fileSearches: Set<String> = []
+    /// Results of tools with no steps or sources (calendar lookups,
+    /// changes): a result not seen before in this answer is progress.
+    private var plainResults: Set<String> = []
     private(set) var idleRounds = 0
     private var roundBroughtSomethingNew = false
 
@@ -64,8 +67,12 @@ struct ToolRoundGuard {
     }
 
     /// Notes what a call's result brought: a source or page not seen before
-    /// in this answer, or files found for a new search.
+    /// in this answer, files found for a new search, or a new result from a
+    /// tool that reports no steps or sources (a failure has a step).
     mutating func record(_ outcome: ToolOutcome) {
+        if outcome.steps.isEmpty, outcome.citations.isEmpty, plainResults.insert(outcome.content).inserted {
+            roundBroughtSomethingNew = true
+        }
         for citation in outcome.citations where sources.insert(citation.url).inserted {
             roundBroughtSomethingNew = true
         }
