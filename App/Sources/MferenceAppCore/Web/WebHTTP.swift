@@ -98,7 +98,8 @@ public enum WebError: Error, Sendable, Hashable {
     /// A sentence for the tool message (the model reads it) and the steps.
     public var message: String {
         switch self {
-        case .notAllowed(let url): "Not opened: \(url.host() ?? url.absoluteString) was not in the search results."
+        case .notAllowed(let url): "Not opened: \(url.host() ?? url.absoluteString) was not in the search results "
+            + "or in the person's messages."
         case .badStatus(let code): "The page answered with HTTP \(code)."
         case .tooLarge: "The page is too large to read."
         case .unsupportedContent: "The page is not a web page (a file or other content type)."

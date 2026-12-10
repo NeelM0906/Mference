@@ -38,9 +38,15 @@ public protocol ChatToolbox: Sendable {
     /// it has so far ("Answer now"). The default reports
     /// nothing and forwards to `run(_:)`.
     func run(_ call: ToolCall, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome
+    /// The person's messages in this chat, before the answer's first call:
+    /// Web opens a link written there like a search result. The default
+    /// does nothing.
+    func allowPages(writtenBy texts: [String])
 }
 
 extension ChatToolbox {
+    public func allowPages(writtenBy texts: [String]) {}
+
     public func run(_ call: ToolCall, progress: @escaping @Sendable (ToolProgress) -> Void) async -> ToolOutcome {
         await run(call)
     }
