@@ -174,14 +174,18 @@ struct JumpToLatestButton: View {
 struct EmptyChat: View {
     let model: ChatViewModel
 
+    static func subtitle(_ model: ChatViewModel) -> String {
+        model.webEnabled
+            ? "\(model.model.shortName) answers on this Mac. Web search is on for this chat."
+            : "\(model.model.shortName) answers on this Mac. Nothing you type leaves it."
+    }
+
     var body: some View {
         VStack(spacing: MFSpacing.s) {
             Text("What can I help with?")
                 .font(MFFont.title)
                 .foregroundStyle(MFColor.ink)
-            Text(model.webEnabled
-                 ? "\(model.model.shortName) answers on this Mac. Web search is on for this chat."
-                 : "\(model.model.shortName) answers on this Mac. Nothing you type leaves it.")
+            Text(Self.subtitle(model))
                 .font(MFFont.callout)
                 .foregroundStyle(MFColor.secondary)
         }
@@ -234,6 +238,7 @@ struct MessageView: View {
     var onAnswerFromGathered: (() -> Void)? = nil
     /// Set only on a cut-off answer that "Answer without thinking" can replace.
     var onAnswerNow: (() -> Void)? = nil
+    @State private var hovering = false
 
     var body: some View {
         switch message.role {
@@ -313,6 +318,7 @@ struct MessageView: View {
             }
             footer
         }
+        .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
     }
 
@@ -328,22 +334,25 @@ struct MessageView: View {
                         .font(MFFont.caption)
                         .foregroundStyle(MFColor.preview)
                 }
-                if !message.content.isEmpty {
-                    QuietButton(title: "Copy", systemImage: "doc.on.doc") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(message.content, forType: .string)
+                HStack(spacing: MFSpacing.xxs) {
+                    if !message.content.isEmpty {
+                        AnswerActionButton(title: "Copy", systemImage: "doc.on.doc", confirms: true) {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(message.content, forType: .string)
+                        }
+                    }
+                    if isLastAnswer {
+                        AnswerActionButton(title: "Regenerate", systemImage: "arrow.clockwise", action: onRegenerate)
+                            .keyboardShortcut("r", modifiers: .command)
                     }
                 }
-                if isLastAnswer {
-                    QuietButton(title: "Regenerate", systemImage: "arrow.clockwise", action: onRegenerate)
-                        .keyboardShortcut("r", modifiers: .command)
-                }
+                .opacity(AnswerActionsRow.showsActions(isLastAnswer: isLastAnswer, hovering: hovering) ? 1 : 0)
             }
             if let model = message.model {
                 Text("\(model.shortName) · on this Mac")
                     .font(MFFont.caption)
                     .foregroundStyle(MFColor.tertiary)
-                    .padding(.leading, MFSpacing.xs)
+                    .padding(.leading, MFSpacing.xxs)
             }
         }
     }
@@ -403,26 +412,6 @@ struct ThinkingCutoffNotice: View {
 }
 
 /// An outlined capsule button under an answer.
-struct QuietButton: View {
-    let title: String
-    let systemImage: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(MFFont.calloutEmphasis)
-                .foregroundStyle(MFColor.ink)
-                .padding(.horizontal, MFSpacing.m)
-                .frame(height: ChatMetrics.controlHeight)
-                .background(MFColor.surface, in: Capsule())
-                .overlay(Capsule().strokeBorder(MFColor.hairlineStrong))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 /// The app's own line in an answer whose searches were all refused: shown
 /// whatever the model wrote.
 struct WebNoticeLine: View {

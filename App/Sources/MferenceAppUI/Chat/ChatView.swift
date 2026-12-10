@@ -99,9 +99,13 @@ struct ChatDetail: View {
                     .fill(MFColor.hairlineFaint)
                     .frame(height: ChatMetrics.hairlineWidth)
                     .accessibilityHidden(true)
-                MessageList(model: model, stepsExpanded: presentation.stepsExpanded, harness: harness)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .environment(\.openToolTarget, actions.openToolTarget.map(OpenToolTargetAction.init(handler:)))
+                // From the first message the list fills this place.
+                if !centered {
+                    MessageList(model: model, stepsExpanded: presentation.stepsExpanded, harness: harness)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .environment(\.openToolTarget,
+                                     actions.openToolTarget.map(OpenToolTargetAction.init(handler:)))
+                }
             }
             .overlay {
                 if menu != nil {
@@ -111,6 +115,15 @@ struct ChatDetail: View {
                         .onTapGesture { menu = nil }
                         .accessibilityHidden(true)
                 }
+            }
+            if centered {
+                // A new chat: the greeting and the composer in the middle,
+                // between two equal spaces.
+                Spacer(minLength: 0)
+                ChatGreetingView(model: model)
+                    .frame(maxWidth: ChatMetrics.columnWidth)
+                    .padding(.horizontal, MFSpacing.xl)
+                    .padding(.bottom, MFSpacing.xl)
             }
             VStack(alignment: .leading, spacing: MFSpacing.m) {
                 if model.historyTrimmed {
@@ -131,8 +144,13 @@ struct ChatDetail: View {
             .padding(.horizontal, MFSpacing.xl)
             .padding(.bottom, MFSpacing.l)
             .zIndex(1)
+            if centered {
+                Spacer(minLength: 0)
+            }
         }
     }
+
+    private var centered: Bool { ChatEmptyLayout.isCentered(model) }
 
     private var titleBar: some View {
         HStack(spacing: MFSpacing.s) {
