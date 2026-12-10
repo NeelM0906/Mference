@@ -97,19 +97,39 @@ public actor InMemoryCalendarService: CalendarServicing {
         return event
     }
 
-    public func update(_ reference: EventReference, title: String, start: Date, end: Date) async throws -> CalendarEvent {
+    public func event(_ reference: EventReference) async throws -> CalendarEvent {
+        guard calendarState == .granted else { throw CalendarServiceError.noAccess(calendarState) }
+        guard let event = storedEvents.first(where: { $0.reference == reference }) else {
+            throw CalendarServiceError.eventNotFound
+        }
+        return event
+    }
+
+    public func update(_ reference: EventReference, _ change: EventChange, span: EventSpan) async throws -> CalendarEvent {
         guard let index = storedEvents.firstIndex(where: { $0.reference == reference }) else {
             throw CalendarServiceError.eventNotFound
         }
-        storedEvents[index].title = title
-        storedEvents[index].start = start
-        storedEvents[index].end = end
+        let occurrence = storedEvents[index]
+        let startShift = change.start.map { $0.timeIntervalSince(occurrence.start) } ?? 0
+        let endShift = change.end.map { $0.timeIntervalSince(occurrence.end) } ?? 0
+        let series = span == .wholeSeries && reference.occurrenceDate != nil
+        for i in storedEvents.indices
+        where series ? storedEvents[i].eventID == reference.eventID : i == index {
+            if let title = change.title { storedEvents[i].title = title }
+            if let location = change.location { storedEvents[i].location = location.isEmpty ? nil : location }
+            storedEvents[i].start = storedEvents[i].start.addingTimeInterval(startShift)
+            storedEvents[i].end = storedEvents[i].end.addingTimeInterval(endShift)
+        }
         return storedEvents[index]
     }
 
-    public func remove(_ reference: EventReference) async throws {
+    public func remove(_ reference: EventReference, span: EventSpan) async throws {
         guard storedEvents.contains(where: { $0.reference == reference }) else { throw CalendarServiceError.eventNotFound }
-        storedEvents.removeAll { $0.reference == reference }
+        if span == .wholeSeries, reference.occurrenceDate != nil {
+            storedEvents.removeAll { $0.eventID == reference.eventID }
+        } else {
+            storedEvents.removeAll { $0.reference == reference }
+        }
     }
 
     public func syncReminders(_ todos: [TodoItem], to listID: String?) async throws -> [UUID: ReminderSyncOutcome] {

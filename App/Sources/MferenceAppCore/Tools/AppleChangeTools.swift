@@ -1,10 +1,12 @@
 import Foundation
 
-/// The chat's change tools on this Mac (harness D1): an event in Calendar, a
-/// reminder in To-dos, a note, and a mail draft. Every one is a `.changes`
-/// tool, so the pipeline decides it: Read only refuses it, Ask first asks
-/// the person, Allow changes runs it. Nothing here sends anything: a mail
-/// is left as a draft in Mail's compose card for the person to send.
+/// The chat's tools for this Mac's own apps (harness D1): events in
+/// Calendar (find, add, edit, delete), a reminder in To-dos, a note, and a
+/// mail draft. The pipeline decides each by its effect: finding events
+/// reads; adds and edits are `.changes` (Read only refuses them, Ask first
+/// asks, Allow changes runs them); deleting an event asks in every mode
+/// that allows it. Nothing here sends anything: a mail is left as a draft
+/// in Mail's compose card for the person to send.
 public enum AppleChangeTools {
     /// The plugins for the surfaces this app has (nil: not offered).
     public static func plugins(calendar: CalendarWeekModel?, notes: NoteStore?,
@@ -27,6 +29,31 @@ public enum AppleChangeTools {
     static func schema(_ properties: [String: ToolJSON], required: [String]) -> ToolJSON {
         .object(["type": .string("object"), "properties": .object(properties),
                  "required": .array(required.map(ToolJSON.string))])
+    }
+
+    static func flag(_ description: String) -> ToolJSON {
+        .object(["type": .string("boolean"), "description": .string(description)])
+    }
+
+    /// A true boolean argument (false when missing).
+    static func flag(_ call: ToolCall, _ key: String) -> Bool {
+        guard case .object(let object) = call.arguments, case .bool(let value)? = object[key] else { return false }
+        return value
+    }
+
+    /// A string argument as given, empty included (nil when missing).
+    static func rawString(_ call: ToolCall, _ key: String) -> String? {
+        guard case .object(let object) = call.arguments, case .string(let value)? = object[key] else { return nil }
+        return value
+    }
+
+    /// "15:45".
+    static func clock(_ date: Date, timeZone: TimeZone = .current) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_GB_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
     }
 
     static func property(_ description: String, format: String? = nil) -> ToolJSON {
@@ -103,10 +130,10 @@ public enum AppleChangeTools {
 
 // MARK: - Calendar and To-dos
 
-/// Adds an event to Calendar and a reminder to To-dos, through the model the
-/// Calendar screen uses: Calendar access is asked through the broker the
-/// first time, and a to-do goes to Reminders when the person turned
-/// Reminders sync on.
+/// Calendar and To-dos through the model the Calendar screen uses: finds,
+/// adds, edits and deletes events, and adds to-dos. Calendar access is read
+/// afresh for each call and asked through the broker while undecided; a
+/// to-do goes to Reminders when the person turned Reminders sync on.
 public struct CalendarChangePlugin: ToolPlugin {
     public let calendar: CalendarWeekModel
 
@@ -117,6 +144,19 @@ public struct CalendarChangePlugin: ToolPlugin {
     public var id: String { "calendar" }
     public var title: String { "Calendar" }
     public var symbol: String { "calendar" }
+
+    public static let findEvents = ToolSpec(
+        definition: ToolDefinition(
+            name: "find_events",
+            description: "List the events in the person's Apple Calendar on some days, with the id edit_event "
+                + "and delete_event take. Optionally only those whose title or place contains some text.",
+            parameters: AppleChangeTools.schema([
+                "from": AppleChangeTools.property("The first day, YYYY-MM-DD.", format: "date"),
+                "to": AppleChangeTools.property("The last day, YYYY-MM-DD; the same as from if left out.",
+                                                format: "date"),
+                "text": AppleChangeTools.property("Only events whose title or place contains this."),
+            ], required: ["from"])),
+        effect: .reads, title: "Find events", note: "Calendar")
 
     public static let createEvent = ToolSpec(
         definition: ToolDefinition(
@@ -132,6 +172,39 @@ public struct CalendarChangePlugin: ToolPlugin {
             ], required: ["title", "start"])),
         effect: .changes, title: "Add an event", note: "Calendar")
 
+    public static let editEvent = ToolSpec(
+        definition: ToolDefinition(
+            name: "edit_event",
+            description: "Change an event's title, time or place in the person's Apple Calendar. Find it first "
+                + "with find_events. For a repeating event only that occurrence changes, unless the person "
+                + "clearly asked for every occurrence (whole_series). The person may be asked to allow it first.",
+            parameters: AppleChangeTools.schema([
+                "id": AppleChangeTools.property("The event's id, as find_events gave it."),
+                "current_title": AppleChangeTools.property("The event's title now, as find_events gave it."),
+                "title": AppleChangeTools.property("A new title; leave out to keep it."),
+                "start": AppleChangeTools.property("A new start, local time YYYY-MM-DDTHH:MM; the event keeps its "
+                                                   + "length unless end is given too.", format: "date-time"),
+                "end": AppleChangeTools.property("A new end, local time YYYY-MM-DDTHH:MM.", format: "date-time"),
+                "location": AppleChangeTools.property("A new place; an empty text removes it."),
+                "whole_series": AppleChangeTools.flag("true only when the person clearly asked to change every "
+                                                      + "occurrence of a repeating event."),
+            ], required: ["id", "current_title"])),
+        effect: .changes, title: "Edit an event", note: "Calendar")
+
+    public static let deleteEvent = ToolSpec(
+        definition: ToolDefinition(
+            name: "delete_event",
+            description: "Delete an event from the person's Apple Calendar. Find it first with find_events. The "
+                + "person is always asked first. For a repeating event only that occurrence is deleted, unless "
+                + "the person clearly asked for the whole series (whole_series).",
+            parameters: AppleChangeTools.schema([
+                "id": AppleChangeTools.property("The event's id, as find_events gave it."),
+                "current_title": AppleChangeTools.property("The event's title now, as find_events gave it."),
+                "whole_series": AppleChangeTools.flag("true only when the person clearly asked to delete every "
+                                                      + "occurrence of a repeating event."),
+            ], required: ["id", "current_title"])),
+        effect: .deletes, title: "Delete an event", note: "Calendar, asks every time")
+
     public static let addReminder = ToolSpec(
         definition: ToolDefinition(
             name: "add_reminder",
@@ -144,13 +217,18 @@ public struct CalendarChangePlugin: ToolPlugin {
             ], required: ["title"])),
         effect: .changes, title: "Add a reminder", note: "To-dos and Reminders")
 
-    public var tools: [ToolSpec] { [Self.createEvent, Self.addReminder] }
+    public var tools: [ToolSpec] {
+        [Self.findEvents, Self.createEvent, Self.editEvent, Self.deleteEvent, Self.addReminder]
+    }
 
     @MainActor public func makeSession(_ context: ToolSessionContext) -> (any ToolSession)? {
         let calendar = calendar
         return AppleChangeTools.Session { call in
             switch call.name {
+            case Self.findEvents.name: await Self.findEvents(call, in: calendar)
             case Self.createEvent.name: await Self.createEvent(call, in: calendar)
+            case Self.editEvent.name: await Self.editEvent(call, in: calendar)
+            case Self.deleteEvent.name: await Self.deleteEvent(call, in: calendar)
             case Self.addReminder.name: await Self.addReminder(call, in: calendar)
             default: AppleChangeTools.failure("There is no tool named \(call.name).")
             }
@@ -159,16 +237,123 @@ public struct CalendarChangePlugin: ToolPlugin {
 
     public func presentation(of call: ToolCall) -> ToolPresentation {
         let title = AppleChangeTools.string(call, "title") ?? ""
-        if call.name == Self.addReminder.name {
+        switch call.name {
+        case Self.addReminder.name:
             let due = AppleChangeTools.string(call, "due")
             return ToolPresentation(title: Self.addReminder.title,
                                     summary: [title, due].compactMap { $0 }.joined(separator: " · "),
                                     kind: .reminder)
+        case Self.findEvents.name:
+            let days = [AppleChangeTools.string(call, "from"), AppleChangeTools.string(call, "to")]
+                .compactMap { $0 }.joined(separator: " – ")
+            let text = AppleChangeTools.string(call, "text").map { " · \u{201C}\($0)\u{201D}" } ?? ""
+            return ToolPresentation(title: Self.findEvents.title, summary: days + text, kind: .event)
+        case Self.editEvent.name:
+            let changes: [String?] = [
+                AppleChangeTools.string(call, "title").map { "Title: \($0)" },
+                AppleChangeTools.string(call, "start").map { "Start: \($0)" },
+                AppleChangeTools.string(call, "end").map { "End: \($0)" },
+                AppleChangeTools.rawString(call, "location").map { $0.isEmpty ? "No place" : "Place: \($0)" },
+            ]
+            return ToolPresentation(title: Self.editEvent.title, summary: Self.whichEvent(call), kind: .event,
+                                    preview: changes.compactMap { $0 }.joined(separator: "\n"))
+        case Self.deleteEvent.name:
+            return ToolPresentation(title: Self.deleteEvent.title, summary: Self.whichEvent(call), kind: .event)
+        default:
+            let start = AppleChangeTools.string(call, "start") ?? ""
+            let end = AppleChangeTools.string(call, "end")
+            return ToolPresentation(title: Self.createEvent.title, summary: "\(title) · \(start)", kind: .event,
+                                    preview: [title, end.map { "\(start) – \($0)" } ?? start].joined(separator: "\n"))
         }
-        let start = AppleChangeTools.string(call, "start") ?? ""
-        let end = AppleChangeTools.string(call, "end")
-        return ToolPresentation(title: Self.createEvent.title, summary: "\(title) · \(start)", kind: .event,
-                                preview: [title, end.map { "\(start) – \($0)" } ?? start].joined(separator: "\n"))
+    }
+
+    /// "“Standup” · this occurrence only": the event an edit or delete
+    /// names, and for an occurrence of a repeating event how far it reaches.
+    static func whichEvent(_ call: ToolCall) -> String {
+        let name = "\u{201C}\(AppleChangeTools.string(call, "current_title") ?? "")\u{201D}"
+        guard let id = AppleChangeTools.string(call, "id"), EventReference(id: id).occurrenceDate != nil else {
+            return name
+        }
+        return name + (AppleChangeTools.flag(call, "whole_series")
+            ? " · every occurrence in the series" : " · this occurrence only")
+    }
+
+    // MARK: Messages
+
+    /// What the model reads when Calendar access is missing.
+    static func noAccess(changing: Bool) -> String {
+        "Mference doesn't have Calendar access, so "
+            + (changing ? "nothing was changed" : "it can't see the person's events")
+            + ". The person can allow it in System Settings › Privacy & Security › Calendars."
+    }
+
+    static func failure(_ error: any Error, id: String? = nil, changing: Bool = true) -> ToolOutcome {
+        switch error as? CalendarServiceError {
+        case .noAccess?:
+            return AppleChangeTools.failure(noAccess(changing: changing))
+        case .eventNotFound?:
+            return AppleChangeTools.failure("There is no event with id \(id ?? "") in Calendar now. Use find_events "
+                + "to find it again.")
+        case .saveFailed(let detail)?:
+            return AppleChangeTools.failure("Calendar could not save the change, so nothing was changed: \(detail)")
+        case nil:
+            return AppleChangeTools.failure("Calendar could not do it: \(error.localizedDescription)")
+        }
+    }
+
+    static func when(_ start: Date, _ end: Date, allDay: Bool = false) -> String {
+        if allDay {
+            let last = end.addingTimeInterval(-1)
+            let first = AppleChangeTools.spoken(start, time: false)
+            let lastDay = AppleChangeTools.spoken(last, time: false)
+            return (first == lastDay ? first : "\(first) to \(lastDay)") + ", all day"
+        }
+        let sameDay = Calendar.current.isDate(start, inSameDayAs: end)
+        return "\(AppleChangeTools.spoken(start)) to "
+            + (sameDay ? AppleChangeTools.clock(end) : AppleChangeTools.spoken(end))
+    }
+
+    // MARK: Tools
+
+    static func findEvents(_ call: ToolCall, in calendar: CalendarWeekModel) async -> ToolOutcome {
+        guard let fromText = AppleChangeTools.string(call, "from"), let from = AppleChangeTools.day(fromText) else {
+            return AppleChangeTools.failure("find_events needs from, a date written YYYY-MM-DD.")
+        }
+        var last = from
+        if let toText = AppleChangeTools.string(call, "to") {
+            guard let to = AppleChangeTools.day(toText), to >= from else {
+                return AppleChangeTools.failure("to must be a date written YYYY-MM-DD, on or after from.")
+            }
+            last = to
+        }
+        guard let end = Calendar.current.date(byAdding: .day, value: 1, to: last),
+              end.timeIntervalSince(from) <= 367 * 86_400 else {
+            return AppleChangeTools.failure("Ask for at most a year of days at a time.")
+        }
+        let events: [CalendarEvent]
+        do {
+            events = try await calendar.eventsForChat(from: from, to: end)
+        } catch {
+            return failure(error, changing: false)
+        }
+        let text = AppleChangeTools.string(call, "text")
+        let matching = events.filter { event in
+            guard let text else { return true }
+            return event.title.localizedCaseInsensitiveContains(text)
+                || (event.location?.localizedCaseInsensitiveContains(text) ?? false)
+        }
+        let days = from == last ? "on \(AppleChangeTools.spoken(from, time: false))"
+            : "from \(AppleChangeTools.spoken(from, time: false)) to \(AppleChangeTools.spoken(last, time: false))"
+        let matchingText = text.map { " matching \u{201C}\($0)\u{201D}" } ?? ""
+        guard !matching.isEmpty else { return ToolOutcome(content: "No events \(days)\(matchingText).") }
+        let lines = matching.map { event -> String in
+            var parts = ["\(when(event.start, event.end, allDay: event.isAllDay))", "calendar \(event.calendarName)"]
+            if let location = event.location, !location.isEmpty { parts.append("at \(location)") }
+            if event.occurrenceDate != nil { parts.append("repeats") }
+            if !event.isUserCalendar { parts.append("read-only calendar") }
+            return "- \u{201C}\(event.title)\u{201D}: \(parts.joined(separator: "; ")) (id: \(event.id))"
+        }
+        return ToolOutcome(content: "Events \(days)\(matchingText):\n" + lines.joined(separator: "\n"))
     }
 
     static func createEvent(_ call: ToolCall, in calendar: CalendarWeekModel) async -> ToolOutcome {
@@ -184,16 +369,106 @@ public struct CalendarChangePlugin: ToolPlugin {
             }
             end = parsed
         }
-        guard let event = await calendar.addEvent(title: title, start: start, end: end) else {
-            let reason = await MainActor.run { () -> String in
-                let message = calendar.errorMessage ?? "Calendar access was not given."
-                calendar.clearError()
-                return message
-            }
-            return AppleChangeTools.failure("The event was not added: \(reason)")
+        do {
+            let event = try await calendar.addEventForChat(title: title, start: start, end: end)
+            return ToolOutcome(content: "Added \u{201C}\(event.title)\u{201D} to Calendar (\(event.calendarName)): "
+                + "\(AppleChangeTools.spoken(event.start)) to \(AppleChangeTools.spoken(event.end)).")
+        } catch {
+            return failure(error)
         }
-        return ToolOutcome(content: "Added \u{201C}\(event.title)\u{201D} to Calendar (\(event.calendarName)): "
-            + "\(AppleChangeTools.spoken(event.start)) to \(AppleChangeTools.spoken(event.end)).")
+    }
+
+    /// The event an edit or delete names, checked against the title the
+    /// model read for it, so a stale or mistyped id never changes another.
+    static func named(_ call: ToolCall, verb: String,
+                      in calendar: CalendarWeekModel) async -> Result<(EventReference, CalendarEvent), ToolFailure> {
+        guard let id = AppleChangeTools.string(call, "id"),
+              let currentTitle = AppleChangeTools.string(call, "current_title") else {
+            return .failure(ToolFailure(AppleChangeTools.failure(
+                "\(verb) needs the event's id and current_title, as find_events gave them.")))
+        }
+        let reference = EventReference(id: id)
+        let event: CalendarEvent
+        do {
+            event = try await calendar.eventForChat(reference)
+        } catch {
+            return .failure(ToolFailure(failure(error, id: id)))
+        }
+        guard event.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            .compare(currentTitle, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame else {
+            return .failure(ToolFailure(AppleChangeTools.failure(
+                "The event with id \(id) is \u{201C}\(event.title)\u{201D}, not \u{201C}\(currentTitle)\u{201D}, so "
+                    + "nothing was changed. Use find_events to find the right one.")))
+        }
+        return .success((reference, event))
+    }
+
+    static func editEvent(_ call: ToolCall, in calendar: CalendarWeekModel) async -> ToolOutcome {
+        var change = EventChange(title: AppleChangeTools.string(call, "title"),
+                                 location: AppleChangeTools.rawString(call, "location")
+                                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+        var newStart: Date?
+        if let text = AppleChangeTools.string(call, "start") {
+            guard let date = AppleChangeTools.dateTime(text) else {
+                return AppleChangeTools.failure("start must be written YYYY-MM-DDTHH:MM.")
+            }
+            newStart = date
+        }
+        var newEnd: Date?
+        if let text = AppleChangeTools.string(call, "end") {
+            guard let date = AppleChangeTools.dateTime(text) else {
+                return AppleChangeTools.failure("end must be written YYYY-MM-DDTHH:MM.")
+            }
+            newEnd = date
+        }
+        guard change.title != nil || change.location != nil || newStart != nil || newEnd != nil else {
+            return AppleChangeTools.failure("edit_event needs at least one of title, start, end or location.")
+        }
+        let reference: EventReference, event: CalendarEvent
+        switch await named(call, verb: "edit_event", in: calendar) {
+        case .failure(let failure): return failure.outcome
+        case .success(let found): (reference, event) = found
+        }
+        let start = newStart ?? event.start
+        let end = newEnd ?? (newStart != nil ? start.addingTimeInterval(event.end.timeIntervalSince(event.start)) : event.end)
+        guard end > start else {
+            return AppleChangeTools.failure("The end must be after the start, so nothing was changed.")
+        }
+        if newStart != nil || newEnd != nil {
+            change.start = start
+            change.end = end
+        }
+        let series = event.occurrenceDate != nil && AppleChangeTools.flag(call, "whole_series")
+        do {
+            _ = try await calendar.changeEventForChat(reference, change, span: series ? .wholeSeries : .thisOccurrence)
+        } catch {
+            return failure(error, id: AppleChangeTools.string(call, "id"))
+        }
+        let scope = event.occurrenceDate == nil ? "" : series ? " (every occurrence)" : " (this occurrence only)"
+        let place = (change.location ?? event.location).flatMap { $0.isEmpty ? nil : ", at \($0)" } ?? ""
+        return ToolOutcome(content: "Changed \u{201C}\(event.title)\u{201D}\(scope). It is now \u{201C}"
+            + "\(change.title ?? event.title)\u{201D}, \(when(start, end, allDay: event.isAllDay))\(place).")
+    }
+
+    static func deleteEvent(_ call: ToolCall, in calendar: CalendarWeekModel) async -> ToolOutcome {
+        let reference: EventReference, event: CalendarEvent
+        switch await named(call, verb: "delete_event", in: calendar) {
+        case .failure(let failure): return failure.outcome
+        case .success(let found): (reference, event) = found
+        }
+        let series = event.occurrenceDate != nil && AppleChangeTools.flag(call, "whole_series")
+        do {
+            try await calendar.deleteEventForChat(reference, span: series ? .wholeSeries : .thisOccurrence)
+        } catch {
+            return failure(error, id: AppleChangeTools.string(call, "id"))
+        }
+        let when = when(event.start, event.end, allDay: event.isAllDay)
+        if series { return ToolOutcome(content: "Deleted every occurrence of \u{201C}\(event.title)\u{201D}.") }
+        if event.occurrenceDate != nil {
+            return ToolOutcome(content: "Deleted this occurrence of \u{201C}\(event.title)\u{201D} (\(when)); the "
+                + "rest of the series stays.")
+        }
+        return ToolOutcome(content: "Deleted \u{201C}\(event.title)\u{201D} (\(when)) from Calendar.")
     }
 
     static func addReminder(_ call: ToolCall, in calendar: CalendarWeekModel) async -> ToolOutcome {
@@ -216,6 +491,12 @@ public struct CalendarChangePlugin: ToolPlugin {
         return ToolOutcome(content: "Added the reminder \u{201C}\(title)\u{201D} to To-dos\(when)"
             + (toReminders ? "; it goes to Apple Reminders too." : "."))
     }
+}
+
+/// A tool's early answer, carried through a `Result`.
+struct ToolFailure: Error {
+    let outcome: ToolOutcome
+    init(_ outcome: ToolOutcome) { self.outcome = outcome }
 }
 
 // MARK: - Notes

@@ -128,26 +128,53 @@ public actor EventKitService: CalendarServicing {
         return Self.event(event)
     }
 
-    public func update(_ reference: EventReference, title: String, start: Date, end: Date) async throws -> CalendarEvent {
+    public func event(_ reference: EventReference) async throws -> CalendarEvent {
         try requireAccess(.event)
         guard let event = resolve(reference) else { throw CalendarServiceError.eventNotFound }
-        event.title = title
-        event.startDate = start
-        event.endDate = end
-        do { try store.save(event, span: .thisEvent, commit: true) } catch {
-            store.reset()
-            throw CalendarServiceError.saveFailed(error.localizedDescription)
-        }
         return Self.event(event)
     }
 
-    public func remove(_ reference: EventReference) async throws {
+    public func update(_ reference: EventReference, _ change: EventChange, span: EventSpan) async throws -> CalendarEvent {
         try requireAccess(.event)
-        guard let event = resolve(reference) else { throw CalendarServiceError.eventNotFound }
-        do { try store.remove(event, span: .thisEvent, commit: true) } catch {
+        guard let occurrence = resolve(reference) else { throw CalendarServiceError.eventNotFound }
+        // The whole series: its first occurrence saved with `.futureEvents`,
+        // moved by as much as the referenced occurrence moves.
+        let (target, ekSpan) = seriesTarget(occurrence, reference: reference, span: span)
+        let startShift = change.start.map { $0.timeIntervalSince(occurrence.startDate) } ?? 0
+        let endShift = change.end.map { $0.timeIntervalSince(occurrence.endDate) } ?? 0
+        if let title = change.title { target.title = title }
+        if let location = change.location { target.location = location.isEmpty ? nil : location }
+        let start = target.startDate.addingTimeInterval(startShift)
+        let end = target.endDate.addingTimeInterval(endShift)
+        target.startDate = start
+        target.endDate = end
+        do { try store.save(target, span: ekSpan, commit: true) } catch {
             store.reset()
             throw CalendarServiceError.saveFailed(error.localizedDescription)
         }
+        return Self.event(target)
+    }
+
+    public func remove(_ reference: EventReference, span: EventSpan) async throws {
+        try requireAccess(.event)
+        guard let occurrence = resolve(reference) else { throw CalendarServiceError.eventNotFound }
+        let (target, ekSpan) = seriesTarget(occurrence, reference: reference, span: span)
+        do { try store.remove(target, span: ekSpan, commit: true) } catch {
+            store.reset()
+            throw CalendarServiceError.saveFailed(error.localizedDescription)
+        }
+    }
+
+    /// The event a change saves and how far it reaches: the occurrence
+    /// itself, or for a whole repeating series its first occurrence with
+    /// `.futureEvents`.
+    private func seriesTarget(_ occurrence: EKEvent, reference: EventReference,
+                              span: EventSpan) -> (EKEvent, EKSpan) {
+        guard span == .wholeSeries, reference.occurrenceDate != nil,
+              let first = store.calendarItem(withIdentifier: reference.eventID) as? EKEvent else {
+            return (occurrence, .thisEvent)
+        }
+        return (first, .futureEvents)
     }
 
     /// The exact occurrence: `calendarItem(withIdentifier:)` returns a
@@ -160,7 +187,9 @@ public actor EventKitService: CalendarServicing {
         let predicate = store.predicateForEvents(withStart: occurrence.addingTimeInterval(-86_400),
                                                  end: occurrence.addingTimeInterval(86_400), calendars: nil)
         return store.events(matching: predicate).first {
-            $0.calendarItemIdentifier == reference.eventID && $0.occurrenceDate == occurrence
+            // `CalendarEvent.id` keeps whole seconds.
+            $0.calendarItemIdentifier == reference.eventID
+                && abs(($0.occurrenceDate ?? .distantPast).timeIntervalSince(occurrence)) < 1
         }
     }
 
