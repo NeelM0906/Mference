@@ -13,8 +13,8 @@ struct MessageList: View {
     @State private var layout = LongChatLayout()
 
     private static let bottomID = "chat-bottom"
-    /// Whether the list showed its end, as last scrolled.
-    @State private var atBottom = true
+    /// Whether the list follows a growing answer (only at its end).
+    @State private var follow = ChatScrollFollow()
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -59,27 +59,56 @@ struct MessageList: View {
                 .padding(.vertical, MFSpacing.xl)
                 .frame(maxWidth: .infinity)
             }
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                Self.isAtBottom(offsetY: geometry.visibleRect.minY, visibleHeight: geometry.visibleRect.height,
-                                contentHeight: geometry.contentSize.height)
-            } action: { _, isAtBottom in
-                atBottom = isAtBottom
+            .onScrollGeometryChange(for: ChatScrollFollow.Geometry.self) { geometry in
+                ChatScrollFollow.Geometry(offsetY: geometry.visibleRect.minY,
+                                          visibleHeight: geometry.visibleRect.height,
+                                          contentHeight: geometry.contentSize.height)
+            } action: { _, geometry in
+                follow.observe(geometry)
+            }
+            .onScrollPhaseChange { _, phase in
+                follow.interacting(phase == .interacting || phase == .tracking)
+            }
+            .overlay(alignment: .bottom) {
+                if follow.showsJumpToLatest {
+                    JumpToLatestButton {
+                        follow.jumpToLatest()
+                        proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                    }
+                    .padding(.bottom, MFSpacing.s)
+                }
             }
             // The load card and notices above the composer shrink the list:
             // a list that showed its end keeps showing it, so the last
             // answer's actions row stays above them (model check
             // 2026-12-08). A list scrolled up to read stays where it is.
             .onChange(of: Self.aboveComposer(model)) {
-                guard atBottom else { return }
+                guard follow.autoScrolls else { return }
                 Task { @MainActor in proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             }
-            .onChange(of: model.messages.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            // Sending a message or opening a chat goes to the end and follows.
+            .onChange(of: ChatScrollFollow.jumpKey(model)) { old, new in
+                if old.chat != new.chat { follow.reset() } else { follow.jumpToLatest() }
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            }
             .onChange(of: LayoutKey(chat: model.selectedID, messages: model.messages.map(\.id),
                                     summarizing: model.isSummarizing), initial: true) {
                 if let harness { layout = harness.longChatLayout() }
             }
-            .onChange(of: model.visibleStreaming?.content.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-            .onChange(of: model.visibleStreaming?.steps.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            // The answer's text, reasoning and tool rows grow it; the list
+            // follows only while the person is at its end.
+            .onChange(of: ChatScrollFollow.growth(model)) {
+                guard follow.autoScrolls else { return }
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            }
+            .onChange(of: model.messages.count) {
+                guard follow.autoScrolls else { return }
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            }
+            // A gesture that ended at the end catches up with what arrived.
+            .onChange(of: follow.autoScrolls) { _, autoScrolls in
+                if autoScrolls { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            }
         }
     }
 
@@ -87,7 +116,7 @@ struct MessageList: View {
     /// (where `scrollTo(.bottom)` rests) plus about one row, for an error
     /// line or a rewrap added since.
     static func isAtBottom(offsetY: Double, visibleHeight: Double, contentHeight: Double) -> Bool {
-        offsetY + visibleHeight >= contentHeight - (MFSpacing.xl + 44)
+        ChatScrollFollow.isAtEnd(.init(offsetY: offsetY, visibleHeight: visibleHeight, contentHeight: contentHeight))
     }
 
     /// What sits above the composer and changes the list's height: the load
@@ -107,6 +136,28 @@ struct MessageList: View {
 
     private var lastAnswerID: UUID? {
         model.messages.last(where: { $0.role == .assistant })?.id
+    }
+}
+
+/// Shown while the list does not follow the answer: back to its end.
+struct JumpToLatestButton: View {
+    static let title = "Jump to latest"
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(Self.title, systemImage: "arrow.down")
+                .labelStyle(.titleAndIcon)
+                .font(MFFont.chip)
+                .foregroundStyle(MFColor.secondary)
+                .padding(.horizontal, MFSpacing.s + MFSpacing.xxs)
+                .frame(height: ChatMetrics.controlHeight)
+                .background(MFColor.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(MFColor.hairline))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Scrolls to the end of the conversation and follows the answer")
     }
 }
 
