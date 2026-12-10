@@ -524,6 +524,21 @@ import Testing
         #expect(guardrail.shouldEndToolUse)
     }
 
+    /// A calendar lookup is progress for an event it had not listed; a new
+    /// range that finds the same events, or nothing, is not.
+    @Test func aCalendarLookupIsProgressOnlyForNewEvents() {
+        var guardrail = ToolRoundGuard()
+        guardrail.record(ToolOutcome(content: "Events on Monday:\n- \u{201C}Standup\u{201D}: 9:00 (id: e1)"))
+        guardrail.endRound()
+        #expect(guardrail.idleRounds == 0)
+        for day in 1...ToolRoundGuard.maxIdleRounds {
+            guardrail.record(ToolOutcome(content: "Events from Monday to day \(day):\n- \u{201C}Standup\u{201D}: 9:00 (id: e1)"))
+            guardrail.record(ToolOutcome(content: "No events on day \(day)."))
+            guardrail.endRound()
+        }
+        #expect(guardrail.shouldEndToolUse)
+    }
+
     // MARK: Bad arguments
 
     @Test func badArgumentsComeBackAsAResultTheModelCanFix() async throws {

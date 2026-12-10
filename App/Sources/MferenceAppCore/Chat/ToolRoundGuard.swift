@@ -70,7 +70,7 @@ struct ToolRoundGuard {
     /// in this answer, files found for a new search, or a new result from a
     /// tool that reports no steps or sources (a failure has a step).
     mutating func record(_ outcome: ToolOutcome) {
-        if outcome.steps.isEmpty, outcome.citations.isEmpty, plainResults.insert(outcome.content).inserted {
+        if outcome.steps.isEmpty, outcome.citations.isEmpty, broughtNew(plain: outcome.content) {
             roundBroughtSomethingNew = true
         }
         for citation in outcome.citations where sources.insert(citation.url).inserted {
@@ -88,6 +88,21 @@ struct ToolRoundGuard {
                 break
             }
         }
+    }
+
+    /// A result with no steps or sources: a lookup that lists items with ids
+    /// (`find_events`) is new when one of them is; one that found nothing is
+    /// never new, whatever range it asked about; anything else (a change
+    /// made) is new when its text is.
+    private mutating func broughtNew(plain content: String) -> Bool {
+        let items = content.split(separator: "\n").filter { $0.contains("(id: ") }.map(String.init)
+        if !items.isEmpty {
+            var new = false
+            for item in items where plainResults.insert(item).inserted { new = true }
+            return new
+        }
+        if content.hasPrefix("No events") { return false }
+        return plainResults.insert(content).inserted
     }
 
     /// Ends a round of calls.
