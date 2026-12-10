@@ -21,8 +21,9 @@ import Testing
 
     /// The chat as the app builds it, set to `mode`, whose model calls all
     /// four tools in one step and then answers.
-    static func chat(_ services: AppServices, mode: ToolPermissionMode) -> (ChatViewModel, ScriptedEngineService) {
-        let service = ScriptedEngineService(replies: [.init(content: "", toolCalls: calls()),
+    static func chat(_ services: AppServices, mode: ToolPermissionMode,
+                     calls: [ToolCall] = calls()) -> (ChatViewModel, ScriptedEngineService) {
+        let service = ScriptedEngineService(replies: [.init(content: "", toolCalls: calls),
                                                       .init(content: "Done.")])
         let chat = ChatViewModel(service: service, store: ConversationStore(container: services.modelContainer),
                                  toolApprovals: services.toolApprovals, toolSettings: services.toolSettings,
@@ -35,6 +36,13 @@ import Testing
     static func toolResults(_ service: ScriptedEngineService) throws -> [String] {
         try #require(service.requests.count == 2)
         return service.requests[1].turns.filter { $0.role == .tool }.map { $0.content ?? "" }
+    }
+
+    /// Each stored tool result's mark in the chat's record, in call order.
+    static func marks(_ chat: ChatViewModel, _ services: AppServices) throws -> [ToolResultMark?] {
+        let id = try #require(chat.selectedID)
+        let conversation = try #require(try ConversationStore(container: services.modelContainer).conversation(id: id))
+        return conversation.orderedMessages.filter { $0.role == .tool }.map { chat.chatRecords[id]?.toolResult(at: $0.index) }
     }
 
     @Test func theAppOffersTheChangeToolsOverItsOwnScreens() throws {
@@ -106,6 +114,8 @@ import Testing
         #expect(try services.notes.notes(in: .all).isEmpty)
         #expect(!apple.mail.composer.isOpen)
         #expect(!results.contains { $0.contains("Added") })
+        // Refused by the mode: none of them worked.
+        #expect(try Self.marks(chat, services) == Array(repeating: .failed, count: 4))
     }
 
     @Test func allowChangesRunsThemWithoutAsking() async throws {
@@ -128,5 +138,101 @@ import Testing
         #expect(apple.calendar.todos.map(\.title) == ["Buy stamps"])
         #expect(try services.notes.notes(in: .all).map(\.title) == ["Groceries"])
         #expect(apple.mail.composer.isOpen && apple.mail.composer.sendState == .idle)
+    }
+
+    // MARK: Each result's mark (the row's "Draft ready" / "Open in Mail")
+
+    /// A call that worked is done; one that ran and failed is failed; one
+    /// the person declined is declined. No text is matched.
+    @Test func eachStoredResultIsMarkedByHowItsCallEnded() async throws {
+        let services = AppServices.preview()
+        var calls = Self.calls()
+        // Ends before it starts: the tool runs and fails.
+        calls[0] = toolCall("create_event", ["title": "Dentist", "start": "2026-12-10T15:00",
+                                             "end": "2026-12-10T14:00"], id: "c1")
+        let (chat, _) = Self.chat(services, mode: .askFirst, calls: calls)
+        chat.draft = "Plan Thursday"
+        chat.send()
+        while chat.isGenerating {
+            try await ChatPipelineTests.waitUntil {
+                !chat.isGenerating || chat.toolApprovals.current(for: chat.selectedID) != nil
+            }
+            guard let request = chat.toolApprovals.current(for: chat.selectedID) else { break }
+            _ = chat.toolApprovals.answer(request.id, with: request.toolName == "create_note" ? .decline : .approveOnce)
+        }
+        await chat.waitUntilIdle()
+
+        #expect(try Self.marks(chat, services) == [.failed, .done, .declined, .done])
+        // Saved with the chat.
+        let id = try #require(chat.selectedID)
+        let saved = try #require(try ConversationStore(container: services.modelContainer).conversation(id: id))
+        let restored = try #require(ChatRecord.restored(from: saved.recordJSON, lastIndex: 99))
+        let indices = saved.orderedMessages.filter { $0.role == .tool }.map(\.index)
+        #expect(indices.map { restored.toolResult(at: $0) } == [.failed, .done, .declined, .done])
+    }
+
+    /// Stop while the first question waits: no call ran. A change that
+    /// finishes after its answer stopped gets its true mark.
+    @Test func stoppedCallsAreNotRunUntilTheyFinishLater() async throws {
+        let services = AppServices.preview()
+        let (chat, _) = Self.chat(services, mode: .askFirst)
+        chat.draft = "Plan Thursday"
+        chat.send()
+        try await ChatPipelineTests.waitUntil { chat.toolApprovals.current(for: chat.selectedID) != nil }
+        chat.stop()
+        await chat.waitUntilIdle()
+        #expect(try Self.marks(chat, services) == Array(repeating: .notRun, count: 4))
+
+        let id = try #require(chat.selectedID)
+        let presentation = ToolPresentation(title: "Add to Calendar", summary: "Dentist")
+        chat.toolFinishedLater(ToolCallResult(call: Self.calls()[0], status: .ran,
+                                              outcome: ToolOutcome(content: "Added."), fullContent: "Added.",
+                                              presentation: presentation), conversationID: id)
+        chat.toolFinishedLater(ToolCallResult(call: Self.calls()[3], status: .ran,
+                                              outcome: AppleChangeTools.failure("A draft is already open in Mail."),
+                                              fullContent: "A draft is already open in Mail.",
+                                              presentation: presentation), conversationID: id)
+        #expect(try Self.marks(chat, services) == [.done, .notRun, .notRun, .failed])
+        let saved = try #require(try ConversationStore(container: services.modelContainer).conversation(id: id))
+        let restored = try #require(ChatRecord.restored(from: saved.recordJSON, lastIndex: 99))
+        let first = try #require(saved.orderedMessages.first { $0.role == .tool }).index
+        #expect(restored.toolResult(at: first) == .done, "the late mark is saved")
+    }
+
+    /// Marks map from every way a call ends.
+    @Test func everyCallStatusHasAMark() {
+        func mark(_ status: ToolCallStatus, failedStep: Bool = false) -> ToolResultMark {
+            let outcome = failedStep ? AppleChangeTools.failure("No.") : ToolOutcome(content: "Yes.")
+            return ToolResultMark(ToolCallResult(call: Self.calls()[0], status: status, outcome: outcome,
+                                                 fullContent: outcome.content,
+                                                 presentation: ToolPresentation(title: "T", summary: "S")))
+        }
+        #expect(mark(.ran) == .done)
+        #expect(mark(.ran, failedStep: true) == .failed)
+        for status in [ToolCallStatus.timedOut, .badArguments, .unknownTool, .refused] { #expect(mark(status) == .failed) }
+        #expect(mark(.declined) == .declined)
+        for status in [ToolCallStatus.cancelled, .closed, .withdrawn, .stillRunning, .answeredByHook] {
+            #expect(mark(status) == .notRun)
+        }
+    }
+
+    /// Marks go with deleted messages, past a restore's last message, and
+    /// an old record without them reads as none.
+    @Test func marksFollowTheStoredMessages() throws {
+        var record = ChatRecord()
+        record.markToolResult(.done, at: 2)
+        record.markToolResult(.failed, at: 5)
+        let decoded = try JSONDecoder().decode(ChatRecord.self, from: try #require(record.saved))
+        #expect(decoded.toolResult(at: 2) == .done && decoded.toolResult(at: 5) == .failed)
+
+        let restored = try #require(ChatRecord.restored(from: record.saved, lastIndex: 4))
+        #expect(restored.toolResult(at: 2) == .done && restored.toolResult(at: 5) == nil)
+
+        record.rewind(from: 3)
+        #expect(record.toolResult(at: 2) == .done && record.toolResult(at: 5) == nil)
+
+        let old = try JSONEncoder().encode(ChatRecord())
+        #expect(!String(decoding: old, as: UTF8.self).contains("toolResults"), "nothing new in records without marks")
+        #expect(try JSONDecoder().decode(ChatRecord.self, from: old).toolResult(at: 0) == nil)
     }
 }

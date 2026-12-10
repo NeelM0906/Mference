@@ -1,5 +1,30 @@
 import Foundation
 
+/// How the call of a stored tool result ended, for its row: a change shows
+/// "Draft ready" or "Open in Mail" only when it is `done`.
+public enum ToolResultMark: String, Sendable, Hashable, Codable {
+    /// The tool ran and worked.
+    case done
+    /// The tool ran and failed, ran too long, or could not run as called
+    /// (unknown tool, bad arguments, refused by the mode or a setting).
+    case failed
+    /// The person said no.
+    case declined
+    /// The tool did not run: the answer stopped first, tools were closed
+    /// or withdrawn, a hook answered for it, or it was still running when
+    /// the answer stopped (until it finishes).
+    case notRun
+
+    public init(_ result: ToolCallResult) {
+        switch result.status {
+        case .ran: self = result.outcome.steps.contains { $0.kind == .failed } ? .failed : .done
+        case .timedOut, .badArguments, .unknownTool, .refused: self = .failed
+        case .declined: self = .declined
+        case .cancelled, .closed, .withdrawn, .stillRunning, .answeredByHook: self = .notRun
+        }
+    }
+}
+
 /// What one chat's model was shown, as an append-only list of events (spec
 /// 3.1). The person's messages, the answers, the tool calls and the tool
 /// results are the chat's stored messages; the record holds the rest: the
@@ -88,6 +113,9 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     /// Repeat reminders by the stored tool result they follow: how many
     /// identical calls in a row the longest one counted.
     private(set) var reminders: [Int: Int] = [:]
+    /// How each stored tool result's call ended, by its index. Not part of
+    /// what the model is shown.
+    private(set) var toolResults: [Int: ToolResultMark] = [:]
     /// The chat's thinking choice for models that have a thinking switch:
     /// nil is the model's default.
     public private(set) var thinking: Bool?
@@ -102,7 +130,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     // MARK: Saving
 
     private enum CodingKeys: String, CodingKey {
-        case events, sections, notes, knownMemory, knownDate, requestCount, summary, reminders, thinking
+        case events, sections, notes, knownMemory, knownDate, requestCount, summary, reminders, toolResults, thinking
     }
 
     /// The last request and a pending reason are not saved: after a
@@ -117,6 +145,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         requestCount = try container.decode(Int.self, forKey: .requestCount)
         summary = try container.decodeIfPresent(Summary.self, forKey: .summary)
         reminders = try container.decodeIfPresent([Int: Int].self, forKey: .reminders) ?? [:]
+        toolResults = try container.decodeIfPresent([Int: ToolResultMark].self, forKey: .toolResults) ?? [:]
         thinking = try container.decodeIfPresent(Bool.self, forKey: .thinking)
     }
 
@@ -130,6 +159,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         try container.encode(requestCount, forKey: .requestCount)
         try container.encodeIfPresent(summary, forKey: .summary)
         if !reminders.isEmpty { try container.encode(reminders, forKey: .reminders) }
+        if !toolResults.isEmpty { try container.encode(toolResults, forKey: .toolResults) }
         try container.encodeIfPresent(thinking, forKey: .thinking)
     }
 
@@ -143,6 +173,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         guard let data, var record = try? JSONDecoder().decode(ChatRecord.self, from: data) else { return nil }
         record.notes = record.notes.filter { $0.key <= lastIndex }
         record.reminders = record.reminders.filter { $0.key <= lastIndex }
+        record.toolResults = record.toolResults.filter { $0.key <= lastIndex }
         if let through = record.summary?.through, through > lastIndex { record.summary = nil }
         record.events.append(.rewrite(reason: Self.restored))
         return record
@@ -217,6 +248,18 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         reminders[index]
     }
 
+    /// How the call of the stored tool result `index` ended (again, when a
+    /// call still running at a stop finishes).
+    mutating func markToolResult(_ mark: ToolResultMark, at index: Int) {
+        toolResults[index] = mark
+    }
+
+    /// How the call of the stored tool result `index` ended; nil for a
+    /// result stored before marks were kept, or one this record never saw.
+    public func toolResult(at index: Int) -> ToolResultMark? {
+        toolResults[index]
+    }
+
     /// The chat's thinking choice. A change after the chat's first request
     /// changes how the prompt is rendered, so it is logged as a rewrite.
     mutating func setThinking(_ value: Bool?) {
@@ -237,6 +280,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     mutating func rewind(from index: Int) {
         notes = notes.filter { $0.key < index }
         reminders = reminders.filter { $0.key < index }
+        toolResults = toolResults.filter { $0.key < index }
         if let through = summary?.through, through >= index { summary = nil }
         events.append(.rewind(from: index))
     }
