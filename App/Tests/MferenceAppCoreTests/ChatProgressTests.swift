@@ -143,6 +143,8 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         chat.draft = "Search twice"
         chat.send()
         try await started.wait()
+        // Offered once the read's progress reaches the card (web answers only).
+        try await Self.eventually { chat.answerProgress?.offersAnswerNow == true }
         chat.stopToolsAndAnswer()
         await chat.waitUntilIdle()
 
@@ -162,30 +164,6 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
             ChatViewModel.toolsWithdrawnNote + " " + ChatViewModel.shortAnswerNote) == true)
         // The system turn is the same every round (prompt-prefix reuse).
         #expect(final.turns.first == service.requests[0].turns.first)
-        #expect(chat.errorMessage == nil)
-    }
-
-    @Test func answerNowWhileTheModelDecidesRestartsWithoutTools() async throws {
-        let service = ScriptedEngineService(replies: [
-            .init(content: "", reasoning: String(repeating: "Maybe I should search. ", count: 20),
-                  toolCalls: [Self.searchCall], chunk: 4, delay: .milliseconds(10)),
-            .init(content: "Answered from memory."),
-        ])
-        let (chat, container) = try ChatViewModelTests.viewModel(service, tools: StubToolbox())
-        chat.setWebEnabled(true)
-        chat.draft = "Question"
-        chat.send()
-        try await Self.eventually { !(chat.visibleStreaming?.reasoning ?? "").isEmpty }
-        #expect(chat.answerProgress?.canAnswerNow == true)
-        chat.stopToolsAndAnswer()
-        #expect(chat.answerProgress?.canAnswerNow == false)
-        await chat.waitUntilIdle()
-
-        #expect(service.requests.count == 2)
-        #expect(service.requests[1].options.tools == service.requests[0].options.tools)
-        let stored = try ChatViewModelTests.storedMessages(container)
-        #expect(stored.map(\.role) == [.user, .assistant])
-        #expect(stored[1].content == "Answered from memory.")
         #expect(chat.errorMessage == nil)
     }
 
@@ -213,6 +191,8 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         chat.draft = "Search"
         chat.send()
         try await started.wait()
+        // Offered once the read's progress reaches the card (web answers only).
+        try await Self.eventually { chat.answerProgress?.offersAnswerNow == true }
         chat.stopToolsAndAnswer()
         await chat.waitUntilIdle()
 
@@ -438,30 +418,6 @@ extension ChatProgressTests {
         #expect(stored.map(\.role) == [.user, .assistant, .tool, .assistant])
         #expect(stored[2].content != ChatViewModel.notRunNote)
         #expect(stored[3].steps.contains(.search("oakline duo sale", results: 3)))
-    }
-
-    /// R1-1: Answer now before any tool ran does not tell the model to write
-    /// "from the tool results above".
-    @Test func answerNowBeforeAnyToolRunsSaysThereAreNoResults() async throws {
-        let service = ScriptedEngineService(replies: [
-            .init(content: "", reasoning: String(repeating: "Mulling it over. ", count: 20), toolCalls: [Self.searchCall],
-                  chunk: 2, delay: .milliseconds(50)),
-            .init(content: "From what I know."),
-        ])
-        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: StubToolbox())
-        chat.setWebEnabled(true)
-        chat.draft = "Is the Oakline Duo on sale?"
-        chat.send()
-        try await Self.eventually { chat.answerProgress != nil && service.requests.count == 1 }
-        chat.stopToolsAndAnswer()
-        await chat.waitUntilIdle()
-
-        let last = try #require(service.requests.last?.turns.last?.content)
-        #expect(service.requests.last?.options.tools == service.requests.first?.options.tools)
-        #expect(!last.contains(ChatViewModel.toolsWithdrawnNote))
-        #expect(last.hasSuffix(ChatViewModel.noToolResultsNote + " " + ChatViewModel.shortAnswerNote))
-        #expect(service.requests.last?.options.thinking == false)
-        #expect(service.requests.last?.turns.first == service.requests[0].turns.first)
     }
 
     /// R1-6: a stop during the tool loop does not save the tool-call

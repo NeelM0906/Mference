@@ -92,7 +92,8 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
         LiveChatMapping.queued(chat.queuedMessages, owner: chat.queueConversationID, selected: chat.selectedID)
     }
 
-    public var canAnswerNow: Bool { isAnswering && chat.visibleAnswerProgress?.canAnswerNow == true }
+    /// Web answers only (`AnswerProgress.offersAnswerNow`).
+    public var canAnswerNow: Bool { isAnswering && chat.visibleAnswerProgress?.offersAnswerNow == true }
 
     /// While another chat answers, a kept message waits (`steer` does
     /// nothing). It also waits while Summarize now runs: the summary holds

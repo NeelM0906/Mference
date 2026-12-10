@@ -1065,9 +1065,10 @@ public final class ChatViewModel {
 
     /// "Answer now" while it works: stops searching and reading and has the
     /// model write the answer from what the tools returned so far. Only
-    /// while tools are still offered and the answer text has not started.
+    /// while tools are still offered, the answer text has not started and
+    /// the answer has used the web (`AnswerProgress.offersAnswerNow`).
     public func stopToolsAndAnswer() {
-        guard isGenerating, answerProgress?.canAnswerNow == true else { return }
+        guard isGenerating, answerProgress?.offersAnswerNow == true else { return }
         if let id = generatingConversationID { toolApprovals.cancelAll(in: id) }
         runner?.answerNow()
     }
@@ -1144,7 +1145,8 @@ public final class ChatViewModel {
                                     steps: steps, citations: citations, model: model, isStreaming: true)
         pendingContent = ""
         pendingReasoning = ""
-        answerProgress = tools == nil ? nil : AnswerProgress(startedAt: now(), canAnswerNow: !withoutTools)
+        answerProgress = tools == nil ? nil
+            : AnswerProgress(startedAt: now(), canAnswerNow: !withoutTools, usesWeb: steps.contains(where: \.isWeb))
         let runner = ChatRunner(service: service, store: store, records: chatRecords, host: self,
                                 conversation: conversation, model: model, tools: tools,
                                 pipeline: makePipeline(conversationID: conversation.id), maxToolRounds: maxToolRounds,

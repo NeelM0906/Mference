@@ -23,7 +23,7 @@ struct AnswerProgressCard: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Steps")
-            if progress.canAnswerNow {
+            if progress.offersAnswerNow {
                 VStack(alignment: .leading, spacing: MFSpacing.s) {
                     Rectangle().fill(MFColor.hairlineFaint).frame(height: MFLayout.hairline)
                     Text(text.answerNowNote)
@@ -51,7 +51,7 @@ struct AnswerProgressCard: View {
                     .accessibilityLabel("\(Int(max(0, context.date.timeIntervalSince(progress.startedAt)))) seconds")
             }
             Spacer(minLength: MFSpacing.s)
-            if progress.canAnswerNow {
+            if progress.offersAnswerNow {
                 Button("Answer now", action: onAnswerNow)
                     .buttonStyle(.mfPrimary)
                     .accessibilityHint("Stops searching and writes the answer from what it has found")

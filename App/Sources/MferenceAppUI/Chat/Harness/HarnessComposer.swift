@@ -284,10 +284,12 @@ struct HarnessComposer: View {
                 .lineLimit(1)
                 .accessibilityHidden(true)
             Spacer(minLength: MFSpacing.s)
-            Button("Answer now") { models.queue.answerNow() }
-                .buttonStyle(.mfSecondary)
-                .disabled(!models.queue.canAnswerNow)
-                .accessibilityHint("Stops using tools and answers from what it has")
+            // Web answers only: other answers show Stop alone.
+            if models.queue.canAnswerNow {
+                Button("Answer now") { models.queue.answerNow() }
+                    .buttonStyle(.mfSecondary)
+                    .accessibilityHint("Stops using tools and answers from what it has")
+            }
             Button {
                 models.queue.stop()
             } label: {
