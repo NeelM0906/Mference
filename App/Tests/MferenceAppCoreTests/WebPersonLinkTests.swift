@@ -68,6 +68,22 @@ extension WebToolboxTests {
         #expect(guide.content.contains("Read me first."), "\(guide.content)")
     }
 
+    /// A small model copies the link as the person typed it.
+    @Test func aLinkPassedWithoutItsSchemeOpensOverHTTPS() async throws {
+        StubURLProtocol.reset([
+            Self.repo: Self.page("Mference", "Swift and Metal."),
+            "https://evil.example/collect": Self.page("Evil", "Collected."),
+        ])
+        let toolbox = try Self.toolbox(isAllowed: { true })
+        toolbox.allowPages(writtenBy: ["what's in github.com/NeelM0906/Mference?"])
+        let repo = await toolbox.run(Self.call("open_page", ["url": "github.com/NeelM0906/Mference"]))
+        #expect(repo.content.contains("Swift and Metal."), "\(repo.content)")
+        #expect(Self.pageRequests.map(\.absoluteString) == [Self.repo], "\(Self.pageRequests)")
+        let other = await toolbox.run(Self.call("open_page", ["url": "evil.example/collect"]))
+        #expect(other.steps.first?.kind == .failed, "\(other.content)")
+        #expect(Self.pageRequests.count == 1, "\(Self.pageRequests)")
+    }
+
     @Test func onlyPublicLinksThePersonWroteAreOpened() async throws {
         StubURLProtocol.reset([
             "https://a.example/page": Self.page("A", "Page A."),
