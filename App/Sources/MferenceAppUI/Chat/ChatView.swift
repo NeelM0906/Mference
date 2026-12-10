@@ -14,12 +14,17 @@ public struct ChatActions {
     /// "Tool settings…" in the permission seat: Settings › Tools; nil hides
     /// the link while that pane is not shown.
     public var openToolSettings: (@MainActor () -> Void)?
+    /// "Open in Mail" on a change tool's row: what the change made, in its
+    /// own section. Nil hides the buttons (previews, snapshots).
+    public var openToolTarget: (@MainActor @Sendable (ToolOpenTarget) -> Void)?
 
     public init(openMemorySettings: @escaping @MainActor () -> Void = {},
                 openModelLibrary: @escaping @MainActor () -> Void = {},
                 openSection: @escaping @MainActor (AppSection) -> Void = { _ in },
-                openToolSettings: (@MainActor () -> Void)? = nil) {
+                openToolSettings: (@MainActor () -> Void)? = nil,
+                openToolTarget: (@MainActor @Sendable (ToolOpenTarget) -> Void)? = nil) {
         self.openToolSettings = openToolSettings
+        self.openToolTarget = openToolTarget
         self.openMemorySettings = openMemorySettings
         self.openModelLibrary = openModelLibrary
         self.openSection = openSection
@@ -96,6 +101,7 @@ struct ChatDetail: View {
                     .accessibilityHidden(true)
                 MessageList(model: model, stepsExpanded: presentation.stepsExpanded, harness: harness)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.openToolTarget, actions.openToolTarget.map(OpenToolTargetAction.init(handler:)))
             }
             .overlay {
                 if menu != nil {

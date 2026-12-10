@@ -786,6 +786,37 @@ public enum ToolStepOutcome: Sendable, Hashable {
     case declined
 }
 
+/// Where a change a chat made can be seen: the row's "Open in Mail" button.
+public enum ToolOpenTarget: Sendable, Hashable {
+    /// Mail's compose card, which holds the draft.
+    case mailDraft
+    /// Calendar on the event's day (nil: the day Calendar shows).
+    case calendar(day: Date?)
+    /// The to-do list beside the calendar, on the due day if there is one.
+    case todos(day: Date?)
+    /// The newest note with this title.
+    case note(title: String)
+
+    public var buttonTitle: String {
+        switch self {
+        case .mailDraft: "Open in Mail"
+        case .calendar: "Open in Calendar"
+        case .todos: "Open in To-dos"
+        case .note: "Open in Notes"
+        }
+    }
+
+    /// What the button does, for VoiceOver.
+    public var accessibilityHint: String {
+        switch self {
+        case .mailDraft: "Shows the draft in Mail"
+        case .calendar: "Shows the event in Calendar"
+        case .todos: "Shows the to-do list"
+        case .note: "Shows the note in Notes"
+        }
+    }
+}
+
 public struct ToolStepRow: Sendable, Hashable, Identifiable {
     public var id: UUID
     public var kind: ToolStepKind
@@ -794,13 +825,18 @@ public struct ToolStepRow: Sendable, Hashable, Identifiable {
     public var outcome: ToolStepOutcome
     /// The tool's full output, folded by `OutputFold` when long.
     public var output: String?
+    /// Where the change it made can be opened; nil for reads and for a
+    /// change that did not happen.
+    public var open: ToolOpenTarget?
 
-    public init(id: UUID = UUID(), kind: ToolStepKind, subject: String, outcome: ToolStepOutcome, output: String? = nil) {
+    public init(id: UUID = UUID(), kind: ToolStepKind, subject: String, outcome: ToolStepOutcome, output: String? = nil,
+                open: ToolOpenTarget? = nil) {
         self.id = id
         self.kind = kind
         self.subject = subject
         self.outcome = outcome
         self.output = output
+        self.open = open
     }
 
     /// The outcome's text on the right of the row.
@@ -865,6 +901,10 @@ public struct ToolStepGroup: Sendable, Hashable, Identifiable {
     }
 
     public var title: String { ToolStepGroup.title(for: rows.map(\.kind)) }
+
+    /// The rows a folded group still shows: changes that can be opened, so
+    /// "Draft ready · Open in Mail" stays in view after the answer arrives.
+    public var rowsShownFolded: [ToolStepRow] { rows.filter { $0.open != nil } }
 
     /// "· 8.2 s", or "· waiting for you" while an approval is open.
     public var trailingText: String? {

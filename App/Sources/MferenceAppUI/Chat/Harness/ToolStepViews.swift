@@ -1,6 +1,18 @@
 import MferenceDesign
 import SwiftUI
 
+/// Opens what a change tool made ("Open in Mail"), like `OpenURLAction`.
+struct OpenToolTargetAction {
+    let handler: @MainActor @Sendable (ToolOpenTarget) -> Void
+
+    func callAsFunction(_ target: ToolOpenTarget) { handler(target) }
+}
+
+extension EnvironmentValues {
+    /// Nil hides the row's Open button (previews, snapshots).
+    @Entry var openToolTarget: OpenToolTargetAction? = nil
+}
+
 /// One answer's tool activity folded under one line (board 6): "Searched the
 /// web 4 times and read 3 pages · 14.6 s". Open while it runs, collapsed
 /// once the answer arrives; the answer stays visible below it.
@@ -61,6 +73,15 @@ struct ToolStepGroupView: View {
                     Rectangle().fill(MFColor.hairline).frame(width: ChatMetrics.hairlineWidth)
                 }
                 .padding(.leading, HarnessMetrics.toolRowIndent)
+            } else if !group.rowsShownFolded.isEmpty {
+                // Folded, a change that can be opened stays in view.
+                VStack(alignment: .leading, spacing: MFSpacing.xxs) {
+                    ForEach(group.rowsShownFolded) { row in
+                        ToolStepRowView(row: row)
+                    }
+                }
+                .padding(.leading, MFSpacing.m)
+                .padding(.leading, HarnessMetrics.toolRowIndent)
             }
         }
         .accessibilityElement(children: .contain)
@@ -74,6 +95,7 @@ struct ToolStepGroupView: View {
 struct ToolStepRowView: View {
     let row: ToolStepRow
     @State private var showsOutput: Bool
+    @Environment(\.openToolTarget) private var openTarget
 
     init(row: ToolStepRow, showsOutput: Bool = false) {
         self.row = row
@@ -82,18 +104,28 @@ struct ToolStepRowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.xs) {
-            Group {
-                if row.output != nil {
-                    Button { showsOutput.toggle() } label: { line }
+            HStack(spacing: MFSpacing.s) {
+                Group {
+                    if row.output != nil {
+                        Button { showsOutput.toggle() } label: { line }
+                            .buttonStyle(.plain)
+                    } else {
+                        line
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(row.kind.title), \(row.subject)")
+                .accessibilityValue(row.outcomeText ?? "")
+                .accessibilityHint(row.output == nil ? "" : showsOutput ? "Hides the output" : "Shows the output")
+                if let target = row.open, let openTarget {
+                    Button(target.buttonTitle) { openTarget(target) }
                         .buttonStyle(.plain)
-                } else {
-                    line
+                        .font(MFFont.preview.weight(.medium))
+                        .foregroundStyle(MFColor.accent)
+                        .fixedSize()
+                        .accessibilityHint(target.accessibilityHint)
                 }
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(row.kind.title), \(row.subject)")
-            .accessibilityValue(row.outcomeText ?? "")
-            .accessibilityHint(row.output == nil ? "" : showsOutput ? "Hides the output" : "Shows the output")
             if showsOutput, let output = row.output {
                 OutputFoldView(text: output)
             }

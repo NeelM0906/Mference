@@ -155,11 +155,13 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
         let record = chat.chatRecords[conversation.id]
             ?? conversation.recordJSON.flatMap { try? JSONDecoder().decode(ChatRecord.self, from: $0) }
         var reminders: [Int: Int] = [:]
+        var results: [Int: ToolResultMark] = [:]
         for message in conversation.orderedMessages where message.role == .tool {
             if let count = record?.reminderCount(after: message.index) { reminders[message.index] = count }
+            if let mark = record?.toolResult(at: message.index) { results[message.index] = mark }
         }
         return LongChatLayout(turns, summary: summary.map { ($0.text, $0.through) }, reminders: reminders,
-                              shortened: chat.contextUsage?.shortenedResults ?? [])
+                              shortened: chat.contextUsage?.shortenedResults ?? [], results: results)
     }
 }
 
@@ -190,9 +192,11 @@ struct LongChatLayout: Equatable {
     /// `summary` is the summary's text and the index of the last stored
     /// message it covers. `reminders` (stored index to the repeat count) and
     /// `shortened` (stored indices cut to head and tail for the model) mark
-    /// tool rows once the runtime reports them.
+    /// tool rows once the runtime reports them. `results` (stored index to
+    /// how the call ended) decides what a change's row says and whether it
+    /// offers to open what it made; a change without one shows as before.
     init(_ messages: [Stored], summary: (text: String, through: Int)?,
-         reminders: [Int: Int] = [:], shortened: Set<Int> = []) {
+         reminders: [Int: Int] = [:], shortened: Set<Int> = [], results: [Int: ToolResultMark] = [:]) {
         var calls: [String: ToolCall] = [:]
         var pending: [(index: Int, row: ToolStepRow)] = []
         var covered: [UUID] = []
@@ -216,16 +220,21 @@ struct LongChatLayout: Equatable {
             case .tool:
                 let call = message.toolCallID.flatMap { calls[$0] }
                 let name = message.toolName ?? call?.name ?? ""
+                let kind = Self.kind(name)
+                let change = results[message.index].flatMap { Self.change(kind, call: call, result: $0) }
                 let outcome: ToolStepOutcome = if let count = reminders[message.index] {
                     .reminded(repeatCount: count)
+                } else if let change {
+                    change.outcome
                 } else if shortened.contains(message.index) {
                     .shortened
                 } else {
                     .done(nil)
                 }
-                pending.append((message.index, ToolStepRow(id: message.id, kind: Self.kind(name),
+                pending.append((message.index, ToolStepRow(id: message.id, kind: kind,
                                                            subject: Self.subject(call, tool: name),
-                                                           outcome: outcome, output: message.content)))
+                                                           outcome: outcome, output: message.content,
+                                                           open: change?.open)))
             default:
                 break
             }
@@ -241,14 +250,64 @@ struct LongChatLayout: Equatable {
         case "web_search": .webSearch
         case "open_page": .readPage
         case "search_files": .fileSearch
+        case "create_event": .addEvent
+        case "add_reminder": .addReminder
+        case "create_note": .createNote
+        case "draft_mail": .writeDraft
         default: .other
         }
     }
 
-    /// What the call ran on: its query, or the page it opened.
+    /// A change's row: what happened, and where to open it when it worked.
+    /// Nil for tools that change nothing.
+    static func change(_ kind: ToolStepKind, call: ToolCall?,
+                       result: ToolResultMark) -> (outcome: ToolStepOutcome, open: ToolOpenTarget?)? {
+        let (made, missed, target): (String, String, ToolOpenTarget)
+        switch kind {
+        case .writeDraft:
+            (made, missed, target) = ("Draft ready", "Not written", .mailDraft)
+        case .addEvent:
+            (made, missed, target) = ("Event added", "Not added", .calendar(day: day(argument(call, "start"))))
+        case .addReminder:
+            (made, missed, target) = ("Reminder added", "Not added", .todos(day: day(argument(call, "due"))))
+        case .createNote:
+            (made, missed, target) = ("Note created", "Not created",
+                                      .note(title: argument(call, "title")?.trimmingCharacters(in: .whitespaces) ?? ""))
+        default:
+            return nil
+        }
+        switch result {
+        case .done: return (.done(made), target)
+        case .failed: return (.failed(missed), nil)
+        case .declined: return (.declined, nil)
+        case .notRun: return (.done("Not run"), nil)
+        }
+    }
+
+    static func argument(_ call: ToolCall?, _ key: String) -> String? {
+        guard case .object(let arguments)? = call?.arguments, case .string(let value)? = arguments[key] else {
+            return nil
+        }
+        return value
+    }
+
+    /// The local day a tool's "2026-12-10" or "2026-12-10T15:00" names.
+    static func day(_ text: String?) -> Date? {
+        guard let text = text?.trimmingCharacters(in: .whitespaces), text.count >= 10 else { return nil }
+        let parts = text.prefix(10).split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              let year = Int(parts[0]), let month = Int(parts[1]), let dayOfMonth = Int(parts[2]) else { return nil }
+        let calendar = Calendar.current
+        guard let date = calendar.date(from: DateComponents(year: year, month: month, day: dayOfMonth)),
+              calendar.component(.month, from: date) == month, calendar.component(.day, from: date) == dayOfMonth
+        else { return nil }
+        return date
+    }
+
+    /// What the call ran on: its query, the page it opened, or what it made.
     static func subject(_ call: ToolCall?, tool: String) -> String {
         guard case .object(let arguments)? = call?.arguments else { return "" }
-        for key in ["query", "url", "path", "title"] {
+        for key in ["query", "url", "path", "title", "subject"] {
             if case .string(let value)? = arguments[key] { return value }
         }
         return ""
