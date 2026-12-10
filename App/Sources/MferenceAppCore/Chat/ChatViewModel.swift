@@ -197,6 +197,14 @@ public final class ChatViewModel {
     public static let shortAnswerNote = "The person asked for the answer now, so keep it short: the answer in "
         + "one sentence, then only the key points; keep every item of a list the question asks for that the "
         + "tool results give."
+    /// Told to the model at the end of every request that follows tool
+    /// results (never stored, like the notes above). A model that answers
+    /// without a thinking channel (Quick's template default) otherwise writes
+    /// its working notes into the answer after a long tool run: checks it
+    /// means to make, self-corrections, more searches it plans.
+    public static let answerOnlyNote = "Anything you write outside a tool call is the final answer the person "
+        + "reads: write only the answer, with no working notes, self-corrections or plans to check or look up "
+        + "more. Where the results leave something unconfirmed, say so briefly in the answer."
     /// The tool result for a call that was not run because the person asked
     /// for the answer now, or tool use had ended.
     public static let notRunNote = "Not run: the answer is being written now from the results above."
