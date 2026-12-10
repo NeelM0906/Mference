@@ -7,17 +7,17 @@ import Testing
 /// end (owner bug 2026-12-10: scrolling up during an answer snapped back).
 @Suite struct ChatScrollFollowTests {
     typealias G = ChatScrollFollow.Geometry
-    /// A 600-point list at its end: `scrollTo(.bottom)` rests 24 points
-    /// (the list's bottom padding) above the content's end.
-    static let end = G(offsetY: 1376, visibleHeight: 600, contentHeight: 2000)
+    /// A 600-point list at its end: `scrollTo(.bottom)` rests at the
+    /// content's true end (the marker sits below the list's padding).
+    static let end = G(offsetY: 1400, visibleHeight: 600, contentHeight: 2000)
 
     @Test func tokensBelowKeepFollowing() {
         var follow = ChatScrollFollow()
         follow.observe(Self.end)
         // A token grows the content; the list scrolls to the new end.
-        follow.observe(G(offsetY: 1376, visibleHeight: 600, contentHeight: 2040))
+        follow.observe(G(offsetY: 1400, visibleHeight: 600, contentHeight: 2040))
         #expect(follow.autoScrolls)
-        follow.observe(G(offsetY: 1416, visibleHeight: 600, contentHeight: 2040))
+        follow.observe(G(offsetY: 1440, visibleHeight: 600, contentHeight: 2040))
         #expect(follow.autoScrolls)
         #expect(!follow.showsJumpToLatest)
     }
@@ -26,11 +26,11 @@ import Testing
         var follow = ChatScrollFollow()
         follow.observe(Self.end)
         // One wheel tick, still within a row of the end.
-        follow.observe(G(offsetY: 1366, visibleHeight: 600, contentHeight: 2000))
+        follow.observe(G(offsetY: 1390, visibleHeight: 600, contentHeight: 2000))
         #expect(!follow.autoScrolls)
         #expect(follow.showsJumpToLatest)
         // New tokens arrive below: the reader's place holds.
-        follow.observe(G(offsetY: 1366, visibleHeight: 600, contentHeight: 2400))
+        follow.observe(G(offsetY: 1390, visibleHeight: 600, contentHeight: 2400))
         #expect(!follow.autoScrolls)
         #expect(follow.showsJumpToLatest)
     }
@@ -70,7 +70,7 @@ import Testing
         follow.observe(Self.end)
         // The progress card gives way to the answer: shorter content, the
         // offset clamps to the new end.
-        follow.observe(G(offsetY: 1176, visibleHeight: 600, contentHeight: 1800))
+        follow.observe(G(offsetY: 1200, visibleHeight: 600, contentHeight: 1800))
         #expect(follow.autoScrolls)
     }
 
@@ -78,7 +78,7 @@ import Testing
         var follow = ChatScrollFollow()
         follow.observe(Self.end)
         // The load card appears above the composer: less height, same offset.
-        follow.observe(G(offsetY: 1376, visibleHeight: 480, contentHeight: 2000))
+        follow.observe(G(offsetY: 1400, visibleHeight: 480, contentHeight: 2000))
         #expect(follow.autoScrolls)
     }
 
@@ -86,21 +86,28 @@ import Testing
         var follow = ChatScrollFollow()
         follow.observe(Self.end)
         // The load card goes away: more height, the offset clamps to the end.
-        follow.observe(G(offsetY: 1276, visibleHeight: 700, contentHeight: 2000))
+        follow.observe(G(offsetY: 1300, visibleHeight: 700, contentHeight: 2000))
         #expect(follow.autoScrolls)
     }
 
-    /// Scrolled fully down, the list's own `scrollTo(.bottom)` settles
-    /// 24 points up (the list's bottom padding): that is not the person
-    /// scrolling up (review R1-1).
-    @Test func settlingFromTheTrueEndToTheRestPointKeepsFollowing() {
+    /// The list's own scroll after a token comes in its own update, after
+    /// the growth: it lands on the true end, never above where the person
+    /// was (review R1-1, R3-1).
+    @Test func aTokenThenTheListsOwnScrollKeepsFollowing() {
         var follow = ChatScrollFollow()
         follow.observe(G(offsetY: 900, visibleHeight: 600, contentHeight: 2000))
-        follow.observe(G(offsetY: 1400, visibleHeight: 600, contentHeight: 2000))
-        #expect(follow.autoScrolls)
         follow.observe(Self.end)
         #expect(follow.autoScrolls)
+        for step in 1...5 {
+            let content = 2000 + Double(step) * 20
+            follow.observe(G(offsetY: content - 620, visibleHeight: 600, contentHeight: content))
+            follow.observe(G(offsetY: content - 600, visibleHeight: 600, contentHeight: content))
+            #expect(follow.autoScrolls)
+        }
         #expect(!follow.showsJumpToLatest)
+        // From the true end, a small scroll up stops following too.
+        follow.observe(G(offsetY: 1490, visibleHeight: 600, contentHeight: 2100))
+        #expect(!follow.autoScrolls)
     }
 
     /// The elastic bounce past either edge springs back: not a scroll up
@@ -149,8 +156,10 @@ import Testing
     @Test func reasoningAndToolRowsCountAsGrowth() async throws {
         let container = try AppModelContainer.inMemory()
         let service = ScriptedEngineService(replies: [
-            .init(content: "Done.", reasoning: String(repeating: "Think. ", count: 30), chunk: 2,
-                  delay: .milliseconds(10)),
+            // Long enough that it cannot finish unseen while another suite
+            // holds the main actor; stopped once seen.
+            .init(content: "Done.", reasoning: String(repeating: "Think. ", count: 400), chunk: 2,
+                  delay: .milliseconds(50)),
         ])
         let chat = ChatViewModel(service: service, store: ConversationStore(container: container))
         #expect(ChatScrollFollow.growth(chat) == nil)
@@ -159,6 +168,8 @@ import Testing
         await waitUntil("reasoning on screen") { (ChatScrollFollow.growth(chat)?.reasoning ?? 0) > 0 }
         let thinking = try #require(ChatScrollFollow.growth(chat))
         #expect(thinking.content == 0, "reasoning alone grows the answer")
+        #expect(thinking.steps == 0)
+        chat.stop()
         await chat.waitUntilIdle()
         #expect(ChatScrollFollow.growth(chat) == nil)
     }

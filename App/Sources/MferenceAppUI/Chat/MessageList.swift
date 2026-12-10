@@ -19,45 +19,51 @@ struct MessageList: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: MFSpacing.l + MFSpacing.xxs) {
-                    if model.messages.isEmpty, model.visibleStreaming == nil {
-                        EmptyChat(model: model)
-                    }
-                    ForEach(model.messages) { message in
-                        let isLast = message.id == lastAnswerID && !model.isGenerating
-                        MessageView(message: message,
-                                    isLastAnswer: isLast,
-                                    stepsExpanded: stepsExpanded,
-                                    toolGroup: layout.groups[message.id],
-                                    onRegenerate: { model.regenerate() },
-                                    onAnswerFromGathered: isLast && model.canAnswerFromGathered
-                                        ? { model.answerFromGathered() } : nil,
-                                    onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
-                                        ? { model.answerNow() } : nil)
-                        if message.id == layout.dividerAfter, let divider = layout.divider {
-                            SummaryDividerView(item: divider)
+                VStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: MFSpacing.l + MFSpacing.xxs) {
+                        if model.messages.isEmpty, model.visibleStreaming == nil {
+                            EmptyChat(model: model)
+                        }
+                        ForEach(model.messages) { message in
+                            let isLast = message.id == lastAnswerID && !model.isGenerating
+                            MessageView(message: message,
+                                        isLastAnswer: isLast,
+                                        stepsExpanded: stepsExpanded,
+                                        toolGroup: layout.groups[message.id],
+                                        onRegenerate: { model.regenerate() },
+                                        onAnswerFromGathered: isLast && model.canAnswerFromGathered
+                                            ? { model.answerFromGathered() } : nil,
+                                        onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
+                                            ? { model.answerNow() } : nil)
+                            if message.id == layout.dividerAfter, let divider = layout.divider {
+                                SummaryDividerView(item: divider)
+                            }
+                        }
+                        if let streaming = model.visibleStreaming {
+                            if let progress = model.visibleAnswerProgress, !progress.isWriting {
+                                // Board 2: the steps while tools may run, until
+                                // the answer's text starts.
+                                AnswerProgressCard(progress: progress, steps: streaming.steps,
+                                                   onAnswerNow: { model.stopToolsAndAnswer() },
+                                                   onStop: { model.stop() })
+                            } else {
+                                MessageView(message: streaming, isLastAnswer: false, stepsExpanded: false,
+                                            onRegenerate: {})
+                            }
+                        }
+                        if let error = model.errorMessage {
+                            ErrorLine(message: error, retry: model.canRetryAfterError ? { model.regenerate() } : nil)
                         }
                     }
-                    if let streaming = model.visibleStreaming {
-                        if let progress = model.visibleAnswerProgress, !progress.isWriting {
-                            // Board 2: the steps while tools may run, until
-                            // the answer's text starts.
-                            AnswerProgressCard(progress: progress, steps: streaming.steps,
-                                               onAnswerNow: { model.stopToolsAndAnswer() }, onStop: { model.stop() })
-                        } else {
-                            MessageView(message: streaming, isLastAnswer: false, stepsExpanded: false,
-                                        onRegenerate: {})
-                        }
-                    }
-                    if let error = model.errorMessage {
-                        ErrorLine(message: error, retry: model.canRetryAfterError ? { model.regenerate() } : nil)
-                    }
+                    .frame(maxWidth: ChatMetrics.columnWidth, alignment: .leading)
+                    .padding(.horizontal, MFSpacing.xl)
+                    .padding(.vertical, MFSpacing.xl)
+                    .frame(maxWidth: .infinity)
+                    // Below the padding: `scrollTo(.bottom)` rests at the
+                    // content's true end, where a scroll down also stops, so the
+                    // list's own scroll never reads as a scroll up.
                     Color.clear.frame(height: ChatMetrics.hairlineWidth).id(Self.bottomID)
                 }
-                .frame(maxWidth: ChatMetrics.columnWidth, alignment: .leading)
-                .padding(.horizontal, MFSpacing.xl)
-                .padding(.vertical, MFSpacing.xl)
-                .frame(maxWidth: .infinity)
             }
             .onScrollGeometryChange(for: ChatScrollFollow.Geometry.self) { geometry in
                 ChatScrollFollow.Geometry(offsetY: geometry.visibleRect.minY,

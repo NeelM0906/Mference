@@ -44,9 +44,6 @@ struct ChatScrollFollow: Equatable {
         let geometry = Self.clamped(raw)
         defer { last = geometry }
         guard let last else { return }
-        // Settling from the true end to where `scrollTo(.bottom)` rests
-        // (the list's bottom padding above it) is the list's own scroll.
-        if Self.distanceFromEnd(last) <= Self.jitter, Self.distanceFromEnd(geometry) <= Self.restSlack { return }
         // Shorter content or a taller list clamps the offset at the end:
         // that is layout, not the person scrolling up.
         let clamped = geometry.contentHeight < last.contentHeight - Self.jitter
@@ -74,10 +71,6 @@ struct ChatScrollFollow: Equatable {
         self = ChatScrollFollow()
     }
 
-    /// Where `scrollTo(.bottom)` rests, short of the content's end: the
-    /// list's bottom padding.
-    static let restSlack = MFSpacing.xl + 1
-
     static func clamped(_ geometry: Geometry) -> Geometry {
         var clamped = geometry
         let maxOffset = max(0, geometry.contentHeight - geometry.visibleHeight)
@@ -85,12 +78,9 @@ struct ChatScrollFollow: Equatable {
         return clamped
     }
 
-    static func distanceFromEnd(_ geometry: Geometry) -> Double {
-        max(0, geometry.contentHeight - geometry.visibleHeight - geometry.offsetY)
-    }
-
-    /// The end is in view: within the list's bottom padding (where
-    /// `scrollTo(.bottom)` rests) plus about one row.
+    /// The end is in view: within the list's bottom padding plus about one
+    /// row. (`scrollTo(.bottom)` rests at the true end: the list's marker
+    /// sits below its padding.)
     static func isAtEnd(_ geometry: Geometry) -> Bool {
         geometry.offsetY + geometry.visibleHeight >= geometry.contentHeight - (MFSpacing.xl + 44)
     }
