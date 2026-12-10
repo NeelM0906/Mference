@@ -303,8 +303,10 @@ extension WebToolboxTests {
 
         #expect(service.requests.count == 2)
         #expect(service.requests[1].options.tools.map(\.name) == ["search_files"])
-        // No closing note while Files is offered: the last turn is the tool result as stored.
-        #expect(service.requests[1].turns.last?.content == ChatViewModel.toolNoLongerAvailableNote)
+        // No closing note while Files is offered: the last turn is the tool result as stored,
+        // then the answer-only note.
+        #expect(service.requests[1].turns.last?.content
+            == ChatViewModel.toolNoLongerAvailableNote + "\n\n" + ChatViewModel.answerOnlyNote)
         let stored = try ChatViewModelTests.storedMessages(container)
         #expect(stored.map(\.role) == [.user, .assistant, .tool, .tool, .tool, .assistant])
         #expect(stored[3].content == "lease.pdf: rent €1,200")

@@ -13,8 +13,8 @@ import Testing
 
         | City | Population | Mayor |
         | --- | --- | --- |
-        | Istanbul | 15.7 million [1] | Ekrem İmamoğlu [2] |
-        | Moscow | 13.1 million [1] | Sergey Sobyanin [3] |
+        | Istanbul | 15.7 million [1] | Ekrem İmamoğlu [1] |
+        | Moscow | 13.1 million [1] | Sergey Sobyanin [1] |
         """
     static let notesTail = """
 
@@ -28,11 +28,14 @@ import Testing
     /// with its working notes after it until the token cap unless the request
     /// tells it the reply is the final answer.
     static func quickLikeService() -> ScriptedEngineService {
-        ScriptedEngineService { turns, _ in
-            let searches = ToolRoundTests.answerToolTurns(turns).count
-            guard searches >= 3 else { return .init(content: "", toolCalls: [ToolRoundTests.search("q\(searches)")]) }
-            let told = turns.last?.content?.contains(ChatViewModel.answerOnlyNote) == true
-            return told ? .init(content: table) : .init(content: table + notesTail, finish: .length)
+        let (note, table, tail) = (ChatViewModel.answerOnlyNote, table, notesTail)
+        let calls = (0..<3).map { ToolRoundTests.search("q\($0)") }
+        return ScriptedEngineService { turns, _ in
+            let lastUser = turns.lastIndex { $0.role == .user } ?? -1
+            let searches = turns.indices.filter { $0 > lastUser && turns[$0].role == .tool }.count
+            guard searches >= calls.count else { return .init(content: "", toolCalls: [calls[searches]]) }
+            let told = turns.last?.content?.contains(note) == true
+            return told ? .init(content: table) : .init(content: table + tail, finish: .length)
         }
     }
 
@@ -51,14 +54,14 @@ import Testing
         // it is never stored.
         for request in service.requests.dropFirst() {
             #expect(request.turns.last?.role == .tool)
-            #expect(request.turns.last?.content?.hasSuffix(ChatViewModel.answerOnlyNote) == true)
+            #expect(request.turns.last?.content?.contains(ChatViewModel.answerOnlyNote) == true)
         }
         #expect(service.requests[0].turns.last?.content?.contains(ChatViewModel.answerOnlyNote) == false)
         let stored = try ChatViewModelTests.storedMessages(container)
         #expect(stored.allSatisfy { !$0.content.contains(ChatViewModel.answerOnlyNote) })
     }
 
-    /// The note joins the tools-withdrawn note when tool use has ended.
+    /// When tool use has ended, the tools-withdrawn note stays last.
     @Test func theNoteFollowsTheToolsWithdrawnNote() async throws {
         let service = ScriptedEngineService(replies: [
             .init(content: "", toolCalls: [ToolRoundTests.search("q1")]),
@@ -71,7 +74,7 @@ import Testing
 
         try #require(service.requests.count == 2)
         let lastTurn = try #require(service.requests[1].turns.last?.content)
-        #expect(lastTurn.hasSuffix(ChatViewModel.toolsWithdrawnNote + "\n\n" + ChatViewModel.answerOnlyNote))
+        #expect(lastTurn.hasSuffix(ChatViewModel.answerOnlyNote + "\n\n" + ChatViewModel.toolsWithdrawnNote))
     }
 
     /// A chat without tools is sent as it was.

@@ -1065,8 +1065,12 @@ public final class ChatViewModel {
                     maximumCompletionTokens: GenerationOptions().maximumCompletionTokens), shrink: resultShrink)
                 // Sent back to search: said on this request only.
                 let searchNote = askedToSearch && offerTools && !ranTool ? Self.searchBeforeCitingNote : nil
-                if let note = withdrawn ?? searchNote, let last = turns.indices.last {
-                    turns[last].content = [turns[last].content, note].compactMap { $0 }.joined(separator: "\n\n")
+                // After tool results: what it writes is the answer, not notes
+                // (before a tools-withdrawn note, which stays last).
+                let answerOnly = turns.last?.role == .tool ? Self.answerOnlyNote : nil
+                let notes = [answerOnly, withdrawn ?? searchNote].compactMap { $0 }
+                if !notes.isEmpty, let last = turns.indices.last {
+                    turns[last].content = ([turns[last].content].compactMap { $0 } + notes).joined(separator: "\n\n")
                 }
                 // A call to a tool this request would not list fails in the
                 // engine; after such a failure every tool is listed, and the
@@ -1207,8 +1211,10 @@ public final class ChatViewModel {
                 // is no answer text: stored empty.
                 let noAnswer = ChatThinkingCutoff.endedWithoutAnswer(summary)
                 // With tools in this answer, numbers with no source are removed.
-                let content = noAnswer ? "" : toolbox == nil ? summary.content
+                let written = toolbox == nil ? summary.content
                     : CitationMarkers.removingUnknown(summary.content, valid: Set(citations.map(\.number)))
+                // Cut at the token cap: it ends on its last complete line.
+                let content = noAnswer ? "" : summary.finish == .length ? CutAnswerEnding.trimmed(written) : written
                 let sources = noAnswer ? citations : Self.shown(citations, in: content)
                 let finalSteps = withElapsed(steps, since: startedAt)
                 let saved = try store.append(to: conversation, role: .assistant, content: content,

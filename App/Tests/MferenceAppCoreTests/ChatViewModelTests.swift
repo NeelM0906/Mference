@@ -649,8 +649,8 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(service.requests[2].options.thinking == false)
         let turns = service.requests[2].turns.filter { $0.role != .system }
         try #require(turns.map(\.role) == [.user, .assistant, .tool, .user])
-        // The tool result reaches the model as the tool returned it.
-        #expect(turns[2].content == "[1] Oakline Duo sale, $499")
+        // The tool result reaches the model as the tool returned it, then the answer-only note.
+        #expect(turns[2].content == "[1] Oakline Duo sale, $499\n\n" + ChatViewModel.answerOnlyNote)
         #expect(turns[3].content?.contains("Consider the loop invariant again.") == true)
         #expect(chat.messages.last?.content == "The Oakline Duo [1].")
         #expect(chat.messages.last?.citations.map(\.number) == [1])
