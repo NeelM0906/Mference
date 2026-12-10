@@ -175,12 +175,14 @@ public struct CalendarChangePlugin: ToolPlugin {
     public static let editEvent = ToolSpec(
         definition: ToolDefinition(
             name: "edit_event",
-            description: "Change an event's title, time or place in the person's Apple Calendar. Find it first "
-                + "with find_events. For a repeating event only that occurrence changes, unless the person "
+            description: "Change an event's title, time or place in the person's Apple Calendar. Its id must "
+                + "come from create_event, edit_event or find_events in this chat; never guess or make one up, and "
+                + "use find_events when you don't have it. For a repeating event only that occurrence changes, unless the person "
                 + "clearly asked for every occurrence (whole_series). The person may be asked to allow it first.",
             parameters: AppleChangeTools.schema([
-                "id": AppleChangeTools.property("The event's id, as find_events gave it."),
-                "current_title": AppleChangeTools.property("The event's title now, as find_events gave it."),
+                "id": AppleChangeTools.property("The event's id, exactly as create_event, edit_event or find_events "
+                                                + "gave it in this chat."),
+                "current_title": AppleChangeTools.property("The event's title now, as that tool gave it."),
                 "title": AppleChangeTools.property("A new title; leave out to keep it."),
                 "start": AppleChangeTools.property("A new start, local time YYYY-MM-DDTHH:MM; the event keeps its "
                                                    + "length unless end is given too.", format: "date-time"),
@@ -194,12 +196,14 @@ public struct CalendarChangePlugin: ToolPlugin {
     public static let deleteEvent = ToolSpec(
         definition: ToolDefinition(
             name: "delete_event",
-            description: "Delete an event from the person's Apple Calendar. Find it first with find_events. The "
-                + "person is always asked first. For a repeating event only that occurrence is deleted, unless "
+            description: "Delete an event from the person's Apple Calendar. Its id must come from create_event, "
+                + "edit_event or find_events in this chat; never guess or make one up, and use find_events when you "
+                + "don't have it. The person is always asked first. For a repeating event only that occurrence is deleted, unless "
                 + "the person clearly asked for the whole series (whole_series).",
             parameters: AppleChangeTools.schema([
-                "id": AppleChangeTools.property("The event's id, as find_events gave it."),
-                "current_title": AppleChangeTools.property("The event's title now, as find_events gave it."),
+                "id": AppleChangeTools.property("The event's id, exactly as create_event, edit_event or find_events "
+                                                + "gave it in this chat."),
+                "current_title": AppleChangeTools.property("The event's title now, as that tool gave it."),
                 "whole_series": AppleChangeTools.flag("true only when the person clearly asked to delete every "
                                                       + "occurrence of a repeating event."),
             ], required: ["id", "current_title"])),
@@ -407,7 +411,8 @@ public struct CalendarChangePlugin: ToolPlugin {
         do {
             let event = try await calendar.addEventForChat(title: title, start: start, end: end)
             return ToolOutcome(content: "Added \u{201C}\(event.title)\u{201D} to Calendar (\(event.calendarName)): "
-                + "\(AppleChangeTools.spoken(event.start)) to \(AppleChangeTools.spoken(event.end)).")
+                + "\(AppleChangeTools.spoken(event.start)) to \(AppleChangeTools.spoken(event.end)) (id: \(event.id)). "
+                + "edit_event and delete_event take that id.")
         } catch {
             return failure(error)
         }
@@ -505,16 +510,24 @@ public struct CalendarChangePlugin: ToolPlugin {
         let change = EventChange(title: request.title, start: request.start,
                                  end: request.end ?? (series || request.start == nil ? nil : end),
                                  location: request.location)
+        let changed: CalendarEvent
         do {
-            _ = try await calendar.changeEventForChat(reference, change, span: series ? .wholeSeries : .thisOccurrence)
+            changed = try await calendar.changeEventForChat(reference, change,
+                                                            span: series ? .wholeSeries : .thisOccurrence)
         } catch {
             return failure(error, id: AppleChangeTools.string(call, "id"))
         }
         let scope = event.occurrenceDate == nil ? "" : series ? " (every occurrence)" : " (this occurrence only)"
         let place = (change.location ?? event.location).flatMap { $0.isEmpty ? nil : ", at \($0)" } ?? ""
         let day = series ? "On \(AppleChangeTools.spoken(event.occurrenceDate ?? start, time: false)) it is" : "It is"
+        // An occurrence's id carries its original start: it stays the same
+        // unless the whole series moved in time.
+        let id = series && change.start != nil ? nil : series ? event.id : changed.id
+        let named = id.map { " (id: \($0))." }
+            ?? ". Its occurrences now start at other times, so their ids changed: use find_events before changing "
+            + "it again."
         return ToolOutcome(content: "Changed \u{201C}\(event.title)\u{201D}\(scope). \(day) now \u{201C}"
-            + "\(change.title ?? event.title)\u{201D}, \(when(start, end, allDay: event.isAllDay))\(place).")
+            + "\(change.title ?? event.title)\u{201D}, \(when(start, end, allDay: event.isAllDay))\(place)\(named)")
     }
 
     static func deleteEvent(_ call: ToolCall, in calendar: CalendarWeekModel) async -> ToolOutcome {

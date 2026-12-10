@@ -421,4 +421,63 @@ import Testing
         #expect(summary.contains("this occurrence only"))
         #expect(fixture.plugin.presentation(of: edit).preview?.contains("Start: 2026-12-10T10:00") == true)
     }
+
+
+    // MARK: Ids in results
+
+    @Test func theAddedEventsIDIsInTheResultAndDeletesIt() async throws {
+        let fixture = try Access.fixture(Self.all)
+        let added = try await run(fixture, call("create_event", [
+            "title": .string("Test event"), "start": .string("2026-12-09T23:00"), "end": .string("2026-12-09T23:30"),
+        ]))
+        #expect(added.status == .ran, "\(added.outcome.content)")
+        let event = try #require(await fixture.service.storedEvents.first { $0.title == "Test event" })
+        #expect(added.outcome.content.contains("(id: \(event.id))"), "\(added.outcome.content)")
+        #expect(added.outcome.content.contains("Wednesday 9 December 2026, 23:00"), "\(added.outcome.content)")
+        let approver = ScriptedApprover([.approveOnce])
+        let deleted = try await run(fixture, call("delete_event", ["id": .string(event.id),
+                                                                   "current_title": .string("Test event")]),
+                                    approver: approver)
+        #expect(deleted.status == .ran, "\(deleted.outcome.content)")
+        #expect(await stored(fixture, event.id) == nil)
+    }
+
+    @Test func anEditSaysTheIDThatStillNamesTheEvent() async throws {
+        let fixture = try Access.fixture(Self.all)
+        let renamed = try await run(fixture, call("edit_event", ["id": .string("dentist"),
+                                                                 "current_title": .string("Dentist"),
+                                                                 "title": .string("Dentist check-up")]))
+        #expect(renamed.outcome.content.contains("(id: dentist)"), "\(renamed.outcome.content)")
+        let moved = try await run(fixture, call("edit_event", ["id": .string(Self.standup10.id),
+                                                               "current_title": .string("Standup"),
+                                                               "start": .string("2026-12-10T10:00")]))
+        #expect(moved.outcome.content.contains("(id: \(Self.standup10.id))"), "\(moved.outcome.content)")
+        let approver = ScriptedApprover([.approveOnce])
+        let deleted = try await run(fixture, call("delete_event", ["id": .string(Self.standup10.id),
+                                                                   "current_title": .string("Standup")]),
+                                    approver: approver)
+        #expect(deleted.status == .ran, "\(deleted.outcome.content)")
+        #expect(await stored(fixture, Self.standup10.id) == nil)
+    }
+
+    @Test func aSeriesMovedInTimeSaysToFindItAgain() async throws {
+        let fixture = try Access.fixture(Self.all)
+        let moved = try await run(fixture, call("edit_event", ["id": .string(Self.standup10.id),
+                                                               "current_title": .string("Standup"),
+                                                               "start": .string("2026-12-10T10:00"),
+                                                               "whole_series": .bool(true)]))
+        #expect(moved.status == .ran, "\(moved.outcome.content)")
+        #expect(!moved.outcome.content.contains("(id:"), "\(moved.outcome.content)")
+        #expect(moved.outcome.content.contains("find_events"), "\(moved.outcome.content)")
+    }
+
+    @Test func editAndDeleteSayTheIDMustComeFromThisChat() {
+        for spec in [CalendarChangePlugin.editEvent, CalendarChangePlugin.deleteEvent] {
+            let definition = spec.definition
+            #expect(definition.description.contains("create_event, edit_event or find_events"), "\(definition.name)")
+            #expect(definition.description.contains("never guess"), "\(definition.name)")
+            #expect(String(describing: definition.parameters).contains("create_event, edit_event or find_events"),
+                    "\(definition.name)")
+        }
+    }
 }
