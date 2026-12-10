@@ -412,6 +412,7 @@ public final class ChatRunner {
                         try Task.checkCancellation()
                         // After Answer now or a runaway, the rest are not run.
                         var outcome: ToolOutcome
+                        var mark = ToolResultMark.notRun
                         if withdrawnToolNames.contains(call.name) || toolUseEnded {
                             outcome = ToolOutcome(content: Self.toolNoLongerAvailableNote)
                         } else if toolsWithdrawn(round: round) {
@@ -422,6 +423,7 @@ public final class ChatRunner {
                             // its result (`ToolPipeline`). Never throws.
                             let result = await runTool(call, in: tools, after: steps)
                             outcome = result.outcome
+                            mark = ToolResultMark(result)
                             // The whole text is stored: each request fits it
                             // to the model's context (`ChatRequestBuilder`).
                             outcome.content = result.fullContent
@@ -444,6 +446,7 @@ public final class ChatRunner {
                             $0.toolName = call.name
                             $0.citations = shownSources
                         }.index
+                        if let lastResult { markToolResult(mark, at: lastResult) }
                         unanswered.removeFirst()
                         steps += outcome.steps
                         Self.merge(outcome.citations, into: &citations)
@@ -798,7 +801,7 @@ public final class ChatRunner {
         countsStats = false
         records.load(conversation)
         defer { records.save(conversation, in: store) }
-        if records[conversation.id] == nil {
+        if records[conversation.id]?.sections.isEmpty ?? true {
             prepareRecord(memory: ChatMemoryPrompt.text(facts: store.rememberedFacts()))
         }
         let budget = contextBudget
@@ -1008,11 +1011,18 @@ public final class ChatRunner {
 
     private func answerUnanswered(_ calls: [ToolCall], with text: String) {
         for call in calls {
-            _ = try? store.append(to: conversation, role: .tool, content: text, now: now()) {
+            let stored = try? store.append(to: conversation, role: .tool, content: text, now: now()) {
                 $0.toolCallID = call.id
                 $0.toolName = call.name
             }
+            if let stored { markToolResult(.notRun, at: stored.index) }
         }
+    }
+
+    /// How the call of the stored tool result `index` ended, for its row
+    /// (every model: the record keeps it even where it holds nothing else).
+    private func markToolResult(_ mark: ToolResultMark, at index: Int) {
+        records.update(conversation.id) { $0.markToolResult(mark, at: index) }
     }
 
     private func savePartial(content: String, reasoning: String,

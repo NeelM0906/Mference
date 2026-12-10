@@ -1191,13 +1191,17 @@ public final class ChatViewModel {
 
     /// A write that was still running when its answer stopped has finished:
     /// the model is told what it did before its next request in the chat,
-    /// and the stopped answer's steps show it.
+    /// its result's mark changes to how it ended, and the stopped answer's
+    /// steps show it.
     func toolFinishedLater(_ result: ToolCallResult, conversationID: UUID) {
         lateNotes[conversationID, default: []].append(ToolPipeline.lateNote(for: result))
-        guard !result.outcome.steps.isEmpty, let conversation = try? store.conversation(id: conversationID)
-        else { return }
+        guard let conversation = try? store.conversation(id: conversationID) else { return }
         let ordered = conversation.orderedMessages
-        guard let call = ordered.first(where: { $0.role == .tool && $0.toolCallID == result.call.id }),
+        guard let call = ordered.first(where: { $0.role == .tool && $0.toolCallID == result.call.id }) else { return }
+        chatRecords.load(conversation)
+        chatRecords.update(conversationID) { $0.markToolResult(ToolResultMark(result), at: call.index) }
+        chatRecords.save(conversation, in: store)
+        guard !result.outcome.steps.isEmpty,
               let answer = ordered.first(where: {
                   $0.index > call.index && $0.role == .assistant && $0.toolCalls.isEmpty
               }),
