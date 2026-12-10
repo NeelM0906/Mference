@@ -283,4 +283,5 @@ schema, so it needs no migration. Rows older than 90 days fold into one
 total per day, model and kind at launch. `ChatViewModel` appends one row per
 finished answer, and `ChatRunnerHost.summaryRequestFinished` adds one for
 each Summarize now. `AnswerStats.reasoningTokens` carries the thinking
-count. `AppRuntime` owns the log, and tests and previews pass none.
+count. `AppRuntime` owns the log. Tests pass none, and the UI harness keeps one in memory.
+Lines this build cannot read, such as a retired model's, are kept as they are.

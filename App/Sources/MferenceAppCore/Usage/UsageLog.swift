@@ -271,6 +271,9 @@ public final class UsageLog {
     @ObservationIgnored private let url: URL
     /// Read from the file on first use; `revision` tells views it changed.
     @ObservationIgnored private var loaded: [UsageRecord]?
+    /// Lines this build cannot read (a retired model, a newer build's
+    /// field), kept as they are when the file is rewritten.
+    @ObservationIgnored private var unreadable: [Data] = []
     private var revision = 0
 
     public init(url: URL = UsageLog.defaultURL) {
@@ -298,8 +301,9 @@ public final class UsageLog {
         _ = revision
         if let loaded { return loaded }
         let read = Self.read(url)
-        loaded = read
-        return read
+        loaded = read.rows
+        unreadable = read.unreadable
+        return read.rows
     }
 
     public var isEmpty: Bool { rows.isEmpty }
@@ -314,19 +318,29 @@ public final class UsageLog {
         guard writes, var line = try? Self.encoder.encode(row) else { return }
         line.append(0x0A)
         let manager = FileManager.default
-        try? manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: line)
-        } else {
+        guard manager.fileExists(atPath: url.path) else {
+            try? manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? line.write(to: url, options: .atomic)
+            return
         }
+        // A file that cannot be opened is left alone: the row is dropped,
+        // never the history.
+        guard let handle = try? FileHandle(forUpdating: url) else { return }
+        defer { try? handle.close() }
+        guard let end = try? handle.seekToEnd() else { return }
+        // A write cut short left no newline: start a line of our own.
+        if end > 0, (try? handle.seek(toOffset: end - 1)) != nil,
+           let last = try? handle.read(upToCount: 1), last != Data([0x0A]) {
+            line.insert(0x0A, at: 0)
+        }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: line)
     }
 
     /// Reset usage: removes every count. Chats are not touched.
     public func reset() {
         loaded = []
+        unreadable = []
         revision += 1
         guard writes else { return }
         try? FileManager.default.removeItem(at: url)
@@ -362,7 +376,7 @@ public final class UsageLog {
         loaded = days + kept
         revision += 1
         guard writes else { return }
-        let data = (days + kept).compactMap { try? Self.encoder.encode($0) }
+        let data = ((days + kept).compactMap { try? Self.encoder.encode($0) } + unreadable)
             .reduce(into: Data()) { $0.append($1); $0.append(0x0A) }
         try? data.write(to: url, options: .atomic)
     }
@@ -490,10 +504,21 @@ public final class UsageLog {
         return decoder
     }()
 
-    /// Every row that reads back; a damaged line is skipped.
-    static func read(_ url: URL) -> [UsageRecord] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
-        return data.split(separator: 0x0A).compactMap { try? decoder.decode(UsageRecord.self, from: Data($0)) }
+    /// Every row that reads back, and the lines that do not: a damaged
+    /// line, or one from a model or build this one does not know.
+    static func read(_ url: URL) -> (rows: [UsageRecord], unreadable: [Data]) {
+        guard let data = try? Data(contentsOf: url) else { return ([], []) }
+        var rows: [UsageRecord] = []
+        var unreadable: [Data] = []
+        for line in data.split(separator: 0x0A) {
+            if let row = try? decoder.decode(UsageRecord.self, from: Data(line)) {
+                rows.append(row)
+            } else if (try? JSONSerialization.jsonObject(with: Data(line))) != nil {
+                // Whole JSON this build cannot read: kept. A cut-short line is dropped.
+                unreadable.append(Data(line))
+            }
+        }
+        return (rows, unreadable)
     }
 }
 

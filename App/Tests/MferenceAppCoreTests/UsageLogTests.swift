@@ -226,6 +226,51 @@ import Testing
         #expect(UsageLog(url: url).report(.all, now: Self.now, calendar: Self.calendar).answers == 2)
     }
 
+    /// A write cut short (a crash, a full disk) leaves no newline: the next
+    /// row starts its own line instead of joining the broken one (review R1-3).
+    @Test func aRowAfterACutShortWriteKeepsItsOwnLine() throws {
+        let url = Self.temporaryURL()
+        let log = UsageLog(url: url)
+        log.append(Self.record(.quick, at: Self.daysAgo(1)))
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("{\"date\":\"2026-12-0".utf8))
+        try handle.close()
+        log.append(Self.record(.quick, at: Self.daysAgo(1)))
+        #expect(UsageLog(url: url).report(.all, now: Self.now, calendar: Self.calendar).answers == 2)
+    }
+
+    /// A file the log cannot open for writing is left alone: the row is
+    /// dropped, never the history (review R1-3).
+    @Test func anUnwritableFileIsNeverReplaced() throws {
+        let url = Self.temporaryURL()
+        let log = UsageLog(url: url)
+        log.append(Self.record(.quick, at: Self.daysAgo(1)))
+        log.append(Self.record(.quick, at: Self.daysAgo(1)))
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path) }
+        log.append(Self.record(.quick, at: Self.daysAgo(1)))
+        #expect(UsageLog(url: url).report(.all, now: Self.now, calendar: Self.calendar).answers == 2)
+    }
+
+    /// Rows this build cannot read (a retired model, a newer build's kind)
+    /// survive folding untouched (review R1-2).
+    @Test func rowsThisBuildCannotReadSurviveFolding() throws {
+        let url = Self.temporaryURL()
+        let log = UsageLog(url: url)
+        log.append(Self.record(.quick, at: Self.daysAgo(120)))
+        let foreign = #"{"date":"2026-01-01T00:00:00Z","kind":"answer","model":"retired-model-1","promptTokens":5}"#
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((foreign + "\n").utf8))
+        try handle.close()
+        let reopened = UsageLog(url: url)
+        reopened.compact(now: Self.now, calendar: Self.calendar)
+        let text = try String(contentsOf: url, encoding: .utf8)
+        #expect(text.contains(foreign))
+        #expect(UsageLog(url: url).report(.all, now: Self.now, calendar: Self.calendar).answers == 1)
+    }
+
     @Test func csvHasAHeaderAndOneLinePerModelAndDay() throws {
         let log = UsageLog(url: Self.temporaryURL())
         log.append(Self.record(.quick, at: Self.daysAgo(1)))

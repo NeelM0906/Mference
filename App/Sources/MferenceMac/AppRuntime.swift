@@ -117,8 +117,10 @@ final class AppRuntime {
     /// fixture's error instead of stopping the process.
     static func harness(fixture directory: URL) throws -> AppRuntime {
         let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: directory))
+        // In memory, like the harness's stores: each launch starts empty and
+        // nothing lands in the fixture folder (review R1-1).
         return AppRuntime(services: harness.services, web: harness.web,
-                          usage: UsageLog(url: directory.appending(path: "Usage.jsonl")), shutDownWeb: {})
+                          usage: UsageLog.preview([]), shutDownWeb: {})
     }
 
     /// `ShellModel`'s first-run key (MferenceAppUI keeps it internal; a test
