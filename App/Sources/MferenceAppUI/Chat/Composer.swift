@@ -155,10 +155,16 @@ struct Composer: View {
     }
 }
 
-/// Starters under the composer (mockup 02).
+/// Starters under the composer (mockup 02), in a chat with no messages yet:
+/// from the first send on, the space goes back to the conversation (owner
+/// decision).
 struct SuggestionChips: View {
     @Bindable var model: ChatViewModel
     let actions: ChatActions
+
+    static func isShown(in model: ChatViewModel) -> Bool {
+        model.messages.isEmpty && model.visibleStreaming == nil
+    }
 
     var body: some View {
         HStack(spacing: MFSpacing.xs + MFSpacing.xxs) {

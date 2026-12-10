@@ -123,7 +123,9 @@ struct ChatDetail: View {
                     ModelLoadCard(model: model, load: load)
                 }
                 Composer(model: model, harness: harness, menu: $menu, actions: actions)
-                SuggestionChips(model: model, actions: actions)
+                if SuggestionChips.isShown(in: model) {
+                    SuggestionChips(model: model, actions: actions)
+                }
             }
             .frame(maxWidth: ChatMetrics.columnWidth)
             .padding(.horizontal, MFSpacing.xl)

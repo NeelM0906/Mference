@@ -171,7 +171,7 @@ struct MessageView: View {
     let onRegenerate: () -> Void
     /// "Answer from what it read", on a last answer stopped before any text.
     var onAnswerFromGathered: (() -> Void)? = nil
-    /// Set only on a cut-off answer that "Answer now" can replace.
+    /// Set only on a cut-off answer that "Answer without thinking" can replace.
     var onAnswerNow: (() -> Void)? = nil
 
     var body: some View {
@@ -299,8 +299,12 @@ struct MessageView: View {
 
 /// In place of an answer that ended with no text (the model reached the
 /// length limit while thinking, or ended its turn after thinking): what
-/// happened, and "Answer now" on the last answer.
+/// happened, and "Answer without thinking" on the last answer ("Answer now"
+/// is the web answer's, owner decision).
 struct ThinkingCutoffNotice: View {
+    static let actionTitle = "Answer without thinking"
+    static let actionHint = "Writes the answer from the thinking so far, without thinking further"
+
     let reachedLimit: Bool
     /// The model wrote reasoning before it stopped.
     let thought: Bool
@@ -316,11 +320,12 @@ struct ThinkingCutoffNotice: View {
                 .foregroundStyle(MFColor.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let answerNow {
-                Button("Answer now", action: answerNow)
+                Button(Self.actionTitle, action: answerNow)
                     .buttonStyle(.plain)
                     .font(MFFont.calloutEmphasis)
                     .foregroundStyle(MFColor.accent)
-                    .help("Write the answer from the thinking so far, without thinking further")
+                    .help(Self.actionHint)
+                    .accessibilityHint(Self.actionHint)
             }
         }
         .accessibilityElement(children: .contain)

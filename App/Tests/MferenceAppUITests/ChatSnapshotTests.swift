@@ -124,7 +124,7 @@ import Testing
     }
 
     /// An answer that reached the length limit while still thinking shows
-    /// what happened and "Answer now", never an empty answer.
+    /// what happened and "Answer without thinking", never an empty answer.
     @Test @MainActor func chatThinkingCutOff() async throws {
         let (model, container) = try await Self.fixture()
         let store = ConversationStore(container: container)

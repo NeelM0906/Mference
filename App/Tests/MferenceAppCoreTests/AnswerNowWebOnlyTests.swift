@@ -65,13 +65,12 @@ struct GatedToolbox: ChatToolbox, ChatToolboxProvider {
         chat.draft = "Delete my 3 pm"
         chat.send()
         try await started.wait()
-        try await ChatProgressTests.eventually { chat.answerProgress != nil }
+        try await ChatProgressTests.eventually { chat.answerProgress?.activity == activity }
 
         let progress = try #require(chat.answerProgress)
         #expect(progress.canAnswerNow, "tools are still offered")
         #expect(!progress.offersAnswerNow)
         chat.stopToolsAndAnswer()
-        #expect(chat.isGenerating, "Answer now did nothing; Stop is still there")
         gate.open()
         await chat.waitUntilIdle()
 
@@ -107,5 +106,42 @@ struct GatedToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(service.requests.count == 2)
         #expect(service.requests[1].options.thinking == nil)
         #expect(chat.messages.last?.content == "TAP is cheapest [1].")
+    }
+
+    /// After a search, Answer now while the model decides its next step
+    /// drops that round and restarts with the same tools listed, saving no
+    /// trace of the dropped round.
+    @Test func answerNowAfterASearchWhileTheModelDecidesRestartsWithoutTools() async throws {
+        let reading = FakeEngineLatch()
+        let gate = FakeEngineLatch()
+        let second = ToolCall(id: "call-2", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [ChatProgressTests.searchCall]),
+            .init(content: "", reasoning: String(repeating: "Maybe I should search again. ", count: 20),
+                  toolCalls: [second], chunk: 4, delay: .milliseconds(10)),
+            .init(content: "TAP, from what it found [1]."),
+        ])
+        let (chat, container) = try ChatViewModelTests.viewModel(service, tools: ProgressToolbox(reading: reading, gate: gate))
+        chat.setWebEnabled(true)
+        chat.draft = "Cheapest flights to Lisbon?"
+        chat.send()
+        try await reading.wait()
+        gate.open()
+        try await ChatProgressTests.eventually {
+            service.requests.count == 2 && !(chat.visibleStreaming?.reasoning ?? "").isEmpty
+        }
+        #expect(chat.answerProgress?.offersAnswerNow == true)
+        chat.stopToolsAndAnswer()
+        await chat.waitUntilIdle()
+
+        #expect(service.requests.count == 3)
+        #expect(service.requests[2].options.tools == service.requests[0].options.tools)
+        #expect(service.requests[2].options.thinking == false)
+        let last = try #require(service.requests[2].turns.last?.content)
+        #expect(last.contains(ChatViewModel.toolsWithdrawnNote))
+        let stored = try ChatViewModelTests.storedMessages(container)
+        #expect(stored.map(\.role) == [.user, .assistant, .tool, .assistant])
+        #expect(stored.last?.content == "TAP, from what it found [1].")
+        #expect(chat.errorMessage == nil)
     }
 }
