@@ -16,6 +16,12 @@ struct ToolRoundGuard {
     static let reminderCounts = [3, 5, 8]
     /// Rounds in a row that bring nothing new before tool use ends.
     static let maxIdleRounds = 3
+    /// Tools whose result text itself is what they bring (they report no
+    /// steps or sources): the calendar lookup and the change tools. Other
+    /// tools' plain results (a web refusal such as "You already searched")
+    /// are never progress.
+    static let resultProgressTools: Set<String> = ["find_events", "create_event", "edit_event", "delete_event",
+                                                    "add_reminder", "create_note", "draft_mail"]
 
     private struct Call: Hashable {
         let name: String
@@ -68,9 +74,11 @@ struct ToolRoundGuard {
 
     /// Notes what a call's result brought: a source or page not seen before
     /// in this answer, files found for a new search, or a new result from a
-    /// tool that reports no steps or sources (a failure has a step).
-    mutating func record(_ outcome: ToolOutcome) {
-        if outcome.steps.isEmpty, outcome.citations.isEmpty, broughtNew(plain: outcome.content) {
+    /// calendar or change tool (`resultProgressTools`; a failure has a step).
+    /// `tool`: the call's tool, for `resultProgressTools`.
+    mutating func record(_ outcome: ToolOutcome, tool: String? = nil) {
+        if let tool, Self.resultProgressTools.contains(tool), outcome.steps.isEmpty, outcome.citations.isEmpty,
+           broughtNew(plain: outcome.content) {
             roundBroughtSomethingNew = true
         }
         for citation in outcome.citations where sources.insert(citation.url).inserted {

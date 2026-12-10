@@ -504,21 +504,24 @@ import Testing
         #expect(guardrail.repeatChain == 0)
     }
 
-    /// A tool with no steps or sources (a calendar lookup, a change) that
-    /// returns something new is progress; the same result again, or a
-    /// failure, is not.
+    /// A change tool that returns something new is progress; the same result
+    /// again, a failure, or another tool's plain refusal is not.
     @Test func aNewPlainResultIsProgress() {
         var guardrail = ToolRoundGuard()
         for week in 1...(ToolRoundGuard.maxIdleRounds + 2) {
-            guardrail.record(ToolOutcome(content: "Events in week \(week):\n- \u{201C}Standup\u{201D}"))
+            guardrail.record(ToolOutcome(content: "Added \u{201C}Standup \(week)\u{201D} to Calendar."), tool: "create_event")
             guardrail.endRound()
         }
         #expect(!guardrail.shouldEndToolUse)
         #expect(guardrail.idleRounds == 0)
-        for _ in 1...ToolRoundGuard.maxIdleRounds {
-            guardrail.record(ToolOutcome(content: "Events in week 1:\n- \u{201C}Standup\u{201D}"))
+        for round in 1...ToolRoundGuard.maxIdleRounds {
+            guardrail.record(ToolOutcome(content: "Added \u{201C}Standup 1\u{201D} to Calendar."), tool: "create_event")
             guardrail.record(ToolOutcome(content: "Calendar is not allowed.",
-                                         steps: [ChatStep(kind: .failed, detail: "Calendar is not allowed.")]))
+                                         steps: [ChatStep(kind: .failed, detail: "Calendar is not allowed.")]),
+                             tool: "create_event")
+            // A web refusal with new text is not progress.
+            guardrail.record(ToolOutcome(content: "You already searched for \u{201C}query \(round)\u{201D}."),
+                             tool: "web_search")
             guardrail.endRound()
         }
         #expect(guardrail.shouldEndToolUse)
@@ -528,12 +531,14 @@ import Testing
     /// range that finds the same events, or nothing, is not.
     @Test func aCalendarLookupIsProgressOnlyForNewEvents() {
         var guardrail = ToolRoundGuard()
-        guardrail.record(ToolOutcome(content: "Events on Monday:\n- \u{201C}Standup\u{201D}: 9:00 (id: e1)"))
+        guardrail.record(ToolOutcome(content: "Events on Monday:\n- \u{201C}Standup\u{201D}: 9:00 (id: e1)"),
+                         tool: "find_events")
         guardrail.endRound()
         #expect(guardrail.idleRounds == 0)
         for day in 1...ToolRoundGuard.maxIdleRounds {
-            guardrail.record(ToolOutcome(content: "Events from Monday to day \(day):\n- \u{201C}Standup\u{201D}: 9:00 (id: e1)"))
-            guardrail.record(ToolOutcome(content: "No events on day \(day)."))
+            guardrail.record(ToolOutcome(content: "Events from Monday to day \(day):\n- \u{201C}Standup\u{201D}: 9:00 (id: e1)"),
+                             tool: "find_events")
+            guardrail.record(ToolOutcome(content: "No events on day \(day)."), tool: "find_events")
             guardrail.endRound()
         }
         #expect(guardrail.shouldEndToolUse)

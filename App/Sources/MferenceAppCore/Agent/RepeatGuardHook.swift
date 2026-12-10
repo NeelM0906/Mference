@@ -32,7 +32,7 @@ final class RepeatGuardHook: ToolCallHook {
     func didRun(_ result: ToolCallResult, in answer: ToolAnswer) async {
         state.withLock { state in
             guard state.pending.remove(result.call.id) != nil else { return }
-            state.guardState.record(result.outcome)
+            state.guardState.record(result.outcome, tool: result.call.name)
         }
     }
 
