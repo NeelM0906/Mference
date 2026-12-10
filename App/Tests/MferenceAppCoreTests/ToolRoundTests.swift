@@ -259,7 +259,14 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         let results = final.filter { $0.role == .tool }
         #expect(!results.isEmpty && results.count < rounds)
         #expect(results.allSatisfy { $0.content?.contains("characters left out") == true })
-        #expect(results.allSatisfy { $0.content?.hasSuffix("<<<END WEB CONTENT 0a1b2c3d>>>") == true })
+        // The result ends with its web-content marker, then (after a batch's
+        // last result) the answer-only note.
+        let note = "\n\n" + ChatViewModel.answerOnlyNote
+        #expect(results.allSatisfy { result in
+            let content = result.content ?? ""
+            let body = content.hasSuffix(note) ? String(content.dropLast(note.count)) : content
+            return body.hasSuffix("<<<END WEB CONTENT 0a1b2c3d>>>")
+        })
     }
 
     /// A request the model's context cannot hold, during a tool session:

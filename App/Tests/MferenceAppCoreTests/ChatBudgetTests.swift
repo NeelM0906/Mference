@@ -399,7 +399,11 @@ import Testing
         chat.setWebEnabled(true)
         await Self.ask(chat, "Read it")
 
-        let result = try #require(service.requests.last?.turns.last { $0.role == .tool }?.content)
+        let sent = try #require(service.requests.last?.turns.last { $0.role == .tool }?.content)
+        // The answer-only note follows the batch's last result; the result is what comes before it.
+        let note = "\n\n" + ChatViewModel.answerOnlyNote
+        #expect(sent.hasSuffix(note))
+        let result = String(sent.dropLast(note.count))
         let limit = ContextBudget.characters(tokens: ContextBudget(model: .quick, listed: 0).toolResultTokens)
         #expect(result.count < limit + 100)
         #expect(result.contains("characters left out"))

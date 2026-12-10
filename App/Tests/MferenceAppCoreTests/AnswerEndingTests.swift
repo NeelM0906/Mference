@@ -84,7 +84,9 @@ import Testing
         chat.draft = "Say hello"
         chat.send()
         await chat.waitUntilIdle()
-        #expect(service.requests.first?.turns.last?.content == "Say hello")
+        let turns = try #require(service.requests.first?.turns)
+        #expect(turns.last?.content?.contains("Say hello") == true)
+        #expect(turns.allSatisfy { $0.content?.contains(ChatViewModel.answerOnlyNote) != true })
     }
 
     @Test func anAnswerCutAtTheCapEndsOnItsLastCompleteSentence() async throws {

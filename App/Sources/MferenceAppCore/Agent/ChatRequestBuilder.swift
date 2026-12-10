@@ -63,9 +63,16 @@ enum ChatRequestBuilder {
         where message.role == .tool && turns[offset + lead.count].content != message.content {
             shortenedResults.insert(message.index)
         }
-        // Notes go on after any shortening, so a cut never takes them.
+        // Notes go on after any shortening, so a cut never takes them. The
+        // last result of each batch of tool results is followed by the
+        // answer-only note (`ChatRunner.answerOnlyNote`), first: it is
+        // rendered the same way in every request, so each request still
+        // extends the one before, and the record's notes stay last.
         for (offset, message) in history.enumerated() {
-            guard let notes = record.notes[message.index], !notes.isEmpty else { continue }
+            let endsBatch = message.role == .tool
+                && (offset + 1 == history.count || history[offset + 1].role != .tool)
+            let notes = (endsBatch ? [ChatRunner.answerOnlyNote] : []) + (record.notes[message.index] ?? [])
+            guard !notes.isEmpty else { continue }
             let at = offset + lead.count
             let content = turns[at].content ?? ""
             turns[at].content = ([content].filter { !$0.isEmpty } + notes).joined(separator: "\n\n")

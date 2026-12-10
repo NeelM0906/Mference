@@ -97,16 +97,17 @@ public final class ChatRunner {
     public static let shortAnswerNote = "The person asked for the answer now, so keep it short: the answer in "
         + "one sentence, then only the key points; keep every item of a list the question asks for that the "
         + "tool results give."
-    /// The tool result for a call that was not run because the person asked
-    /// for the answer now, or tool use had ended.
-    /// Told to the model at the end of every request that follows tool
-    /// results (never stored or logged, like a request-only note). A model
+    /// Told to the model after each batch of tool results, so at the end of
+    /// every request that follows them (never stored or logged: the record's
+    /// requests render it in the same place every time). A model
     /// that answers without a thinking channel (Quick's template default)
     /// otherwise writes its working notes into the answer after a long tool
     /// run: checks it means to make, self-corrections, more searches it plans.
-    public static let answerOnlyNote = "Anything you write outside a tool call is the final answer the person "
+    nonisolated public static let answerOnlyNote = "Anything you write outside a tool call is the final answer the person "
         + "reads: write only the answer, with no working notes, self-corrections or plans to check or look up "
         + "more. Where the results leave something unconfirmed, say so briefly in the answer."
+    /// The tool result for a call that was not run because the person asked
+    /// for the answer now, or tool use had ended.
     public static let notRunNote = "Not run: the answer is being written now from the results above."
     /// Told to the model, once per answer, when it cited source numbers with
     /// web search offered and nothing searched (it answered from memory as
@@ -338,8 +339,9 @@ public final class ChatRunner {
                     turns = recordTurns(note: nil, budget: budget, characters: characters, shrink: resultShrink)
                 }
                 // After tool results: what it writes is the answer, not notes
-                // (before this request's note, which stays last).
-                turns = Self.addingAnswerOnlyNote(to: turns, before: note)
+                // (before this request's note, which stays last). The record
+                // renders it after every batch of results (`ChatRequestBuilder`).
+                if !usesRecord { turns = Self.addingAnswerOnlyNote(to: turns, before: note) }
                 reportContext(turns, tools: options.tools, budget: budget)
                 host?.updateProgress { $0.canAnswerNow = offerTools; $0.isWriting = false; $0.activity = nil }
 
