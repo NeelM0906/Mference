@@ -186,6 +186,25 @@ import Testing
         #expect(LiveChatMapping.card(send, position: 1, total: 1).previewTitle == nil)
     }
 
+    /// Edit and delete share the add tool's card kind; the question still
+    /// names what will happen (a delete card once asked "Add this event?").
+    @Test func eventCardsAskWhatTheCallWillDo() {
+        func card(_ tool: String, effect: ToolEffect) -> ApprovalCardRequest {
+            LiveChatMapping.card(ToolApprovalRequest(
+                conversation: UUID(), toolName: tool, pluginID: "calendar", effect: effect,
+                presentation: ToolPresentation(title: tool, summary: "\u{201C}Dentist\u{201D} · Thu 10:00", kind: .event),
+                mayAllowForChat: effect != .deletes), position: 1, total: 1)
+        }
+        let add = card("create_event", effect: .changes)
+        let edit = card("edit_event", effect: .changes)
+        let delete = card("delete_event", effect: .deletes)
+        #expect([add.question, edit.question, delete.question]
+            == ["Add this event to Calendar?", "Change this event?", "Delete this event?"])
+        #expect([add.systemImage, edit.systemImage, delete.systemImage]
+            == ["calendar", "calendar", "calendar.badge.minus"])
+        #expect(!delete.mayAllowForChat)
+    }
+
     @Test func theCardAnswersThePipelinesQuestion() async throws {
         let container = try AppModelContainer.inMemory()
         let approvals = ToolApprovals()

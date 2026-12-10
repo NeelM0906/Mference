@@ -400,14 +400,18 @@ enum LiveChatMapping {
     /// The card for one of the pipeline's questions.
     static func card(_ request: ToolApprovalRequest, position: Int, total: Int) -> ApprovalCardRequest {
         let presentation = request.presentation
-        let (question, image): (String, String) = switch presentation.kind {
-        case .event: ("Add this event to Calendar?", "calendar")
-        case .reminder: ("Add this reminder?", "checklist")
-        case .note: ("Create this note?", "note.text")
-        case .mailDraft: ("Write this draft in Mail?", "envelope")
-        case .web: ("\(presentation.title)?", "globe")
-        case .file: ("\(presentation.title)?", "doc")
-        case .generic: ("\(presentation.title)?", "wrench.and.screwdriver")
+        // Edit and delete share the add tool's kind: the question follows
+        // the tool, so a delete never asks "Add this event?".
+        let (question, image): (String, String) = switch (presentation.kind, request.toolName) {
+        case (.event, "edit_event"): ("Change this event?", "calendar")
+        case (.event, "delete_event"): ("Delete this event?", "calendar.badge.minus")
+        case (.event, _): ("Add this event to Calendar?", "calendar")
+        case (.reminder, _): ("Add this reminder?", "checklist")
+        case (.note, _): ("Create this note?", "note.text")
+        case (.mailDraft, _): ("Write this draft in Mail?", "envelope")
+        case (.web, _): ("\(presentation.title)?", "globe")
+        case (.file, _): ("\(presentation.title)?", "doc")
+        case (.generic, _): ("\(presentation.title)?", "wrench.and.screwdriver")
         }
         return ApprovalCardRequest(id: request.id, question: question, systemImage: image,
                                    previewTitle: presentation.summary.isEmpty ? nil : presentation.summary,
