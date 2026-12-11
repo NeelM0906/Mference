@@ -33,6 +33,7 @@ struct MferenceMacApp: App {
                 .environment(delegate.runtime.services)
                 .environment(delegate.runtime.chat)
                 .environment(delegate.runtime.voice)
+                .environment(delegate.runtime.usage)
                 // ⌘W closes the window: a dictation stops (the microphone is
                 // released, its last phrase lands); a meeting keeps going (D7).
                 .onDisappear {

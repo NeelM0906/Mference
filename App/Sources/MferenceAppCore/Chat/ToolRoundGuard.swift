@@ -3,43 +3,84 @@ import Foundation
 /// Ends a tool session that has stopped making progress. There is no fixed
 /// number of tool rounds: the model searches and reads for as long as each
 /// round brings something new, and the person can end it with Answer now or
-/// Stop. Tool use ends here only for a runaway: the same call made again and
-/// again, or several rounds in a row that found nothing it did not have.
+/// Stop. Tool use ends here only for a runaway: the same call made again
+/// and again past the last reminder, or several rounds in a row that found
+/// nothing it did not have (no new source, page, file search or result).
+///
+/// The repeat guard (spec 3.1) follows the chain of identical calls in a
+/// row (same tool, same arguments in any key order): at 3, 5 and 8 the
+/// model gets a reminder after the results. A reminder only advises; it
+/// never refuses a call.
 struct ToolRoundGuard {
-    /// Calls that repeat an earlier call of the answer (same tool, same
-    /// arguments) before tool use ends.
-    static let maxRepeatedCalls = 3
+    /// Identical calls in a row at which the model is reminded.
+    static let reminderCounts = [3, 5, 8]
     /// Rounds in a row that bring nothing new before tool use ends.
     static let maxIdleRounds = 3
+    /// Tools whose result text itself is what they bring (they report no
+    /// steps or sources): the calendar lookup and the change tools. Other
+    /// tools' plain results (a web refusal such as "You already searched")
+    /// are never progress.
+    static let resultProgressTools: Set<String> = ["find_events", "create_event", "edit_event", "delete_event",
+                                                    "add_reminder", "create_note", "draft_mail"]
 
     private struct Call: Hashable {
         let name: String
         let arguments: ToolJSON
     }
 
-    private var calls: Set<Call> = []
+    /// Tools whose calls are bookkeeping, not lookups: never a repeat.
+    private let skipped: Set<String>
+    private var lastCall: Call?
+    /// Identical calls in a row, the latest included.
+    private(set) var repeatChain = 0
     private var sources: Set<URL> = []
     private var pages: Set<URL> = []
     private var fileSearches: Set<String> = []
-    private(set) var repeatedCalls = 0
+    /// Results of tools with no steps or sources (calendar lookups,
+    /// changes): a result not seen before in this answer is progress.
+    private var plainResults: Set<String> = []
     private(set) var idleRounds = 0
     private var roundBroughtSomethingNew = false
 
     /// Sources and pages the answer already has (Answer from what it read
     /// carries them), so finding them again is nothing new.
-    init(steps: [ChatStep] = [], citations: [ChatCitation] = []) {
+    init(steps: [ChatStep] = [], citations: [ChatCitation] = [], skipping skipped: Set<String> = []) {
+        self.skipped = skipped
         sources = Set(citations.map(\.url))
         pages = Set(steps.compactMap { $0.kind == .readPage ? $0.url : nil })
     }
 
-    /// Counts a call that repeats an earlier one of this answer.
-    mutating func record(_ call: ToolCall) {
-        if !calls.insert(Call(name: call.name, arguments: call.arguments)).inserted { repeatedCalls += 1 }
+    /// Counts a call that runs. Returns the chain's length when this call
+    /// makes it 3, 5 or 8 identical calls in a row (time for a reminder).
+    mutating func record(_ call: ToolCall) -> Int? {
+        guard !skipped.contains(call.name) else { return nil }
+        let key = Call(name: call.name, arguments: call.arguments)
+        repeatChain = key == lastCall ? repeatChain + 1 : 1
+        lastCall = key
+        return Self.reminderCounts.contains(repeatChain) ? repeatChain : nil
+    }
+
+    /// The person wrote again (Steer): the chain starts over.
+    mutating func resetRepeats() {
+        lastCall = nil
+        repeatChain = 0
+    }
+
+    /// The reminder after `count` identical calls of `tool`.
+    static func reminder(tool: String, count: Int) -> String {
+        "(You have called \(tool) with the same arguments \(count) times in a row, and it gives the same "
+            + "result each time. Use what it returned, try other arguments or another tool, or write the answer.)"
     }
 
     /// Notes what a call's result brought: a source or page not seen before
-    /// in this answer, or files found for a new search.
-    mutating func record(_ outcome: ToolOutcome) {
+    /// in this answer, files found for a new search, or a new result from a
+    /// calendar or change tool (`resultProgressTools`; a failure has a step).
+    /// `tool`: the call's tool, for `resultProgressTools`.
+    mutating func record(_ outcome: ToolOutcome, tool: String? = nil) {
+        if let tool, Self.resultProgressTools.contains(tool), outcome.steps.isEmpty, outcome.citations.isEmpty,
+           broughtNew(plain: outcome.content) {
+            roundBroughtSomethingNew = true
+        }
         for citation in outcome.citations where sources.insert(citation.url).inserted {
             roundBroughtSomethingNew = true
         }
@@ -57,6 +98,21 @@ struct ToolRoundGuard {
         }
     }
 
+    /// A result with no steps or sources: a lookup that lists items with ids
+    /// (`find_events`) is new when one of them is; one that found nothing is
+    /// never new, whatever range it asked about; anything else (a change
+    /// made) is new when its text is.
+    private mutating func broughtNew(plain content: String) -> Bool {
+        let items = content.split(separator: "\n").filter { $0.contains("(id: ") }.map(String.init)
+        if !items.isEmpty {
+            var new = false
+            for item in items where plainResults.insert(item).inserted { new = true }
+            return new
+        }
+        if content.hasPrefix("No events") { return false }
+        return plainResults.insert(content).inserted
+    }
+
     /// Ends a round of calls.
     mutating func endRound() {
         idleRounds = roundBroughtSomethingNew ? 0 : idleRounds + 1
@@ -65,7 +121,7 @@ struct ToolRoundGuard {
 
     /// The session is a runaway: tool use ends and the model answers.
     var shouldEndToolUse: Bool {
-        repeatedCalls >= Self.maxRepeatedCalls || idleRounds >= Self.maxIdleRounds
+        repeatChain > (Self.reminderCounts.last ?? 0) || idleRounds >= Self.maxIdleRounds
     }
 }
 
@@ -97,7 +153,7 @@ public enum ToolResultBudget {
     }
 
     /// What a shortened result ends with.
-    static let shortenedNote = "\n[Shortened to fit: an earlier result of this answer.]"
+    static let shortenedNote = "\n[Shortened to fit: an earlier tool result.]"
     /// What stands in for a result left out to fit.
     public static let droppedNote = "[Left out to fit: an earlier result of this answer.]"
 
@@ -109,10 +165,12 @@ public enum ToolResultBudget {
             + turn.toolCalls.reduce(0) { $0 + $1.name.count + $1.argumentsJSON.count }
     }
 
-    /// `turns` made to hold at most `budget` characters by trimming this
-    /// answer's tool session (the turns after the last user turn), least
-    /// needed first, stopping as soon as it fits (`shrink` divides the
-    /// session's share of the budget):
+    /// `turns` made to hold at most `budget` characters by trimming tool
+    /// results, least needed first, stopping as soon as it fits (`shrink`
+    /// divides the share of this answer's tool session, the turns after the
+    /// last user turn):
+    /// 0. earlier answers' results (kept in the chat as they were sent),
+    ///    oldest first, cut to their start as below;
     /// 1. the thinking of earlier tool-call turns;
     /// 2. earlier rounds' results, oldest first, cut to their start (a result
     ///    list or a page's first lines), to `lengths[0]` then `lengths[1]`
@@ -158,6 +216,7 @@ public enum ToolResultBudget {
                 }
             }
         }
+        trim(turns.indices.filter { $0 <= lastUser && turns[$0].role == .tool })
         dropThinking(callers.filter { $0 != lastCaller })
         trim(earlier)
         for index in earlier where total > budget && (turns[index].content?.count ?? 0) > droppedNote.count {

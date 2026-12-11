@@ -97,9 +97,5 @@ import Testing
 /// five seconds.
 @MainActor
 func waitUntil(_ condition: () -> Bool) async {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while !condition(), ContinuousClock.now < deadline {
-        try? await Task.sleep(for: .milliseconds(5))
-    }
-    #expect(condition())
+    await waitUntil("the condition", timeout: .seconds(5)) { condition() }
 }

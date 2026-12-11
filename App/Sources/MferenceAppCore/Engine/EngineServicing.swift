@@ -368,13 +368,25 @@ public struct GenerationSummary: Sendable, Hashable {
     public var completionTokens: Int
     public var prefillSeconds: Double?
     public var decodeSeconds: Double?
+    /// Prompt tokens the engine reused from its cached prefix instead of
+    /// reading them again; nil when the backend does not report it.
+    public var cachedPromptTokens: Int?
+    /// Completion tokens spent thinking, when the backend reports it.
+    public var reasoningTokens: Int?
+    /// Draft tokens proposed and accepted, for models with MTP draft
+    /// decoding; nil for the others.
+    public var draftTokensProposed: Int?
+    public var draftTokensAccepted: Int?
     /// The oldest turns were left out so the chat fits the model's context
     /// (Apple's model, 4K tokens on most Macs); the chat shows a notice.
     public var historyTrimmed: Bool
 
     public init(content: String, reasoning: String?, toolCalls: [ToolCall], finish: GenerationFinish,
                 promptTokens: Int, completionTokens: Int,
-                prefillSeconds: Double? = nil, decodeSeconds: Double? = nil, historyTrimmed: Bool = false) {
+                prefillSeconds: Double? = nil, decodeSeconds: Double? = nil,
+                cachedPromptTokens: Int? = nil, reasoningTokens: Int? = nil,
+                draftTokensProposed: Int? = nil, draftTokensAccepted: Int? = nil,
+                historyTrimmed: Bool = false) {
         self.content = content
         self.reasoning = reasoning
         self.toolCalls = toolCalls
@@ -383,6 +395,10 @@ public struct GenerationSummary: Sendable, Hashable {
         self.completionTokens = completionTokens
         self.prefillSeconds = prefillSeconds
         self.decodeSeconds = decodeSeconds
+        self.cachedPromptTokens = cachedPromptTokens
+        self.reasoningTokens = reasoningTokens
+        self.draftTokensProposed = draftTokensProposed
+        self.draftTokensAccepted = draftTokensAccepted
         self.historyTrimmed = historyTrimmed
     }
 }

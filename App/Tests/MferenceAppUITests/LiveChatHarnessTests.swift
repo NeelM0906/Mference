@@ -1,0 +1,275 @@
+import Foundation
+@testable import MferenceAppCore
+@testable import MferenceAppUI
+import Testing
+
+/// Composer v2 over the live chat model (harness adoption, team U wiring),
+/// model-free.
+@Suite struct LiveChatHarnessTests {
+    private static func answer(requests: Int, prompt: Int, cached: Int?, written: Int, decode: Double?,
+                               prefill: Double? = nil, firstToken: Duration? = nil) -> AnswerStats {
+        var stats = AnswerStats()
+        stats.requests = requests
+        stats.promptTokens = prompt
+        stats.cachedPromptTokens = cached
+        stats.completionTokens = written
+        stats.decodeSeconds = decode
+        stats.prefillSeconds = prefill
+        stats.timeToFirstToken = firstToken
+        stats.modelTime = .seconds(3)
+        stats.toolTime = .seconds(2)
+        return stats
+    }
+
+    @Test func metricsShowTheLatestAnswerAndTheChatTotals() throws {
+        var stats = ChatStats()
+        stats.update(current: Self.answer(requests: 1, prompt: 1_000, cached: 0, written: 100, decode: 4,
+                                          firstToken: .seconds(2)))
+        stats.finishCurrent()
+        var current = Self.answer(requests: 3, prompt: 3_000, cached: 2_400, written: 200, decode: 5, prefill: 2,
+                                  firstToken: .seconds(1))
+        current.draftTokensProposed = 100
+        current.draftTokensAccepted = 60
+        stats.update(current: current)
+        let context = ContextUsage(window: 32_768, trigger: 26_214, instructions: 1_200, tools: 800, summary: 0,
+                                   conversation: 5_000)
+        let metrics = LiveChatMapping.metrics(stats: stats, context: context)
+
+        let speed = try #require(metrics.speed)
+        #expect(speed.turns == 2 && speed.steps == 3)
+        #expect(speed.writingTokensPerSecond == 40)
+        #expect(speed.readingTokensPerSecond == 300)
+        #expect(speed.firstTokenLast == 1 && speed.firstTokenAverage == 1.5)
+        #expect(speed.modelTime == 3 && speed.toolTime == 2)
+        #expect(speed.draftAcceptance == 0.6)
+        let cache = try #require(metrics.cache)
+        #expect(cache.lastPrompt == 3_000 && cache.lastReused == 2_400 && cache.lastWritten == 200)
+        #expect(cache.chatRead == 4_000 && cache.chatReused == 2_400)
+        let shown = try #require(metrics.context)
+        #expect(shown.used == 7_000 && shown.window == 32_768 && shown.isEstimate)
+        #expect(abs(shown.summarizeAt - 0.8) < 0.001)
+    }
+
+    @Test func metricsLeaveOutWhatTheEngineDidNotReport() {
+        var stats = ChatStats()
+        // Apple's model: no decode timing, no cache reuse.
+        stats.update(current: Self.answer(requests: 1, prompt: 500, cached: nil, written: 50, decode: nil))
+        let metrics = LiveChatMapping.metrics(stats: stats, context: ContextUsage(
+            window: 0, trigger: 0, instructions: 10, tools: 0, summary: 0, conversation: 10))
+        #expect(metrics.speed == nil && metrics.cache == nil && metrics.context == nil)
+        #expect(LiveChatMapping.metrics(stats: nil, context: nil) == ChatMetricsSnapshot())
+    }
+
+    @Test func busyOnlyInTheChatWhoseAnswerRuns() {
+        let a = UUID(), b = UUID()
+        #expect(LiveChatMapping.isAnswering(isGenerating: true, selected: a, generating: a))
+        #expect(!LiveChatMapping.isAnswering(isGenerating: true, selected: b, generating: a))
+        #expect(!LiveChatMapping.isAnswering(isGenerating: false, selected: a, generating: a))
+        #expect(!LiveChatMapping.isAnswering(isGenerating: true, selected: nil, generating: nil))
+    }
+
+    @Test func theQueueStaysWithItsChatAndKeepsItsFiles() {
+        let a = UUID(), b = UUID()
+        let file = ChatAttachment(filename: "notes.pdf", kind: .document, byteCount: 1, text: "x")
+        let messages = [QueuedMessage(text: "First"), QueuedMessage(text: "With a file", attachments: [file])]
+        #expect(LiveChatMapping.queued(messages, owner: a, selected: b).isEmpty)
+        let shown = LiveChatMapping.queued(messages, owner: a, selected: a)
+        #expect(shown.map(\.text) == ["First", "With a file"])
+        #expect(shown.map(\.isEditable) == [true, false])
+        #expect(shown[1].displayText == "With a file · 1 file")
+        #expect(!LiveChatMapping.isEditable(messages[1]))
+    }
+
+    @Test func queueingWhileIdleLeavesTheDraftAlone() throws {
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container))
+        let harness = LiveChatHarness(chat: chat)
+        chat.draft = "Keep me"
+        #expect(!harness.enqueue(chat.draft))
+        #expect(!harness.steer(chat.draft))
+        #expect(chat.draft == "Keep me" && chat.queuedMessages.isEmpty)
+        #expect(!harness.isAnswering && !harness.canAnswerNow)
+        #expect(harness.canSendQueuedNow)
+    }
+
+    @Test func toolStepsGroupUnderTheirAnswerWithTheirOutput() throws {
+        let question = UUID(), callTurn = UUID(), result = UUID(), page = UUID(), answer = UUID()
+        let search = ToolCall(id: "c1", name: "web_search", arguments: .object(["query": .string("tides")]),
+                              argumentsJSON: "{}")
+        let open = ToolCall(id: "c2", name: "open_page",
+                            arguments: .object(["url": .string("https://example.com/tides")]), argumentsJSON: "{}")
+        let output = (1...40).map { "line \($0)" }.joined(separator: "\n")
+        let layout = LongChatLayout([
+            .init(id: question, index: 0, role: .user, content: "When is high tide?"),
+            .init(id: callTurn, index: 1, role: .assistant, content: "", toolCalls: [search, open]),
+            .init(id: result, index: 2, role: .tool, content: output, toolCallID: "c1", toolName: "web_search"),
+            .init(id: page, index: 3, role: .tool, content: "Page", toolCallID: "c2", toolName: "open_page"),
+            .init(id: answer, index: 4, role: .assistant, content: "At 6.",
+                  steps: [.search("tides", results: 8), .elapsed(seconds: 12)]),
+        ], summary: nil, reminders: [3: 3], shortened: [2])
+
+        let group = try #require(layout.groups[answer])
+        #expect(layout.groups.count == 1 && layout.divider == nil)
+        #expect(group.rows.map(\.kind) == [.webSearch, .readPage])
+        #expect(group.rows.map(\.subject) == ["tides", "https://example.com/tides"])
+        #expect(group.rows[0].outcome == .shortened)
+        #expect(group.rows[1].outcome == .reminded(repeatCount: 3))
+        #expect(group.duration == 12)
+        // The full output is kept; the row folds it to head and tail.
+        #expect(group.rows[0].output == output)
+        #expect(OutputFold(try #require(group.rows[0].output)).isFolded)
+    }
+
+    @Test func searchesShowTheirResultCount() throws {
+        let answer = UUID()
+        let search = ToolCall(id: "c1", name: "web_search", arguments: .object(["query": .string("tides")]),
+                              argumentsJSON: "{}")
+        let layout = LongChatLayout([
+            .init(id: UUID(), index: 0, role: .user, content: "Q"),
+            .init(id: UUID(), index: 1, role: .assistant, content: "", toolCalls: [search]),
+            .init(id: UUID(), index: 2, role: .tool, content: "r", toolCallID: "c1", toolName: "web_search"),
+            .init(id: answer, index: 3, role: .assistant, content: "A", steps: [.search("tides", results: 8)]),
+        ], summary: nil)
+        #expect(try #require(layout.groups[answer]).rows.first?.outcome == .done("8 results"))
+    }
+
+    @Test func theDividerFollowsTheLastSummarizedMessage() {
+        let ids = (0..<6).map { _ in UUID() }
+        let messages: [LongChatLayout.Stored] = [
+            .init(id: ids[0], index: 0, role: .user, content: "Q1"),
+            .init(id: ids[1], index: 1, role: .assistant, content: "A1"),
+            .init(id: ids[2], index: 2, role: .user, content: "Q2"),
+            .init(id: ids[3], index: 3, role: .assistant, content: "A2"),
+            .init(id: ids[4], index: 4, role: .user, content: "Q3"),
+            .init(id: ids[5], index: 5, role: .assistant, content: "A3"),
+        ]
+        let layout = LongChatLayout(messages, summary: ("Earlier: tides.", 3))
+        #expect(layout.dividerAfter == ids[3])
+        #expect(layout.divider?.messageCount == 4 && layout.divider?.summary == "Earlier: tides.")
+        #expect(LongChatLayout(messages, summary: nil).divider == nil)
+    }
+
+    @Test func thinkingShowsOnlyForModelsWithASwitch() {
+        #expect(LiveChatMapping.thinkingChoices(.quick) == [.off, .on])
+        #expect(LiveChatMapping.thinkingChoices(.maple).isEmpty)
+        // nil is the model's default, which thinks.
+        #expect(LiveChatMapping.thinking(nil, model: .quick) == .on)
+        #expect(LiveChatMapping.thinking(false, model: .quick) == .off)
+        #expect(LiveChatMapping.thinking(true, model: .maple) == .off)
+    }
+
+    @Test func permissionModesAndAnswersMapOneToOne() {
+        for mode in ComposerPermissionMode.allCases {
+            #expect(LiveChatMapping.mode(LiveChatMapping.mode(mode)) == mode)
+            #expect(LiveChatMapping.mode(mode).rawValue == mode.rawValue)
+        }
+        #expect(LiveChatMapping.answer(.allowOnce) == .approveOnce)
+        #expect(LiveChatMapping.answer(.allowForChat) == .allowForChat)
+        #expect(LiveChatMapping.answer(.decline) == .decline)
+    }
+
+    @Test func aChangeToolsQuestionBecomesTheCard() {
+        let request = ToolApprovalRequest(
+            conversation: UUID(), toolName: "create_event", pluginID: "calendar", effect: .changes,
+            presentation: ToolPresentation(title: "Add an event", summary: "Dentist · Tue 10:00", kind: .event,
+                                           preview: "Dentist\nTue 10:00 – 11:00"),
+            mayAllowForChat: true)
+        let card = LiveChatMapping.card(request, position: 1, total: 2)
+        #expect(card.id == request.id && card.question == "Add this event to Calendar?")
+        #expect(card.systemImage == "calendar" && card.positionText == "1 of 2")
+        #expect(card.previewTitle == "Dentist · Tue 10:00" && card.previewDetail == "Dentist\nTue 10:00 – 11:00")
+        #expect(card.mayAllowForChat)
+        let send = ToolApprovalRequest(
+            conversation: UUID(), toolName: "send_mail", pluginID: "mail", effect: .sends,
+            presentation: ToolPresentation(title: "Send mail", summary: "", kind: .mailDraft), mayAllowForChat: true)
+        #expect(!LiveChatMapping.card(send, position: 1, total: 1).mayAllowForChat)
+        #expect(LiveChatMapping.card(send, position: 1, total: 1).previewTitle == nil)
+    }
+
+    /// Edit and delete share the add tool's card kind; the question still
+    /// names what will happen (a delete card once asked "Add this event?").
+    @Test func eventCardsAskWhatTheCallWillDo() {
+        func card(_ tool: String, effect: ToolEffect) -> ApprovalCardRequest {
+            LiveChatMapping.card(ToolApprovalRequest(
+                conversation: UUID(), toolName: tool, pluginID: "calendar", effect: effect,
+                presentation: ToolPresentation(title: tool, summary: "\u{201C}Dentist\u{201D} · Thu 10:00", kind: .event),
+                mayAllowForChat: effect != .deletes), position: 1, total: 1)
+        }
+        let add = card("create_event", effect: .changes)
+        let edit = card("edit_event", effect: .changes)
+        let delete = card("delete_event", effect: .deletes)
+        #expect([add.question, edit.question, delete.question]
+            == ["Add this event to Calendar?", "Change this event?", "Delete this event?"])
+        #expect([add.systemImage, edit.systemImage, delete.systemImage]
+            == ["calendar", "calendar", "calendar.badge.minus"])
+        #expect(!delete.mayAllowForChat)
+    }
+
+    @Test func theCardAnswersThePipelinesQuestion() async throws {
+        let container = try AppModelContainer.inMemory()
+        let approvals = ToolApprovals()
+        let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container),
+                                 toolApprovals: approvals)
+        let harness = LiveChatHarness(chat: chat)
+        let request = ToolApprovalRequest(
+            conversation: nil, toolName: "create_note", pluginID: "notes", effect: .changes,
+            presentation: ToolPresentation(title: "Create a note", summary: "Groceries", kind: .note),
+            mayAllowForChat: false)
+        let asking = Task { await approvals.ask(request) }
+        while approvals.pending.isEmpty { await Task.yield() }
+        let card = try #require(harness.pendingApproval)
+        #expect(card.id == request.id && card.question == "Create this note?")
+        harness.answer(card, with: .allowOnce)
+        #expect(await asking.value == .approveOnce)
+        #expect(harness.pendingApproval == nil)
+        // A second answer to the same card does nothing.
+        harness.answer(card, with: .decline)
+        #expect(approvals.pending.isEmpty)
+    }
+
+    @Test func theSeatsSetTheChatsModeAndThinking() throws {
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container))
+        let harness = LiveChatHarness(chat: chat)
+        #expect(harness.permissionMode == .askFirst)
+        harness.setPermissionMode(.readOnly)
+        #expect(chat.permissionMode == .readOnly && harness.permissionMode == .readOnly)
+        #expect(harness.thinkingChoices == [.off, .on] && harness.thinking == .on)
+        harness.setThinking(.off)
+        #expect(chat.thinking == false && harness.thinking == .off)
+    }
+
+    /// Summarize now holds the chat's task: a kept message sent then would
+    /// start an answer that Stop and delete could no longer reach.
+    @Test func keptMessagesWaitWhileSummarizeNowRuns() async throws {
+        let isSummary: @Sendable ([ChatTurn]) -> Bool = {
+            $0.last?.content?.hasPrefix("Before you go on, write a summary") == true
+        }
+        let service = ScriptedEngineService(
+            options: [ModelOption(model: .quick, availability: .ready, contextLength: 0)],
+            fallback: .init(content: String(repeating: "e", count: 2_000)),
+            chooser: { turns, _ in isSummary(turns) ? .init(content: "## Requests\n- none", delay: .seconds(5)) : nil })
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: container))
+        chat.refreshModels()
+        for _ in 0..<500 where chat.option(for: .quick)?.availability != .ready {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        for number in 1...3 {
+            chat.draft = "Question \(number)"
+            chat.send()
+            await chat.waitUntilIdle()
+        }
+        let harness = LiveChatHarness(chat: chat)
+        #expect(harness.canSendQueuedNow)
+        try #require(chat.canSummarizeNow)
+
+        chat.summarizeNow()
+        #expect(chat.isSummarizing && !chat.isGenerating)
+        #expect(!harness.canSendQueuedNow)
+        #expect(!ComposerLayout.queueActions(isAnswering: harness.isAnswering, canSendNow: harness.canSendQueuedNow)
+            .contains(.sendNow))
+        if let id = chat.selectedID { await chat.delete(id) }
+        await chat.waitUntilIdle()
+    }
+}

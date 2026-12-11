@@ -7,67 +7,118 @@ import SwiftUI
 struct MessageList: View {
     @Bindable var model: ChatViewModel
     let stepsExpanded: Bool
+    /// The long-chat rows' source; nil keeps today's steps disclosure.
+    var harness: LiveChatHarness?
+    /// Tool steps under answers and the summary divider (long chats).
+    @State private var layout = LongChatLayout()
 
     private static let bottomID = "chat-bottom"
-    /// Whether the list showed its end, as last scrolled.
-    @State private var atBottom = true
+    /// Whether the list follows a growing answer (only at its end).
+    @State private var follow = ChatScrollFollow()
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: MFSpacing.l + MFSpacing.xxs) {
-                    if model.messages.isEmpty, model.visibleStreaming == nil {
-                        EmptyChat(model: model)
-                    }
-                    ForEach(model.messages) { message in
-                        let isLast = message.id == lastAnswerID && !model.isGenerating
-                        MessageView(message: message,
-                                    isLastAnswer: isLast,
-                                    stepsExpanded: stepsExpanded,
-                                    onRegenerate: { model.regenerate() },
-                                    onAnswerFromGathered: isLast && model.canAnswerFromGathered
-                                        ? { model.answerFromGathered() } : nil,
-                                    onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
-                                        ? { model.answerNow() } : nil)
-                    }
-                    if let streaming = model.visibleStreaming {
-                        if let progress = model.visibleAnswerProgress, !progress.isWriting {
-                            // Board 2: the steps while tools may run, until
-                            // the answer's text starts.
-                            AnswerProgressCard(progress: progress, steps: streaming.steps,
-                                               onAnswerNow: { model.stopToolsAndAnswer() }, onStop: { model.stop() })
-                        } else {
-                            MessageView(message: streaming, isLastAnswer: false, stepsExpanded: false,
-                                        onRegenerate: {})
+                VStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: MFSpacing.l + MFSpacing.xxs) {
+                        if model.messages.isEmpty, model.visibleStreaming == nil {
+                            EmptyChat(model: model)
+                        }
+                        ForEach(model.messages) { message in
+                            let isLast = message.id == lastAnswerID && !model.isGenerating
+                            MessageView(message: message,
+                                        isLastAnswer: isLast,
+                                        stepsExpanded: stepsExpanded,
+                                        toolGroup: layout.groups[message.id],
+                                        onRegenerate: { model.regenerate() },
+                                        onAnswerFromGathered: isLast && model.canAnswerFromGathered
+                                            ? { model.answerFromGathered() } : nil,
+                                        onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
+                                            ? { model.answerNow() } : nil)
+                            if message.id == layout.dividerAfter, let divider = layout.divider {
+                                SummaryDividerView(item: divider)
+                            }
+                        }
+                        if let streaming = model.visibleStreaming {
+                            if let progress = model.visibleAnswerProgress, !progress.isWriting {
+                                // Board 2: the steps while tools may run, until
+                                // the answer's text starts.
+                                AnswerProgressCard(progress: progress, steps: streaming.steps,
+                                                   onAnswerNow: { model.stopToolsAndAnswer() },
+                                                   onStop: { model.stop() })
+                            } else {
+                                MessageView(message: streaming, isLastAnswer: false, stepsExpanded: false,
+                                            onRegenerate: {})
+                            }
+                        }
+                        if let error = model.errorMessage {
+                            ErrorLine(message: error, retry: model.canRetryAfterError ? { model.regenerate() } : nil)
                         }
                     }
-                    if let error = model.errorMessage {
-                        ErrorLine(message: error, retry: model.canRetryAfterError ? { model.regenerate() } : nil)
-                    }
+                    .frame(maxWidth: ChatMetrics.columnWidth, alignment: .leading)
+                    .padding(.horizontal, MFSpacing.xl)
+                    .padding(.vertical, MFSpacing.xl)
+                    .frame(maxWidth: .infinity)
+                    // Below the padding: `scrollTo(.bottom)` rests at the
+                    // content's true end, where a scroll down also stops, so the
+                    // list's own scroll never reads as a scroll up.
                     Color.clear.frame(height: ChatMetrics.hairlineWidth).id(Self.bottomID)
                 }
-                .frame(maxWidth: ChatMetrics.columnWidth, alignment: .leading)
-                .padding(.horizontal, MFSpacing.xl)
-                .padding(.vertical, MFSpacing.xl)
-                .frame(maxWidth: .infinity)
             }
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                Self.isAtBottom(offsetY: geometry.visibleRect.minY, visibleHeight: geometry.visibleRect.height,
-                                contentHeight: geometry.contentSize.height)
-            } action: { _, isAtBottom in
-                atBottom = isAtBottom
+            .onScrollGeometryChange(for: ChatScrollFollow.Geometry.self) { geometry in
+                ChatScrollFollow.Geometry(offsetY: geometry.visibleRect.minY,
+                                          visibleHeight: geometry.visibleRect.height,
+                                          contentHeight: geometry.contentSize.height)
+            } action: { _, geometry in
+                follow.observe(geometry)
+            }
+            .onScrollPhaseChange { _, phase in
+                follow.interacting(phase == .interacting || phase == .tracking)
+            }
+            .overlay(alignment: .bottom) {
+                if follow.showsJumpToLatest {
+                    JumpToLatestButton {
+                        follow.jumpToLatest()
+                        proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                    }
+                    .padding(.bottom, MFSpacing.s)
+                }
             }
             // The load card and notices above the composer shrink the list:
             // a list that showed its end keeps showing it, so the last
             // answer's actions row stays above them (model check
             // 2026-12-08). A list scrolled up to read stays where it is.
             .onChange(of: Self.aboveComposer(model)) {
-                guard atBottom else { return }
+                guard follow.autoScrolls else { return }
                 Task { @MainActor in proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             }
-            .onChange(of: model.messages.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-            .onChange(of: model.visibleStreaming?.content.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-            .onChange(of: model.visibleStreaming?.steps.count) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            // Sending a message or opening a chat goes to the end and follows.
+            .onChange(of: ChatScrollFollow.jumpKey(model)) { old, new in
+                if old.chat != new.chat { follow.reset() } else { follow.jumpToLatest() }
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            }
+            .onChange(of: LayoutKey(chat: model.selectedID, messages: model.messages.map(\.id),
+                                    summarizing: model.isSummarizing), initial: true) {
+                if let harness { layout = harness.longChatLayout() }
+            }
+            // The answer's text, reasoning and tool rows grow it; the list
+            // follows only while the person is at its end.
+            .onChange(of: ChatScrollFollow.growth(model)) {
+                // After this update's scroll callbacks: a wheel tick that
+                // came with the token stops following first (review R1-3).
+                Task { @MainActor in
+                    guard follow.autoScrolls else { return }
+                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                }
+            }
+            .onChange(of: model.messages.count) {
+                guard follow.autoScrolls else { return }
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            }
+            // A gesture that ended at the end catches up with what arrived.
+            .onChange(of: follow.autoScrolls) { _, autoScrolls in
+                if autoScrolls { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            }
         }
     }
 
@@ -75,7 +126,7 @@ struct MessageList: View {
     /// (where `scrollTo(.bottom)` rests) plus about one row, for an error
     /// line or a rewrap added since.
     static func isAtBottom(offsetY: Double, visibleHeight: Double, contentHeight: Double) -> Bool {
-        offsetY + visibleHeight >= contentHeight - (MFSpacing.xl + 44)
+        ChatScrollFollow.isAtEnd(.init(offsetY: offsetY, visibleHeight: visibleHeight, contentHeight: contentHeight))
     }
 
     /// What sits above the composer and changes the list's height: the load
@@ -98,17 +149,43 @@ struct MessageList: View {
     }
 }
 
+/// Shown while the list does not follow the answer: back to its end.
+struct JumpToLatestButton: View {
+    static let title = "Jump to latest"
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(Self.title, systemImage: "arrow.down")
+                .labelStyle(.titleAndIcon)
+                .font(MFFont.chip)
+                .foregroundStyle(MFColor.secondary)
+                .padding(.horizontal, MFSpacing.s + MFSpacing.xxs)
+                .frame(height: ChatMetrics.controlHeight)
+                .background(MFColor.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(MFColor.hairline))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Scrolls to the end of the conversation and follows the answer")
+    }
+}
+
 struct EmptyChat: View {
     let model: ChatViewModel
+
+    static func subtitle(_ model: ChatViewModel) -> String {
+        model.webEnabled
+            ? "\(model.model.shortName) answers on this Mac. Web search is on for this chat."
+            : "\(model.model.shortName) answers on this Mac. Nothing you type leaves it."
+    }
 
     var body: some View {
         VStack(spacing: MFSpacing.s) {
             Text("What can I help with?")
                 .font(MFFont.title)
                 .foregroundStyle(MFColor.ink)
-            Text(model.webEnabled
-                 ? "\(model.model.shortName) answers on this Mac. Web search is on for this chat."
-                 : "\(model.model.shortName) answers on this Mac. Nothing you type leaves it.")
+            Text(Self.subtitle(model))
                 .font(MFFont.callout)
                 .foregroundStyle(MFColor.secondary)
         }
@@ -142,15 +219,26 @@ struct ErrorLine: View {
 }
 
 /// One user bubble or one answer.
+/// What the long-chat layout is read again for.
+private struct LayoutKey: Equatable {
+    var chat: UUID?
+    var messages: [UUID]
+    var summarizing: Bool
+}
+
 struct MessageView: View {
     let message: ChatMessageItem
     let isLastAnswer: Bool
     let stepsExpanded: Bool
+    /// The answer's tool steps with their output (long-chat rows); nil
+    /// lists the steps in the disclosure as before.
+    var toolGroup: ToolStepGroup? = nil
     let onRegenerate: () -> Void
     /// "Answer from what it read", on a last answer stopped before any text.
     var onAnswerFromGathered: (() -> Void)? = nil
-    /// Set only on a cut-off answer that "Answer now" can replace.
+    /// Set only on a cut-off answer that "Answer without thinking" can replace.
     var onAnswerNow: (() -> Void)? = nil
+    @State private var hovering = false
 
     var body: some View {
         switch message.role {
@@ -202,7 +290,14 @@ struct MessageView: View {
 
     private var writtenAnswer: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
-            if let title = message.disclosureTitle {
+            if let toolGroup {
+                ToolStepGroupView(group: toolGroup, isExpanded: stepsExpanded ? true : nil)
+                // The reasoning keeps its own disclosure.
+                if let reasoning = message.reasoning, !reasoning.isEmpty,
+                   let title = ChatStepsSummary.title(steps: [], hasReasoning: true) {
+                    StepsDisclosure(title: title, steps: [], reasoning: reasoning, isExpanded: stepsExpanded)
+                }
+            } else if let title = message.disclosureTitle {
                 StepsDisclosure(title: title, steps: message.steps, reasoning: message.reasoning,
                                 isExpanded: stepsExpanded)
             }
@@ -223,7 +318,16 @@ struct MessageView: View {
             }
             footer
         }
+        .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
+        // Copy for VoiceOver on every answer, hovered or not.
+        .accessibilityAction(named: "Copy") { copyAnswer() }
+    }
+
+    private func copyAnswer() {
+        guard !message.content.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(message.content, forType: .string)
     }
 
     @ViewBuilder
@@ -238,24 +342,32 @@ struct MessageView: View {
                         .font(MFFont.caption)
                         .foregroundStyle(MFColor.preview)
                 }
-                if !message.content.isEmpty {
-                    QuietButton(title: "Copy", systemImage: "doc.on.doc") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(message.content, forType: .string)
+                HStack(spacing: MFSpacing.xxs) {
+                    if !message.content.isEmpty {
+                        AnswerActionButton(title: "Copy", systemImage: "doc.on.doc", confirms: true,
+                                           action: copyAnswer)
+                    }
+                    if isLastAnswer {
+                        AnswerActionButton(title: "Regenerate", systemImage: "arrow.clockwise", action: onRegenerate)
+                            .keyboardShortcut("r", modifiers: .command)
                     }
                 }
-                if isLastAnswer {
-                    QuietButton(title: "Regenerate", systemImage: "arrow.clockwise", action: onRegenerate)
-                        .keyboardShortcut("r", modifiers: .command)
-                }
+                .opacity(showsActions ? 1 : 0)
+                // Hidden icons are no tab stops; the answer's Copy action
+                // still reaches VoiceOver.
+                .accessibilityHidden(!showsActions)
             }
             if let model = message.model {
                 Text("\(model.shortName) · on this Mac")
                     .font(MFFont.caption)
                     .foregroundStyle(MFColor.tertiary)
-                    .padding(.leading, MFSpacing.xs)
+                    .padding(.leading, MFSpacing.xxs)
             }
         }
+    }
+
+    private var showsActions: Bool {
+        AnswerActionsRow.showsActions(isLastAnswer: isLastAnswer, hovering: hovering)
     }
 
     private var finishNote: String? {
@@ -270,8 +382,12 @@ struct MessageView: View {
 
 /// In place of an answer that ended with no text (the model reached the
 /// length limit while thinking, or ended its turn after thinking): what
-/// happened, and "Answer now" on the last answer.
+/// happened, and "Answer without thinking" on the last answer ("Answer now"
+/// is the web answer's, owner decision).
 struct ThinkingCutoffNotice: View {
+    static let actionTitle = "Answer without thinking"
+    static let actionHint = "Writes the answer from the thinking so far, without thinking further"
+
     let reachedLimit: Bool
     /// The model wrote reasoning before it stopped.
     let thought: Bool
@@ -287,11 +403,12 @@ struct ThinkingCutoffNotice: View {
                 .foregroundStyle(MFColor.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let answerNow {
-                Button("Answer now", action: answerNow)
+                Button(Self.actionTitle, action: answerNow)
                     .buttonStyle(.plain)
                     .font(MFFont.calloutEmphasis)
                     .foregroundStyle(MFColor.accent)
-                    .help("Write the answer from the thinking so far, without thinking further")
+                    .help(Self.actionHint)
+                    .accessibilityHint(Self.actionHint)
             }
         }
         .accessibilityElement(children: .contain)
@@ -304,27 +421,6 @@ struct ThinkingCutoffNotice: View {
         case (false, true): "Finished thinking without writing an answer."
         case (false, false): "Ended without writing an answer."
         }
-    }
-}
-
-/// An outlined capsule button under an answer.
-struct QuietButton: View {
-    let title: String
-    let systemImage: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(MFFont.calloutEmphasis)
-                .foregroundStyle(MFColor.ink)
-                .padding(.horizontal, MFSpacing.m)
-                .frame(height: ChatMetrics.controlHeight)
-                .background(MFColor.surface, in: Capsule())
-                .overlay(Capsule().strokeBorder(MFColor.hairlineStrong))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
     }
 }
 

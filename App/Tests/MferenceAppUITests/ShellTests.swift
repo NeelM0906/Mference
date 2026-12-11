@@ -88,17 +88,22 @@ import Testing
         (.notes, "notes-01-main"),
     ]
 
+    // Each render holds the main actor; yielding between renders lets other
+    // suites' queued main-actor work run instead of waiting out the whole
+    // loop (a full run once held it ~10 s and timed out the Voice waits).
     @Test(arguments: [ColorScheme.light, .dark])
-    func chromeBoards(colorScheme: ColorScheme) throws {
+    func chromeBoards(colorScheme: ColorScheme) async throws {
         for (section, name) in Self.boards {
+            await Task.yield()
             let model = ShellModel(selection: section, defaults: nil)
             let url = try Snapshot.render(RootView(model: model, chrome: .inline), name: name, colorScheme: colorScheme)
             #expect(FileManager.default.fileExists(atPath: url.path))
         }
     }
 
-    @Test func everySectionRenders() throws {
+    @Test func everySectionRenders() async throws {
         for section in AppSection.allCases {
+            await Task.yield()
             let model = ShellModel(selection: section, defaults: nil)
             let view = Snapshot.framed(RootView(model: model, chrome: .inline), framing: .mockup)
             #expect(ImageRenderer(content: view).cgImage != nil, "\(section) did not render")

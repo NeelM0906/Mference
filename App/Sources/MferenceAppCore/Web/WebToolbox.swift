@@ -7,7 +7,14 @@ import Synchronization
 /// reply language) in the same system turn; an evaluation that reproduces
 /// what the app sends needs both.
 public struct WebAnswersSpec: Sendable {
-    public static let currentVersion = 5
+    /// What the chat loads: the chat runner keeps earlier tool results and
+    /// numbers sources once per chat (`ToolAnswer`, through the tool
+    /// pipeline), as v6 says. v5 (each answer's sources from 1, earlier
+    /// results dropped) stays for evaluations.
+    public static let currentVersion = chatWideVersion
+    /// The prompt for chats that keep earlier tool results and number their
+    /// sources once per chat.
+    public static let chatWideVersion = 6
 
     public let version: Int
     public let systemPromptTemplate: String
@@ -180,6 +187,50 @@ public final class WebToolbox: ChatToolbox {
 
     public var definitions: [ToolDefinition] { spec.tools }
 
+    /// A link the person wrote in this chat opens with `open_page` like a
+    /// search result. Only web pages pass (`WebAllowlist.key`), and every
+    /// fetch still checks the host's addresses and the size and redirect
+    /// limits. A link written without its scheme ("github.com/x") may be
+    /// opened over https as well as http.
+    public func allowPages(writtenBy texts: [String]) {
+        for url in Self.links(in: texts) { http.allowlist.allowPage(url) }
+    }
+
+    /// The URL `open_page` was given. One without a scheme, as the person
+    /// typed it ("github.com/x"), is tried over https; the allowlist still
+    /// decides whether it opens.
+    static func pageURL(_ string: String) -> URL? {
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed) else { return nil }
+        guard url.scheme == nil else { return url }
+        let bare = trimmed.hasPrefix("//") ? String(trimmed.dropFirst(2)) : trimmed
+        return URL(string: "https://" + bare) ?? url
+    }
+
+    static func links(in texts: [String]) -> [URL] {
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+            return []
+        }
+        var urls: [URL] = []
+        for text in texts {
+            let range = NSRange(text.startIndex..., in: text)
+            for match in detector.matches(in: text, range: range) {
+                guard let detected = match.url, let written = Range(match.range, in: text),
+                      var components = URLComponents(url: detected, resolvingAgainstBaseURL: false) else { continue }
+                // "…/Mference?" ends a question, not an empty query.
+                if components.query?.isEmpty == true { components.query = nil }
+                guard let url = components.url else { continue }
+                urls.append(url)
+                let hasScheme = text[written].range(of: "://") != nil
+                if !hasScheme, url.scheme?.lowercased() == "http" {
+                    components.scheme = "https"
+                    if let secure = components.url { urls.append(secure) }
+                }
+            }
+        }
+        return urls
+    }
+
     public func run(_ call: ToolCall) async -> ToolOutcome {
         await run(call, progress: { _ in })
     }
@@ -197,8 +248,8 @@ public final class WebToolbox: ChatToolbox {
             let query = String(raw.split(whereSeparator: \.isNewline).joined(separator: " ").prefix(Self.maxQueryLength))
             return await search(WebQuery.withCurrentYear(query, now: now()), progress: progress)
         case "open_page":
-            guard let string = call.arguments[string: "url"], let url = URL(string: string) else {
-                return failure("open_page needs the \"url\" of a search result.")
+            guard let string = call.arguments[string: "url"], let url = Self.pageURL(string) else {
+                return failure("open_page needs the \"url\" of a search result or of a link the person wrote.")
             }
             return await open(url, progress: progress)
         default:

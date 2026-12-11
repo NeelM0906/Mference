@@ -14,6 +14,8 @@ enum ChatMetrics {
     static let pickerMaxHeight: CGFloat = 470
     /// Composer controls: chips and the round + button (`height: 28px`).
     static let controlHeight: CGFloat = 28
+    /// An answer's icon actions (copy, regenerate).
+    static let actionButton: CGFloat = 24
     /// The send / stop button (`width: 32px`).
     static let sendSize: CGFloat = 32
     /// The radio dot in a picker row (16 px ring, 8 px dot).

@@ -1,0 +1,484 @@
+import Foundation
+import MferenceAppCore
+import Observation
+
+/// Composer v2 over the app's one chat model (team R's runtime): the model
+/// seat with Thinking, the permission seat, the metrics row, the tool
+/// pipeline's questions and the busy-chat queue all read `ChatViewModel`.
+@Observable
+public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMetricsSource, ToolApprovalModel,
+    ChatQueueModel {
+    @ObservationIgnored let chat: ChatViewModel
+    /// Chats where Allow changes was confirmed in this run of the app.
+    private var confirmedAllowChanges: Set<UUID> = []
+
+    public init(chat: ChatViewModel) {
+        self.chat = chat
+    }
+
+    // MARK: Model seat
+
+    public var currentModel: AppModel { chat.model }
+
+    public var offeredModels: [AppModel] { chat.modelOptions.map(\.model) }
+
+    public func fact(for model: AppModel) -> ModelSeatFact {
+        LiveChatMapping.fact(chat.option(for: model))
+    }
+
+    /// On / Off for models with a thinking switch; none for the rest (D5).
+    public var thinkingChoices: [ThinkingLevel] { LiveChatMapping.thinkingChoices(chat.model) }
+
+    public var thinking: ThinkingLevel { LiveChatMapping.thinking(chat.thinking, model: chat.model) }
+
+    public func selectModel(_ model: AppModel) {
+        guard model != chat.model else { return }
+        chat.selectModel(model)
+    }
+
+    /// Applies from the next request; a running answer keeps its setting.
+    public func setThinking(_ level: ThinkingLevel) {
+        guard thinkingChoices.contains(level) else { return }
+        chat.setThinking(level == .on)
+    }
+
+    // MARK: Permission seat
+
+    public var permissionMode: ComposerPermissionMode { LiveChatMapping.mode(chat.permissionMode) }
+
+    public var hasConfirmedAllowChanges: Bool {
+        chat.selectedID.map(confirmedAllowChanges.contains) ?? false
+    }
+
+    public func setPermissionMode(_ mode: ComposerPermissionMode) {
+        if mode == .allowChanges, let id = chat.selectedID { confirmedAllowChanges.insert(id) }
+        chat.setPermissionMode(LiveChatMapping.mode(mode))
+    }
+
+    // MARK: Approvals
+
+    /// The oldest question of the chat on screen.
+    public var pendingApproval: ApprovalCardRequest? {
+        let approvals = chat.toolApprovals
+        let waiting = approvals.pending.filter { $0.conversation == chat.selectedID }
+        guard let first = waiting.first else { return nil }
+        return LiveChatMapping.card(first, position: 1, total: waiting.count)
+    }
+
+    public func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision) {
+        chat.toolApprovals.answer(request.id, with: LiveChatMapping.answer(decision))
+    }
+
+    // MARK: Metrics
+
+    public var metrics: ChatMetricsSnapshot {
+        LiveChatMapping.metrics(stats: chat.chatStats, context: chat.contextUsage)
+    }
+
+    public var canSummarizeNow: Bool { chat.canSummarizeNow }
+
+    public func summarizeNow() { chat.summarizeNow() }
+
+    // MARK: Queue
+
+    /// Busy only in the chat whose answer is being written: another chat's
+    /// answer neither queues nor stops from here.
+    public var isAnswering: Bool {
+        LiveChatMapping.isAnswering(isGenerating: chat.isGenerating, selected: chat.selectedID,
+                                    generating: chat.generatingConversationID)
+    }
+
+    public var queued: [QueuedChatMessage] {
+        LiveChatMapping.queued(chat.queuedMessages, owner: chat.queueConversationID, selected: chat.selectedID)
+    }
+
+    /// Web answers only (`AnswerProgress.offersAnswerNow`).
+    public var canAnswerNow: Bool { isAnswering && chat.visibleAnswerProgress?.offersAnswerNow == true }
+
+    /// While another chat answers, a kept message waits (`steer` does
+    /// nothing). It also waits while Summarize now runs: the summary holds
+    /// the chat's task, and an answer started beside it could not be stopped.
+    public var canSendQueuedNow: Bool { !chat.isGenerating && !chat.isSummarizing }
+
+    /// The composer's text is the chat's draft: `send()` queues it while the
+    /// answer runs, attachments included.
+    @discardableResult
+    public func enqueue(_ text: String) -> Bool {
+        guard chat.canQueue else { return false }
+        let before = chat.queuedMessages.count
+        chat.send()
+        return chat.queuedMessages.count > before
+    }
+
+    public func edit(_ id: QueuedChatMessage.ID) -> String? {
+        guard let message = chat.queuedMessages.first(where: { $0.id == id }),
+              LiveChatMapping.isEditable(message) else { return nil }
+        chat.removeQueued(id)
+        return message.text
+    }
+
+    public func steerNow(_ id: QueuedChatMessage.ID) {
+        chat.steer(id)
+    }
+
+    @discardableResult
+    public func steer(_ text: String) -> Bool {
+        guard enqueue(text), let id = chat.queuedMessages.last?.id else { return false }
+        chat.steer(id)
+        return true
+    }
+
+    public func remove(_ id: QueuedChatMessage.ID) {
+        chat.removeQueued(id)
+    }
+
+    public func answerNow() {
+        chat.stopToolsAndAnswer()
+    }
+
+    public func stop() {
+        chat.stop()
+    }
+
+    // MARK: Long chat
+
+    /// The tool steps under each answer and the summary divider, from the
+    /// chat on screen as stored (the full tool output stays in the chat).
+    func longChatLayout() -> LongChatLayout {
+        guard let conversation = chat.selectedConversation else { return LongChatLayout() }
+        let summary = chat.chatRecords[conversation.id]?.summary
+            ?? conversation.recordJSON.flatMap { try? JSONDecoder().decode(ChatRecord.self, from: $0) }?.summary
+        let turns = conversation.orderedMessages.map {
+            LongChatLayout.Stored(id: $0.id, index: $0.index, role: $0.role, content: $0.content,
+                                  toolCalls: $0.toolCalls, toolCallID: $0.toolCallID, toolName: $0.toolName,
+                                  steps: $0.steps, finish: $0.finish)
+        }
+        let record = chat.chatRecords[conversation.id]
+            ?? conversation.recordJSON.flatMap { try? JSONDecoder().decode(ChatRecord.self, from: $0) }
+        var reminders: [Int: Int] = [:]
+        var results: [Int: ToolResultMark] = [:]
+        for message in conversation.orderedMessages where message.role == .tool {
+            if let count = record?.reminderCount(after: message.index) { reminders[message.index] = count }
+            if let mark = record?.toolResult(at: message.index) { results[message.index] = mark }
+        }
+        return LongChatLayout(turns, summary: summary.map { ($0.text, $0.through) }, reminders: reminders,
+                              shortened: chat.contextUsage?.shortenedResults ?? [], results: results)
+    }
+}
+
+/// What the long-chat rows show for one chat: each answer's tool steps,
+/// with their output, and where the summary of older messages ends.
+struct LongChatLayout: Equatable {
+    /// One stored message, as the layout reads it.
+    struct Stored {
+        var id: UUID
+        var index: Int
+        var role: ChatTurn.Role
+        var content: String
+        var toolCalls: [ToolCall] = []
+        var toolCallID: String?
+        var toolName: String?
+        var steps: [ChatStep] = []
+        var finish: ChatFinish?
+    }
+
+    /// Tool steps by the id of the answer they led to.
+    var groups: [UUID: ToolStepGroup] = [:]
+    /// The divider follows this message.
+    var dividerAfter: UUID?
+    var divider: SummaryDividerItem?
+
+    init() {}
+
+    /// `summary` is the summary's text and the index of the last stored
+    /// message it covers. `reminders` (stored index to the repeat count) and
+    /// `shortened` (stored indices cut to head and tail for the model) mark
+    /// tool rows once the runtime reports them. `results` (stored index to
+    /// how the call ended) decides what a change's row says and whether it
+    /// offers to open what it made; a change without one shows as before.
+    init(_ messages: [Stored], summary: (text: String, through: Int)?,
+         reminders: [Int: Int] = [:], shortened: Set<Int> = [], results: [Int: ToolResultMark] = [:]) {
+        var calls: [String: ToolCall] = [:]
+        var pending: [(index: Int, row: ToolStepRow)] = []
+        var covered: [UUID] = []
+        for message in messages {
+            switch message.role {
+            case .user:
+                pending = []
+                if let summary, message.index <= summary.through { covered.append(message.id) }
+            case .assistant where message.toolCalls.isEmpty || message.finish == .cancelled
+                || message.finish == .failed:
+                if let summary, message.index <= summary.through { covered.append(message.id) }
+                if !pending.isEmpty {
+                    let rows = pending.map { Self.withDetail($0.row, from: message.steps) }
+                    let seconds = message.steps.last { $0.kind == .elapsed }?.seconds
+                    groups[message.id] = ToolStepGroup(id: message.id, rows: rows,
+                                                      duration: seconds.map(TimeInterval.init))
+                }
+                pending = []
+            case .assistant:
+                for call in message.toolCalls { calls[call.id] = call }
+            case .tool:
+                let call = message.toolCallID.flatMap { calls[$0] }
+                let name = message.toolName ?? call?.name ?? ""
+                let kind = Self.kind(name)
+                let change = results[message.index].flatMap { Self.change(kind, call: call, result: $0) }
+                let outcome: ToolStepOutcome = if let count = reminders[message.index] {
+                    .reminded(repeatCount: count)
+                } else if let change {
+                    change.outcome
+                } else if shortened.contains(message.index) {
+                    .shortened
+                } else {
+                    .done(nil)
+                }
+                pending.append((message.index, ToolStepRow(id: message.id, kind: kind,
+                                                           subject: Self.subject(call, tool: name),
+                                                           outcome: outcome, output: message.content,
+                                                           open: change?.open)))
+            default:
+                break
+            }
+        }
+        if let summary, let last = covered.last {
+            dividerAfter = last
+            divider = SummaryDividerItem(messageCount: covered.count, summary: summary.text)
+        }
+    }
+
+    static func kind(_ tool: String) -> ToolStepKind {
+        switch tool {
+        case "web_search": .webSearch
+        case "open_page": .readPage
+        case "search_files": .fileSearch
+        case "create_event": .addEvent
+        case "find_events": .findEvents
+        case "edit_event": .editEvent
+        case "delete_event": .deleteEvent
+        case "add_reminder": .addReminder
+        case "create_note": .createNote
+        case "draft_mail": .writeDraft
+        default: .other
+        }
+    }
+
+    /// A change's row: what happened, and where to open it when it worked.
+    /// Nil for tools that change nothing.
+    static func change(_ kind: ToolStepKind, call: ToolCall?,
+                       result: ToolResultMark) -> (outcome: ToolStepOutcome, open: ToolOpenTarget?)? {
+        let (made, missed, target): (String, String, ToolOpenTarget)
+        switch kind {
+        case .writeDraft:
+            (made, missed, target) = ("Draft ready", "Not written", .mailDraft)
+        case .addEvent:
+            (made, missed, target) = ("Event added", "Not added", .calendar(day: day(argument(call, "start"))))
+        case .editEvent:
+            (made, missed, target) = ("Event changed", "Not changed", .calendar(day: editedDay(call)))
+        case .deleteEvent:
+            // Nothing is left to open.
+            switch result {
+            case .done: return (.done("Event deleted"), nil)
+            case .failed: return (.failed("Not deleted"), nil)
+            case .declined: return (.declined, nil)
+            case .notRun: return (.done("Not run"), nil)
+            }
+        case .addReminder:
+            (made, missed, target) = ("Reminder added", "Not added", .todos(day: day(argument(call, "due"))))
+        case .createNote:
+            (made, missed, target) = ("Note created", "Not created",
+                                      .note(title: argument(call, "title")?.trimmingCharacters(in: .whitespaces) ?? ""))
+        default:
+            return nil
+        }
+        switch result {
+        case .done: return (.done(made), target)
+        case .failed: return (.failed(missed), nil)
+        case .declined: return (.declined, nil)
+        case .notRun: return (.done("Not run"), nil)
+        }
+    }
+
+    static func argument(_ call: ToolCall?, _ key: String) -> String? {
+        guard case .object(let arguments)? = call?.arguments, case .string(let value)? = arguments[key] else {
+            return nil
+        }
+        return value
+    }
+
+    /// Where an edited event now is: its new start's day, else the day of
+    /// the occurrence its id names; nil when the call says neither.
+    static func editedDay(_ call: ToolCall?) -> Date? {
+        if let start = day(argument(call, "start")) { return start }
+        guard let id = argument(call, "id"), let occurrence = EventReference(id: id).occurrenceDate else { return nil }
+        return Calendar.current.startOfDay(for: occurrence)
+    }
+
+    /// The local day a tool's "2026-12-10" or "2026-12-10T15:00" names.
+    static func day(_ text: String?) -> Date? {
+        guard let text = text?.trimmingCharacters(in: .whitespaces), text.count >= 10 else { return nil }
+        let parts = text.prefix(10).split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              let year = Int(parts[0]), let month = Int(parts[1]), let dayOfMonth = Int(parts[2]) else { return nil }
+        let calendar = Calendar.current
+        guard let date = calendar.date(from: DateComponents(year: year, month: month, day: dayOfMonth)),
+              calendar.component(.month, from: date) == month, calendar.component(.day, from: date) == dayOfMonth
+        else { return nil }
+        return date
+    }
+
+    /// What the call ran on: its query, the page it opened, or what it made.
+    static func subject(_ call: ToolCall?, tool: String) -> String {
+        guard case .object(let arguments)? = call?.arguments else { return "" }
+        switch tool {
+        case "edit_event", "delete_event": return argument(call, "current_title") ?? ""
+        case "find_events": return argument(call, "text") ?? argument(call, "from") ?? ""
+        default: break
+        }
+        for key in ["query", "url", "path", "title", "subject"] {
+            if case .string(let value)? = arguments[key] { return value }
+        }
+        return ""
+    }
+
+    /// "8 results" from the answer's steps, for a search that reported them.
+    static func withDetail(_ row: ToolStepRow, from steps: [ChatStep]) -> ToolStepRow {
+        guard row.outcome == .done(nil) else { return row }
+        let stepKind: ChatStep.Kind? = switch row.kind {
+        case .webSearch: .search
+        case .fileSearch: .searchFiles
+        default: nil
+        }
+        guard let stepKind,
+              let count = steps.first(where: { $0.kind == stepKind && $0.query == row.subject })?.resultCount
+        else { return row }
+        var row = row
+        row.outcome = .done(MetricsFormat.plural(count, "result"))
+        return row
+    }
+
+    static func == (lhs: LongChatLayout, rhs: LongChatLayout) -> Bool {
+        lhs.groups == rhs.groups && lhs.dividerAfter == rhs.dividerAfter && lhs.divider == rhs.divider
+    }
+}
+
+/// The pure part of `LiveChatHarness`, tested without a chat.
+enum LiveChatMapping {
+    static func thinkingChoices(_ model: AppModel) -> [ThinkingLevel] {
+        model.supportsThinking ? ThinkingLevel.switchChoices : []
+    }
+
+    /// nil is the model's default: a model with a thinking switch thinks
+    /// unless told not to.
+    static func thinking(_ value: Bool?, model: AppModel) -> ThinkingLevel {
+        guard model.supportsThinking else { return .off }
+        return value == false ? .off : .on
+    }
+
+    static func mode(_ mode: ToolPermissionMode) -> ComposerPermissionMode {
+        switch mode {
+        case .readOnly: .readOnly
+        case .askFirst: .askFirst
+        case .allowChanges: .allowChanges
+        }
+    }
+
+    static func mode(_ mode: ComposerPermissionMode) -> ToolPermissionMode {
+        switch mode {
+        case .readOnly: .readOnly
+        case .askFirst: .askFirst
+        case .allowChanges: .allowChanges
+        }
+    }
+
+    static func answer(_ decision: ApprovalDecision) -> ToolApprovalAnswer {
+        switch decision {
+        case .decline: .decline
+        case .allowOnce: .approveOnce
+        case .allowForChat: .allowForChat
+        }
+    }
+
+    /// The card for one of the pipeline's questions.
+    static func card(_ request: ToolApprovalRequest, position: Int, total: Int) -> ApprovalCardRequest {
+        let presentation = request.presentation
+        // Edit and delete share the add tool's kind: the question follows
+        // the tool, so a delete never asks "Add this event?".
+        let (question, image): (String, String) = switch (presentation.kind, request.toolName) {
+        case (.event, "edit_event"): ("Change this event?", "calendar")
+        case (.event, "delete_event"): ("Delete this event?", "calendar.badge.minus")
+        case (.event, _): ("Add this event to Calendar?", "calendar")
+        case (.reminder, _): ("Add this reminder?", "checklist")
+        case (.note, _): ("Create this note?", "note.text")
+        case (.mailDraft, _): ("Write this draft in Mail?", "envelope")
+        case (.web, _): ("\(presentation.title)?", "globe")
+        case (.file, _): ("\(presentation.title)?", "doc")
+        case (.generic, _): ("\(presentation.title)?", "wrench.and.screwdriver")
+        }
+        return ApprovalCardRequest(id: request.id, question: question, systemImage: image,
+                                   previewTitle: presentation.summary.isEmpty ? nil : presentation.summary,
+                                   previewDetail: presentation.preview, position: position, total: total,
+                                   mayAllowForChat: request.mayAllowForChat)
+    }
+
+    static func fact(_ option: ModelOption?) -> ModelSeatFact {
+        option.map { ModelSeatFact($0.availability) } ?? .download
+    }
+
+    static func isAnswering(isGenerating: Bool, selected: UUID?, generating: UUID?) -> Bool {
+        isGenerating && selected != nil && selected == generating
+    }
+
+    /// The queue of the chat on screen; another chat's queue stays with it.
+    static func queued(_ messages: [QueuedMessage], owner: UUID?, selected: UUID?) -> [QueuedChatMessage] {
+        guard owner != nil, owner == selected else { return [] }
+        return messages.map {
+            QueuedChatMessage(id: $0.id, text: $0.text, attachmentCount: $0.attachments.count)
+        }
+    }
+
+    /// Edit gives back text only, so a message with files stays queued
+    /// rather than lose them.
+    static func isEditable(_ message: QueuedMessage) -> Bool { message.attachments.isEmpty }
+
+    static func seconds(_ duration: Duration) -> TimeInterval {
+        let parts = duration.components
+        return TimeInterval(parts.seconds) + TimeInterval(parts.attoseconds) / 1e18
+    }
+
+    /// The metrics row's figures: speed and cache for the latest answer (the
+    /// one being written, else the last), the chat's totals beside them, and
+    /// the context at the chat's last request. A part the engine did not
+    /// report stays out rather than show a guess.
+    static func metrics(stats: ChatStats?, context: ContextUsage?) -> ChatMetricsSnapshot {
+        var snapshot = ChatMetricsSnapshot()
+        if let stats, let last = stats.last {
+            if let writing = last.decodeTokensPerSecond {
+                var draft: Double?
+                if let proposed = last.draftTokensProposed, proposed > 0 {
+                    draft = min(1, Double(last.draftTokensAccepted ?? 0) / Double(proposed))
+                }
+                snapshot.speed = .init(turns: stats.turns, steps: last.requests,
+                                       writingTokensPerSecond: writing,
+                                       readingTokensPerSecond: last.prefillTokensPerSecond,
+                                       firstTokenLast: last.timeToFirstToken.map(seconds),
+                                       firstTokenAverage: stats.averageTimeToFirstToken.map(seconds),
+                                       modelTime: last.modelTime > .zero ? seconds(last.modelTime) : nil,
+                                       toolTime: last.toolTime > .zero ? seconds(last.toolTime) : nil,
+                                       draftAcceptance: draft)
+            }
+            if let reused = last.cachedPromptTokens {
+                let total = stats.total
+                snapshot.cache = .init(lastPrompt: last.promptTokens, lastReused: reused,
+                                       lastWritten: last.completionTokens,
+                                       chatRead: total.promptTokens, chatReused: total.cachedPromptTokens ?? 0)
+            }
+        }
+        if let context, context.window > 0 {
+            snapshot.context = .init(window: context.window, instructions: context.instructions,
+                                     tools: context.tools, conversation: context.conversation,
+                                     summaries: context.summary, isEstimate: context.isEstimate,
+                                     summarizeAt: min(1, Double(context.trigger) / Double(context.window)))
+        }
+        return snapshot
+    }
+}

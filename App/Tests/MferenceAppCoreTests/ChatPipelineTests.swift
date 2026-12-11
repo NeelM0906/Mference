@@ -1,0 +1,371 @@
+import Foundation
+@testable import MferenceAppCore
+import MferenceEngine
+import SwiftData
+import Synchronization
+import Testing
+
+/// P3 of the chat runtime: the runner on the tool pipeline (harness spec
+/// 3.2). Sources are numbered once per chat, earlier sources may be cited
+/// again, tools that change something ask first (or are refused in Read
+/// only), Stop ends a waiting question as nobody's answer, and a write that
+/// was still running when its answer stopped is reported before the next
+/// request.
+@MainActor
+@Suite struct ChatPipelineTests {
+    nonisolated static func search(_ id: String, query: String) -> ToolCall {
+        ToolCall(id: id, name: "web_search", arguments: .object(["query": .string(query)]),
+                 argumentsJSON: "{\"query\":\"\(query)\"}")
+    }
+
+    nonisolated static func note(_ id: String, title: String = "Groceries") -> ToolCall {
+        ToolCall(id: id, name: "create_note", arguments: .object(["title": .string(title)]),
+                 argumentsJSON: "{\"title\":\"\(title)\"}")
+    }
+
+    static func viewModel(_ service: any EngineServicing, tools: (any ChatToolboxProvider)? = nil,
+                          plugins: [any ToolPlugin] = []) throws -> (ChatViewModel, ModelContainer) {
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: container), tools: tools,
+                                 plugins: plugins)
+        return (chat, container)
+    }
+
+    static func ask(_ chat: ChatViewModel, _ text: String) async {
+        chat.draft = text
+        chat.send()
+        await chat.waitUntilIdle()
+    }
+
+    /// Waits (wall clock, generous for a loaded full run) until `condition`.
+    static func waitUntil(_ condition: @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(condition())
+    }
+
+    // MARK: Sources numbered once per chat
+
+    @Test func aSecondAnswerNumbersItsSourcesAfterTheFirst() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.search("s1", query: "first")]),
+            .init(content: "First [1] and [2]."),
+            .init(content: "", toolCalls: [Self.search("s2", query: "second")]),
+            .init(content: "Again [2], new [3]."),
+        ])
+        let (chat, _) = try Self.viewModel(service, tools: PagesToolbox())
+        chat.setWebEnabled(true)
+        await Self.ask(chat, "First question")
+        await Self.ask(chat, "Second question")
+
+        #expect(chat.errorMessage == nil)
+        // The page found again keeps its number; the new one gets the next.
+        let result = try #require(service.requests[3].turns.last?.content)
+        #expect(result.contains("[2] Page B"))
+        #expect(result.contains("[3] Page C"))
+        #expect(!result.contains("[1] Page B"))
+        let second = try #require(chat.messages.last)
+        #expect(second.content == "Again [2], new [3].")
+        #expect(second.citations.map(\.number) == [2, 3])
+        #expect(second.citations.map(\.url) == [PagesToolbox.url("b"), PagesToolbox.url("c")])
+        // The first answer is as it was.
+        let first = chat.messages[1]
+        #expect(first.content == "First [1] and [2].")
+        #expect(first.citations.map(\.number) == [1, 2])
+    }
+
+    @Test func anEarlierSourceCitedAgainNeedsNoNewSearch() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.search("s1", query: "first")]),
+            .init(content: "First [1]."),
+            .init(content: "As said before [2]."),
+        ])
+        let (chat, _) = try Self.viewModel(service, tools: PagesToolbox())
+        chat.setWebEnabled(true)
+        await Self.ask(chat, "First question")
+        await Self.ask(chat, "And again?")
+
+        // Not sent back to search first: [2] is a source of this chat.
+        #expect(service.requests.count == 3)
+        let answer = try #require(chat.messages.last)
+        #expect(answer.content == "As said before [2].")
+        #expect(answer.citations.map(\.number) == [2])
+        #expect(answer.citations.first?.url == PagesToolbox.url("b"))
+        #expect(answer.citations.first?.isRead == false)
+    }
+
+    @Test func sourcesShownInEarlierResultsAreNeverNumberedAgain() async throws {
+        // The first answer cites only [1]; its result also showed [2]. A new
+        // page in the second answer must not take number 2.
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.search("s1", query: "first")]),
+            .init(content: "Only [1]."),
+            .init(content: "", toolCalls: [Self.search("s2", query: "third")]),
+            .init(content: "New [3]."),
+        ])
+        let (chat, _) = try Self.viewModel(service, tools: PagesToolbox())
+        chat.setWebEnabled(true)
+        await Self.ask(chat, "First question")
+        await Self.ask(chat, "Something else")
+
+        let result = try #require(service.requests[3].turns.last?.content)
+        #expect(result.contains("[3] Page D"))
+        #expect(chat.messages.last?.citations.map(\.number) == [3])
+    }
+
+    // MARK: Permissions
+
+    @Test func aChangeAsksFirstAndRunsOnceApproved() async throws {
+        let log = NotesLog()
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.note("n1")]),
+            .init(content: "Saved it."),
+        ])
+        let (chat, _) = try Self.viewModel(service, plugins: [NotesPlugin(log: log)])
+        chat.draft = "Note groceries"
+        chat.send()
+        try await Self.waitUntil { chat.toolApprovals.current(for: chat.selectedID) != nil }
+        let request = try #require(chat.toolApprovals.current(for: chat.selectedID))
+        #expect(request.toolName == "create_note")
+        #expect(log.titles.isEmpty)
+        #expect(chat.toolApprovals.answer(request.id, with: .allowForChat))
+        await chat.waitUntilIdle()
+
+        #expect(chat.errorMessage == nil)
+        #expect(log.titles == ["Groceries"])
+        #expect(chat.messages.last?.content == "Saved it.")
+        let id = try #require(chat.selectedID)
+        #expect(chat.toolApprovals.isAllowedForChat("create_note", in: id))
+        // A narrower mode takes the grant back.
+        chat.setPermissionMode(.readOnly)
+        #expect(chat.permissionMode == .readOnly)
+        #expect(!chat.toolApprovals.isAllowedForChat("create_note", in: id))
+    }
+
+    @Test func readOnlyRefusesAChangeWithoutAsking() async throws {
+        let log = NotesLog()
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.note("n1")]),
+            .init(content: "I could not save it."),
+        ])
+        let (chat, _) = try Self.viewModel(service, plugins: [NotesPlugin(log: log)])
+        // Chosen before the chat is saved: it starts in Read only.
+        chat.setPermissionMode(.readOnly)
+        await Self.ask(chat, "Note groceries")
+
+        #expect(log.titles.isEmpty)
+        #expect(chat.toolApprovals.pending.isEmpty)
+        let result = try #require(service.requests[1].turns.last?.content)
+        #expect(result.contains("set to Read only"))
+        #expect(chat.permissionMode == .readOnly)
+    }
+
+    @Test func stopWhileAQuestionWaitsIsNotADecline() async throws {
+        let log = NotesLog()
+        let service = ScriptedEngineService(replies: [.init(content: "", toolCalls: [Self.note("n1")])],
+                                            fallback: .init(content: "Never asked."))
+        let (chat, container) = try Self.viewModel(service, plugins: [NotesPlugin(log: log)])
+        chat.draft = "Note groceries"
+        chat.send()
+        try await Self.waitUntil { chat.toolApprovals.current(for: chat.selectedID) != nil }
+        chat.stop()
+        await chat.waitUntilIdle()
+
+        #expect(chat.toolApprovals.pending.isEmpty)
+        #expect(log.titles.isEmpty)
+        #expect(service.requests.count == 1)
+        let stored = try ChatViewModelTests.storedMessages(container)
+        let result = try #require(stored.last { $0.role == .tool })
+        #expect(result.content.hasPrefix("Stopped before"))
+        #expect(!result.content.contains("declined"))
+    }
+
+    // MARK: Settings > Tools
+
+    @Test func theSettingsRegistryListsEveryPluginWhateverTheChips() throws {
+        let (chat, _) = try Self.viewModel(ScriptedEngineService(replies: []), tools: StubToolbox(),
+                                           plugins: [NotesPlugin(log: NotesLog())])
+        #expect(!chat.webEnabled && !chat.filesEnabled)
+
+        let registry = chat.settingsRegistry()
+        #expect(registry.plugins.map(\.id) == ["web", "files", "notes"])
+        let names = Set(registry.plugins.flatMap(\.tools).map(\.name))
+        #expect(names.isSuperset(of: ["web_search", "open_page", "search_files", "create_note"]))
+        // The Web plugin needs the Web chip in an answer, Files the Files chip.
+        #expect(registry.plugins.first { $0.id == "web" }?.chip == .web)
+        #expect(registry.plugins.first { $0.id == "files" }?.chip == .files)
+    }
+
+    // MARK: Thinking per chat
+
+    @Test func theChatsThinkingChoiceReachesEachRequestAndIsLogged() async throws {
+        let service = ScriptedEngineService(replies: [.init(content: "One."), .init(content: "Two."),
+                                                      .init(content: "Three.")])
+        let (chat, container) = try Self.viewModel(service)
+        try #require(chat.model.supportsThinking)
+        await Self.ask(chat, "First")
+        #expect(service.requests[0].options.thinking == nil)
+
+        chat.setThinking(false)
+        #expect(chat.thinking == false)
+        await Self.ask(chat, "Second")
+        #expect(service.requests[1].options.thinking == false)
+
+        chat.setThinking(nil)
+        await Self.ask(chat, "Third")
+        #expect(service.requests[2].options.thinking == nil)
+
+        let id = try #require(chat.selectedID)
+        let record = try #require(chat.chatRecords[id])
+        #expect(record.rewrites.contains(ChatRecord.thinkingChanged(false)))
+        #expect(record.rewrites.contains(ChatRecord.thinkingChanged(nil)))
+        // Saved with the chat.
+        chat.setThinking(true)
+        let saved = try #require(try ModelContext(container).fetch(FetchDescriptor<Conversation>()).first?.recordJSON)
+        #expect(try JSONDecoder().decode(ChatRecord.self, from: saved).thinking == true)
+        chat.newChat()
+        #expect(chat.thinking == nil)
+        chat.select(id)
+        #expect(chat.thinking == true)
+    }
+
+    @Test func aNewChatStartsWithItsThinkingChoiceWithoutARewrite() async throws {
+        let service = ScriptedEngineService(replies: [.init(content: "One.")])
+        let (chat, _) = try Self.viewModel(service)
+        chat.setThinking(true)
+        await Self.ask(chat, "First")
+
+        #expect(service.requests[0].options.thinking == true)
+        let id = try #require(chat.selectedID)
+        let record = try #require(chat.chatRecords[id])
+        #expect(record.thinking == true)
+        #expect(!record.rewrites.contains(ChatRecord.thinkingChanged(true)))
+    }
+
+    @Test func modelsWithoutAThinkingSwitchKeepTheirDefault() async throws {
+        let (chat, _) = try Self.viewModel(ScriptedEngineService(replies: []))
+        let model = try #require(AppModel.engineModels.first { !$0.supportsThinking })
+        chat.refreshModels()
+        for _ in 0..<500 where chat.option(for: model)?.availability != .ready {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        chat.selectModel(model)
+        try #require(chat.model == model)
+        chat.setThinking(true)
+        #expect(chat.thinking == nil)
+    }
+
+    // MARK: A write still running when the answer stopped
+
+    @Test func aWriteThatFinishesAfterStopIsReportedBeforeTheNextRequest() async throws {
+        let log = NotesLog()
+        let started = FakeEngineLatch()
+        let release = FakeEngineLatch()
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.note("n1")]),
+            .init(content: "It is saved."),
+        ])
+        let (chat, container) = try Self.viewModel(service, plugins: [
+            NotesPlugin(log: log, started: started, release: release),
+        ])
+        chat.setPermissionMode(.allowChanges)
+        chat.draft = "Note groceries"
+        chat.send()
+        try await started.wait()
+        chat.stop()
+        await chat.waitUntilIdle()
+
+        // Stopped while the write ran: the model reads that its outcome is
+        // not known yet, and the write goes on.
+        let stored = try ChatViewModelTests.storedMessages(container)
+        let pending = try #require(stored.last { $0.role == .tool })
+        #expect(pending.content.contains("was still running when the answer stopped"))
+        #expect(log.titles.isEmpty)
+
+        release.open()
+        try await Self.waitUntil { log.titles == ["Groceries"] }
+        // The stopped answer's steps show what it did.
+        try await Self.waitUntil { chat.messages.last?.steps.contains { $0.query == "Groceries" } == true }
+
+        await Self.ask(chat, "Did it work?")
+        let request = try #require(service.requests.last)
+        let told = request.turns.compactMap(\.content).joined(separator: "\n")
+        #expect(told.contains("was still running when an earlier answer stopped"))
+        #expect(told.contains("Saved the note Groceries."))
+        #expect(chat.messages.last?.content == "It is saved.")
+    }
+}
+
+/// Web pages by query, numbered from 1 in each result as the web toolbox
+/// does; the chat gives them their chat numbers.
+struct PagesToolbox: ChatToolbox, ChatToolboxProvider {
+    static let pages = ["first": ["a", "b"], "second": ["b", "c"], "third": ["d"]]
+
+    nonisolated static func url(_ page: String) -> URL { URL(string: "https://pages.example/\(page)")! }
+
+    func systemPrompt(now: Date) -> String? { "Use the tools." }
+
+    var definitions: [ToolDefinition] { StubToolbox().definitions }
+
+    func run(_ call: ToolCall) async -> ToolOutcome {
+        let query = call.arguments[string: "query"] ?? ""
+        let found = Self.pages[query] ?? []
+        let lines = found.enumerated().map { "[\($0.offset + 1)] Page \($0.element.uppercased())" }
+        return ToolOutcome(content: lines.joined(separator: "\n"),
+                           steps: [.search(query, results: found.count)],
+                           citations: found.enumerated().map {
+                               ChatCitation(number: $0.offset + 1, url: Self.url($0.element),
+                                            title: "Page \($0.element.uppercased())")
+                           })
+    }
+
+    func makeToolbox(webEnabled: Bool) -> (any ChatToolbox)? { webEnabled ? self : nil }
+    func webUsageChanged(enabled: Bool) {}
+    var needsWebConsent: Bool { false }
+    func grantWebConsent() {}
+}
+
+/// The notes a test plugin saved.
+final class NotesLog: Sendable {
+    private let saved = Mutex<[String]>([])
+    var titles: [String] { saved.withLock { $0 } }
+    func add(_ title: String) { saved.withLock { $0.append(title) } }
+}
+
+/// `create_note`, a change: asks first in Ask first, refused in Read only.
+/// With latches, it waits for `release` once started.
+struct NotesPlugin: ToolPlugin {
+    let log: NotesLog
+    var started: FakeEngineLatch?
+    var release: FakeEngineLatch?
+
+    var id: String { "notes" }
+    var title: String { "Notes" }
+    var symbol: String { "note.text" }
+    var tools: [ToolSpec] {
+        [ToolSpec(definition: ToolDefinition(
+            name: "create_note", description: "Saves a note",
+            parameters: .object(["type": .string("object"),
+                                 "properties": .object(["title": .object(["type": .string("string")])]),
+                                 "required": .array([.string("title")])])),
+            effect: .changes, title: "Save a note")]
+    }
+
+    func makeSession(_ context: ToolSessionContext) -> (any ToolSession)? { Session(plugin: self) }
+
+    struct Session: ToolSession {
+        let plugin: NotesPlugin
+
+        func systemPrompt(now: Date) -> String? { nil }
+
+        func run(_ call: ToolCall, context: ToolRunContext) async -> ToolOutcome {
+            let title = call.arguments[string: "title"] ?? ""
+            plugin.started?.open()
+            if let release = plugin.release { try? await release.wait() }
+            plugin.log.add(title)
+            return ToolOutcome(content: "Saved the note \(title).", steps: [.search(title, results: 1)])
+        }
+    }
+}

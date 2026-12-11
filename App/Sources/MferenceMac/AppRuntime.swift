@@ -16,6 +16,8 @@ final class AppRuntime {
     let screenModels: ScreenModels
     /// Team N3's voice models: the speech setup card and Settings › Speech.
     let voice: VoiceModels
+    /// Settings › Usage's counts; nil (tests) records and shows nothing.
+    let usage: UsageLog?
     /// The menu-bar extra's view of the engine (chat's engine, so Apple's
     /// model is listed while Settings allows it).
     let menuBar: MenuBarModel
@@ -33,10 +35,10 @@ final class AppRuntime {
     /// that happens only when the person picks a model or opens a chat.
     convenience init(services: AppServices = .live(presentPermissionReason: PermissionReasonAlert.present,
                                                    findHelper: Bundle.main.executableURL),
-                     web: WebAnswers? = nil) {
+                     web: WebAnswers? = nil, usage: UsageLog? = nil) {
         // Web search follows Settings > Privacy (services.settings).
         let web = web ?? WebAnswers(settings: services.settings)
-        self.init(services: services, web: web, shutDownWeb: { await web.shutdown() })
+        self.init(services: services, web: web, usage: usage, shutDownWeb: { await web.shutdown() })
     }
 
     /// The runtime the launch environment asks for: the app's, or in a debug
@@ -51,7 +53,7 @@ final class AppRuntime {
         #endif
         switch mode {
         case .live:
-            return AppRuntime()
+            return AppRuntime(usage: .live())
         #if DEBUG
         case .uiHarness(let directory):
             do {
@@ -115,7 +117,10 @@ final class AppRuntime {
     /// fixture's error instead of stopping the process.
     static func harness(fixture directory: URL) throws -> AppRuntime {
         let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: directory))
-        return AppRuntime(services: harness.services, web: harness.web, shutDownWeb: {})
+        // In memory, like the harness's stores: each launch starts empty and
+        // nothing lands in the fixture folder (review R1-1).
+        return AppRuntime(services: harness.services, web: harness.web,
+                          usage: UsageLog.preview([]), shutDownWeb: {})
     }
 
     /// `ShellModel`'s first-run key (MferenceAppUI keeps it internal; a test
@@ -134,10 +139,11 @@ final class AppRuntime {
     #endif
 
     /// `shutDownWeb` is the web step of quit (tests watch it).
-    init(services: AppServices, web: any ChatToolboxProvider,
+    init(services: AppServices, web: any ChatToolboxProvider, usage: UsageLog? = nil,
          shutDownWeb: @escaping @MainActor () async -> Void) {
         self.services = services
         self.web = web
+        self.usage = usage
         chat = ChatViewModel(service: services.chatEngine,
                              store: ConversationStore(container: services.modelContainer),
                              tools: web,
@@ -147,7 +153,13 @@ final class AppRuntime {
                              loadTimes: services.settings,
                              imageUnderstanding: services.imageDownloads.map {
                                  ImageUnderstandingDownloads(settings: services.settings, downloads: $0)
-                             })
+                             },
+                             // The change tools (`AppleChangeTools`): the composer's
+                             // approval card asks before each one in Ask first.
+                             toolApprovals: services.toolApprovals,
+                             toolSettings: services.toolSettings,
+                             plugins: services.changeTools)
+        chat.usage = usage
         screenModels = ScreenModels.live(services: services)
         voice = VoiceModels.live(services: services)
         // The voice screens talk to N4's meeting session and file queue, and

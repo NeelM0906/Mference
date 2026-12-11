@@ -116,10 +116,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         chat.draft = "Long question"
         chat.send()
         try await reached.wait()
-        let deadline = ContinuousClock.now + .seconds(5)
-        while chat.streaming?.content != "Partial answer", ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await waitUntil("the partial answer", timeout: .seconds(5)) { chat.streaming?.content == "Partial answer" }
         chat.stop()
         await chat.waitUntilIdle()
 
@@ -136,6 +133,8 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
     @Test func regenerateReplacesTheLastAnswer() async throws {
         let service = ScriptedEngineService(replies: [.init(content: "First"), .init(content: "Second")])
         let (chat, container) = try Self.viewModel(service)
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        chat.now = { day }
         chat.draft = "Question"
         chat.send()
         await chat.waitUntilIdle()
@@ -145,7 +144,9 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.messages.map(\.content) == ["Question", "Second"])
         #expect(try Self.storedMessages(container).map(\.content) == ["Question", "Second"])
         #expect(service.requests.count == 2)
-        #expect(service.requests[1].turns.filter { $0.role != .system }.map(\.content) == ["Question"])
+        // The question as first sent, its date note included.
+        #expect(service.requests[1].turns.filter { $0.role != .system }.map(\.content)
+                == ["Question\n\n" + ChatSystemPrompt.dateNote(now: day)])
     }
 
     @Test func reasoningIsReplayedInHistory() async throws {
@@ -352,7 +353,10 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         await chat.waitUntilIdle()
         let turns = service.requests[0].turns
         #expect(turns.map(\.role) == [.system, .user])
-        #expect(turns[0].content == ChatSystemPrompt.text(model: chat.model, now: fixed))
+        // The date is a note in the question, so the system turn stays the
+        // same from answer to answer (prompt-prefix reuse).
+        #expect(turns[0].content == ChatSystemPrompt.base(model: chat.model))
+        #expect(turns[1].content == "Hi\n\n" + ChatSystemPrompt.dateNote(now: fixed))
     }
 
     @Test func basePromptNamesMferenceTheModelAndTheReplyLanguage() {
@@ -365,6 +369,10 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
             #expect(prompt.contains("Today is \(fixed.formatted(.dateTime.weekday(.wide).day().month(.wide).year()))."))
             #expect(prompt.contains("reply in the language the person writes in"))
             #expect(prompt.contains("turns on web search") == model.isEngineModel)
+            // The app's own models get the same base without the date.
+            let date = fixed.formatted(.dateTime.weekday(.wide).day().month(.wide).year())
+            #expect(ChatSystemPrompt.base(model: model) == prompt.replacingOccurrences(of: " Today is \(date).", with: ""))
+            #expect(!ChatSystemPrompt.base(model: model).contains("Today is"))
         }
     }
 
@@ -459,9 +467,10 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         chat.stopObserving()
     }
 
-    /// The backstop (far above any real task; lowered here) withdraws the
-    /// tools; a model that keeps calling is answered "Not run" and the answer
-    /// ends cut off with Answer now, never an error.
+    /// The backstop (far above any real task; lowered here) ends tool use;
+    /// the tools stay listed, so the prompt prefix holds. A model that keeps
+    /// calling is answered "Not run" and the answer ends cut off with Answer
+    /// now, never an error.
     @Test func theToolRoundBackstopEndsInAnAnswerState() async throws {
         let call = ToolCall(id: "c", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
         let service = ScriptedEngineService(fallback: .init(content: "", toolCalls: [call]))
@@ -473,9 +482,10 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         await chat.waitUntilIdle()
         try #require(service.requests.count >= 3)
         #expect(service.requests[1].options.tools.isEmpty == false)
-        #expect(service.requests[2].options.tools.isEmpty)
-        // Two retries with the tools listed, each failing round between them.
-        #expect(service.requests.count == 7)
+        #expect(service.requests.allSatisfy { $0.options.tools == service.requests[0].options.tools })
+        #expect(service.requests[2].turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == true)
+        // Two rounds of calls answered "Not run" after the end, then cut off.
+        #expect(service.requests.count == 5)
         #expect(chat.errorMessage == nil)
         #expect(chat.messages.last?.endedWithoutAnswer == true)
         #expect(chat.canAnswerNow)
@@ -649,8 +659,8 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(service.requests[2].options.thinking == false)
         let turns = service.requests[2].turns.filter { $0.role != .system }
         try #require(turns.map(\.role) == [.user, .assistant, .tool, .user])
-        // The tool result reaches the model as the tool returned it.
-        #expect(turns[2].content == "[1] Oakline Duo sale, $499")
+        // The tool result reaches the model as the tool returned it, then the answer-only note.
+        #expect(turns[2].content == "[1] Oakline Duo sale, $499\n\n" + ChatViewModel.answerOnlyNote)
         #expect(turns[3].content?.contains("Consider the loop invariant again.") == true)
         #expect(chat.messages.last?.content == "The Oakline Duo [1].")
         #expect(chat.messages.last?.citations.map(\.number) == [1])
@@ -720,14 +730,15 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         chat.send()
         await chat.waitUntilIdle()
         try #require(service.requests.count == 3)
-        // Round 1 was the last allowed: its requests offer no tools.
-        #expect(service.requests[1].options.tools.isEmpty)
+        // Round 1 was the last allowed: its requests still list the tools, and say they ended.
+        #expect(service.requests[1].options.tools == service.requests[0].options.tools)
+        #expect(service.requests[1].turns.last?.content?.contains(ChatViewModel.toolsWithdrawnNote) == true)
         #expect(chat.canAnswerNow)
 
         chat.answerNow()
         await chat.waitUntilIdle()
         try #require(service.requests.count == 4)
-        #expect(service.requests[3].options.tools.isEmpty)
+        #expect(service.requests[3].options.tools == service.requests[0].options.tools)
         #expect(chat.messages.last?.content == "Done.")
     }
 
@@ -791,10 +802,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.canAnswerNow)
 
         chat.answerNow()
-        let deadline = ContinuousClock.now + .seconds(5)
-        while service.requests.count < 3, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await waitUntil("the third request", timeout: .seconds(5)) { service.requests.count >= 3 }
         try #require(service.requests.count == 3)
         chat.stop()
         await chat.waitUntilIdle()
@@ -808,15 +816,14 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
     @Test func stoppingTheAnswerRequestKeepsAnswerNow() async throws {
         let cut = ScriptedEngineService.Reply(content: "", reasoning: Self.longThinking, chunk: 400, finish: .length)
         // The answer request is recorded as soon as it starts; its first update waits 30 s.
+        // (The waits below are wall-clock and generous: a full parallel run can hold the main
+        // actor for seconds.)
         let slow = ScriptedEngineService.Reply(content: "Never shown", delay: .seconds(30))
         let service = ScriptedEngineService(replies: [cut, slow])
         let (chat, container) = try Self.viewModel(service)
         chat.draft = "Fix my search code"
         chat.send()
-        let deadline = ContinuousClock.now + .seconds(5)
-        while service.requests.count < 2, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await waitUntil("the answer request", timeout: .seconds(5)) { service.requests.count >= 2 }
         try #require(service.requests.count == 2)
         chat.stop()
         await chat.waitUntilIdle()

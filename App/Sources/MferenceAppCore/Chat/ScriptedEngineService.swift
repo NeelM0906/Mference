@@ -20,8 +20,10 @@ public final class ScriptedEngineService: EngineServicing {
         /// `.length` plays a generation that reached its token cap.
         public init(content: String, reasoning: String? = nil, toolCalls: [ToolCall] = [],
                     chunk: Int = 6, delay: Duration = .zero, error: EngineServiceError? = nil,
-                    finish: GenerationFinish? = nil) {
-            var updates: [GenerationUpdate] = [.prepared(promptTokens: 1)]
+                    finish: GenerationFinish? = nil, promptTokens: Int = 1,
+                    prefillSeconds: Double? = nil, decodeSeconds: Double? = nil,
+                    cachedPromptTokens: Int? = nil) {
+            var updates: [GenerationUpdate] = [.prepared(promptTokens: promptTokens)]
             if let reasoning { updates += Self.chunks(reasoning, size: chunk).map(GenerationUpdate.reasoning) }
             updates += Self.chunks(content, size: chunk).map(GenerationUpdate.content)
             updates += toolCalls.map(GenerationUpdate.toolCall)
@@ -29,7 +31,9 @@ public final class ScriptedEngineService: EngineServicing {
                 updates.append(.completed(GenerationSummary(
                     content: content, reasoning: reasoning, toolCalls: toolCalls,
                     finish: finish ?? (toolCalls.isEmpty ? .stop : .toolCalls),
-                    promptTokens: 1, completionTokens: updates.count)))
+                    promptTokens: promptTokens, completionTokens: updates.count,
+                    prefillSeconds: prefillSeconds, decodeSeconds: decodeSeconds,
+                    cachedPromptTokens: cachedPromptTokens)))
             }
             self.updates = updates
             self.error = error

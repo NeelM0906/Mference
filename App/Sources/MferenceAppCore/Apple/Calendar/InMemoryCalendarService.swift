@@ -16,6 +16,9 @@ public actor InMemoryCalendarService: CalendarServicing {
     private let promptShown: Bool
     public private(set) var requests: [AppPermission] = []
     private var nextID = 1
+    /// Tests: series whose first occurrence cannot be loaded, as EventKit
+    /// sometimes cannot.
+    public private(set) var unreachableSeries: Set<String> = []
     /// Tests: the next events read waits until released, like a slow
     /// EventKit read.
     private var holdsNextRead = false
@@ -97,19 +100,73 @@ public actor InMemoryCalendarService: CalendarServicing {
         return event
     }
 
-    public func update(_ reference: EventReference, title: String, start: Date, end: Date) async throws -> CalendarEvent {
-        guard let index = storedEvents.firstIndex(where: { $0.reference == reference }) else {
-            throw CalendarServiceError.eventNotFound
-        }
-        storedEvents[index].title = title
-        storedEvents[index].start = start
-        storedEvents[index].end = end
+    /// Tests: the series' first occurrence cannot be loaded from now on.
+    public func makeSeriesUnreachable(_ eventID: String) {
+        unreachableSeries.insert(eventID)
+    }
+
+    public func event(_ reference: EventReference) async throws -> CalendarEvent {
+        guard calendarState == .granted else { throw CalendarServiceError.noAccess(calendarState) }
+        guard let index = index(of: reference) else { throw CalendarServiceError.eventNotFound }
         return storedEvents[index]
     }
 
-    public func remove(_ reference: EventReference) async throws {
-        guard storedEvents.contains(where: { $0.reference == reference }) else { throw CalendarServiceError.eventNotFound }
-        storedEvents.removeAll { $0.reference == reference }
+    private func apply(_ change: EventChange, start: Date, end: Date, at index: Int) {
+        if let title = change.title { storedEvents[index].title = title }
+        if let location = change.location { storedEvents[index].location = location.isEmpty ? nil : location }
+        storedEvents[index].start = start
+        storedEvents[index].end = end
+    }
+
+    /// Like EventKit: a reference without an occurrence date finds a
+    /// repeating event's first occurrence.
+    private func index(of reference: EventReference) -> Int? {
+        if let exact = storedEvents.firstIndex(where: { $0.reference == reference }) { return exact }
+        guard reference.occurrenceDate == nil else { return nil }
+        return storedEvents.indices.filter { storedEvents[$0].eventID == reference.eventID }
+            .min { storedEvents[$0].start < storedEvents[$1].start }
+    }
+
+    public func update(_ reference: EventReference, _ change: EventChange, span: EventSpan) async throws -> CalendarEvent {
+        guard let index = index(of: reference) else { throw CalendarServiceError.eventNotFound }
+        let occurrence = storedEvents[index]
+        guard span == .wholeSeries, let seriesStart = reference.occurrenceDate else {
+            let times = EventKitService.newTimes(change, occurrenceStart: occurrence.start,
+                                                 occurrenceEnd: occurrence.end, seriesStart: nil,
+                                                 targetStart: occurrence.start, targetEnd: occurrence.end)
+            apply(change, start: times.start, end: times.end, at: index)
+            return storedEvents[index]
+        }
+        guard !unreachableSeries.contains(reference.eventID) else { throw CalendarServiceError.seriesUnavailable }
+        // Every occurrence takes the series' new time on its own day, from
+        // its occurrence date, like EventKit's series rule.
+        let series = storedEvents.indices.filter { storedEvents[$0].eventID == reference.eventID }
+        guard let first = series.min(by: {
+            (storedEvents[$0].occurrenceDate ?? storedEvents[$0].start)
+                < (storedEvents[$1].occurrenceDate ?? storedEvents[$1].start)
+        }) else { throw CalendarServiceError.eventNotFound }
+        let firstStart = storedEvents[first].occurrenceDate ?? storedEvents[first].start
+        let firstLength = storedEvents[first].end.timeIntervalSince(storedEvents[first].start)
+        let times = EventKitService.newTimes(change, occurrenceStart: occurrence.start, occurrenceEnd: occurrence.end,
+                                             seriesStart: seriesStart, targetStart: firstStart,
+                                             targetEnd: firstStart.addingTimeInterval(firstLength))
+        let shift = times.start.timeIntervalSince(firstStart)
+        let length = times.end.timeIntervalSince(times.start)
+        for i in series {
+            let start = (storedEvents[i].occurrenceDate ?? storedEvents[i].start).addingTimeInterval(shift)
+            apply(change, start: start, end: start.addingTimeInterval(length), at: i)
+        }
+        return storedEvents[index]
+    }
+
+    public func remove(_ reference: EventReference, span: EventSpan) async throws {
+        guard let index = index(of: reference) else { throw CalendarServiceError.eventNotFound }
+        if span == .wholeSeries, reference.occurrenceDate != nil {
+            guard !unreachableSeries.contains(reference.eventID) else { throw CalendarServiceError.seriesUnavailable }
+            storedEvents.removeAll { $0.eventID == reference.eventID }
+        } else {
+            storedEvents.remove(at: index)
+        }
     }
 
     public func syncReminders(_ todos: [TodoItem], to listID: String?) async throws -> [UUID: ReminderSyncOutcome] {

@@ -5,20 +5,49 @@ import Foundation
 public struct AnswerProgress: Sendable, Hashable {
     /// When the answer started (the card's elapsed time).
     public var startedAt: Date
-    /// What a tool is doing now; nil between tool calls.
-    public var activity: ToolActivity?
+    /// What a tool is doing now; nil between tool calls. A web search or a
+    /// page being read marks the answer as using the web.
+    public var activity: ToolActivity? {
+        didSet { if activity?.isWeb == true { usesWeb = true } }
+    }
     /// Tools are still offered and the answer text has not started, so
-    /// "Answer now" can cut the work short.
+    /// "Answer now" could cut the work short (`ChatRunner` keeps it).
     public var canAnswerNow: Bool
     /// The answer's own text has started streaming: the card gives way to it.
     public var isWriting: Bool
+    /// The answer has searched the web or opened a page, or is doing so.
+    public private(set) var usesWeb: Bool
 
-    public init(startedAt: Date, activity: ToolActivity? = nil, canAnswerNow: Bool = false, isWriting: Bool = false) {
+    /// Answer now is for web answers only (owner decision): the card's
+    /// button and note and the composer's button show it, and asking for it
+    /// acts, only while the answer can still stop and has used the web.
+    public var offersAnswerNow: Bool { canAnswerNow && usesWeb }
+
+    /// `usesWeb`: the answer carries web steps from before (Answer now on a
+    /// cut-off answer).
+    public init(startedAt: Date, activity: ToolActivity? = nil, canAnswerNow: Bool = false, isWriting: Bool = false,
+                usesWeb: Bool = false) {
         self.startedAt = startedAt
         self.activity = activity
         self.canAnswerNow = canAnswerNow
         self.isWriting = isWriting
+        self.usesWeb = usesWeb || activity?.isWeb == true
     }
+}
+
+extension ToolActivity {
+    /// A web search or a page being read (not a search of the person's files).
+    public var isWeb: Bool {
+        switch self {
+        case .searching, .reading: true
+        case .searchingFiles: false
+        }
+    }
+}
+
+extension ChatStep {
+    /// A web search or a page read.
+    public var isWeb: Bool { kind == .search || kind == .readPage }
 }
 
 /// The lines of the "Working on it" card: finished steps, the one in

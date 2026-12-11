@@ -13,6 +13,7 @@ Adding an implementation behind a contract needs no approval.
 | SwiftData schema, store location | `Sources/MferenceAppCore/Persistence/Schema.swift` | U2 |
 | Sections in the pill bar | `Sources/MferenceAppCore/Navigation/AppSection.swift` | U1 (shell) |
 | Just-in-time permissions | `Sources/MferenceAppCore/Permissions/PermissionBroker.swift` | U2 |
+| Chat tool approvals and tool settings | `Sources/MferenceAppCore/Tools/ToolApprovals.swift`, `ToolSettings.swift` | T |
 | Speech for Notes (dictation, meetings, files) | `Sources/MferenceAppCore/Speech/SpeechServicing.swift`, `SpeechTypes.swift` | N2 (`SpeechService`) |
 | Speech model pins (repo, revision, size, SHA-256 per file) | `Sources/MferenceAppCore/Speech/SpeechModelPins.swift`, `Resources/Speech/SOURCES.md` | coordinator |
 
@@ -61,6 +62,14 @@ Rules that follow from them:
   read through PhotoKit (`Find/FindPhotos.swift`), never as files. Find's
   views also use AppKit for the floating panel, the ⌥Space hot key, open
   panels and Quick Look thumbnails.
+- Harness adoption (2026-12-09) adds `SettingsView.Pane.chat` and
+  `SettingsView.Pane.tools` after Models (Settings › Chat: the metrics row
+  under the composer; Settings › Tools: permission for new chats and per-tool
+  Ask, Allow or Off). The shell passes `SettingsView(tools:)` (a
+  `ToolSettingsPage` over `ChatViewModel.settingsRegistry()`); without one
+  (no chat model, as in snapshots) Tools stays out of the sidebar and the
+  page (`SettingsView.hiddenPanes`), and Settings opened at a hidden pane
+  starts at Models.
 - Rich per-feature values (citations, steps, scan fields) are Codable types
   owned by the feature and stored as `Data` in the schema's `*JSON` fields, so
   a feature can evolve them without a schema migration.
@@ -81,6 +90,21 @@ detection never runs on them by itself. A nil digest counts as changed, so a
 switch on those notes asks first. A store migrated to V4
 cannot be opened by an app built on V3 (0.2.4 and earlier), so this ships in
 a batched update. Test: `SchemaV4MigrationTests`.
+
+## SwiftData schema V5 (chat records, 2026-12-09)
+
+`MferenceSchemaV5` is V4 plus one optional attribute on `Conversation`:
+`recordJSON` (external storage), the chat runtime's JSON `ChatRecord`, which
+holds what the chat's model was shown beyond the stored messages: the system
+prompt's sections, notes added to requests, the summary of older messages
+and the log of rewrites. It is saved after each answer, so a summary
+survives a relaunch and a long chat does not overflow its context until it
+is summarized again. The record is owned by the chat runtime and may grow
+fields without a migration; a record that does not decode is dropped and
+rebuilt from the stored messages, logged as "Restored after relaunch.", as
+are chats from before V5 (nil). The V4 to V5 stage is lightweight. A store
+migrated to V5 cannot be opened by an app built on V4 (0.2.5 and earlier),
+so this ships in a batched update. Test: `SchemaV5MigrationTests`.
 
 `RecordingSummaryState` (stored as its raw value in
 `NoteRecording.summaryStateRawValue`) gains `writing`, stored while Quick
@@ -225,3 +249,39 @@ files is missing and to download it in Settings > Models. "Add a model
 file" accepts either part of Qwen 4 and saves it under its own name, and
 refuses before copying the file of a model this Mac does not offer
 (`ModelImportError.notOfferedHere`).
+
+## Engine: per-answer usage in `GenerationSummary` (2026-12-09)
+
+`GenerationSummary` gains four optional counts the engine already reports,
+for the chat's metrics row: `cachedPromptTokens` and `reasoningTokens` from
+`EngineUsage`, and `draftTokensProposed` / `draftTokensAccepted` from
+`EngineTimings`. `EngineService.summary(_:)` maps them; a backend that does
+not report one leaves it nil, and the app never estimates it. The new
+initializer parameters default to nil, so existing callers are unchanged.
+Test: `EngineServiceTests/summaryCarriesTheEnginesUsageAndTimings`.
+
+## Tools: approvals and settings in AppServices (2026-12-09)
+
+`AppServices.toolApprovals` (`ToolApprovals`) holds the chat tools'
+questions waiting for the person and their "Allow for this chat" grants, for
+the app session. `AppServices.toolSettings` (`ToolSettings`) holds the
+permission mode (Read only, Ask first, Allow changes; a default and one per
+chat) and each tool's Off, Ask or Allow, saved in the same store as
+`AppSettings`. Both are built once by the composition root; tests pass a
+`ToolSettings` over an `InMemorySettingsStore`. `PermissionBroker` is
+unchanged and stays about macOS privacy permissions: a tool that needs one
+asks the broker for it when it runs, apart from the tool's own approval.
+
+## Usage counts outside the SwiftData store (2026-12-10)
+
+Settings › Usage reads `UsageLog`. It is an append-only file of
+numbers-only rows, kept as JSON lines in
+`Application Support/Mference/Usage.jsonl`. A row is the date, the model's
+engine id, the chat id, the kind (answer or summary) and token counts and
+timings. It never holds message text. The file is not part of the SwiftData
+schema, so it needs no migration. Rows older than 90 days fold into one
+total per day, model and kind at launch. `ChatViewModel` appends one row per
+finished answer, and `ChatRunnerHost.summaryRequestFinished` adds one for
+each Summarize now. `AnswerStats.reasoningTokens` carries the thinking
+count. `AppRuntime` owns the log. Tests pass none, and the UI harness keeps one in memory.
+Lines this build cannot read, such as a retired model's, are kept as they are.

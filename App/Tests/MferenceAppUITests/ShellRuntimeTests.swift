@@ -23,6 +23,15 @@ import Testing
                 && runtime.screenModels.settings != nil)
     }
 
+    /// The app's chat offers the change tools (harness D1) from launch.
+    @MainActor
+    @Test func theChatOffersTheChangeTools() {
+        let services = AppServices.preview()
+        let runtime = AppRuntime(services: services, web: WebAnswers(settings: services.settings, runtime: nil, legacyStore: InMemorySettingsStore()))
+        let names = Set(runtime.chat.settingsRegistry().plugins.flatMap(\.tools).map(\.name))
+        #expect(names.isSuperset(of: ["create_event", "add_reminder", "create_note", "draft_mail"]))
+    }
+
     /// Quitting while an update's relaunch waits for an answer: the quit
     /// steps stop the answer, and that must not set the relaunch off.
     @MainActor

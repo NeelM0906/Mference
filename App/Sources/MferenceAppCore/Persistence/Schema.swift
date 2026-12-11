@@ -587,6 +587,103 @@ public enum TranscriptionState: String, Sendable, Hashable, Codable, CaseIterabl
     case none, queued, running, live, done, failed
 }
 
+/// Version 5 (chat records, 2026-12-09): V4 unchanged except that
+/// `Conversation` gains `recordJSON`, so a chat's summary and notes survive a
+/// relaunch. The chat classes are copied, since their relationships name each
+/// other. Migration V4 → V5 is lightweight (one optional attribute added).
+/// V1–V4 stay frozen.
+public enum MferenceSchemaV5: VersionedSchema {
+    public static let versionIdentifier = Schema.Version(5, 0, 0)
+
+    public static var models: [any PersistentModel.Type] {
+        [Conversation.self, StoredMessage.self, MferenceSchemaV1.MemoryItem.self,
+         MferenceSchemaV1.ScanRecord.self, MferenceSchemaV1.MailBucket.self,
+         MferenceSchemaV1.MailBucketAssignment.self,
+         MferenceSchemaV4.NoteFolder.self, MferenceSchemaV4.Note.self, MferenceSchemaV4.NoteRecording.self]
+    }
+
+    /// One chat in the sidebar.
+    @Model
+    public final class Conversation {
+        @Attribute(.unique) public var id: UUID
+        public var title: String
+        public var createdAt: Date
+        public var updatedAt: Date
+        /// `AppModel.rawValue` the chat uses (the picker is per chat, L2).
+        public var modelRawValue: String
+        /// Web search on for this chat (L7: off until turned on).
+        public var webEnabled: Bool
+        /// Shown under "Private" in the sidebar: never used for memory.
+        public var isPrivate: Bool
+        public var isPinned: Bool
+        /// JSON `ChatRecord`: what the chat's model was shown beyond the
+        /// stored messages (system sections, notes, summary, rewrites; owned
+        /// by the chat runtime, added in V5). Nil for chats from before V5
+        /// and for chats never answered on the app's own models.
+        @Attribute(.externalStorage) public var recordJSON: Data?
+        @Relationship(deleteRule: .cascade, inverse: \StoredMessage.conversation)
+        public var messages: [StoredMessage] = []
+
+        public init(id: UUID = UUID(), title: String = "New chat", createdAt: Date = .now,
+                    modelRawValue: String = AppModel.quick.rawValue, webEnabled: Bool = false,
+                    isPrivate: Bool = false, isPinned: Bool = false) {
+            self.id = id
+            self.title = title
+            self.createdAt = createdAt
+            self.updatedAt = createdAt
+            self.modelRawValue = modelRawValue
+            self.webEnabled = webEnabled
+            self.isPrivate = isPrivate
+            self.isPinned = isPinned
+        }
+    }
+
+    /// One message. Saved as soon as it is final, so a crash loses at most the
+    /// answer being streamed (spec 13).
+    @Model
+    public final class StoredMessage {
+        @Attribute(.unique) public var id: UUID
+        public var conversation: Conversation?
+        /// Order within the conversation.
+        public var index: Int
+        /// `ChatTurn.Role.rawValue`.
+        public var roleRawValue: String
+        public var content: String
+        /// Thinking text, replayed in history (engine contract).
+        public var reasoning: String?
+        /// JSON `[ToolCall]` the assistant made.
+        public var toolCallsJSON: Data?
+        /// For tool results: the call answered and the tool's name.
+        public var toolCallID: String?
+        public var toolName: String?
+        /// JSON citations shown as numbered sources (owned by Chat/Web, U3).
+        public var citationsJSON: Data?
+        /// JSON steps for the steps disclosure (owned by Chat, U3).
+        public var stepsJSON: Data?
+        /// `AppModel.rawValue` that wrote an assistant message.
+        public var modelRawValue: String?
+        /// `GenerationFinish.rawValue`, or "cancelled" / "failed".
+        public var finishRawValue: String?
+        public var promptTokens: Int?
+        public var completionTokens: Int?
+        public var createdAt: Date
+        /// JSON `[ChatAttachment]` on a user message: the files' names and
+        /// the text read from them (owned by Chat; added in V3).
+        @Attribute(.externalStorage) public var attachmentsJSON: Data?
+
+        public init(id: UUID = UUID(), index: Int, role: ChatTurn.Role, content: String,
+                    reasoning: String? = nil, modelRawValue: String? = nil, createdAt: Date = .now) {
+            self.id = id
+            self.index = index
+            self.roleRawValue = role.rawValue
+            self.content = content
+            self.reasoning = reasoning
+            self.modelRawValue = modelRawValue
+            self.createdAt = createdAt
+        }
+    }
+}
+
 /// Where a recording's summary stands (spec 4.5, 6.5). `writing` is stored
 /// while Quick writes it (added with V4): found at launch, the app quit
 /// mid-write, so it shows Retry and is not resumed by itself.
@@ -594,8 +691,8 @@ public enum RecordingSummaryState: String, Sendable, Hashable, Codable, CaseIter
     case none, pending, written, failed, writing
 }
 
-public typealias Conversation = MferenceSchemaV3.Conversation
-public typealias StoredMessage = MferenceSchemaV3.StoredMessage
+public typealias Conversation = MferenceSchemaV5.Conversation
+public typealias StoredMessage = MferenceSchemaV5.StoredMessage
 public typealias MemoryItem = MferenceSchemaV1.MemoryItem
 public typealias ScanRecord = MferenceSchemaV1.ScanRecord
 public typealias MailBucket = MferenceSchemaV1.MailBucket
@@ -606,19 +703,21 @@ public typealias NoteRecording = MferenceSchemaV4.NoteRecording
 
 public enum MferenceMigrationPlan: SchemaMigrationPlan {
     public static var schemas: [any VersionedSchema.Type] {
-        [MferenceSchemaV1.self, MferenceSchemaV2.self, MferenceSchemaV3.self, MferenceSchemaV4.self]
+        [MferenceSchemaV1.self, MferenceSchemaV2.self, MferenceSchemaV3.self, MferenceSchemaV4.self,
+         MferenceSchemaV5.self]
     }
     /// V1 → V2 adds the note models only; V2 → V3 adds one optional
-    /// attribute, V3 → V4 three. All are lightweight.
+    /// attribute, V3 → V4 three, V4 → V5 one. All are lightweight.
     public static var stages: [MigrationStage] {
         [.lightweight(fromVersion: MferenceSchemaV1.self, toVersion: MferenceSchemaV2.self),
          .lightweight(fromVersion: MferenceSchemaV2.self, toVersion: MferenceSchemaV3.self),
-         .lightweight(fromVersion: MferenceSchemaV3.self, toVersion: MferenceSchemaV4.self)]
+         .lightweight(fromVersion: MferenceSchemaV3.self, toVersion: MferenceSchemaV4.self),
+         .lightweight(fromVersion: MferenceSchemaV4.self, toVersion: MferenceSchemaV5.self)]
     }
 }
 
 /// The schema the app opens: always the newest version.
-public typealias MferenceCurrentSchema = MferenceSchemaV4
+public typealias MferenceCurrentSchema = MferenceSchemaV5
 
 /// Where the app keeps its data (spec 4.4).
 public enum AppStorageLocation {

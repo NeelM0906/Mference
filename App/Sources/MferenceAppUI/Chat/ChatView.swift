@@ -9,15 +9,21 @@ public struct ChatActions {
     public var openMemorySettings: @MainActor () -> Void
     /// "Manage models" in the picker: the model library.
     public var openModelLibrary: @MainActor () -> Void
-    /// Suggestion chips that belong to another screen ("Scan a document").
-    public var openSection: @MainActor (AppSection) -> Void
+    /// "Tool settings…" in the permission seat: Settings › Tools; nil hides
+    /// the link while that pane is not shown.
+    public var openToolSettings: (@MainActor () -> Void)?
+    /// "Open in Mail" on a change tool's row: what the change made, in its
+    /// own section. Nil hides the buttons (previews, snapshots).
+    public var openToolTarget: (@MainActor @Sendable (ToolOpenTarget) -> Void)?
 
     public init(openMemorySettings: @escaping @MainActor () -> Void = {},
                 openModelLibrary: @escaping @MainActor () -> Void = {},
-                openSection: @escaping @MainActor (AppSection) -> Void = { _ in }) {
+                openToolSettings: (@MainActor () -> Void)? = nil,
+                openToolTarget: (@MainActor @Sendable (ToolOpenTarget) -> Void)? = nil) {
+        self.openToolSettings = openToolSettings
+        self.openToolTarget = openToolTarget
         self.openMemorySettings = openMemorySettings
         self.openModelLibrary = openModelLibrary
-        self.openSection = openSection
     }
 }
 
@@ -34,7 +40,7 @@ public struct ChatPresentation: Sendable, Hashable {
 }
 
 /// The Chat section (mockup 02, 02b, 02c): conversation sidebar, title bar,
-/// messages, composer with the model picker, suggestion chips.
+/// messages, composer with the model picker.
 public struct ChatView: View {
     @Bindable var model: ChatViewModel
     let actions: ChatActions
@@ -67,13 +73,16 @@ public struct ChatView: View {
 struct ChatDetail: View {
     @Bindable var model: ChatViewModel
     let actions: ChatActions
-    @State private var pickerOpen: Bool
+    /// The seat menu hanging over the messages, if one is open.
+    @State private var menu: ComposerMenu?
+    @State private var harness: LiveChatHarness
 
     init(model: ChatViewModel, actions: ChatActions, presentation: ChatPresentation) {
         self.model = model
         self.actions = actions
         self.presentation = presentation
-        _pickerOpen = State(initialValue: presentation.pickerOpen)
+        _menu = State(initialValue: presentation.pickerOpen ? .model(.models) : nil)
+        _harness = State(initialValue: LiveChatHarness(chat: model))
     }
 
     let presentation: ChatPresentation
@@ -86,31 +95,33 @@ struct ChatDetail: View {
                     .fill(MFColor.hairlineFaint)
                     .frame(height: ChatMetrics.hairlineWidth)
                     .accessibilityHidden(true)
-                MessageList(model: model, stepsExpanded: presentation.stepsExpanded)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // From the first message the list fills this place.
+                if !centered {
+                    MessageList(model: model, stepsExpanded: presentation.stepsExpanded, harness: harness)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .environment(\.openToolTarget,
+                                     actions.openToolTarget.map(OpenToolTargetAction.init(handler:)))
+                }
             }
             .overlay {
-                if pickerOpen {
-                    // Clicking anywhere outside the picker closes it.
+                if menu != nil {
+                    // Clicking anywhere outside the seat menu closes it.
                     Color.clear
                         .contentShape(Rectangle())
-                        .onTapGesture { pickerOpen = false }
+                        .onTapGesture { menu = nil }
                         .accessibilityHidden(true)
                 }
             }
+            if centered {
+                // A new chat: the greeting and the composer in the middle,
+                // between two equal spaces.
+                Spacer(minLength: 0)
+                ChatGreetingView(model: model)
+                    .frame(maxWidth: ChatMetrics.columnWidth)
+                    .padding(.horizontal, MFSpacing.xl)
+                    .padding(.bottom, MFSpacing.xl)
+            }
             VStack(alignment: .leading, spacing: MFSpacing.m) {
-                // A zero-height anchor on the composer's top edge: the picker
-                // hangs from it upward, over the messages (mockup 02b).
-                Color.clear
-                    .frame(height: 0)
-                    .overlay(alignment: .bottomLeading) {
-                        if pickerOpen {
-                            ModelPicker(model: model, isOpen: $pickerOpen, actions: actions)
-                                .padding(.bottom, MFSpacing.s)
-                                .transition(.opacity)
-                        }
-                    }
-                    .padding(.bottom, -MFSpacing.m)
                 if model.historyTrimmed {
                     LongChatNotice(model: model)
                 }
@@ -120,15 +131,30 @@ struct ChatDetail: View {
                 if let load = model.visibleLoad {
                     ModelLoadCard(model: model, load: load)
                 }
-                Composer(model: model, pickerOpen: $pickerOpen)
-                SuggestionChips(model: model, actions: actions)
+                Composer(model: model, harness: harness, menu: $menu, actions: actions)
             }
             .frame(maxWidth: ChatMetrics.columnWidth)
             .padding(.horizontal, MFSpacing.xl)
             .padding(.bottom, MFSpacing.l)
             .zIndex(1)
+            if centered {
+                Spacer(minLength: 0)
+            }
         }
+        // Behind everything: a click outside an open seat menu closes it,
+        // around the centered greeting and composer too.
+        .background {
+            if menu != nil {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { menu = nil }
+                    .accessibilityHidden(true)
+            }
+        }
+        .coordinateSpace(.named(SeatMenuRoom.space))
     }
+
+    private var centered: Bool { ChatEmptyLayout.parts(model).contains(.greeting) }
 
     private var titleBar: some View {
         HStack(spacing: MFSpacing.s) {

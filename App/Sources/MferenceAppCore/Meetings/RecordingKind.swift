@@ -69,6 +69,23 @@ public enum RecordingKindDetector {
     static let conversationQuarters = 3
     /// Shorter recordings are left to the other signals.
     static let conversationMinimumLength: TimeInterval = 2 * 60
+    /// A long one-voice recording leans to a meeting when two of three
+    /// things are heard: `peopleAddressed` or more people spoken to by name
+    /// (`addressedPeople`), in `conversationQuarters` of the four quarters
+    /// (a host and a guest are two; a talk thanks its host and takes
+    /// questions by name only at its edges); someone asked to do or answer something ("could
+    /// you", "did you get", "you said") at least `askedPerMinute` on
+    /// average, in `conversationQuarters` of the four quarters; and
+    /// `meetingWordKinds` or more kinds of words a meeting uses about itself
+    /// (agenda, action item, by Friday, next meeting). Real meeting speech is
+    /// too uneven for the back-and-forth cues, but these survive a merged
+    /// voice. A talk speaks to its audience and an interviewer to one guest,
+    /// so one alone is not enough. A wrong guess is one click, and a meeting
+    /// read as a talk loses its tasks, so a long recording leans this way.
+    static let peopleMinimumLength: TimeInterval = 15 * 60
+    static let peopleAddressed = 3
+    static let askedPerMinute = 0.2
+    static let meetingWordKinds = 2
 
     public static func detect(_ segments: [TranscriptSegment], recordedAsMeeting: Bool = false) -> RecordingKindDetection {
         let spoken = segments.filter { $0.isFinal && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -113,6 +130,9 @@ public enum RecordingKindDetector {
         if isConversation(spoken, duration: duration) {
             return RecordingKindDetection(kind: .meeting, reason: "A conversation heard")
         }
+        if readsAsPeopleMeeting(spoken, duration: duration, text: text, teaching: teaching) {
+            return RecordingKindDetection(kind: .meeting, reason: "Several people heard")
+        }
         if isMemoLength {
             return RecordingKindDetection(kind: .memo, reason: reminders + meeting > 0 ? "Short, one speaker, tasks heard"
                                                                                        : "Short, one speaker")
@@ -123,6 +143,103 @@ public enum RecordingKindDetector {
         return RecordingKindDetection(kind: .talk, reason: meeting > 0 ? "One speaker, few tasks heard"
                                                                        : "One speaker, no tasks heard")
     }
+
+    /// Whether a long one-voice recording sounds like several people meeting
+    /// (`peopleMinimumLength`). A teacher calls on students by name, asks
+    /// them things and sets dates, so teaching needs one more kind of
+    /// meeting word to lean this way.
+    static func readsAsPeopleMeeting(_ segments: [TranscriptSegment], duration: TimeInterval, text: String,
+                                     teaching: Int) -> Bool {
+        guard duration >= peopleMinimumLength, let start = segments.map(\.start).min() else { return false }
+        let kinds = meetingVocabulary.filter { matches($0, text) }.count
+        let meetingWords = kinds >= meetingWordKinds
+        if teaching >= lectureHits, kinds < meetingWordKinds + 1 { return false }
+        let addresses = addressed(segments)
+        let people = Set(addresses.map(\.name)).count >= peopleAddressed
+            && Set(addresses.map { min(3, Int(($0.at - start) / (duration / 4))) }).count >= conversationQuarters
+        let askedAt = segments.filter { matches(askedSomeone, $0.text) }.map(\.start)
+        let quarters = Set(askedAt.map { min(3, Int(($0 - start) / (duration / 4))) })
+        let asked = Double(askedAt.count) / (duration / 60) >= askedPerMinute && quarters.count >= conversationQuarters
+        return [people, asked, meetingWords].filter { $0 }.count >= 2
+    }
+
+    /// The people spoken to by name, with the number of turns each is
+    /// addressed in: a name before a request or question to them ("<name>,
+    /// could you ...", "<name> you said ...", "<name> how many ..."), after a
+    /// greeting or thanks ("Thanks <name>"), or closing a question after a
+    /// comma ("..., <name>?"). Words that open a sentence or exclaim are not
+    /// names ("As you can see", "Interesting, can you ..."), a surname after a
+    /// title is not another person, and a name only mentioned does not count
+    /// ("our guest, <name>.").
+    static func addressedPeople(_ segments: [TranscriptSegment]) -> [String: Int] {
+        addressed(segments).reduce(into: [:]) { $0[$1.name, default: 0] += 1 }
+    }
+
+    /// Each turn in which someone is spoken to by name: who, and when.
+    static func addressed(_ segments: [TranscriptSegment]) -> [(name: String, at: TimeInterval)] {
+        var turns: [(name: String, at: TimeInterval)] = []
+        for segment in segments {
+            let text = segment.text
+            var names = Set<String>()
+            for pattern in addressPatterns {
+                for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                    guard let range = Range(match.range(at: 1), in: text) else { continue }
+                    let name = String(text[range])
+                    if !notNames.contains(name.lowercased()) { names.insert(name) }
+                }
+            }
+            turns += names.sorted().map { (name: $0, at: segment.start) }
+        }
+        return turns
+    }
+
+    private static let addressPatterns: [NSRegularExpression] = [
+        "(?:^|[.!?,;]\\s+)(?<!\\b(?:Dr|Mr|Mrs|Ms|Mx|Prof|St)\\.\\s)(\\p{Lu}\\p{Ll}+),?\\s+(?:(?:can|could|would|will|do|did|are|have) you\\b|you (?:said|mentioned|were saying)\\b|how (?:many|much|is|are|was|did)\\b|what (?:do|did|is)\\b)",
+        "\\b(?:[Tt]hanks|[Tt]hank you|[Hh]i|[Hh]ey|[Mm]orning|[Ss]orry),?\\s+(\\p{Lu}\\p{Ll}+)\\b",
+        ",\\s+(\\p{Lu}\\p{Ll}+)\\?",
+    ].map { try! NSRegularExpression(pattern: $0) }
+
+    /// Capitalised words that start or close a sentence but name no one.
+    private static let notNames: Set<String> = [
+        "okay", "ok", "so", "yeah", "yes", "yep", "no", "nope", "right", "well", "sure", "great", "alright", "and",
+        "but", "or", "um", "uh", "oh", "mm", "hmm", "now", "then", "also", "sorry", "thanks", "thank", "hey", "hi",
+        "actually", "honestly", "basically", "anyway", "maybe", "perhaps", "because", "if", "when", "what", "how",
+        "why", "who", "where", "which", "it", "this", "that", "these", "those", "there", "here", "today", "tomorrow",
+        "tonight", "yesterday", "everyone", "everybody", "anyone", "someone", "all", "both", "we", "they", "he",
+        "she", "you", "guys", "folks", "please", "can", "could", "would", "do", "did", "are", "is", "have", "has",
+        "was", "were", "will", "just", "like", "imagine", "look", "listen", "let", "good", "fine", "cool", "perfect",
+        "lovely", "brilliant", "wow", "aw", "done", "again", "too", "though", "first", "next", "last", "as", "once",
+        "sometimes", "say", "suppose", "since", "while", "unless", "before", "after", "whether", "wait", "see",
+        "hopefully", "obviously", "usually", "exactly", "absolutely", "really", "ah", "erm", "even", "only",
+        "until", "every", "each", "some", "most", "many", "much", "more", "lord", "god", "father", "second",
+        "third", "fourth", "finally", "lastly", "still", "remember", "historically", "class", "mr", "mrs", "ms",
+        "dr", "doctor", "professor", "prof", "sir", "madam", "miss", "interesting", "fascinating", "amazing",
+        "awesome", "nice", "excellent", "wonderful", "incredible", "hm", "mhm", "huh", "yup", "guess", "think",
+        "not", "never", "true", "totally", "gotcha", "ooh", "ahh", "monday",
+        "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march", "april",
+        "may", "june", "july", "august", "september", "october", "november", "december",
+    ]
+
+    /// Someone asked to do or answer something, or answered back: "could
+    /// you", "did you get", "do you mind", "you said". A speaker asks an
+    /// audience things too ("Did you know ...", "How do you ...", "What do
+    /// you think ...", "Are you with me?", "Can you see ..."), so those are
+    /// left out.
+    private static let askedSomeone = try! NSRegularExpression(
+        pattern: "\\b(?:you (?:said|mentioned|were saying)|(?:can|could|would) you(?!,? (?:imagine|believe|see|all|guess|picture|think))|did you(?!,? (?:know|ever|notice|hear|see))|do you (?:have|want|mind)(?! any questions)|are you (?:okay|free|able|around|happy|still on|on)|you're right|your point)\\b",
+        options: [.caseInsensitive])
+
+    /// Words a meeting uses about itself and its work.
+    /// Everyday words a talk or lecture also uses ("recap", "next step",
+    /// "deadline") are left out.
+    static let meetingVocabulary = compile([
+        "(?:the|today's|our|this week's|on the|next on the) agenda", "action items?", "action points?",
+        "next meeting", "last meeting", "take the minutes", "minutes from (?:the|last)", "any other business",
+        "status (?:on|update)", "(?:any|a|the|main|big|other) blockers?",
+        "by (?:monday|tuesday|wednesday|thursday|friday|end of (?:the )?(?:day|week))", "circle back",
+        "take (?:that|this|it) offline", "(?:daily|the|our|today's) stand-?up",
+        "who(?:'s| is| can)? (?:owns?|taking|own) (?:that|this|it)",
+    ])
 
     /// Whether people talk back and forth all through the recording, by the
     /// cues a merged voice still shows (`conversationTimes`).

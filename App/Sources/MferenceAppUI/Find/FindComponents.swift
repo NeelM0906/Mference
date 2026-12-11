@@ -407,7 +407,7 @@ struct FindMediaPreview: View {
         ZStack {
             MFColor.surface
             if let player {
-                VideoPlayer(player: player)
+                FindPlayerView(player: player)
                     .accessibilityLabel(isVideo ? "Video, cued to \(FindMedia.clock(time))"
                                         : "Recording, cued to \(FindMedia.clock(time))")
             }
@@ -425,6 +425,30 @@ struct FindMediaPreview: View {
             self.player = player
         }
         .onDisappear { player?.pause() }
+    }
+}
+
+/// AppKit's player view. SwiftUI's `VideoPlayer` crashed on open in the
+/// owner's macOS 27.2.1 (an `_AVKit_SwiftUI` type metadata fatal error), so
+/// Find plays through `AVPlayerView` directly.
+struct FindPlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .inline
+        view.showsFullScreenToggleButton = true
+        view.player = player
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
+
+    static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
+        view.player?.pause()
+        view.player = nil
     }
 }
 

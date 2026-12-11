@@ -8,7 +8,7 @@ import SwiftUI
 /// payments, other mail providers, iPhone) are shown as "Later".
 public struct SettingsView: View {
     public enum Pane: String, CaseIterable, Identifiable, Hashable, Comparable, Sendable {
-        case models, find, memory, privacy, connections, speech, shortcuts, updates, iPhone
+        case models, chat, tools, usage, find, memory, privacy, connections, speech, shortcuts, updates, iPhone
 
         public var id: String { rawValue }
 
@@ -20,6 +20,9 @@ public struct SettingsView: View {
         public var title: String {
             switch self {
             case .models: "Models"
+            case .chat: "Chat"
+            case .tools: "Tools"
+            case .usage: UsageSettingsSection.title
             case .find: "Find"
             case .memory: "Memory"
             case .privacy: "Privacy"
@@ -37,6 +40,9 @@ public struct SettingsView: View {
     let settings: (any AppSettingsModel)?
     /// Settings › Updates; nil shows the pane's "not available" state.
     let updates: (any UpdateServicing)?
+    /// Settings › Tools; passing it marks composer v2 as wired, which shows
+    /// Settings › Chat and Settings › Tools.
+    let tools: (any ToolSettingsPage)?
 
     @State var showsLibrary: Bool
     @State private var position: ScrollPosition
@@ -49,19 +55,25 @@ public struct SettingsView: View {
     /// Settings › Speech's model (team N3); nil shows the pane's "not available" state.
     @Environment(VoiceModels.self) private var voice: VoiceModels?
     /// The pane Settings opened at: a static render (snapshot) starts there.
-    private let initialPane: Pane
+    let initialPane: Pane
     @Environment(FindService.self) private var find: FindService?
+    /// Settings › Usage's counts; nil shows its empty state.
+    @Environment(UsageLog.self) private var usage: UsageLog?
 
     /// A nil input shows that section's honest "not available yet" state.
     public init(library: (any ModelLibraryModel)? = nil, memory: (any MemoryListModel)? = nil,
                 settings: (any AppSettingsModel)? = nil, updates: (any UpdateServicing)? = nil,
+                tools: (any ToolSettingsPage)? = nil,
                 pane: Pane = .models, showsLibrary: Bool = false) {
         self.library = library
         self.memory = memory
         self.settings = settings
         self.updates = updates
-        _position = State(initialValue: ScrollPosition(id: pane, anchor: .top))
-        initialPane = pane
+        self.tools = tools
+        // A pane that is not shown opens Settings at the top instead.
+        let start: Pane = Self.hiddenPanes(toolsWired: tools != nil).contains(pane) ? .models : pane
+        _position = State(initialValue: ScrollPosition(id: start, anchor: .top))
+        initialPane = start
         _showsLibrary = State(initialValue: showsLibrary)
     }
 
@@ -164,11 +176,25 @@ public struct SettingsView: View {
         }
     }
 
+    /// Panes added before their screens are wired (harness adoption,
+    /// App/CONTRACTS.md) stay out of the sidebar and the page, so nothing
+    /// shows that does not work yet. Chat shows since composer v2 is wired;
+    /// Tools waits for the tool pipeline, which passes `tools`.
+    static func hiddenPanes(toolsWired: Bool) -> Set<Pane> {
+        toolsWired ? [] : [.tools]
+    }
+
+    /// The sidebar's sections, top to bottom.
+    var visiblePanes: [Pane] {
+        let hidden = Self.hiddenPanes(toolsWired: tools != nil)
+        return Pane.allCases.filter { !hidden.contains($0) }
+    }
+
     // MARK: Sidebar
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: MFSpacing.xxs) {
-            ForEach(Pane.allCases) { item in
+            ForEach(visiblePanes) { item in
                 Button {
                     showsLibrary = false
                     clickedPane = item
@@ -206,6 +232,13 @@ public struct SettingsView: View {
             // opened at, as the scroll view would show it.
             let first = rendersStatically ? initialPane : .models
             if first <= .models { modelsSection.id(Pane.models) }
+            if first <= .chat {
+                section("Chat", ChatSettingsSection.subtitle) { ChatSettingsSection() }.id(Pane.chat)
+            }
+            if tools != nil, first <= .tools {
+                section("Tools", ToolsSettingsSection.subtitle) { ToolsSettingsSection(tools: tools) }.id(Pane.tools)
+            }
+            if first <= .usage { UsageSettingsSection(usage: usage).id(Pane.usage) }
             if first <= .find { FindSettingsSection(find: find).id(Pane.find) }
             if first <= .memory { memorySection.id(Pane.memory) }
             if first <= .privacy { privacySection.id(Pane.privacy) }
@@ -235,7 +268,7 @@ public struct SettingsView: View {
         }
     }
 
-    private func section<Content: View>(_ title: String, _ subtitle: String,
+    func section<Content: View>(_ title: String, _ subtitle: String,
                                         @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
             VStack(alignment: .leading, spacing: MFSpacing.xs) {

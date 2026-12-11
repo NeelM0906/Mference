@@ -23,7 +23,7 @@ struct AnswerProgressCard: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Steps")
-            if progress.canAnswerNow {
+            if progress.offersAnswerNow {
                 VStack(alignment: .leading, spacing: MFSpacing.s) {
                     Rectangle().fill(MFColor.hairlineFaint).frame(height: MFLayout.hairline)
                     Text(text.answerNowNote)
@@ -51,7 +51,7 @@ struct AnswerProgressCard: View {
                     .accessibilityLabel("\(Int(max(0, context.date.timeIntervalSince(progress.startedAt)))) seconds")
             }
             Spacer(minLength: MFSpacing.s)
-            if progress.canAnswerNow {
+            if progress.offersAnswerNow {
                 Button("Answer now", action: onAnswerNow)
                     .buttonStyle(.mfPrimary)
                     .accessibilityHint("Stops searching and writes the answer from what it has found")
@@ -150,12 +150,18 @@ struct SourcesSection: View {
     let citations: [ChatCitation]
     let steps: [ChatStep]
 
-    private var read: [ChatCitation] { citations.filter(\.isRead) }
-    private var skimmed: [ChatCitation] { citations.filter { !$0.isRead } }
+    /// A chat numbers its sources across answers: each answer's chips show
+    /// the chat's numbers, which may start above 1 and skip, in order.
+    static func ordered(_ citations: [ChatCitation]) -> [ChatCitation] {
+        citations.sorted { $0.number < $1.number }
+    }
+
+    private var read: [ChatCitation] { Self.ordered(citations).filter(\.isRead) }
+    private var skimmed: [ChatCitation] { Self.ordered(citations).filter { !$0.isRead } }
 
     var body: some View {
         if read.isEmpty {
-            SourcesRow(citations: citations)
+            SourcesRow(citations: Self.ordered(citations))
         } else {
             VStack(alignment: .leading, spacing: MFSpacing.s) {
                 Text(read.count == 1 ? "READ 1 PAGE" : "READ \(read.count) PAGES")

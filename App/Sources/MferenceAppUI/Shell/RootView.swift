@@ -151,6 +151,9 @@ struct SectionContent: View {
     /// The app's one chat model (U3), kept for the app's lifetime so switching
     /// pills does not drop a running answer. Absent in snapshots.
     @Environment(ChatViewModel.self) private var chat: ChatViewModel?
+    /// Where "Open in Mail", "Open in Calendar" and "Open in To-dos" lead.
+    @Environment(MailInboxModel.self) private var mail: MailInboxModel?
+    @Environment(CalendarWeekModel.self) private var calendar: CalendarWeekModel?
 
     var body: some View {
         Group {
@@ -166,10 +169,7 @@ struct SectionContent: View {
             case .calendar: CalendarView(continueInChat: weekToChat)
             case .scan: ScanView()
             case .settings:
-                SettingsView(library: screenModels?.library, memory: screenModels?.memory,
-                             settings: screenModels?.settings, updates: screenModels?.updates,
-                             pane: shell?.settingsPane ?? .models,
-                             showsLibrary: shell?.settingsShowsLibrary ?? false)
+                SettingsSection(chat: chat, screenModels: screenModels, shell: shell)
             case .notes: NotesRootView()
             case .errands: ComingLaterView(section: section)
             }
@@ -206,12 +206,43 @@ struct SectionContent: View {
         shell?.show(.chat)
     }
 
-    /// Where chat hands off: Settings (Memory, the model library) and other
-    /// sections (suggestion chips such as "Scan a document").
+    /// Where chat hands off: Settings (Memory, the model library, tools) and
+    /// what a change tool made.
     private var chatActions: ChatActions {
         ChatActions(openMemorySettings: { shell?.openSettings(.memory) },
                     openModelLibrary: { shell?.openSettings(.models, showingLibrary: true) },
-                    openSection: { shell?.show($0) })
+                    openToolSettings: { shell?.openSettings(.tools) },
+                    openToolTarget: openToolTarget)
+    }
+
+    /// A change tool row's "Open in …": the section that holds what it made.
+    private var openToolTarget: @MainActor @Sendable (ToolOpenTarget) -> Void {
+        let router = ToolOpenRouter(show: { [shell] in shell?.show($0) }, mail: mail?.composer,
+                                    calendar: calendar, notes: screenModels?.notes)
+        return { target in Task { await router.open(target) } }
+    }
+}
+
+/// Settings, with Settings › Tools over the chat's tool pipeline. The page
+/// is kept for the visit (the section is rebuilt when it is shown again) and
+/// exists before the first render, so a visit that opens at Tools starts
+/// there.
+private struct SettingsSection: View {
+    let screenModels: ScreenModels?
+    let shell: ShellModel?
+    @State private var tools: LiveToolSettings?
+
+    init(chat: ChatViewModel?, screenModels: ScreenModels?, shell: ShellModel?) {
+        self.screenModels = screenModels
+        self.shell = shell
+        _tools = State(initialValue: chat.map(LiveToolSettings.init(chat:)))
+    }
+
+    var body: some View {
+        SettingsView(library: screenModels?.library, memory: screenModels?.memory,
+                     settings: screenModels?.settings, updates: screenModels?.updates, tools: tools,
+                     pane: shell?.settingsPane ?? .models,
+                     showsLibrary: shell?.settingsShowsLibrary ?? false)
     }
 }
 

@@ -427,6 +427,80 @@ public final class CalendarWeekModel {
         return false
     }
 
+    // MARK: Chat
+
+    /// Calendar access for something a chat asked for, read afresh: this
+    /// screen's `access` may be stale (loaded before the person allowed it
+    /// in System Settings) or say a prompt never showed. Asks through the
+    /// broker only while undecided, and brings `access` up to date.
+    public func accessForChat() async -> PermissionState {
+        var state = await service.calendarAccess()
+        if state == .notDetermined { state = await service.requestCalendarAccess() }
+        switch state {
+        case .granted:
+            if access != .granted {
+                access = .granted
+                await reload()
+            }
+        case .notDetermined:
+            break
+        case .denied, .needsSystemSettings:
+            access = await service.calendarAccess() == .notDetermined ? .promptNotShown : .blocked
+        }
+        return state
+    }
+
+    /// Events from `start` to `end` for a chat; throws `.noAccess` without
+    /// Calendar access.
+    public func eventsForChat(from start: Date, to end: Date) async throws -> [CalendarEvent] {
+        try await requireChatAccess()
+        return try await service.events(from: start, to: end)
+    }
+
+    /// The event as Calendar has it now, for a chat.
+    public func eventForChat(_ reference: EventReference) async throws -> CalendarEvent {
+        try await requireChatAccess()
+        return try await service.event(reference)
+    }
+
+    /// The event as Calendar has it now, for an approval card: nil without
+    /// Calendar access, and never asks for it.
+    public func eventWithoutAsking(_ reference: EventReference) async -> CalendarEvent? {
+        guard await service.calendarAccess() == .granted else { return nil }
+        return try? await service.event(reference)
+    }
+
+    /// Adds an event a chat asked for. Throws instead of setting
+    /// `errorMessage`: the chat says why, not this screen.
+    public func addEventForChat(title: String, start: Date, end: Date) async throws -> CalendarEvent {
+        try await requireChatAccess()
+        let added = try await service.add(ProposedEvent(title: title, start: start, end: end,
+                                                        source: ItemSource(kind: .manual, label: "Added in a chat")))
+        await reload()
+        return added
+    }
+
+    /// Changes an event a chat asked to change.
+    public func changeEventForChat(_ reference: EventReference, _ change: EventChange,
+                                   span: EventSpan) async throws -> CalendarEvent {
+        try await requireChatAccess()
+        let changed = try await service.update(reference, change, span: span)
+        await reload()
+        return changed
+    }
+
+    /// Deletes an event a chat asked to delete (after the person allowed it).
+    public func deleteEventForChat(_ reference: EventReference, span: EventSpan) async throws {
+        try await requireChatAccess()
+        try await service.remove(reference, span: span)
+        await reload()
+    }
+
+    private func requireChatAccess() async throws {
+        let state = await accessForChat()
+        guard state == .granted else { throw CalendarServiceError.noAccess(state) }
+    }
+
     public func dismiss(_ proposal: ProposedEvent) {
         persist { $0.proposals.removeAll { $0.id == proposal.id } }
     }
