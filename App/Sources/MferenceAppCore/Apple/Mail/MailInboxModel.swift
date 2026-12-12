@@ -156,10 +156,10 @@ public final class MailInboxModel {
         }
         changeToken = token
         await source.reload()
+        // A failed read keeps this token: it is tried again when Mail saves
+        // again or the person presses Try Again, never on every poll (each
+        // read takes a snapshot of Mail's store).
         await refreshLists()
-        // A read that failed (Mail busy saving) is tried again at the next
-        // poll, not only when Mail saves again.
-        if errorMessage != nil { changeToken = nil }
     }
 
     /// Mference came back to the front: look again for access, or for mail.

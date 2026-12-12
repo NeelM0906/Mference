@@ -264,14 +264,16 @@ final class GatedEngine: EngineServicing, @unchecked Sendable {
         await model.select(.favorite(.inbox))
         #expect(model.errorMessage == nil)
 
-        // A refresh that fails while Mail saves is retried at the next poll
-        // even though Mail saved nothing more.
+        // A refresh that fails while Mail saves is not read again at every
+        // poll (each read snapshots Mail's store); Try Again reads at once.
         await source.setReadFailure("busy")
         await source.setMessages([message])
         await model.refreshIfChanged()
         #expect(model.errorMessage == "Mail could not be read: busy")
         await source.setReadFailure(nil)
         await model.refreshIfChanged()
+        #expect(model.errorMessage == "Mail could not be read: busy")
+        await model.retry()
         #expect(model.errorMessage == nil)
     }
 
