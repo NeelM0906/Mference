@@ -8,6 +8,8 @@ import SwiftUI
 struct ChatSidebar: View {
     @Bindable var model: ChatViewModel
     let actions: ChatActions
+    /// The chat whose Delete was chosen, waiting for the person to confirm.
+    @State private var pendingDelete: ConversationGroups.Row?
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.l) {
@@ -37,6 +39,23 @@ struct ChatSidebar: View {
         .background(MFColor.canvas)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Chats")
+        .confirmationDialog(confirmation?.title ?? "",
+                            isPresented: Binding(get: { pendingDelete != nil },
+                                                 set: { if !$0 { pendingDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button(confirmation?.button ?? "Delete", role: .destructive) {
+                guard let row = pendingDelete else { return }
+                pendingDelete = nil
+                Task { await model.delete(row.id) }
+            }
+            Button("Cancel", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text(confirmation?.message ?? "")
+        }
+    }
+
+    private var confirmation: DeleteConfirmation? {
+        pendingDelete.map { DeleteConfirmation.chat(titled: $0.title) }
     }
 
     private var newChatButton: some View {
@@ -97,7 +116,7 @@ struct ChatSidebar: View {
                 ConversationRow(row: row, isSelected: row.id == model.selectedID) {
                     model.select(row.id)
                 } onDelete: {
-                    Task { await model.delete(row.id) }
+                    pendingDelete = row
                 }
             }
         }
@@ -166,7 +185,7 @@ struct ConversationRow: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .contextMenu {
-            Button("Delete chat", role: .destructive, action: onDelete)
+            Button("Delete Chat\u{2026}", role: .destructive, action: onDelete)
         }
         .accessibilityLabel(row.isPrivate ? "\(row.title), private" : row.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

@@ -31,9 +31,21 @@ public actor InMemoryMailSource: MailSource {
     }
 
     private var revision = 0
+    private var failure: String?
+
+    /// Tests: reads of the lists fail (a damaged or locked store) until
+    /// set back to nil.
+    public func setReadFailure(_ message: String?) {
+        failure = message
+    }
+
+    private func checkReadable() throws {
+        if let failure { throw MailSourceError.unreadable(failure) }
+    }
 
     public func messages(in selection: MailSelection, limit: Int) async throws -> [MailMessageSummary] {
         guard case .available = storeStatus else { throw MailSourceError.unavailable(storeStatus) }
+        try checkReadable()
         let chosen = stored.filter { message in
             switch selection {
             case .kinds(let kinds): kinds.contains(message.mailbox.kind)
@@ -56,6 +68,7 @@ public actor InMemoryMailSource: MailSource {
     /// One mailbox per distinct mailbox of the stored messages.
     public func mailboxes() async throws -> MailboxListing {
         guard case .available = storeStatus else { throw MailSourceError.unavailable(storeStatus) }
+        try checkReadable()
         var urls: [String] = []
         for message in stored where !urls.contains(message.mailbox.url) { urls.append(message.mailbox.url) }
         let classified = MailboxClassifier.classify(urls.enumerated().map { (id: Int64($0.offset), url: $0.element) })

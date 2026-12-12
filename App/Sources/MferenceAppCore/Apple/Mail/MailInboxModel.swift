@@ -122,6 +122,19 @@ public final class MailInboxModel {
         if selected == nil, let first = messages.first { await open(first) }
     }
 
+    /// What the list shows when Mail's store could not be read.
+    nonisolated static func readError(_ error: Error) -> String {
+        if case MailSourceError.unreadable(let detail) = error, !detail.isEmpty {
+            return "Mail could not be read: \(detail)"
+        }
+        return "Mail could not be read."
+    }
+
+    /// "Try again" under a read error: reads the store and the lists afresh.
+    public func retry() async {
+        await load()
+    }
+
     /// Follows Mail while the screen is shown: every `pollInterval` it looks
     /// whether Mail saved anything and re-reads the lists if so. Ends when
     /// the calling task is cancelled.
@@ -143,6 +156,9 @@ public final class MailInboxModel {
         }
         changeToken = token
         await source.reload()
+        // A failed read keeps this token: it is tried again when Mail saves
+        // again or the person presses Try Again, never on every poll (each
+        // read takes a snapshot of Mail's store).
         await refreshLists()
     }
 
@@ -183,7 +199,7 @@ public final class MailInboxModel {
             }
             errorMessage = nil
         } catch {
-            errorMessage = "Mail could not be read: \(error)"
+            errorMessage = Self.readError(error)
         }
         lastRefreshed = now()
         syncState = mailApp.isRunning() ? .upToDate : .mailClosed
@@ -303,10 +319,11 @@ public final class MailInboxModel {
             let fresh = try await source.messages(in: selection(for: folder), limit: limit)
             guard self.folder == folder else { return }
             messages = fresh
+            errorMessage = nil
         } catch {
             guard self.folder == folder else { return }
             messages = []
-            errorMessage = "Mail could not be read: \(error)"
+            errorMessage = Self.readError(error)
         }
         if let first = messages.first { await open(first) } else { clearSelection() }
     }

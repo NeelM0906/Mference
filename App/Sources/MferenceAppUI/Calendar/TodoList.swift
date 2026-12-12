@@ -10,6 +10,8 @@ struct TodoList: View {
     var weekAsk: WeekAskModel?
     var continueInChat: (() -> Void)?
     @State private var newTitle = ""
+    /// The to-do whose Delete was chosen, waiting for the person to confirm.
+    @State private var pendingDelete: (id: UUID, confirmation: DeleteConfirmation)?
     /// The date chip once the person changed it; nil follows the selected day.
     @State private var dueChoice: DueChoice?
     @State private var picksDate = false
@@ -78,6 +80,19 @@ struct TodoList: View {
             }
         }
         .padding(MFSpacing.l)
+        .confirmationDialog(pendingDelete?.confirmation.title ?? "",
+                            isPresented: Binding(get: { pendingDelete != nil },
+                                                 set: { if !$0 { pendingDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button(pendingDelete?.confirmation.button ?? "Delete", role: .destructive) {
+                guard let id = pendingDelete?.id else { return }
+                pendingDelete = nil
+                model.removeTodo(id)
+            }
+            Button("Cancel", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text(pendingDelete?.confirmation.message ?? "")
+        }
     }
 
     private var asking: Bool {
@@ -252,7 +267,11 @@ struct TodoList: View {
                     }
                     Button("Remove the date") { model.setDue(nil, for: todo.id) }
                     Divider()
-                    Button("Delete", role: .destructive) { model.removeTodo(todo.id) }
+                    Button("Delete\u{2026}", role: .destructive) {
+                        if let confirmation = model.deleteConfirmation(forTodo: todo.id) {
+                            pendingDelete = (todo.id, confirmation)
+                        }
+                    }
                 }
             Rectangle().fill(MFColor.hairlineFaint).frame(height: 1)
         }

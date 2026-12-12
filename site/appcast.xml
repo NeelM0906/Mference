@@ -3,6 +3,29 @@
     <channel>
         <title>Mference</title>
         <item>
+            <title>0.3.0</title>
+            <pubDate>Fri, 11 Dec 2026 21:01:59 -0500</pubDate>
+            <link>https://neelm0906.github.io/Mference/</link>
+            <sparkle:phasedRolloutInterval>86400</sparkle:phasedRolloutInterval>
+            <sparkle:version>9</sparkle:version>
+            <sparkle:shortVersionString>0.3.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>What's new in Mference 0.3.0</h2>
+<ul>
+  <li><b>Chat that gets things done.</b> Ask a model to add a calendar event, move or delete one, add a reminder, write a note or draft an email. A card shows exactly what will change, the day and time and the old and new values, before anything happens, and an "Open in" button takes you to the result. Mail is only ever drafted, never sent.</li>
+  <li><b>You decide what tools may do.</b> Settings › Tools sets each tool to Read only, Ask first or Allow changes (Ask first by default; deleting an event always asks). A change takes effect even for an answer already running.</li>
+  <li><b>Faster research.</b> While a model searches and reads, each step reuses what it has already read instead of starting over. Long chats summarize their oldest messages rather than failing.</li>
+  <li><b>A calmer chat window.</b> A metrics row shows speed, how much of the prompt was reused and how full the context is. Return sends and Shift+Return starts a new line, the view follows a reply until you scroll up, and you can queue or steer a message while an answer is still coming.</li>
+  <li><b>Web answers that finish.</b> Long research ends as a written answer, and an answer that runs out of room ends on its last complete line. Source numbers stay consistent across the whole chat, and the model can open links you paste.</li>
+  <li><b>Settings › Usage.</b> See how many tokens your models have processed on this Mac.</li>
+  <li><b>Deleting asks first.</b> Deleting a chat, a calendar event or a to-do now asks before anything is removed, and says when a reminder goes too. When Mail can’t be read, the inbox says so with Try Again instead of looking empty.</li>
+  <li><b>Fixed:</b> opening a video in Find no longer crashes the app, and Notes recognises meetings, talks and podcasts more reliably.</li>
+</ul>
+]]></description>
+            <enclosure url="https://github.com/NeelM0906/Mference/releases/download/v0.3.0/Mference-0.3.0.zip" length="98859909" type="application/octet-stream" sparkle:edSignature="4csI98SnBvow1bip3qHnON/rqkuktAVuts4n3CK1RWzrVxr8pY0MxFnHKpdLhyhj1/uczBUjU9qiYmpWy+LXBA=="/>
+        </item>
+        <item>
             <title>0.2.6</title>
             <pubDate>Wed, 09 Dec 2026 15:19:37 -0500</pubDate>
             <link>https://neelm0906.github.io/Mference/</link>
@@ -39,24 +62,6 @@
 </ul>
 ]]></description>
             <enclosure url="https://github.com/NeelM0906/Mference/releases/download/v0.2.5/Mference-0.2.5.zip" length="97626506" type="application/octet-stream" sparkle:edSignature="OE5Klcx0fNm9jdd6/ChR7hb3H+x/bDZYITFGQvAy82b0eL1v/dlkmdyeqbrIbWVoNWyeanLhv2+ex9WrAywNCw=="/>
-        </item>
-        <item>
-            <title>0.2.4</title>
-            <pubDate>Fri, 04 Dec 2026 20:54:02 -0500</pubDate>
-            <link>https://neelm0906.github.io/Mference/</link>
-            <sparkle:phasedRolloutInterval>86400</sparkle:phasedRolloutInterval>
-            <sparkle:version>6</sparkle:version>
-            <sparkle:shortVersionString>0.2.4</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description><![CDATA[<h2>What's new in Mference 0.2.4</h2>
-<ul>
-  <li><b>Qwen 4 replaces Qwen 3.6.</b> Qwen4 35B-A3B, a mixture-of-experts model that drafts several tokens at once, is in the model list on Macs with 32 GB of memory or more. Download it in Settings &gt; Models (29.8 GB, in two files).</li>
-  <li><b>New: MiniCPM5 15B.</b> OpenBMB's 15B mixture-of-experts model, with 2.5B parameters active per token. It runs on Macs with 16 GB or more and is a 9.8 GB download in Settings &gt; Models.</li>
-  <li>Qwen 3.6 is no longer in the app. If you installed it, its folder (<code>~/llm-models/qwen36.gturbo</code>) stays on disk until you delete it, and chats that used it open on Quick.</li>
-</ul>
-]]></description>
-            <enclosure url="https://github.com/NeelM0906/Mference/releases/download/v0.2.4/Mference-0.2.4.zip" length="97060866" type="application/octet-stream" sparkle:edSignature="qATo+BiIsP1gWyd+449VyZuJ3MqPrsfAw7tIBTkzshwp6bBCrbr1i2Ise1p7holvBgdnQkftAxVuAO8YiOUABg=="/>
         </item>
     </channel>
 </rss>

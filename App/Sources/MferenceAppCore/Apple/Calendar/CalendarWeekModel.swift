@@ -552,6 +552,13 @@ public final class CalendarWeekModel {
         changedLocally()
     }
 
+    /// What deleting this to-do asks: with Reminders sync on, a to-do
+    /// linked to a reminder deletes that reminder too.
+    public func deleteConfirmation(forTodo id: UUID) -> DeleteConfirmation? {
+        guard let todo = todos.first(where: { $0.id == id }) else { return nil }
+        return .todo(titled: todo.title, deletesReminder: remindersSyncEnabled && todo.reminderID != nil)
+    }
+
     /// Deletes the to-do; its reminder goes too at the next sync (a delete
     /// in one app deletes in both).
     public func removeTodo(_ id: UUID) {
