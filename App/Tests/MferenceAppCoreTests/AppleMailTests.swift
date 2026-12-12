@@ -226,6 +226,45 @@ final class GatedEngine: EngineServicing, @unchecked Sendable {
         #expect(model.count(in: .favorite(.inbox)) == 2)
     }
 
+    /// #317: a read that fails says so (the screen shows it with Try
+    /// again) instead of an empty inbox; Try again or the next good read
+    /// clears it.
+    @Test @MainActor func aFailedReadIsShownAndTryAgainClearsIt() async throws {
+        let inbox = MailboxRef(url: "imap://A/INBOX")
+        let message = MailMessageSummary(rowID: 1, messageID: "<a>", senderName: "Ana",
+                                         senderAddress: "ana@example.com", subject: "Hi", snippet: "",
+                                         date: MailStoreFixture.received, isRead: false, mailbox: inbox)
+        let source = InMemoryMailSource(messages: [message])
+        await source.setReadFailure("the store is locked")
+        let model = MailInboxModel(source: source,
+                                   assistant: AppleModelService(primary: ScriptedAssistantTextModel(kind: .appleOnDevice,
+                                                                                                    answer: "{}"),
+                                                                fallback: nil),
+                                   drafter: nil, sender: RecordingMailSender(), broker: RecordingPermissionBroker(),
+                                   mailApp: FixedMailApp(running: true), pollInterval: .seconds(60),
+                                   now: { MailStoreFixture.received })
+        await model.load()
+        #expect(model.errorMessage == "Mail could not be read: the store is locked")
+        #expect(model.messages.isEmpty)
+
+        // A folder change that fails keeps saying so.
+        await model.select(.favorite(.inbox))
+        #expect(model.errorMessage != nil)
+
+        await source.setReadFailure(nil)
+        await model.retry()
+        #expect(model.errorMessage == nil)
+        #expect(model.messages.map(\.messageID) == ["<a>"])
+
+        // A later failed folder read, then a good one, clears it too.
+        await source.setReadFailure("busy")
+        await model.select(.favorite(.inbox))
+        #expect(model.errorMessage == "Mail could not be read: busy")
+        await source.setReadFailure(nil)
+        await model.select(.favorite(.inbox))
+        #expect(model.errorMessage == nil)
+    }
+
     /// Mail's own writes change the token the screen polls.
     @Test func changeTokenMovesWhenMailSaves() async throws {
         let fixture = try MailStoreFixture.make()

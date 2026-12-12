@@ -338,7 +338,9 @@ struct MailList: View {
                             .accessibilityAddTraits(.isButton)
                         Rectangle().fill(MFColor.hairlineFaint).frame(height: 1)
                     }
-                    if model.messages.isEmpty {
+                    if let error = model.errorMessage {
+                        readError(error)
+                    } else if model.messages.isEmpty {
                         Text("Nothing here.")
                             .font(MFFont.body)
                             .foregroundStyle(MFColor.secondary)
@@ -350,6 +352,22 @@ struct MailList: View {
             Rectangle().fill(MFColor.hairlineFaint).frame(height: 1)
             shortcuts
         }
+    }
+
+    /// A failed read says so, instead of looking like an empty mailbox.
+    private func readError(_ message: String) -> some View {
+        VStack(spacing: MFSpacing.s) {
+            Label(message, systemImage: "exclamationmark.triangle")
+                .font(MFFont.callout)
+                .foregroundStyle(MFColor.danger)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Try Again") { Task { await model.retry() } }
+                .buttonStyle(.appleSecondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(MFSpacing.xl)
+        .accessibilityElement(children: .contain)
     }
 
     private var shortcuts: some View {

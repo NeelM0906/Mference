@@ -1020,6 +1020,8 @@ struct EventEditForm: View {
     /// The length stays exactly the event's own until the person changes it.
     @State private var lengthEdited = false
     @State private var isWorking = false
+    /// Delete was pressed once: the form asks before removing the event.
+    @State private var confirmsDelete = false
 
     init(event: CalendarEvent, model: CalendarWeekModel, close: @escaping () -> Void) {
         self.event = event
@@ -1051,15 +1053,52 @@ struct EventEditForm: View {
             if let message = model.errorMessage {
                 Text(message).font(MFFont.callout).foregroundStyle(MFColor.danger)
             }
+            if confirmsDelete {
+                deleteConfirmation
+            } else {
+                buttons
+            }
+        }
+        .padding(MFSpacing.l)
+        .frame(width: 340)
+    }
+
+    /// Asked in the form itself: a dialog over a popover would close it.
+    private var deleteConfirmation: some View {
+        let question = DeleteConfirmation.event(titled: event.title, isOccurrence: event.occurrenceDate != nil)
+        return VStack(alignment: .leading, spacing: MFSpacing.s) {
+            Text(question.title)
+                .font(MFFont.calloutEmphasis)
+                .foregroundStyle(MFColor.ink)
+            Text(question.message)
+                .font(MFFont.callout)
+                .foregroundStyle(MFColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button("Delete", role: .destructive) {
+                Spacer()
+                Button("Cancel") { confirmsDelete = false }
+                    .buttonStyle(.appleSecondary)
+                    .keyboardShortcut(.cancelAction)
+                Button(question.button, role: .destructive) {
                     isWorking = true
                     Task {
                         let done = await model.deleteEvent(event)
                         isWorking = false
+                        confirmsDelete = false
                         if done { close() }
                     }
                 }
+                .buttonStyle(.appleSecondary)
+                .foregroundStyle(MFColor.danger)
+            }
+            .disabled(isWorking)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var buttons: some View {
+            HStack {
+                Button("Delete\u{2026}", role: .destructive) { confirmsDelete = true }
                 .buttonStyle(.appleSecondary)
                 .foregroundStyle(MFColor.danger)
                 Spacer()
@@ -1081,9 +1120,6 @@ struct EventEditForm: View {
                 .disabled(isWorking || title.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .disabled(isWorking)
-        }
-        .padding(MFSpacing.l)
-        .frame(width: 340)
     }
 }
 
