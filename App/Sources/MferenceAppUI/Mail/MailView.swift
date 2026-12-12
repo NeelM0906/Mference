@@ -332,15 +332,17 @@ struct MailList: View {
             Rectangle().fill(MFColor.hairlineFaint).frame(height: 1)
             MFScroll {
                 VStack(spacing: 0) {
+                    if let error = model.errorMessage {
+                        readError(error)
+                        Rectangle().fill(MFColor.hairlineFaint).frame(height: 1)
+                    }
                     ForEach(model.messages) { message in
                         MailRow(message: message, selected: model.selected?.messageID == message.messageID)
                             .onTapGesture { Task { await model.open(message) } }
                             .accessibilityAddTraits(.isButton)
                         Rectangle().fill(MFColor.hairlineFaint).frame(height: 1)
                     }
-                    if let error = model.errorMessage {
-                        readError(error)
-                    } else if model.messages.isEmpty {
+                    if model.messages.isEmpty && model.errorMessage == nil {
                         Text("Nothing here.")
                             .font(MFFont.body)
                             .foregroundStyle(MFColor.secondary)

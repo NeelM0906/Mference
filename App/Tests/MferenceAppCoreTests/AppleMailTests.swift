@@ -263,6 +263,16 @@ final class GatedEngine: EngineServicing, @unchecked Sendable {
         await source.setReadFailure(nil)
         await model.select(.favorite(.inbox))
         #expect(model.errorMessage == nil)
+
+        // A refresh that fails while Mail saves is retried at the next poll
+        // even though Mail saved nothing more.
+        await source.setReadFailure("busy")
+        await source.setMessages([message])
+        await model.refreshIfChanged()
+        #expect(model.errorMessage == "Mail could not be read: busy")
+        await source.setReadFailure(nil)
+        await model.refreshIfChanged()
+        #expect(model.errorMessage == nil)
     }
 
     /// Mail's own writes change the token the screen polls.

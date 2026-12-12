@@ -16,7 +16,7 @@ import Testing
         #expect(one.message.hasPrefix("Only this occurrence"))
         #expect(one.button == "Delete This Occurrence")
         let all = DeleteConfirmation.event(titled: "Dentist", isOccurrence: false)
-        #expect(all.message.hasPrefix("The event is removed") && all.message.contains("in Calendar too"))
+        #expect(all.message.hasPrefix("The event is removed") && all.message.contains("your other devices"))
         #expect(all.button == "Delete Event")
     }
 

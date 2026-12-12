@@ -25,9 +25,9 @@ public struct DeleteConfirmation: Equatable, Sendable {
     /// calendar (and so in Calendar and on their other devices).
     public static func event(titled title: String, isOccurrence: Bool) -> DeleteConfirmation {
         DeleteConfirmation(title: "Delete \u{201C}\(Self.short(title))\u{201D}?",
-                           message: (isOccurrence ? "Only this occurrence is removed from your calendar"
-                                                  : "The event is removed from your calendar")
-                               + ", in Calendar too. This can\u{2019}t be undone.",
+                           message: (isOccurrence ? "Only this occurrence is removed"
+                                                  : "The event is removed")
+                               + " from Calendar on this Mac and your other devices. This can\u{2019}t be undone.",
                            button: isOccurrence ? "Delete This Occurrence" : "Delete Event")
     }
 

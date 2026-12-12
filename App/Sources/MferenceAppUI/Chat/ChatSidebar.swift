@@ -185,7 +185,7 @@ struct ConversationRow: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .contextMenu {
-            Button("Delete chat", role: .destructive, action: onDelete)
+            Button("Delete Chat\u{2026}", role: .destructive, action: onDelete)
         }
         .accessibilityLabel(row.isPrivate ? "\(row.title), private" : row.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
