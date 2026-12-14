@@ -16,7 +16,15 @@ struct ShellSearchPanel: View {
         let all = ShellModel.sections + [.settings]
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return all }
-        return all.filter { $0.title.localizedCaseInsensitiveContains(trimmed) }
+        return all.filter { section in
+            let names = switch section {
+            case .mail: "Inbox Mail"
+            case .meetings: "Meetings Record Transcribe Transcription"
+            case .errands: "Errands Reminders To-dos"
+            default: section.title
+            }
+            return names.localizedCaseInsensitiveContains(trimmed)
+        }
     }
 
     var body: some View {
@@ -44,10 +52,7 @@ struct ShellSearchPanel: View {
                         Image(systemName: section.systemImage)
                             .frame(width: ShellMetrics.searchRowIconWidth)
                             .accessibilityHidden(true)
-                        Text(section.title)
-                        if section.isComingLater {
-                            MFBadge(.later)
-                        }
+                        Text(section == .mail ? "Inbox" : section.title)
                         Spacer()
                         MFKeycap("⌘\(String(ShellModel.shortcut(for: section).character))")
                     }

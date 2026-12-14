@@ -269,12 +269,17 @@ public final class CalendarWeekModel {
 
     /// Checks access without asking, then loads the week if allowed.
     public func load() async {
+        await refreshAccess()
+        await reload()
+    }
+
+    /// Today and Meetings read one day independently of the visible calendar period.
+    public func refreshAccess() async {
         switch await service.calendarAccess() {
         case .granted: access = .granted
         case .notDetermined: access = access == .promptNotShown ? .promptNotShown : .notAsked
         case .denied, .needsSystemSettings: access = .blocked
         }
-        await reload()
     }
 
     /// EventKit changed (`EKEventStoreChanged`: access just granted, or
@@ -358,6 +363,34 @@ public final class CalendarWeekModel {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// The suggestion on Today may be stale by the time the person presses Add.
+    public func addFocus(title: String, start: Date, end: Date) async -> CalendarEvent? {
+        guard start >= currentTime, end > start else {
+            errorMessage = "Choose a time that hasn’t passed."
+            return nil
+        }
+        await refreshAccess()
+        guard access == .granted else {
+            errorMessage = "Allow Calendar access before adding focus time."
+            return nil
+        }
+        do {
+            let fresh = try await events(in: DateInterval(start: start, end: end))
+            if let conflict = fresh.first(where: {
+                !$0.isFree && (!$0.isAllDay || $0.isUserCalendar) && $0.start < end && $0.end > start
+            }) {
+                errorMessage = "This overlaps “\(conflict.title)”. Choose another time."
+                return nil
+            }
+        } catch {
+            errorMessage = "Couldn’t check for conflicts. Try again."
+            return nil
+        }
+        guard !Task.isCancelled else { return nil }
+        errorMessage = nil
+        return await addEvent(title: title, start: start, end: end)
     }
 
     /// "New event" in the toolbar: the person typed it, so it is added at

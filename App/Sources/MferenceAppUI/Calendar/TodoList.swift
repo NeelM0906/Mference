@@ -9,6 +9,9 @@ struct TodoList: View {
     var model: CalendarWeekModel
     var weekAsk: WeekAskModel?
     var continueInChat: (() -> Void)?
+    var standalone = false
+    private enum ListFilter: String, CaseIterable { case open = "Open", completed = "Completed", all = "All" }
+    @State private var filter = ListFilter.open
     @State private var newTitle = ""
     /// The to-do whose Delete was chosen, waiting for the person to confirm.
     @State private var pendingDelete: (id: UUID, confirmation: DeleteConfirmation)?
@@ -39,13 +42,13 @@ struct TodoList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.s) {
             // An open answer needs the room; the grid shows the week anyway.
-            if !asking {
+            if !asking && !standalone {
                 miniMonth
                 Rectangle().fill(MFColor.hairline).frame(height: 1).padding(.vertical, MFSpacing.xs)
             }
             HStack(alignment: .center, spacing: MFSpacing.s) {
-                Text("To-dos")
-                    .font(MFFont.headline)
+                Text(standalone ? "Errands" : "To-dos")
+                    .font(standalone ? MFFont.workspaceTitle : MFFont.headline)
                     .foregroundStyle(MFColor.ink)
                     .accessibilityAddTraits(.isHeader)
                 DateTag(text: TodoDateFormat.short(model.selectedDate, calendar: calendar))
@@ -65,11 +68,44 @@ struct TodoList: View {
             // Add a to-do sits under the heading, apart from Ask, so a
             // question is never filed as a to-do by mistake.
             addBox
+            if standalone {
+                HStack(spacing: MFSpacing.l) {
+                    Picker("Show errands", selection: $filter) {
+                        ForEach(ListFilter.allCases, id: \.self) { Text($0.rawValue) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    let done = model.todos.filter(\.isDone).count
+                    if !model.todos.isEmpty {
+                        ProgressView(value: Double(done), total: Double(model.todos.count))
+                        Text("\(done) of \(model.todos.count) done").font(MFFont.caption)
+                    }
+                }
+                .padding(.vertical, MFSpacing.m)
+            }
             if looksLikeQuestion { questionHint }
             MFScroll {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(model.todoSections) { section in
-                        sectionView(section)
+                    if standalone {
+                        if filter != .completed {
+                            let open = model.todos.filter { !$0.isDone }
+                            ForEach(TodoSection.sections(open, today: model.today, selected: model.selectedDate,
+                                                         calendar: calendar)) { section in
+                                sectionView(section)
+                            }
+                        }
+                        if filter != .open {
+                            let done = model.todos.filter(\.isDone).sorted {
+                                ($0.completedAt ?? $0.createdAt) > ($1.completedAt ?? $1.createdAt)
+                            }
+                            header("Completed · \(done.count)", tone: MFColor.accent)
+                            rows(done, overdue: false)
+                        }
+                    } else {
+                        ForEach(model.todoSections) { section in
+                            sectionView(section)
+                        }
                     }
                 }
             }
@@ -102,7 +138,7 @@ struct TodoList: View {
 
     /// A question about the schedule is never filed as a to-do: Return
     /// sends it to Ask (Day and Week), or keeps it in the box (Month, Year).
-    private var looksLikeQuestion: Bool { TodoQuestion.isQuestion(newTitle) }
+    private var looksLikeQuestion: Bool { !standalone && TodoQuestion.isQuestion(newTitle) }
 
     /// Why Ask cannot take the question right now; nil when it can.
     private var askBusyReason: String? {
@@ -352,6 +388,7 @@ struct TodoList: View {
         model.addTodo(text: newTitle, due: due, dueChosen: dueChoice != nil)
         newTitle = ""
         dueChoice = nil
+        if filter == .completed { filter = .open }
     }
 }
 

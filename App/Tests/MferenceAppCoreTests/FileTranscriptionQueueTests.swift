@@ -35,6 +35,32 @@ import Testing
         tracks: [RecordedTrack(fileName: "lecture-week-3.mp3", kind: .file, startOffset: 0, duration: 4_680)],
         duration: 4_680, languageCode: "en", audioDirectory: URL(filePath: "/tmp/rec"))
 
+    @Test func correctingFinishedSpeechUpdatesSearchAndRejectsStaleEdits() async throws {
+        let speech = FakeSpeechService()
+        speech.setFileResult(.success(Self.transcript), forFileNamed: "lecture-week-3.mp3")
+        let container = try AppModelContainer.inMemory()
+        let notes = NoteStore(container: container, attachments: .temporary(), speech: speech)
+        let queue = FileTranscriptionQueue(speech: speech, writer: notes)
+        let ids = await queue.add([URL(filePath: "/tmp/lecture-week-3.mp3")], options: FileImportOptions())
+        await queue.waitUntilIdle()
+        let id = try #require(ids.first)
+        let note = try #require(try notes.note(id: id))
+        let recording = try #require(note.recording)
+        let transcript = TranscriptModel(recording: recording)
+        let original = try #require(transcript.finalSegments.first)
+        let body = note.bodyJSON
+        try notes.correct(original, text: "Introduction to topology", in: id, transcript: transcript)
+        #expect(transcript.finalSegments.first?.text == "Introduction to topology")
+        #expect(recording.segments.first?.start == original.start)
+        #expect(recording.segments.first?.id == original.id)
+        #expect(try notes.notes(in: .all, matching: "topology").map(\.id) == [id])
+        #expect(throws: NoteStoreError.gone) {
+            try notes.correct(original, text: "Stale", in: id, transcript: transcript)
+        }
+        #expect(note.bodyJSON == body)
+        #expect(recording.segments.first?.text == "Introduction to topology")
+    }
+
     @Test func eachFileBecomesANoteWithItsTranscript() async throws {
         let speech = FakeSpeechService(stepped: true)
         speech.setFileResult(.success(Self.transcript), forFileNamed: "lecture-week-3.mp3")

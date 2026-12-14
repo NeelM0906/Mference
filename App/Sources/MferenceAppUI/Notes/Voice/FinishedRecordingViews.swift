@@ -365,34 +365,40 @@ struct TranscriptRow: View {
     var body: some View {
         let isPlaying = Self.isPlaying(start: segment.start, nextStart: nextStart, time: player.currentTime,
                                        playing: player.isPlaying)
-        return HStack(alignment: .firstTextBaseline, spacing: MFSpacing.m) {
-            Button {
-                player.play(from: segment.start)
-            } label: {
-                Text(VoiceFormat.clock(segment.start))
-                    .font(MFFont.keycap)
-                    .foregroundStyle(MFColor.accent)
-                    .padding(.horizontal, MFSpacing.snug)
-                    .padding(.vertical, MFSpacing.xxs)
-                    .background(RoundedRectangle(cornerRadius: MFRadius.xs).fill(MFColor.accentFillFaint))
-            }
-            .buttonStyle(.plain)
-            .disabled(player.hasAudio != true)
-            .accessibilityLabel("Play from \(VoiceFormat.spokenClock(segment.start))")
-            Text(speaker.name)
-                .font(MFFont.calloutSemibold)
+        return HStack(alignment: .top, spacing: MFSpacing.m) {
+            Text(String(speaker.name.prefix(1)).uppercased())
+                .font(MFFont.rowTitle)
                 .foregroundStyle(SpeakerPalette.color(speaker.colorIndex))
-                .frame(width: FinishedMetrics.speakerColumn, alignment: .leading)
-                .lineLimit(1)
-            Text(verbatim: segment.text)
-                .font(MFFont.body)
-                .foregroundStyle(MFColor.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(width: MFSpacing.xxl, height: MFSpacing.xxl)
+                .background(SpeakerPalette.color(speaker.colorIndex).opacity(0.12), in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: MFSpacing.snug) {
+                HStack {
+                    Text(speaker.name).font(MFFont.calloutSemibold).foregroundStyle(MFColor.ink)
+                    Button {
+                        player.play(from: segment.start)
+                    } label: {
+                        Text(VoiceFormat.clock(segment.start)).font(MFFont.keycap)
+                            .foregroundStyle(MFColor.accent)
+                            .padding(.horizontal, MFSpacing.snug)
+                            .padding(.vertical, MFSpacing.xxs)
+                            .background(MFColor.accentFill, in: RoundedRectangle(cornerRadius: MFRadius.xs))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(player.hasAudio != true)
+                    .accessibilityLabel("Play from \(VoiceFormat.spokenClock(segment.start))")
+                }
+                Text(verbatim: segment.text)
+                    .font(MFFont.body)
+                    .textSelection(.enabled)
+                    .foregroundStyle(MFColor.ink)
+                    .lineSpacing(MFLineSpacing.normal)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
-        .padding(.horizontal, MFSpacing.s)
-        .padding(.vertical, MFSpacing.snug)
-        .background(RoundedRectangle(cornerRadius: MFRadius.s).fill(isPlaying ? MFColor.accentFillFaint : .clear))
+        .padding(MFSpacing.m)
+        .background(RoundedRectangle(cornerRadius: MFRadius.m).fill(isPlaying ? MFColor.accentFillFaint : .clear))
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(isPlaying ? .isSelected : [])
     }

@@ -182,7 +182,7 @@ public struct MFButtonStyle: ButtonStyle {
 
         private var fill: Color {
             switch kind {
-            case .primary: MFColor.ink
+            case .primary: MFColor.primaryButton
             case .secondary: configuration.isPressed ? MFColor.fill : MFColor.surface
             case .quiet: configuration.isPressed ? MFColor.hairline : MFColor.fill
             }
@@ -218,7 +218,7 @@ public struct MFToggleStyle: ToggleStyle {
             } label: {
                 ZStack(alignment: configuration.isOn ? .trailing : .leading) {
                     Capsule()
-                        .fill(configuration.isOn ? MFColor.ink : MFColor.toggleOff)
+                        .fill(configuration.isOn ? MFColor.switchOn : MFColor.toggleOff)
                     if !configuration.isOn {
                         Capsule().strokeBorder(MFColor.controlBorder, lineWidth: MFLayout.hairline)
                     }

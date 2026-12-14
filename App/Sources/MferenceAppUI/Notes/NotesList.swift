@@ -8,9 +8,25 @@ struct NotesList: View {
     @Bindable var model: NotesModel
     /// A row click focuses the list, so ↑/↓/⌫ act on it, not on the editor.
     @FocusState private var listFocused: Bool
+    @State private var folders = false
 
     var body: some View {
         VStack(spacing: 0) {
+            HStack {
+                Text(model.scopeTitle).font(MFFont.title).lineLimit(1)
+                Spacer()
+                Button("Folders", systemImage: "folder") { folders.toggle() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .help("Folders, library and deleted notes")
+                    .popover(isPresented: $folders) {
+                        NotesSidebar(model: model).frame(width: 244, height: 472)
+                    }
+                    .onChange(of: model.scope) {
+                        if model.renamingFolderID == nil { folders = false }
+                    }
+            }
+            .padding([.horizontal, .top], MFSpacing.l)
             searchField
             let sections = model.sections
             if sections.isEmpty {

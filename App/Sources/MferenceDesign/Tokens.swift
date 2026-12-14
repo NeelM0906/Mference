@@ -4,66 +4,64 @@ import SwiftUI
 // change only through a PR the coordinator approves; values may be tuned by
 // U1 to match the mockup. Every view uses these tokens, never raw literals.
 //
-// Light values are taken from the mockup sources ($APP/mockups/src). The
-// mockup is light only; dark values are a derived palette (U1 checks both).
-
-/// The app's color tokens.
+/// The Mac workspace uses the day and night palettes. Keep the phone palette independent.
 public enum MFColor {
-    /// Primary text, selected nav pill, primary buttons. Mockup `#17181C`.
+    #if os(macOS)
+    public static let mail = Color.mf(light: 0x3669B7, dark: 0xA1C3FF)
+    public static let find = Color.mf(light: 0x7857A6, dark: 0xC5AFE8)
+    public static let ink = Color.mf(light: 0x202623, dark: 0xECF3F1)
+    public static let secondary = Color.mf(light: 0x505853, dark: 0xB5C5C4)
+    public static let tertiary = Color.mf(light: 0x626D68, dark: 0x9BAEAE)
+    public static let hairlineStrong = Color.mf(light: 0xD6DFDA, dark: 0x37494F)
+    public static let hairline = Color.mf(light: 0xE0E6E1, dark: 0x304046)
+    public static let hairlineFaint = Color.mf(light: 0xE9ECE8, dark: 0x243339)
+    public static let fill = Color.mf(light: 0xEEF2EF, dark: 0x26373D)
+    public static let fillSubtle = Color.mf(light: 0xEFF1EC, dark: 0x1D2F35)
+    public static let surface = Color.mf(light: 0xFFFEFB, dark: 0x101D24)
+    public static let canvas = Color.mf(light: 0xFAFBF7, dark: 0x0C181F)
+    public static let accent = Color.mf(light: 0x196459, dark: 0x8ADCC3)
+    public static let accentStrong = Color.mf(light: 0x183E36, dark: 0xA8E9D7)
+    public static let accentFill = Color.mf(light: 0xDFEEE7, dark: 0x1D413E)
+    public static let accentFillFaint = Color.mf(light: 0xEDF5EF, dark: 0x183437)
+    public static let onInk = Color.mf(light: 0xFFFFFF, dark: 0x101D24)
+    public static let sidebar = Color.mf(light: 0xF5F5F1, dark: 0x0D191F)
+    public static let sidebarSelected = Color.mf(light: 0xDFEAE4, dark: 0x1D413E)
+    public static let chromeDivider = Color.mf(light: 0xE2E7E0, dark: 0x26373D)
+    static let primaryButton = accentStrong
+    static let switchOn = accent
+    #else
     public static let ink = Color.mf(light: 0x17181C, dark: 0xF2F3F5)
-    /// Secondary text. Mockup `#4F535D`.
     public static let secondary = Color.mf(light: 0x4F535D, dark: 0xB4B8C2)
-    /// Tertiary text: captions, engine labels, section headers. Mockup `#5E626C`.
     public static let tertiary = Color.mf(light: 0x5E626C, dark: 0x9A9EA8)
-    /// Strong hairline: card borders. Mockup `#DFE1E6`.
     public static let hairlineStrong = Color.mf(light: 0xDFE1E6, dark: 0x3A3D45)
-    /// Hairline: separators, chip borders. Mockup `#E3E5EA`.
     public static let hairline = Color.mf(light: 0xE3E5EA, dark: 0x33363E)
-    /// Faint hairline: table rows. Mockup `#E9EAEE`.
     public static let hairlineFaint = Color.mf(light: 0xE9EAEE, dark: 0x2B2E36)
-    /// Neutral fill: selected list row, user bubble, quiet buttons. Mockup `#F0F1F4`.
     public static let fill = Color.mf(light: 0xF0F1F4, dark: 0x2A2C33)
-    /// Subtle fill: badges, keycaps. Mockup `#ECEDF0`.
     public static let fillSubtle = Color.mf(light: 0xECEDF0, dark: 0x25272D)
-    /// Surface: cards, composer, popovers.
     public static let surface = Color.mf(light: 0xFFFFFF, dark: 0x1C1D22)
-    /// Window body behind content (over the material).
     public static let canvas = Color.mf(light: 0xFBFBFC, dark: 0x16171B)
-    /// Links, selection, citations. Mockup `#2F47B8`.
     public static let accent = Color.mf(light: 0x2F47B8, dark: 0x8FA2FF)
-    /// Accent text on accent fills. Mockup `#1F338F`.
     public static let accentStrong = Color.mf(light: 0x1F338F, dark: 0xB4C1FF)
-    /// Accent fill: "Web on", citation number chips, selected picker row. Mockup `#E8ECFF`.
     public static let accentFill = Color.mf(light: 0xE8ECFF, dark: 0x262E55)
-    /// Faint accent fill. Mockup `#F1F3FF`.
     public static let accentFillFaint = Color.mf(light: 0xF1F3FF, dark: 0x1F2440)
-    /// Success text: "On this Mac", "Loaded", "Installed". Mockup `#1C6B43`.
-    public static let success = Color.mf(light: 0x1C6B43, dark: 0x6FD3A0)
-    /// Success fill. Mockup `#E3F4EA`.
-    public static let successFill = Color.mf(light: 0xE3F4EA, dark: 0x173527)
-    /// Preview / "Later" text. Mockup `#8A4B06`.
-    public static let preview = Color.mf(light: 0x8A4B06, dark: 0xF2B36B)
-    /// Preview fill. Mockup `#FFF1DE`.
-    public static let previewFill = Color.mf(light: 0xFFF1DE, dark: 0x3A2810)
-    /// Text on ink (selected pill, primary button).
     public static let onInk = Color.mf(light: 0xFFFFFF, dark: 0x17181C)
-    /// Destructive actions.
-    public static let danger = Color.mf(light: 0xB42318, dark: 0xFF8A80)
-    /// Sidebar background (Settings, chat list). Mockup `#F6F6F8`.
     public static let sidebar = Color.mf(light: 0xF6F6F8, dark: 0x1A1B20)
-    /// Selected sidebar row. Mockup `#E6E7EC`.
     public static let sidebarSelected = Color.mf(light: 0xE6E7EC, dark: 0x2E3038)
-    /// Switch track when off. Mockup `#C9CCD3`.
+    public static let chromeDivider = Color.mf(light: 0xECEDF0, dark: 0x2E3038)
+    static let primaryButton = ink
+    static let switchOn = ink
+    #endif
+
+    public static let success = Color.mf(light: 0x1C6B43, dark: 0x6FD3A0)
+    public static let successFill = Color.mf(light: 0xE3F4EA, dark: 0x173527)
+    public static let preview = Color.mf(light: 0x8A4B06, dark: 0xF2B36B)
+    public static let previewFill = Color.mf(light: 0xFFF1DE, dark: 0x3A2810)
+    public static let danger = Color.mf(light: 0xB42318, dark: 0xFF8A80)
     public static let toggleOff = Color.mf(light: 0xC9CCD3, dark: 0x4A4D56)
-    /// The switch knob: white in both modes (the dark surface would hide it).
     public static let toggleKnob = Color.mf(light: 0xFFFFFF, dark: 0xFFFFFF)
-    /// Outline of an off switch, so its edge keeps 3:1 against the surface (G-A7).
     public static let controlBorder = Color.mf(light: 0x8C9099, dark: 0x80848E)
-    /// Approval card fill and border. Mockup `#FFF9F1` / `#F2D6B0`.
     public static let approvalFill = Color.mf(light: 0xFFF9F1, dark: 0x2A2014)
     public static let approvalBorder = Color.mf(light: 0xF2D6B0, dark: 0x5C4321)
-    /// Toolbar and window-chrome divider. Mockup `#ECEDF0`.
-    public static let chromeDivider = Color.mf(light: 0xECEDF0, dark: 0x2E3038)
 
     /// The soft pastel wallpaper behind the frosted window (mockup backdrop).
     public static let wallpaper = LinearGradient(
@@ -76,6 +74,8 @@ public enum MFColor {
 /// Font tokens. Geist is bundled by U1 (P6); until it is registered these
 /// fall back to the system font at the same size and weight.
 public enum MFFont {
+    public static let greeting = Font.custom("Baskerville", size: 49, relativeTo: .largeTitle)
+    public static let workspaceTitle = geist(30, .semibold)
     public static let familyName = "Geist"
 
     // The scale measured from the mockup CSS (coordinator correction,
@@ -182,7 +182,8 @@ public enum MFRadius {
 public enum MFLayout {
     public static let mockupWindow = CGSize(width: 1280, height: 820)
     /// The app window as drawn on the mockup boards, and its default size.
-    public static let defaultWindow = CGSize(width: 1200, height: 748)
+    public static let workspaceRail: CGFloat = 226
+    public static let defaultWindow = CGSize(width: 1300, height: 830)
     /// The smallest useful window.
     public static let minimumWindow = CGSize(width: 960, height: 640)
     /// Hairline separators and borders.

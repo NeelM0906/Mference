@@ -59,7 +59,8 @@ struct CalendarContent: View {
     /// shows in Day and Week and hides in Month and Year.
     @State private var todoPanel: [CalendarViewMode: Bool] = [:]
 
-    private var showsTodos: Bool { todoPanel[model.mode] ?? (model.mode == .day || model.mode == .week) }
+    @State private var roomy = false
+    private var showsTodos: Bool { todoPanel[model.mode] ?? (roomy && (model.mode == .day || model.mode == .week)) }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -103,6 +104,7 @@ struct CalendarContent: View {
         }
         .background(MFColor.surface)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: Bool.self) { $0.size.width >= MFLayout.contentMaxWidth } action: { roomy = $0 }
         // Back from System Settings: look again while access is missing,
         // and pick up Reminders changes made while away.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -165,7 +167,20 @@ struct CalendarContent: View {
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: MFSpacing.m)
-            ModeSwitch(model: model)
+            ViewThatFits(in: .horizontal) {
+                ModeSwitch(model: model).fixedSize()
+                Picker("Calendar view", selection: Binding(
+                    get: { model.mode },
+                    set: { mode in Task { await model.show(mode) } }
+                )) {
+                    ForEach(CalendarViewMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
+            }
             Spacer(minLength: MFSpacing.m)
             HStack(spacing: MFSpacing.xs) {
                 Button { Task { await model.step(-1) } } label: { Image(systemName: "chevron.left") }
@@ -180,6 +195,7 @@ struct CalendarContent: View {
                     .keyboardShortcut(.rightArrow, modifiers: .command)
                     .buttonStyle(.appleQuiet)
             }
+            .fixedSize()
             Button {
                 todoPanel[model.mode] = !showsTodos
             } label: {
@@ -190,6 +206,7 @@ struct CalendarContent: View {
             .accessibilityLabel(showsTodos ? "Hide to-dos" : "Show to-dos")
             .keyboardShortcut("t", modifiers: [.command, .option])
         }
+        .lineLimit(1)
     }
 }
 
@@ -923,9 +940,14 @@ struct NewEventForm: View {
 
     /// `start` nil: the next half hour (toolbar); a double-clicked slot
     /// passes its time and gets an hour.
-    init(model: CalendarWeekModel, start: Date? = nil, close: @escaping () -> Void) {
+    let onFocusAdded: ((CalendarEvent) -> Void)?
+
+    init(model: CalendarWeekModel, start: Date? = nil, onFocusAdded: ((CalendarEvent) -> Void)? = nil,
+         close: @escaping () -> Void) {
         self.model = model
+        self.onFocusAdded = onFocusAdded
         self.close = close
+        _title = State(initialValue: onFocusAdded == nil ? "" : "Focus time")
         _start = State(initialValue: start ?? NewEventForm.nextHalfHour())
         _minutes = State(initialValue: start == nil ? 30 : 60)
     }
@@ -960,15 +982,23 @@ struct NewEventForm: View {
         }
         .padding(MFSpacing.l)
         .frame(width: 320)
+        .disabled(isAdding)
     }
 
     private func add() {
+        guard !isAdding, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         isAdding = true
-        Task {
-            let added = await model.createEvent(title: title, start: start,
-                                                end: start.addingTimeInterval(Double(minutes) * 60))
-            isAdding = false
-            if added { close() }
+        let end = start.addingTimeInterval(Double(minutes) * 60)
+        Task { [title, start] in
+            defer { isAdding = false }
+            if let onFocusAdded {
+                if let event = await model.addFocus(title: title, start: start, end: end) {
+                    onFocusAdded(event)
+                    close()
+                }
+            } else if await model.createEvent(title: title, start: start, end: end) {
+                close()
+            }
         }
     }
 

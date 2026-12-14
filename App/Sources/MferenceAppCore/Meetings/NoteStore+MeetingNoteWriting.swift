@@ -63,6 +63,32 @@ extension NoteStore: MeetingNoteWriting {
         try? await deletePermanently(note)
     }
 
+    /// Edits only the text of a final segment. A stale editor must never
+    /// replace a newer transcript, re-time speech or rewrite the note body.
+    public func correct(_ original: TranscriptSegment, text: String, in noteID: UUID,
+                        transcript: TranscriptModel) throws {
+        let replacement = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !replacement.isEmpty, original.isFinal,
+              let note = try note(id: noteID), note.deletedAt == nil, canWrite(noteID),
+              let recording = note.recording, recording.transcriptionState == .done,
+              let index = recording.segments.firstIndex(of: original),
+              transcript.segments.contains(original) else { throw NoteStoreError.gone }
+        var segments = recording.segments
+        segments[index].text = replacement
+        guard let encoded = RecordingCoding.encode(segments) else { throw CocoaError(.fileWriteUnknown) }
+        let prior = recording.transcriptJSON
+        let oldSearch = note.searchText
+        recording.transcriptJSON = encoded
+        do {
+            try transcriptDidChange(in: note)
+        } catch {
+            recording.transcriptJSON = prior
+            note.searchText = oldSearch
+            throw error
+        }
+        transcript.upsert(segments[index])
+    }
+
     public func transcriptDidChange(in noteID: UUID) {
         guard let note = try? self.note(id: noteID) else { return }
         try? transcriptDidChange(in: note)

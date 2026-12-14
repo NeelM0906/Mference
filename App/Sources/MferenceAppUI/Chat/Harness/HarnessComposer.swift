@@ -246,6 +246,7 @@ struct HarnessComposer: View {
         .padding(.bottom, MFSpacing.compact)
         .background(MFColor.surface, in: RoundedRectangle(cornerRadius: MFRadius.xl))
         .overlay(RoundedRectangle(cornerRadius: MFRadius.xl).strokeBorder(MFColor.hairlineStrong))
+        .shadow(color: MFColor.ink.opacity(0.055), radius: MFSpacing.m, y: MFSpacing.xs)
         .shadow(color: MFColor.ink.opacity(0.06), radius: MFSpacing.l, y: MFSpacing.snug)
     }
 
@@ -288,7 +289,7 @@ struct HarnessComposer: View {
                     .font(MFFont.bodyEmphasis)
                     .foregroundStyle(MFColor.onInk)
                     .frame(width: ChatMetrics.sendSize, height: ChatMetrics.sendSize)
-                    .background(MFColor.ink.opacity(canSend ? 1 : 0.35), in: Circle())
+                    .background(MFColor.accentStrong.opacity(canSend ? 1 : 0.35), in: Circle())
             }
             .buttonStyle(.plain)
             .disabled(!canSend)

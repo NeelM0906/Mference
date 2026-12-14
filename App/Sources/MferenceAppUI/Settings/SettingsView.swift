@@ -192,6 +192,9 @@ public struct SettingsView: View {
 
     // MARK: Sidebar
 
+    @Environment(ShellModel.self) private var shell: ShellModel?
+    @AppStorage("workspace.hideArtwork") private var hideArtwork = false
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: MFSpacing.xxs) {
             ForEach(visiblePanes) { item in
@@ -214,6 +217,16 @@ public struct SettingsView: View {
                 .accessibilityAddTraits(item == currentPane ? .isSelected : [])
             }
             Spacer()
+            if let shell {
+                Picker("Appearance", selection: Binding(get: { shell.appearance }, set: shell.setAppearance)) {
+                    ForEach(ShellModel.Appearance.allCases, id: \.self) { Text($0.title) }
+                }
+                .labelsHidden()
+                .accessibilityLabel("Appearance")
+                Toggle("Hide artwork", isOn: $hideArtwork)
+                    .font(MFFont.callout)
+                    .padding(.top, MFSpacing.s)
+            }
         }
         .padding(.horizontal, MFSpacing.compact)
         .padding(.vertical, MFSpacing.comfortable)

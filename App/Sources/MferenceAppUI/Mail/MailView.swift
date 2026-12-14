@@ -47,11 +47,8 @@ struct MailContent: View {
                 GeometryReader { proxy in
                     // Columns scale with the window: about 200 and 300 pt at
                     // the mockup's width, the reader takes the rest.
-                    let sidebar = min(max(proxy.size.width * 0.17, 190), 220)
-                    let list = min(max(proxy.size.width * 0.25, 280), 350)
+                    let list = min(max(proxy.size.width * 0.34, 268), 358)
                     HStack(spacing: 0) {
-                        MailSidebar(model: model).frame(width: sidebar)
-                        divider
                         MailList(model: model).frame(width: list)
                         divider
                         MailReader(model: model).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -304,12 +301,45 @@ struct MailSyncNote: View {
 
 struct MailList: View {
     @Bindable var model: MailInboxModel
+    @State private var folders = false
+    @State private var query = ""
+    @State private var filter = Filter.all
+
+    enum Filter: String, CaseIterable {
+        case all = "All", unread = "Unread", flagged = "Flagged", drafts = "Replies"
+    }
+
+    private var results: [MailMessageSummary] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return model.messages.filter { message in
+            switch filter {
+            case .unread where message.isRead: return false
+            case .flagged where !message.isFlagged: return false
+            case .drafts where !model.hasReply(for: message): return false
+            default: break
+            }
+            return term.isEmpty || [message.counterpart, message.subject, message.snippet]
+                .contains { $0.localizedCaseInsensitiveContains(term) }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: MFSpacing.s) {
+                Button("Mailboxes", systemImage: "folder") { folders.toggle() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .help("Mailboxes and accounts")
+                    .popover(isPresented: $folders) {
+                        MailSidebar(model: model).frame(width: 240, height: 460)
+                    }
+                    .onChange(of: model.folder) {
+                        folders = false
+                        filter = .all
+                        query = ""
+                    }
                 Text(model.folderTitle)
-                    .font(MFFont.headline)
+                    .font(MFFont.title)
                     .foregroundStyle(MFColor.ink)
                     .accessibilityAddTraits(.isHeader)
                 if model.unreadInFolder > 0 {
@@ -329,20 +359,32 @@ struct MailList: View {
             }
             .padding(.horizontal, MFSpacing.l + MFSpacing.xs)
             .padding(.vertical, MFSpacing.l)
-            Rectangle().fill(MFColor.hairlineFaint).frame(height: 1)
+            VStack(spacing: MFSpacing.s) {
+                TextField("Search loaded messages", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                Picker("Filter", selection: $filter) {
+                    ForEach(Filter.allCases, id: \.self) { Text($0.rawValue) }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .help("Replies shows drafts kept in this window until you quit Mference.")
+            }
+            .padding(.horizontal, MFSpacing.m)
+            .padding(.bottom, MFSpacing.m)
+            let messages = results
             MFScroll {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: MFSpacing.xs) {
                     if let error = model.errorMessage {
                         readError(error)
                         Rectangle().fill(MFColor.hairlineFaint).frame(height: 1)
                     }
-                    ForEach(model.messages) { message in
+                    ForEach(messages) { message in
                         MailRow(message: message, selected: model.selected?.messageID == message.messageID)
                             .onTapGesture { Task { await model.open(message) } }
                             .accessibilityAddTraits(.isButton)
-                        Rectangle().fill(MFColor.hairlineFaint).frame(height: 1)
+                            .padding(.horizontal, MFSpacing.s)
                     }
-                    if model.messages.isEmpty && model.errorMessage == nil {
+                    if messages.isEmpty && model.errorMessage == nil {
                         Text("Nothing here.")
                             .font(MFFont.body)
                             .foregroundStyle(MFColor.secondary)
@@ -445,7 +487,7 @@ struct MailRow: View {
         .padding(.horizontal, MFSpacing.l + MFSpacing.xs)
         .padding(.vertical, MFSpacing.m + MFSpacing.xxs)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected ? MFColor.accentFillFaint : .clear)
+        .background(selected ? MFColor.sidebarSelected : .clear, in: RoundedRectangle(cornerRadius: MFRadius.m))
         .overlay(alignment: .topLeading) {
             if !message.isRead {
                 Circle().fill(MFColor.accent)
@@ -454,9 +496,6 @@ struct MailRow: View {
                     .padding(.top, MFSpacing.m + MFSpacing.s)
                     .accessibilityLabel("Unread")
             }
-        }
-        .overlay(alignment: .leading) {
-            Rectangle().fill(selected ? MFColor.accent : .clear).frame(width: MFSpacing.xs)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
@@ -476,6 +515,8 @@ struct MailRow: View {
 // MARK: Reader
 
 struct MailReader: View {
+    @State private var reviewing = false
+    @Environment(ChatViewModel.self) private var chat: ChatViewModel?
     @Bindable var model: MailInboxModel
 
     var body: some View {
@@ -483,13 +524,13 @@ struct MailReader: View {
             MFScroll {
                 VStack(alignment: .leading, spacing: MFSpacing.l) {
                     Text(message.subject)
-                        .font(MFFont.title)
+                        .font(MFFont.largeTitle)
                         .foregroundStyle(MFColor.ink)
                         .accessibilityAddTraits(.isHeader)
                     senderLine(message)
                     if let body = model.body {
                         Text(body.text)
-                            .font(MFFont.body)
+                            .font(MFFont.geist(15, .regular))
                             .foregroundStyle(MFColor.ink)
                             .lineSpacing(MFLineSpacing.relaxed)
                             .textSelection(.enabled)
@@ -498,6 +539,16 @@ struct MailReader: View {
                         ProgressView().controlSize(.small)
                     }
                     if let card = model.eventCard { eventCard(card) }
+                    if let body = model.body, chat != nil, model.canReply {
+                        Button("Check against notes and meetings", systemImage: "square.stack.3d.up") {
+                            reviewing = true
+                        }
+                        .buttonStyle(.appleSecondary)
+                        .sheet(isPresented: $reviewing) {
+                            SourceReview(title: message.subject, content: body.text,
+                                         instruction: "Draft a short reply. Check dates and commitments against the selected notes. Do not send anything.")
+                        }
+                    }
                     if model.canReply { DraftCard(model: model) }
                 }
                 .padding(.horizontal, MFSpacing.xl + MFSpacing.s)
@@ -576,6 +627,10 @@ struct DraftCard: View {
                     .foregroundStyle(MFColor.secondary)
                 Spacer()
                 if model.draftState == .ready || model.draftState == .idle && !model.draft.isEmpty {
+                    if model.previousReply != nil {
+                        Button("Undo rewrite", systemImage: "arrow.uturn.backward") { model.undoRewrite() }
+                            .labelStyle(.iconOnly).buttonStyle(.appleQuiet)
+                    }
                     Button("Shorter") { Task { await model.writeDraft(tone: .shorter) } }.buttonStyle(.appleQuiet)
                     Button("Warmer") { Task { await model.writeDraft(tone: .warmer) } }.buttonStyle(.appleQuiet)
                 }
@@ -604,9 +659,9 @@ struct DraftCard: View {
                 }
                     .buttonStyle(.applePrimary)
                     .disabled(!model.canSend)
-                Button(editing ? "Done" : "Edit") { model.isEditingDraft.toggle() }
+                Button(editing ? "Done" : model.draft.isEmpty ? "Write my own" : "Edit") { model.isEditingDraft.toggle() }
                     .buttonStyle(.appleSecondary)
-                    .disabled(model.draft.isEmpty)
+                    .disabled(model.draftState == .writing || model.draftState == .sent || model.draftState == .sending)
                 Text(footer)
                     .font(MFFont.callout)
                     .foregroundStyle(MFColor.secondary)
@@ -628,11 +683,11 @@ struct DraftCard: View {
                 Text("Writing a draft on this Mac…").font(MFFont.body).foregroundStyle(MFColor.secondary)
             }
             .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
-        case .idle where model.draft.isEmpty:
+        case .idle where model.draft.isEmpty && !editing:
             Button("Write a draft") { Task { await model.writeDraft() } }
                 .buttonStyle(.appleSecondary)
                 .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
-        case .failed(let message) where model.draft.isEmpty:
+        case .failed(let message) where model.draft.isEmpty && !editing:
             Text(message).font(MFFont.body).foregroundStyle(MFColor.danger)
                 .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
         default:

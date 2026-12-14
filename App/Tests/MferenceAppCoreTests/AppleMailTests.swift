@@ -436,6 +436,27 @@ final class GatedEngine: EngineServicing, @unchecked Sendable {
         #expect(!model.canReply && model.replyDraft == nil)
     }
 
+    @Test @MainActor func unsentReplyStaysWithItsOwnMessage() async throws {
+        let fixture = try MailStoreFixture.make()
+        defer { fixture.remove() }
+        let model = MailInboxModel(source: AppleMailSource(mailRoot: fixture.root),
+                                   assistant: AppleModelService(primary: ScriptedAssistantTextModel(
+                                       kind: .appleOnDevice, answer: "{}"), fallback: nil),
+                                   drafter: nil, sender: RecordingMailSender(), broker: RecordingPermissionBroker())
+        await model.load()
+        let first = try #require(model.selected)
+        let other = try #require(model.messages.first { $0.messageID != first.messageID })
+        model.draft = "For the first recipient."
+        await model.open(other)
+        #expect(model.draft.isEmpty)
+        #expect(model.hasReply(for: first))
+        await model.open(first)
+        #expect(model.draft == "For the first recipient.")
+        model.draft = ""
+        await model.open(other)
+        #expect(!model.hasReply(for: first))
+    }
+
     @Test @MainActor func aSendFinishingAfterAnotherMessageOpensLeavesThatOneAlone() async throws {
         let fixture = try MailStoreFixture.make()
         defer { fixture.remove() }

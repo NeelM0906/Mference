@@ -230,6 +230,9 @@ if [[ -d "$RESOURCES_SRC/Fonts" ]]; then
     ditto --norsrc --noextattr "$RESOURCES_SRC/Fonts" "$STAGING/Contents/Resources/Fonts"
 fi
 
+# Native day and night illustrations.
+ditto --norsrc --noextattr "$RESOURCES_SRC/Scenery" "$STAGING/Contents/Resources/Scenery"
+
 # The app icon (CFBundleIconFile), built from docs/assets/mference-app-icon.png.
 cp "$RESOURCES_SRC/AppIcon.icns" "$STAGING/Contents/Resources/AppIcon.icns"
 

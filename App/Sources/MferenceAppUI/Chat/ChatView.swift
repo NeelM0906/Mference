@@ -54,18 +54,10 @@ public struct ChatView: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
-            ChatSidebar(model: model, actions: actions)
-                .frame(width: MFLayout.sidebarWidth)
-            Rectangle()
-                .fill(MFColor.hairlineFaint)
-                .frame(width: ChatMetrics.hairlineWidth)
-                .accessibilityHidden(true)
-            ChatDetail(model: model, actions: actions, presentation: presentation)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .background(MFColor.surface)
-        .task { model.start() }
+        ChatDetail(model: model, actions: actions, presentation: presentation)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(MFColor.surface)
+            .task { model.start() }
     }
 }
 
@@ -90,13 +82,9 @@ struct ChatDetail: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
-                titleBar
-                Rectangle()
-                    .fill(MFColor.hairlineFaint)
-                    .frame(height: ChatMetrics.hairlineWidth)
-                    .accessibilityHidden(true)
-                // From the first message the list fills this place.
                 if !centered {
+                    titleBar
+                    Divider()
                     MessageList(model: model, stepsExpanded: presentation.stepsExpanded, harness: harness)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .environment(\.openToolTarget,
@@ -113,13 +101,21 @@ struct ChatDetail: View {
                 }
             }
             if centered {
-                // A new chat: the greeting and the composer in the middle,
-                // between two equal spaces.
-                Spacer(minLength: 0)
-                ChatGreetingView(model: model)
-                    .frame(maxWidth: ChatMetrics.columnWidth)
-                    .padding(.horizontal, MFSpacing.xl)
+                if menu != nil {
+                    Spacer(minLength: 0)
+                } else {
+                    HStack(alignment: .top) {
+                        ChatGreetingView(model: model)
+                        Spacer()
+                        privateToggle
+                            .padding(MFSpacing.xs)
+                            .background(MFColor.surface.opacity(0.92), in: Capsule())
+                    }
+                    .frame(maxWidth: MFLayout.contentMaxWidth)
+                    .padding(.horizontal, MFSpacing.xxl)
+                    .padding(.top, MFSpacing.xxl)
                     .padding(.bottom, MFSpacing.xl)
+                }
             }
             VStack(alignment: .leading, spacing: MFSpacing.m) {
                 if model.historyTrimmed {
@@ -133,13 +129,16 @@ struct ChatDetail: View {
                 }
                 Composer(model: model, harness: harness, menu: $menu, actions: actions)
             }
-            .frame(maxWidth: ChatMetrics.columnWidth)
-            .padding(.horizontal, MFSpacing.xl)
+            .frame(maxWidth: centered ? MFLayout.contentMaxWidth : ChatMetrics.columnWidth)
+            .padding(.horizontal, centered ? MFSpacing.xxl : MFSpacing.xl)
             .padding(.bottom, MFSpacing.l)
             .zIndex(1)
-            if centered {
-                Spacer(minLength: 0)
+            if centered && menu == nil {
+                TodayBoard()
             }
+        }
+        .background(alignment: .top) {
+            if centered { Landscape().frame(height: 336) }
         }
         // Behind everything: a click outside an open seat menu closes it,
         // around the centered greeting and composer too.

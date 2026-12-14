@@ -53,6 +53,27 @@ enum CalendarFixtures {
                           now: { CalendarFixtures.now }, syncsAutomatically: false)
     }
 
+    @Test @MainActor func focusChecksFreshConflictsAndSupportsUndo() async throws {
+        let model = Self.model()
+        await model.load()
+        let start = CalendarFixtures.date(15, 10)
+        let end = CalendarFixtures.date(15, 11)
+        let busy = await model.addFocus(title: "Focus", start: CalendarFixtures.date(15, 9), end: start)
+        #expect(busy == nil)
+        #expect(model.errorMessage?.contains("Coffee with Tom") == true)
+        let event = await model.addFocus(title: "Focus", start: start, end: end)
+        let created = try #require(event)
+        #expect(model.errorMessage == nil)
+        let duplicate = await model.addFocus(title: "More", start: start, end: end)
+        #expect(duplicate == nil)
+        let removed = await model.deleteEvent(created)
+        #expect(removed)
+        let blocked = await model.addFocus(title: "Focus", start: CalendarFixtures.date(17, 14),
+                                           end: CalendarFixtures.date(17, 15))
+        #expect(blocked == nil)
+        #expect(model.errorMessage?.contains("Offsite") == true)
+    }
+
     @Test func weekStartsOnTheMacsFirstWeekdayAndLaysOutBlocks() {
         let start = Self.layout.weekStart(containing: CalendarFixtures.now)
         #expect(start == CalendarFixtures.date(14, 0))

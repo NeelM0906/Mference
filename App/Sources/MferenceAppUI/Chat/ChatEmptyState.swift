@@ -55,19 +55,30 @@ enum ChatGreeting {
 /// The greeting and the chat's privacy line, above the centered composer.
 struct ChatGreetingView: View {
     let model: ChatViewModel
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        VStack(spacing: MFSpacing.s) {
-            Text(ChatGreeting.line(at: model.now()))
-                .font(MFFont.largeTitle)
-                .foregroundStyle(MFColor.ink)
-                .multilineTextAlignment(.center)
-            Text(EmptyChat.subtitle(model))
-                .font(MFFont.callout)
+        let date = model.now()
+        let hour = Calendar.current.component(.hour, from: date)
+        let salutation = hour < 5 || hour >= 17 ? "Good evening" : hour < 12 ? "Good morning" : "Good afternoon"
+        let name = NSFullUserName().split(separator: " ").first.map(String.init) ?? ""
+        VStack(alignment: .leading, spacing: MFSpacing.s) {
+            Label(date.formatted(.dateTime.weekday(.wide).month(.wide).day()),
+                  systemImage: scheme == .dark ? "moon.stars" : "sun.max")
+                .font(MFFont.bodyEmphasis)
                 .foregroundStyle(MFColor.secondary)
-                .multilineTextAlignment(.center)
+            HStack(spacing: 0) {
+                Text(name.isEmpty ? salutation + "." : salutation + ", ")
+                if !name.isEmpty { Text(name + ".").italic() }
+            }
+            .font(MFFont.greeting)
+            .lineLimit(1)
+            .minimumScaleFactor(0.65)
+            .foregroundStyle(MFColor.ink)
+            Text(EmptyChat.subtitle(model))
+                .font(MFFont.body)
+                .foregroundStyle(MFColor.secondary)
         }
-        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
     }
 }

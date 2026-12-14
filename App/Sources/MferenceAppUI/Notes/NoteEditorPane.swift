@@ -67,7 +67,8 @@ struct NoteEditorPane: View {
                     // (the editor stays in place, so nothing typed is lost).
                     .overlay {
                         if let recording, recording.noteID == note.id, recordingTab == .transcript {
-                            NoteTranscriptPane(transcript: recording.transcript, player: recording.player)
+                            NoteTranscriptPane(transcript: recording.transcript, player: recording.player,
+                                               notes: model, note: note).id(note.id)
                         }
                     }
                 Divider().overlay(MFColor.chromeDivider)
@@ -121,6 +122,7 @@ struct NoteEditorPane: View {
                                           duration: audio?.duration ?? note.recording?.duration ?? 0,
                                           playback: model.makePlayback())
         recording = RecordingViewState(noteID: note.id, transcript: finished.transcript, player: player)
+        if model.revealedSegmentID != nil { recordingTab = .transcript }
         // A time chip in the note plays from there.
         model.editor.onTimeChipClick = { [weak player] time in player?.play(from: time) }
         await player.load()

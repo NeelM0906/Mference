@@ -2,41 +2,89 @@ import MferenceAppCore
 import MferenceDesign
 import SwiftUI
 
-/// The conversation list: New chat, Today / earlier groups, Private, and the
-/// Memory card. (The mockup's "Skills" section has no Phase A data source and
-/// is left out.)
+/// Workspace destinations and recent conversations share the sidebar.
 struct ChatSidebar: View {
     @Bindable var model: ChatViewModel
     let actions: ChatActions
     /// The chat whose Delete was chosen, waiting for the person to confirm.
     @State private var pendingDelete: ConversationGroups.Row?
 
+    @Environment(ShellModel.self) private var shell: ShellModel?
+    @Environment(MailInboxModel.self) private var inbox: MailInboxModel?
+    private enum Destination {
+        case new(isPrivate: Bool)
+        case conversation(UUID)
+    }
+    @State private var pendingDestination: Destination?
+    @State private var hovered: String?
+
     var body: some View {
-        VStack(alignment: .leading, spacing: MFSpacing.l) {
+        VStack(alignment: .leading, spacing: MFSpacing.s) {
             HStack(spacing: MFSpacing.s) {
                 newChatButton
                 newPrivateChatButton
             }
+            if let shell {
+                destination("Search", "magnifyingglass", key: "⌘K") { shell.isSearchPresented = true }
+            }
             ScrollView {
-                VStack(alignment: .leading, spacing: MFSpacing.l) {
-                    if model.groups.groups.isEmpty {
-                        Text("Your chats appear here. They stay on this Mac.")
-                            .font(MFFont.callout)
-                            .foregroundStyle(MFColor.tertiary)
-                            .padding(.horizontal, MFSpacing.s)
+                VStack(alignment: .leading, spacing: MFSpacing.xxs) {
+                    if let shell {
+                        heading("Workspace")
+                        destination("Today", "house", selected: shell.selection == .chat && model.selectedID == nil) {
+                            if model.selectedID != nil { start(false) } else { shell.show(.chat) }
+                        }
+                        ForEach([AppSection.mail, .meetings, .calendar, .notes, .errands, .find, .scan]) { section in
+                            destination(section == .mail ? "Inbox" : section.title, section.systemImage,
+                                        key: section == .mail ? unread : "", selected: shell.selection == section) {
+                                shell.show(section)
+                            }
+                        }
+                        destination("Memory", "brain", selected: shell.selection == .settings && shell.settingsPane == .memory) {
+                            actions.openMemorySettings()
+                        }
                     }
                     ForEach(model.groups.groups) { group in
-                        section(group)
+                        section(group).padding(.top, MFSpacing.l)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .scrollIndicators(.never)
-            memoryCard
+            .scrollIndicators(.automatic)
+            if let shell {
+                Divider()
+                destination("Models", "cpu", key: model.model.shortName) {
+                    shell.openSettings(.models, showingLibrary: true)
+                }
+                HStack {
+                    destination("Settings", "gearshape") { shell.toggleSettings() }
+                    Menu {
+                        ForEach(ShellModel.Appearance.allCases, id: \.self) { choice in
+                            Button {
+                                shell.setAppearance(choice)
+                            } label: {
+                                Label(choice.title, systemImage: shell.appearance == choice ? "checkmark" : choice.systemImage)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: shell.appearance.systemImage)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Appearance")
+                    .accessibilityLabel("Appearance")
+                }
+            }
         }
         .padding(.horizontal, MFSpacing.m)
-        .padding(.vertical, MFSpacing.l)
-        .background(MFColor.canvas)
+        .padding(.vertical, MFSpacing.m)
+        .background(MFColor.sidebar)
+        .confirmationDialog("Discard the unsent draft?", isPresented: Binding(
+            get: { pendingDestination != nil }, set: { if !$0 { pendingDestination = nil } }),
+            titleVisibility: .visible, presenting: pendingDestination) { value in
+                Button("Discard draft", role: .destructive) { navigate(value) }
+                Button("Cancel", role: .cancel) {}
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Chats")
         .confirmationDialog(confirmation?.title ?? "",
@@ -60,34 +108,37 @@ struct ChatSidebar: View {
 
     private var newChatButton: some View {
         Button {
-            model.newChat()
+            start(false)
         } label: {
             HStack(spacing: MFSpacing.s) {
+                Image(systemName: "square.and.pencil")
                 Text("New chat")
                     .font(MFFont.calloutEmphasis)
-                Text("⌘N")
-                    .font(MFFont.keycap)
-                    .frame(minWidth: ChatMetrics.keycap, minHeight: ChatMetrics.keycap)
-                    .padding(.horizontal, MFSpacing.xs)
-                    .background(MFColor.onInk.opacity(0.12), in: RoundedRectangle(cornerRadius: MFRadius.xs))
-                    .accessibilityHidden(true)
+                if shell?.selection == .chat {
+                    Text("⌘N")
+                        .font(MFFont.keycap)
+                        .frame(minWidth: ChatMetrics.keycap, minHeight: ChatMetrics.keycap)
+                        .padding(.horizontal, MFSpacing.xs)
+                        .background(MFColor.onInk.opacity(0.12), in: RoundedRectangle(cornerRadius: MFRadius.xs))
+                        .accessibilityHidden(true)
+                }
             }
             .foregroundStyle(MFColor.onInk)
             .frame(maxWidth: .infinity)
             .padding(.vertical, MFSpacing.s + MFSpacing.xxs)
-            .background(MFColor.ink, in: Capsule())
+            .background(MFColor.accentStrong, in: RoundedRectangle(cornerRadius: MFRadius.s))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .keyboardShortcut("n", modifiers: .command)
+        .keyboardShortcut(shell?.selection == .chat ? KeyboardShortcut("n", modifiers: .command) : nil)
         .accessibilityLabel("New chat")
-        .accessibilityHint("Command N")
+        .accessibilityHint(shell?.selection == .chat ? "Command N" : "")
     }
 
     /// A private chat: never used for memory, listed under Private.
     private var newPrivateChatButton: some View {
         Button {
-            model.newChat(isPrivate: true)
+            start(true)
         } label: {
             Image(systemName: "lock")
                 .font(MFFont.calloutEmphasis)
@@ -113,8 +164,9 @@ struct ChatSidebar: View {
                 .padding(.bottom, MFSpacing.xs)
                 .accessibilityAddTraits(.isHeader)
             ForEach(group.rows) { row in
-                ConversationRow(row: row, isSelected: row.id == model.selectedID) {
-                    model.select(row.id)
+                ConversationRow(row: row, isSelected: (shell?.selection ?? .chat) == .chat && row.id == model.selectedID) {
+                    if model.selectedID == row.id { shell?.show(.chat) }
+                    else { request(.conversation(row.id)) }
                 } onDelete: {
                     pendingDelete = row
                 }
@@ -122,35 +174,61 @@ struct ChatSidebar: View {
         }
     }
 
-    private var memoryCard: some View {
-        VStack(alignment: .leading, spacing: MFSpacing.xxs) {
-            Text("Memory")
-                .font(MFFont.caption.weight(.semibold))
-                .foregroundStyle(MFColor.ink)
-            Text(memoryLine)
-                .font(MFFont.caption)
-                .foregroundStyle(MFColor.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("Review") { actions.openMemorySettings() }
-                .buttonStyle(.plain)
-                .font(MFFont.caption.weight(.medium))
-                .foregroundStyle(MFColor.accent)
-                .padding(.top, MFSpacing.xxs)
-                .accessibilityLabel("Review memory in Settings")
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(MFSpacing.m)
-        .background(MFColor.surface, in: RoundedRectangle(cornerRadius: MFRadius.m))
-        .overlay(RoundedRectangle(cornerRadius: MFRadius.m).strokeBorder(MFColor.hairlineFaint))
-        .accessibilityElement(children: .contain)
+    private var unread: String {
+        guard let inbox, inbox.folder == .favorite(.inbox), inbox.unreadInFolder > 0 else { return "" }
+        return inbox.unreadInFolder.formatted()
     }
 
-    private var memoryLine: String {
-        switch model.rememberedCount {
-        case 0: "Nothing remembered yet. What it learns stays on this Mac."
-        case 1: "1 thing remembered, all on this Mac."
-        case let n: "\(n) things remembered, all on this Mac."
+    private func navigate(_ destination: Destination) {
+        switch destination {
+        case .new(let isPrivate): model.newChat(isPrivate: isPrivate)
+        case .conversation(let id): model.select(id)
         }
+        shell?.show(.chat)
+    }
+
+    private func start(_ privateChat: Bool) {
+        request(.new(isPrivate: privateChat))
+    }
+
+    private func request(_ destination: Destination) {
+        if (model.selectedID == nil && !model.draft.isEmpty) || !model.pendingAttachments.isEmpty {
+            pendingDestination = destination
+        } else {
+            navigate(destination)
+        }
+    }
+
+    private func heading(_ text: String) -> some View {
+        Text(text.uppercased())
+            .font(MFFont.sectionHeader)
+            .tracking(MFFont.sectionHeaderTracking)
+            .foregroundStyle(MFColor.tertiary)
+            .padding(.top, MFSpacing.m)
+            .padding(.horizontal, MFSpacing.s)
+            .padding(.bottom, MFSpacing.xs)
+    }
+
+    private func destination(_ label: String, _ symbol: String, key: String = "", selected: Bool = false,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: MFSpacing.compact) {
+                Image(systemName: symbol).frame(width: MFSpacing.l)
+                Text(label).lineLimit(1)
+                Spacer(minLength: 0)
+                if !key.isEmpty { Text(key).font(MFFont.caption).foregroundStyle(MFColor.tertiary).lineLimit(1) }
+            }
+            .font(selected ? MFFont.rowTitle : MFFont.bodySmallEmphasis)
+            .foregroundStyle(selected ? MFColor.accent : MFColor.secondary)
+            .padding(.horizontal, MFSpacing.compact)
+            .frame(height: ChatMetrics.sidebarButton)
+            .background(selected ? MFColor.sidebarSelected : hovered == label ? MFColor.fill : .clear,
+                        in: RoundedRectangle(cornerRadius: MFRadius.s))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in hovered = inside ? label : nil }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

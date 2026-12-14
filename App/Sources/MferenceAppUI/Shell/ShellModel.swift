@@ -84,10 +84,12 @@ public final class ShellModel {
     /// library shows. Reset to Models whenever Settings opens another way.
     public private(set) var settingsPane: SettingsView.Pane = .models
     public private(set) var settingsShowsLibrary = false
+    private(set) var settingsRoute = 0
 
     /// Opens Settings at a section (chat's Memory "Review") or on the model
     /// library (the picker's "Manage models").
     public func openSettings(_ pane: SettingsView.Pane, showingLibrary: Bool = false) {
+        settingsRoute += 1
         settingsPane = pane
         settingsShowsLibrary = showingLibrary
         show(.settings)
@@ -159,17 +161,15 @@ public final class ShellModel {
         show(selection == .settings ? sectionBeforeSettings : .settings)
     }
 
-    /// The sections the shell offers: the pills without the ones still to
-    /// come (Errands, issue #10). `AppSection` is a shared contract and keeps
-    /// them; the pill bar, the Go menu, ⌘K and the shortcuts use this list.
-    public static let sections: [AppSection] = AppSection.pills.filter { !$0.isComingLater }
+    /// Keep the original six shortcuts stable as the workspace grows.
+    public static let sections: [AppSection] = [.chat, .find, .mail, .calendar, .notes, .scan, .meetings, .errands]
 
     /// A section the shell does not offer opens Chat instead.
     static func shown(_ section: AppSection) -> AppSection {
         section.isComingLater ? .chat : section
     }
 
-    /// The keyboard shortcut for a section: ⌘1-⌘6 for the pills, ⌘, for Settings.
+    /// The keyboard shortcut for a section: ⌘1-⌘8 for the pills, ⌘, for Settings.
     public static func shortcut(for section: AppSection) -> KeyEquivalent {
         if let index = sections.firstIndex(of: section) {
             return KeyEquivalent(Character(String(index + 1)))

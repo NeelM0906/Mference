@@ -6,12 +6,12 @@ import Foundation
 /// A top-level screen in the pill bar, in mockup order, plus Settings.
 /// Find (content search) sits after Chat (design canvas, locked 2026-11-19).
 public enum AppSection: String, Sendable, Hashable, Codable, CaseIterable, Identifiable {
-    case chat, find, mail, calendar, notes, errands, scan, settings
+    case chat, find, mail, calendar, notes, errands, scan, settings, meetings
 
     public var id: String { rawValue }
 
     /// The sections shown as pills (Settings is the gear at the right).
-    public static let pills: [AppSection] = [.chat, .find, .mail, .calendar, .notes, .errands, .scan]
+    public static let pills: [AppSection] = [.chat, .find, .mail, .calendar, .notes, .errands, .scan, .meetings]
 
     public var title: String {
         switch self {
@@ -20,6 +20,7 @@ public enum AppSection: String, Sendable, Hashable, Codable, CaseIterable, Ident
         case .mail: "Mail"
         case .calendar: "Calendar"
         case .notes: "Notes"
+        case .meetings: "Meetings"
         case .errands: "Errands"
         case .scan: "Scan"
         case .settings: "Settings"
@@ -34,13 +35,12 @@ public enum AppSection: String, Sendable, Hashable, Codable, CaseIterable, Ident
         case .mail: "envelope"
         case .calendar: "calendar"
         case .notes: "note.text"
-        case .errands: "globe"
+        case .meetings: "waveform"
+        case .errands: "checklist"
         case .scan: "viewfinder"
         case .settings: "gearshape"
         }
     }
 
-    /// Sections shown with a "Coming later" screen (P7). Notes left this
-    /// list with the Notes program (spec v1.0, D10).
-    public var isComingLater: Bool { self == .errands }
+    public var isComingLater: Bool { false }
 }

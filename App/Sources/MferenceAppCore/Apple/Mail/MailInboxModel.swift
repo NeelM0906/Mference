@@ -54,6 +54,31 @@ public final class MailInboxModel {
     public private(set) var body: MailBody?
     public private(set) var eventCard: ProposedEvent?
     public var draft: String = ""
+    public private(set) var previousReply: String?
+    private struct Reply {
+        let text: String
+        let previous: String?
+        let label: String?
+    }
+    // Window lifetime only. No write to Mail and no extra copy on disk.
+    private var drafts: [String: Reply] = [:]
+
+    public func hasReply(for message: MailMessageSummary) -> Bool {
+        if selected?.messageID == message.messageID { return !draft.isEmpty && draftState != .sent }
+        return drafts[message.messageID] != nil
+    }
+
+    private func keepReply() {
+        guard let message = selected else { return }
+        drafts[message.messageID] = draft.isEmpty || draftState == .sent ? nil :
+            Reply(text: draft, previous: previousReply, label: draftModelLabel)
+    }
+
+    public func undoRewrite() {
+        guard let previousReply, draftState == .ready else { return }
+        draft = previousReply
+        self.previousReply = nil
+    }
     public private(set) var draftState: DraftState = .idle
     public private(set) var draftModelLabel: String?
     public private(set) var syncState: SyncState = .upToDate
@@ -347,13 +372,17 @@ public final class MailInboxModel {
     // MARK: Reading
 
     public func open(_ message: MailMessageSummary) async {
+        keepReply()
+        let saved = drafts.removeValue(forKey: message.messageID)
         isEditingDraft = false
         selected = message
         body = nil
         eventCard = nil
-        draft = ""
+        draft = saved?.text ?? ""
+        draftModelLabel = saved?.label
+        previousReply = saved?.previous
         draftState = sentMessageIDs.contains(message.messageID) ? .sent
-            : sendingMessageIDs.contains(message.messageID) ? .sending : .idle
+            : sendingMessageIDs.contains(message.messageID) ? .sending : saved == nil ? .idle : .ready
         do {
             let body = try await source.body(of: message)
             guard selected?.messageID == message.messageID else { return }
@@ -366,6 +395,9 @@ public final class MailInboxModel {
     }
 
     private func clearSelection() {
+        keepReply()
+        previousReply = nil
+        draftModelLabel = nil
         selected = nil
         body = nil
         eventCard = nil
@@ -434,6 +466,7 @@ public final class MailInboxModel {
             // A different message, or a draft that changed state meanwhile,
             // keeps what it has.
             guard selected?.messageID == message.messageID, draftState == .writing else { return }
+            previousReply = draft.isEmpty ? nil : draft
             draft = text
             draftModelLabel = drafter.model.shortName
             draftState = .ready
@@ -468,6 +501,7 @@ public final class MailInboxModel {
             try await sender.send(outgoing)
             outcome = .sent
             sentMessageIDs.insert(message.messageID)
+            drafts[message.messageID] = nil
         } catch let error as MailSendError {
             outcome = .failed(error.userMessage)
         } catch {

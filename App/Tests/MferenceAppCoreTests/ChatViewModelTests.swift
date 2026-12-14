@@ -82,6 +82,23 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         try ModelContext(container).fetch(FetchDescriptor<StoredMessage>(sortBy: [SortDescriptor(\.index)]))
     }
 
+    @Test @MainActor func sourceReviewUsesAnUnsentPrivateDraft() throws {
+        let container = try AppModelContainer.inMemory()
+        let store = ConversationStore(container: container)
+        let chat = ChatViewModel(service: ScriptedEngineService(status: WeekAnswererTests.deepResident,
+                                                                fallback: .init(content: "Unused")), store: store)
+        chat.draft = "Preserve this"
+        #expect(!chat.prepareReview(goal: "Review", sources: ["Email"]))
+        #expect(chat.draft == "Preserve this")
+        chat.draft = ""
+        #expect(!chat.prepareReview(goal: "Review", sources: []))
+        #expect(chat.prepareReview(goal: "Review", sources: ["Email", "Transcript"]))
+        #expect(chat.isPrivate && !chat.webEnabled && !chat.filesEnabled)
+        #expect(chat.permissionMode == .readOnly)
+        #expect(chat.draft.contains("[1] Email") && chat.draft.contains("[2] Transcript"))
+        #expect(try store.conversations().isEmpty)
+    }
+
     @Test func sendStreamsThroughTheEngineAndSavesBothMessages() async throws {
         let service = Self.fakeService(FakeEngineScript(events: [.reasoning("Let me think."), .content("Hello"),
                                                                  .content(" world")]))

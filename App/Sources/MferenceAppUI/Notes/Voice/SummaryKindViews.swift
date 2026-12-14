@@ -226,15 +226,141 @@ struct NoteRecordingTabPicker: View {
 struct NoteTranscriptPane: View {
     let transcript: TranscriptModel
     let player: RecordingPlayerModel
+    let notes: NotesModel
+    let note: Note
+    @State private var query = ""
+    @State private var speaker: String?
+    @State private var follows = true
+    @State private var editing: TranscriptSegment?
+    @State private var correction = ""
+    @State private var issue: String?
+    @State private var message: String?
+
+    private var canEdit: Bool { note.deletedAt == nil && note.recording?.transcriptionState == .done }
 
     var body: some View {
-        ScrollView {
-            TranscriptSection(transcript: transcript, player: player, previewCount: .max)
-                .padding(.horizontal, NoteEditorMetrics.horizontalInset)
-                .padding(.vertical, MFSpacing.l)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        let segments = transcript.finalSegments
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let indices = segments.indices.filter { index in
+            let line = segments[index]
+            return (speaker == nil || line.speakerID == speaker) &&
+                (term.isEmpty || line.text.localizedCaseInsensitiveContains(term) ||
+                 transcript.speaker(for: line).name.localizedCaseInsensitiveContains(term))
         }
+        VStack(alignment: .leading, spacing: MFSpacing.m) {
+            HStack(spacing: MFSpacing.s) {
+                TextField("Search transcript", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                Menu {
+                    Button("All speakers") { speaker = nil }
+                    ForEach(RecordingChips.speakersInOrder(transcript), id: \.id) { person in
+                        Button(person.name) { speaker = person.id }
+                    }
+                } label: {
+                    Label(speaker.map { transcript.speaker(id: $0).name } ?? "Speakers", systemImage: "person.2")
+                        .lineLimit(1)
+                }
+                .fixedSize()
+                if player.hasAudio == true {
+                    Toggle("Follow", isOn: $follows).toggleStyle(.button)
+                        .help("Keep the playing line in view")
+                }
+            }
+            if let message {
+                Text(message).font(MFFont.caption).foregroundStyle(MFColor.secondary)
+            }
+            if indices.isEmpty {
+                Text(segments.isEmpty ? "No speech was found in this recording." : "No matching lines.")
+                    .foregroundStyle(MFColor.secondary)
+                Spacer()
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: MFSpacing.s) {
+                            ForEach(indices, id: \.self) { i in
+                                let line = segments[i]
+                                HStack(alignment: .top, spacing: MFSpacing.xs) {
+                                    TranscriptRow(segment: line, nextStart: i + 1 < segments.count ? segments[i + 1].start : nil,
+                                                  speaker: transcript.speaker(for: line), player: player)
+                                    if canEdit {
+                                        Button("Correct line", systemImage: "pencil") {
+                                            player.pause()
+                                            correction = line.text
+                                            issue = nil
+                                            editing = line
+                                        }
+                                        .help("Correct transcript")
+                                        Button("Add timestamp to note", systemImage: "bookmark") {
+                                            if notes.editor.insertTranscriptAnchor(segmentID: line.id, in: note.id) {
+                                                notes.editor.saveNow(force: true)
+                                                message = "Added a time link to the note at " + VoiceFormat.clock(line.start) + "."
+                                            } else { message = "Unable to add a time link to this note." }
+                                        }
+                                        .help("Insert this time in the note at the last editing position")
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .labelStyle(.iconOnly)
+                                .id(line.id)
+                            }
+                        }
+                    }
+                    .task(id: notes.revealedSegmentID) {
+                        if let id = notes.revealedSegmentID {
+                            follows = false
+                            await Task.yield()
+                            proxy.scrollTo(id, anchor: .center)
+                        }
+                    }
+                    .onScrollPhaseChange { _, phase in
+                        if phase == .interacting { follows = false }
+                    }
+                    .onChange(of: player.playingSegment(in: segments)) { _, id in
+                        if follows, editing == nil, term.isEmpty, speaker == nil, let id {
+                            proxy.scrollTo(id, anchor: .center)
+                        }
+                    }
+                    .onChange(of: follows) {
+                        if follows, let id = player.playingSegment(in: segments) {
+                            query = ""
+                            speaker = nil
+                            proxy.scrollTo(id, anchor: .center)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, NoteEditorMetrics.horizontalInset)
+        .padding(.vertical, MFSpacing.l)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(MFColor.surface)
+        .onChange(of: query) { if !query.isEmpty { follows = false } }
+        .onChange(of: speaker) { if speaker != nil { follows = false } }
+        .sheet(item: $editing) { line in
+            VStack(alignment: .leading, spacing: MFSpacing.l) {
+                Text("Correct transcript · " + VoiceFormat.clock(line.start)).font(MFFont.title)
+                TextEditor(text: $correction).font(MFFont.body).frame(height: 120)
+                    .accessibilityLabel("Corrected transcript")
+                Text("The audio and existing summary stay unchanged. You can regenerate the summary separately.")
+                    .font(MFFont.callout).foregroundStyle(MFColor.secondary)
+                if let issue { Text(issue).foregroundStyle(MFColor.danger) }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { editing = nil }.keyboardShortcut(.cancelAction)
+                    Button("Save correction") {
+                        do {
+                            try notes.store.correct(line, text: correction, in: note.id, transcript: transcript)
+                            message = "Transcript updated. The existing summary hasn’t changed."
+                            editing = nil
+                        } catch { issue = "Couldn’t save this correction. Close and reopen the transcript to check the latest version." }
+                    }
+                    .disabled(correction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(MFSpacing.xl)
+            .frame(width: 460)
+        }
     }
 }
 

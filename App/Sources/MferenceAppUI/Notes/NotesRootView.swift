@@ -110,9 +110,6 @@ struct NotesScreen: View {
 
     private var panes: some View {
         HStack(spacing: 0) {
-            NotesSidebar(model: model)
-                .frame(width: NotesMetrics.sidebarWidth)
-            Divider().overlay(MFColor.chromeDivider)
             NotesList(model: model)
                 .frame(width: NotesMetrics.listWidth)
             Divider().overlay(MFColor.chromeDivider)

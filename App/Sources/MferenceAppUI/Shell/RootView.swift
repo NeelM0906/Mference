@@ -2,14 +2,7 @@ import MferenceAppCore
 import MferenceDesign
 import SwiftUI
 
-/// The app window: chrome (brand, section pills, "On this Mac", search,
-/// appearance, Settings) over the selected section's screen, on the frosted
-/// window background.
-///
-/// Each section routes to one view (`SectionContent`): Chat → `ChatView`
-/// (U3), Find → `FindView`, Mail / Calendar / Scan → `MailView` / `CalendarView` / `ScanView`
-/// (U4), Settings → `SettingsView` (U1), Notes → `NotesRootView` (N1), Errands → `ComingLaterView`
-/// (Phase C).
+/// The workspace keeps navigation and chat history available across sections.
 public struct RootView: View {
     /// Where the chrome is drawn.
     public enum ChromePlacement: Sendable {
@@ -24,22 +17,9 @@ public struct RootView: View {
     @Environment(ScreenModels.self) private var screenModels: ScreenModels?
     /// The visible screen's `shellToolbar` items, for the window toolbar.
     @State private var toolbarItems: [ShellToolbarItem] = []
-    /// The window's width and the toolbar's width with every pill named,
-    /// kept unobserved so a live resize redraws nothing until the pills
-    /// actually change (`compactPills`).
-    @State private var toolbarWidths = ToolbarWidths()
-    @State private var compactPills = false
-    /// Each screen's actions' width, measured while they show, by item ids.
-    @State private var toolbarItemsWidths: [String: CGFloat] = [:]
-
-    private var toolbarItemsKey: String { toolbarItems.map(\.id).joined(separator: ",") }
-
-    /// Sets `compactPills` only when the answer changes.
-    private func updateCompactPills() {
-        let compact = ShellMetrics.usesCompactPills(windowWidth: toolbarWidths.window,
-                                                    fullBarWidth: toolbarWidths.fullBar)
-        if compact != compactPills { compactPills = compact }
-    }
+    @Environment(ChatViewModel.self) private var chat: ChatViewModel?
+    @State private var sidebarHidden = false
+    @State private var concealed = false
 
     public init(model: ShellModel, chrome: ChromePlacement = .toolbar) {
         self.model = model
@@ -86,62 +66,76 @@ public struct RootView: View {
             .mfWindowBackground()
             .preferredColorScheme(model.appearance.colorScheme)
         case .toolbar:
-            SectionContent(section: model.selection)
-                .environment(model)
-                .onPreferenceChange(ShellToolbarKey.self) { items in
-                    Task { @MainActor in toolbarItems = items }
-                }
-                // The mockup's border under the top bar; the shell draws it,
-                // not each screen.
-                .overlay(alignment: .top) {
-                    Rectangle().fill(MFColor.chromeDivider).frame(height: MFLayout.hairline)
-                }
-                .frame(minWidth: MFLayout.minimumWindow.width, minHeight: MFLayout.minimumWindow.height)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                    toolbarWidths.window = width
-                    updateCompactPills()
-                }
-                .background(alignment: .topLeading) {
-                    ShellToolbarMeasure(model: model, items: toolbarItems,
-                                        itemsWidth: toolbarItemsWidths[toolbarItemsKey]
-                                            ?? ShellMetrics.unmeasuredScreenActionsWidth) { width in
-                        toolbarWidths.fullBar = width
-                        updateCompactPills()
+            HStack(spacing: 0) {
+                if let chat {
+                    ChatSidebar(model: chat, actions: ChatActions(openMemorySettings: { model.openSettings(.memory) }))
+                        .frame(width: MFLayout.workspaceRail)
+                        .frame(width: sidebarHidden ? 0 : MFLayout.workspaceRail)
+                        .clipped()
+                        .allowsHitTesting(!sidebarHidden)
+                        .accessibilityHidden(sidebarHidden)
+                    if !sidebarHidden {
+                        Rectangle().fill(MFColor.hairline).frame(width: MFLayout.hairline)
                     }
                 }
-                .toolbar {
-                    ToolbarItem(placement: .navigation) {
-                        HStack(spacing: MFSpacing.m) {
+                SectionContent(section: model.selection)
+                    .frame(minWidth: 0)
+            }
+            .environment(model)
+            .background(MFColor.canvas)
+            .tint(MFColor.accent)
+            .onPreferenceChange(ShellToolbarKey.self) { items in
+                Task { @MainActor in toolbarItems = items }
+            }
+            .disabled(concealed)
+            .accessibilityHidden(concealed)
+            .overlay {
+                if concealed {
+                    MFColor.canvas.overlay {
+                        Button("Show workspace", systemImage: "eye") { concealed = false }
+                            .buttonStyle(.mfPrimary)
+                    }
+                }
+            }
+            .frame(minWidth: MFLayout.minimumWindow.width, minHeight: MFLayout.minimumWindow.height)
+            .onGeometryChange(for: Bool.self) { $0.size.width < 1120 } action: { narrow in
+                sidebarHidden = narrow
+            }
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    HStack(spacing: MFSpacing.m) {
+                        if !concealed {
+                            Button("Toggle sidebar", systemImage: "sidebar.left") { sidebarHidden.toggle() }
+                                .labelStyle(.iconOnly)
+                                .keyboardShortcut("s", modifiers: [.command, .control])
                             ShellBrand()
-                            ShellPillBar(model: model, compact: compactPills)
                         }
                     }
-                    .sharedBackgroundVisibility(.hidden)
-                    ToolbarSpacer(.flexible)
-                    ToolbarItem(placement: .primaryAction) {
-                        ShellTrailingControls(model: model, items: toolbarItems) { width in
-                            let key = toolbarItemsKey
-                            if width > 0, toolbarItemsWidths[key] != width { toolbarItemsWidths[key] = width }
-                        }
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            .padding(.trailing, MFSpacing.xs)
-                    }
-                    .sharedBackgroundVisibility(.hidden)
                 }
-                .toolbar(removing: .title)
-                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-                .containerBackground(for: .window) { MFWindowBackground() }
-                .preferredColorScheme(model.appearance.colorScheme)
+                .sharedBackgroundVisibility(.hidden)
+                ToolbarSpacer(.flexible)
+                ToolbarItem(placement: .primaryAction) {
+                    HStack(spacing: MFSpacing.s) {
+                        Button(concealed ? "Show workspace" : "Hide workspace",
+                               systemImage: concealed ? "eye" : "eye.slash") {
+                            model.isSearchPresented = false
+                            concealed.toggle()
+                        }
+                        .labelStyle(.iconOnly)
+                        .keyboardShortcut(".", modifiers: [.shift, .command])
+                        if !concealed {
+                            ShellTrailingControls(model: model, items: toolbarItems)
+                        }
+                    }
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
+            .toolbar(removing: .title)
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+            .containerBackground(for: .window) { MFColor.canvas }
+            .preferredColorScheme(model.appearance.colorScheme)
         }
     }
-}
-
-/// The screen for one section.
-/// The two widths that decide `compactPills`, outside SwiftUI's
-/// observation.
-private final class ToolbarWidths {
-    var window: CGFloat = 0
-    var fullBar: CGFloat = 0
 }
 
 struct SectionContent: View {
@@ -171,7 +165,13 @@ struct SectionContent: View {
             case .settings:
                 SettingsSection(chat: chat, screenModels: screenModels, shell: shell)
             case .notes: NotesRootView()
-            case .errands: ComingLaterView(section: section)
+            case .meetings: MeetingsHome()
+            case .errands:
+                if let calendar {
+                    ErrandsHome(model: calendar)
+                } else {
+                    SectionPlaceholderView(section: section)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -243,6 +243,7 @@ private struct SettingsSection: View {
                      settings: screenModels?.settings, updates: screenModels?.updates, tools: tools,
                      pane: shell?.settingsPane ?? .models,
                      showsLibrary: shell?.settingsShowsLibrary ?? false)
+            .id(shell?.settingsRoute)
     }
 }
 

@@ -80,7 +80,14 @@ public struct OnboardingView: View {
             VStack(alignment: .leading, spacing: 0) {
                 MFScroll {
                     VStack(alignment: .leading, spacing: MFSpacing.xl) {
-                        OnboardingPicture(step: step, library: library)
+                        if step == .welcome {
+                            Landscape(fades: false)
+                                .frame(height: 184)
+                                .clipShape(RoundedRectangle(cornerRadius: MFRadius.xl))
+                                .padding(.horizontal, MFSpacing.xl)
+                        } else {
+                            OnboardingPicture(step: step, library: library)
+                        }
                         content
                     }
                     .id(step)

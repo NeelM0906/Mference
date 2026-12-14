@@ -11,6 +11,8 @@ import SwiftUI
 /// shows the whole transcript instead. N3's views over N4's MeetingSession
 /// and MeetingSummaries.
 struct NoteRecordingHeader: View {
+    @State private var reviewing = false
+    @Environment(ChatViewModel.self) private var chat: ChatViewModel?
     let model: NotesModel
     let note: Note
     let transcript: TranscriptModel
@@ -31,6 +33,19 @@ struct NoteRecordingHeader: View {
                                    canRename: model.showsSummaryActions(for: note))
                 }
                 kindRow
+                if chat != nil, note.deletedAt == nil, !transcript.segments.isEmpty {
+                    Button("Change recap", systemImage: "slider.horizontal.3") { reviewing = true }
+                        .buttonStyle(.plain)
+                        .font(MFFont.calloutEmphasis)
+                        .foregroundStyle(MFColor.accent)
+                        .sheet(isPresented: $reviewing) {
+                            SourceReview(title: model.title(of: note),
+                                         content: transcript.finalSegments.map {
+                                             "\(VoiceFormat.clock($0.start)) \(transcript.speaker(for: $0).name) — \($0.text)"
+                                         }.joined(separator: "\n"),
+                                         instruction: "Lead with decisions and commitments. Include speakers and timestamps. Keep unstated dates and owners open.")
+                        }
+                }
                 if let summaries = model.summaries {
                     summaryLine(summaries)
                 }

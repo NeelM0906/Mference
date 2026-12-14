@@ -192,6 +192,7 @@ for resource_bundle in "$BIN_DIR"/*.bundle; do
 done
 shopt -u nullglob
 [[ -d "$RESOURCES_SRC/Fonts" ]] && ditto --norsrc --noextattr "$RESOURCES_SRC/Fonts" "$STAGING/Contents/Resources/Fonts"
+ditto --norsrc --noextattr "$RESOURCES_SRC/Scenery" "$STAGING/Contents/Resources/Scenery"
 cp "$RESOURCES_SRC/AppIcon.icns" "$STAGING/Contents/Resources/AppIcon.icns"
 ditto --norsrc --noextattr "$BIN_DIR/Sparkle.framework" "$STAGING/Contents/Frameworks/Sparkle.framework"
 if ! otool -l "$STAGING/Contents/MacOS/Mference" | grep -A2 LC_RPATH | grep -q '@executable_path/../Frameworks'; then
