@@ -142,8 +142,12 @@ usage.prompt_tokens_details.cached_tokens
 | `single-prefix` | The last finished turn. A different or incompatible history replaces it. |
 | `off` | Nothing; every request prefills its whole prompt. |
 
-Deep (`qwen3.8-27b`) is the exception: with MTP draft decoding on, every request
-prefills its whole prompt, and `cached_tokens` is 0.
+In library mode, Deep, Bonsai and Qwen 4 can reuse matching text while
+draft decoding stays on. Quick can restore a document prefix before a
+rewritten thinking header. GGUF models retain at most one conversation
+prefix and always process the final prompt token. Edited history, media,
+memory limits and interrupted requests can cause a miss. A zero byte budget
+disables optional snapshots. Use `--prompt-cache-mode off` to disable reuse.
 
 With `multi-prefix`, Qwen 3.6 keeps a copy of its recurrent state (about
 61 MiB) at the end of each finished turn. While one conversation continues,
@@ -420,8 +424,7 @@ template in the GGUF file:
   (llama.cpp's `draft-mtp`). Its greedy output is equivalent to decoding
   without MTP but not guaranteed byte-identical, since verifying drafted
   tokens in a batch differs numerically from single-token decode (8 of 10
-  server outputs matched in validation; see [the engine](ENGINE.md)). While
-  MTP is on, Deep reuses no prompt prefix (see Prompt reuse).
+  server outputs matched in validation; see [the engine](ENGINE.md)).
 - Qwen4 (`qwen4-35b-a3b`, also in the app, where it replaced Qwen 3.6) reads
   `enable_thinking` and `reasoning_effort` from its own template, whose levels
   are `xhigh`, `high`, `low` and `off`. Omitted controls, or
@@ -432,8 +435,7 @@ template in the GGUF file:
   A request with a thinking control rejects `developer` messages, as Deep's
   does. Qwen4 is served with MTP draft decoding on the same terms as Deep:
   greedy output equivalent to decoding without MTP but not guaranteed
-  byte-identical (3 of 5 server outputs matched in validation), and no prompt
-  prefix reuse while MTP is on.
+  byte-identical (3 of 5 server outputs matched in validation).
 - MiniCPM5 15B (`minicpm5-15b-a2.5b-q4_k_m`) reads only `enable_thinking`,
   and its template thinks unless that is false: omitted controls think,
   `none` (or `enable_thinking: false`) does not, and the other efforts think.

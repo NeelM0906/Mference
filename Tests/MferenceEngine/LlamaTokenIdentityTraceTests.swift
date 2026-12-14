@@ -142,13 +142,17 @@ struct LlamaTokenIdentityTraceTests {
                 ]
                 try JSONSerialization.data(withJSONObject: reuse, options: [.prettyPrinted, .sortedKeys])
                     .write(to: directory.appendingPathComponent("prefix-reuse.json"))
-                // A thinking turn re-renders its reasoning differently from how
-                // it was generated, and a recurrent state cannot roll back, so
-                // it re-prefills; reuse is required only for an exact extension
-                // on the plain path.
+                // A draft step may consume extra verified tokens after a stop.
+                // In that case only the checkpointed prompt can be reused.
                 #expect(warm.usage.promptTokens == cold.usage.promptTokens)
-                if extendsHeld, !model.traits.usesDraftDecoding {
-                    #expect(warm.usage.cachedPromptTokens == held.count)
+                #expect(cold.usage.cachedPromptTokens == 0)
+                if extendsHeld {
+                    let cached = try #require(warm.usage.cachedPromptTokens)
+                    if model.traits.usesDraftDecoding {
+                        #expect(cached == held.count || cached == prepared.promptTokens.count - 1)
+                    } else {
+                        #expect(cached == held.count)
+                    }
                 }
             }
         }

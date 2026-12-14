@@ -34,6 +34,13 @@ actor LlamaModel: EngineModel {
 
     /// What the context's memory holds, for prompt-prefix reuse.
     private var promptCache = LlamaPromptCache()
+    private let checkpointLimit: Int
+    private var checkpoint: LlamaRecurrentCheckpoint?
+    private var pressureRegistration: LiveMemoryBudget.PressureRegistration?
+    /// The C++ loop owns the evaluated IDs and both contexts. Only Swift
+    /// knows whether decoding, stop handling and stream assembly succeeded.
+    private var committedMTP = 0
+    private let checkpointBytes: Int
     /// Every token the last generation sampled, the end-of-generation token
     /// included. Kept for the token-identity checks against upstream tools.
     private(set) var lastSampledTokens: [Int32] = []
@@ -80,8 +87,14 @@ actor LlamaModel: EngineModel {
          batchSize: Int,
          mtp: OpaquePointer? = nil,
          draftLimit: Int = LlamaBackend.draftLimit,
+         cacheMode: EnginePromptCacheMode = .singlePrefix,
+         cacheBytes: EnginePromptCacheBytes = .auto,
          projector: URL? = nil,
-         projectorUsesGPU: Bool = true) {
+         projectorUsesGPU: Bool = true,
+         checkpoint: LlamaRecurrentCheckpoint? = nil,
+         checkpointLimit: Int = 0) {
+        self.checkpoint = checkpoint
+        self.checkpointLimit = checkpointLimit
         self.descriptor = descriptor
         self.projector = projector
         self.projectorUsesGPU = projectorUsesGPU
@@ -90,6 +103,11 @@ actor LlamaModel: EngineModel {
         self.contextOwner = contextOwner
         let drafter = mtp.map { LlamaDrafter($0, draftLimit: draftLimit, context: contextOwner) }
         self.drafter = drafter
+        let cap = 256 << 20
+        switch cacheBytes {
+        case .auto: checkpointBytes = cap
+        case .bytes(let bytes): checkpointBytes = min(cap, max(0, bytes))
+        }
         self.context = context
         self.vocabulary = vocabulary
         self.tokenizer = tokenizer
@@ -103,7 +121,7 @@ actor LlamaModel: EngineModel {
             // Qwen 3.8's source template, which reads the effort level and
             // rejects developer messages, as the server's Qwen 3.8 rules do.
             supportsQwenReasoningEffort: template.readsReasoningEffort,
-            reusesPromptPrefixes: drafter == nil,
+            reusesPromptPrefixes: cacheMode != .off,
             usesDraftDecoding: drafter != nil,
             supportsVision: projector != nil)
         llama_set_abort_callback(context, { data in
@@ -168,15 +186,21 @@ actor LlamaModel: EngineModel {
         return String(decoding: tokens.flatMap { vocabulary.pieceBytes($0, special: true) }, as: UTF8.self)
     }
 
+    private func shedCheckpoint() { checkpoint = nil }
+
     /// Forgets the prompt prefix the memory holds, so the next request
     /// prefills from scratch (used by the token-identity checks, which compare
     /// cold runs with the upstream tools).
     func discardCachedPrompt() {
+        checkpoint = nil
+        committedMTP = 0
         promptCache.invalidate()
     }
 
     func unload() async {
         abortFlag.set()
+        pressureRegistration = nil
+        checkpoint = nil
         preparedMedia = nil
         if let mediaBatch { llama_batch_ext_free(mediaBatch) }
         mediaBatch = nil
@@ -195,6 +219,13 @@ actor LlamaModel: EngineModel {
                      context: OpaquePointer,
                      onEvent: @escaping @Sendable (EngineEvent) -> Void) throws -> EngineCompletion {
         let request = prepared.request
+        if request.hasMedia || !promptCache.isTrusted { checkpoint = nil }
+        if checkpointLimit > 0 && pressureRegistration == nil {
+            pressureRegistration = LiveMemoryBudget.shared.onPressure(.prefixCache) { [weak self] level in
+                if level != .normal { Task { await self?.shedCheckpoint() } }
+            }
+        }
+        if checkpoint != nil && LiveMemoryBudget.shared.pressure != .normal { shedCheckpoint() }
         let prompt = prepared.promptTokens
         let maxContext = traits.maxContext
         guard !prompt.isEmpty, prompt.count < maxContext else {
@@ -204,6 +235,12 @@ actor LlamaModel: EngineModel {
         try request.generationConfig.validate()
         let config = request.generationConfig
         let maxNewTokens = min(request.maximumCompletionTokens, maxContext - prompt.count)
+
+        // Consume the previous commit once. A failure, cancellation or
+        // image request cannot authorize reuse on a later MTP request.
+        let committed = committedMTP
+        committedMTP = 0
+        if !traits.reusesPromptPrefixes { promptCache.invalidate() }
 
         // Tokens become events the same way on both paths.
         let decoder = StructuredAssistantDecoder(
@@ -252,16 +289,16 @@ actor LlamaModel: EngineModel {
         var draftAccepted: Int?
 
         if let drafter, let mtp = drafter.pointer, !request.hasMedia {
-            // MTP: llama.cpp's speculative loop owns both memories and starts
-            // from empty ones (no prefix reuse).
-            reused = 0
-            // From here until a clean return, the memory may hold anything.
+            var cached: Int32 = 0
             promptCache.invalidate()
             let prefillStart = clock.now
+            let limit = traits.reusesPromptPrefixes ? checkpointBytes : 0
             let status = prompt.withUnsafeBufferPointer { buffer in
                 mference_mtp_begin(mtp, buffer.baseAddress, Int32(buffer.count),
-                                   LlamaSampler.mtpSampling(config, contextSize: Int32(maxContext)))
+                                   LlamaSampler.mtpSampling(config, contextSize: Int32(maxContext)),
+                                   Int32(committed), limit, &cached)
             }
+            reused = Int(cached)
             if status == 2 || abortFlag.isSet { throw CancellationError() }
             guard status == 0 else { throw LlamaBackendError.decodeFailed(status) }
             llama_synchronize(context)
@@ -304,13 +341,33 @@ actor LlamaModel: EngineModel {
                 reused = promptCache.begin(
                     prompt: prompt,
                     trim: { llama_memory_seq_rm(memory, 0, llama_pos($0), -1) },
-                    clear: { llama_memory_clear(memory, true) })
+                    clear: { llama_memory_clear(memory, true) },
+                    rewind: { common in
+                        guard let checkpoint, checkpoint.position <= common,
+                              checkpoint.restore(context: context) else { return nil }
+                        return checkpoint.position
+                    })
+                var boundary = checkpointLimit > 0
+                    ? LlamaRecurrentCheckpoint.boundary(in: prompt, think: tokenizer.thinkStartID, after: reused)
+                    : nil
+                if boundary != nil {
+                    if checkpoint == nil {
+                        checkpoint = LlamaRecurrentCheckpoint.reserve(limit: checkpointLimit)
+                    }
+                    if checkpoint == nil { boundary = nil }
+                } else if let checkpoint, reused < checkpoint.position {
+                    self.checkpoint = nil
+                }
                 var position = reused
                 while position < prompt.count {
                     try Task.checkCancellation()
-                    let end = min(position + batchSize, prompt.count)
+                    var end = min(position + batchSize, prompt.count)
+                    if let boundary, position < boundary { end = min(end, boundary) }
                     try decode(Array(prompt[position..<end]), context: context)
                     position = end
+                    if position == boundary, checkpoint?.capture(context: context, position: position) != true {
+                        checkpoint = nil
+                    }
                 }
             }
             // llama_decode only queues GPU work; wait for it so the prefill time
@@ -343,10 +400,15 @@ actor LlamaModel: EngineModel {
         let finishReason: EngineFinishReason =
             !assembler.toolCalls.isEmpty ? .toolCalls : (hitLimit && !assembler.isStopped ? .length : .stop)
         let counts = decoder.payloadTokenCounts
-        // The plain path's memory now holds exactly what the cache recorded;
-        // the MTP loop's is not tracked, so the next request starts from empty
-        // (as does one after a media request on an MTP model).
-        if drafter == nil { promptCache.commit() } else { promptCache.invalidate() }
+        if drafter == nil && traits.reusesPromptPrefixes {
+            promptCache.commit()
+        } else {
+            promptCache.invalidate()
+            if traits.reusesPromptPrefixes && !request.hasMedia {
+                // The last sampled token has not been consumed by the target.
+                committedMTP = prompt.count + max(0, generated - 1)
+            }
+        }
         return EngineCompletion(
             content: assembler.content,
             reasoningContent: reasoning.isEmpty ? nil : reasoning,
@@ -540,7 +602,8 @@ struct LlamaPromptCache {
     /// position `n` on and reports whether the memory could (a recurrent state
     /// cannot roll back); `clear()` empties it.
     mutating func begin(prompt: [Int32], media: [Int: String] = [:],
-                        trim: (Int) -> Bool, clear: () -> Void) -> Int {
+                        trim: (Int) -> Bool, clear: () -> Void,
+                        rewind: (Int) -> Int? = { _ in nil }) -> Int {
         defer { isTrusted = false }
         var common = 0
         if isTrusted {
@@ -556,6 +619,13 @@ struct LlamaPromptCache {
                 tokens.removeLast(tokens.count - common)
                 mediaHashes = mediaHashes.filter { $0.key < common }
                 return common
+            }
+            // Only contiguous, trusted text can own a recurrent checkpoint.
+            // A failed restore may have changed both memories. Clear below.
+            if common > 0, media.isEmpty, mediaHashes.isEmpty,
+               let restored = rewind(common), restored > 0, restored <= common {
+                tokens.removeLast(tokens.count - restored)
+                return restored
             }
         }
         clear()

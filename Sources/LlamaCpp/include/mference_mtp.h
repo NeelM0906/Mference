@@ -56,12 +56,14 @@ void mference_mtp_free(mference_mtp * mtp);
 // The MTP draft context (for an abort callback); owned by `mtp`.
 struct llama_context * mference_mtp_draft_context(mference_mtp * mtp);
 
-// Starts a generation from an empty memory: clears both contexts, evaluates
-// prompt[0 .. n_prompt - 1) on the target and the MTP head in n_batch chunks,
-// and keeps the last prompt token for the first step. Returns 0, or the
-// failing llama_decode status (2: aborted).
+// committed is the previous clean generation's consumed token count, or
+// zero after cancellation, discard or media. Resume only an exact live or
+// checkpointed prefix and evaluate up to (but excluding) the last token.
+// checkpoint_bytes caps the optional recurrent snapshot. cached receives
+// the skipped token count. Returns 0 or the decode status (2: aborted).
 int32_t mference_mtp_begin(mference_mtp * mtp, const llama_token * prompt, int32_t n_prompt,
-                           struct mference_mtp_sampling sampling);
+                           struct mference_mtp_sampling sampling, int32_t committed,
+                           size_t checkpoint_bytes, int32_t * cached);
 
 // One draft and verify step. Writes the tokens accepted by the target's
 // sampler (at least one) to `out`, whose capacity must be at least

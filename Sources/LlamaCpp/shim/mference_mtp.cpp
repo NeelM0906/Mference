@@ -15,6 +15,7 @@
 #include "speculative.h"
 
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -37,7 +38,12 @@ struct mference_mtp {
     llama_tokens prompt_tgt;
     llama_tokens draft;
     common_prompt_checkpoint ckpt;
+    // Independent of the per-step rollback checkpoint. Attention KV stays
+    // in place, only recurrent state and the MTP carry row are copied.
+    common_prompt_checkpoint prefix{};
     int n_past = 0;
+    llama_tokens assistant_header;
+    bool canonical_prefill = false;
 };
 
 extern "C" struct mference_mtp_params mference_mtp_default_params(void) {
@@ -88,6 +94,18 @@ extern "C" mference_mtp * mference_mtp_init(struct llama_model * model,
     }
     auto mtp = std::make_unique<mference_mtp>();
     mtp->model = model;
+    char arch[64] = {};
+    if (llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch)) > 0 &&
+        std::strcmp(arch, "qwen4exp") == 0) {
+        mtp->canonical_prefill = true;
+        // This header is stable in both the generation prompt and replay.
+        constexpr char header[] = "<|im_start|>assistant\n<think>";
+        llama_token ids[16];
+        int n = llama_tokenize(llama_model_get_vocab(model), header, sizeof(header) - 1, ids, 16, false, true);
+        if (n > 0 && n <= 16) {
+            mtp->assistant_header.assign(ids, ids + n);
+        }
+    }
     mtp->ctx_tgt = ctx_tgt;
     mtp->n_batch = params.n_batch;
 
@@ -131,8 +149,77 @@ extern "C" struct llama_context * mference_mtp_draft_context(mference_mtp * mtp)
     return mtp ? mtp->ctx_dft.get() : nullptr;
 }
 
+static bool aligned(const mference_mtp & mtp, int32_t count) {
+    return count > 0 &&
+        llama_memory_seq_pos_max(llama_get_memory(mtp.ctx_tgt), mtp.seq_id) == count - 1 &&
+        llama_memory_seq_pos_max(llama_get_memory(mtp.ctx_dft.get()), mtp.seq_id) == count - 1;
+}
+
+static constexpr auto partial = LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY;
+
+// An optional snapshot must never abort generation if it cannot be saved.
+// Keep at most one, bounded independently of the length of the KV prefix.
+static void save_prefix(mference_mtp & mtp, int32_t count, size_t limit) {
+    auto & p = mtp.prefix;
+    p.clear();
+    if (!limit || !aligned(mtp, count) ||
+        !common_speculative_get_state(mtp.spec.get(), mtp.seq_id, p.data_spec) ||
+        p.data_spec.empty() || p.data_spec.size() > limit) {
+        return;
+    }
+    size_t left = limit - p.data_spec.size();
+    auto save = [&](llama_context * ctx, common_state_data & bytes) {
+        const size_t n = llama_state_seq_get_size_ext(ctx, mtp.seq_id, partial);
+        if (!n || n > left) {
+            return false;
+        }
+        left -= n;
+        bytes.resize(n);
+        return llama_state_seq_get_data_ext(ctx, bytes.data(), n, mtp.seq_id, partial) == n;
+    };
+    if (save(mtp.ctx_tgt, p.data_tgt) && save(mtp.ctx_dft.get(), p.data_dft)) {
+        p.update_pos(count, 0, count - 1);
+    } else {
+        p.clear();
+    }
+}
+
+static int32_t resume_prefix(mference_mtp & mtp, const llama_token * prompt,
+                             int32_t available, int32_t committed, const std::vector<int32_t> & cuts) {
+    if (!mtp.spec || committed <= 0 || !aligned(mtp, mtp.n_past) ||
+        mtp.prompt_tgt.size() != (size_t) mtp.n_past) {
+        return 0;
+    }
+    // Never expose surplus accepted drafts past an early stop or token cap.
+    const int32_t limit = std::min({available, committed, mtp.n_past});
+    int32_t match = 0;
+    while (match < limit && prompt[match] == mtp.prompt_tgt[match]) {
+        ++match;
+    }
+    if (!mtp.canonical_prefill && match == mtp.n_past) {
+        return match; // accept() already selected the correct MTP carry row
+    }
+
+    // Re-rendering a tool call can change its whitespace or thinking tags.
+    // Restore both recurrent states before trimming their attention tails.
+    const auto & p = mtp.prefix;
+    const int32_t cut = (int32_t) p.n_tokens;
+    if (cut <= 0 || cut > match || p.data_spec.empty() ||
+        (mtp.canonical_prefill && !std::binary_search(cuts.begin(), cuts.end(), cut)) ||
+        !p.load_tgt(mtp.ctx_tgt, mtp.seq_id, partial) ||
+        !p.load_dft(mtp.ctx_dft.get(), mtp.seq_id, partial) ||
+        !llama_memory_seq_rm(llama_get_memory(mtp.ctx_tgt), mtp.seq_id, cut, -1) ||
+        !llama_memory_seq_rm(llama_get_memory(mtp.ctx_dft.get()), mtp.seq_id, cut, -1) ||
+        !aligned(mtp, cut)) {
+        return 0;
+    }
+    common_speculative_set_state(mtp.spec.get(), mtp.seq_id, p.data_spec);
+    return cut;
+}
+
 extern "C" int32_t mference_mtp_begin(mference_mtp * mtp, const llama_token * prompt, int32_t n_prompt,
-                                      struct mference_mtp_sampling sampling) {
+                                      struct mference_mtp_sampling sampling, int32_t committed,
+                                      size_t checkpoint_bytes, int32_t * cached) {
     if (mtp == nullptr || prompt == nullptr || n_prompt < 1) {
         return -1;
     }
@@ -147,15 +234,39 @@ extern "C" int32_t mference_mtp_begin(mference_mtp * mtp, const llama_token * pr
     s.penalty_present = sampling.penalty_present;
     s.seed = sampling.seed;
     s.no_perf = true;
-    llama_memory_clear(llama_get_memory(mtp->ctx_tgt), true);
-    llama_memory_clear(llama_get_memory(mtp->ctx_dft.get()), true);
-
-    // Tear the previous generation's speculator down before building the next:
-    // its destructor detaches the draft context from the target's hidden
-    // states, which the new one has just attached.
+    // A recurrent state after one-token generation need not be numerically
+    // identical to batched prefill. Run the same Qwen 4 batches on a cold
+    // replay and a hit. Only resume a snapshot at a shared batch boundary.
+    std::vector<int32_t> cuts;
+    const auto & header = mtp->assistant_header;
+    const int32_t available = n_prompt - 1;
+    if (!header.empty()) {
+        // With reasoning enabled the last <think> is itself the pending
+        // token. Split earlier in every assistant turn in that mode.
+        const int32_t width = (int32_t) header.size();
+        const int32_t pending = width > 1 && prompt[available] == header.back() ? 1 : 0;
+        for (int32_t i = 0; i <= n_prompt - width; ++i) {
+            if (prompt[i] == header.front() && std::equal(header.begin(), header.end(), prompt + i)) {
+                const int32_t end = i + width - pending;
+                if (end <= available) { cuts.push_back(end); }
+            }
+        }
+    }
+    if (cuts.empty() || cuts.back() != available) {
+        cuts.push_back(available);
+    }
+    const int32_t reused = resume_prefix(*mtp, prompt, available, committed, cuts);
+    if (cached) {
+        *cached = reused;
+    }
     mtp->smpl.reset();
-    mtp->spec.reset();
-    mtp->spec.reset(common_speculative_init(mtp->params_spec, 1));
+    if (!reused) {
+        // Also resets pending_h, including after a failed partial restore.
+        mtp->spec.reset();
+        llama_memory_clear(llama_get_memory(mtp->ctx_tgt), true);
+        llama_memory_clear(llama_get_memory(mtp->ctx_dft.get()), true);
+        mtp->spec.reset(common_speculative_init(mtp->params_spec, 1));
+    }
     mtp->smpl.reset(common_sampler_init(mtp->model, s));
     if (!mtp->spec || !mtp->smpl) {
         return -1;
@@ -167,8 +278,9 @@ extern "C" int32_t mference_mtp_begin(mference_mtp * mtp, const llama_token * pr
 
     // Eval the prompt (all but its last token) on the target and feed it to the
     // speculative implementation, in n_batch chunks.
-    for (int32_t start = 0; start < n_prompt - 1; start += mtp->n_batch) {
-        const int32_t end = std::min(n_prompt - 1, start + mtp->n_batch);
+    auto cut = std::upper_bound(cuts.begin(), cuts.end(), reused);
+    for (int32_t start = reused; start < available; ) {
+        const int32_t end = std::min(*cut, start + mtp->n_batch);
         common_batch batch_prompt(mtp->ctx_tgt);
         for (int32_t i = start; i < end; ++i) {
             batch_prompt.add(prompt[i], i, mtp->seq_id, false);
@@ -180,6 +292,12 @@ extern "C" int32_t mference_mtp_begin(mference_mtp * mtp, const llama_token * pr
         if (!common_speculative_process(mtp->spec.get(), batch_prompt)) {
             return -1;
         }
+        if (end == *cut) { ++cut; }
+        start = end;
+    }
+
+    if (reused != n_prompt - 1 || mtp->prefix.n_tokens != reused) {
+        save_prefix(*mtp, n_prompt - 1, checkpoint_bytes);
     }
 
     // note: keep the last token separate!

@@ -90,6 +90,9 @@ public struct LlamaBackend: EngineBackend {
         guard case .gguf(let metadata) = descriptor.format else {
             throw LlamaBackendError.notGGUF(descriptor.id)
         }
+        let checkpointLimit = LlamaRecurrentCheckpoint.limit(for: descriptor, options: options)
+        let slot = checkpointLimit > 0
+            ? LlamaRecurrentCheckpoint.reserve(limit: checkpointLimit, loading: true) : nil
         LlamaRuntime.initialize()
         // MTP (Deep): load the nextn head too, then decode speculatively with
         // llama.cpp's draft-mtp unless draft decoding is off.
@@ -173,7 +176,9 @@ public struct LlamaBackend: EngineBackend {
         return LlamaModel(descriptor: descriptor, handle: handle, context: context,
                           vocabulary: vocabulary, tokenizer: tokenizer, template: template,
                           batchSize: Self.logicalBatch, mtp: mtp, draftLimit: Self.draftLimit,
-                          projector: projector, projectorUsesGPU: modelParams.n_gpu_layers != 0)
+                          cacheMode: options.promptCacheMode, cacheBytes: options.promptCacheBytes,
+                          projector: projector, projectorUsesGPU: modelParams.n_gpu_layers != 0,
+                          checkpoint: slot, checkpointLimit: checkpointLimit)
     }
 }
 
