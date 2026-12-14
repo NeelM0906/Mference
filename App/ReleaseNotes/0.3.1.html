@@ -1,0 +1,9 @@
+<h2>What's new in Mference 0.3.1</h2>
+<ul>
+  <li><b>Chat permissions stay with their chat.</b> An unsent draft can no longer change another chat’s permissions. Increasing the default access for new chats leaves existing chats at their previous level.</li>
+  <li><b>Safer retries.</b> Regenerating an answer keeps completed actions, such as creating a note or scheduling an event. If a change was interrupted and its outcome is unknown, Mference asks you to check before trying again.</li>
+  <li><b>Memory controls.</b> Editing, disabling or deleting a saved fact clears outdated hidden copies and affected summaries. Your original chat messages stay in place.</li>
+  <li><b>Prompt reuse.</b> Quick can reuse the beginning of a longer document. Deep, Bonsai and Qwen 4 can reuse matching text across follow-ups and tool steps while draft decoding stays on. The cache percentage now covers the latest answer, with whole-chat totals in the details.</li>
+  <li><b>Long chats.</b> Mference checks the actual prompt size, leaves room for the reply and keeps the previous summary if a replacement is cut short.</li>
+  <li><b>Model installs.</b> Retry handles interrupted downloads more reliably and checks existing files, including both parts of Qwen 4.</li>
+</ul>
