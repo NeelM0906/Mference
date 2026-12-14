@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mference: personal AI that runs on your Mac</title>
-<meta name="description" content="A private assistant that runs entirely on your Mac. Chat, find files by what is in them, sort your mail and plan your week, on a model that runs on the Mac itself.">
-<meta property="og:title" content="Mference: personal AI, kept personal">
-<meta property="og:description" content="A private assistant that runs entirely on your Mac, on nine local models, from MiniCPM5 1B to Qwen 4. Open source, for Apple Silicon.">
-<meta property="og:image" content="assets/shots/chat.jpg">
+<title>Mference — Private AI for your Mac</title>
+<meta name="description" content="Ask questions about files, draft email and plan your week with private AI on your Mac. Free and open source for Apple silicon. No account required.">
+<meta property="og:title" content="Mference — Private AI for your Mac">
+<meta property="og:description" content="Ask questions about files, draft email and plan your week with private AI on your Mac. Free and open source for Apple silicon. No account required.">
+<meta property="og:image" content="https://neelm0906.github.io/Mference/assets/shots/files.jpg">
 <meta name="theme-color" content="#FBFBFC">
 <link rel="icon" href="assets/icon.png">
 <link rel="preload" href="assets/fonts/Geist-SemiBold.otf" as="font" type="font/otf" crossorigin>
@@ -26,34 +26,40 @@
       <a href="developers.html">Developers</a>
       <a href="https://github.com/NeelM0906/Mference">GitHub</a>
     </div>
-    <a class="btn btn-ink nav-cta" href="developers.html#get-started">Get Mference</a>
+    <a class="btn btn-ink nav-cta" href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg">Download for Mac</a>
   </nav>
 </header>
 
 <main id="main">
 <section class="hero wrap">
-  <p class="pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Runs entirely on your Mac</p>
-  <h1 class="display">Personal AI, kept personal.</h1>
-  <p class="lede">Mference chats, finds your files by what is in them, sorts your mail and plans your week, on a model that runs on the Mac itself. Your chats, notes and files stay on it.</p>
+  <p class="pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>On device · No account needed</p>
+  <h1 class="display">Private AI for your Mac.</h1>
+  <p class="lede">Ask about a file, draft a reply, or find time on your calendar. Mference runs locally, even when you’re offline.</p>
   <div class="cta-row">
-    <a class="btn btn-ink btn-lg" href="developers.html#get-started"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Get it for Mac</a>
-    <a class="btn btn-line btn-lg" href="#tour">Take the tour</a>
+    <a class="btn btn-ink btn-lg" href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Download for Mac</a>
+    <a class="btn btn-line btn-lg" href="assets/film/mference-launch.mp4" data-film><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 2.4a1 1 0 0 1 1.5-.9l9 5.6a1 1 0 0 1 0 1.8l-9 5.6a1 1 0 0 1-1.5-.9Z"/></svg>Watch demo <span>0:52</span></a>
   </div>
-  <p class="small">Apple Silicon · macOS 26 or later · Free and open source</p>
+  <p class="small">Free and open source · Notarized by Apple<br class="phone-break"><span class="divider"> · </span><a href="#compatibility">Apple silicon · macOS 26+ ↓</a></p>
+  <dialog class="film" aria-label="Mference product demonstration">
+    <form method="dialog"><button aria-label="Close demo" autofocus>×</button></form>
+    <video controls playsinline preload="none" aria-label="Mference in use on a Mac"></video>
+  </dialog>
 </section>
 
 <section class="tour wrap" id="tour" data-tour aria-label="Product tour">
   <div class="tabs" role="tablist" aria-label="Screens">
-    <button class="tab" role="tab" id="t-chat" aria-controls="p-chat" data-caption="Chat searches the web through a search engine bundled in the app, which asks public search engines for you, and cites every claim. The model answering is on your Mac."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Chat<span class="bar"></span></button>
+    <button class="tab" role="tab" id="t-chat" aria-controls="p-chat" data-caption="How much did the plumber quote? Mference finds the PDF and breaks down the $395 total by line item."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>Files<span class="bar"></span></button>
+    <button class="tab" role="tab" id="t-mail" aria-controls="p-mail" data-caption="Open an email in Mference and get a draft in your voice. Edit the reply and send it yourself."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>Mail<span class="bar"></span></button>
+    <button class="tab" role="tab" id="t-cal" aria-controls="p-cal" data-caption="Ask whether Saturday evening is free. Mference checks the calendars you’ve connected and shows your week."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>Calendar<span class="bar"></span></button>
     <button class="tab" role="tab" id="t-find" aria-controls="p-find" data-caption="Find searches what is inside your files, photos, videos and voice memos. Press ⌥Space from any app."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Find<span class="bar"></span></button>
-    <button class="tab" role="tab" id="t-mail" aria-controls="p-mail" data-caption="Mail sorts what matters, removes trackers, proposes the calendar change and drafts the reply in your voice. You press Send."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>Mail<span class="bar"></span></button>
-    <button class="tab" role="tab" id="t-cal" aria-controls="p-cal" data-caption="Your calendars and Reminders in one week, with events proposed from your mail."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>Calendar<span class="bar"></span></button>
     <button class="tab" role="tab" id="t-notes" aria-controls="p-notes" data-caption="Record a meeting: speakers are labelled as they talk, and the decisions and action items are waiting when it ends."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></svg>Notes<span class="bar"></span></button>
     <button class="tab" role="tab" id="t-scan" aria-controls="p-scan" data-caption="Scan a receipt. On-device text recognition reads it and the model fills in the fields for you to check."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 12h10"/></svg>Scan<span class="bar"></span></button>
   </div>
   <div class="stage">
     <div class="frame">
-      <div class="panel" role="tabpanel" id="p-chat" aria-labelledby="t-chat"><img src="assets/shots/chat.jpg" alt="Mference answering a question about GTA 6 from the web, with numbered sources, on Qwen 4" width="1600" height="997"></div>
+      <div class="panel" role="tabpanel" id="p-chat" aria-labelledby="t-chat"><img src="assets/shots/files.jpg" alt="Quick reads a plumbing quote from a local file and lists the three charges totaling $395 before tax" width="1600" height="997"></div>
+      <div class="panel" role="tabpanel" id="p-mail" aria-labelledby="t-mail"><img src="assets/shots/mail.jpg" alt="Mail showing an important message and a reply drafted in your voice, not sent until you press Send" width="1600" height="997" loading="lazy"></div>
+      <div class="panel" role="tabpanel" id="p-cal" aria-labelledby="t-cal"><img src="assets/shots/calendar.jpg" alt="Week view answering what Thursday looks like and whether Saturday evening is free" width="1600" height="997" loading="lazy"></div>
       <div class="panel" role="tabpanel" id="p-find" aria-labelledby="t-find" data-play="find">
         <div class="app">
           <div class="app-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="app-title">Find</span><span class="app-badge">Index on this Mac</span></div>
@@ -67,8 +73,6 @@
           </div>
         </div>
       </div>
-      <div class="panel" role="tabpanel" id="p-mail" aria-labelledby="t-mail"><img src="assets/shots/mail.jpg" alt="Mail showing an important message and a reply drafted in your voice, not sent until you press Send" width="1600" height="997" loading="lazy"></div>
-      <div class="panel" role="tabpanel" id="p-cal" aria-labelledby="t-cal"><img src="assets/shots/calendar.jpg" alt="Week view answering what Thursday looks like and whether Saturday evening is free" width="1600" height="997" loading="lazy"></div>
       <div class="panel" role="tabpanel" id="p-notes" aria-labelledby="t-notes" data-play="notes">
         <div class="app">
           <div class="app-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="app-title">Product sync, Tuesday</span><span class="rec"><i></i>Recording</span><span class="app-badge">Speech on this Mac</span></div>
@@ -90,7 +94,22 @@
     </div>
   </div>
   <p class="caption" aria-live="polite"></p>
-  <p class="small renders-note">The screenshots are from the app itself, running with demo data: the mail, calendar and files, and the people in them, are invented, and web answers are live model output, shown as generated. The Find and Notes panels are animated illustrations.</p>
+  <a class="full-shot" target="_blank" rel="noopener">View full screenshot ↗</a>
+  <p class="small renders-note">Screenshots use sample data. Find and Notes are animated examples.</p>
+</section>
+
+<section class="wrap" id="compatibility" data-models>
+  <div class="two" style="align-items:end">
+    <div class="sec-head reveal">
+      <p class="kicker">Models</p>
+      <h2 class="h2">Which models fit your Mac?</h2>
+      <p class="lede">Choose your Mac’s memory for an estimate. You’ll download a model in the app. Quick (2.9 GB) is a good place to start.</p>
+    </div>
+    <div class="reveal memory-choice"><div class="seg" role="group" aria-label="Your Mac’s memory"></div></div>
+  </div>
+  <p class="verdict reveal" aria-live="polite"></p>
+  <div class="model-grid"></div>
+  <p style="margin-top:24px"><a href="models.html" style="font-weight:600">See all supported models →</a></p>
 </section>
 
 <section class="wrap reveal" aria-label="At a glance">
@@ -105,12 +124,12 @@
 <section class="wrap" id="features">
   <div class="sec-head reveal">
     <p class="kicker">One assistant</p>
-    <h2 class="h2">Everything you'd hand to a helper you trust.</h2>
+    <h2 class="h2">More ways to use Mference.</h2>
   </div>
   <div class="bento">
     <article class="card span2 reveal">
       <p class="label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Find</p>
-      <h3 class="h3">Find files by what's in them, not what you named them.</h3>
+      <h3 class="h3">Find a file by what’s inside.</h3>
       <div class="finder" data-finder>
         <label for="findq">Try it: this searches a sample index in your browser</label>
         <input id="findq" type="search" value="lease clause about pets" autocomplete="off">
@@ -158,7 +177,7 @@
   <div class="wrap two">
     <div class="reveal">
       <p class="kicker">Privacy</p>
-      <h2 class="h2" style="margin-top:12px">Private isn't a setting. It's where it runs.</h2>
+      <h2 class="h2" style="margin-top:12px">What stays on your Mac?</h2>
       <p class="lede" style="margin-top:24px;max-width:32em">There is no Mference account and no Mference server. Flip Offline mode and web search and model downloads stop; everything marked Mac only keeps working. Apple Mail and Calendar keep syncing your accounts on their own.</p>
       <p style="margin-top:28px"><a class="link" href="privacy.html">What stays on your Mac →</a></p>
     </div>
@@ -177,20 +196,6 @@
     </div>
   </div>
 </div>
-
-<section class="wrap" data-models>
-  <div class="two" style="align-items:end">
-    <div class="sec-head reveal">
-      <p class="kicker">Models</p>
-      <h2 class="h2">Models on Mference.</h2>
-      <p class="lede">Nine models that run on your Mac, from Quick for everyday chat and mail to Deep for longer reasoning. All nine install from inside the app, which shows how much memory each model needs before you load it.</p>
-    </div>
-    <div class="reveal" style="justify-self:end"><div class="seg" role="group" aria-label="Your Mac's memory"></div></div>
-  </div>
-  <p class="verdict reveal" aria-live="polite"></p>
-  <div class="model-grid"></div>
-  <p style="margin-top:24px"><a href="models.html" style="font-weight:600">See all supported models →</a></p>
-</section>
 
 <section class="wrap" id="dev">
   <div class="two">
@@ -226,7 +231,7 @@ App/Scripts/run.sh</pre>
   <div class="cta reveal">
     <img src="assets/icon.png" alt="" width="72" height="72">
     <h2 class="h2">Bring your AI home.</h2>
-    <p class="lede">Free and open source, for Apple Silicon Macs on macOS 26 or later. Mference is pre-release, signed with a Developer ID and notarized by Apple: download it, or install it with one line in Terminal. It can update itself; you choose how in Settings &gt; Updates.</p>
+    <p class="lede">Open the download and drag Mference to Applications. Choose your first model when you open the app. Requires Apple silicon and macOS 26 or later.</p>
     <div class="cta-row"><a class="btn btn-ink btn-lg" href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg">Download for Mac</a><a class="btn btn-line btn-lg" href="developers.html#get-started">Install in one line</a></div>
   </div>
 </section>

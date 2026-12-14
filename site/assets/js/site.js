@@ -16,6 +16,21 @@
     });
   }
 
+  /* Keep the film link usable even without native dialog support. */
+  var film = $(".film"), watch = $("[data-film]");
+  if (film && film.showModal && watch) {
+    var video = $("video", film);
+    watch.addEventListener("click", function (e) {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      film.showModal();
+      if (!video.src) video.src = watch.href;
+      video.play().catch(function () { /* Native controls remain available. */ });
+    });
+    film.addEventListener("close", function () { video.pause(); });
+    film.addEventListener("click", function (e) { if (e.target === film) film.close(); });
+  }
+
   /* reveal on scroll */
   var rv = $$(".reveal");
   if (rv.length && "IntersectionObserver" in window && !reduce) {
@@ -89,7 +104,8 @@
   /* product tour: tabs that cycle on their own until someone picks one */
   $$("[data-tour]").forEach(function (tour) {
     var tabs = $$('[role="tab"]', tour), panels = $$('[role="tabpanel"]', tour), cap = $(".caption", tour);
-    var cur = 0, timer = null, auto = !reduce, gen = 0, DWELL = 7000;
+    var full = $(".full-shot", tour);
+    var cur = 0, timer = null, auto = !reduce && tabs.length > 1, gen = 0, DWELL = 7000;
     tour.style.setProperty("--dwell", DWELL + "ms");
     function show(i, focus) {
       cur = i; var g = ++gen, alive = function () { return g === gen; };
@@ -99,6 +115,11 @@
       });
       panels.forEach(function (p, n) { p.classList.toggle("on", n === i); p.hidden = false; p.setAttribute("aria-hidden", n === i ? "false" : "true"); });
       if (cap) cap.textContent = tabs[i].getAttribute("data-caption") || "";
+      if (full) {
+        var shot = $("img", panels[i]);
+        if (shot) full.href = shot.src;
+        else full.removeAttribute("href");
+      }
       var kind = panels[i].getAttribute("data-play");
       if (kind === "find") playFind(panels[i], alive);
       if (kind === "notes") playNotes(panels[i], alive);
