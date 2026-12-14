@@ -87,6 +87,23 @@ import Testing
         }
     }
 
+    @Test func answerReserveIsCheckedAfterPreparationBeforeAnyGeneration() async throws {
+        let (service, journal) = Self.service()
+        var options = GenerationOptions()
+        options.reservedAnswerTokens = 4_096
+        var prepared = false
+        do {
+            for try await event in service.generate(model: .quick, turns: [.init(role: .user, content: String(repeating: "x ", count: 3_500))],
+                                                     options: options) {
+                if case .prepared = event { prepared = true }
+            }
+            Issue.record("An oversized request was submitted.")
+        } catch EngineServiceError.requestTooLarge {
+            #expect(prepared)
+            #expect(journal.maxConcurrentGenerations == 0)
+        }
+    }
+
     @Test func streamsContentReasoningAndCompletion() async throws {
         let script = FakeEngineScript(events: [.reasoning("think"), .content("Hello"), .content(" world")])
         let (service, _) = Self.service(scripts: [AppModel.quick.modelID: script])

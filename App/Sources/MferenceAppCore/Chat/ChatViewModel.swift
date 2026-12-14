@@ -177,6 +177,7 @@ public final class ChatViewModel {
     @ObservationIgnored private var lateNotes: [UUID: [String]] = [:]
     /// The mode chosen for a chat not saved yet.
     private var newChatPermissionMode: ToolPermissionMode?
+    private var draftPermissionLimit: ToolPermissionMode?
     /// The chat on screen's thinking choice for models with a thinking
     /// switch: nil is the model's default (`setThinking(_:)`).
     public private(set) var thinking: Bool?
@@ -224,6 +225,7 @@ public final class ChatViewModel {
         visibleStreaming == nil ? nil : answerProgress
     }
     public var draft = ""
+    @ObservationIgnored private var savedDrafts: [UUID: String] = [:]
     /// Files in the composer, waiting to be sent with the next message.
     public private(set) var pendingAttachments: [PendingAttachment] = []
     public private(set) var isGenerating = false
@@ -349,13 +351,42 @@ public final class ChatViewModel {
         model = newChatDefaults?.lastChatModel ?? defaultModel()
         filesEnabled = newChatFilesEnabled
         estimateContext()
+        chatRecords.observeMemory(in: store) { [weak self] in
+            guard let self else { return }
+            self.stop()
+            // Release the backing KV and any model-side snapshots after
+            // the active request drains. The next request rebuilds its prompt.
+            Task { [service = self.service] in try? await service.unload() }
+            self.rememberedCount = self.store.rememberedCount()
+            self.estimateContext()
+        }
         // Settings › Tools changes reach a running answer's next call.
-        self.toolSettings.onChange { [weak self] in self?.applyToolSettingsToRunningAnswer() }
+        self.toolSettings.observeChanges { [weak self] in self?.applyToolSettings($0) }
     }
 
     /// The running answer decides its next call on the chat's current mode
     /// and the current per-tool choices.
-    private func applyToolSettingsToRunningAnswer() {
+    private func applyToolSettings(_ change: ToolSettings.Change) {
+        switch change {
+        case .tool(let name):
+            toolApprovals.invalidate(tool: name)
+        case .mode(let id, let previous):
+            // An unsent message already has a displayed permission. A wider
+            // default must not authorize it before it has a conversation ID.
+            if id == nil, selectedID == nil, newChatPermissionMode == nil,
+               !draft.isEmpty || !pendingAttachments.isEmpty {
+                let old = draftPermissionLimit ?? previous
+                draftPermissionLimit = old.rank < toolSettings.defaultMode.rank ? old : nil
+            }
+            let affected = Set(toolApprovals.grants.keys).union(toolApprovals.pending.compactMap(\.conversation))
+            for chat in affected {
+                guard id.map({ $0 == chat }) ?? !toolSettings.hasOverride(for: chat),
+                      toolSettings.mode(for: chat).rank < previous.rank else { continue }
+                toolApprovals.revokeGrants(in: chat)
+                toolApprovals.cancelAll(in: chat)
+            }
+        }
+        estimateContext()
         guard let id = generatingConversationID, let runningTools else { return }
         runningTools.updatePermissions(mode: toolSettings.mode(for: id), settings: toolSettings.toolSettings)
     }
@@ -412,8 +443,11 @@ public final class ChatViewModel {
     /// search starts off: each chat opts in on its own (L7), so one chat's
     /// opt-in never carries into another, private or not.
     public func newChat(isPrivate: Bool = false) {
+        if let selectedID { savedDrafts[selectedID] = draft.isEmpty ? nil : draft }
+        draft = ""
         selectedID = nil
         newChatPermissionMode = nil
+        draftPermissionLimit = nil
         thinking = nil
         messages = []
         errorMessage = nil
@@ -436,6 +470,12 @@ public final class ChatViewModel {
     public func select(_ id: UUID) {
         guard let conversation = try? store.conversation(id: id) else { return }
         let previous = selectedID
+        if previous != id {
+            if let previous { savedDrafts[previous] = draft.isEmpty ? nil : draft }
+            draft = savedDrafts.removeValue(forKey: id) ?? ""
+        }
+        newChatPermissionMode = nil
+        draftPermissionLimit = nil
         selectedID = id
         errorMessage = nil
         historyTrimmed = false
@@ -483,6 +523,7 @@ public final class ChatViewModel {
             queueConversationID = nil
         }
         if selectedID == id { newChat() }
+        savedDrafts[id] = nil
         reloadConversations()
     }
 
@@ -874,14 +915,24 @@ public final class ChatViewModel {
         guard canSend, !text.isEmpty || !attachments.isEmpty else { return }
         errorMessage = nil
         do {
-            let conversation = try selectedConversation
-                ?? store.createConversation(model: model, webEnabled: webEnabled, isPrivate: isPrivate, now: now())
-            if selectedID != conversation.id {
+            let conversation: Conversation
+            if let selectedID {
+                guard let saved = try store.conversation(id: selectedID) else {
+                    errorMessage = "This chat is no longer available."
+                    return
+                }
+                conversation = saved
+            } else {
+                conversation = try store.createConversation(model: model, webEnabled: webEnabled,
+                                                            isPrivate: isPrivate, now: now())
                 selectedID = conversation.id
-            }
-            if let mode = newChatPermissionMode {
-                toolSettings.setMode(mode, for: conversation.id)
-                newChatPermissionMode = nil
+                if let mode = newChatPermissionMode ?? draftPermissionLimit {
+                    newChatPermissionMode = nil
+                    draftPermissionLimit = nil
+                    toolSettings.setMode(mode, for: conversation.id)
+                } else {
+                    toolSettings.useDefault(for: conversation.id)
+                }
             }
             if let thinking, chatRecords[conversation.id]?.thinking != thinking {
                 chatRecords.update(conversation.id) { $0.setThinking(thinking) }
@@ -1006,11 +1057,16 @@ public final class ChatViewModel {
                                 conversation: conversation, model: conversation.model,
                                 tools: makeTools(for: conversation), maxToolRounds: maxToolRounds,
                                 withoutTools: true, steps: [], citations: [], carrying: nil)
+        if modelNote == Self.summaryWarning { modelNote = nil }
         summarizingNow = true
         summarizingConversationID = conversation.id
         isSummarizing = true
         generationTask = Task {
-            await runner.summarizeNow()
+            let notice = await runner.summarizeNow()
+            if !Task.isCancelled, self.selectedID == conversation.id {
+                self.errorMessage = notice
+                self.canRetryAfterError = false
+            }
             self.summarizingNow = false
             self.summarizingConversationID = nil
             self.isSummarizing = false
@@ -1018,21 +1074,44 @@ public final class ChatViewModel {
         }
     }
 
+    /// Retrying a response cannot authorize another change. A fresh user
+    /// message is required for that. Leave pending writes intact until the
+    /// originating tool reports what happened, including after a stop.
+    private func retryPolicy(_ messages: [StoredMessage]) -> ChatAction.Retry {
+        let policy = ChatAction.retry(in: messages, plugins: plugins)
+        if policy == .unknown {
+            errorMessage = "A previous change has no confirmed result. Check the destination before asking again."
+            canRetryAfterError = false
+        }
+        return policy
+    }
+
     /// Writes the last answer again.
     public func regenerate() {
         guard !isGenerating, !isSummarizing, let conversation = selectedConversation else { return }
         let ordered = conversation.orderedMessages
         guard let lastUser = ordered.last(where: { $0.role == .user }) else { return }
+        let policy = retryPolicy(ordered)
+        guard policy != .unknown else { return }
+        let rewrite = policy == .rewrite
+        // A failed final generation may have no assistant text at all.
+        let final = ordered.last.flatMap {
+            $0.role == .assistant && $0.toolCalls.isEmpty ? $0 : nil
+        }
+        let steps = rewrite ? final?.steps.filter { $0.kind != .elapsed } ?? [] : []
+        let citations = rewrite ? final?.citations ?? [] : []
         errorMessage = nil
         do {
-            try store.deleteMessages(in: conversation, from: lastUser.index + 1)
-            rewindRecord(conversation, from: lastUser.index + 1)
+            if let index = rewrite ? final?.index : lastUser.index + 1 {
+                try store.deleteMessages(in: conversation, from: index)
+                rewindRecord(conversation, from: index)
+            }
         } catch {
             errorMessage = "Mference could not change this chat. \(error.localizedDescription)"
             return
         }
         messages = ChatMessageItem.items(from: conversation.orderedMessages)
-        answer(in: conversation)
+        answer(in: conversation, withoutTools: rewrite, steps: steps, citations: citations)
     }
 
     /// The last answer ended without text ("Answer now").
@@ -1047,6 +1126,8 @@ public final class ChatViewModel {
               let cut = conversation.orderedMessages.last, cut.role == .assistant,
               let finish = cut.finish, finish == .length || finish == .stop
         else { return }
+        let policy = retryPolicy(conversation.orderedMessages)
+        guard policy != .unknown else { return }
         // Tool rounds this answer already used (assistant turns that called
         // tools since the question), so the round limit still holds.
         let question = conversation.orderedMessages.last(where: { $0.role == .user })?.index ?? -1
@@ -1065,7 +1146,7 @@ public final class ChatViewModel {
             return
         }
         messages = ChatMessageItem.items(from: conversation.orderedMessages)
-        answer(in: conversation, carrying: carried)
+        answer(in: conversation, withoutTools: policy == .rewrite, carrying: carried)
     }
 
     /// Stops the answer being written; what was written so far is kept.
@@ -1105,6 +1186,7 @@ public final class ChatViewModel {
         guard canAnswerFromGathered, let conversation = selectedConversation,
               let stopped = conversation.orderedMessages.last, stopped.role == .assistant,
               stopped.finish == .cancelled else { return }
+        guard retryPolicy(conversation.orderedMessages) != .unknown else { return }
         // Its time so far is kept: the new answer's time adds to it.
         let steps = stopped.steps
         let citations = stopped.citations
@@ -1151,6 +1233,7 @@ public final class ChatViewModel {
         let citations = carried?.citations ?? citations
         let model = conversation.model
         answeringModel = model
+        if selectedID == conversation.id, modelNote == Self.summaryWarning { modelNote = nil }
         // Apple's model answers without tools (web needs Quick or Deep).
         let tools = model.isEngineModel ? makeTools(for: conversation) : nil
         runningTools = tools
@@ -1204,7 +1287,7 @@ public final class ChatViewModel {
         }
         for plugin in plugins { _ = try? registry.register(plugin) }
         var request = toolSettings.request(conversation: conversationID, chips: chips, sources: sources)
-        if conversationID == nil, let mode = newChatPermissionMode { request.mode = mode }
+        if conversationID == nil { request.mode = permissionMode }
         return registry.makeAnswer(for: request)
     }
 
@@ -1280,10 +1363,30 @@ public final class ChatViewModel {
     /// its result's mark changes to how it ended, and the stopped answer's
     /// steps show it.
     func toolFinishedLater(_ result: ToolCallResult, conversationID: UUID) {
-        lateNotes[conversationID, default: []].append(ToolPipeline.lateNote(for: result))
         guard let conversation = try? store.conversation(id: conversationID) else { return }
         let ordered = conversation.orderedMessages
-        guard let call = ordered.first(where: { $0.role == .tool && $0.toolCallID == result.call.id }) else { return }
+        guard let call = ordered.last(where: { message in
+            guard message.role == .tool, message.toolCallID == result.call.id,
+                  message.toolName == result.call.name else { return false }
+            if let receipt = result.writeReceiptID {
+                return message.id == receipt && message.finishRawValue == ChatAction.pending.rawValue
+            }
+            return true
+        }) else { return }
+        do {
+            try store.update(conversation) { _ in
+                call.content = result.fullContent
+                call.citations = result.outcome.citations
+                call.finishRawValue = ChatAction.settled.rawValue
+            }
+        } catch {
+            if selectedID == conversationID {
+                errorMessage = "The change finished, but its result could not be saved. Check before asking again."
+                canRetryAfterError = false
+            }
+            return
+        }
+        lateNotes[conversationID, default: []].append(ToolPipeline.lateNote(for: result))
         chatRecords.load(conversation)
         chatRecords.update(conversationID) { $0.markToolResult(ToolResultMark(result), at: call.index) }
         chatRecords.save(conversation, in: store)
@@ -1308,7 +1411,7 @@ public final class ChatViewModel {
     /// starts in the one chosen for it, or the default in Settings › Tools.
     public var permissionMode: ToolPermissionMode {
         if let id = selectedID { return toolSettings.mode(for: id) }
-        return newChatPermissionMode ?? toolSettings.defaultMode
+        return newChatPermissionMode ?? draftPermissionLimit ?? toolSettings.defaultMode
     }
 
     /// Sets the permission mode of the chat on screen. A narrower mode takes
@@ -1320,12 +1423,21 @@ public final class ChatViewModel {
             newChatPermissionMode = mode
             return
         }
-        let before = toolSettings.mode(for: id)
         toolSettings.setMode(mode, for: id)
-        if Self.rank(mode) < Self.rank(before) { toolApprovals.revokeGrants(in: id) }
-        if generatingConversationID == id {
-            runningTools?.updatePermissions(mode: mode, settings: toolSettings.toolSettings)
+    }
+
+    public var hasPermissionOverride: Bool {
+        if let selectedID {
+            return toolSettings.hasOverride(for: selectedID) || permissionMode != toolSettings.defaultMode
         }
+        return newChatPermissionMode != nil || draftPermissionLimit != nil
+    }
+
+    public func resetPermissionMode() {
+        if let selectedID { toolSettings.useDefault(for: selectedID) }
+        newChatPermissionMode = nil
+        draftPermissionLimit = nil
+        estimateContext()
     }
 
     // MARK: Thinking
@@ -1343,14 +1455,6 @@ public final class ChatViewModel {
         guard chatRecords[conversation.id]?.thinking != value else { return }
         chatRecords.update(conversation.id) { $0.setThinking(value) }
         chatRecords.save(conversation, in: store)
-    }
-
-    private static func rank(_ mode: ToolPermissionMode) -> Int {
-        switch mode {
-        case .readOnly: 0
-        case .askFirst: 1
-        case .allowChanges: 2
-        }
     }
 
     func takeLateNotes(conversationID: UUID) -> [String] {
@@ -1385,7 +1489,11 @@ public final class ChatViewModel {
     func answerFailed(_ error: any Error, conversationID: UUID) {
         guard selectedID == conversationID else { return }
         errorMessage = Self.message(for: error)
-        canRetryAfterError = true
+        if case EngineServiceError.requestTooLarge = error {
+            canRetryAfterError = false
+        } else {
+            canRetryAfterError = true
+        }
     }
 
     func answerEnded(toolsEnded: Bool, conversationID: UUID) {
@@ -1407,6 +1515,14 @@ public final class ChatViewModel {
               chatRecords[id]?.stats != stats else { return }
         chatRecords.update(id) { $0.stats = stats }
         chatRecords.save(conversation, in: store)
+    }
+
+    private static let summaryWarning = "The older messages couldn’t be summarized. Try Summarize now."
+
+    func summaryUnavailable(conversationID: UUID) {
+        if selectedID == conversationID, errorMessage == nil {
+            modelNote = Self.summaryWarning
+        }
     }
 
     func summarizingChanged(_ summarizing: Bool, conversationID: UUID) {

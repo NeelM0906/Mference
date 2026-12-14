@@ -121,6 +121,8 @@ public struct RepackNativeInstaller: NativeInstalling {
             checkpoint = try RemoteStreamingRepacker.inspectPersistentInstall(
                 outputDirectory: output,
                 repoID: supported.repoID, requestedRevision: supported.revision ?? "main")
+        } catch RepackError.installStateCorrupt where (try? Self.orphan(at: output)) != nil {
+            throw NativeInstallError.interrupted
         } catch {
             throw NativeInstallError.failed(Self.message(error))
         }
@@ -130,12 +132,48 @@ public struct RepackNativeInstaller: NativeInstalling {
                                   totalBytes: checkpoint.totalSourceBytes)
     }
 
+    /// A crash before the first checkpoint may leave just the staging
+    /// directory. Never displace a complete install or a paired save, even
+    /// if that save belongs to a different revision or failed validation.
+    private static func orphan(at output: String) throws -> String? {
+        guard try Posix.entryKind(output) == .absent else { return nil }
+        let partial = output + ".partial"
+        let checkpoint = output + ".resume.json"
+        switch try (Posix.entryKind(partial), Posix.entryKind(checkpoint)) {
+        case (.directory, .absent): return partial
+        case (.absent, .regular): return checkpoint
+        default: return nil
+        }
+    }
+
+    /// Only an approved fresh install may move staging files. Recheck
+    /// under the same lock the command-line installer uses. The extra
+    /// directory keeps the backup out of top-level model discovery.
+    static func preserveInterruptedSave(at output: String) throws {
+        let lock = try InstallLock.acquire(outputDirectory: output)
+        defer { withExtendedLifetime(lock) {} }
+        let paths = lock.paths
+        guard let orphan = try orphan(at: paths.finalDirectory) else { return }
+        let backup = URL(fileURLWithPath: paths.parentDirectory)
+            .appending(path: "Interrupted install \(UUID().uuidString)", directoryHint: .isDirectory)
+        let files = FileManager.default
+        try files.createDirectory(at: backup, withIntermediateDirectories: false)
+        let original = URL(fileURLWithPath: orphan)
+        try files.moveItem(at: original, to: backup.appending(path: original.lastPathComponent))
+        try Posix.fsyncDirectory(backup.path)
+        try Posix.fsyncDirectory(paths.parentDirectory)
+    }
+
     public func install(_ source: NativeInstallSource, in destination: URL, resume: Bool,
                         progress: @escaping @Sendable (NativeInstallEvent) -> Void) async throws {
         let options = try options(source, in: destination, resume: resume)
         guard await hasNetwork() else { throw NativeInstallError.failed(Self.offlineMessage) }
         do {
+            try Task.checkCancellation()
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            if !resume, hasSavedFiles(source, in: destination) {
+                try Self.preserveInterruptedSave(at: outputDirectory(source, in: destination).path)
+            }
             _ = try await RemoteStreamingRepacker(options: options).run { event in
                 if let mapped = Self.event(event) { progress(mapped) }
             }

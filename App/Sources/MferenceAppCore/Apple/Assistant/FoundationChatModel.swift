@@ -92,7 +92,7 @@ public struct FoundationChatModel: AppleChatModeling {
                 "Apple’s model reads about \(AppleModelLabels.current.contextLabel) tokens at once. Try Quick or Deep.")
         }
         let promptTokens = try await tokens(in: entries(for: plan, includingPrompt: true), model: model)
-        continuation.yield(.prepared(promptTokens: promptTokens))
+        continuation.yield(.prepared(promptTokens: promptTokens, window: model.contextSize))
 
         let session = LanguageModelSession(model: model, tools: [],
                                            transcript: Transcript(entries: entries(for: plan, includingPrompt: false)))

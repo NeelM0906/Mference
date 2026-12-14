@@ -134,7 +134,7 @@ public struct SettingsView: View {
             Button("Delete", role: .destructive) { if let memory { Self.confirmDelete(entry, in: memory) } }
             Button("Keep", role: .cancel) {}
         } message: { _ in
-            Text("Mference forgets it on this Mac. This can't be undone.")
+            Text("This removes the saved memory and clears affected chat summaries. Existing messages stay in your chats. This can't be undone.")
         }
     }
 
@@ -414,7 +414,7 @@ public struct SettingsView: View {
     // MARK: Memory
 
     private var memorySection: some View {
-        section("Memory", "What Mference remembers about you, kept on this Mac. Edit or delete anything.") {
+        section("Memory", "Only enabled memories are added to chat prompts. Editing, disabling or deleting one stops the current answer and clears affected summaries. Chat messages stay in place.") {
             MFCard {
                 if let memory {
                     let all = memory.memories
@@ -423,8 +423,14 @@ public struct SettingsView: View {
                         MFListRow("Nothing remembered yet",
                                   subtitle: "When Mference learns something useful about you, it shows here with where it learned it.")
                     }
+                    if let error = memory.lastError {
+                        MFListRow("Memory unavailable", subtitle: error)
+                    }
                     ForEach(shown) { entry in
                         MFListRow(entry.text, subtitle: entry.source) {
+                            Toggle("Use “\(entry.text)” in chats", isOn: Binding(
+                                get: { entry.isEnabled }, set: { memory.setEnabled(entry.id, $0) }))
+                                .toggleStyle(.mf)
                             Button("Edit") { editing = .existing(entry) }
                                 .buttonStyle(.mfSecondary)
                                 .accessibilityLabel("Edit “\(entry.text)”")

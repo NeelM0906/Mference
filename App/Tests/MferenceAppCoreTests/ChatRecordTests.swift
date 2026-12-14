@@ -94,7 +94,7 @@ import Testing
 
     // MARK: Notes
 
-    @Test func aNewDayAndAMemoryChangeArriveAsNotesNotARewrite() async throws {
+    @Test func aNewDayAddsANoteAndMemoryRebuildsTheSystemTurn() async throws {
         let service = ScriptedEngineService(replies: [.init(content: "Hi."), .init(content: "Noted.")])
         let container = try AppModelContainer.inMemory()
         let memory = MemoryStore(container: container)
@@ -108,19 +108,141 @@ import Testing
 
         let id = try #require(chat.selectedID)
         let record = try #require(chat.chatRecords[id])
-        #expect(record.rewrites.isEmpty)
-        #expect(Self.expectEachRequestExtendsTheLast(service, record) == 1)
+        #expect(record.rewrites == [ChatRecord.memoryChanged])
+        #expect(Self.expectEachRequestExtendsTheLast(service, record) == 0)
         let first = service.requests[0].turns
         let second = service.requests[1].turns
-        // Memory as it was is in the system turn, which does not change.
-        #expect(second[0] == first[0])
         #expect(first[0].content?.contains("- I live in Lisbon.") == true)
         #expect(first[0].content?.contains("vegetarian") == false)
-        // The change and the new day are notes on the new question.
+        #expect(second[0].content?.contains("- I live in Lisbon.") == true)
+        #expect(second[0].content?.contains("- I am vegetarian.") == true)
         let question = try #require(second.last?.content)
-        #expect(question.hasPrefix("Dinner ideas?\n\n"))
-        #expect(question.contains("- I am vegetarian."))
-        #expect(question.hasSuffix(ChatSystemPrompt.dateNote(now: Self.day2)))
+        #expect(question == "Dinner ideas?\n\n" + ChatSystemPrompt.dateNote(now: Self.day2))
+    }
+
+    @Test func editDisableAndDeleteRemoveMemoryFromHiddenHistory() async throws {
+        let service = ScriptedEngineService(replies: [], fallback: .init(content: "Okay."))
+        let container = try AppModelContainer.inMemory()
+        let memory = MemoryStore(container: container)
+        let item = try #require(try memory.add("MEMORY-OLD-919"))
+        let other = try #require(try memory.add("KEEP-225"))
+        let store = ConversationStore(container: container)
+        let chat = ChatViewModel(service: service, store: store)
+        await Self.ask(chat, "Leave my message alone")
+        let id = try #require(chat.selectedID)
+        let conversation = try #require(try store.conversation(id: id))
+        let data = try #require(conversation.recordJSON)
+        #expect(!String(decoding: data, as: UTF8.self).contains("MEMORY-OLD-919"))
+        #expect(service.requests.last?.turns.first?.content?.contains("MEMORY-OLD-919") == true)
+
+        // Force a summary and its log entry to contain the old fact, as an
+        // automatic compaction can. Neither copy may survive an edit.
+        chat.chatRecords.update(id) { $0.summarize("Derived MEMORY-OLD-919", through: 1) }
+        chat.chatRecords.save(conversation, in: store)
+        try memory.edit(item, text: "MEMORY-NEW-817")
+        #expect(chat.chatRecords[id]?.summary == nil)
+        #expect(chat.chatRecords[id]?.lastRequest == nil)
+        #expect(chat.chatRecords[id]?.sections.contains { $0.text.contains("MEMORY-NEW-817") } == true)
+        let afterEdit = try #require(try ModelContext(container).fetch(FetchDescriptor<Conversation>()).first?.recordJSON)
+        #expect(!String(decoding: afterEdit, as: UTF8.self).contains("MEMORY-OLD-919"))
+        await Self.ask(chat, "Show current preferences")
+        let after = try #require(service.requests.last?.turns)
+        #expect(after.first?.content?.contains("MEMORY-NEW-817") == true)
+        #expect(!after.contains { $0.content?.contains("MEMORY-OLD-919") == true })
+
+        try memory.setEnabled(item, false)
+        await Self.ask(chat, "Again")
+        let disabled = try #require(service.requests.last?.turns)
+        #expect(!disabled.contains { $0.content?.contains("MEMORY-NEW-817") == true })
+        #expect(disabled.first?.content?.contains(other.text) == true)
+        try memory.setEnabled(item, true)
+        await Self.ask(chat, "Enabled again")
+        #expect(service.requests.last?.turns.first?.content?.contains(item.text) == true)
+        try memory.delete(item)
+        try memory.deleteAll()
+        let reopened = ChatViewModel(service: service, store: ConversationStore(container: container))
+        reopened.select(id)
+        await Self.ask(reopened, "After reopening")
+        let latest = try #require(service.requests.last?.turns)
+        #expect(!latest.contains { $0.content?.contains("MEMORY-") == true || $0.content?.contains("KEEP-225") == true })
+        #expect(latest.contains { $0.role == .user && $0.content?.hasPrefix("Leave my message alone") == true })
+    }
+
+    @Test func migrationCleansLegacyNotesEventsAndSummariesInUnopenedChats() throws {
+        let container = try AppModelContainer.inMemory()
+        let store = ConversationStore(container: container)
+        let conversation = try store.createConversation(model: .quick)
+        try store.append(to: conversation, role: .user, content: "The user wrote ORIGINAL-911")
+        let old = """
+        {"events":[{"sections":{"_0":[{"kind":"memory","text":"ORIGINAL-911"}]}},
+         {"note":{"_0":"(What the person asks you to remember has changed. It is now: CORRECTION-912)","after":0}},
+         {"summary":{"_0":"Inferred PARAPHRASE-913","through":0}}],
+         "sections":[{"kind":"base","text":"Base"},{"kind":"memory","text":"ORIGINAL-911"},
+         {"kind":"context","text":"Calendar context"}],
+         "notes":{"0":["(What the person asks you to remember has changed. It is now: CORRECTION-912)",
+         "(The person no longer asks you to remember anything about them.)","Keep this tool note"]},
+         "knownMemory":"CORRECTION-912","requestCount":3,"thinking":true,
+         "summary":{"text":"Inferred PARAPHRASE-913","through":0}}
+        """
+        try store.update(conversation) { $0.recordJSON = Data(old.utf8) }
+        let memory = MemoryStore(container: container)
+        try memory.migrateChatRecords()
+        let migrated = try #require(conversation.recordJSON)
+        let text = String(decoding: migrated, as: UTF8.self)
+        #expect(!text.contains("ORIGINAL-911") && !text.contains("CORRECTION-912") && !text.contains("PARAPHRASE-913"))
+        let restored = try #require(ChatRecord.restored(from: migrated, lastIndex: 0))
+        #expect(restored.sections.map(\.text) == ["Base", "Calendar context"])
+        #expect(restored.summary == nil && restored.thinking == true && restored.requestCount == 3)
+        #expect(restored.notes[0] == ["Keep this tool note"])
+        #expect(conversation.orderedMessages.first?.content == "The user wrote ORIGINAL-911")
+        try memory.migrateChatRecords()
+        #expect(conversation.recordJSON == migrated)
+    }
+
+    @Test func forgettingASourceCleansOtherChatsWhenPrivateOrDeleted() throws {
+        for makePrivate in [true, false] {
+            let container = try AppModelContainer.inMemory()
+            let memory = MemoryStore(container: container)
+            let store = ConversationStore(container: container)
+            let source = try store.createConversation(model: .quick)
+            let other = try store.createConversation(model: .quick)
+            try memory.learn("Known via source", from: .chat(id: source.id))
+            var record = ChatRecord()
+            record.prepare(base: "Base", tools: nil, memory: ChatMemoryPrompt.text(facts: store.rememberedFacts()),
+                           context: [], date: "Today", anchor: 0)
+            record.summarize("Derived fact", through: 1)
+            try store.update(other) { $0.recordJSON = record.saved }
+            if makePrivate { try store.update(source) { $0.isPrivate = true } }
+            else { try store.delete(source) }
+            #expect(try memory.items().isEmpty)
+            let data = try #require(other.recordJSON)
+            #expect(!String(decoding: data, as: UTF8.self).contains("Derived fact"))
+        }
+    }
+
+    @Test func deletingMemoryStopsAnInFlightSummary() async throws {
+        let service = ScriptedEngineService(
+            options: [ModelOption(model: .quick, availability: .ready, contextLength: 0)],
+            fallback: .init(content: String(repeating: "e", count: 2_000)),
+            chooser: { turns, _ in
+                ChatBudgetTests.isSummaryRequest(turns)
+                    ? .init(content: ChatBudgetTests.summaryText + " SUMMARY-421", chunk: 0, delay: .seconds(1)) : nil
+            })
+        let (chat, container) = try await ChatBudgetTests.chat(service)
+        let memory = MemoryStore(container: container)
+        let item = try #require(try memory.add("SUMMARY-421"))
+        for number in 1...3 { await Self.ask(chat, "Question \(number)") }
+        let id = try #require(chat.selectedID)
+        let reopened = ChatViewModel(service: service, store: ConversationStore(container: container))
+        reopened.select(id)
+        reopened.summarizeNow()
+        try await ChatPipelineTests.waitUntil { service.requests.contains { ChatBudgetTests.isSummaryRequest($0.turns) } }
+        #expect(service.requests.last?.turns.first?.content?.contains("SUMMARY-421") == true)
+        try memory.delete(item)
+        await reopened.waitUntilIdle()
+        #expect(reopened.chatRecords[id]?.summary == nil)
+        let data = try #require(reopened.selectedConversation?.recordJSON)
+        #expect(!String(decoding: data, as: UTF8.self).contains("SUMMARY-421"))
     }
 
     /// Tools ended: the note stays on the turn it was added to, so the

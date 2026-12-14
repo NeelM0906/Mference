@@ -101,6 +101,8 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.messages.last?.finish == .stop)
         let stored = try Self.storedMessages(container)
         #expect(stored.map(\.role) == [.user, .assistant])
+        try #require(stored.count == 2)
+        #expect(chat.contextUsage?.window == 4_096)
         #expect(stored[1].reasoning == "Let me think.")
         #expect(stored[1].completionTokens == 3)
         #expect(chat.title == "Say hello")

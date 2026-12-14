@@ -125,6 +125,16 @@ public final class ToolApprovals {
         }
     }
 
+    /// A tool setting changed. Old grants and open cards cannot outlive it.
+    func invalidate(tool: String) {
+        for (id, tools) in grants where tools.contains(tool) {
+            grants[id]?.remove(tool)
+        }
+        for request in pending where request.toolName == tool {
+            answer(request.id, with: .cancelled)
+        }
+    }
+
     /// Forgets a chat's grants (the person narrowed its mode, or deleted it).
     public func revokeGrants(in conversation: UUID) {
         grants[conversation] = nil

@@ -67,6 +67,9 @@ public struct SavedNativeInstall: Sendable, Hashable {
 }
 
 public enum NativeInstallError: Error, Sendable, Hashable {
+    /// Only one half of a save exists. An approved fresh install can
+    /// preserve the orphan and start in a clean staging location.
+    case interrupted
     /// The installer stopped; the message is for the person.
     case failed(String)
 }
@@ -287,7 +290,12 @@ public actor NativeInstallManager {
     // MARK: Install
 
     private func run(_ source: NativeInstallSource) async throws -> URL {
-        let saved = try installer.savedInstall(source, in: destination)
+        let saved: SavedNativeInstall?
+        do {
+            saved = try installer.savedInstall(source, in: destination)
+        } catch NativeInstallError.interrupted {
+            saved = nil
+        }
         // A fresh install needs its whole size free; a resumed one has
         // written part of it, and the installer checks the rest itself.
         if saved == nil {
@@ -329,6 +337,8 @@ public actor NativeInstallManager {
     static func message(_ error: Error) -> String {
         switch error {
         case let error as DownloadError: error.userMessage
+        case NativeInstallError.interrupted:
+            "The install was interrupted. Retry will keep the incomplete files in a separate folder and start over."
         case NativeInstallError.failed(let message): message
         default: String(describing: error)
         }

@@ -220,7 +220,9 @@ public final class AppServices {
         let container: ModelContainer
         var storeError: String?
         do {
-            container = try AppModelContainer.make()
+            let persisted = try AppModelContainer.make()
+            try MemoryStore(container: persisted).migrateChatRecords()
+            container = persisted
         } catch {
             storeError = String(describing: error)
             // In-memory creation only fails on a schema bug, which the tests catch.

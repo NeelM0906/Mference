@@ -307,6 +307,23 @@ import Testing
     }
 
     /// Handlers run outside the budget's lock, so one may call back in.
+    @Test func cancellingHandlerReleasesNestedRegistrationOutsideTheLock() {
+        let host = Host(Self.snap(free: 10 * Self.gib))
+        let budget = Self.budget(host)
+        weak var nested: LiveMemoryBudget.PressureRegistration?
+        func register() -> LiveMemoryBudget.PressureRegistration {
+            let inner = budget.onPressure(.residentExperts) { _ in }
+            nested = inner
+            return budget.onPressure(.prefixCache) { _ in withExtendedLifetime(inner) {} }
+        }
+        let outer = register()
+        #expect(nested != nil)
+        outer.cancel()
+        #expect(nested == nil)
+        outer.cancel()
+        budget.deliverPressure(.warning)
+    }
+
     @Test func handlerMayCallBackIntoTheBudget() {
         let host = Host(Self.snap(free: 10 * Self.gib))
         let budget = Self.budget(host)

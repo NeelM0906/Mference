@@ -31,14 +31,16 @@ public struct ContextUsage: Sendable, Hashable {
     public var summary: Int
     /// The messages sent as they are.
     public var conversation: Int
-    /// Counts are estimated, not the engine's.
-    public var isEstimate = true
+    /// Only the total is known exactly after preparation. The component
+    /// breakdown stays approximate because the template is tokenized as a whole.
+    public var measuredPrompt: Int?
+    public var isEstimate: Bool { measuredPrompt == nil }
     /// The stored tool results (message indices) this request sent shorter
     /// than they are: cut to head and tail, or shortened to fit. Their full
     /// text stays in the chat.
     public var shortenedResults: Set<Int> = []
 
-    public var total: Int { instructions + tools + summary + conversation }
+    public var total: Int { measuredPrompt ?? (instructions + tools + summary + conversation) }
 
     /// The share of the window used, 0...1.
     public var share: Double { window > 0 ? min(1, Double(total) / Double(window)) : 0 }

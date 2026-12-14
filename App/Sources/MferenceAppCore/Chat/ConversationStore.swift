@@ -45,13 +45,19 @@ public final class ConversationStore {
     }
 
     public func update(_ conversation: Conversation, _ change: (Conversation) -> Void) throws {
+        let wasPrivate = conversation.isPrivate
         change(conversation)
-        try context.save()
+        if conversation.isPrivate && !wasPrivate {
+            try MemoryStore(context: context).forget(learnedFrom: conversation.id)
+        } else {
+            try context.save()
+        }
     }
 
     public func delete(_ conversation: Conversation) throws {
+        let id = conversation.id
         context.delete(conversation)
-        try context.save()
+        try MemoryStore(context: context).forget(learnedFrom: id)
     }
 
     // MARK: Messages

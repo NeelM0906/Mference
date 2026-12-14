@@ -46,6 +46,12 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
 
     public var permissionMode: ComposerPermissionMode { LiveChatMapping.mode(chat.permissionMode) }
 
+    public var permissionConversation: UUID? { chat.selectedID }
+    public var resetMode: ComposerPermissionMode? {
+        chat.hasPermissionOverride ? LiveChatMapping.mode(chat.toolSettings.defaultMode) : nil
+    }
+    public func resetPermissionMode() { chat.resetPermissionMode() }
+
     public var hasConfirmedAllowChanges: Bool {
         chat.selectedID.map(confirmedAllowChanges.contains) ?? false
     }
@@ -471,6 +477,8 @@ enum LiveChatMapping {
                 snapshot.cache = .init(lastPrompt: last.promptTokens, lastReused: reused,
                                        lastWritten: last.completionTokens,
                                        chatRead: total.promptTokens, chatReused: total.cachedPromptTokens ?? 0)
+                snapshot.cache?.draftDecoding = last.draftDisablesReuse ?? (last.draftTokensProposed != nil)
+                snapshot.cache?.steps = last.requests
             }
         }
         if let context, context.window > 0 {
@@ -478,6 +486,7 @@ enum LiveChatMapping {
                                      tools: context.tools, conversation: context.conversation,
                                      summaries: context.summary, isEstimate: context.isEstimate,
                                      summarizeAt: min(1, Double(context.trigger) / Double(context.window)))
+            snapshot.context?.measuredPrompt = context.measuredPrompt
         }
         return snapshot
     }

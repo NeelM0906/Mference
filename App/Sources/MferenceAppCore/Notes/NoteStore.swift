@@ -122,18 +122,23 @@ public final class NoteStore {
 
     // MARK: Notes
 
-    /// A new empty note, saved at once, in `folder` if given.
+    /// A new note, saved in a single transaction, in `folder` if given.
     @discardableResult
     /// `id` is fixed by the caller when files already use it (a meeting's or
     /// a transcribed file's `Recordings/<id>/`).
-    public func createNote(id: UUID = UUID(), kind: NoteKind = .note, title: String = "", in folder: NoteFolder? = nil,
-                           now: Date = .now) throws -> Note {
+    public func createNote(id: UUID = UUID(), kind: NoteKind = .note, title: String = "",
+                           body: [NoteDocument.Block] = [], in folder: NoteFolder? = nil, now: Date = .now) throws -> Note {
         let note = Note(id: id, title: title, kind: kind, createdAt: now, folder: folder)
-        let document = title.isEmpty ? NoteDocument.empty : NoteDocument.titled(title)
+        let document = title.isEmpty && body.isEmpty ? NoteDocument.empty : NoteDocument.titled(title, body: body)
         note.bodyJSON = try document.encoded()
         note.searchText = NoteSearch.searchText(title: title, document: document, transcript: [])
         context.insert(note)
-        try commit()
+        do {
+            try commit()
+        } catch {
+            context.delete(note)
+            throw error
+        }
         return note
     }
 

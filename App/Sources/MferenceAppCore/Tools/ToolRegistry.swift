@@ -177,13 +177,14 @@ public final class ToolAnswer: Sendable {
     private let closing = Mutex<(closed: Bool, withdrawn: Set<String>)>((false, []))
     /// The mode and per-tool settings calls are decided by; they may narrow
     /// mid-answer. The offered list stays as it was built.
-    private let permissions: Mutex<(mode: ToolPermissionMode, settings: [String: ToolSetting])>
+    private let permissions: Mutex<(mode: ToolPermissionMode, settings: [String: ToolSetting], revision: UInt64)>
+    var permissionRevision: UInt64 { permissions.withLock { $0.revision } }
 
     init(request: ToolRequest, parts: [Part], known: [String: Known]) {
         self.request = request
         self.parts = parts
         self.known = known
-        permissions = Mutex((request.mode, request.settings))
+        permissions = Mutex((request.mode, request.settings, 0))
         // Earlier answers' numbers are kept as they are. Chats from before
         // chat-wide numbering may use one number for two pages: the latest
         // use wins for that page, and no new source takes a used number.
@@ -201,7 +202,11 @@ public final class ToolAnswer: Sendable {
     /// and the list the model sees does not change. `request` keeps the
     /// values the answer started with.
     public func updatePermissions(mode: ToolPermissionMode, settings: [String: ToolSetting]) {
-        permissions.withLock { $0 = (mode, settings) }
+        permissions.withLock {
+            if $0.mode != mode || $0.settings != settings {
+                $0 = (mode, settings, $0.revision &+ 1)
+            }
+        }
     }
 
     /// The decision for a call now, from the current mode and settings.

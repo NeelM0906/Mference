@@ -116,7 +116,7 @@ import Testing
         #expect(MetricsFormat.speedPill(speed, style: .compact) == "41 tok/s")
         #expect(MetricsFormat.speedPill(speed, style: .detailed) == "6 turns · 14 steps · 41 tok/s")
         #expect(MetricsFormat.cachePill(cache, style: .compact) == "93% reused")
-        #expect(MetricsFormat.cachePill(cache, style: .detailed) == "64.1K tokens · 93% reused")
+        #expect(MetricsFormat.cachePill(cache, style: .detailed) == "11.2K tokens · 93% reused")
     }
 
     @Test func contextMarksEstimates() throws {

@@ -147,10 +147,12 @@ import Testing
 
     @Test func createNoteWritesTheNote() async throws {
         let fixture = try fixture()
+        let revision = fixture.notes.revision
         let result = await ToolPipeline().run(call("create_note", Self.note),
                                               in: try answer(fixture, mode: .allowChanges))
         #expect(result.status == .ran)
         let note = try #require(try fixture.notes.notes(in: .all).first)
+        #expect(fixture.notes.revision == revision + 1)
         #expect(note.title == "Groceries")
         #expect(NoteSearch.matches(note.searchText, terms: [NoteSearch.fold("Eggs"), NoteSearch.fold("Milk")]))
     }

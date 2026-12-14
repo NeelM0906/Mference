@@ -59,6 +59,8 @@ public enum ToolCallStatus: String, Sendable, Hashable, Codable {
 /// chat's record and the tool row.
 public struct ToolCallResult: Sendable, Hashable {
     public var call: ToolCall
+    /// The saved result's UUID. Model-generated call IDs can repeat.
+    var writeReceiptID: UUID? = nil
     public var status: ToolCallStatus
     /// `content` is what the model reads (shortened when long).
     public var outcome: ToolOutcome
@@ -118,6 +120,8 @@ extension ToolCallHook {
 /// timeout → shorten the result → record the result. Never throws: every
 /// failure is a result the model can read.
 public struct ToolPipeline: Sendable {
+    var writeReceiptID: UUID? = nil
+    var unresolvedPriorWrite = false
     public var limits: ToolPipelineLimits
     public var approvals: (any ToolApprovalAsking)?
     public var hooks: [any ToolCallHook]
@@ -161,6 +165,7 @@ public struct ToolPipeline: Sendable {
 
         // What cannot run at all is refused first: no question, and no
         // invitation to fix the arguments of a call that would be refused.
+        let revision = answer.permissionRevision
         let granted = await approvals?.approvalGranted(tool: call.name, conversation: answer.request.conversation)
             ?? false
         let decision = answer.decision(for: spec, grantedForChat: granted)
@@ -181,15 +186,25 @@ public struct ToolPipeline: Sendable {
             }
         }
 
-        if case .ask(let mayAllowForChat) = decision {
+        // Hooks and approval previews can suspend. Never start a call on an
+        // obsolete automatic permission or an obsolete chat grant.
+        let changed = Self.failure("\(spec.title) was not run because permissions changed.")
+        guard revision == answer.permissionRevision else { return await done(.refused, changed) }
+        let review: ToolDecision = unresolvedPriorWrite ? .ask(mayAllowForChat: false) : decision
+        if case .ask(let mayAllowForChat) = review {
             guard let approvals else {
                 return await done(.refused, Self.failure(
                     "\(spec.title) needs the person's approval, which cannot be asked here. Answer without it."))
             }
+            var preview = await known.plugin.approvalPresentation(of: call)
+            if unresolvedPriorWrite {
+                preview.summary = "A previous change is unconfirmed. Check before repeating. " + preview.summary
+            }
             let request = ToolApprovalRequest(conversation: answer.request.conversation, toolName: call.name,
                                               pluginID: known.plugin.id, effect: spec.effect,
-                                              presentation: await known.plugin.approvalPresentation(of: call),
+                                              presentation: preview,
                                               mayAllowForChat: mayAllowForChat)
+            guard revision == answer.permissionRevision else { return await done(.refused, changed) }
             record(.permissionAsked(request))
             let reply = await approvals.requestApproval(request)
             // Nobody answered (Stop, the chat closed): not the person's no.
@@ -221,6 +236,8 @@ public struct ToolPipeline: Sendable {
             }
         }
 
+        guard revision == answer.permissionRevision else { return await done(.refused, changed) }
+        if answer.toolsClosed { return await done(.closed, ToolOutcome(content: Self.closedMessage)) }
         // A stopped answer starts nothing new.
         if Task.isCancelled {
             return await done(.cancelled, ToolOutcome(
@@ -237,7 +254,8 @@ public struct ToolPipeline: Sendable {
         // is not cancelled. A stop returns at once and the write goes on.
         let abandons = spec.effect == .reads || spec.effect == .leavesMac
         let (raw, ending, work) = await Self.runCancellable(limits: limits, abandons: abandons) {
-            await session.run(call, context: context)
+            guard revision == answer.permissionRevision else { return changed }
+            return await session.run(call, context: context)
         }
         open.withLock { $0 = false }
         if !abandons {
@@ -275,9 +293,10 @@ public struct ToolPipeline: Sendable {
         let (short, leftOut) = plugin?.mayShortenResults == false ? (full, 0) : Self.shorten(full, limits: limits)
         var shortened = outcome
         shortened.content = short
-        let result = ToolCallResult(call: call, status: status, outcome: shortened, fullContent: full,
+        var result = ToolCallResult(call: call, status: status, outcome: shortened, fullContent: full,
                                     charactersLeftOut: leftOut, pluginID: plugin?.id, effect: spec?.effect,
                                     presentation: presentation)
+        result.writeReceiptID = writeReceiptID
         for hook in hooks { await hook.didRun(result, in: answer) }
         record(late ? .finishedLater(result) : .result(result))
         return result

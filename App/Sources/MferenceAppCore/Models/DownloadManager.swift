@@ -34,6 +34,7 @@ public enum DownloadError: Error, Sendable, Hashable {
     case http(Int)
     case sizeMismatch(expected: UInt64, actual: UInt64)
     case checksumMismatch
+    case existingFile(String)
     case file(String)
     case network(String)
 
@@ -49,6 +50,8 @@ public enum DownloadError: Error, Sendable, Hashable {
         case .http(let code): "The download server answered \(code). Try again later."
         case .sizeMismatch: "The downloaded file has the wrong size. It was removed; try again."
         case .checksumMismatch: "The downloaded file did not match its checksum. It was removed; try again."
+        case .existingFile(let name):
+            "\(name) could not be verified. It was left in place. Move it out of the models folder, then retry."
         case .file(let message): "The file could not be saved: \(message)"
         case .network(let message): "The download stopped: \(message)"
         }
@@ -101,6 +104,7 @@ public actor DownloadManager {
 
     private var states: [AppModel: DownloadState] = [:]
     private var active: [AppModel: Task<URL, Error>] = [:]
+    private var checked: [URL: FileStamp] = [:]
     private var subscribers: [UUID: AsyncStream<[AppModel: DownloadState]>.Continuation] = [:]
 
     /// Bytes read per step when hashing what is already on disk.
@@ -130,10 +134,18 @@ public actor DownloadManager {
 
     /// The state, including a partial file left by an earlier session.
     public func state(of model: AppModel) -> DownloadState {
-        if let state = states[model] { return state }
+        if let state = states[model] {
+            if case .installed = state {} else { return state }
+        }
         guard let source = sources[model] else { return .notStarted }
-        if isComplete(source) {
-            return .installed(finalURL(source))
+        let files = pinnedFiles(source)
+        let existing = files.filter { FileManager.default.fileExists(atPath: $0.destination.path) }
+        for file in existing where (try? file.stamp()) == nil {
+            return .failed(DownloadError.existingFile(file.destination.lastPathComponent).userMessage)
+        }
+        if existing.count == files.count {
+            if isVerified(source) { return .installed(finalURL(source)) }
+            return .failed("The existing files need verification. Choose Retry to check them without replacing them.")
         }
         let partial = partialBytes(source)
         return partial > 0 ? .paused(receivedBytes: partial, totalBytes: source.totalBytes) : .notStarted
@@ -240,7 +252,10 @@ public actor DownloadManager {
             let file = pinnedFile(part)
             try? FileManager.default.removeItem(at: file.partURL)
             try? FileManager.default.removeItem(at: partTagURL(part))
-            if unfinished { try? FileManager.default.removeItem(at: file.destination) }
+            if unfinished, let verified = checked[file.destination], (try? file.stamp()) == verified {
+                try? FileManager.default.removeItem(at: file.destination)
+                checked[file.destination] = nil
+            }
         }
         states[model] = nil
         setState(state(of: model), for: model)
@@ -270,6 +285,7 @@ public actor DownloadManager {
             }
         }
         states[model] = nil
+        if file == finalURL(source) { try? FileManager.default.removeItem(at: Self.receiptURL(source, in: destination)) }
         await onInstalled(model)
         setState(state(of: model), for: model)
     }
@@ -307,11 +323,66 @@ public actor DownloadManager {
                    size: part.sizeBytes, sha256: part.sha256)
     }
 
-    /// The main file and every other part are in place.
-    private func isComplete(_ source: DownloadSource) -> Bool {
-        let manager = FileManager.default
-        return manager.fileExists(atPath: finalURL(source).path)
-            && source.parts.allSatisfy { manager.fileExists(atPath: pinnedFile($0).destination.path) }
+    private static func pinnedFiles(_ source: DownloadSource, in directory: URL) -> [PinnedFile] {
+        [PinnedFile(url: source.url, destination: directory.appending(path: source.localFileName),
+                    size: source.sizeBytes, sha256: source.sha256)]
+            + source.parts.map { part in
+                PinnedFile(url: part.url, destination: directory.appending(path: part.localFileName),
+                           size: part.sizeBytes, sha256: part.sha256)
+            }
+    }
+
+    private func pinnedFiles(_ source: DownloadSource) -> [PinnedFile] {
+        Self.pinnedFiles(source, in: destination)
+    }
+
+    private static func receiptURL(_ source: DownloadSource, in directory: URL) -> URL {
+        directory.appending(path: "." + source.localFileName + ".verified.json")
+    }
+
+    private static func matchesReceipt(_ receipt: URL, stamps: [FileStamp]) -> Bool {
+        guard fileSize(receipt) < 16_384, let data = try? Data(contentsOf: receipt),
+              let recorded = try? JSONDecoder().decode([FileStamp].self, from: data) else { return false }
+        return recorded == stamps
+    }
+
+    /// Discovery checks the GGUF header, which may survive a truncated
+    /// download. Check each managed part as well. Imports and pre-receipt
+    /// installations retain their size check without hashing GB at startup.
+    static func discoveryProblem(_ source: DownloadSource, at url: URL,
+                                 in directory: URL = DownloadSource.defaultDestination) -> String? {
+        let files = pinnedFiles(source, in: directory)
+        guard files.first?.destination.standardizedFileURL == url.standardizedFileURL else { return nil }
+        guard let stamps = try? files.map({ try $0.stamp() }) else {
+            return "The installed files are incomplete. Check them in Settings > Models."
+        }
+        let receipt = receiptURL(source, in: directory)
+        guard FileManager.default.fileExists(atPath: receipt.path),
+              !matchesReceipt(receipt, stamps: stamps) else { return nil }
+        return "The installed files changed. Choose Retry in Settings > Models to verify them."
+    }
+
+    /// Status updates never read gigabytes of model data. An approved retry
+    /// always checks the bytes, regardless of the discovery receipt.
+    private func isVerified(_ source: DownloadSource) -> Bool {
+        let files = pinnedFiles(source)
+        guard let stamps = try? files.map({ try $0.stamp() }) else { return false }
+        if zip(files, stamps).allSatisfy({ checked[$0.0.destination] == $0.1 }) { return true }
+        let receipt = Self.receiptURL(source, in: destination)
+        guard Self.matchesReceipt(receipt, stamps: stamps) else { return false }
+        for (file, stamp) in zip(files, stamps) { checked[file.destination] = stamp }
+        return true
+    }
+
+    private func recordVerified(_ source: DownloadSource) throws {
+        let stamps = try pinnedFiles(source).map { file in
+            let current = try file.stamp()
+            guard checked[file.destination] == current else {
+                throw DownloadError.existingFile(file.destination.lastPathComponent)
+            }
+            return current
+        }
+        try? JSONEncoder().encode(stamps).write(to: Self.receiptURL(source, in: destination), options: .atomic)
     }
 
     /// Bytes of the other parts already on disk, finished or partial.
@@ -349,13 +420,20 @@ public actor DownloadManager {
         let final = finalURL(source)
         let part = partURL(source)
         let manager = FileManager.default
-        if isComplete(source) { return final }
+        let main = pinnedFiles(source)[0]
+        let hasMain = manager.fileExists(atPath: final.path)
+        if hasMain {
+            setState(.verifying, for: source.model)
+            checked[final] = try await main.verifyExisting()
+        }
         if !source.parts.isEmpty {
-            let finished = manager.fileExists(atPath: final.path) ? Self.fileSize(final) : 0
-            let have = min(source.totalBytes, partialBytes(source) + finished)
-            try checkDisk(needed: source.totalBytes - have + Self.diskMarginBytes)
+            let have = hasMain ? source.sizeBytes + partsBytes(source) : partialBytes(source)
+            if have < source.totalBytes { try checkDisk(needed: source.totalBytes - have + Self.diskMarginBytes) }
             try await fetchParts(source)
-            if manager.fileExists(atPath: final.path) { return final }
+        }
+        if hasMain {
+            try recordVerified(source)
+            return final
         }
         do {
             try manager.createDirectory(at: destination, withIntermediateDirectories: true)
@@ -381,7 +459,7 @@ public actor DownloadManager {
             _ = manager.createFile(atPath: part.path, contents: nil)
             existing = 0
         }
-        try checkDisk(needed: source.sizeBytes - existing + Self.diskMarginBytes)
+        if existing < source.sizeBytes { try checkDisk(needed: source.sizeBytes - existing + Self.diskMarginBytes) }
 
         let before = partsBytes(source)
         setState(.downloading(receivedBytes: before + existing, totalBytes: source.totalBytes), for: source.model)
@@ -402,12 +480,18 @@ public actor DownloadManager {
 
         let model = source.model
         let total = source.totalBytes
-        let outcome = try await RangeDownload.run(
-            url: source.url, file: part, offset: existing, hasher: hasher,
-            allowedHosts: allowedHosts, configuration: sessionConfiguration,
-            progress: { received in
-                Task { await self.reportProgress(model: model, received: before + received, total: total) }
-            })
+        let outcome: RangeDownload.Outcome
+        if existing == source.sizeBytes {
+            outcome = RangeDownload.Outcome(length: existing,
+                                            sha256: hasher.finalize().map { String(format: "%02x", $0) }.joined())
+        } else {
+            outcome = try await RangeDownload.run(
+                url: source.url, file: part, offset: existing, hasher: hasher,
+                allowedHosts: allowedHosts, configuration: sessionConfiguration,
+                progress: { received in
+                    Task { await self.reportProgress(model: model, received: before + received, total: total) }
+                })
+        }
 
         setState(.verifying, for: source.model)
         guard outcome.length == source.sizeBytes else {
@@ -424,6 +508,8 @@ public actor DownloadManager {
             throw DownloadError.file(error.localizedDescription)
         }
         try? manager.removeItem(at: partSourceURL(source))
+        checked[final] = try main.stamp()
+        try recordVerified(source)
         return final
     }
 
@@ -443,7 +529,12 @@ public actor DownloadManager {
             let file = pinnedFile(part)
             let base = done
             let manager = FileManager.default
-            if Self.fileSize(file.destination) != part.sizeBytes {
+            if manager.fileExists(atPath: file.destination.path) {
+                setState(.verifying, for: model)
+                checked[file.destination] = try await file.verifyExisting()
+                done += part.sizeBytes
+                continue
+            } else {
                 // Bytes of another pin of this part start over.
                 if manager.fileExists(atPath: file.partURL.path), !partIsOfThisPin(part) {
                     try? manager.removeItem(at: file.partURL)
@@ -460,6 +551,7 @@ public actor DownloadManager {
                                        progress: { received in
                 Task { await self.reportProgress(model: model, received: base + received, total: total) }
             })
+            checked[file.destination] = try file.stamp()
             try? manager.removeItem(at: partTagURL(part))
             done += part.sizeBytes
         }

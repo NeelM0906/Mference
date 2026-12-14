@@ -228,7 +228,7 @@ struct CachePanel: View {
             PanelHeader(systemImage: "cylinder.split.1x2", title: "Prompt cache",
                         detail: "\(MetricsFormat.percent(cache.reusedFraction)) reused")
             PanelDivider()
-            PanelSubhead(title: "Last message")
+            PanelSubhead(title: cache.steps > 1 ? "Latest answer · \(cache.steps) steps" : "Latest answer")
             ReadingList(rows: [
                 ("Prompt", MetricsFormat.count(cache.lastPrompt)),
                 ("Reused from cache", MetricsFormat.count(cache.lastReused)),
@@ -240,7 +240,9 @@ struct CachePanel: View {
                 ("Read", MetricsFormat.compactCount(cache.chatRead)),
                 ("Reused", MetricsFormat.compactCount(cache.chatReused)),
             ])
-            Text("Reused tokens are not read again, so later messages start faster.")
+            Text(cache.draftDecoding && cache.lastReused == 0
+                ? "Draft decoding reads the full prompt each step. Earlier messages still provide context."
+                : "Reuse counts matching prompt tokens across this answer’s steps. Changes to the prompt or unloading the model can require a fresh read.")
                 .font(MFFont.caption)
                 .foregroundStyle(MFColor.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -267,10 +269,10 @@ struct ContextPanel: View {
     /// share the bar, so it never runs past its edge.
     static func barWidths(_ context: ChatMetricsSnapshot.Context, width: Double) -> [Double] {
         let tokens = parts(context).map { max(0, $0.tokens) }
-        let whole = max(context.window, tokens.reduce(0, +))
+        let whole = tokens.reduce(0, +)
         // An unknown window (0) draws no bar, as its percent reads 0.
         guard context.window > 0, whole > 0, width > 0 else { return tokens.map { _ in 0 } }
-        return tokens.map { width * Double($0) / Double(whole) }
+        return tokens.map { width * context.usedFraction * Double($0) / Double(whole) }
     }
 
     var body: some View {
@@ -303,6 +305,10 @@ struct ContextPanel: View {
             .background(MFColor.fillSubtle)
             .clipShape(RoundedRectangle(cornerRadius: HarnessMetrics.contextBarHeight / 2))
             .accessibilityHidden(true)
+            if context.measuredPrompt != nil {
+                Text("Last request · measured prompt size, estimated breakdown")
+                    .font(MFFont.caption).foregroundStyle(MFColor.secondary)
+            }
             Grid(alignment: .leading, horizontalSpacing: MFSpacing.m, verticalSpacing: MFSpacing.s - 1) {
                 ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
                     GridRow {
@@ -312,7 +318,7 @@ struct ContextPanel: View {
                                 .frame(width: HarnessMetrics.swatch, height: HarnessMetrics.swatch)
                             Text(part.title).foregroundStyle(MFColor.secondary)
                         }
-                        Text(MetricsFormat.estimate(MetricsFormat.compactCount(part.tokens), context.isEstimate))
+                        Text(MetricsFormat.estimate(MetricsFormat.compactCount(part.tokens), context.isEstimate || context.measuredPrompt != nil))
                             .foregroundStyle(MFColor.ink)
                             .monospacedDigit()
                             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -323,7 +329,7 @@ struct ContextPanel: View {
             .font(MFFont.preview)
             PanelDivider()
             HStack(spacing: MFSpacing.compact) {
-                Text("Older messages are summarized at \(MetricsFormat.percent(context.summarizeAt)). The full chat stays here.")
+                Text("Mference tries to summarize older messages near \(MetricsFormat.percent(context.summarizeAt)). The full chat stays here.")
                     .font(MFFont.caption)
                     .foregroundStyle(MFColor.tertiary)
                     .fixedSize(horizontal: false, vertical: true)

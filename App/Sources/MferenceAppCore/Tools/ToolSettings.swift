@@ -13,30 +13,51 @@ public final class ToolSettings {
         public static let toolSettings = "toolSettings"
         /// JSON object: chat id → mode.
         public static let chatPermissionModes = "toolPermissionChats"
+        static let startingModes = "toolPermissionStartingModes"
+        static let legacyReadOnly = "toolPermissionLegacyReadOnly"
     }
 
     @ObservationIgnored private let store: any SettingsStore
     /// Told after the default mode or a tool's choice changes, so a running
     /// answer decides its next call on the new values.
-    @ObservationIgnored private var changeHandlers: [@MainActor () -> Void] = []
+    enum Change {
+        case tool(String)
+        case mode(conversation: UUID?, previous: ToolPermissionMode)
+    }
+    @ObservationIgnored private var changeHandlers: [@MainActor (Change) -> Void] = []
 
     /// The mode new chats start in.
     public var defaultMode: ToolPermissionMode {
         didSet {
+            guard oldValue != defaultMode else { return }
+            // Tightening applies immediately to chats without explicit
+            // choices. Widening applies only to new chats, even on relaunch.
+            if defaultMode.rank < oldValue.rank {
+                startingModes = startingModes.mapValues { $0.rank > defaultMode.rank ? defaultMode : $0 }
+                saveStartingModes()
+            }
+            if defaultMode == .readOnly || oldValue == .readOnly {
+                legacyReadOnly = true
+                store.set(true, forKey: Key.legacyReadOnly)
+            }
             store.set(defaultMode.rawValue, forKey: Key.defaultPermissionMode)
-            changed()
+            changed(.mode(conversation: nil, previous: oldValue))
         }
     }
 
     /// The person's per-tool choices; a tool missing here uses its default.
     public private(set) var toolSettings: [String: ToolSetting]
     private var chatModes: [UUID: ToolPermissionMode]
+    private var startingModes: [UUID: ToolPermissionMode]
+    private var legacyReadOnly: Bool
 
     public init(store: any SettingsStore) {
         self.store = store
         defaultMode = (store.object(forKey: Key.defaultPermissionMode) as? String)
             .flatMap(ToolPermissionMode.init(rawValue:)) ?? .default
         toolSettings = Self.decode([String: ToolSetting].self, store.object(forKey: Key.toolSettings)) ?? [:]
+        legacyReadOnly = store.object(forKey: Key.legacyReadOnly) as? Bool == true
+        startingModes = Self.decode([UUID: ToolPermissionMode].self, store.object(forKey: Key.startingModes)) ?? [:]
         let modes = Self.decode([String: ToolPermissionMode].self, store.object(forKey: Key.chatPermissionModes)) ?? [:]
         chatModes = Dictionary(modes.compactMap { key, mode in UUID(uuidString: key).map { ($0, mode) } },
                                uniquingKeysWith: { first, _ in first })
@@ -44,35 +65,64 @@ public final class ToolSettings {
 
     /// Sets a tool's choice; nil goes back to the tool's default.
     public func setSetting(_ setting: ToolSetting?, for tool: String) {
+        guard toolSettings[tool] != setting else { return }
         toolSettings[tool] = setting
         store.set(Self.encode(toolSettings), forKey: Key.toolSettings)
-        changed()
+        changed(.tool(tool))
     }
 
     /// Calls `handler` after every change to the default mode or a tool's
     /// choice (Settings › Tools).
     public func onChange(_ handler: @escaping @MainActor () -> Void) {
+        observeChanges { _ in handler() }
+    }
+
+    func observeChanges(_ handler: @escaping @MainActor (Change) -> Void) {
         changeHandlers.append(handler)
     }
 
-    private func changed() {
-        for handler in changeHandlers { handler() }
+    private func changed(_ change: Change) {
+        for handler in changeHandlers { handler(change) }
     }
 
-    /// A chat's mode: its own, or the default for new chats.
+    /// Unpinned chats from older versions never receive automatic changes
+    /// through a global default. Preserve all explicit user choices.
     public func mode(for conversation: UUID) -> ToolPermissionMode {
-        chatModes[conversation] ?? defaultMode
+        if let mode = chatModes[conversation] { return mode }
+        let baseline = startingModes[conversation] ?? (legacyReadOnly ? .readOnly : .askFirst)
+        return baseline.rank < defaultMode.rank ? baseline : defaultMode
+    }
+
+    /// Starts a chat at the current default, or explicitly resets one to it.
+    func useDefault(for conversation: UUID) {
+        let previous = mode(for: conversation)
+        startingModes[conversation] = defaultMode
+        saveStartingModes()
+        if chatModes.removeValue(forKey: conversation) != nil { saveChatModes() }
+        changed(.mode(conversation: conversation, previous: previous))
+    }
+
+    private func saveStartingModes() {
+        store.set(Self.encode(startingModes), forKey: Key.startingModes)
     }
 
     public func setMode(_ mode: ToolPermissionMode, for conversation: UUID) {
+        let previous = self.mode(for: conversation)
         chatModes[conversation] = mode
         saveChatModes()
+        changed(.mode(conversation: conversation, previous: previous))
+    }
+
+    public func hasOverride(for conversation: UUID) -> Bool {
+        chatModes[conversation] != nil
     }
 
     /// A deleted chat's mode.
     public func forgetChat(_ conversation: UUID) {
-        guard chatModes.removeValue(forKey: conversation) != nil else { return }
-        saveChatModes()
+        let previous = mode(for: conversation)
+        if startingModes.removeValue(forKey: conversation) != nil { saveStartingModes() }
+        if chatModes.removeValue(forKey: conversation) != nil { saveChatModes() }
+        changed(.mode(conversation: conversation, previous: previous))
     }
 
     /// What one answer in `conversation` asks the registry for.
@@ -173,7 +223,8 @@ public final class ToolSettingsModel {
         } else {
             switch ToolPermissionPolicy.rule(for: spec.effect, in: settings.defaultMode) {
             case .runs: shown = .allow
-            case .asks, .never: shown = .ask
+            case .asks: shown = .ask
+            case .never: shown = .off
             }
         }
         var detail = spec.effect.label

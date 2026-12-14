@@ -222,6 +222,82 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         #expect(installed.models == [.quick])
     }
 
+    @Test func aTruncatedFinalFileIsPreservedAndNeverReportedInstalled() async throws {
+        let body = fakeModelBytes(512)
+        let server = try await LoopbackHTTPServer(routes: ["/q": .init(body: body)])
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let src = source(url: server.url("/q"), body: body)
+        let final = destination.appending(path: src.localFileName)
+        try body.prefix(100).write(to: final)
+        #expect(DownloadManager.discoveryProblem(src, at: final, in: destination) != nil)
+        let installed = InstalledLog()
+        let downloads = manager([src], destination: destination, installed: installed)
+        let reason = DownloadError.existingFile(src.localFileName)
+        #expect(await downloads.state(of: .quick) == .failed(reason.userMessage))
+        await #expect(throws: reason) { try await downloads.download(DownloadApproval(confirming: src)) }
+        #expect(try Data(contentsOf: final) == body.prefix(100))
+        #expect(installed.models.isEmpty)
+        #expect(server.requests.isEmpty)
+    }
+
+    @Test func aCompletePartialFileIsVerifiedWithoutAnUnsatisfiableRangeRequest() async throws {
+        let body = fakeModelBytes(512)
+        let server = try await LoopbackHTTPServer(routes: ["/q": .init(body: body)])
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let src = source(url: server.url("/q"), body: body)
+        try body.write(to: destination.appending(path: "quick.gguf.part"))
+        try Data(src.sha256.utf8).write(to: destination.appending(path: "quick.gguf.part.sha256"))
+        let downloads = manager([src], destination: destination, available: 0)
+        let url = try await downloads.download(DownloadApproval(confirming: src))
+        #expect(try Data(contentsOf: url) == body)
+        #expect(server.requests.isEmpty)
+        let relaunched = manager([src], destination: destination)
+        #expect(await relaunched.state(of: .quick) == .installed(url))
+        #expect(DownloadManager.discoveryProblem(src, at: url, in: destination) == nil)
+        try fakeModelBytes(512, seed: 99).write(to: url, options: .atomic)
+        #expect(DownloadManager.discoveryProblem(src, at: url, in: destination) != nil)
+        if case .installed = await relaunched.state(of: .quick) {
+            Issue.record("A file replacement must invalidate the cached verification")
+        }
+        await #expect(throws: DownloadError.existingFile(src.localFileName)) {
+            try await relaunched.download(DownloadApproval(confirming: src))
+        }
+    }
+
+    @Test func anExistingSecondShardNeedsTheCorrectDigestEvenIfTheMainFileIsMissing() async throws {
+        let main = fakeModelBytes(300, seed: 3)
+        let table = fakeModelBytes(200, seed: 5)
+        let wrong = fakeModelBytes(200, seed: 6)
+        let server = try await LoopbackHTTPServer(routes: ["/main": .init(body: main), "/table": .init(body: table)])
+        let src = Self.splitSource(main: main, table: table, server: server)
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let first = destination.appending(path: src.localFileName)
+        let second = destination.appending(path: src.parts[0].localFileName)
+        try wrong.write(to: second)
+        for hasMain in [false, true] {
+            if hasMain { try main.write(to: first) }
+            let installed = InstalledLog()
+            let downloads = manager([src], destination: destination, installed: installed)
+            if case .installed = await downloads.state(of: .qwen4) {
+                Issue.record("The secondary shard has the wrong contents")
+            }
+            await #expect(throws: DownloadError.existingFile(second.lastPathComponent)) {
+                try await downloads.download(DownloadApproval(confirming: src))
+            }
+            #expect(installed.models.isEmpty)
+            #expect(try Data(contentsOf: second) == wrong)
+            #expect(FileManager.default.fileExists(atPath: first.path) == hasMain)
+        }
+        try table.write(to: second)
+        let retry = manager([src], destination: destination, available: 0)
+        #expect(try await retry.download(DownloadApproval(confirming: src)) == first)
+        #expect(await retry.state(of: .qwen4) == .installed(first))
+        #expect(server.requests.isEmpty)
+    }
+
     @Test func pauseKeepsBytesAndResumeAsksForTheRest() async throws {
         let body = fakeModelBytes(400_000)
         let hold = FakeEngineLatch()

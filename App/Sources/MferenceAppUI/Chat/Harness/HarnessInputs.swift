@@ -33,8 +33,8 @@ public enum ComposerPermissionMode: String, Sendable, Hashable, CaseIterable, Id
     public var summary: String {
         switch self {
         case .readOnly: "Tools can look, never change or send"
-        case .askFirst: "Asks before each change"
-        case .allowChanges: "Changes on this Mac run; sending still asks"
+        case .askFirst: "Asks before changes unless a tool is allowed"
+        case .allowChanges: "Changes can run automatically. Sending and deleting always ask."
         }
     }
 
@@ -52,16 +52,25 @@ public enum ComposerPermissionMode: String, Sendable, Hashable, CaseIterable, Id
     /// The confirmation shown the first time Allow changes is picked in a chat.
     public static let confirmationTitle = "Allow changes in this chat?"
     public static let confirmationMessage =
-        "Mference will add events, reminders, notes and mail drafts without asking. Sending and deleting still ask every time."
+        "Mference can make changes without asking unless a tool is set to Ask or Off. Sending and deleting still ask every time."
 }
 
 /// The permission seat's state for one chat.
 public protocol PermissionSeatModel: AnyObject, Observable {
     var permissionMode: ComposerPermissionMode { get }
+    var permissionConversation: UUID? { get }
+    var resetMode: ComposerPermissionMode? { get }
+    func resetPermissionMode()
     /// Whether this chat has already confirmed Allow changes once.
     var hasConfirmedAllowChanges: Bool { get }
     /// Sets the mode. The seat confirms Allow changes before calling this.
     func setPermissionMode(_ mode: ComposerPermissionMode)
+}
+
+extension PermissionSeatModel {
+    public var permissionConversation: UUID? { nil }
+    public var resetMode: ComposerPermissionMode? { nil }
+    public func resetPermissionMode() {}
 }
 
 /// What picking a mode in the seat does: set it at once, or confirm first.
@@ -353,10 +362,13 @@ public struct ChatMetricsSnapshot: Sendable, Hashable {
 
         public var lastReadNew: Int { max(0, lastPrompt - lastReused) }
 
-        /// The share of the whole chat's prompt tokens reused, 0...1.
+        /// Totals include all model requests for the latest answer.
         public var reusedFraction: Double {
-            chatRead > 0 ? min(1, Double(chatReused) / Double(chatRead)) : 0
+            lastPrompt > 0 ? min(1, Double(lastReused) / Double(lastPrompt)) : 0
         }
+
+        public var draftDecoding = false
+        public var steps = 1
     }
 
     public struct Context: Sendable, Hashable {
@@ -381,7 +393,8 @@ public struct ChatMetricsSnapshot: Sendable, Hashable {
             self.summarizeAt = summarizeAt
         }
 
-        public var used: Int { instructions + tools + conversation + summaries }
+        public var measuredPrompt: Int?
+        public var used: Int { measuredPrompt ?? (instructions + tools + conversation + summaries) }
 
         public var usedFraction: Double {
             window > 0 ? min(1, max(0, Double(used) / Double(window))) : 0
@@ -473,9 +486,10 @@ public enum MetricsFormat {
 
     /// The cache pill: "93% reused", or "64.1K tokens · 93% reused".
     public static func cachePill(_ cache: ChatMetricsSnapshot.Cache, style: MetricsRowStyle) -> String {
+        if cache.draftDecoding, cache.lastReused == 0 { return "Draft decoding" }
         let reused = "\(percent(cache.reusedFraction)) reused"
         guard style == .detailed else { return reused }
-        return "\(compactCount(cache.chatRead)) tokens · \(reused)"
+        return "\(compactCount(cache.lastPrompt)) tokens · \(reused)"
     }
 
     /// The context panel's header figure: "~11.1K / 32K".

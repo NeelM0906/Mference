@@ -15,6 +15,8 @@ public enum ToolEffect: String, Sendable, Hashable, Codable, CaseIterable {
     /// Deletes something. Always asks, like `sends`.
     case deletes
 
+    var isWrite: Bool { self == .changes || self == .sends || self == .deletes }
+
     /// The label Settings › Tools shows beside the tool.
     public var label: String {
         switch self {

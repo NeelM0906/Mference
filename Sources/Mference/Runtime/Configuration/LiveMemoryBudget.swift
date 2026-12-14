@@ -380,9 +380,17 @@ public final class LiveMemoryBudget: @unchecked Sendable {
     }
 
     fileprivate func unregister(_ registration: PressureRegistration) {
+        // Destroying a handler can release another registration, which
+        // calls unregister again. Keep its captures alive until we unlock.
+        let owner = registration.owner
         lock.lock()
-        defer { lock.unlock() }
-        handlers[registration.owner]?.removeAll { $0.id == registration.id }
+        guard let index = handlers[owner]?.firstIndex(where: { $0.id == registration.id }) else {
+            lock.unlock()
+            return
+        }
+        let removed = handlers[owner]?.remove(at: index)
+        lock.unlock()
+        withExtendedLifetime(removed) {}
     }
 
     /// Records `level` and calls handlers in `pressureOrder`, synchronously on

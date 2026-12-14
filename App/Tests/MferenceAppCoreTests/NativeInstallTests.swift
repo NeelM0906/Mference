@@ -379,6 +379,61 @@ final class InstallStates {
         #expect(!FileManager.default.fileExists(atPath: partial.path))
     }
 
+    @Test func retryAfterInterruptionPreservesFilesAndHonorsTheInstallerLock() async throws {
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let source = try #require(NativeInstallSource.product[.minicpm5_1b])
+        let output = destination.appending(path: source.directoryName).path
+        let partial = URL(fileURLWithPath: output + ".partial")
+        let files = FileManager.default
+        try files.createDirectory(at: partial, withIntermediateDirectories: true)
+        let sentinel = partial.appending(path: "keep")
+        try Data([1, 2, 3]).write(to: sentinel)
+
+        let installer = RepackNativeInstaller(hasNetwork: { false })
+        #expect(throws: NativeInstallError.interrupted) {
+            try installer.savedInstall(source, in: destination)
+        }
+        // The approved retry reaches fresh-install policy. An offline Mac
+        // never moves the staging folder or contacts the network.
+        let manager = NativeInstallManager(destination: destination, sources: [source.model: source],
+                                           installer: installer, availableBytes: { _ in UInt64.max })
+        await #expect(throws: NativeInstallError.failed(RepackNativeInstaller.offlineMessage)) {
+            try await manager.install(NativeInstallApproval(confirming: source))
+        }
+        do {
+            let lock = try InstallLock.acquire(outputDirectory: output)
+            defer { withExtendedLifetime(lock) {} }
+            #expect(throws: RepackError.self) { try RepackNativeInstaller.preserveInterruptedSave(at: output) }
+            #expect(try Data(contentsOf: sentinel) == Data([1, 2, 3]))
+        }
+        try RepackNativeInstaller.preserveInterruptedSave(at: output)
+        #expect(try installer.savedInstall(source, in: destination) == nil)
+        let backups = try files.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("Interrupted install ") }
+        let backup = try #require(backups.first)
+        #expect(try Data(contentsOf: backup.appending(path: partial.lastPathComponent).appending(path: "keep"))
+            == Data([1, 2, 3]))
+    }
+
+    @Test func recoveryNeverMovesAPairedSaveOrAnExistingInstall() throws {
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let source = try #require(NativeInstallSource.product[.minicpm5_1b])
+        let output = destination.appending(path: source.directoryName).path
+        let files = FileManager.default
+        let checkpoint = URL(fileURLWithPath: output + ".resume.json")
+        try Data("invalid".utf8).write(to: checkpoint)
+        try files.createDirectory(atPath: output + ".partial", withIntermediateDirectories: true)
+        try RepackNativeInstaller.preserveInterruptedSave(at: output)
+        #expect(files.fileExists(atPath: output + ".partial"))
+        #expect(try Data(contentsOf: checkpoint) == Data("invalid".utf8))
+        try files.moveItem(atPath: output + ".partial", toPath: output)
+        try RepackNativeInstaller.preserveInterruptedSave(at: output)
+        #expect(files.fileExists(atPath: output))
+        #expect(try Data(contentsOf: checkpoint) == Data("invalid".utf8))
+    }
+
     /// With no network an install that is about to start fails at once with
     /// a plain message, as a GGUF download does, instead of waiting at 0 B;
     /// nothing is written. Once running, the installer's session keeps

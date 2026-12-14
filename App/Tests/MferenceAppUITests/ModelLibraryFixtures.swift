@@ -83,6 +83,10 @@ final class FixtureModelLibrary: ModelLibraryModel {
 
 @Observable
 final class FixtureMemory: MemoryListModel {
+    var lastError: String?
+    func setEnabled(_ id: UUID, _ enabled: Bool) {
+        if let index = memories.firstIndex(where: { $0.id == id }) { memories[index].isEnabled = enabled }
+    }
     var memories: [MemoryEntry] = [
         MemoryEntry(id: UUID(), text: "Prefers short, friendly replies at work", source: "Learned from 14 sent emails"),
         MemoryEntry(id: UUID(), text: "Dentist is Northside Dental", source: "From Mail, Sep 14"),

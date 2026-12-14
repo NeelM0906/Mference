@@ -24,6 +24,7 @@ public struct AnswerStats: Sendable, Hashable, Codable {
     /// nil for the others.
     public var draftTokensProposed: Int?
     public var draftTokensAccepted: Int?
+    public var draftDisablesReuse: Bool?
     /// From the answer's start to its first streamed token (thinking, text
     /// or a tool call), as the person waits for it: a summary written first
     /// is part of the wait.
@@ -65,6 +66,7 @@ public struct AnswerStats: Sendable, Hashable, Codable {
         decodeSeconds = Self.sum(decodeSeconds, summary.decodeSeconds)
         cachedPromptTokens = Self.sum(cachedPromptTokens, summary.cachedPromptTokens)
         reasoningTokens = Self.sum(reasoningTokens, summary.reasoningTokens)
+        draftDisablesReuse = summary.draftDisablesReuse
         draftTokensProposed = Self.sum(draftTokensProposed, summary.draftTokensProposed)
         draftTokensAccepted = Self.sum(draftTokensAccepted, summary.draftTokensAccepted)
         modelTime += elapsed

@@ -282,6 +282,10 @@ import Testing
         let stored = try ChatViewModelTests.storedMessages(container)
         let pending = try #require(stored.last { $0.role == .tool })
         #expect(pending.content.contains("was still running when the answer stopped"))
+        #expect(pending.finishRawValue == ChatAction.pending.rawValue)
+        chat.regenerate()
+        #expect(chat.errorMessage?.contains("no confirmed result") == true)
+        #expect(!chat.isGenerating)
         #expect(log.titles.isEmpty)
 
         release.open()
@@ -289,6 +293,9 @@ import Testing
         // The stopped answer's steps show what it did.
         try await Self.waitUntil { chat.messages.last?.steps.contains { $0.query == "Groceries" } == true }
 
+        let settled = try #require(try ChatViewModelTests.storedMessages(container).first { $0.id == pending.id })
+        #expect(settled.finishRawValue == ChatAction.settled.rawValue)
+        #expect(settled.content == "Saved the note Groceries.")
         await Self.ask(chat, "Did it work?")
         let request = try #require(service.requests.last)
         let told = request.turns.compactMap(\.content).joined(separator: "\n")

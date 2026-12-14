@@ -629,8 +629,7 @@ public struct NoteChangePlugin: ToolPlugin {
         }
         let error = await MainActor.run { () -> String? in
             do {
-                let note = try notes.createNote(title: title)
-                try notes.save(.titled(title, body: body), to: note)
+                try notes.createNote(title: title, body: body)
                 return nil
             } catch {
                 return error.localizedDescription

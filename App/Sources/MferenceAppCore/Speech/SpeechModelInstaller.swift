@@ -223,7 +223,7 @@ public actor SpeechModelInstaller {
                 let key = file.installPath
                 do {
                     try await DownloadManager.fetchPinned(pinned, allowedHosts: allowedHosts,
-                                                          configuration: configuration) { bytes in
+                                                          configuration: configuration, repairManagedFile: true) { bytes in
                         meter.update(key, bytes: bytes)
                     }
                 } catch is CancellationError {

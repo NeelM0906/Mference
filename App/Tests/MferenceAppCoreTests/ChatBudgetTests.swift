@@ -87,6 +87,92 @@ import Testing
         #expect(ContextBudget.tokens(characters: 3_500) == 1_000)
     }
 
+    @Test func immediateStopDoesNotSubmitTheCancelledPrompt() async throws {
+        let service = Self.service(context: 8_192)
+        let (chat, _) = try await Self.chat(service)
+        chat.draft = "Never submit"
+        chat.send()
+        chat.stop()
+        await chat.waitUntilIdle()
+        #expect(service.requests.isEmpty)
+        #expect(chat.errorMessage == nil)
+    }
+
+    @Test func preparedPromptCountOverridesEstimatesAndIncludesReasoning() async throws {
+        let service = Self.service(context: 8_192, replies: [.init(content: "Done", promptTokens: 3_141)])
+        let (chat, _) = try await Self.chat(service)
+        await Self.ask(chat, "こんにちは")
+        let usage = try #require(chat.contextUsage)
+        #expect(usage.total == 3_141)
+        #expect(!usage.isEstimate)
+        #expect(usage.share == 3_141.0 / 8_192.0)
+        #expect(service.requests.first?.options.reservedAnswerTokens == 2_048)
+        let turn = ChatTurn(role: .assistant, content: "abc", reasoning: "defg")
+        #expect(ContextBudget.characters([turn]) == 7)
+    }
+
+    @Test func manualSummaryExcludesTheRetainedExchangeAndTracksCorrections() async throws {
+        let service = Self.service(context: 8_192, replies: [.init(content: "Recorded"),
+            .init(content: "Updated"), .init(content: "Keep this answer verbatim")])
+        let (chat, _) = try await Self.chat(service)
+        await Self.ask(chat, "Use Tuesday")
+        await Self.ask(chat, "Correction, use Friday")
+        await Self.ask(chat, "Newest question")
+        chat.summarizeNow()
+        await chat.waitUntilIdle()
+        let request = try #require(service.requests.last?.turns)
+        let through = try #require(try Self.record(chat).summary?.through)
+        #expect(request.count == through + 3)
+        #expect(request.last?.content?.contains("later corrections") == true)
+        #expect(!request.contains { $0.content == "Newest question" || $0.content == "Keep this answer verbatim" })
+        await Self.ask(chat, "Follow-up")
+        let kept = try #require(service.requests.last?.turns)
+        #expect(kept.contains { $0.content == "Newest question" })
+        #expect(kept.contains { $0.content == "Keep this answer verbatim" })
+        #expect(kept.contains { $0.content == "Correction, use Friday" }
+                || request.contains { $0.content == "Correction, use Friday" })
+    }
+
+    @Test func failedOrIneligibleSummaryKeepsTheOriginalAndOffersNoAnswerRetry() async throws {
+        let service = ScriptedEngineService(fallback: .init(content: "Unstructured response"))
+        let (chat, _) = try ChatViewModelTests.viewModel(service)
+        await Self.ask(chat, "One")
+        chat.summarizeNow()
+        await chat.waitUntilIdle()
+        #expect(chat.errorMessage?.contains("no older messages") == true)
+        #expect(service.requests.count == 1)
+        await Self.ask(chat, "Two")
+        let before = chat.messages.map(\.content)
+        chat.summarizeNow()
+        await chat.waitUntilIdle()
+        #expect(chat.errorMessage == ChatRunner.summaryFailure)
+        #expect(!chat.canRetryAfterError)
+        #expect(try Self.record(chat).summary == nil)
+        #expect(chat.messages.map(\.content) == before)
+        #expect(!ChatRunner.validSummary("## Requests\n- abbreviated"))
+        #expect(ChatRunner.validSummary(Self.summaryText))
+        #expect(!ChatRunner.validSummary(Self.summaryText.replacingOccurrences(of: "earlier questions", with: "none")))
+    }
+
+    @Test func aTruncatedReplacementDoesNotOverwriteTheLastGoodSummary() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "First"), .init(content: "Second"), .init(content: Self.summaryText),
+            .init(content: "Third"), .init(content: Self.summaryText, finish: .length)
+        ])
+        let (chat, _) = try ChatViewModelTests.viewModel(service)
+        await Self.ask(chat, "One")
+        await Self.ask(chat, "Two")
+        chat.summarizeNow()
+        await chat.waitUntilIdle()
+        let good = try #require(try Self.record(chat).summary)
+        await Self.ask(chat, "Three")
+        chat.summarizeNow()
+        await chat.waitUntilIdle()
+        #expect(chat.errorMessage == ChatRunner.summaryFailure)
+        #expect(try Self.record(chat).summary == good)
+        #expect(chat.messages.last?.content == "Third")
+    }
+
     // MARK: Summaries
 
     @Test func aLongChatIsSummarizedAndKeepsItsNewestMessages() async throws {
@@ -100,11 +186,12 @@ import Testing
         let summary = try #require(record.summary)
         #expect(summary.text == Self.summaryText)
         #expect(record.events.contains { if case .summary = $0 { true } else { false } })
-        // The summary request repeats the request before it and adds the instruction.
+        // The summary receives only the messages it will replace.
         let index = try #require(service.requests.firstIndex { Self.isSummaryRequest($0.turns) })
         let asked = service.requests[index]
         #expect(asked.options.tools == service.requests[index - 1].options.tools)
-        #expect(ChatRecord.extends(asked.turns, service.requests[index - 1].turns))
+        #expect(!asked.turns.contains { $0.content?.hasPrefix("Question 6") == true })
+        #expect(asked.turns.count == summary.through + 3)
         // Later requests show the summary in place of older messages; the
         // newest stay word for word (at least the previous answer).
         let after = service.requests[index + 1].turns
@@ -187,13 +274,16 @@ import Testing
         #expect(chat.messages.last?.content == "Third.")
         let record = try Self.record(chat)
         let summary = try #require(record.summary)
-        // Summarized as far as it goes: all but the newest question.
+        // Keep both answers intact, one in the summary input and one in the retry.
         let question = try #require(chat.messages.last { $0.role == .user })
         #expect(question.content == "Question 3")
-        #expect(summary.through == 3)
+        #expect(summary.through == 1)
+        let attempt = try #require(service.requests.last { Self.isSummaryRequest($0.turns) })
+        #expect(attempt.turns[2].content == answer)
         let last = try #require(service.requests.last)
-        #expect(last.turns.count == 3)
-        #expect(last.turns[2].content?.hasPrefix("Question 3") == true)
+        try #require(last.turns.count == 5)
+        #expect(last.turns[3].content == answer)
+        #expect(last.turns[4].content?.hasPrefix("Question 3") == true)
     }
 
     /// The summary at the trigger is refused, then the step's own request:
@@ -329,6 +419,19 @@ import Testing
         #expect(last.turns[1].content == ChatRequestBuilder.summaryHeading + "\n\n" + summary.text)
     }
 
+    @Test func legacySummaryWithUnreliableBoundaryIsRebuiltFromHistory() throws {
+        var record = ChatRecord()
+        record.summarize("Old answer from the retained tail", through: 1)
+        let data = try #require(record.saved)
+        var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json["summary"] = ["text": "Old answer from the retained tail", "through": 1]
+        let legacy = try JSONSerialization.data(withJSONObject: json)
+        let migrated = try #require(try ChatRecord.migrated(legacy, currentMemory: nil))
+        let reopened = try #require(ChatRecord.restored(from: migrated, lastIndex: 3))
+        #expect(reopened.summary == nil)
+        #expect(!String(decoding: migrated, as: UTF8.self).contains("Old answer"))
+    }
+
     @Test func aSavedRecordReadsBackAndDropsWhatIsPastTheChat() throws {
         var record = ChatRecord()
         record.prepare(base: "Base", tools: "Tools", memory: "Likes tea", context: [], date: "(Today.)", anchor: 0)
@@ -337,7 +440,8 @@ import Testing
         let data = try #require(record.saved)
 
         let kept = try #require(ChatRecord.restored(from: data, lastIndex: 6))
-        #expect(kept.sections == record.sections && kept.summary == record.summary)
+        #expect(kept.sections == record.sections.filter { $0.kind != .memory })
+        #expect(kept.summary == record.summary)
         #expect(kept.notes == record.notes)
         #expect(kept.rewrites == [ChatRecord.restored])
         let cut = try #require(ChatRecord.restored(from: data, lastIndex: 1))
@@ -640,6 +744,7 @@ import Testing
         chat.send()
         chat.draft = "Kept"
         chat.send()
+        try await ChatPipelineTests.waitUntil { !service.requests.isEmpty }
         chat.stop()
         await chat.waitUntilIdle()
         #expect(chat.queuedMessages.map(\.text) == ["Kept"])
@@ -672,6 +777,7 @@ import Testing
         chat.send()
         chat.draft = "Two"
         chat.send()
+        try await ChatPipelineTests.waitUntil { !service.requests.isEmpty }
         chat.stop()
         await chat.waitUntilIdle()
 
@@ -698,6 +804,7 @@ import Testing
         let chatA = try #require(chat.selectedID)
         chat.draft = "Left in A"
         chat.send()
+        try await ChatPipelineTests.waitUntil { !service.requests.isEmpty }
         chat.stop()
         await chat.waitUntilIdle()
         #expect(chat.queuedMessages.map(\.text) == ["Left in A"])
@@ -737,6 +844,7 @@ import Testing
         let chatA = try #require(chat.selectedID)
         chat.draft = "Left in A"
         chat.send()
+        try await ChatPipelineTests.waitUntil { !service.requests.isEmpty }
         chat.stop()
         await chat.waitUntilIdle()
 

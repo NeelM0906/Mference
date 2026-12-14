@@ -43,6 +43,7 @@ struct PermissionSeatMenu: View {
     let onClose: () -> Void
     @State private var highlight: Int
     @State private var confirming: ComposerPermissionMode?
+    @State private var resetting = false
     @FocusState private var focused: Bool
 
     init(model: any PermissionSeatModel, confirming: ComposerPermissionMode? = nil,
@@ -72,6 +73,7 @@ struct PermissionSeatMenu: View {
         .focusEffectDisabled()
         .focused($focused)
         .onAppear { focused = true }
+        .onChange(of: model.permissionConversation) { onClose() }
         .onKeyPress(.upArrow) {
             guard confirming == nil else { return .ignored }
             highlight = max(0, highlight - 1)
@@ -106,6 +108,21 @@ struct PermissionSeatMenu: View {
                 .frame(height: ChatMetrics.hairlineWidth)
                 .padding(.horizontal, MFSpacing.xs)
                 .padding(.vertical, MFSpacing.snug)
+            if let mode = model.resetMode {
+                Button("Reset to default (\(mode.title))") {
+                    resetting = true
+                    if mode.needsConfirmation && mode != model.permissionMode {
+                        confirming = mode
+                    } else {
+                        apply(mode)
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(MFFont.caption.weight(.medium))
+                .foregroundStyle(MFColor.accent)
+                .padding(.horizontal, MFSpacing.compact)
+                .padding(.bottom, MFSpacing.snug)
+            }
             if let onToolSettings {
                 Button("Tool settings…") {
                     onClose()
@@ -185,6 +202,7 @@ struct PermissionSeatMenu: View {
     }
 
     private func pick(_ mode: ComposerPermissionMode) {
+        resetting = false
         switch PermissionSeatPick.resolve(mode, current: model.permissionMode,
                                           confirmedBefore: model.hasConfirmedAllowChanges) {
         case .nothing: onClose()
@@ -194,7 +212,11 @@ struct PermissionSeatMenu: View {
     }
 
     private func apply(_ mode: ComposerPermissionMode) {
-        model.setPermissionMode(mode)
+        if resetting {
+            if model.resetMode == mode { model.resetPermissionMode() }
+        } else {
+            model.setPermissionMode(mode)
+        }
         confirming = nil
         onClose()
     }

@@ -154,6 +154,15 @@ public final class HarnessPreviewTools: ToolSettingsPage {
             if let t = plugins[p].tools.firstIndex(where: { $0.id == toolID }),
                plugins[p].tools[t].allowedAccess.contains(access) {
                 plugins[p].tools[t].access = access
+                plugins[p].tools[t].followsMode = false
+            }
+        }
+    }
+
+    public func resetAccess(for toolID: String) {
+        for p in plugins.indices {
+            if let t = plugins[p].tools.firstIndex(where: { $0.id == toolID }) {
+                plugins[p].tools[t].followsMode = true
             }
         }
     }

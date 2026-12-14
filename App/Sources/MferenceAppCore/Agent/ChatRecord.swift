@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// How the call of a stored tool result ended, for its row: a change shows
@@ -25,11 +26,11 @@ public enum ToolResultMark: String, Sendable, Hashable, Codable {
     }
 }
 
-/// What one chat's model was shown, as an append-only list of events (spec
-/// 3.1). The person's messages, the answers, the tool calls and the tool
+/// What one chat's model was shown, excluding superseded memory.
+/// The person's messages, the answers, the tool calls and the tool
 /// results are the chat's stored messages; the record holds the rest: the
-/// system turn's sections, the notes added to a turn (the date, a memory
-/// change, tools ending), and every rewrite of what earlier requests held.
+/// system turn's sections, notes added to a turn (the date, tools ending),
+/// and rewrites of what earlier requests held.
 /// `ChatRequestBuilder` renders a request from the two, the same way each
 /// time, so each request extends the one before unless a rewrite is logged.
 ///
@@ -46,8 +47,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
             case base
             /// The tools' instructions.
             case tools
-            /// What the person asked Mference to remember, when the chat
-            /// started (later changes arrive as notes).
+            /// Current enabled memories, rebuilt from Settings before answering.
             case memory
             /// Hidden context stored with the chat (Calendar's week).
             case context
@@ -77,9 +77,8 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         case rewind(from: Int)
         /// A request was sent: its number in this chat.
         case request(Int)
-        /// A request beside the chat's own (a summary): its number. It
-        /// repeats the last request and adds an instruction, which the next
-        /// request leaves out.
+        /// A summary request and its number. It renders the selected
+        /// history prefix with a separate instruction.
         case aside(Int)
         /// The stored messages up to index `through` are replaced, in later
         /// requests, by `text`, a summary of them (they stay in the chat).
@@ -91,6 +90,8 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         public var text: String
         /// The index of the last stored message it covers.
         public var through: Int
+        /// Legacy summaries could include later messages past "through".
+        fileprivate var prefixOnly: Bool?
     }
 
     public private(set) var events: [Event] = []
@@ -99,9 +100,10 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     public private(set) var sections: [Section] = []
     /// Notes by the index of the stored message they follow, in order.
     public private(set) var notes: [Int: [String]] = [:]
-    /// The memory text the model knows (in the memory section or the last
-    /// memory note); nil when nothing is remembered.
-    private(set) var knownMemory: String?
+    /// A summary can depend on the system prompt. Check its provenance
+    /// without keeping another copy of the person's facts in every chat.
+    private var memoryDigest: Data?
+    private var needsRecordMigration = false
     /// The date the model was last told.
     private(set) var knownDate: String?
     /// The last request sent, and why the next one may not extend it.
@@ -133,7 +135,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     // MARK: Saving
 
     private enum CodingKeys: String, CodingKey {
-        case events, sections, notes, knownMemory, knownDate, requestCount, summary, reminders, toolResults, thinking,
+        case events, sections, notes, knownMemory, memoryDigest, knownDate, requestCount, summary, reminders, toolResults, thinking,
              stats
     }
 
@@ -144,7 +146,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         events = try container.decode([Event].self, forKey: .events)
         sections = try container.decode([Section].self, forKey: .sections)
         notes = try container.decode([Int: [String]].self, forKey: .notes)
-        knownMemory = try container.decodeIfPresent(String.self, forKey: .knownMemory)
+        memoryDigest = try container.decodeIfPresent(Data.self, forKey: .memoryDigest)
         knownDate = try container.decodeIfPresent(String.self, forKey: .knownDate)
         requestCount = try container.decode(Int.self, forKey: .requestCount)
         summary = try container.decodeIfPresent(Summary.self, forKey: .summary)
@@ -153,14 +155,42 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         thinking = try container.decodeIfPresent(Bool.self, forKey: .thinking)
         // Saved numbers that no longer read are dropped, not the record.
         stats = try? container.decodeIfPresent(ChatStats.self, forKey: .stats)
+        // Older records copied the initial list into section snapshots and
+        // appended corrections as notes. Even a compacted note survives in
+        // the event log. Drop summaries too, as they may paraphrase a fact.
+        if container.contains(.knownMemory) || sections.contains(where: { $0.kind == .memory })
+            || notes.values.contains(where: { $0.contains(where: Self.isMemoryNote) })
+            || events.contains(where: Self.containsMemory) {
+            needsRecordMigration = true
+            notes = notes.compactMapValues { values in
+                let kept = values.filter { !Self.isMemoryNote($0) }
+                return kept.isEmpty ? nil : kept
+            }
+            events = events.compactMap { event in
+                switch event {
+                case .sections(let snapshot): .sections(snapshot.filter { $0.kind != .memory })
+                case .note(let text, _) where Self.isMemoryNote(text): nil
+                default: event
+                }
+            }
+            discardMemory()
+        } else if let current = summary, current.prefixOnly != true {
+            // Rebuild from the transcript on demand. The old summary could
+            // otherwise reintroduce an answer after it has been regenerated.
+            needsRecordMigration = true
+            summary = nil
+            knownDate = nil
+            events.removeAll { if case .summary = $0 { true } else { false } }
+            events.append(.rewrite(reason: "Rebuilding the summary from its original messages."))
+        }
     }
 
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(events, forKey: .events)
-        try container.encode(sections, forKey: .sections)
+        try container.encode(sections.filter { $0.kind != .memory }, forKey: .sections)
         try container.encode(notes, forKey: .notes)
-        try container.encodeIfPresent(knownMemory, forKey: .knownMemory)
+        try container.encodeIfPresent(memoryDigest, forKey: .memoryDigest)
         try container.encodeIfPresent(knownDate, forKey: .knownDate)
         try container.encode(requestCount, forKey: .requestCount)
         try container.encodeIfPresent(summary, forKey: .summary)
@@ -193,41 +223,90 @@ public struct ChatRecord: Sendable, Hashable, Codable {
 
     // MARK: Changes
 
-    /// Before an answer: the system turn's sections, the date and the
-    /// memory as they are now, the newest stored message being the person's
-    /// question (`anchor`). The first time the sections are taken as they
-    /// are and the date becomes a note; later, a change of model, tools or
-    /// stored context takes them again (a rewrite), and a new day or a
-    /// memory change becomes a note on the question.
-    /// `restoring`: the chat already has answers, from before this run of
-    /// the app; what the model was shown then is not known, so this is a
-    /// rewrite.
+    static let memoryChanged = "Remembered facts changed."
+
+    private static func isMemoryNote(_ text: String) -> Bool {
+        text.hasPrefix("(What the person asks you to remember has changed. It is now:")
+            || text == "(The person no longer asks you to remember anything about them.)"
+    }
+
+    private static func containsMemory(_ event: Event) -> Bool {
+        switch event {
+        case .sections(let snapshot): snapshot.contains { $0.kind == .memory }
+        case .note(let text, _): isMemoryNote(text)
+        default: false
+        }
+    }
+
+    private static func digest(_ memory: String?) -> Data? {
+        memory.map { Data(SHA256.hash(data: Data($0.utf8))) }
+    }
+
+    private mutating func discardMemory() {
+        sections.removeAll { $0.kind == .memory }
+        memoryDigest = nil
+        lastRequest = nil
+        pendingReason = nil
+        summary = nil
+        events.removeAll { if case .summary = $0 { true } else { false } }
+        // A summary may have replaced the date note on a covered turn.
+        knownDate = nil
+        events.append(.rewrite(reason: Self.memoryChanged))
+    }
+
+    /// Called before a changed memory is committed to the store. Never
+    /// rewrite a stored user message, assistant response or tool result.
+    static func migrated(_ data: Data, currentMemory: String?) throws -> Data? {
+        // An unreadable hidden record cannot be certified free of stale
+        // copies. The chat can be rebuilt from its stored messages.
+        guard var record = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
+        if let digest = record.memoryDigest, digest != Self.digest(currentMemory) {
+            record.discardMemory()
+        } else if !record.needsRecordMigration {
+            return data
+        }
+        return try JSONEncoder().encode(record)
+    }
+
+    /// Rebuild the current section before any request, including a manual
+    /// summary. A memory change deliberately breaks the old prompt prefix.
+    mutating func refreshMemory(_ memory: String?) {
+        guard !sections.isEmpty else { return }
+        let digest = Self.digest(memory)
+        if memoryDigest != digest {
+            if memoryDigest != nil {
+                discardMemory()
+            } else {
+                lastRequest = nil
+                pendingReason = nil
+                events.append(.rewrite(reason: Self.memoryChanged))
+            }
+            memoryDigest = digest
+        }
+        sections.removeAll { $0.kind == .memory }
+        if let memory {
+            let position = sections.firstIndex { $0.kind == .context } ?? sections.endIndex
+            sections.insert(Section(kind: .memory, text: memory), at: position)
+        }
+    }
+
     mutating func prepare(base: String, tools: String?, memory: String?, context: [String],
                           date: String, anchor: Int?, restoring: Bool = false) {
         var fresh = [Section(kind: .base, text: base)]
         if let tools { fresh.append(Section(kind: .tools, text: tools)) }
+        fresh += context.map { Section(kind: .context, text: $0) }
         if sections.isEmpty {
-            if let memory { fresh.append(Section(kind: .memory, text: memory)) }
-            fresh += context.map { Section(kind: .context, text: $0) }
-            sections = fresh
-            knownMemory = memory
+            memoryDigest = Self.digest(memory)
             if restoring { events.append(.rewrite(reason: Self.restored)) }
             events.append(.sections(fresh))
-        } else {
-            let kept = sections.filter { $0.kind == .memory || $0.kind == .context }
-            let current = sections.filter { $0.kind == .base || $0.kind == .tools }
-            if current != fresh || kept.filter({ $0.kind == .context }).map(\.text) != context {
-                let reason = current.first { $0.kind == .base } != fresh.first
-                    ? "The model changed." : "Tools were turned on or off."
-                sections = fresh + kept.filter { $0.kind == .memory } + context.map { Section(kind: .context, text: $0) }
-                events.append(.rewrite(reason: reason))
-                events.append(.sections(sections))
-            }
-            if memory != knownMemory, let anchor {
-                add(Self.memoryNote(memory), after: anchor)
-                knownMemory = memory
-            }
+        } else if sections.filter({ $0.kind != .memory }) != fresh {
+            let reason = sections.first { $0.kind == .base } != fresh.first
+                ? "The model changed." : "Tools were turned on or off."
+            events.append(.rewrite(reason: reason))
+            events.append(.sections(fresh))
         }
+        sections = fresh
+        refreshMemory(memory)
         if date != knownDate, let anchor {
             add(date, after: anchor)
             knownDate = date
@@ -295,7 +374,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     /// Later requests show `text` in place of the stored messages up to
     /// index `through`; notes on those messages go with them.
     mutating func summarize(_ text: String, through: Int) {
-        summary = Summary(text: text, through: through)
+        summary = Summary(text: text, through: through, prefixOnly: true)
         notes = notes.filter { $0.key > through }
         events.append(.summary(text, through: through))
     }
@@ -346,11 +425,6 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         return false
     }
 
-    static func memoryNote(_ memory: String?) -> String {
-        guard let memory else { return "(The person no longer asks you to remember anything about them.)" }
-        return "(What the person asks you to remember has changed. It is now:\n" + memory + ")"
-    }
-
     // MARK: Prefix extension
 
     /// `next` repeats `previous` and only adds to it: the same tools, the
@@ -378,6 +452,32 @@ public final class ChatRecordBook {
 
     public init() {}
 
+    private var memoryObserver: (any NSObjectProtocol)?
+
+    isolated deinit {
+        if let memoryObserver { NotificationCenter.default.removeObserver(memoryObserver) }
+    }
+
+    /// Synchronous with the main-actor write. A pending request must stop
+    /// before it can issue another tool round using its old prompt.
+    func observeMemory(in store: ConversationStore, onChange: @escaping @MainActor () -> Void) {
+        if let memoryObserver { NotificationCenter.default.removeObserver(memoryObserver) }
+        let containerID = ObjectIdentifier(store.container)
+        memoryObserver = NotificationCenter.default.addObserver(
+            forName: MemoryStore.didChange, object: nil, queue: nil
+        ) { [weak self, weak store] notification in
+            guard notification.object as? ObjectIdentifier == containerID else { return }
+            MainActor.assumeIsolated {
+                guard let self, let store else { return }
+                let memory = ChatMemoryPrompt.text(facts: store.rememberedFacts())
+                for id in Array(self.records.keys) {
+                    self.records[id]?.refreshMemory(memory)
+                }
+                onChange()
+            }
+        }
+    }
+
     public subscript(id: UUID) -> ChatRecord? { records[id] }
 
     func update(_ id: UUID, _ change: (inout ChatRecord) -> Void) {
@@ -394,6 +494,24 @@ public final class ChatRecordBook {
         if let record = ChatRecord.restored(from: conversation.recordJSON, lastIndex: lastIndex) {
             records[id] = record
         }
+    }
+
+    /// Publish a new boundary only after the replacement has been saved.
+    /// Keep both the last good summary and all original messages on failure.
+    func commitSummary(_ text: String, through: Int, for conversation: Conversation,
+                       in store: ConversationStore) throws {
+        guard var next = records[conversation.id], !conversation.isDeleted,
+              conversation.modelContext != nil else { throw ConversationStoreError.conversationDeleted }
+        next.summarize(text, through: through)
+        let data = try JSONEncoder().encode(next)
+        let previous = conversation.recordJSON
+        do {
+            try store.update(conversation) { $0.recordJSON = data }
+        } catch {
+            conversation.recordJSON = previous
+            throw error
+        }
+        records[conversation.id] = next
     }
 
     /// Saves the chat's record with it.

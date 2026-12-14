@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 /// Multi-file pinned packages (Notes spec 7): the speech models are folders
@@ -23,6 +24,45 @@ extension DownloadManager {
         }
 
         public var partURL: URL { destination.appendingPathExtension("part") }
+
+        /// Bind a successful hash to the actual file and pin. A replacement,
+        /// truncation or in-place write invalidates the status cache.
+        func stamp() throws -> FileStamp {
+            var info = stat()
+            guard lstat(destination.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_size == size else {
+                throw DownloadError.existingFile(destination.lastPathComponent)
+            }
+            return FileStamp(pin: sha256, device: info.st_dev, inode: info.st_ino,
+                             seconds: info.st_ctimespec.tv_sec, nanos: info.st_ctimespec.tv_nsec)
+        }
+
+        func verifyExisting() async throws -> FileStamp {
+            let before = try stamp()
+            let hashing = Task.detached {
+                var hasher = SHA256()
+                try DownloadManager.hash(file: destination, length: size, into: &hasher)
+                return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+            }
+            let digest = try await withTaskCancellationHandler {
+                try await hashing.value
+            } onCancel: {
+                hashing.cancel()
+            }
+            try Task.checkCancellation()
+            guard digest == sha256, try stamp() == before else {
+                throw DownloadError.existingFile(destination.lastPathComponent)
+            }
+            return before
+        }
+    }
+
+    struct FileStamp: Codable, Equatable, Sendable {
+        let pin: String
+        let device: dev_t
+        let inode: ino_t
+        let seconds: Int
+        let nanos: Int
     }
 
     /// Downloads `file` (continuing its `.part` file), checks size and
@@ -32,11 +72,23 @@ extension DownloadManager {
     /// resume. `progress` reports the bytes of this file on disk.
     public static func fetchPinned(_ file: PinnedFile, allowedHosts: [String],
                                    configuration: URLSessionConfiguration = .ephemeral,
+                                   repairManagedFile: Bool = false,
                                    progress: @escaping @Sendable (UInt64) -> Void) async throws {
         let manager = FileManager.default
+        var replacing = false
         if manager.fileExists(atPath: file.destination.path) {
-            if fileSize(file.destination) == file.size { return }
-            try? manager.removeItem(at: file.destination)
+            do {
+                _ = try await file.verifyExisting()
+                return
+            } catch DownloadError.existingFile where repairManagedFile {
+                // Only the app-owned speech package opts in. Keep the old
+                // file until its replacement has passed both checks.
+                var info = stat()
+                guard lstat(file.destination.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+                    throw DownloadError.existingFile(file.destination.lastPathComponent)
+                }
+                replacing = true
+            }
         }
         let part = file.partURL
         do {
@@ -89,7 +141,11 @@ extension DownloadManager {
             throw DownloadError.checksumMismatch
         }
         do {
-            try manager.moveItem(at: part, to: file.destination)
+            if replacing {
+                _ = try manager.replaceItemAt(file.destination, withItemAt: part)
+            } else {
+                try manager.moveItem(at: part, to: file.destination)
+            }
         } catch {
             throw DownloadError.file(error.localizedDescription)
         }

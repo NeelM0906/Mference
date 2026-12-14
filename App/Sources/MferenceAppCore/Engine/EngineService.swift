@@ -52,7 +52,20 @@ public actor EngineService: EngineServicing {
     /// backends, idle unload driven by `idleUnload`.
     public static func live(idleUnload: IdleUnloadControl = IdleUnloadControl()) -> EngineService {
         EngineService(
-            discover: { EngineCatalogDiscovery.discoverDefault(scope: .product) },
+            discover: {
+                let found = EngineCatalogDiscovery.discoverDefault(scope: .product)
+                var skipped = found.skipped
+                let models = found.models.filter { descriptor in
+                    guard let model = AppModel(modelID: descriptor.id),
+                          let source = DownloadSource.product[model],
+                          let reason = DownloadManager.discoveryProblem(source, at: descriptor.location)
+                    else { return true }
+                    skipped.append(EngineCatalogSkip(location: descriptor.location, reason: reason,
+                                                     modelID: descriptor.id))
+                    return false
+                }
+                return EngineCatalog(models: models, skipped: skipped)
+            },
             makeHost: { catalog, observer in
                 EngineHost(catalog: catalog,
                            backends: [NativeBackend(), LlamaBackend()],
@@ -385,7 +398,7 @@ public actor EngineService: EngineServicing {
         }
         broadcaster.publish()
         defer { broadcaster.publish() }
-        let completion = try await withReservedHost(model) { host in
+        return try await withReservedHost(model) { host in
             let started = StartFlag()
             do {
                 return try await host.withModel(model.modelID,
@@ -409,20 +422,32 @@ public actor EngineService: EngineServicing {
                                                 media: engineModel.traits.supportsVision
                                                     ? Self.media(turns) : [:])
                     let prepared = try await engineModel.prepare(request)
-                    emit(.prepared(promptTokens: prepared.promptTokens.count))
-                    return try await engineModel.generate(prepared) { event in
+                    let count = prepared.promptTokens.count
+                    emit(.prepared(promptTokens: count, window: engineModel.traits.maxContext))
+                    // A loaded context can be smaller than its catalog listing.
+                    // Apply the same quarter-window ceiling as ContextBudget.
+                    let window = engineModel.traits.maxContext
+                    let reserve = min(options.reservedAnswerTokens, window / 4)
+                    if window - count < reserve {
+                        throw EngineServiceError.requestTooLarge(
+                            "The prompt uses \(count) tokens and the answer needs \(reserve) more.")
+                    }
+                    let completion = try await engineModel.generate(prepared) { event in
                         switch event {
                         case .content(let text): emit(.content(text))
                         case .reasoning(let text): emit(.reasoning(text))
                         case .toolCall(let call): emit(.toolCall(Self.toolCall(call)))
                         }
                     }
+                    var summary = Self.summary(completion)
+                    summary.draftDisablesReuse = engineModel.traits.usesDraftDecoding
+                        && !engineModel.traits.reusesPromptPrefixes
+                    return summary
                 }
             } catch {
                 throw Self.map(error, stage: started.isSet ? .generation : .load)
             }
         }
-        return Self.summary(completion)
     }
 
     /// The app's summary of a finished generation: the engine's text, calls,

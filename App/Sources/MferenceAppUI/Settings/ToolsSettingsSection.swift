@@ -57,13 +57,19 @@ public struct ToolSettingEntry: Sendable, Hashable, Identifiable {
     /// Extra words after the effect: "only when Web is on".
     public var detail: String?
     public var access: ToolAccess
+    public var followsMode: Bool
+    public var accessLabel: String {
+        followsMode ? "Follows chat · " + access.title : access.title
+    }
 
-    public init(id: String, title: String, effect: ToolEffectKind, detail: String? = nil, access: ToolAccess) {
+    public init(id: String, title: String, effect: ToolEffectKind, detail: String? = nil, access: ToolAccess,
+                followsMode: Bool = false) {
         self.id = id
         self.title = title
         self.effect = effect
         self.detail = detail
         self.access = access
+        self.followsMode = followsMode
     }
 
     public var allowedAccess: [ToolAccess] { effect.allowedAccess }
@@ -102,6 +108,7 @@ public protocol ToolSettingsPage: AnyObject, Observable {
     var plugins: [ToolPluginSettings] { get }
     /// Ignored when `access` is not allowed for the tool's effect.
     func setAccess(_ access: ToolAccess, for toolID: String)
+    func resetAccess(for toolID: String)
 }
 
 /// Settings › Tools: the permission new chats start with, then each plugin's
@@ -111,16 +118,16 @@ struct ToolsSettingsSection: View {
     /// Allow changes for every new chat waits for this confirmation.
     @State private var confirmingDefault: ComposerPermissionMode?
 
-    static let subtitle = "What chats may use, and when they ask first. A tool set to Off is never offered to the model."
+    static let subtitle = "Follows chat shows what the default mode does. Allow skips approval even in Ask first. Read only always blocks changes. Off removes a tool from chat."
     static let allowChangesTitle = "Start new chats with Allow changes?"
-    static let allowChangesMessage = "New chats will add events, reminders, notes and mail drafts without asking. Sending and deleting still ask every time."
+    static let allowChangesMessage = "New chats can make changes without asking unless a tool is set to Ask or Off. Sending and deleting still ask every time."
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.l) {
             if let tools {
                 MFCard {
-                    MFListRow("Permission for new chats", subtitle: "Each chat can change it from the composer.") {
-                        Picker("Permission for new chats", selection: Binding(
+                    MFListRow("Default permission", subtitle: "Wider access applies only to new chats. Stricter defaults also limit existing chats without an override.") {
+                        Picker("Default permission", selection: Binding(
                             get: { tools.defaultPermissionMode },
                             set: { mode in
                                 switch PermissionSeatPick.resolve(mode, current: tools.defaultPermissionMode,
@@ -196,7 +203,8 @@ struct ToolsSettingsSection: View {
             .padding(.vertical, MFSpacing.compact)
             ForEach(plugin.tools) { tool in
                 MFListRow(tool.title, subtitle: tool.subtitle) {
-                    ToolAccessMenu(tool: tool) { tools.setAccess($0, for: tool.id) }
+                    ToolAccessMenu(tool: tool, onChange: { tools.setAccess($0, for: tool.id) },
+                                   onReset: { tools.resetAccess(for: tool.id) })
                 }
             }
             if let footnote = plugin.footnote {
@@ -215,14 +223,23 @@ struct ToolsSettingsSection: View {
 struct ToolAccessMenu: View {
     let tool: ToolSettingEntry
     let onChange: (ToolAccess) -> Void
+    let onReset: () -> Void
 
     var body: some View {
         Menu {
+            Button(action: onReset) {
+                if tool.followsMode {
+                    Label("Follows chat", systemImage: "checkmark")
+                } else {
+                    Text("Use default")
+                }
+            }
+            Divider()
             ForEach(tool.allowedAccess) { access in
                 Button {
                     onChange(access)
                 } label: {
-                    if access == tool.access {
+                    if !tool.followsMode && access == tool.access {
                         Label(access.title, systemImage: "checkmark")
                     } else {
                         Text(access.title)
@@ -231,7 +248,7 @@ struct ToolAccessMenu: View {
             }
         } label: {
             HStack(spacing: MFSpacing.xs) {
-                Text(tool.access.title)
+                Text(tool.accessLabel)
                 Image(systemName: "chevron.down").imageScale(.small)
             }
             .font(MFFont.caption)
@@ -246,7 +263,7 @@ struct ToolAccessMenu: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel(tool.title)
-        .accessibilityValue(tool.access.title)
+        .accessibilityValue(tool.accessLabel)
         .accessibilityHint(tool.effect == .sends ? "Ask or Off. Sending always asks" : "Ask, Allow or Off")
     }
 }

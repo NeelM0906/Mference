@@ -339,6 +339,9 @@ public struct GenerationOptions: Sendable, Hashable {
     /// leaves the model's default.
     public var thinking: Bool?
     public var maximumCompletionTokens: Int
+    /// Chat can compact older turns when preparation leaves too little room.
+    /// Other clients retain the engine's normal output clamping.
+    public var reservedAnswerTokens = 0
     public var tools: [ToolDefinition]
     public var temperature: Float?
     public var seed: UInt64?
@@ -376,6 +379,9 @@ public struct GenerationSummary: Sendable, Hashable {
     /// Draft tokens proposed and accepted, for models with MTP draft
     /// decoding; nil for the others.
     public var draftTokensProposed: Int?
+    /// True only when the loaded drafter prevents prefix reuse, including
+    /// steps that did not propose draft tokens (for example a photo).
+    public var draftDisablesReuse: Bool?
     public var draftTokensAccepted: Int?
     /// The oldest turns were left out so the chat fits the model's context
     /// (Apple's model, 4K tokens on most Macs); the chat shows a notice.
@@ -407,7 +413,7 @@ public struct GenerationSummary: Sendable, Hashable {
 /// `content` / `reasoning` / `toolCall`, then `completed`.
 public enum GenerationUpdate: Sendable, Hashable {
     /// The prompt was accepted; generation starts next.
-    case prepared(promptTokens: Int)
+    case prepared(promptTokens: Int, window: Int? = nil)
     case content(String)
     case reasoning(String)
     case toolCall(ToolCall)

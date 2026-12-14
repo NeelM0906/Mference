@@ -64,7 +64,9 @@ public struct ContextBudget: Sendable, Hashable {
 
     static func characters(_ turns: [ChatTurn]) -> Int {
         turns.reduce(0) { total, turn in
-            total + (turn.content?.count ?? 0) + turn.toolCalls.reduce(0) { $0 + $1.name.count + $1.argumentsJSON.count }
+            let text = (turn.content?.count ?? 0) + (turn.reasoning?.count ?? 0)
+            let calls = turn.toolCalls.reduce(0) { $0 + $1.name.count + $1.argumentsJSON.count }
+            return total + text + calls
         }
     }
 

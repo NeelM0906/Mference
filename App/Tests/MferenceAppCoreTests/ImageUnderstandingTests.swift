@@ -30,7 +30,7 @@ import UniformTypeIdentifiers
     static func promptTokens(_ engine: EngineService, images: [ChatImage]) async throws -> Int {
         let turn = ChatTurn(role: .user, content: "What is this?", images: images)
         for try await update in engine.generate(model: .quick, turns: [turn], options: GenerationOptions()) {
-            if case .prepared(let tokens) = update { return tokens }
+            if case .prepared(let tokens, _) = update { return tokens }
         }
         Issue.record("no prepared update")
         return -1

@@ -12,6 +12,14 @@ public enum ToolPermissionMode: String, Sendable, Hashable, Codable, CaseIterabl
 
     public static let `default` = ToolPermissionMode.askFirst
 
+    var rank: Int {
+        switch self {
+        case .readOnly: 0
+        case .askFirst: 1
+        case .allowChanges: 2
+        }
+    }
+
     public var title: String {
         switch self {
         case .readOnly: "Read only"
@@ -23,8 +31,8 @@ public enum ToolPermissionMode: String, Sendable, Hashable, Codable, CaseIterabl
     public var detail: String {
         switch self {
         case .readOnly: "Tools can look, never change or send"
-        case .askFirst: "Asks before each change"
-        case .allowChanges: "Changes on this Mac run; sending still asks"
+        case .askFirst: "Asks before changes unless a tool is allowed"
+        case .allowChanges: "Changes can run automatically. Sending and deleting always ask."
         }
     }
 

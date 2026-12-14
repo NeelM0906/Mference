@@ -40,12 +40,16 @@ public final class LiveToolSettings: ToolSettingsPage {
         model.set(setting, for: toolID)
     }
 
+    public func resetAccess(for toolID: String) {
+        model.reset(toolID)
+    }
+
     static func entry(_ row: ToolSettingsModel.Row) -> ToolSettingEntry {
         // The row's detail starts with the effect, which the entry shows itself.
         let prefix = row.effect.label + " · "
         let extra = row.detail.hasPrefix(prefix) ? String(row.detail.dropFirst(prefix.count)) : nil
         return ToolSettingEntry(id: row.toolName, title: row.title, effect: effect(row.effect), detail: extra,
-                                access: ToolAccess(rawValue: row.setting.rawValue) ?? .ask)
+                                access: ToolAccess(rawValue: row.setting.rawValue) ?? .ask, followsMode: row.followsMode)
     }
 
     static func effect(_ effect: ToolEffect) -> ToolEffectKind {

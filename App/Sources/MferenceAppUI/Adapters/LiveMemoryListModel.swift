@@ -39,6 +39,13 @@ public final class LiveMemoryListModel: MemoryListModel {
         }
     }
 
+    public func setEnabled(_ id: UUID, _ enabled: Bool) {
+        perform {
+            guard let item = try item(id) else { return }
+            try store.setEnabled(item, enabled)
+        }
+    }
+
     public func delete(_ id: UUID) {
         perform {
             guard let item = try item(id) else { return }
@@ -65,7 +72,7 @@ public final class LiveMemoryListModel: MemoryListModel {
     func reload() {
         do {
             memories = try store.items().map {
-                MemoryEntry(id: $0.id, text: $0.text, source: MemoryStore.whereLearned($0))
+                MemoryEntry(id: $0.id, text: $0.text, source: MemoryStore.whereLearned($0), isEnabled: $0.isEnabled)
             }
         } catch {
             lastError = "Memory could not be read: \(error.localizedDescription)"

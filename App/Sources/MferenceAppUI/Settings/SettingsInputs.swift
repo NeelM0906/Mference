@@ -12,16 +12,21 @@ public struct MemoryEntry: Sendable, Hashable, Identifiable {
     /// Where it was learned: "Learned from 14 sent emails", "From chat, Sep 10".
     public var source: String
 
-    public init(id: UUID, text: String, source: String) {
+    public var isEnabled: Bool
+
+    public init(id: UUID, text: String, source: String, isEnabled: Bool = true) {
         self.id = id
         self.text = text
         self.source = source
+        self.isEnabled = isEnabled
     }
 }
 
 @MainActor
 public protocol MemoryListModel: AnyObject, Observable {
     var memories: [MemoryEntry] { get }
+    var lastError: String? { get }
+    func setEnabled(_ id: UUID, _ enabled: Bool)
     func add(_ text: String)
     func update(_ id: UUID, text: String)
     func delete(_ id: UUID)

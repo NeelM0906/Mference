@@ -50,6 +50,10 @@ public enum MemorySource: Sendable, Hashable {
 /// by hand switches it on again.
 @MainActor
 public final class MemoryStore {
+    /// Posted on the main actor after superseded facts and chat records
+    /// have been saved together. The notification carries no memory text.
+    static let didChange = Notification.Name("Mference.memoryRemovedOrReplaced")
+
     public let context: ModelContext
     /// Held so an in-memory container lives as long as the store.
     private let container: ModelContainer?
@@ -72,7 +76,7 @@ public final class MemoryStore {
 
     /// The enabled facts, for the model's context.
     public func enabledFacts() throws -> [String] {
-        try items().filter(\.isEnabled).map(\.text)
+        try items().filter { !$0.isDeleted && $0.isEnabled }.map(\.text)
     }
 
     public func count() throws -> Int {
@@ -124,20 +128,23 @@ public final class MemoryStore {
     public func edit(_ item: MemoryItem, text: String, now: Date = .now) throws {
         let trimmed = Self.normalized(text)
         guard !trimmed.isEmpty else { return try delete(item) }
+        guard item.text != trimmed else { return }
         item.text = trimmed
         item.updatedAt = now
-        try context.save()
+        try saveRemovingMemory()
     }
 
     public func setEnabled(_ item: MemoryItem, _ enabled: Bool, now: Date = .now) throws {
+        guard item.isEnabled != enabled else { return }
         item.isEnabled = enabled
         item.updatedAt = now
-        try context.save()
+        if enabled { try context.save() }
+        else { try saveRemovingMemory() }
     }
 
     public func delete(_ item: MemoryItem) throws {
         context.delete(item)
-        try context.save()
+        try saveRemovingMemory()
     }
 
     /// Removes everything learned from one chat, mail or scan; returns how
@@ -147,13 +154,39 @@ public final class MemoryStore {
     public func forget(learnedFrom id: UUID) throws -> Int {
         let matches = try context.fetch(FetchDescriptor<MemoryItem>(predicate: #Predicate { $0.sourceID == id }))
         for item in matches { context.delete(item) }
-        try context.save()
+        if matches.isEmpty { try context.save() }
+        else { try saveRemovingMemory() }
         return matches.count
     }
 
     public func deleteAll() throws {
-        try context.delete(model: MemoryItem.self)
-        try context.save()
+        // Keep these deletes pending until the chat records are ready.
+        for item in try items() { context.delete(item) }
+        try saveRemovingMemory()
+    }
+
+    /// Includes chats that have never been opened in this process. This is
+    /// also the idempotent migration for old recordJSON on app launch.
+    func migrateChatRecords() throws {
+        let memory = ChatMemoryPrompt.text(facts: try enabledFacts())
+        let records = FetchDescriptor<Conversation>(predicate: #Predicate { $0.recordJSON != nil })
+        for chat in try context.fetch(records) where !chat.isDeleted {
+            guard let data = chat.recordJSON else { continue }
+            let sanitized = try ChatRecord.migrated(data, currentMemory: memory)
+            if sanitized != data { chat.recordJSON = sanitized }
+        }
+        if context.hasChanges { try context.save() }
+    }
+
+    private func saveRemovingMemory() throws {
+        do {
+            try migrateChatRecords()
+        } catch {
+            // Never allow autosave to commit just half of a removal.
+            context.rollback()
+            throw error
+        }
+        NotificationCenter.default.post(name: Self.didChange, object: ObjectIdentifier(context.container))
     }
 
     /// "From chat, Sep 10", "From Mail, Sep 14", "Added by you, Sep 2".

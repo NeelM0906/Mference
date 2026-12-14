@@ -55,6 +55,19 @@ import Testing
         #expect(settings.defaultMode == .readOnly && page.defaultPermissionMode == .readOnly)
     }
 
+    @Test func inheritedAccessIsVisibleAndCanBeRestored() throws {
+        let (page, settings) = try Self.page()
+        #expect(page.plugins[0].tools[0].accessLabel == "Follows chat · Ask")
+        page.setAccess(.allow, for: "draft_mail")
+        #expect(page.plugins[0].tools[0].accessLabel == "Allow")
+        page.resetAccess(for: "draft_mail")
+        #expect(settings.toolSettings["draft_mail"] == nil)
+        page.defaultPermissionMode = .readOnly
+        #expect(page.plugins[0].tools[0].accessLabel == "Follows chat · Off")
+        page.defaultPermissionMode = .allowChanges
+        #expect(page.plugins[0].tools[0].accessLabel == "Follows chat · Allow")
+    }
+
     @Test func everyEffectHasAKind() {
         for effect in ToolEffect.allCases {
             #expect(LiveToolSettings.effect(effect).title == effect.label)

@@ -50,6 +50,37 @@ import Testing
         #expect(abs(shown.summarizeAt - 0.8) < 0.001)
     }
 
+    @MainActor @Test func cachePillUsesTheLatestAnswerAndLabelsDrafting() throws {
+        var stats = ChatStats()
+        stats.update(current: Self.answer(requests: 1, prompt: 8_000, cached: 0, written: 100, decode: 1))
+        stats.finishCurrent()
+        stats.update(current: Self.answer(requests: 1, prompt: 8_200, cached: 8_000, written: 100, decode: 1))
+        let usage = ContextUsage(window: 32_768, trigger: 26_214, instructions: 50, tools: 0, summary: 0,
+                                 conversation: 400, measuredPrompt: 8_200)
+        let metrics = LiveChatMapping.metrics(stats: stats, context: usage)
+        let cache = try #require(metrics.cache)
+        #expect(cache.reusedFraction == 8_000.0 / 8_200.0)
+        #expect(cache.chatRead == 16_200)
+        #expect(metrics.context?.used == 8_200)
+        #expect(metrics.context?.isEstimate == false)
+        var drafted = Self.answer(requests: 1, prompt: 8_200, cached: 0, written: 100, decode: 1)
+        drafted.draftTokensProposed = 100
+        stats.update(current: drafted)
+        let draft = try #require(LiveChatMapping.metrics(stats: stats, context: nil).cache)
+        #expect(MetricsFormat.cachePill(draft, style: .compact) == "Draft decoding")
+        drafted.draftDisablesReuse = false
+        stats.update(current: drafted)
+        let fresh = try #require(LiveChatMapping.metrics(stats: stats, context: nil).cache)
+        #expect(MetricsFormat.cachePill(fresh, style: .compact) == "0% reused")
+        drafted.draftTokensProposed = nil
+        drafted.draftDisablesReuse = true
+        stats.update(current: drafted)
+        #expect(LiveChatMapping.metrics(stats: stats, context: nil).cache?.draftDecoding == true)
+        let measured = try #require(metrics.context)
+        let width = ContextPanel.barWidths(measured, width: 100).reduce(0, +)
+        #expect(abs(width - 100 * 8_200.0 / 32_768) < 0.001)
+    }
+
     @Test func metricsLeaveOutWhatTheEngineDidNotReport() {
         var stats = ChatStats()
         // Apple's model: no decode timing, no cache reuse.
