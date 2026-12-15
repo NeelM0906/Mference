@@ -24,38 +24,38 @@
   const legend = [
     [
       "Today",
-      "Is it nine<br> already?",
-      "Standup at nine, budget review at two. Open Mference to see what’s coming up and find an hour to think.",
+      "Your day at a glance.",
+      "See what’s coming up, catch up on mail or pick a quiet hour for focused work.",
       '<path d="M4 72H148M27 81H121M48 90H95M17 64L45 36L70 60L105 21L144 64"/><path class="hot" d="M58 46A22 22 0 1 1 94 31M66 9L62 2M44 21L35 16M92 10L99 2"/>',
     ],
     [
       "Meetings",
-      "Who’s on<br> support?",
-      "Ana’s got Monday and Tuesday. The meeting recap has the launch date and both of Leo’s to-dos, too.",
+      "Summarize your meetings.",
+      "Record a meeting and get a recap of key decisions, action items and who’s responsible.",
       '<path d="M8 37V50M18 26V61M28 13V74M38 20V67M48 31V56M58 26V61M68 11V76M78 4V83M88 18V69M98 28V59M108 20V67M118 34V53M128 26V61M138 34V53M148 39V48"/><path class="hot" d="M58 26V61M68 11V76M78 4V83M88 18V69M98 28V59M47 94H108"/>',
     ],
     [
       "Mail",
-      "Thursday<br> works, Priya.",
-      "Priya wants to move the review. The draft says yes to Thursday and promises the numbers by Wednesday night. Read it over, then send.",
+      "Draft email replies.",
+      "Pick a thread from Apple Mail. Mference drafts a reply in your voice. You review it and hit send.",
       '<path d="M14 30L76 59L138 30V74L76 99L14 74ZM14 74L59 51M138 74L94 51M14 30L28 22M138 30L124 22"/><path class="hot" d="M28 36V5H124V36M42 18H83M42 27H110M55 36H99"/>',
     ],
     [
       "Files",
-      "I thought it<br> was 30 days.",
-      "It’s 60, in writing. Ask how much notice you need to give. Mference finds the clause in your lease.",
+      "Find answers in your files.",
+      "Ask about a contract, quote or set of notes. See which files Mference used to answer.",
       '<path d="M10 45L68 72L144 42V68L68 98L10 71ZM68 72V98M18 49V26L65 48V70M73 65V47L135 23V46M24 28V18L71 40M80 43L131 23V14L93 29"/><path class="hot" d="M40 25V5L91 26V56M50 17L81 30M50 24L73 34"/>',
     ],
     [
       "Scan",
-      "Oh, right.<br> The croissant.",
-      "That explains the $14.04. Drop in the café receipt and Mference fills in the date, total and tax for your expense report.",
+      "Scan receipts and documents.",
+      "Copy text from a document or pull the date, tax and total from a receipt.",
       '<path d="M18 28V9H39M114 9H135V28M18 69V88H39M114 88H135V69M45 92V4H108V92L98 85L88 92L77 85L66 92L56 85ZM55 17H94M55 25H84M56 59H76M86 59H97M56 69H68M81 69H97"/><path class="hot" d="M8 43H144M40 46H113"/>',
     ],
     [
       "Calendar",
-      "Lunch with<br> Ana stays.",
-      "Design crit ends at eleven. Lunch is at half past twelve. There’s that quiet hour you were looking for.",
+      "Sync with your calendar.",
+      "View your Apple Calendar events in Mference and ask when you’re free this week.",
       '<path d="M16 18Q16 10 24 10H128Q136 10 136 18V84Q136 92 128 92H24Q16 92 16 84ZM16 31H136M40 2V19M112 2V19M30 47H41M57 47H68M84 47H95M111 47H122M30 65H41M57 65H68M111 65H122M30 81H41M57 81H68"/><circle class="hot" cx="90" cy="66" r="11"/><path class="hot" d="M85 66L89 70L96 62"/>',
     ],
   ];
@@ -435,7 +435,7 @@
     if (i !== screenIndex) {
       screenIndex = i;
       draw.innerHTML = a[3];
-      $("#words h2").innerHTML = a[1];
+      $("#words h2").textContent = a[1];
       $("#words p").textContent = a[2];
       tabs().forEach((b, j) => b.setAttribute("aria-pressed", i === j));
       demo.hidden = !labels[i].length;
@@ -846,12 +846,12 @@
     viewport = $("#viewport");
   // Each take defines start time, initial and final captures, caption, and crossfade point.
   const takes = [
-    [0, 0, 0, "Your own AI, on your Mac.", 0.47],
-    [3.25, 1, 2, "Who’s on support next Monday?", 0.34],
-    [9.35, 3, 4, "Thursday works, Priya.", 0.36],
-    [15.65, 5, 6, "I thought it was 30 days.", 0.34],
-    [22.6, 7, 9, "Oh, right. The croissant.", 0.33],
-    [28.9, 10, 10, "Lunch with Ana stays.", 0.44],
+    [0, 0, 0, legend[0][1], 0.47],
+    [3.25, 1, 2, legend[1][1], 0.34],
+    [9.35, 3, 4, legend[2][1], 0.36],
+    [15.65, 5, 6, legend[3][1], 0.34],
+    [22.6, 7, 9, legend[4][1], 0.33],
+    [28.9, 10, 10, legend[5][1], 0.44],
     [33.25, 0, 0, "Mference", 0.5],
   ];
   let filmRequest = 0,

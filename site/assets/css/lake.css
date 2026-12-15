@@ -588,9 +588,6 @@ svg {
   .range h2 {
     font-size: min(10vw, 6.5svh);
   }
-  .story h2 br {
-    display: none;
-  }
   .story p {
     font-size: 15px;
     margin: 1.8svh auto;
@@ -810,7 +807,7 @@ footer button:hover,
 #words h2 {
   text-wrap: balance;
   margin-top: 3.3svh;
-  font-size: clamp(44px, 4.65vw, 88px);
+  font-size: min(4.25vw, 7.5svh, 68px);
 }
 #words p {
   max-width: 21em;
