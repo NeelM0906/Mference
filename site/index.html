@@ -17,12 +17,13 @@
     <meta name="theme-color" content="#ffe6b8" />
     <link rel="icon" href="assets/icon.png" />
     <link rel="preload" href="assets/fonts/Geist-SemiBold.otf" as="font" type="font/otf" crossorigin />
-    <link rel="stylesheet" href="assets/css/lake.css?v=5" />
+    <link rel="stylesheet" href="assets/css/lake.css?v=6" />
     <link rel="preload" href="assets/lake/day.webp" as="image" />
     <link rel="stylesheet" href="assets/css/guides.css?v=4" />
   </head>
   <body>
     <main id="screen">
+      <button class="skip" id="motion-toggle">Pause automatic scrolling</button>
       <button class="skip" data-step="2.8">Skip to features</button>
       <noscript
         ><style>
@@ -94,12 +95,157 @@
         <canvas id="sound"></canvas>
         <div id="inside">
           <div class="story">
-            <svg viewBox="0 0 152 100" id="draw" aria-hidden="true"></svg>
+            <svg id="draw" viewBox="0 0 152 120" aria-hidden="true">
+              <defs>
+                <linearGradient id="paper" x2=".45" y2="1">
+                  <stop stop-color="#fffef2"/><stop offset=".68" stop-color="#fff2d3"/><stop offset="1" stop-color="#d5bb88"/>
+                </linearGradient>
+                <linearGradient id="fold">
+                  <stop stop-color="#eed9ad"/><stop offset=".34" stop-color="#fff7dc"/>
+                  <stop offset=".82" stop-color="#f8eac8"/><stop offset="1" stop-color="#c0a574"/>
+                </linearGradient>
+                <linearGradient id="jade" x2=".3" y2="1">
+                  <stop stop-color="#b6f0cf"/><stop offset=".2" stop-color="#77c6aa"/>
+                  <stop offset=".64" stop-color="#368779"/><stop offset="1" stop-color="#175757"/>
+                </linearGradient>
+                <linearGradient id="pine" x2=".15" y2="1">
+                  <stop stop-color="#498f80"/><stop offset=".48" stop-color="#205d57"/><stop offset="1" stop-color="#0a373a"/>
+                </linearGradient>
+                <linearGradient id="brass" x2=".55" y2="1">
+                  <stop stop-color="#fff2bd"/><stop offset=".35" stop-color="#ffcb71"/>
+                  <stop offset=".64" stop-color="#c47b36"/><stop offset=".8" stop-color="#ffe69e"/><stop offset="1" stop-color="#bd732d"/>
+                </linearGradient>
+                <radialGradient id="sunlight">
+                  <stop stop-color="#ffd779" stop-opacity=".55"/><stop offset="1" stop-color="#ffb744" stop-opacity="0"/>
+                </radialGradient>
+                <linearGradient id="lens" x2=".65" y2="1">
+                  <stop stop-color="#d1ffec"/><stop offset=".48" stop-color="#539b90"/><stop offset=".5" stop-color="#387978"/>
+                  <stop offset="1" stop-color="#0a363b"/>
+                </linearGradient>
+                <path id="fir" d="M0 0 -4 12 -2 11 -7 21 -4 20 -10 31 -6 30 -13 42 -1 40 -1 46 1 46 1 40 13 42 6 30 10 31 4 20 7 21 2 11 4 12Z"/>
+                <g id="ring">
+                  <circle cy="28" r="4.5" fill="#0a3835" stroke="#8acaba"/>
+                  <rect x="-2.9" y="7" width="5.8" height="23" rx="2.9" fill="url(#brass)" stroke="#814919" stroke-width=".8"/>
+                  <path d="M-1 11V25" stroke="#fff1c7" stroke-width="1.4"/>
+                </g>
+              </defs>
+
+              <g data-icon="Today">
+                <g class="dawn">
+                  <circle cx="87" cy="43" r="49" fill="url(#sunlight)"/>
+                  <g stroke="#ffda86" stroke-width="1.7">
+                    <path d="M87 9v7M70 14l3 6M104 14l-3 6M57 26l6 3M117 26l-6 3M53 43h7M114 43h7"/>
+                  </g>
+                  <circle cx="87" cy="43" r="20" fill="url(#brass)" stroke="#fff2bf" stroke-width="1.5"/>
+                </g>
+                <path d="M9 82 42 43 51 50 66 33 97 66 121 46 145 82Z" fill="url(#jade)"/>
+                <path d="M32 82 66 33 98 66 121 46 145 82Z" fill="url(#pine)"/>
+                <path d="M48 57 66 33 85 53 72 46 74 51 65 43 56 55 58 49Z M106 59 121 46 136 68 122 55 121 59 117 55Z M31 56 42 43 51 50 46 50 42 48Z" fill="#fff4d7"/>
+                <path d="M7 83 36 64 51 72 68 62 86 70 115 58 144 83Z" fill="url(#jade)"/>
+                <path d="m5 84 27-15 50 15 42-17 23 17Z" fill="#0d4343"/>
+                <g fill="url(#pine)" stroke="#93c7a4" stroke-width="1">
+                  <use href="#fir" transform="translate(24 37)"/><use href="#fir" transform="translate(39 56) scale(.63)"/>
+                  <use href="#fir" transform="translate(129 53) scale(.69)"/>
+                </g>
+                <path d="M7 84H145M26 91H119M41 98H111M58 105H93" stroke="#93d3bc" stroke-width="2"/>
+                <path class="reflection" d="M65 84H105M72 91H96M80 98H99M76 105H87" stroke="#ffce77" stroke-width="3"/>
+                <path d="M26 22q6-1 10 4 1-6 7-8M42 33q4 0 7 3 1-4 5-6" fill="none" stroke="#e5eed4" stroke-width="1.8"/>
+              </g>
+
+              <g data-icon="Meetings" hidden="">
+                <path d="M9 30Q43 19 76 34 109 19 143 30V103Q107 95 85 108Q76 116 67 108 39 97 9 103Z" fill="url(#pine)" stroke="#8ed7b7" stroke-width="2.5"/>
+                <path d="M15 26Q46 19 76 32 106 19 137 26V97Q105 90 76 105 47 90 15 97Z" fill="#c4a267" stroke="#ffeac2" stroke-width="2"/>
+                <path d="M19 21Q49 12 76 29V102Q49 85 19 92Z" fill="url(#fold)" stroke="#ffebbe"/>
+                <path d="M133 21Q104 12 76 29V102Q103 85 133 92Z" fill="url(#paper)" stroke="#ffebbe"/>
+                <path d="M76 30V100" stroke="#a18858" stroke-width="1.4"/>
+                <path d="M30 44q16-3 34 4M30 53q16-3 34 4M30 62q16-3 34 4M30 71q11-2 22 1M87 79q17-7 35-5" fill="none" stroke="#8c9f87" stroke-width="2.2"/>
+                <path d="M30 34q9-2 20 0" fill="none" stroke="#277568" stroke-width="3.6"/>
+                <path d="M108 18Q113 17 119 18V43L113.5 38 108 43Z" fill="#ca6b32"/>
+                <path d="M109 19H118" stroke="#ffce77"/>
+                <g stroke="#19675f" stroke-width="3.4" class="voice">
+                  <path d="M86 54v6M101 43v26M116 49v9"/>
+                  <path d="M91 50v13M106 48v14M121 51v5"/>
+                  <path d="M96 54v5M111 41v24"/>
+                </g>
+              </g>
+
+              <g data-icon="Mail" hidden="">
+                <path d="M17 50 69 12Q76 7 83 12L135 50V99Q135 105 129 105H23Q17 105 17 99Z" fill="url(#pine)" stroke="#8ccfb0" stroke-width="2"/>
+                <g class="letter">
+                  <rect x="32" y="20" width="88" height="70" rx="4" fill="url(#paper)" stroke="#fff3d5" stroke-width="1.6"/>
+                  <path d="M43 34H69" stroke="#235d59" stroke-width="3.4"/>
+                  <path d="M43 44H81M43 52H100M43 60H88" stroke="#98a48a" stroke-width="2.3"/>
+                  <rect x="92" y="27" width="20" height="20" fill="#d7e8cd" stroke="#41766b" stroke-dasharray="2 2"/>
+                  <circle cx="105" cy="33" r="3" fill="#e19d40"/>
+                  <path d="M94 44 101 33 105 40 108 37 110 44Z" fill="#39796c"/>
+                </g>
+                <path d="M17 50 77 84 135 50V98Q135 105 129 105H23Q17 105 17 98Z" fill="url(#jade)" stroke="#a6dbc0" stroke-width="1.7"/>
+                <path d="M19 102 65 70Q76 63 87 70L133 102Q132 105 128 105H24Q20 105 19 102Z" fill="url(#pine)" stroke="#7bb69f" stroke-width="1.6"/>
+                <circle cx="76" cy="76" r="13" fill="#102f32" opacity=".45"/>
+                <circle cx="76" cy="74" r="12" fill="url(#brass)" stroke="#ffdc91" stroke-width="1.4"/>
+                <circle cx="76" cy="74" r="9" fill="#c27d39" stroke="#9f6026"/>
+                <use href="#fir" fill="#ffdb8c" transform="translate(76 67) scale(.33 .29)"/>
+              </g>
+
+              <g data-icon="Files" hidden="">
+                <path d="M15 34Q15 26 23 26H50Q55 26 59 31L66 38H122Q130 38 130 46V91Q130 100 122 100H23Q15 100 15 92Z" fill="url(#pine)" stroke="#91d4b6" stroke-width="2"/>
+                <path d="M26 92 22 30Q22 26 26 26L98 16Q102 16 103 20L112 88Z" fill="#e6ba70" stroke="#ffdf99" stroke-width="1.5"/>
+                <g transform="rotate(5 77 55)">
+                  <rect x="38" y="16" width="79" height="75" rx="4" fill="url(#paper)" stroke="#ffedc7"/>
+                  <path d="M50 28H76" stroke="#438176" stroke-width="3.4"/>
+                  <path d="M50 37H102M50 44H91" stroke="#95a590" stroke-width="2"/>
+                </g>
+                <path d="M21 98 27 52Q28 46 35 46H131Q136 46 135 53L129 95Q128 101 120 101H23Q17 101 16 96Z" fill="url(#jade)" stroke="#a8e8c7" stroke-width="1.8"/>
+                <path d="M37 55H65" stroke="#d2fde1" stroke-width="2.5"/>
+                <g class="loupe">
+                  <path d="M113 85 136 108" stroke="#102d31" stroke-width="13"/>
+                  <path d="M113 85 136 108" stroke="#da9747" stroke-width="9"/>
+                  <path d="M118 88 137 106" stroke="#ffe29c" stroke-width="3.4"/>
+                  <circle cx="98" cy="74" r="24" fill="#0b3739" opacity=".5"/>
+                  <circle cx="99" cy="70" r="24" fill="url(#brass)" stroke="#ffda95" stroke-width="1.3"/>
+                  <circle cx="99" cy="70" r="19.5" fill="url(#lens)" stroke="#613c21" stroke-width="1.6"/>
+                  <path d="M86 66Q88 58 97 57" fill="none" stroke="#ecfff3" stroke-width="3.2"/>
+                </g>
+              </g>
+
+              <g data-icon="Scan" hidden="">
+                <g transform="rotate(-6 76 60)">
+                  <path d="M40 11H112V107L106 102 100 107 94 102 88 107 82 102 76 107 70 102 64 107 58 102 52 107 46 102 40 107Z" fill="url(#paper)" stroke="#fff4d7" stroke-width="1.5"/>
+                  <path d="M52 24H82M52 80H67M87 80H100" stroke="#26665e" stroke-width="4"/>
+                  <path d="M52 34H100M52 70H100" stroke="#8a8e7d" stroke-width="1.6" stroke-dasharray="3 4"/>
+                  <path d="M52 44H78M52 52H72M52 60H82M92 44H100M92 52H100M92 60H100" stroke="#749183" stroke-width="2.4"/>
+                  <path d="M52 90H98" stroke="#385b51" stroke-dasharray="1 3 2 4 1 3" stroke-width="5" stroke-linecap="butt"/>
+                </g>
+                <path d="M31 20H21Q15 20 15 26V39M121 20H131Q137 20 137 26V39M31 100H21Q15 100 15 94V81M121 100H131Q137 100 137 94V81" fill="none" stroke="#90d7b7" stroke-width="3.7"/>
+                <g class="scanner">
+                  <path d="M11 60H141" stroke="#ffa635" stroke-opacity=".23" stroke-width="10"/>
+                  <path d="M11 60H141" stroke="#ef9030" stroke-width="3.8"/>
+                  <path d="M11 59H141" stroke="#ffeaad" stroke-width="2"/>
+                </g>
+              </g>
+
+              <g data-icon="Calendar" hidden="">
+                <rect x="18" y="22" width="106" height="83" rx="9" fill="url(#pine)" stroke="#8dc9ae" stroke-width="2"/>
+                <rect x="21" y="19" width="100" height="82" rx="7" fill="#d3ab70" stroke="#f6db9f"/>
+                <rect x="20" y="16" width="102" height="81" rx="7" fill="url(#paper)"/>
+                <path d="M20 41V23Q20 16 27 16H115Q122 16 122 23V41Z" fill="url(#jade)" stroke="#92cfb1" stroke-width="1.4"/>
+                <use href="#ring" x="38"/><use href="#ring" x="60"/><use href="#ring" x="82"/><use href="#ring" x="104"/>
+                <path d="M36 54H106M36 68H92M36 82H76" stroke="#51766b" stroke-width="5.8" stroke-dasharray=".1 15.9"/>
+                <circle cx="52" cy="68" r="6.7" fill="#d97c3c"/>
+                <path d="M49 68 51 70 55 65" stroke="#ffefc9" stroke-width="1.8" fill="none"/>
+                <circle cx="112" cy="84" r="27" fill="#0b3436" opacity=".4"/>
+                <circle cx="114" cy="82" r="27" fill="url(#brass)" stroke="#ffe5a4" stroke-width="1.5"/>
+                <circle cx="114" cy="82" r="22" fill="url(#pine)" stroke="#804b26"/>
+                <path d="M114 64v2M132 82h-2M114 100v-2M96 82h2" stroke="#ffdf98" stroke-width="2"/>
+                <path d="M114 82 105 75" stroke="#ffefcc" stroke-width="3.2"/>
+                <path class="minute" d="M114 82V68" stroke="#ffefcc" stroke-width="2.5"/>
+                <circle cx="114" cy="82" r="2.8" fill="#ffc474"/>
+              </g>
+            </svg>
             <div id="words">
               <h2></h2>
               <p></p>
             </div>
-            <button id="demo"></button><button class="reelLink" data-film>Watch the app film</button>
           </div>
           <div id="features" role="group" class="steps" aria-label="App features"></div>
           <div id="display">
@@ -239,36 +385,21 @@
           ><button id="again">Replay</button><button data-home>Back to top</button>
         </footer>
       </section>
-      <div class="controls" hidden>
-        <button id="back" data-home aria-label="Back to top">
-          <svg
-            aria-hidden="true"
-            width="20"
-            height="20"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.7"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path d="M5 4h14M12 21V9m-6 6 6-6 6 6" />
-          </svg></button
-        ><input
-          id="track"
-          type="range"
-          min="0"
-          max="10.5"
-          step=".01"
-          value="0"
-          aria-label="Page position"
-        /><button id="play" aria-label="Pause automatic scrolling">
-          <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="currentColor">
-            <path class="pause" d="M6 4h4v16H6zm8 0h4v16h-4z" />
-            <path class="resume" d="M6 3v18l14-9z" />
-          </svg>
-        </button>
-      </div>
+      <button id="back" hidden data-home aria-label="Back to top">
+        <svg
+          aria-hidden="true"
+          width="20"
+          height="20"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M5 4h14M12 21V9m-6 6 6-6 6 6" />
+        </svg>
+      </button>
       <dialog id="full"><img alt="Full size preview" /><button>Close preview</button></dialog>
       <dialog id="film" aria-label="Preview of the next Mac release with scripted examples">
         <div id="caption"></div>
@@ -596,6 +727,6 @@ App/Scripts/run.sh</code></pre>
     </section>
     <script src="assets/js/site.js?v=3"></script>
     <script src="data.js"></script>
-    <script src="assets/js/lake.js?v=5"></script>
+    <script src="assets/js/lake.js?v=6"></script>
   </body>
 </html>

@@ -33,7 +33,7 @@ README poster are separate exports.
 
 The homepage advances after 6.5 seconds at rest. Scrolling takes priority and
 progression resumes after a short pause. Reduced motion starts with progression
-off. The pause button keeps that choice through manual navigation. The closing
+off. Space toggles automatic scrolling and Escape pauses it. The closing
 scene stays put until the visitor navigates away or chooses Replay.
 
 Use `#privacy` and `#developers` to open the guides, or link to a section such

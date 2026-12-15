@@ -16,47 +16,40 @@
     range = $("#range"),
     port = $("#portal"),
     camera = $("#camera"),
-    draw = $("#draw"),
+    icons = $$("#draw [data-icon]"),
     tint = $("#time"),
-    controls = $(".controls"),
-    shots = $$("#preview img"),
-    meter = $("#track");
+    back = $("#back"),
+    shots = $$("#preview img");
   const legend = [
     [
       "Today",
       "Your day at a glance.",
       "See what’s coming up, catch up on mail or pick a quiet hour for focused work.",
-      '<path d="M4 72H148M27 81H121M48 90H95M17 64L45 36L70 60L105 21L144 64"/><path class="hot" d="M58 46A22 22 0 1 1 94 31M66 9L62 2M44 21L35 16M92 10L99 2"/>',
     ],
     [
       "Meetings",
       "Summarize your meetings.",
       "Record a meeting and get a recap of key decisions, action items and who’s responsible.",
-      '<path d="M8 37V50M18 26V61M28 13V74M38 20V67M48 31V56M58 26V61M68 11V76M78 4V83M88 18V69M98 28V59M108 20V67M118 34V53M128 26V61M138 34V53M148 39V48"/><path class="hot" d="M58 26V61M68 11V76M78 4V83M88 18V69M98 28V59M47 94H108"/>',
     ],
     [
       "Mail",
       "Draft email replies.",
       "Pick a thread from Apple Mail. Mference drafts a reply in your voice. You review it and hit send.",
-      '<path d="M14 30L76 59L138 30V74L76 99L14 74ZM14 74L59 51M138 74L94 51M14 30L28 22M138 30L124 22"/><path class="hot" d="M28 36V5H124V36M42 18H83M42 27H110M55 36H99"/>',
     ],
     [
       "Files",
       "Find answers in your files.",
       "Ask about a contract, quote or set of notes. See which files Mference used to answer.",
-      '<path d="M10 45L68 72L144 42V68L68 98L10 71ZM68 72V98M18 49V26L65 48V70M73 65V47L135 23V46M24 28V18L71 40M80 43L131 23V14L93 29"/><path class="hot" d="M40 25V5L91 26V56M50 17L81 30M50 24L73 34"/>',
     ],
     [
       "Scan",
       "Scan receipts and documents.",
       "Copy text from a document or pull the date, tax and total from a receipt.",
-      '<path d="M18 28V9H39M114 9H135V28M18 69V88H39M114 88H135V69M45 92V4H108V92L98 85L88 92L77 85L66 92L56 85ZM55 17H94M55 25H84M56 59H76M86 59H97M56 69H68M81 69H97"/><path class="hot" d="M8 43H144M40 46H113"/>',
     ],
     [
       "Calendar",
       "Sync with your calendar.",
       "View your Apple Calendar events in Mference and ask when you’re free this week.",
-      '<path d="M16 18Q16 10 24 10H128Q136 10 136 18V84Q136 92 128 92H24Q16 92 16 84ZM16 31H136M40 2V19M112 2V19M30 47H41M57 47H68M84 47H95M111 47H122M30 65H41M57 65H68M111 65H122M30 81H41M57 81H68"/><circle class="hot" cx="90" cy="66" r="11"/><path class="hot" d="M85 66L89 70L96 62"/>',
     ],
   ];
   let W,
@@ -86,24 +79,11 @@
     active = 0;
   // Positions of the six feature tabs, in viewport heights.
   const keys = [2.78, 3.95, 4.95, 5.95, 6.95, 7.8],
-    home = $("#home"),
-    demo = $("#demo");
+    home = $("#home");
   const initial = [0, 1, 3, 5, 7, 10],
-    final = [0, 2, 4, 6, 9, 10],
-    labels = [
-      [],
-      ["Open recap", "See recording"],
-      ["Write a draft", "See original email"],
-      ["Show the answer", "See the question"],
-      ["Read receipt", "Start again"],
-      [],
-    ];
+    final = [0, 2, 4, 6, 9, 10];
   const taps = [[], [0.23, 0.616], [0.46, 0.775], [0.937, 0.413], [0.5, 0.633], []];
   const tabs = () => $$(".steps button");
-  demo.onclick = () => {
-    let i = screenIndex;
-    go(active === final[i] ? i + 2.55 : i + 2.99);
-  };
 
   const btn = (el, txt, fn) => {
     let b = document.createElement("button");
@@ -434,18 +414,16 @@
       u = p - i - 2.25;
     if (i !== screenIndex) {
       screenIndex = i;
-      draw.innerHTML = a[3];
+      for (const icon of icons) icon.toggleAttribute("hidden", icon.dataset.icon !== a[0]);
       $("#words h2").textContent = a[1];
       $("#words p").textContent = a[2];
       tabs().forEach((b, j) => b.setAttribute("aria-pressed", i === j));
-      demo.hidden = !labels[i].length;
     }
     const enter = i === 0 || reduce ? 1 : s(0, 0.18, u),
       exit = i === 5 || reduce ? 0 : s(0.84, 1, u);
     const visibility = enter - exit;
     fade($(".story"), visibility);
     move($(".story"), 0, reduce ? 0 : 16 * (1 - enter - exit));
-    draw.style.setProperty("--offset", 450 * (1 - (reduce || i === 0 ? 1 : s(0, 0.27, u))));
     const show = reduce ? Number(u > 0.47) : s(0.435, 0.595, u);
     let current = initial[i],
       next = final[i],
@@ -460,10 +438,6 @@
       }
     }
     active = ratio < 0.5 ? current : next;
-    if (labels[i].length) demo.textContent = labels[i][Number(active === final[i])];
-    tabs().forEach((b, j) =>
-      b.style.setProperty("--width", (j === i ? Math.min(100, Math.max(8, 100 * u)) : 0) + "%"),
-    );
     const split = reduce ? 1 : s(-0.14, 0.14, u);
     const coming = reduce || i === 5 ? 0 : s(0.86, 1.14, u);
     for (let j = 0; j < shots.length; j++) {
@@ -632,11 +606,8 @@
       fade(home, a);
       move($("#home .intro"), 0, reduce ? 0 : 40 * (1 - a));
     }
-    controls.hidden = p >= 9.98;
-    controls.classList.toggle("at-start", p < 0.12);
+    back.hidden = p < 0.12 || p >= 9.98;
     $("#hint").hidden = p >= 0.12;
-    meter.value = p;
-    meter.style.setProperty("--progress", (p * 100) / 10.5 + "%");
     if (shown !== d > 0.5) {
       shown = d > 0.5;
       tint.ariaLabel = shown ? "Switch to day" : "Switch to night";
@@ -732,10 +703,9 @@
   function setPaused(value) {
     stopTour(0);
     paused = value;
-    $("#play").classList.toggle("is-paused", paused);
-    $("#play").ariaLabel = paused ? "Resume automatic scrolling" : "Pause automatic scrolling";
+    $("#motion-toggle").textContent = paused ? "Resume automatic scrolling" : "Pause automatic scrolling";
   }
-  $("#play").onclick = () => setPaused(!paused);
+  $("#motion-toggle").onclick = () => setPaused(!paused);
   $("#again").onclick = () => {
     topOfLake();
     setPaused(false);
@@ -752,10 +722,6 @@
     tw = theme > 0.5 ? 0 : 1;
     if (point > 0) jump(0);
     if (reduce) theme = tw;
-  };
-  meter.oninput = () => {
-    stopTour();
-    jump(+meter.value);
   };
   const full = $("#full");
   $("#preview").onclick = () => {
@@ -981,7 +947,7 @@
   let fades = [];
   function foreground() {
     if (reading) return [guides];
-    return home.hidden ? [front, controls] : [home];
+    return home.hidden ? [front, back] : [home];
   }
   function switchPage(change, instant, interior) {
     if (reduce || instant) return change();
