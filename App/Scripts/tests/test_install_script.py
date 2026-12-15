@@ -51,6 +51,7 @@ def make_app(root: pathlib.Path, version: str) -> pathlib.Path:
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
         '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
         '<plist version="1.0"><dict>'
+        '<key>CFBundleIdentifier</key><string>ai.mference.app</string>'
         f"<key>CFBundleShortVersionString</key><string>{version}</string>"
         "</dict></plist>\n"
     )
@@ -73,6 +74,14 @@ class InstallScriptTests(unittest.TestCase):
         self.trash_cmd.write_text(FAKE_TRASH)
         self.trash_cmd.chmod(0o755)
         self.bin = self.tmp / "bin"
+        # These fixtures contain a shell script, not a signed executable.
+        self.fake_tool("codesign", """#!/bin/bash
+case "$1" in
+    -d) echo 'designated => identifier "ai.mference.app" and anchor apple generic' >&2 ;;
+    --verify) [[ "$*" == *'-R=identifier "ai.mference.app" and anchor apple generic'* ]] ;;
+    *) exit 1 ;;
+esac
+""")
 
     def fake_tool(self, name: str, script: str) -> None:
         """Puts an executable `name` first on the installer's PATH."""
@@ -149,6 +158,45 @@ class InstallScriptTests(unittest.TestCase):
         trashed = list((self.home / ".Trash").glob("Mference*.app"))
         self.assertEqual(len(trashed), 1)
         self.assertTrue((trashed[0] / "Contents/MacOS/Mference").exists())
+        self.assertEqual(self.leftover_staging(), [])
+
+    def test_wrong_team_or_unsigned_download_is_refused(self):
+        self.publish("0.2.1")
+        self.fake_tool("codesign", "#!/bin/bash\nexit 1\n")
+        result = self.run_install(piped=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("invalid Mference Standard signature", result.stderr)
+        self.assertFalse((self.apps / "Mference.app").exists())
+        self.assertEqual(self.leftover_staging(), [])
+
+    def test_upgrade_requires_the_installed_apps_designated_requirement(self):
+        self.publish("0.2.0")
+        self.assertEqual(self.run_install().returncode, 0)
+        self.publish("0.2.1")
+        for requirement in ('designated => identifier "older build"', '# designated => cdhash H"1234"', ''):
+            with self.subTest(requirement=requirement):
+                self.fake_tool("codesign", f"""#!/bin/bash
+if [[ "$1" == -d ]]; then echo '{requirement}' >&2; exit 0; fi
+[[ "$*" == *WJG99LR2KK* ]]
+""")
+                result = self.run_install(piped=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("signing identity", result.stderr)
+                self.assertEqual(self.installed_version(), "0.2.0")
+                self.assertFalse((self.home / ".Trash").exists())
+                self.assertEqual(self.leftover_staging(), [])
+
+    def test_local_preview_cannot_replace_standard(self):
+        self.publish("0.2.0")
+        self.assertEqual(self.run_install().returncode, 0)
+        preview = self.tmp / "preview"
+        plist = make_app(preview, "0.2.1") / "Contents/Info.plist"
+        plist.write_text(plist.read_text().replace("ai.mference.app", "ai.mference.app.dev"))
+        self.publish_folder(preview)
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("preview cannot replace Standard", result.stderr)
+        self.assertEqual(self.installed_version(), "0.2.0")
         self.assertEqual(self.leftover_staging(), [])
 
     def test_two_upgrades_keep_both_old_copies_in_the_trash(self):

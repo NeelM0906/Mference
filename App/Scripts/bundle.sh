@@ -48,7 +48,7 @@
 #      - else ad hoc, with a notice (grants may not survive a rebuild).
 #    With --developer-id (release builds, App/Scripts/release.sh): the
 #    "Developer ID Application" identity instead, MFERENCE_SIGN_IDENTITY
-#    when set, else the first one the keychain lists (exit 78 when there is
+#    when set, else the first one for Mference's team (exit 78 when there is
 #    none). Everything is then signed with the hardened runtime and a secure
 #    timestamp, which notarization requires, and the bundled Python is run
 #    once to check that its native modules load and cffi callbacks work
@@ -56,7 +56,9 @@
 #    The identity and the designated requirement are printed to the log.
 #    bundle.sh never creates or trusts a certificate.
 # 4. With --copy-to DIR: copies the app to DIR/Mference.app (refusing while a
-#    process runs from there) and writes DIR/COMMIT with the source commit.
+#    process runs from there or the signing identity would break Standard's
+#    permissions) and writes DIR/COMMIT with the source commit. Development
+#    builds have a separate bundle ID and cannot replace Standard.
 #
 # SearXNG hook (team U3): when U3's App/Scripts/searxng/prepare.sh exists,
 # bundle.sh runs `prepare.sh --offline`, which builds the relocatable runtime
@@ -91,6 +93,29 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# Reject an incompatible destination before starting a build, and check
+# again against the staged signature just before switching copies.
+check_copy_target() {
+    local target="$1" incoming="${2:-}" existing_id previous
+    [[ -e "$target" ]] || return 0
+    existing_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$target/Contents/Info.plist")" || return 78
+    if [[ "$developer_id" != 1 ]]; then
+        [[ "$existing_id" == ai.mference.app.dev ]] && return 0
+        echo "bundle.sh: a development build cannot replace $target. Use --developer-id for Standard." >&2
+        return 78
+    fi
+    previous="$(codesign -d -r- "$target" 2>&1 | sed -n 's/^designated => //p')" || previous=""
+    if [[ "$existing_id" == ai.mference.app && -n "$previous" ]]; then
+        [[ -z "$incoming" ]] && return 0
+        codesign --verify --strict -R="$previous" "$incoming" && return 0
+    fi
+    echo "bundle.sh: incompatible signing identity. Keeping $target and its permissions." >&2
+    return 78
+}
+if [[ -n "$copy_to" ]]; then
+    check_copy_target "$copy_to/Mference.app"
+fi
+
 # Signing identity (see the header). Decided before anything is built.
 LOCAL_IDENTITY="Mference Local Signing"
 # The first code-signing identity whose name starts with LOCAL_IDENTITY,
@@ -114,7 +139,7 @@ if [[ "$developer_id" == 1 ]]; then
     if [[ -z "$SIGN_IDENTITY" ]]; then
         # `  1) <SHA-1> "Developer ID Application: Name (TEAMID)"`
         SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
-            | awk '/"Developer ID Application: / { print $2; exit }')"
+            | awk '/"Developer ID Application: .*\(WJG99LR2KK\)"/ && !found { print $2; found=1 }')"
     fi
     if [[ -z "$SIGN_IDENTITY" || "$SIGN_IDENTITY" == "-" ]]; then
         echo "bundle.sh: --developer-id: no \"Developer ID Application\" identity in the keychain." >&2
@@ -213,6 +238,9 @@ cp "$EXECUTABLE" "$STAGING/Contents/MacOS/Mference"
 cp "$RESOURCES_SRC/Info.plist" "$STAGING/Contents/Info.plist"
 # Update checks belong to signed releases only (see the header).
 if [[ "$developer_id" != 1 ]]; then
+    # A local or ad hoc signature must never claim Standard's privacy grants.
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier ai.mference.app.dev' "$STAGING/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName Mference Dev' "$STAGING/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c 'Delete :SUFeedURL' "$STAGING/Contents/Info.plist" 2>/dev/null || true
 fi
 printf 'APPL????' > "$STAGING/Contents/PkgInfo"
@@ -276,6 +304,15 @@ codesign --force --sign "$SIGN_IDENTITY" "${SIGN_FLAGS[@]}" \
     "$STAGING"
 codesign --verify --strict --verbose=1 "$STAGING"
 codesign --verify --strict --verbose=1 "$SPARKLE"
+if [[ "$developer_id" == 1 ]]; then
+    # Also applies to release.sh and explicit MFERENCE_SIGN_IDENTITY overrides.
+    # Match Standard across certificate renewals without pinning a single leaf.
+    standard_requirement='identifier "ai.mference.app" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = WJG99LR2KK'
+    codesign --verify --strict -R="$standard_requirement" "$STAGING" || {
+        echo "bundle.sh: refusing a release outside Mference Standard's Developer ID identity." >&2
+        exit 78
+    }
+fi
 # The designated requirement TCC keys grants on: certificate-based with the
 # local identity, a cdhash when ad hoc.
 # (Ad hoc prints it as a comment: "# designated => cdhash ...".)
@@ -364,6 +401,10 @@ if [[ -n "$copy_to" ]]; then
     rm -rf "${target:?}.incoming"
     ditto "$APP_BUNDLE" "$target.incoming"
     codesign --verify --strict "$target.incoming"
+    check_copy_target "$target" "$target.incoming" || {
+        rm -rf "${target:?}.incoming"
+        exit 78
+    }
     rm -rf "${target:?}"
     mv "$target.incoming" "$target"
     {

@@ -19,6 +19,24 @@ reference; this page says how the pieces fit.
 - Only `--developer-id` builds keep `SUFeedURL`. A build from source has no
   feed, so it never updates itself; Settings › Updates says so.
 
+### Preserving Mail access across Standard updates
+
+For a local Standard update, quit the installed app and run
+`App/Scripts/bundle.sh --developer-id --copy-to /Applications`. The release
+build and the standalone installer check the Standard bundle ID
+(`ai.mference.app`) and Developer ID team (`WJG99LR2KK`). Both install paths
+check the incoming app against the installed app's designated requirement
+before replacing it. This lets the team renew its signing certificate.
+
+Development builds use `ai.mference.app.dev` and appear as Mference Dev.
+They have separate defaults and privacy permissions. They can still use
+the same files in Application Support. Use the UI harness for isolated data.
+
+If an older installation already has a stale Full Disk Access entry, quit
+Mference. In System Settings › Privacy & Security › Full Disk Access, remove
+the old Mference entry and add the signed app from Applications. Reopen it
+and check Inbox. A normal signed update needs no permission reset.
+
 ## 2. Sparkle in the app
 
 - **Ownership.** `AppServices.live` builds one `UpdateService`

@@ -465,6 +465,39 @@ cp "$app_dir/Resources/Info.plist" "$app_dir/build/Mference.app/Contents/Info.pl
 
 
 class BundleDeveloperIDTests(unittest.TestCase):
+    def test_dev_build_cannot_overwrite_standard(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as dest:
+            info = Path(dest) / "Mference.app/Contents/Info.plist"
+            info.parent.mkdir(parents=True)
+            original = plistlib.dumps({"CFBundleIdentifier": "ai.mference.app"})
+            info.write_bytes(original)
+            result = run(BUNDLE, "--no-build", "--copy-to", dest, env={"MFERENCE_SIGN_IDENTITY": "-"})
+            self.assertEqual(result.returncode, 78, result.stderr)
+            self.assertIn("cannot replace", result.stderr)
+            self.assertEqual(info.read_bytes(), original)
+            self.assertFalse((Path(dest) / "COMMIT").exists())
+
+    def test_bundle_rejects_other_teams_before_building(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tools:
+            security = Path(tools) / "security"
+            security.write_text("#!/bin/sh\necho '  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "
+                                "\"Developer ID Application: Other (6R6VK2SXMK)\"'\n")
+            security.chmod(0o755)
+            result = run(BUNDLE, "--developer-id", "--no-build", env={"PATH": f"{tools}:/usr/bin:/bin"})
+            self.assertEqual(result.returncode, 78, result.stderr)
+            self.assertIn("Developer ID Application", result.stderr)
+
+    def test_standalone_installer_and_release_require_same_identity(self):
+        def requirement(script):
+            return next(line.strip() for line in script.read_text().splitlines()
+                        if line.strip().startswith("standard_requirement="))
+        expected = requirement(BUNDLE)
+        self.assertIn('identifier "ai.mference.app"', expected)
+        self.assertIn('certificate leaf[subject.OU] = WJG99LR2KK', expected)
+        self.assertEqual(expected, requirement(APP_DIR.parent / "install.sh"))
+
     def test_developer_id_refuses_ad_hoc_before_building(self):
         result = run(BUNDLE, "--developer-id", env={"MFERENCE_SIGN_IDENTITY": "-"})
         self.assertEqual(result.returncode, 78)

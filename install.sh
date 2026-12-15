@@ -14,7 +14,7 @@
 #
 # The same Mference.dmg the Download button serves (signed with Developer ID
 # and notarized from 0.2.2 on), installed from Terminal: it checks the
-# SHA-256 and replaces an older copy for you. Read this script
+# SHA-256 and signing identity before replacing an older copy. Read this script
 # before you pipe it to bash; it does nothing beyond what is written here.
 #
 # Environment (for testing a release before it is published):
@@ -182,6 +182,26 @@ main() {
     ditto "$work/mnt/$app_name" "$mference_staging" \
         || fail "could not copy $app_name to $dest; nothing was installed."
     hdiutil detach -quiet "$work/mnt" >/dev/null 2>&1 || true
+    # Check the exact copy about to replace the app, before moving anything
+    # to the Trash. This installer also runs standalone through curl | bash.
+    local standard_requirement previous incoming_id
+    standard_requirement='identifier "ai.mference.app" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = WJG99LR2KK'
+    incoming_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$mference_staging/Contents/Info.plist")"
+    if [[ "$base_url" == file://* && "$incoming_id" == ai.mference.app.dev ]]; then
+        # Local release_unsigned.sh previews have their own privacy identity.
+        if [[ -e "$target" && "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$target/Contents/Info.plist")" != ai.mference.app.dev ]]; then
+            fail "a local preview cannot replace Standard. Use a separate test directory."
+        fi
+    else
+        [[ "$incoming_id" == ai.mference.app ]] &&
+            codesign --verify --deep --strict -R="$standard_requirement" "$mference_staging" \
+            || fail "invalid Mference Standard signature; nothing was installed."
+        if [[ -e "$target" ]]; then
+            previous="$(codesign -d -r- "$target" 2>&1 | sed -n 's/^designated => //p')" || previous=""
+            [[ -n "$previous" ]] && codesign --verify --strict -R="$previous" "$mference_staging" \
+                || fail "signing identity changed or could not be verified. Keeping $target and its permissions."
+        fi
+    fi
     # From here the staged copy is kept on every exit: once the old copy is
     # in the Trash, it is the only one.
     local staged="$mference_staging"
