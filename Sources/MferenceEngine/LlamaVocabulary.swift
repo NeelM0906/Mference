@@ -34,7 +34,9 @@ final class LlamaContextHandle: @unchecked Sendable {
     private(set) var pointer: OpaquePointer?
     private let model: LlamaModelHandle
 
-    init(_ pointer: OpaquePointer, model: LlamaModelHandle) {
+    let rolling: QwenRollingStore?
+    init(_ pointer: OpaquePointer, model: LlamaModelHandle, rolling: QwenRollingStore? = nil) {
+        self.rolling = rolling
         self.pointer = pointer
         self.model = model
     }

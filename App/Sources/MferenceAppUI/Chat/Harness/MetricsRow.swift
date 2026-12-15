@@ -329,7 +329,9 @@ struct ContextPanel: View {
             .font(MFFont.preview)
             PanelDivider()
             HStack(spacing: MFSpacing.compact) {
-                Text("Mference tries to summarize older messages near \(MetricsFormat.percent(context.summarizeAt)). The full chat stays here.")
+                Text(context.summarizeAt >= 1
+                     ? "Long text chats can expand when memory allows. Older messages may be summarized to fit."
+                     : "Mference tries to summarize older messages near \(MetricsFormat.percent(context.summarizeAt)). The full chat stays here.")
                     .font(MFFont.caption)
                     .foregroundStyle(MFColor.tertiary)
                     .fixedSize(horizontal: false, vertical: true)

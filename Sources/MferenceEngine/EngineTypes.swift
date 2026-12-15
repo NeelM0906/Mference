@@ -272,8 +272,10 @@ public struct EngineModelDescriptor: Sendable, Hashable, Identifiable {
     /// own format, resolved as `resolvedContext(requested:)` does.
     public func resolvedContext(options: EngineLoadOptions) -> Int {
         switch format {
-        case .gturbo: resolvedContext(requested: options.nativeMaxContext)
-        case .gguf: resolvedContext(requested: options.ggufMaxContext)
+        case .gturbo:
+            let resolved = resolvedContext(requested: options.nativeMaxContext)
+            return options.preferredTextWindow == nil ? resolved : min(resolved, contextLength)
+        case .gguf: return resolvedContext(requested: options.ggufMaxContext)
         }
     }
 
@@ -310,7 +312,7 @@ public struct EngineModelDescriptor: Sendable, Hashable, Identifiable {
 
 // MARK: - Loading
 
-/// How a native model reuses prompt prefixes across requests. Same cases and
+/// How a model reuses prompt prefixes across requests. Same cases and
 /// spellings as the server's `--prompt-cache`.
 public enum EnginePromptCacheMode: String, Sendable, Hashable {
     case off
@@ -341,13 +343,28 @@ public struct EngineLoadOptions: Sendable, Equatable {
     /// Context for `.gturbo` models; nil is each model's native maximum.
     /// Defaults to the server's `--max-context` default.
     public var nativeMaxContext: Int?
+
+    /// Standard uses a single text budget for discovery and live loads.
+    /// Library and server clients keep their existing defaults.
+    public static let standardApp: Self = {
+        let window = 65_536
+        var options = Self(nativeMaxContext: window, growTextContext: true, kvCacheType: .q8_0)
+        options.preferredTextWindow = window
+        return options
+    }()
+    private(set) var preferredTextWindow: Int?
     /// Context for GGUF models; nil is `defaultGGUFContext` (32,768), capped
     /// at the file's native context. A backend may run with less where memory
     /// requires it, and reports what it chose in
     /// `EngineModelTraits.maxContext`.
     public var ggufMaxContext: Int?
+    /// Start at the default size. Allow admitted product GGUFs to expand
+    /// between text requests. An explicit ggufMaxContext always wins.
+    public var growTextContext: Bool
+    /// Applies equally to K and V, on the target and any draft.
+    public var kvCacheType: EngineKVCacheType
     public var draftDecoding: EngineDraftDecoding
-    // Native (`.gturbo`) controls; see docs/RUNTIME_CONTROLS.md.
+    // GGUF retains at most one prefix, including with draft decoding.
     public var promptCacheMode: EnginePromptCacheMode
     public var promptCacheBytes: EnginePromptCacheBytes
     public var integrityPolicy: ModelIntegrityPolicy
@@ -357,6 +374,8 @@ public struct EngineLoadOptions: Sendable, Equatable {
 
     public init(nativeMaxContext: Int? = EngineLoadOptions.defaultNativeMaxContext,
                 ggufMaxContext: Int? = nil,
+                growTextContext: Bool = false,
+                kvCacheType: EngineKVCacheType = .f16,
                 draftDecoding: EngineDraftDecoding = .automatic,
                 promptCacheMode: EnginePromptCacheMode = .multiPrefix,
                 promptCacheBytes: EnginePromptCacheBytes = .auto,
@@ -366,6 +385,8 @@ public struct EngineLoadOptions: Sendable, Equatable {
                 reserveFullKV: Bool = false) {
         self.nativeMaxContext = nativeMaxContext
         self.ggufMaxContext = ggufMaxContext
+        self.growTextContext = growTextContext
+        self.kvCacheType = kvCacheType
         self.draftDecoding = draftDecoding
         self.promptCacheMode = promptCacheMode
         self.promptCacheBytes = promptCacheBytes
@@ -419,6 +440,12 @@ public struct EngineModelTraits: Sendable {
 /// One chat request, already validated by the client (the server validates the
 /// OpenAI body against `EngineModelTraits` before building this).
 public struct EngineRequest: Sendable {
+    /// Opt into ephemeral encrypted Qwen 4 paging for one ordinary text chat.
+    /// Keep nil for private chats, media, and unrelated workloads.
+    public var qwenPagingScope: UUID?
+    var forceQwenPaging = false
+    /// Optional encrypted first-document prefix for ordinary Quick and MiniCPM5 15B.
+    public var prefixFile: EnginePrefixFile? = nil
     public var messages: [MFTokenizer.Message]
     public var tools: [MFTokenizer.FunctionDefinition]
     /// Sampling and stop strings. `maxNewTokens` is ignored; the cap is
@@ -475,6 +502,8 @@ public struct EngineRequest: Sendable {
 /// context. Produced by `EngineModel.prepare`, consumed by
 /// `EngineModel.generate` on the same model.
 public struct EnginePreparedPrompt: Sendable {
+    /// Actual answer capacity after admission, including after a declined growth.
+    public var contextLimit: Int? = nil
     public let request: EngineRequest
     /// The rendered prompt in the model's own token ids; each vision token of
     /// an image is `EngineMedia.placeholderToken`.

@@ -21,10 +21,10 @@ actor LlamaModel: EngineModel {
     nonisolated let traits: EngineModelTraits
 
     private let handle: LlamaModelHandle
-    private let contextOwner: LlamaContextHandle
+    private var contextOwner: LlamaContextHandle?
     /// MTP speculative decoding (Deep), when the GGUF has an MTP head and
     /// draft decoding is on; nil runs plain decoding.
-    private let drafter: LlamaDrafter?
+    private var drafter: LlamaDrafter?
     private var context: OpaquePointer?
     private let vocabulary: LlamaVocabulary
     private let tokenizer: MFTokenizer
@@ -34,6 +34,9 @@ actor LlamaModel: EngineModel {
 
     /// What the context's memory holds, for prompt-prefix reuse.
     private var promptCache = LlamaPromptCache()
+    private var physicalContext: Int
+    private let growth: LlamaKVCapacity?
+    private var precision: EngineKVCacheType
     private let checkpointLimit: Int
     private var checkpoint: LlamaRecurrentCheckpoint?
     private var pressureRegistration: LiveMemoryBudget.PressureRegistration?
@@ -80,7 +83,8 @@ actor LlamaModel: EngineModel {
 
     init(descriptor: EngineModelDescriptor,
          handle: LlamaModelHandle,
-         context: OpaquePointer,
+         context: OpaquePointer?, useDraft: Bool,
+         precision: EngineKVCacheType,
          vocabulary: LlamaVocabulary,
          tokenizer: MFTokenizer,
          template: LlamaChatTemplate,
@@ -91,17 +95,22 @@ actor LlamaModel: EngineModel {
          cacheBytes: EnginePromptCacheBytes = .auto,
          projector: URL? = nil,
          projectorUsesGPU: Bool = true,
+         growth: LlamaKVCapacity? = nil,
          checkpoint: LlamaRecurrentCheckpoint? = nil,
          checkpointLimit: Int = 0) {
+        self.precision = precision
+        self.growth = growth
         self.checkpoint = checkpoint
         self.checkpointLimit = checkpointLimit
         self.descriptor = descriptor
         self.projector = projector
         self.projectorUsesGPU = projectorUsesGPU
         self.handle = handle
-        let contextOwner = LlamaContextHandle(context, model: handle)
+        let contextOwner = context.map { LlamaContextHandle($0, model: handle) }
         self.contextOwner = contextOwner
-        let drafter = mtp.map { LlamaDrafter($0, draftLimit: draftLimit, context: contextOwner) }
+        let drafter = contextOwner.flatMap { owner in
+            mtp.map { LlamaDrafter($0, draftLimit: draftLimit, context: owner) }
+        }
         self.drafter = drafter
         let cap = 256 << 20
         switch cacheBytes {
@@ -113,41 +122,173 @@ actor LlamaModel: EngineModel {
         self.tokenizer = tokenizer
         self.template = template
         self.batchSize = batchSize
+        let physicalContext = context.map { Int(llama_n_ctx($0)) } ?? EngineModelDescriptor.defaultGGUFContext
+        self.physicalContext = physicalContext
+        let ceiling = max(physicalContext, growth?.ceiling(physical: ProcessInfo.processInfo.physicalMemory) ?? 0)
         traits = EngineModelTraits(
             chatDialect: tokenizer.dialect,
             generationDefaults: .defaults,
-            maxContext: Int(llama_n_ctx(context)),
+            maxContext: ceiling,
             acceptsReasoningEffort: template.readsEnableThinking || template.readsReasoningEffort,
             // Qwen 3.8's source template, which reads the effort level and
             // rejects developer messages, as the server's Qwen 3.8 rules do.
             supportsQwenReasoningEffort: template.readsReasoningEffort,
             reusesPromptPrefixes: cacheMode != .off,
-            usesDraftDecoding: drafter != nil,
+            usesDraftDecoding: useDraft,
             supportsVision: projector != nil)
-        llama_set_abort_callback(context, { data in
-            guard let data else { return false }
-            return Unmanaged<LlamaAbortFlag>.fromOpaque(data).takeUnretainedValue().isSet
-        }, Unmanaged.passUnretained(abortFlag).toOpaque())
-        if let draftContext = drafter?.pointer.flatMap(mference_mtp_draft_context) {
-            llama_set_abort_callback(draftContext, { data in
+        if let context { Self.installCancellation(context, mtp: mtp, flag: abortFlag) }
+    }
+
+    /// Allocation diagnostics for installed engine qualification.
+    var pageCounts: (reads: UInt64, writes: UInt64) {
+        (contextOwner?.rolling?.reads ?? 0, contextOwner?.rolling?.writes ?? 0)
+    }
+
+    func contextUsage() -> String {
+        let actual = mference_context_measure(context)
+        let draft = mference_context_measure(drafter?.pointer.flatMap(mference_mtp_draft_context))
+        let snap = LiveMemoryBudget.shared.snapshot()
+        return "hot=\(contextOwner?.rolling?.hot ?? 0) reads=\(pageCounts.reads) writes=\(pageCounts.writes) capacity=\(physicalContext) target=\(actual.state) graph=\(actual.compute)"
+            + " draft=\(draft.state) draftGraph=\(draft.compute) metal=\(snap.gpuCurrentAllocated ?? 0)"
+            + " ram=\(snap.availableIncludingFileCache) pressure=\(snap.pressure) swap=\(snap.swapUsed)"
+    }
+
+    private static func installCancellation(_ context: OpaquePointer, mtp: OpaquePointer?, flag: LlamaAbortFlag) {
+        for pointer in [context, mtp.flatMap(mference_mtp_draft_context)].compactMap({ $0 }) {
+            llama_set_abort_callback(pointer, { data in
                 guard let data else { return false }
                 return Unmanaged<LlamaAbortFlag>.fromOpaque(data).takeUnretainedValue().isSet
-            }, Unmanaged.passUnretained(abortFlag).toOpaque())
+            }, Unmanaged.passUnretained(flag).toOpaque())
         }
+    }
+
+    /// Keep the old pair alive until the new target and optional draft have
+    /// both succeeded. No token, media batch or checkpoint crosses contexts.
+    private func growIfNeeded(prompt: Int, completion: Int, scope: UUID? = nil, force: Bool = false) async throws {
+        guard let growth, let pointer = handle.pointer else { return }
+        try Task.checkCancellation()
+        let limit = traits.maxContext
+        if prompt >= limit {
+            let reason = prompt >= growth.native ? "native" : "ceiling"
+            fputs("[kv] reason=\(reason) prompt=\(prompt) ceiling=\(limit) native=\(growth.native)\n", stderr)
+            return
+        }
+        // Request the full chat window once on a cold text load so a
+        // growing conversation need not replay its first 32K tokens.
+        let coldText = context == nil && prompt > 0 && growth.preferredTextWindow != nil
+        let target = coldText && limit > physicalContext ? limit
+            : growth.growth(prompt: prompt, completion: completion, current: physicalContext, ceiling: limit)
+        if let preferred = target {
+            let minimum = prompt + min(completion, preferred - prompt)
+            let size = context == nil && !coldText
+                ? growth.initialSize(minimum: minimum, preferred: preferred) : preferred
+            if context == nil && growth.compact {
+                // A cold mmap can transiently raise pressure. Wait for a normal
+                // sample, with bounded latency and cancellation, before admission.
+                for _ in 0..<40 {
+                    if LlamaKVCapacity.pressureIsNormal() { break }
+                    try await Task.sleep(for: .milliseconds(250))
+                    guard handle.pointer == pointer else { throw EngineError.modelUnloaded(descriptor.id) }
+                }
+            }
+            let required = coldText ? max(minimum, physicalContext + 1) : minimum
+            if !force, let (next, reservation) = growth.reserve(size, minimum: required, cold: context == nil, declined: { message in
+                fputs("[kv] declined physical=\(context == nil ? 0 : physicalContext) \(message)\n", stderr)
+            }) {
+                defer { reservation.release() }
+                do {
+                    let baseline = UInt64(EngineModelDescriptor.defaultGGUFContext) * growth.initialRow
+                    let allocated = UInt64(next) * growth.row
+                    var slot: LlamaRecurrentCheckpoint?
+                    if context == nil, checkpoint == nil, checkpointLimit > 0, baseline > allocated {
+                        slot = LlamaRecurrentCheckpoint.initialSlot(limit: checkpointLimit,
+                                                                   savings: baseline - allocated)
+                    }
+                    try installContexts(pointer, tokens: next, precision: growth.precision)
+                    if let slot { checkpoint = slot }
+                    return
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    fputs("[kv] reason=allocation positions=\(next) error=\(error)\n", stderr)
+                }
+            }
+            if let scope, let (store, hold) = growth.rolling(minimum: minimum, cold: context == nil, scope: scope) {
+                defer { hold.release() }
+                fputs("[kv] rolling positions=\(store.positions) hot=\(store.hot) ubatch=\(store.batch)\n", stderr)
+                try installContexts(pointer, tokens: store.positions, precision: growth.precision, rolling: store)
+                return
+            }
+            if scope != nil, growth.compact {
+                let snap = LiveMemoryBudget.shared.snapshot()
+                fputs("[kv] rolling refused normal=\(LlamaKVCapacity.pressureIsNormal()) free=\(snap.free) external=\(snap.external) wired=\(snap.wired) compressed=\(snap.compressed) pending=\(LiveMemoryBudget.shared.reservedBytes(for: .prefixCache))\n", stderr)
+            }
+        }
+        // Keep the old pair on failure. A cold oversized request can fail
+        // without allocating a baseline pair that won't fit its prompt.
+        if context == nil && prompt < physicalContext {
+            let start = growth.startupPrecision(text: prompt > 0)
+            try installContexts(pointer, tokens: physicalContext, precision: start)
+            // The live counters now include the new context. Quick can use
+            // part of the saved KV space to rewind its thinking header.
+            if start == .q8_0, checkpoint == nil, checkpointLimit > 0,
+               growth.initialRow > growth.row, LlamaKVCapacity.pressureIsNormal() {
+                let savings = UInt64(physicalContext) * (growth.initialRow - growth.row)
+                checkpoint = LlamaRecurrentCheckpoint.initialSlot(limit: checkpointLimit, savings: savings)
+            }
+        }
+    }
+
+    private func installContexts(_ pointer: OpaquePointer, tokens: Int, precision: EngineKVCacheType, rolling: QwenRollingStore? = nil) throws {
+        let (target, mtp) = try LlamaBackend.makeContexts(
+            pointer, id: descriptor.id, tokens: tokens, useDraft: traits.usesDraftDecoding, precision: precision, adaptiveText: true, rolling: rolling)
+        let owner = LlamaContextHandle(target, model: handle, rolling: rolling)
+        let newDraft = mtp.map { LlamaDrafter($0, draftLimit: LlamaBackend.draftLimit, context: owner) }
+        Self.installCancellation(target, mtp: mtp, flag: abortFlag)
+        try Task.checkCancellation()
+        preparedMedia = nil
+        if context != nil { discardCachedPrompt() }
+        if let mediaBatch { llama_batch_ext_free(mediaBatch) }
+        mediaBatch = nil
+        if let media { mtmd_free(media) }
+        media = nil
+        drafter?.free()
+        contextOwner?.free()
+        contextOwner = owner
+        drafter = newDraft
+        context = target
+        self.precision = precision
+        physicalContext = Int(llama_n_ctx(target))
+    }
+
+    private func releaseRollingContext() {
+        guard contextOwner?.rolling != nil else { return }
+        discardCachedPrompt()
+        drafter?.free()
+        contextOwner?.free()
+        drafter = nil
+        contextOwner = nil
+        context = nil
+        physicalContext = EngineModelDescriptor.defaultGGUFContext
     }
 
     // MARK: EngineModel
 
     func prepare(_ request: EngineRequest) async throws -> EnginePreparedPrompt {
-        guard context != nil else { throw EngineError.modelUnloaded(descriptor.id) }
+        guard handle.pointer != nil else { throw EngineError.modelUnloaded(descriptor.id) }
         if request.reasoningEffort != nil, !traits.acceptsReasoningEffort {
             throw EngineError.invalidRequest(message: "reasoning_effort is not supported by this model",
                                              param: "reasoning_effort", code: "unsupported_value")
         }
         try request.validateMedia(supportsVision: traits.supportsVision)
+        if let store = contextOwner?.rolling, !store.permits(request) {
+            releaseRollingContext()
+        }
         preparedMedia = nil
         let tokens: [Int32]
         if request.hasMedia {
+            // Media always starts within the baseline window.
+            try await growIfNeeded(prompt: 0, completion: 0)
             let prompt = try mediaPrompt(request)
             preparedMedia = prompt
             tokens = prompt.layout.promptTokens
@@ -159,22 +300,42 @@ actor LlamaModel: EngineModel {
             throw EngineError.invalidRequest(message: "the rendered prompt is empty",
                                              param: "messages", code: "invalid_chat_template")
         }
-        guard tokens.count < traits.maxContext else {
+        if !request.hasMedia {
+            try await growIfNeeded(prompt: tokens.count, completion: request.maximumCompletionTokens,
+                                   scope: request.qwenPagingScope, force: request.forceQwenPaging)
+        }
+        let contextLimit = physicalContext
+        guard tokens.count < contextLimit else {
             throw EngineError.invalidRequest(message: "effective prompt exceeds the configured context",
                                              param: "messages", code: "context_length_exceeded")
         }
-        return EnginePreparedPrompt(request: request, promptTokens: tokens,
-                                    needsToolTemplate: request.needsToolTemplate)
+        var prepared = EnginePreparedPrompt(request: request, promptTokens: tokens,
+                                            needsToolTemplate: request.needsToolTemplate)
+        prepared.contextLimit = contextLimit
+        return prepared
     }
 
     func generate(_ prepared: EnginePreparedPrompt,
                   onEvent: @escaping @Sendable (EngineEvent) -> Void) async throws -> EngineCompletion {
         guard let context else { throw EngineError.modelUnloaded(descriptor.id) }
+        if let store = contextOwner?.rolling, !store.permits(prepared.request) {
+            throw EngineError.modelUnloaded(descriptor.id)
+        }
         abortFlag.clear()
-        return try await withTaskCancellationHandler {
-            try run(prepared, context: context, onEvent: onEvent)
-        } onCancel: {
-            abortFlag.set()
+        do {
+            return try await withTaskCancellationHandler {
+                try run(prepared, context: context, onEvent: onEvent)
+            } onCancel: {
+                abortFlag.set()
+            }
+        } catch {
+            // A failed CPU selector can have changed the staging slots
+            // before a Metal write. Never let a retry inherit that pair.
+            let failedIO = contextOwner?.rolling?.failed == true
+            releaseRollingContext()
+            try Task.checkCancellation()
+            if failedIO { throw LlamaBackendError.rollingUnavailable }
+            throw error
         }
     }
 
@@ -186,11 +347,11 @@ actor LlamaModel: EngineModel {
         return String(decoding: tokens.flatMap { vocabulary.pieceBytes($0, special: true) }, as: UTF8.self)
     }
 
-    private func shedCheckpoint() { checkpoint = nil }
-
     /// Forgets the prompt prefix the memory holds, so the next request
     /// prefills from scratch (used by the token-identity checks, which compare
     /// cold runs with the upstream tools).
+    private func shedCheckpoint() { checkpoint = nil }
+
     func discardCachedPrompt() {
         checkpoint = nil
         committedMTP = 0
@@ -208,7 +369,8 @@ actor LlamaModel: EngineModel {
         media = nil
         context = nil
         drafter?.free()
-        contextOwner.free()
+        contextOwner?.free()
+        contextOwner = nil
         promptCache.invalidate()
         handle.free()
     }
@@ -227,7 +389,7 @@ actor LlamaModel: EngineModel {
         }
         if checkpoint != nil && LiveMemoryBudget.shared.pressure != .normal { shedCheckpoint() }
         let prompt = prepared.promptTokens
-        let maxContext = traits.maxContext
+        let maxContext = physicalContext
         guard !prompt.isEmpty, prompt.count < maxContext else {
             throw EngineError.invalidRequest(message: "effective prompt exceeds the configured context",
                                              param: "messages", code: "context_length_exceeded")
@@ -338,7 +500,7 @@ actor LlamaModel: EngineModel {
             if request.hasMedia {
                 reused = try prefillMedia(request, context: context)
             } else {
-                reused = promptCache.begin(
+                let live = promptCache.begin(
                     prompt: prompt,
                     trim: { llama_memory_seq_rm(memory, 0, llama_pos($0), -1) },
                     clear: { llama_memory_clear(memory, true) },
@@ -347,6 +509,19 @@ actor LlamaModel: EngineModel {
                               checkpoint.restore(context: context) else { return nil }
                         return checkpoint.position
                     })
+                // A restored state must match the caller's exact token prefix.
+                let file = traits.reusesPromptPrefixes && drafter == nil
+                    && (descriptor.product == .quick || descriptor.product == .minicpm5_15b)
+                    ? request.prefixFile : nil
+                if live == 0, let restored = file?.restore(context, prompt: prompt, format: precision) {
+                    promptCache.append(Array(prompt.prefix(restored)))
+                    reused = restored
+                } else {
+                    reused = live
+                }
+                // A short opening turn may have been entirely in RAM. The first
+                // large paste should still establish a reusable document.
+                let saveAt = file?.saveBoundary(count: prompt.count, reused: reused)
                 var boundary = checkpointLimit > 0
                     ? LlamaRecurrentCheckpoint.boundary(in: prompt, think: tokenizer.thinkStartID, after: reused)
                     : nil
@@ -354,7 +529,10 @@ actor LlamaModel: EngineModel {
                     if checkpoint == nil {
                         checkpoint = LlamaRecurrentCheckpoint.reserve(limit: checkpointLimit)
                     }
-                    if checkpoint == nil { boundary = nil }
+                    if checkpoint == nil {
+                        if prompt.count > 32_768 { fputs("[kv] checkpoint unavailable reason=budget\n", stderr) }
+                        boundary = nil
+                    }
                 } else if let checkpoint, reused < checkpoint.position {
                     self.checkpoint = nil
                 }
@@ -363,8 +541,12 @@ actor LlamaModel: EngineModel {
                     try Task.checkCancellation()
                     var end = min(position + batchSize, prompt.count)
                     if let boundary, position < boundary { end = min(end, boundary) }
+                    if let saveAt, position < saveAt { end = min(end, saveAt) }
                     try decode(Array(prompt[position..<end]), context: context)
                     position = end
+                    if position == saveAt {
+                        file?.save(context, prefix: prompt.prefix(position), format: precision)
+                    }
                     if position == boundary, checkpoint?.capture(context: context, position: position) != true {
                         checkpoint = nil
                     }

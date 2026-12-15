@@ -11,6 +11,20 @@ constant int32_t FC_mul_mm_id_map0_ne02 [[function_constant(FC_MUL_MM + 7)]];
 
 // each block_q contains 16*nl weights
 
+// token-tile height of kernel_mul_mm (src1 rows per threadgroup): 32 (default, upstream) or 64.
+// A tuning-table knob (ggml-metal-tuning): 64 halves the per-flop cost of the weight
+// dequantization and of the threadgroup loads, at twice the accumulator registers.
+constant short   FC_mul_mm_nr1_         [[function_constant(FC_MUL_MM + 8)]];
+constant short   FC_mul_mm_nr1 = is_function_constant_defined(FC_mul_mm_nr1_) ? FC_mul_mm_nr1_ : 32;
+
+// grid order of kernel_mul_mm_id: false (default, upstream) = (entry tile, weight-row block),
+// true = (weight-row block, entry tile). Tile-major keeps a tile's src1 rows and its expert's
+// weights cache-resident across the row blocks that run next to each other; it matters once
+// src1 (down: [K, n_expert_used, n_tokens] f32) outgrows the system cache. Exact: only the
+// order in which threadgroups run changes.
+constant bool    FC_mul_mm_id_tm_       [[function_constant(FC_MUL_MM + 9)]];
+constant bool    FC_mul_mm_id_tm = is_function_constant_defined(FC_mul_mm_id_tm_) ? FC_mul_mm_id_tm_ : false;
+
 template<
     typename S0, typename S1,
     typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread typename value_type_4x4<S0>::type &),
@@ -33,11 +47,16 @@ kernel void kernel_mul_mm(
     using T1_2x4 = typename value_type_2x4<T1>::type;
 
     constexpr int NR0 = 64;
-    constexpr int NR1 = 32;
+    const     int NR1 = FC_mul_mm_nr1;   // 32 or 64
 
     constexpr int NK  = 32;
     constexpr int NL0 = NK/16;
     constexpr int NL1 = NK/8;
+
+    // per simdgroup: NMB 8x8 blocks of src1 rows (NR1/2 rows), NMC = 4*NMB accumulators
+    const short NMB = NR1/16;
+    const short NMC = 4*NMB;
+    const short NBY = NR1/8;             // 8-row blocks of src1 per K chunk in sb
 
     threadgroup S0 * sa = (threadgroup S0 *)(shmem);
     threadgroup S1 * sb = (threadgroup S1 *)(shmem + NR0*NK*sizeof(S0));
@@ -46,13 +65,14 @@ kernel void kernel_mul_mm(
     const int r0 = tgpig.y*NR0;
     const int r1 = tgpig.x*NR1;
 
-    // if this block is of 64x32 shape or smaller
     const short nr0 = (args.ne0 - r0 < NR0) ? (args.ne0 - r0) : NR0;
     const short nr1 = (args.ne1 - r1 < NR1) ? (args.ne1 - r1) : NR1;
 
     // a thread shouldn't load data outside of the matrix
     const short lr0 = ((short)tiitg/NL0) < nr0 ? ((short)tiitg/NL0) : nr0 - 1; // 0 .. 63
-    const short lr1 = ((short)tiitg/NL1) < nr1 ? ((short)tiitg/NL1) : nr1 - 1; // 0 .. 31
+    const short lr1a = ((short)tiitg/NL1);                                     // 0 .. 31
+    const short lr1 = lr1a < nr1 ? lr1a : nr1 - 1;
+    const short lr1b = (lr1a + 32) < nr1 ? (lr1a + 32) : nr1 - 1;            // NR1 == 64 only
 
     const short il0 = (tiitg % NL0);
 
@@ -74,12 +94,18 @@ kernel void kernel_mul_mm(
         + args.nb11*(r1 + lr1)
         + args.nb10*iy);
 
+    device const T1 * y2 = (device const T1 *)(src1
+        + args.nb13*i13
+        + args.nb12*i12
+        + args.nb11*(r1 + lr1b)
+        + args.nb10*iy);
+
     S0_8x8 ma[4];
-    S1_8x8 mb[2];
+    S1_8x8 mb[4];
 
-    simdgroup_float8x8 mc[8];
+    simdgroup_float8x8 mc[16];
 
-    for (short i = 0; i < 8; i++){
+    for (short i = 0; i < NMC; i++){
         mc[i] = make_filled_simdgroup_matrix<float, 8>(0.f);
     }
 
@@ -93,8 +119,6 @@ kernel void kernel_mul_mm(
                 const short sx = 2*il0 + i/8;
                 const short sy = (tiitg/NL0)/8;
 
-              //const short lx = i%8;
-              //const short ly = (tiitg/NL0)%8;
                 const short lx = (tiitg/NL0)%8;
                 const short ly = i%8;
 
@@ -112,58 +136,43 @@ kernel void kernel_mul_mm(
                 const short sx = 2*il0 + i/8;
                 const short sy = (tiitg/NL0)/8;
 
-              //const short lx = i%8;
-              //const short ly = (tiitg/NL0)%8;
                 const short lx = (tiitg/NL0)%8;
                 const short ly = i%8;
 
                 const short ib = 8*sx + sy;
 
-                // NOTE: this is massively slower.. WTF?
-                //sa[64*ib + 8*ly + lx] = temp_a[i/4][i%4];
-
                 *(sa + 64*ib + 8*ly + lx) = temp_a[i/4][i%4];
             }
         }
 
-        if (FC_mul_mm_bc_inp) {
-            for (short i = 0; i < 8; ++i) {
-                const short sx = (tiitg%NL1);
-                const short sy = (tiitg/NL1)/8;
+        for (short h = 0; h < NR1/32; ++h) {
+            device const T1 * yh = h == 0 ? y : y2;
 
-                const short lx = i;
-                const short ly = (tiitg/NL1)%8;
-              //const short lx = (tiitg/NL1)%8;
-              //const short ly = i;
-
-                const short ib = 4*sx + sy;
-
-                *(sb + 64*ib + 8*ly + lx) = loop_k + iy + i < args.ne00 ? (S1) *((device T1 *) y + i) : 0;
-            }
-        } else {
             const short sx = (tiitg%NL1);
-            const short sy = (tiitg/NL1)/8;
-
-          //const short dx = sx;
-          //const short dy = sy;
-
+            const short sy = (tiitg/NL1)/8 + 4*h;
             const short ly = (tiitg/NL1)%8;
+            const short ib = NBY*sx + sy;
 
-            const short ib = 4*sx + sy;
-
-            *(threadgroup S1_2x4 *)(sb + 64*ib + 8*ly) = (S1_2x4)(*((device T1_2x4 *) y));
+            if (FC_mul_mm_bc_inp) {
+                for (short i = 0; i < 8; ++i) {
+                    *(sb + 64*ib + 8*ly + i) = loop_k + iy + i < args.ne00 ? (S1) *((device T1 *) yh + i) : 0;
+                }
+            } else {
+                *(threadgroup S1_2x4 *)(sb + 64*ib + 8*ly) = (S1_2x4)(*((device T1_2x4 *) yh));
+            }
         }
 
         il = (il + 2 < nl) ? il + 2 : il % 2;
         x  = (il < 2) ? x + (2 + nl - 1)/nl : x;
 
-        y += NK;
+        y  += NK;
+        y2 += NK;
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         // load matrices from threadgroup memory and conduct outer products
         threadgroup const S0 * lsma = (sa + 4*64*(sgitg%2));
-        threadgroup const S1 * lsmb = (sb + 2*64*(sgitg/2));
+        threadgroup const S1 * lsmb = (sb + NMB*64*(sgitg/2));
 
         FOR_UNROLL (short ik = 0; ik < NK/8; ik++) {
             simdgroup_barrier(mem_flags::mem_none);
@@ -174,18 +183,18 @@ kernel void kernel_mul_mm(
 
             simdgroup_barrier(mem_flags::mem_none);
 
-            FOR_UNROLL (short i = 0; i < 2; i++) {
+            for (short i = 0; i < NMB; i++) {
                 simdgroup_load(mb[i], lsmb + 64*i, 8, 0, false);
             }
 
             simdgroup_barrier(mem_flags::mem_none);
 
-            FOR_UNROLL (short i = 0; i < 8; i++){
+            for (short i = 0; i < NMC; i++){
                 simdgroup_multiply_accumulate(mc[i], mb[i/4], ma[i%4], mc[i]);
             }
 
             lsma += 8*64;
-            lsmb += 4*64;
+            lsmb += NBY*64;
         }
     }
 
@@ -193,29 +202,29 @@ kernel void kernel_mul_mm(
         // if no bounds checks on the output are needed, we can directly write to device memory
         device float * C = (device float *) dst +
             (r0 + 32*(sgitg &  1)) + \
-            (uint64_t) (r1 + 16*(sgitg >> 1))*args.ne0 + (uint64_t) im*args.ne1*args.ne0;
+            (uint64_t) (r1 + (NR1/2)*(sgitg >> 1))*args.ne0 + (uint64_t) im*args.ne1*args.ne0;
 
-        for (short i = 0; i < 8; i++) {
+        for (short i = 0; i < NMC; i++) {
             simdgroup_store(mc[i], C + 8*(i%4) + (uint64_t) 8*args.ne0*(i/4), args.ne0, 0, false);
         }
     } else {
-        // block is smaller than 64x32, we should avoid writing data outside of the matrix
+        // block is smaller than 64xNR1, we should avoid writing data outside of the matrix
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        threadgroup float * temp_str = ((threadgroup float *) shmem) + 32*(sgitg&1) + (16*(sgitg >> 1))*NR0;
+        threadgroup float * temp_str = ((threadgroup float *) shmem) + 32*(sgitg&1) + ((NR1/2)*(sgitg >> 1))*NR0;
 
-        for (short i = 0; i < 8; i++) {
+        for (short i = 0; i < NMC; i++) {
             simdgroup_store(mc[i], temp_str + 8*(i%4) + 8*NR0*(i/4), NR0, 0, false);
         }
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         if (sgitg == 0) {
-            for (int j = tiitg; j < nr1; j += NR1) {
+            for (int j = tiitg; j < nr1; j += 32) {
                 device float  * D  = (device float  *) dst + r0 + (uint64_t) (r1 + j)*args.ne0 + (uint64_t) im*args.ne1*args.ne0;
                 device float4 * D4 = (device float4 *) D;
 
-                threadgroup float  * C  = temp_str + (j*NR0);
+                threadgroup float  * C  = ((threadgroup float *) shmem) + j*NR0;
                 threadgroup float4 * C4 = (threadgroup float4 *) C;
 
                 int i = 0;
@@ -231,7 +240,6 @@ kernel void kernel_mul_mm(
         }
     }
 }
-
 
 template<short ne20> // n_expert_used
 kernel void kernel_mul_mm_id_map0(
@@ -444,8 +452,8 @@ kernel void kernel_mul_mm_id(
     threadgroup S1 * sb = (threadgroup S1 *)(shmem + NR0*NK*sizeof(S0));
 
 
-    const int tile = tgpig.x; // entry tile, described by the prepass
-    const int r0   = tgpig.y*NR0;
+    const int tile = FC_mul_mm_id_tm ? tgpig.y : tgpig.x;     // entry tile, described by the prepass
+    const int r0   = (FC_mul_mm_id_tm ? tgpig.x : tgpig.y)*NR0;
 
     device const uint32_t * tpe_u32 = (device const uint32_t *) (htpe);
     device const int32_t  * ids_i32 = (device const int32_t  *) (hids);

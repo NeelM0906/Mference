@@ -13,12 +13,30 @@ extern "C" {
 
 typedef struct mference_mtp mference_mtp;
 
+// Context state and graph buffers, excluding the shared model.
+struct mference_context_usage { uint64_t state, compute; };
+struct mference_context_usage mference_context_measure(struct llama_context *);
+
+// Bounded 1 MiB chunks, synchronous, sequence zero only.
+typedef size_t (*mference_state_chunk)(void *, uint8_t *, size_t);
+size_t mference_stream_sequence(struct llama_context *, bool restore, mference_state_chunk, void *);
+
+struct mference_qsa_io {
+    void * user;
+    bool (*transfer)(void *, uint32_t, uint32_t, uint8_t *, size_t, bool);
+    uint32_t hot, batch, limit;
+};
+struct llama_context * mference_qsa_init(struct llama_model *, struct llama_context_params, bool compact, struct mference_qsa_io io);
+
 struct mference_mtp_params {
+    bool compact_index;
+    struct mference_qsa_io rolling;
     int32_t  n_draft_max;      // tokens drafted per step (upstream default 3)
     int32_t  n_batch;          // logical batch for the prompt (the target context's)
     int32_t  n_ubatch;         // physical batch
     int32_t  n_threads;
     int32_t  n_threads_batch;
+    enum ggml_type kv_type;
 };
 
 // The target's sampler for one generation, as common_params_sampling

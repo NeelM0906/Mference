@@ -11,13 +11,14 @@ extension ContextUsage {
         let systemText = turns.first.map { ContextBudget.characters([$0]) } ?? 0
         let summaryText = record?.summary != nil && turns.count > 1 ? ContextBudget.characters([turns[1]]) : 0
         let rest = ContextBudget.characters(turns) - systemText - summaryText
-        return ContextUsage(
+        let usage = ContextUsage(
             window: budget.window, trigger: budget.trigger,
             instructions: ContextBudget.tokens(characters: max(0, systemText - toolText)),
             tools: ContextBudget.tokens(characters: toolText + ContextBudget.characters(tools)),
             summary: ContextBudget.tokens(characters: summaryText),
             conversation: ContextBudget.tokens(characters: rest),
             shortenedResults: shortened)
+        return usage
     }
 }
 
@@ -31,7 +32,8 @@ enum ChatContextEstimate {
     /// answer would offer now (nil on Apple's model).
     static func usage(conversation: Conversation?, record: ChatRecord?, model: AppModel, option: ModelOption?,
                       tools: ToolAnswer?, memory: String?, store: ConversationStore, now: Date) -> ContextUsage {
-        let budget = ContextBudget(model: model, listed: option?.contextLength ?? 0)
+        let budget = ContextBudget(model: model, listed: option?.contextLength ?? 0,
+                                   textContextCeiling: option?.textContextCeiling)
         let seesImages = option?.seesImages ?? false
         let definitions = tools?.definitions ?? []
         let messages = conversation?.orderedMessages ?? []

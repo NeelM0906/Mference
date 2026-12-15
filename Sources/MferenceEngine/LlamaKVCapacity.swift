@@ -1,0 +1,295 @@
+import Foundation
+import Mference
+
+/// Exact GGUF growth. The model stays mapped. A new context can replace the
+/// current one between requests only if both fit during the handoff.
+struct LlamaKVCapacity: Sendable {
+    let product: EngineProductSlot
+    let precision: EngineKVCacheType
+    let row: UInt64
+    let initialRow: UInt64
+    let visits: UInt64
+    var compact: Bool { product == .qwen4 && precision != .f16 }
+
+    // Q8 is a text-start option. Q4 remains reserved for expanded windows.
+    func startupPrecision(text: Bool) -> EngineKVCacheType {
+        text && precision == .q8_0 ? .q8_0 : .f16
+    }
+
+    // One 128-wide FP16 key per four positions. The extra rows cover
+    // the raw append/rewind ring and distinct scatter destinations for padding.
+    var compactOverhead: UInt64 { compact ? visits * (8_192 + 256) * 256 : 0 }
+    var packedRow: UInt64 { compact ? row - visits * (512 - 64) : row }
+
+    func stateBytes(_ positions: Int) -> UInt64 {
+        if compact && positions > EngineModelDescriptor.defaultGGUFContext {
+            return UInt64(positions) * packedRow + compactOverhead
+        }
+        return UInt64(positions) * row
+    }
+    let fixed: UInt64
+    let native: Int
+    private let adaptive: Bool
+    let preferredTextWindow: Int?
+
+    init?(_ descriptor: EngineModelDescriptor, options: EngineLoadOptions) {
+        guard let product = descriptor.product, case .gguf(let meta) = descriptor.format,
+              let row = LlamaKVCapacity.bytesPerPosition(
+                product: product, draft: meta.hasMTP && options.draftDecoding != .off,
+                precision: options.kvCacheType),
+              let initialRow = LlamaKVCapacity.bytesPerPosition(
+                product: product, draft: meta.hasMTP && options.draftDecoding != .off)
+        else { return nil }
+        switch (product, meta.architecture, descriptor.sizeBytes) {
+        case (.quick, "qwen35", 2_912_109_728) where !meta.hasMTP:
+            fixed = descriptor.sizeBytes + (1_536 << 20)
+        case (.minicpm5_15b, "minicpm5_moe", 9_775_936_800) where !meta.hasMTP:
+            fixed = descriptor.sizeBytes + (1_536 << 20)
+        case (.deep, "qwen35", 12_120_016_960), (.bonsai27b, "qwen35", 7_912_178_944):
+            guard options.preferredTextWindow != nil, meta.hasMTP else { return nil }
+            fixed = descriptor.sizeBytes + (2_560 << 20)
+        case (.qwen4, "qwen4exp", 29_809_193_248) where meta.hasMTP:
+            fixed = 18_288_935_008 + (2_560 << 20)
+        default:
+            return nil
+        }
+        preferredTextWindow = options.preferredTextWindow
+        adaptive = options.growTextContext && options.ggufMaxContext == nil
+        self.visits = meta.hasMTP && options.draftDecoding != .off ? 11 : 10
+        self.product = product
+        self.row = row
+        self.initialRow = initialRow
+        precision = options.kvCacheType
+        native = min(descriptor.contextLength, meta.contextLength ?? descriptor.contextLength)
+    }
+
+    /// On the 32 GiB Mac the additional Qwen 4 draft weights and second
+    /// context compete with the long prompt. Use one target for both phases.
+    static func resolved(_ descriptor: EngineModelDescriptor, options: EngineLoadOptions,
+                         physical: UInt64) -> EngineLoadOptions {
+        guard physical == 32 << 30, descriptor.product == .qwen4,
+              options.draftDecoding == .automatic, automatic(descriptor, options: options) != nil
+        else { return options }
+        var result = options
+        result.draftDecoding = .off
+        return result
+    }
+
+    static func automatic(_ descriptor: EngineModelDescriptor, options: EngineLoadOptions) -> Self? {
+        guard options.growTextContext, options.ggufMaxContext == nil,
+              let layout = Self(descriptor, options: options),
+              layout.native > EngineModelDescriptor.defaultGGUFContext else { return nil }
+        return layout
+    }
+
+    /// Qualification envelope only. A second check uses current free RAM,
+    /// pressure and Metal allocation when an actual request needs the space.
+    func ceiling(physical: UInt64) -> Int {
+        let capacity = memoryCeiling(physical: physical)
+        if let preferredTextWindow { return min(capacity, preferredTextWindow) }
+        // The 32 GiB Mac met the first-read budget at 64K. Apply the
+        // same ceiling to planning, live growth and optional disk paging.
+        if adaptive && physical == 32 << 30 && (product == .quick || product == .qwen4) {
+            return min(capacity, 65_536)
+        }
+        return capacity
+    }
+
+    private func memoryCeiling(physical: UInt64) -> Int {
+        let base = min(native, EngineModelDescriptor.defaultGGUFContext)
+        guard physical >= (product.minimumPhysicalMemory ?? 0) else { return base }
+        let headroom = max(physical / 4, LiveMemoryBudget.defaultHeadroom(physical: physical))
+        guard physical > headroom, physical - headroom > fixed else { return base }
+        if compact {
+            // A cold first request allocates a single pair. A subsequent
+            // handoff is checked again with the live allocation still charged.
+            let room = physical - headroom - fixed
+            guard room > compactOverhead else { return base }
+            // The smallest rolling set pins 8K rows and stages up to
+            // eight queries. Its index and logical metadata still grow.
+            let minimumKV = UInt64(24_576) * (packedRow - visits * 64)
+            let usable = room - compactOverhead
+            let rolling = usable > minimumKV ? (usable - minimumKV) / (visits * 64 + 128) : 0
+            return min(native, max(base, Int(max(usable / packedRow, rolling)) / 4096 * 4096))
+        }
+        // A Standard first request needs only one context. Subsequent
+        // resizing is admitted separately with the old allocation charged.
+        if let preferredTextWindow {
+            let maxRows = Int((physical - headroom - fixed) / row)
+            return max(base, min(native, preferredTextWindow, maxRows / 4_096 * 4_096))
+        }
+        let cells = Int((physical - headroom - fixed) / row)
+        var positions = base
+        while positions < native {
+            let next = min(positions * 2, native)
+            if positions + next > cells {
+                // The last step can be smaller than a doubling, e.g. 64K to 96K.
+                let partial = max(0, cells - positions) / 16_384 * 16_384
+                return max(positions, min(next, partial))
+            }
+            positions = next
+        }
+        return positions
+    }
+
+    func growth(prompt: Int, completion: Int, current: Int, ceiling: Int) -> Int? {
+        let limit = min(ceiling, native)
+        guard prompt > 0, completion > 0, current > 0, current < limit, prompt < limit else { return nil }
+        let needed = prompt + min(completion, limit - prompt)
+        guard needed > current else { return nil }
+        var next = current
+        while next < needed { next = min(2 * next, limit) }
+        return next
+    }
+
+    /// Bound the largest history-by-query intermediate without changing
+    /// the 2,048-token logical chunk or ordinary short prompt kernels.
+    static func qwenBatch(_ positions: Int) -> Int {
+        var batch = LlamaBackend.physicalBatch
+        while batch > 32 && positions > (32 << 20) / batch { batch /= 2 }
+        return batch
+    }
+
+    /// At 32K on M1 Max, the target and draft reported 359 MiB of graph
+    /// buffers and 73 MiB of non-row state. Allow for transient allocations
+    /// and allocator differences. Use a larger bound outside that shape.
+    var qwenStartup: UInt64 { (visits == 10 ? 416 : 640) << 20 }
+
+    /// The existing KV and resident model already appear in both readings.
+    /// Also reserve scratch, recurrent state, and the MTP graph where present.
+    /// A machine may have room for the request but not the next doubling.
+    /// Pick a smaller aligned context in that case. The actual draw is still atomic.
+    func reserve(_ preferred: Int, minimum: Int? = nil, cold: Bool = false, budget: LiveMemoryBudget = .shared,
+                 normalPressure: () -> Bool = LlamaKVCapacity.pressureIsNormal,
+                 declined: (String) -> Void = { _ in })
+        -> (positions: Int, reservation: LiveMemoryBudget.Reservation)? {
+        let report = budget.capacityReport(basis: .includingFileCache)
+        let qwen = product == .qwen4 && precision != .f16
+        let scratch: UInt64 = qwen ? (preferred <= 65_536 ? qwenStartup : 1_024 << 20)
+            : ([.qwen4, .deep, .bonsai27b].contains(product) ? 2_048 << 20 : 1_024 << 20)
+        let required = minimum ?? preferred
+        func reject(_ reason: String) -> (Int, LiveMemoryBudget.Reservation)? {
+            let snap = report.snapshot
+            declined("reason=\(reason) format=\(precision.rawValue) minimum=\(required) preferred=\(preferred)"
+                     + " row=\(compact ? packedRow : row) storage=\(stateBytes(preferred)) scratch=\(scratch) ram=\(report.ram) metal=\(report.metal ?? 0)"
+                     + " pending=\(report.pending) pressure=\(snap.pressure) swap=\(snap.swapUsed)"
+                     + " compressed=\(snap.compressed) allocated=\(snap.gpuCurrentAllocated ?? 0)"
+                     + " free=\(snap.free) fileLower=\(snap.inactiveFileBackedLowerBound)"
+                     + " reclaimable=\(snap.availableIncludingFileCache) external=\(snap.external)"
+                     + " active=\(snap.active) wired=\(snap.wired) cold=\(cold)")
+            return nil
+        }
+        guard required > 0, preferred >= required, preferred <= ceiling(physical: report.snapshot.physical)
+            else { return reject("ceiling") }
+        guard normalPressure(), report.snapshot.pressure == .normal else { return reject("pressure") }
+        guard let metal = report.metal else { return reject("no-metal-budget") }
+        let available = min(report.ram, metal)
+        if cold, precision != .f16, stateBytes(preferred) + scratch > available {
+            let baseline = UInt64(EngineModelDescriptor.defaultGGUFContext) * initialRow + (qwen ? qwenStartup : scratch)
+            let request = stateBytes(preferred) + scratch
+            if let reservation = budget.reserveInitialContext(request, baseline: baseline, mappedGGUF: true) {
+                return (preferred, reservation)
+            }
+        }
+        let fixedCost = scratch + compactOverhead
+        let aligned = available > fixedCost ? Int((available - fixedCost) / packedRow) / 4_096 * 4_096 : 0
+        let positions = min(preferred, aligned)
+        guard positions >= required else { return reject(report.ram <= metal ? "ram" : "metal") }
+        guard let reservation = budget.reserve(stateBytes(positions) + scratch, for: .prefixCache,
+                                               basis: .includingFileCache, gpuResident: true)
+            else { return reject("reservation-changed") }
+        return (positions, reservation)
+    }
+
+    struct RollingPlan {
+        let limit: Int
+        let hot: Int
+        let batch: Int
+        let bytes: UInt64
+    }
+
+    func rollingPlans(minimum: Int, physical: UInt64) -> [RollingPlan] {
+        let cap = ceiling(physical: physical)
+        guard compact, minimum > 32_768, minimum <= cap else { return [] }
+        let limit = min(cap, max(65_536, (minimum + 32_767) / 32_768 * 32_768))
+        let key = visits * 64
+        // Graph buffers for the pair grew from 176 MiB at 131K to
+        // 422 MiB at 320K. Beyond that allow 1536 bytes per extra row.
+        let graphGrowth = UInt64(max(0, limit - 327_680)) * 1_536
+        let overhead = compactOverhead + UInt64(limit) * (key + 128) + qwenStartup + graphGrowth
+        // The split must leave the rollback tail (draft limit + 1)
+        // together. A four-token microbatch can abort inside llama.cpp.
+        return [(32_768, 32), (24_576, 16), (8_192, 16), (16_384, 8), (8_192, 8)].compactMap { hot, batch in
+            let rows = hot + batch * 2_048
+            guard batch > LlamaBackend.draftLimit + 1, rows < limit else { return nil }
+            return RollingPlan(limit: limit, hot: hot, batch: batch,
+                               bytes: overhead + UInt64(rows) * (packedRow - key))
+        }
+    }
+
+    func rolling(minimum: Int, cold: Bool, scope: UUID, budget: LiveMemoryBudget = .shared)
+        -> (QwenRollingStore, LiveMemoryBudget.Reservation)? {
+        guard compact, Self.pressureIsNormal() else { return nil }
+        let baseline = UInt64(EngineModelDescriptor.defaultGGUFContext) * initialRow + qwenStartup
+        for plan in rollingPlans(minimum: minimum, physical: budget.snapshot().physical) {
+            let ordinary = budget.reserve(plan.bytes, for: .prefixCache, basis: .includingFileCache, gpuResident: true)
+            guard let hold = ordinary ?? (cold ? budget.reserveInitialContext(plan.bytes, baseline: baseline, mappedGGUF: true) : nil)
+            else { continue }
+            if let store = QwenRollingStore(scope: scope, hot: plan.hot, batch: plan.batch,
+                                            positions: plan.limit, precision: precision) {
+                return (store, hold)
+            }
+            hold.release()
+        }
+        return nil
+    }
+
+    /// Reserve just the requested window on the first turn. Later growth
+    /// keeps slack to avoid repeatedly replaying the same long prefix.
+    func initialSize(minimum: Int, preferred: Int) -> Int {
+        min(preferred, ((minimum - 1) / 4_096 + 1) * 4_096)
+    }
+
+    static func bytesPerPosition(product: EngineProductSlot, draft: Bool,
+                                 precision: EngineKVCacheType = .f16) -> UInt64? {
+        switch product {
+        case .quick:
+            // Eight full-attention layers, four KV heads. Start from f16 bytes.
+            return precision.bytes(f16Bytes: 8 * 4 * 256 * 2 * 2)
+        case .minicpm5_15b:
+            // Every layer stores K and V with two 128-wide heads.
+            return precision.bytes(f16Bytes: 28 * 2 * 128 * 2 * 2)
+        case .qwen4:
+            // Ten full-attention layers plus the optional MTP layer. Each
+            // also caches a raw and a pooled f16 index key, with no index V.
+            let attention: UInt64 = 2 * 256 * 2 * 2
+            let index: UInt64 = 2 * 128 * 2
+            return (draft ? 11 : 10) * (precision.bytes(f16Bytes: attention) + index)
+        case .deep, .bonsai27b:
+            // Sixteen full attention layers, four KV heads, optional MTP.
+            return precision.bytes(f16Bytes: (draft ? 17 : 16) * 4 * 256 * 2 * 2)
+        default:
+            return nil
+        }
+    }
+
+    /// At first load the budget may not have received a dispatch pressure
+    /// event yet. Require a fresh normal reading as well as budget admission.
+    static func pressureIsNormal() -> Bool {
+        var level: Int32 = 0
+        var size = MemoryLayout.size(ofValue: level)
+        return sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0
+            && size == MemoryLayout.size(ofValue: level) && level == 1
+    }
+}
+
+extension EngineModelDescriptor {
+    /// Planning only. The actor must still admit each growth using live memory.
+    public func textContextCeiling(options: EngineLoadOptions, physicalMemory: UInt64) -> Int? {
+        if options.preferredTextWindow != nil, case .gturbo = format {
+            return resolvedContext(options: options)
+        }
+        let resolved = LlamaKVCapacity.resolved(self, options: options, physical: physicalMemory)
+        return LlamaKVCapacity.automatic(self, options: resolved)?.ceiling(physical: physicalMemory)
+    }
+}

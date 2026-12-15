@@ -776,7 +776,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_gated_delta_net(
     GGML_ASSERT(op->ne[0] == ne20 * ne21);
     GGML_ASSERT(ne20 % 32 == 0);
 
-    snprintf(base, 256, "kernel_gated_delta_net_%s_%d", ggml_type_name(op->src[0]->type), nsg);
+    // row-blocked kernel (4 state rows per simdgroup) for the scalar-gate case without replay:
+    // same arithmetic, fewer redundant q/k reads; nr4_sg simdgroups per threadgroup
+    const int nr4_sg = 4;
+    const auto * device = ggml_metal_device_get_props(ggml_metal_library_get_device(lib));
+    const bool allow_r4 = device->device_id == GGML_METAL_DEVICE_M1_MAX;
+    // (v is read as float4 per 4 rows: elements contiguous, rows 16-byte aligned)
+    const bool use_r4 = allow_r4 && ne30 == 1 && !replay && ne20 % (4*nr4_sg) == 0 &&
+        op->src[2]->nb[0] == sizeof(float) && op->src[2]->nb[1] % 16 == 0 && op->src[2]->nb[2] % 16 == 0 &&
+        op->ne[0] % 4 == 0;
+
+    snprintf(base, 256, "kernel_gated_delta_net%s_%s_%d", use_r4 ? "_r4" : "", ggml_type_name(op->src[0]->type), nsg);
     snprintf(name, 256, "%s_ne20=%d_ne30=%d_K=%d_rep=%d", base, ne20, ne30, K, replay ? 1 : 0);
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
@@ -794,6 +804,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_gated_delta_net(
     }
 
     res.nsg = nsg;
+
+    // grid of the r4 kernel: (S_v/(4*nr0), H, n_seqs) threadgroups of (32, nr0)
+    res.nr0 = use_r4 ? nr4_sg : 0;
 
     return res;
 }
@@ -1002,9 +1015,15 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
 
     const bool prec_f32 = ggml_prec_get_src(op, 1) == GGML_PREC_F32 && tsrc1 == GGML_TYPE_F32;
 
+    const bool use_tensor = has_tensor && !prec_f32;
+
+    // token-tile height of the simdgroup kernel (FC_MUL_MM + 8): 32 (upstream) or 64
+    const int nr1 = use_tensor || prec_f32 || prec_bf16 || props_dev->device_id != GGML_METAL_DEVICE_M1_MAX ? 32 :
+        ggml_metal_tuning::mm_nr1_pick(tsrc0, op->src[0]->ne[1], op->src[1]->ne[1]);
+
     const bool bc_out = has_tensor
         ? (op->ne[0] % NRA != 0 || op->ne[1] % NRB != 0)
-        : (op->ne[0] % 64  != 0 || op->ne[1] % 32  != 0);
+        : (op->ne[0] % 64  != 0 || op->ne[1] % nr1 != 0);
 
     GGML_ASSERT(op->src[1]->ne[2] <= INT16_MAX && op->src[1]->ne[3] <= INT16_MAX);
     const int16_t ne12 = (int16_t) op->src[1]->ne[2];
@@ -1012,13 +1031,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
     const int16_t r2   = (int16_t) (ne12 / op->src[0]->ne[2]);
     const int16_t r3   = (int16_t) (ne13 / op->src[0]->ne[3]);
 
-    const bool use_tensor = has_tensor && !prec_f32;
-
     const char * infix = use_tensor ? "_tensor" : "";
     const char * suffix = prec_f32 ? "_prec_f32" : (prec_bf16 ? "_prec_bf16" : "");
     snprintf(base, 256, "kernel_mul_mm%s_%s_%s%s", infix, ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
-    snprintf(name, 256, "%s_bci=%d_bco=%d_ne12=%d_ne13=%d_r2=%d_r3=%d",
-             base, bc_inp, bc_out, ne12, ne13, r2, r3);
+    snprintf(name, 256, "%s_bci=%d_bco=%d_ne12=%d_ne13=%d_r2=%d_r3=%d_nr1=%d",
+             base, bc_inp, bc_out, ne12, ne13, r2, r3, nr1);
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
@@ -1030,6 +1047,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
         ggml_metal_cv_set_int16(cv, ne13,  FC_MUL_MM + 3);
         ggml_metal_cv_set_int16(cv, r2,    FC_MUL_MM + 4);
         ggml_metal_cv_set_int16(cv, r3,    FC_MUL_MM + 5);
+        if (nr1 != 32) {
+            ggml_metal_cv_set_int16(cv, nr1, FC_MUL_MM + 8);
+        }
 
         res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
 
@@ -1044,9 +1064,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
         res.smem = smem_a;
     } else {
         res.nr0 = 64;
-        res.nr1 = 32;
+        res.nr1 = nr1;
 
-        res.smem = prec_f32 ? 12288 : (bc_out ? 8192 : (4096 + 2048));
+        // sa (64 x 32 weights) + sb (nr1 x 32 activations); the bounds-checked output path
+        // reuses the memory for a 64 x nr1 f32 tile. nr1 64 only without prec_f32.
+        res.smem = prec_f32 ? 12288 : (bc_out ? 64*nr1*4 : (4096 + nr1*32*2));
     }
 
     res.nsg = N_MM_SIMD_GROUP_X * N_MM_SIMD_GROUP_Y;
@@ -1352,16 +1374,25 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
 
     const bool use_tensor = props_dev->has_tensor && !prec_f32;
 
+    // tile-major grid (FC_MUL_MM + 9): once src1 outgrows the system cache, the upstream
+    // (tile, row block) order re-reads all of src1 from DRAM for every 64-row block of the
+    // weights - the expert down projection at large ubatch. Exact (only the threadgroup order
+    // changes); simdgroup path only (the tensor kernel keeps the upstream grid).
+    const bool tile_major = !use_tensor && props_dev->device_id == GGML_METAL_DEVICE_M1_MAX;
+
     const char * infix = use_tensor ? "_tensor" : "";
     const char * suffix = prec_f32 ? "_prec_f32" : (prec_bf16 ? "_prec_bf16" : "");
     snprintf(base, 256, "kernel_mul_mm_id%s_%s_%s%s", infix, ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
-    snprintf(name, 256, "%s_bci=%d", base, bc_inp);
+    snprintf(name, 256, "%s_bci=%d_tm=%d", base, bc_inp, tile_major);
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
         ggml_metal_cv_t cv = ggml_metal_cv_init();
 
         ggml_metal_cv_set_bool(cv, bc_inp, FC_MUL_MM + 0);
+        if (tile_major) {
+            ggml_metal_cv_set_bool(cv, true, FC_MUL_MM + 9);
+        }
 
         res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
 
@@ -1369,6 +1400,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
     }
 
     res.smem = prec_f32 ? 12288 : 8192;
+    res.nr1  = tile_major ? 1 : 0; // grid order for the dispatch: 1 = (row block, tile)
 
     return res;
 }

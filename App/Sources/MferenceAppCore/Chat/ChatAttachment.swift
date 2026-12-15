@@ -66,6 +66,14 @@ extension ChatAttachment {
         model.isEngineModel ? 32_000 : 6_000
     }
 
+    /// Keep a stable share across follow-ups. Reserve space for the system,
+    /// tools and follow-up messages. Exact token admission follows rendering.
+    static func documentBudget(for model: AppModel, window: Int) -> Int {
+        let base = characterBudget(for: model)
+        guard model.isEngineModel, window > 32_768 else { return base }
+        return max(base, ContextBudget.characters(tokens: min(window, 65_536) * 3 / 4))
+    }
+
     /// The budget for attachments of an earlier message in the chat.
     public static func earlierCharacterBudget(for model: AppModel) -> Int {
         characterBudget(for: model) / 4
@@ -197,7 +205,7 @@ public struct ChatAttachmentReader: Sendable {
         return kind == .image ? .image : .document
     }
 
-    public func read(_ url: URL) async -> Result<ChatAttachment, ChatAttachmentError> {
+    public func read(_ url: URL, documentBudget: Int = storedCharacterLimit) async -> Result<ChatAttachment, ChatAttachmentError> {
         let ext = url.pathExtension.lowercased()
         if Self.appleOnlyExtensions.contains(ext) {
             return .failure(.init("Export it as PDF to attach it"))
@@ -225,10 +233,12 @@ public struct ChatAttachmentReader: Sendable {
         let text = joined.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty, kind == .document { return .failure(.init("No text found in this file")) }
 
-        let truncated = text.count > Self.storedCharacterLimit
+        let limit = kind == .document ? max(Self.storedCharacterLimit, min(documentBudget, 2_000_000))
+                                      : Self.storedCharacterLimit
+        let truncated = text.count > limit
         let pageCount = findKind == .pdf ? PDFDocument(url: url)?.pageCount : nil
         return .success(ChatAttachment(filename: url.lastPathComponent, kind: kind, byteCount: size,
-                                       text: truncated ? String(text.prefix(Self.storedCharacterLimit)) : text,
+                                       text: truncated ? String(text.prefix(limit)) : text,
                                        truncated: truncated, pageCount: pageCount,
                                        imageData: kind == .image ? Self.keptImage(url) : nil))
     }

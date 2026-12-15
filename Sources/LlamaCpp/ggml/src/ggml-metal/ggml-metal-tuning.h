@@ -72,4 +72,10 @@ fa_vec_cfg_t fa_vec_baseline_cfg(int dk, int dv);
 // Keyed by Apple GPU family; an untuned family matches no row and gets the baseline.
 fa_vec_cfg_t fa_vec_pick(int gpu_family, int dtype, int dk, int dv, int64_t ne11, int64_t ne01);
 
+// kernel_mul_mm token-tile height (src1 rows per threadgroup, FC_MUL_MM + 8) on the simdgroup
+// path: 64 for K-quant and IQ weights when the weight has >= 2048 rows (ne01) and the batch has
+// >= 64 tokens (ne11), else 32 (upstream). Byte-identical either way; 64 halves the per-flop
+// dequantization cost, and with < 2048 rows it would under-fill the GPU.
+int mm_nr1_pick(ggml_type type, int64_t ne01, int64_t ne11);
+
 }  // namespace ggml_metal_tuning

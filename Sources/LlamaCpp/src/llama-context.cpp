@@ -1,4 +1,5 @@
 #include "llama-context.h"
+#include "llama-memory-hybrid-idx.h"
 
 #include "ggml.h"
 #include "llama-arch.h"
@@ -1876,6 +1877,14 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     }
 
     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+    if (auto * hybrid = dynamic_cast<llama_memory_hybrid_idx_context *>(mctx); hybrid && hybrid->paged()) {
+        synchronize();
+        if (hybrid->io_failed()) {
+            LLAMA_LOG_ERROR("%s: rolling attention I/O failure\n", __func__);
+            ret = GGML_STATUS_FAILED;
+            return nullptr;
+        }
+    }
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
         ret = status;

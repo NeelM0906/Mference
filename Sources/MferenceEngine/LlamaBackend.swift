@@ -18,6 +18,7 @@ public enum LlamaBackendError: Error, Equatable, Sendable, CustomStringConvertib
     case unsupportedTokenizer(String)
     /// `llama_decode` failed with this status.
     case decodeFailed(Int32)
+    case rollingUnavailable
     /// llama.cpp could not create the MTP draft context.
     case draftContextFailed(String)
     /// The vision projector could not be loaded or used.
@@ -32,6 +33,7 @@ public enum LlamaBackendError: Error, Equatable, Sendable, CustomStringConvertib
         case .missingChatTemplate(let id): "model \(id) has no chat template in its GGUF metadata"
         case .invalidChatTemplate(let reason): "the GGUF chat template does not parse: \(reason)"
         case .unsupportedTokenizer(let reason): "unsupported GGUF tokenizer: \(reason)"
+        case .rollingUnavailable: "Qwen 4 could not access temporary context storage. Check free space and memory, then retry."
         case .decodeFailed(let status): "llama_decode failed with status \(status)"
         case .draftContextFailed(let id): "llama.cpp could not create the MTP draft context for \(id)"
         case .projectorFailed(let reason): "the vision projector failed: \(reason)"
@@ -90,6 +92,8 @@ public struct LlamaBackend: EngineBackend {
         guard case .gguf(let metadata) = descriptor.format else {
             throw LlamaBackendError.notGGUF(descriptor.id)
         }
+        let options = LlamaKVCapacity.resolved(descriptor, options: options,
+                                                physical: ProcessInfo.processInfo.physicalMemory)
         let checkpointLimit = LlamaRecurrentCheckpoint.limit(for: descriptor, options: options)
         let slot = checkpointLimit > 0
             ? LlamaRecurrentCheckpoint.reserve(limit: checkpointLimit, loading: true) : nil
@@ -139,17 +143,63 @@ public struct LlamaBackend: EngineBackend {
             throw error
         }
 
+        let useDraft = wantsDraft && llama_model_n_layer_nextn(modelPointer) > 0
+        let contextTokens = descriptor.resolvedContext(options: options)
+        let growth = modelParams.n_gpu_layers == 0 ? nil : LlamaKVCapacity.automatic(descriptor, options: options)
+        let precision: EngineKVCacheType = options.growTextContext && growth == nil ? .f16 : options.kvCacheType
+        // With adaptive text capacity, wait for the first rendered prompt.
+        // Fixed contexts (including archival contexts) remain eager.
+        var context: OpaquePointer?
+        var mtp: OpaquePointer?
+        if growth == nil {
+            do {
+                (context, mtp) = try Self.makeContexts(modelPointer, id: descriptor.id, tokens: contextTokens,
+                                                      useDraft: useDraft, precision: precision)
+            } catch {
+                handle.free()
+                throw error
+            }
+        }
+        let projector = descriptor.visionProjector.map(\.location).flatMap { url in
+            mtmd_get_cap_from_file(url.path).inp_vision ? url : nil
+        }
+        return LlamaModel(descriptor: descriptor, handle: handle, context: context, useDraft: useDraft,
+                          precision: precision,
+                          vocabulary: vocabulary, tokenizer: tokenizer, template: template,
+                          batchSize: Self.logicalBatch, mtp: mtp, draftLimit: Self.draftLimit,
+                          cacheMode: options.promptCacheMode, cacheBytes: options.promptCacheBytes,
+                          projector: projector, projectorUsesGPU: modelParams.n_gpu_layers != 0,
+                          growth: growth, checkpoint: slot, checkpointLimit: checkpointLimit)
+    }
+
+    /// Keep target and draft parameters identical across initial loads and growth.
+    /// Either both contexts succeed or the caller keeps the original pair.
+    static func makeContexts(_ modelPointer: OpaquePointer, id: String, tokens contextTokens: Int,
+                             useDraft: Bool, precision: EngineKVCacheType = .f16, adaptiveText: Bool = false, rolling: QwenRollingStore? = nil)
+        throws -> (OpaquePointer, OpaquePointer?) {
         var contextParams = llama_context_default_params()
-        contextParams.n_ctx = UInt32(descriptor.resolvedContext(options: options))
+        contextParams.n_ctx = UInt32(contextTokens)
         contextParams.n_batch = UInt32(Self.logicalBatch)
-        contextParams.n_ubatch = UInt32(Self.physicalBatch)
+        let qwen = adaptiveText && id == EngineProductSlot.qwen4.modelID && precision != .f16
+        let quick = adaptiveText && id == EngineProductSlot.quick.modelID
+        var batch = qwen ? LlamaKVCapacity.qwenBatch(contextTokens) : Self.physicalBatch
+        if quick && contextTokens <= 65_536 && ProcessInfo.processInfo.physicalMemory == 32 << 30 {
+            batch = 1_024
+        }
+        contextParams.n_ubatch = UInt32(rolling?.batch ?? batch)
+        if !useDraft && (quick || (adaptiveText && id == EngineProductSlot.qwen4.modelID)) {
+            // Only the last prompt token needs logits. Speculative verification
+            // above one token needs its own, wider output matrix.
+            contextParams.n_outputs_max = 1
+            contextParams.n_outputs_max_per_seq = 1
+        }
         contextParams.n_seq_max = 1
         contextParams.no_perf = true
-        let useDraft = wantsDraft && llama_model_n_layer_nextn(modelPointer) > 0
         var draftParams = mference_mtp_default_params()
+        precision.apply(target: &contextParams, draft: &draftParams)
         draftParams.n_draft_max = Int32(Self.draftLimit)
         draftParams.n_batch = Int32(Self.logicalBatch)
-        draftParams.n_ubatch = Int32(Self.physicalBatch)
+        draftParams.n_ubatch = Int32(contextParams.n_ubatch)
         draftParams.n_threads = contextParams.n_threads
         draftParams.n_threads_batch = contextParams.n_threads_batch
         if useDraft {
@@ -157,28 +207,20 @@ public struct LlamaBackend: EngineBackend {
             // create the target context for draft-mtp.
             mference_mtp_target_params(&contextParams, draftParams)
         }
-        guard let context = llama_init_from_model(modelPointer, contextParams) else {
-            handle.free()
-            throw LlamaBackendError.contextCreationFailed(descriptor.id)
+        draftParams.compact_index = qwen && contextTokens > EngineModelDescriptor.defaultGGUFContext
+        draftParams.rolling = rolling?.binding ?? mference_qsa_io()
+        guard let context = mference_qsa_init(modelPointer, contextParams, draftParams.compact_index, draftParams.rolling) else {
+            throw LlamaBackendError.contextCreationFailed(id)
         }
         var mtp: OpaquePointer?
         if useDraft {
             mtp = mference_mtp_init(modelPointer, context, draftParams)
             guard mtp != nil else {
                 llama_free(context)
-                handle.free()
-                throw LlamaBackendError.draftContextFailed(descriptor.id)
+                throw LlamaBackendError.draftContextFailed(id)
             }
         }
-        let projector = descriptor.visionProjector.map(\.location).flatMap { url in
-            mtmd_get_cap_from_file(url.path).inp_vision ? url : nil
-        }
-        return LlamaModel(descriptor: descriptor, handle: handle, context: context,
-                          vocabulary: vocabulary, tokenizer: tokenizer, template: template,
-                          batchSize: Self.logicalBatch, mtp: mtp, draftLimit: Self.draftLimit,
-                          cacheMode: options.promptCacheMode, cacheBytes: options.promptCacheBytes,
-                          projector: projector, projectorUsesGPU: modelParams.n_gpu_layers != 0,
-                          checkpoint: slot, checkpointLimit: checkpointLimit)
+        return (context, mtp)
     }
 }
 

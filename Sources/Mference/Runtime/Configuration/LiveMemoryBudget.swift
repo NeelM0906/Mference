@@ -112,7 +112,7 @@ public struct LiveMemorySnapshot: Sendable, Equatable {
                            pressure: level)
     }
 
-    private static func sum(_ values: UInt64...) -> UInt64 {
+    fileprivate static func sum(_ values: UInt64...) -> UInt64 {
         values.reduce(UInt64(0)) { acc, v in
             let (s, o) = acc.addingReportingOverflow(v)
             return o ? .max : s
@@ -353,6 +353,51 @@ public final class LiveMemoryBudget: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return grantableLocked(snapshotProvider(), basis: basis, gpuResident: gpuResident)
+    }
+
+    /// Same counters as reserve, for diagnostics only. Never authorizes a draw.
+    public func capacityReport(basis: Basis) -> (ram: UInt64, metal: UInt64?, pending: UInt64,
+                                                 snapshot: LiveMemorySnapshot) {
+        lock.lock()
+        defer { lock.unlock() }
+        let snap = snapshotProvider().with(pressure: level)
+        return (grantableLocked(snap, basis: basis, gpuResident: false),
+                snap.gpuRecommendedMaxWorkingSet.map {
+                    Self.subtract($0, Self.gpuWorkingSetMargin, snap.gpuCurrentAllocated ?? 0, pendingGPUBytes)
+                }, pendingBytes, snap)
+    }
+
+    /// Substitution for the initial allocation only. No other context can
+    /// exist, and this provision cannot exceed its original byte envelope.
+    /// Debit the full amount against competing reservations until release.
+    public func reserveInitialContext(_ bytes: UInt64, baseline: UInt64,
+                                      mappedGGUF: Bool = false) -> Reservation? {
+        lock.lock()
+        defer { lock.unlock() }
+        let snap = snapshotProvider()
+        // The strict inactive-file lower bound can vanish when anonymous
+        // pages are active. Only for an already mapped, cold GGUF allocation
+        // inside the original budget, estimate up to half of file pages as
+        // reclaimable, including clean mapped pages on the active queue.
+        // This is an estimate, never a guarantee of free memory.
+        var available = snap.availableIncludingFileCache
+        if mappedGGUF, snap.physical >= 32 << 30, bytes <= 1_600 << 20 {
+            let file = Self.subtract(snap.external, snap.speculative)
+            let estimate = file / 2
+            let unused = Self.subtract(snap.physical, snap.wired, snap.compressed)
+            let potential = LiveMemorySnapshot.sum(snap.free, snap.speculative, estimate)
+            available = min(unused, max(available, potential))
+        }
+        guard bytes > 0, bytes <= baseline, level == .normal, snap.pressure == .normal,
+              let ceiling = snap.gpuRecommendedMaxWorkingSet,
+              bytes <= Self.subtract(ceiling, Self.gpuWorkingSetMargin,
+                                     snap.gpuCurrentAllocated ?? 0, pendingGPUBytes),
+              bytes <= Self.subtract(available, pendingBytes,
+                                     Self.gpuWorkingSetMargin) else { return nil }
+        pendingBytes += bytes
+        pendingGPUBytes += bytes
+        ownerBytes[.prefixCache, default: 0] += bytes
+        return Reservation(owner: .prefixCache, bytes: bytes, gpuResident: true, budget: self)
     }
 
     /// Pending plus committed bytes held by `owner`.

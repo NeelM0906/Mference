@@ -857,12 +857,14 @@ public final class ChatViewModel {
             pendingAttachments.append(pending)
             if kind == .image { offerImageUnderstandingIfNeeded() }
             let reader = attachmentReader
+            let documentBudget = ChatAttachment.documentBudget(
+                for: model, window: option(for: model)?.textContextCeiling ?? 0)
             // A picture pasted as data is only needed until it is read (the
             // attachment keeps its text and a scaled copy): delete it then,
             // read or not, removed or not. Other files are never touched.
             let pasted = pastedFiles.remove(url.standardizedFileURL) != nil
             Task { [weak self] in
-                let result = await reader.read(url)
+                let result = await reader.read(url, documentBudget: documentBudget)
                 if pasted { try? FileManager.default.removeItem(at: url) }
                 guard let self, let index = self.pendingAttachments.firstIndex(where: { $0.id == pending.id })
                 else { return }

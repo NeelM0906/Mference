@@ -79,8 +79,46 @@ Quick can keep one recurrent checkpoint before the thinking header for
 text prompts of at least 512 tokens, subject to memory admission (up to
 52 MiB). This lets the next turn reuse the document even when the chat
 template rewrites the header. The checkpoint is released under memory
-pressure. GGUF caches live only while the model is loaded. The context
-window is unchanged, and `promptCacheMode: .off` disables reuse.
+pressure. In-memory caches last until unload or context replacement.
+`promptCacheMode: .off` disables reuse.
+
+### Adaptive text windows in Standard
+
+Standard uses `EngineLoadOptions.standardApp` for both discovery and
+loading. It requests 65,536 positions including output for all nine
+local models. Native limits and host caps win. In particular, staged
+Inkling 2 Mini is limited to 16,384. Apple's system model runs separately.
+The library and server retain their defaults.
+
+Quick, Qwen 4, Deep, Bonsai and MiniCPM5 15B use Q8 K and V on their
+pinned GGUF text paths on Metal. The app has no precision preference.
+The first text request tries the planned window to avoid a later replay.
+Pressure, live RAM and the Metal working set can reduce it. If admission
+fails, a short request can still start at 32,768. A resize replaces target
+and draft together, preserves the existing pair on failure and requires
+a new prefill on success. Media cannot request growth and a media-first
+load starts in FP16. `EnginePreparedPrompt.contextLimit` gives the actual
+window for budgeting. The token target does not guarantee a latency bound.
+
+On 32 GiB Macs an adaptive Qwen 4 load omits the MTP head and draft
+context. The memory planner counts ten attention layers for that path.
+Fixed-window clients keep the original draft policy. Quick uses a 1,024-token
+physical batch through 65,536 positions on that memory tier. Both models
+reserve a single output row when running without drafts. On the M1 Max
+the prefill kernels also use the [local Metal changes](../Sources/LlamaCpp/vendoring/VENDORING.md).
+
+Quick can use up to 52 MiB for a recurrent checkpoint when admitted.
+Quantizing K and V can change answers. Qwen 4 keeps its index in FP16.
+Its optional rolling mode can move older rows to encrypted temporary
+storage for a single text chat when resident growth fails. Unload,
+scope changes and failed generation release the paged context.
+
+Quick and MiniCPM5 15B can optionally save one encrypted prefix across
+restarts. Matching tokens, model, conversation, format and a device key
+are required. A miss replays the document. Neither disk path is enabled
+by default or offered for private chats or media requests. The live
+context still has to fit. See [context planning](../Sources/MferenceEngine/LlamaKVCapacity.swift)
+and [installed checks](../Tests/MferenceEngine/LlamaLongTextInstalledTests.swift).
 
 `EngineProductSlot` holds this table in code. The IDs are stable: a client
 stores them, and the native ones are the IDs `MferenceServer` already used for
@@ -223,8 +261,11 @@ backend per kind and calls `load` only with no other model resident.
   lowers either: Inkling 2 Mini runs at most 16,384 tokens (the tested
   maximum on 32 GB) on a Mac under 48 GB, where its expert residency plan
   stages layers.
-- `ggufMaxContext`: the context of GGUF models. Nil means 32,768 tokens, and
-  a GGUF never runs past its native context.
+- `ggufMaxContext`: the context of GGUF models. Nil starts at 32,768 tokens.
+  An explicit value disables adaptive growth. GGUFs stay within native limits.
+- `growTextContext` defaults to false in the engine. When enabled on a
+  supported layout, `traits.maxContext` is the planning ceiling.
+  `kvCacheType` defaults to FP16 in the library.
 - `EngineModelDescriptor.resolvedContext(options:)` gives the value before
   loading, for `/v1/models`. A backend may run with less where memory
   requires, and reports the effective value in `traits.maxContext`.

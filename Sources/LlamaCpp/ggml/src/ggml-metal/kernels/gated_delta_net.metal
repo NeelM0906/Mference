@@ -324,3 +324,158 @@ template [[host_name("kernel_gated_delta_net_f32_1")]] kernel kernel_gated_delta
 template [[host_name("kernel_gated_delta_net_f32_2")]] kernel kernel_gated_delta_net_t kernel_gated_delta_net_impl<float2, 2>;
 template [[host_name("kernel_gated_delta_net_f32_4")]] kernel kernel_gated_delta_net_t kernel_gated_delta_net_impl<float4, 4>;
 #endif
+
+// Row-blocked variant for the scalar-gate case (G == 1, no replay): each simdgroup carries
+// 4 consecutive rows of the transposed state, so the q and k of a token are read once per 4
+// rows instead of once per row (the per-row form re-reads them for every row of the head,
+// ~4 MB per token per layer at S_v = 128, H = 32). Same arithmetic, in the same order, per
+// state element as kernel_gated_delta_net_impl; the two row sums use vector simd_sum.
+// Grid: (S_v/(4*NSGT), H, n_seqs) threadgroups of (32, NSGT); NSG = S_v/32 elements per lane.
+template<short NSG>
+kernel void kernel_gated_delta_net_r4_impl(
+        constant ggml_metal_kargs_gated_delta_net & args,
+        device const char * q,
+        device const char * k,
+        device const char * v,
+        device const char * g,
+        device const char * b,
+        device const char * s,
+        device       char * dst,
+        device       char * dst_fuse,
+        uint3 tgpig[[threadgroup_position_in_grid]],
+        uint3 tpitg[[thread_position_in_threadgroup]],
+        uint3   ntg[[threads_per_threadgroup]])  {
+#define S_v FC_gated_delta_net_ne20
+#define K   FC_gated_delta_net_K
+    constexpr short R = 4;
+
+    const uint tx = tpitg.x;
+    const uint ty = tpitg.y;
+
+    const uint i23 = tgpig.z;
+    const uint i21 = tgpig.y;
+    const uint i20 = (tgpig.x*ntg.y + ty)*R; // first of the R rows
+
+    const uint i01 = i21 % args.ne01;
+    const uint i11 = i21 % args.ne11;
+
+    const float scale = 1.0f / sqrt((float)S_v);
+
+    const uint state_in_base = (i23*args.ne21 + i21)*S_v*S_v + i20*S_v;
+    device const float * s_ptr = (device const float *) (s) + state_in_base;
+
+    float ls[R][NSG];
+
+    FOR_UNROLL (short r = 0; r < R; r++) {
+        FOR_UNROLL (short j = 0; j < NSG; j++) {
+            ls[r][j] = s_ptr[r*S_v + tx*NSG + j];
+        }
+    }
+
+    device float * dst_attn = (device float *) (dst) + (i23*args.ne22*args.ne21 + i21)*S_v + i20;
+
+    device const float * q_ptr = (device const float *) (q + i23*args.nb03 + i01*args.nb01);
+    device const float * k_ptr = (device const float *) (k + i23*args.nb13 + i11*args.nb11);
+    device const float * v_ptr = (device const float *) (v + i23*args.nb23 + i21*args.nb21);
+
+    device const float * b_ptr = (device const float *) (b) + (i23*args.ne22*args.ne21 + i21);
+    device const float * g_ptr = (device const float *) (g) + (i23*args.ne22*args.ne21 + i21);
+
+    const uint attn_size = args.ne22 * args.ne21 * S_v * args.ne23;
+    const uint state_size_per_snap = S_v * S_v * args.ne21 * args.ne23;
+    const uint state_out_base = (i23*args.ne21 + i21)*S_v*S_v + i20*S_v;
+
+    const bool fused = args.nb_out > 0;
+    const device float * state_out = fused ? (device float *)dst_fuse : (device float *)dst + attn_size;
+    const uint slot_stride = fused ? (uint)args.nb_out : state_size_per_snap;
+
+    for (int t = 0; t < args.ne22; t++) {
+        float kt[NSG];
+        float qt[NSG];
+
+        FOR_UNROLL (short j = 0; j < NSG; j++) {
+            kt[j] = k_ptr[tx*NSG + j];
+            qt[j] = q_ptr[tx*NSG + j];
+        }
+
+        const float g_exp = exp(g_ptr[0]);
+        const float beta  = b_ptr[0];
+
+        float4 s_k = 0.0f;
+
+        FOR_UNROLL (short r = 0; r < R; r++) {
+            float acc = 0.0f;
+
+            FOR_UNROLL (short j = 0; j < NSG; j++) {
+                ls[r][j] *= g_exp;
+
+                acc += ls[r][j]*kt[j];
+            }
+
+            s_k[r] = acc;
+        }
+
+        s_k = simd_sum(s_k);
+
+        const float4 vt = *((device const float4 *) (v_ptr + i20));
+        const float4 d  = (vt - s_k)*beta;
+
+        float4 y = 0.0f;
+
+        FOR_UNROLL (short r = 0; r < R; r++) {
+            float acc = 0.0f;
+
+            FOR_UNROLL (short j = 0; j < NSG; j++) {
+                ls[r][j] += kt[j]*d[r];
+
+                acc += ls[r][j]*qt[j];
+            }
+
+            y[r] = acc;
+        }
+
+        y = simd_sum(y);
+
+        if (tx == 0) {
+            *((device float4 *) (dst_attn + t*args.ne21*S_v)) = y*scale;
+        }
+
+        q_ptr += args.ns02;
+        k_ptr += args.ns12;
+        v_ptr += args.ns22;
+        b_ptr += args.ne21;
+        g_ptr += args.ne21;
+
+        if (K > 1) {
+            const int target_slot = (int)args.ne22 - 1 - (int)t;
+            if (target_slot >= 0 && target_slot < (int)K) {
+                device float * dst_state = (device float *)state_out + (uint)target_slot * slot_stride + state_out_base;
+
+                FOR_UNROLL (short r = 0; r < R; r++) {
+                    FOR_UNROLL (short j = 0; j < NSG; j++) {
+                        dst_state[r*S_v + tx*NSG + j] = ls[r][j];
+                    }
+                }
+            }
+        }
+    }
+
+    if (K == 1) {
+        device float * dst_state = (device float *)state_out + state_out_base;
+
+        FOR_UNROLL (short r = 0; r < R; r++) {
+            FOR_UNROLL (short j = 0; j < NSG; j++) {
+                dst_state[r*S_v + tx*NSG + j] = ls[r][j];
+            }
+        }
+    }
+
+#undef S_v
+#undef K
+}
+
+typedef decltype(kernel_gated_delta_net_r4_impl<4>) kernel_gated_delta_net_r4_t;
+
+template [[host_name("kernel_gated_delta_net_r4_f32_1")]] kernel kernel_gated_delta_net_r4_t kernel_gated_delta_net_r4_impl<1>;
+template [[host_name("kernel_gated_delta_net_r4_f32_2")]] kernel kernel_gated_delta_net_r4_t kernel_gated_delta_net_r4_impl<2>;
+template [[host_name("kernel_gated_delta_net_r4_f32_4")]] kernel kernel_gated_delta_net_r4_t kernel_gated_delta_net_r4_impl<4>;

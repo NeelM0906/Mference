@@ -21,6 +21,7 @@ import Synchronization
 /// - **Idle unload** is the host's own timer, with an `IdleUnloadControl` as
 ///   its clock so Settings can change the delay while a model is resident.
 public actor EngineService: EngineServicing {
+    public static let qwenPagingKey = "Mference.qwen4Rolling"
     /// Ten minutes after the last token (decision L13).
     public static let defaultIdleUnload: Duration = .seconds(600)
 
@@ -69,6 +70,7 @@ public actor EngineService: EngineServicing {
             makeHost: { catalog, observer in
                 EngineHost(catalog: catalog,
                            backends: [NativeBackend(), LlamaBackend()],
+                           loadOptions: .standardApp,
                            idleUnloadAfter: defaultIdleUnload,
                            maxQueuedRequests: 8,
                            sleep: idleUnload.sleeper,
@@ -198,6 +200,8 @@ public actor EngineService: EngineServicing {
             return ModelOption(model: model, availability: availability,
                                sizeBytes: descriptor.sizeBytes,
                                contextLength: descriptor.contextLength,
+                               textContextCeiling: descriptor.textContextCeiling(
+                                   options: .standardApp, physicalMemory: physicalMemory),
                                location: descriptor.location,
                                seesImages: model.supportsImageUnderstanding && descriptor.visionProjector != nil,
                                imageUnderstandingBytes: descriptor.visionProjector?.sizeBytes ?? 0,
@@ -413,7 +417,7 @@ public actor EngineService: EngineServicing {
                     case .some(false) where engineModel.traits.acceptsReasoningEffort: .off
                     default: nil
                     }
-                    let request = EngineRequest(messages: messages, tools: tools, generationConfig: config,
+                    var request = EngineRequest(messages: messages, tools: tools, generationConfig: config,
                                                 maximumCompletionTokens: options.maximumCompletionTokens,
                                                 reasoningEffort: effort,
                                                 // Replay earlier turns' reasoning too (Qwen templates
@@ -421,12 +425,21 @@ public actor EngineService: EngineServicing {
                                                 preserveThinking: engineModel.traits.acceptsReasoningEffort,
                                                 media: engineModel.traits.supportsVision
                                                     ? Self.media(turns) : [:])
+                    if request.media.isEmpty, model == .qwen4 {
+                        request.qwenPagingScope = options.qwenPagingScope
+                    }
+                    if request.media.isEmpty, engineModel.traits.reusesPromptPrefixes,
+                       engineModel.traits.maxContext <= 524_288 {
+                        request.prefixFile = DocumentCache.checkpoint(
+                            ticket: options.documentTicket, model: model,
+                            inputCharacters: turns.reduce(0) { $0 + ($1.content?.utf8.count ?? 0) })
+                    }
                     let prepared = try await engineModel.prepare(request)
                     let count = prepared.promptTokens.count
-                    emit(.prepared(promptTokens: count, window: engineModel.traits.maxContext))
                     // A loaded context can be smaller than its catalog listing.
                     // Apply the same quarter-window ceiling as ContextBudget.
-                    let window = engineModel.traits.maxContext
+                    let window = prepared.contextLimit ?? engineModel.traits.maxContext
+                    emit(.prepared(promptTokens: count, window: window))
                     let reserve = min(options.reservedAnswerTokens, window / 4)
                     if window - count < reserve {
                         throw EngineServiceError.requestTooLarge(

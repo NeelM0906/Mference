@@ -48,6 +48,7 @@ public final class ConversationStore {
         let wasPrivate = conversation.isPrivate
         change(conversation)
         if conversation.isPrivate && !wasPrivate {
+            DocumentCache.clear()
             try MemoryStore(context: context).forget(learnedFrom: conversation.id)
         } else {
             try context.save()
@@ -55,6 +56,7 @@ public final class ConversationStore {
     }
 
     public func delete(_ conversation: Conversation) throws {
+        DocumentCache.clear()
         let id = conversation.id
         context.delete(conversation)
         try MemoryStore(context: context).forget(learnedFrom: id)
@@ -91,6 +93,7 @@ public final class ConversationStore {
 
     /// Deletes every message at or after `index` (regenerate).
     public func deleteMessages(in conversation: Conversation, from index: Int) throws {
+        DocumentCache.clear()
         for message in conversation.messages where message.index >= index {
             context.delete(message)
         }

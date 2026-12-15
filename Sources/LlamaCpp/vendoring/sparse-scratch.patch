@@ -1,0 +1,19 @@
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3611,10 +3611,12 @@
+ size_t ggml_metal_op_flash_attn_ext_extra_kv_f16(const ggml_tensor * op) {
+     assert(op->op == GGML_OP_FLASH_ATTN_EXT);
+ 
+-    // note: always reserve the temp buffer to avoid graph reallocations
+-    //if (!ggml_metal_op_flash_attn_ext_use_kv_f16(op)) {
+-    //    return 0;
+-    //}
++    // The sparse vector path dequantizes only selected rows inline.
++    // Use its exact dispatch predicate for both allocation and offsets.
++    // Dense and explicit row-list paths keep the original worst-case space.
++    if (ggml_metal_op_flash_attn_ext_n_kv_max_sparse(op) > 0) {
++        return 0;
++    }
+ 
+     GGML_TENSOR_LOCALS( int32_t, ne2, op->src[2], ne);
+ 

@@ -32,6 +32,16 @@ struct LlamaRecurrentCheckpoint {
         return Self(reservation: reservation)
     }
 
+    /// Reserve within the FP16 startup envelope. The context is either
+    /// charged as pending during growth or already in live usage at startup.
+    static func initialSlot(limit: Int, savings: UInt64,
+                            budget: LiveMemoryBudget = .shared) -> Self? {
+        guard limit > 0, limit <= 52 << 20,
+              let grant = budget.reserveInitialContext(UInt64(limit), baseline: savings, mappedGGUF: true)
+            else { return nil }
+        return Self(reservation: grant)
+    }
+
     /// Never split a short prefill or replace a useful document checkpoint
     /// just to save a few more tokens on a short follow-up.
     static func boundary(in prompt: [Int32], think: Int32?, after: Int) -> Int? {

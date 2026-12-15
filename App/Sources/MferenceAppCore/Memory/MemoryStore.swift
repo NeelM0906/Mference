@@ -186,6 +186,7 @@ public final class MemoryStore {
             context.rollback()
             throw error
         }
+        DocumentCache.clear()
         NotificationCenter.default.post(name: Self.didChange, object: ObjectIdentifier(context.container))
     }
 

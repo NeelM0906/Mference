@@ -27,9 +27,9 @@ public struct ContextBudget: Sendable, Hashable {
     /// `model`'s budget at the context the engine gives it (`listed`: the
     /// model's own context, 0 when unknown), with room for an answer of
     /// `maximumCompletionTokens`, at most a quarter of the window.
-    public init(model: AppModel, listed: Int,
+    public init(model: AppModel, listed: Int, textContextCeiling: Int? = nil,
                 maximumCompletionTokens: Int = GenerationOptions().maximumCompletionTokens) {
-        let window = ToolResultBudget.contextTokens(for: model, listed: listed)
+        let window = textContextCeiling ?? ToolResultBudget.contextTokens(for: model, listed: listed)
         self.init(window: window, output: min(maximumCompletionTokens, window / 4),
                   headroom: max(256, window / 16))
     }

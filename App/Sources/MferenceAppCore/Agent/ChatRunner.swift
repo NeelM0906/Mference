@@ -357,8 +357,23 @@ public final class ChatRunner {
                 // Answer now turns it off.
                 var options = GenerationOptions(thinking: quickly && model.supportsThinking ? false : chatThinking,
                                                 tools: tools?.definitions ?? [])
-                let budget = contextBudget
-                if usesRecord { options.reservedAnswerTokens = budget.output }
+                // The last physical allocation is useful in the meter but
+                // must not force compaction before the next growth attempt.
+                var budget = contextBudget
+                if let ceiling = host?.option(for: model)?.textContextCeiling, ceiling > budget.window {
+                    budget = ContextBudget(window: ceiling, output: budget.output,
+                                           headroom: max(256, ceiling / 16))
+                }
+                if usesRecord {
+                    options.reservedAnswerTokens = budget.output
+                    if model == .qwen4, !conversation.isPrivate,
+                       UserDefaults.standard.bool(forKey: EngineService.qwenPagingKey) {
+                        options.qwenPagingScope = conversation.id
+                    }
+                    if model == .quick || model == .minicpm5_15b {
+                        options.documentTicket = DocumentCache.ticket(for: conversation.id, isPrivate: conversation.isPrivate)
+                    }
+                }
                 let characters = budget.characters
                 var turns = usesRecord ? recordTurns(note: note, budget: budget, characters: characters, shrink: resultShrink)
                                        : storedTurns(memory: memory, note: note, characters: characters, shrink: resultShrink)
@@ -722,7 +737,9 @@ public final class ChatRunner {
     private var loadedWindow: Int?
     private var contextBudget: ContextBudget {
         guard let window = loadedWindow, window > 0 else {
-            return ContextBudget(model: model, listed: host?.option(for: model)?.contextLength ?? 0)
+            let option = host?.option(for: model)
+            return ContextBudget(model: model, listed: option?.contextLength ?? 0,
+                                 textContextCeiling: option?.textContextCeiling)
         }
         return ContextBudget(window: window, output: min(GenerationOptions().maximumCompletionTokens, window / 4),
                              headroom: max(256, window / 16))
@@ -734,6 +751,12 @@ public final class ChatRunner {
         var usage = ContextUsage.measured(turns, tools: tools, budget: budget,
                                           record: usesRecord ? records[conversation.id] : nil,
                                           shortened: usesRecord ? lastShortenedResults : [])
+        if measuredPrompt != nil {
+            usage.window = budget.window
+            if let ceiling = host?.option(for: model)?.textContextCeiling, ceiling > budget.window {
+                usage.trigger = ContextBudget(model: model, listed: ceiling, textContextCeiling: ceiling).trigger
+            }
+        }
         usage.measuredPrompt = measuredPrompt
         host?.contextChanged(usage, conversationID: conversation.id)
     }

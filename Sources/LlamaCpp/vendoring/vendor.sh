@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Vendors the subset of llama.cpp that the LlamaCpp target builds, from a
 # checkout at the pinned commit, into Sources/LlamaCpp. Every copied file is
-# byte-identical to upstream; only its location changes (public headers from
+# byte-identical before the recorded patches (public headers from
 # include/ and ggml/include/ are gathered into include/). Three files are
 # generated from upstream's own *.in templates with the values the reference
 # Makefile build uses. UPSTREAM.sha256 records every vendored file.
@@ -41,7 +41,8 @@ fi
 # Our own files in the target directory: everything else must be in the
 # manifest.
 ours=(
-  include/module.modulemap include/mference_mtp.h shim/mference_mtp.cpp
+  include/module.modulemap include/mference_mtp.h shim/mference_mtp.cpp shim/mference_prefix.cpp shim/mference_qsa.h shim/mference_pager.h
+  vendoring/qsa-index.patch vendoring/prefix-stream.patch vendoring/sparse-scratch.patch vendoring/rolling-qsa.patch vendoring/prefill.patch
   vendoring/vendor.sh vendoring/VENDORING.md vendoring/UPSTREAM.sha256
   vendoring/LICENSE-llama.cpp vendoring/LICENSE-nlohmann-json
 )
@@ -183,12 +184,18 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/vendoring"
 build_tree "$tmp"
+# Keep the manifest an independent record of the unmodified pin. Apply the
+# reviewed local delta in staging for both write and check. A moved hunk or
+# missing source must never silently turn a check into a stock comparison.
+(cd "$tmp" && git apply --no-index --whitespace=error "$here/qsa-index.patch" "$here/prefix-stream.patch" "$here/sparse-scratch.patch")
+(cd "$tmp" && git apply --no-index --whitespace=error "$here/rolling-qsa.patch")
+(cd "$tmp" && git apply --no-index --whitespace=error "$here/prefill.patch")
 
 if [[ "$mode" == "--check" ]]; then
   status=0
   cmp -s "$tmp/vendoring/UPSTREAM.sha256" "$here/UPSTREAM.sha256" || { echo "manifest differs" >&2; status=1; }
   while IFS= read -r p; do
-    cmp -s "$tmp/$p" "$target/$p" || { echo "differs from upstream: $p" >&2; status=1; }
+    cmp -s "$tmp/$p" "$target/$p" || { echo "differs from patched pin: $p" >&2; status=1; }
   done < <(manifest_paths "$tmp/vendoring/UPSTREAM.sha256")
   cmp -s "$src/LICENSE" "$here/LICENSE-llama.cpp" || { echo "differs from upstream: vendoring/LICENSE-llama.cpp" >&2; status=1; }
   cmp -s "$src/licenses/LICENSE-jsonhpp" "$here/LICENSE-nlohmann-json" || { echo "differs from upstream: vendoring/LICENSE-nlohmann-json" >&2; status=1; }

@@ -39,7 +39,11 @@ enum ChatRequestBuilder {
         let system = ChatTurn(role: .system, content: record.sections.map(\.text).joined(separator: "\n\n"))
         let lead = [system] + (record.summary.map { [ChatTurn(role: .user, content: summaryTurn($0.text))] } ?? [])
         let resultLimit = ContextBudget.characters(tokens: budget.toolResultTokens)
-        var turns = lead + render(history, model: model, seesImages: seesImages, earlierShare: false,
+        let withImages = seesImages && history.contains { message in
+            message.attachmentsJSON != nil && message.attachments.contains(where: \.isShown)
+        }
+        let documentBudget = ChatAttachment.documentBudget(for: model, window: withImages ? 0 : budget.window)
+        var turns = lead + render(history, model: model, seesImages: seesImages, earlierShare: false, documentBudget: documentBudget,
                                   resultLimit: resultLimit)
         var shortened: String?
         let fitted = ToolResultBudget.fit(turns, characters: limit, shrink: shrink)
@@ -49,7 +53,7 @@ enum ChatRequestBuilder {
         }
         if characters(turns) > limit, history.contains(where: { $0.role == .user && $0.attachmentsJSON != nil }) {
             let smaller = ToolResultBudget.fit(
-                lead + render(history, model: model, seesImages: seesImages, earlierShare: true,
+                lead + render(history, model: model, seesImages: seesImages, earlierShare: true, documentBudget: documentBudget,
                               resultLimit: resultLimit),
                 characters: limit, shrink: shrink)
             if smaller != turns {
@@ -89,7 +93,7 @@ enum ChatRequestBuilder {
     /// before the newest question get the smaller share. Tool results over
     /// `resultLimit` characters keep their head and tail.
     private static func render(_ history: [StoredMessage], model: AppModel, seesImages: Bool,
-                               earlierShare: Bool, resultLimit: Int) -> [ChatTurn] {
+                               earlierShare: Bool, documentBudget: Int, resultLimit: Int) -> [ChatTurn] {
         let lastUser = history.lastIndex { $0.role == .user }
         return history.enumerated().map { offset, message in
             var turn = message.turn
@@ -98,7 +102,7 @@ enum ChatRequestBuilder {
             }
             guard message.role == .user, message.attachmentsJSON != nil else { return turn }
             let budget = earlierShare && offset != lastUser ? ChatAttachment.earlierCharacterBudget(for: model)
-                                                            : ChatAttachment.characterBudget(for: model)
+                                                            : documentBudget
             let attachments = message.attachments
             turn.content = ChatAttachment.modelContent(message: message.content, attachments: attachments,
                                                        budget: budget, seesImages: seesImages)

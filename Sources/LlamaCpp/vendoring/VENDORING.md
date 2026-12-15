@@ -22,8 +22,8 @@ token-identity run for every GGUF product model.
 
 ## What is here
 
-Every file listed in [`UPSTREAM.sha256`](UPSTREAM.sha256) is byte-identical to
-upstream at the pin; the third column is its upstream path. Paths are kept,
+[`UPSTREAM.sha256`](UPSTREAM.sha256) records the unmodified inputs at the pin.
+The third column is the upstream path. Paths are kept,
 except that public headers from `include/` and `ggml/include/` are gathered
 into `include/`, SwiftPM's public-headers directory. Three files are generated
 from upstream's own `*.in` templates (version `1.0.0`, commit `74e7f446`,
@@ -38,7 +38,9 @@ included, because `mtmd.cpp` references them all. `mtmd-audio.cpp` declares a
 `constexpr bool DEBUG`, which collides with the `DEBUG=1` SwiftPM defines in
 debug builds, so the target's C++ flags add `-UDEBUG`.
 
-Files that are ours, not upstream's:
+## Local changes
+
+Mference also owns these files.
 
 - `include/module.modulemap`: exports the C headers to Swift as `LlamaCpp`.
 - `include/mference_mtp.h`, `shim/mference_mtp.cpp`: a C API over llama.cpp's
@@ -58,6 +60,32 @@ The design decisions (vendoring rather than a prebuilt framework, Metal kernels
 as a resource, compile settings, CI cost) are recorded in the engine program's
 T2 build note.
 
+The vendor script also applies these patches to the pinned upstream tree.
+
+- [qsa-index.patch](qsa-index.patch) keeps Qwen 4 indexer scatter and gather
+  rows FP16 when the main attention cache uses Q8 or Q4.
+- [rolling-qsa.patch](rolling-qsa.patch) is applied after the index patch.
+  For the pinned Qwen 4 single-sequence text path it keeps a short raw
+  ring and one FP16 index key per complete group of four. Optional paging
+  invokes the local `shim/mference_pager.h` CPU operation after sparse
+  selection, before cache writes. The output mask addresses the physical
+  K/V rows. Check both target and MTP draft on any upstream graph change.
+- [prefix-stream.patch](prefix-stream.patch) grants a narrow friend to the
+  sequence I/O adapter. The local shim streams at most 1 MiB at a time
+  and catches exceptions at the C boundary. Revisit the file binding
+  version on any change to the upstream state layout.
+- [prefill.patch](prefill.patch) adapts Mference's earlier Metal work
+  between `35a33464` and `9f6a8142` to this pin. The M1 Max dispatches
+  four independent scalar-gate rows per SIMD group without replay, widens
+  eligible quantized matrix tiles to 64 tokens and groups expert work by
+  token tile. Keep grid dimensions, function constants, shared memory and
+  pipeline keys in sync. Other devices retain their existing dispatch.
+- [sparse-scratch.patch](sparse-scratch.patch) removes the unused dense
+  FP16 staging buffer only when the Metal vector dispatch can gather
+  finite mask entries and dequantize inline. Dense and explicit row lists
+  keep their original scratch allocation. See
+  [sparse tests](../../../Tests/LlamaCpp/SparseScratchTests.swift).
+
 ## Re-vendoring and checking
 
 From the repository root, with a llama.cpp checkout at the pin:
@@ -67,6 +95,6 @@ Sources/LlamaCpp/vendoring/vendor.sh /path/to/llama.cpp --check
 ```
 
 prints `vendored llama.cpp matches …` and exits 0 when every vendored file
-equals upstream. Without `--check` it rewrites the vendored files and the
+equals the pin plus the declared patch. Without `--check` it rewrites the vendored files and the
 manifest (and leaves our own files alone). The script refuses a checkout at any
 other commit.

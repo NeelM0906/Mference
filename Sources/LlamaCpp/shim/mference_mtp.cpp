@@ -9,6 +9,24 @@
 // upstream llama.cpp.
 
 #include "mference_mtp.h"
+#include "mference_qsa.h"
+
+extern "C" llama_context * mference_qsa_init(llama_model * model, llama_context_params params, bool compact, mference_qsa_io io) {
+    struct reset_flag {
+        bool previous = mf_qsa::constructing;
+        mference_qsa_io old = mf_qsa::rolling;
+        ~reset_flag() { mf_qsa::constructing = previous; mf_qsa::rolling = old; }
+    } scope;
+    mf_qsa::constructing = compact && params.n_seq_max == 1 && params.n_ubatch > 0
+        && params.n_ubatch <= 512 && params.n_ctx > 32768;
+    if (io.transfer && (!mf_qsa::constructing || !io.user || io.limit != params.n_ctx ||
+            io.batch != params.n_ubatch || io.batch < 8 || io.batch <= params.n_rs_seq + 1 ||
+            io.batch > 64 || io.hot < 8192 || io.hot % 64 ||
+            io.hot + io.batch*2048 >= io.limit || io.limit > 1048576)) { return nullptr; }
+    mf_qsa::rolling = io;
+    try { return llama_init_from_model(model, params); }
+    catch (...) { return nullptr; }
+}
 
 #include "common.h"
 #include "sampling.h"
@@ -54,6 +72,9 @@ extern "C" struct mference_mtp_params mference_mtp_default_params(void) {
     params.n_ubatch = 512;
     params.n_threads = 4;
     params.n_threads_batch = 4;
+    params.kv_type = GGML_TYPE_F16;
+    params.compact_index = false;
+    params.rolling = {};
     return params;
 }
 
@@ -114,6 +135,10 @@ extern "C" mference_mtp * mference_mtp_init(struct llama_model * model,
     // snapshots, and the target as the source of the hidden states.
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = llama_n_ctx(ctx_tgt);
+    if (params.kv_type == GGML_TYPE_Q8_0 || params.kv_type == GGML_TYPE_Q4_0) {
+        cparams.type_k = cparams.type_v = params.kv_type;
+        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    }
     cparams.n_batch = (uint32_t) params.n_batch;
     cparams.n_ubatch = (uint32_t) params.n_ubatch;
     cparams.n_seq_max = 1;
@@ -126,7 +151,7 @@ extern "C" mference_mtp * mference_mtp_init(struct llama_model * model,
     cparams.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
     cparams.n_rs_seq = 0;
     cparams.ctx_other = ctx_tgt;
-    mtp->ctx_dft.reset(llama_init_from_model(model, cparams));
+    mtp->ctx_dft.reset(mference_qsa_init(model, cparams, params.compact_index, params.rolling));
     if (!mtp->ctx_dft) {
         return nullptr;
     }

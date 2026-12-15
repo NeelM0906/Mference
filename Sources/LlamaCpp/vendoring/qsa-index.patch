@@ -1,0 +1,16 @@
+--- a/src/llama-memory-hybrid-idx.cpp
++++ b/src/llama-memory-hybrid-idx.cpp
+@@ -66,7 +66,12 @@
+         LLAMA_LOG_INFO("%s: creating indexer KV cache, size = %u cells\n", __func__, kv_size);
+ 
+         return new llama_kv_cache(
+-            model, no_alloc, hparams_idx, type_k, type_v, v_trans, offload, unified,
++            // QSA selects blocks using separate raw and pooled keys. Its
++            // scatter/gather code expects scalar rows even with packed K/V.
++            model, no_alloc, hparams_idx,
++            model.arch == LLM_ARCH_QWEN4EXP ? GGML_TYPE_F16 : type_k,
++            model.arch == LLM_ARCH_QWEN4EXP ? GGML_TYPE_F16 : type_v,
++            v_trans, offload, unified,
+             kv_size, n_seq_max, n_swa, swa_type,
+             nullptr, filter_idx, nullptr, nullptr, "idx_");
+     }()) {}

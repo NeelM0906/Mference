@@ -270,12 +270,27 @@ struct ToolAccessMenu: View {
 
 /// Settings › Chat: the metrics row under the composer (D3).
 struct ChatSettingsSection: View {
+    @AppStorage(DocumentCache.preference) private var keepDocument = false
+    @AppStorage(EngineService.qwenPagingKey) private var qwenPaging = false
     @AppStorage(MetricsRowStyle.storageKey) private var metricsStyle: MetricsRowStyle = MetricsRowStyle.defaultStyle
 
     static let subtitle = "How chats look and what they show."
 
     var body: some View {
         MFCard {
+            MFListRow("Qwen 4 rolling context (experimental)",
+                      subtitle: "Long text chats can use encrypted temporary storage when memory is tight. This can slow replies. Private chats and images are excluded.") {
+                Toggle("Qwen 4 rolling context", isOn: $qwenPaging)
+                    .labelsHidden()
+            }
+            MFListRow("Reuse the last long chat after restart",
+                      subtitle: "Quick and MiniCPM5 15B can save one encrypted text prefix on this Mac, up to 8 GiB. Private chats are excluded. Turning this off clears the file.") {
+                Toggle("Reuse the last long chat after restart", isOn: $keepDocument)
+                    .labelsHidden()
+                    .onChange(of: keepDocument) { _, enabled in
+                        if !enabled { DocumentCache.clear() }
+                    }
+            }
             MFListRow("Metrics under the composer",
                       subtitle: "Speed, prompt-cache reuse and how full the context is. Exact counts come from the engine; estimates show “~”.") {
                 Picker("Metrics under the composer", selection: $metricsStyle) {

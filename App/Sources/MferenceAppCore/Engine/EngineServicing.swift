@@ -181,6 +181,8 @@ public struct ModelOption: Sendable, Hashable, Identifiable {
     public var sizeBytes: UInt64
     /// Context the engine resolves for this model, 0 when not installed.
     public var contextLength: Int
+    /// Optional planning ceiling for text. Admission depends on live memory.
+    public var textContextCeiling: Int?
     /// Install location, nil when not installed.
     public var location: URL?
     /// The model is installed with its image-understanding add-on next to it,
@@ -196,13 +198,15 @@ public struct ModelOption: Sendable, Hashable, Identifiable {
     public var id: String { model.modelID }
 
     public init(model: AppModel, availability: ModelAvailability,
-                sizeBytes: UInt64 = 0, contextLength: Int = 0, location: URL? = nil,
+                sizeBytes: UInt64 = 0, contextLength: Int = 0, textContextCeiling: Int? = nil,
+                location: URL? = nil,
                 seesImages: Bool = false, imageUnderstandingBytes: UInt64 = 0,
                 imageUnderstandingLocation: URL? = nil) {
         self.model = model
         self.availability = availability
         self.sizeBytes = sizeBytes
         self.contextLength = contextLength
+        self.textContextCeiling = textContextCeiling
         self.location = location
         self.seesImages = seesImages
         self.imageUnderstandingBytes = imageUnderstandingBytes
@@ -335,6 +339,8 @@ public struct ChatTurn: Sendable, Hashable {
 /// Per-request options. Sampling uses the model's own defaults unless
 /// `temperature` is set.
 public struct GenerationOptions: Sendable, Hashable {
+    var documentTicket: DocumentCache.Ticket?
+    var qwenPagingScope: UUID?
     /// Thinking on maps to reasoning effort `.xhigh`, off to `.off`; nil
     /// leaves the model's default.
     public var thinking: Bool?

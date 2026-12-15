@@ -732,7 +732,7 @@ public:
     void set_input(const llama_ubatch * ubatch) override {
         mctx->get_idx()->set_input_k_idxs(k_idxs, ubatch);
         mctx->set_input_kpool(pool_cells, pool_idxs, pool_mask, tail_idxs, nullptr, new_pool_idxs, new_pool_rep,
-                              ubatch, new_pool_pos);
+                              ubatch, new_pool_pos, k_idxs, ranks, writes);
     }
 
     bool can_reuse(const llm_graph_params & params) override {
@@ -756,6 +756,8 @@ public:
         return res;
     }
 
+    ggml_tensor * ranks = nullptr;
+    ggml_tensor * writes = nullptr;
     ggml_tensor * k_idxs        = nullptr; // I64 [n_tokens]
     ggml_tensor * pool_cells    = nullptr; // I32 [n_pool]         cell caching each block's pooled key
     ggml_tensor * pool_idxs     = nullptr; // I32 [kpool, n_pool]  member cells per block, n_kv sentinel for the padded blocks
@@ -782,6 +784,10 @@ llama_model_qwen4exp::llm_graph_input_kpool * llama_model_qwen4exp::graph::build
 
     auto inp = std::make_unique<llm_graph_input_kpool>(mctx_hyb, kpool);
 
+    if (mctx_hyb->paged()) {
+        inp->ranks  = mctx_idx->build_input_k_idxs(ctx0, ubatch);
+        inp->writes = mctx_idx->build_input_k_idxs(ctx0, ubatch);
+    }
     inp->k_idxs     = mctx_idx->build_input_k_idxs(ctx0, ubatch);
     inp->pool_cells = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_pool);
     inp->pool_idxs  = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, kpool, n_pool);
@@ -838,12 +844,14 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
     ggml_tensor * k_raw = build_lora_mm(model.layers[il].index_k_proj, cur);
     cb(k_raw, "indexer_k_raw", il);
 
-    ggml_tensor * pzero  = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, idx_dim, n_tokens), 0.0f);
-    ggml_tensor * packed = ggml_reshape_3d(ctx0, ggml_concat(ctx0, k_raw, pzero, 0), 2*idx_dim, 1, n_tokens);
-    ggml_build_forward_expand(gf, mctx_idx->cpy_k(ctx0, packed, inp_kpool->k_idxs, il));
-
-    // the raw keys and the persistent pooled slots, see llama_memory_hybrid_idx::mem_idx_stale
     auto kpool_cache = mctx_hyb->get_kpool_access(ctx0, il, idx_dim);
+    if (mctx_hyb->compact_index()) {
+        ggml_build_forward_expand(gf, kpool_cache.scatter_raw(k_raw, inp_kpool->k_idxs));
+    } else {
+        ggml_tensor * pzero = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, idx_dim, n_tokens), 0.0f);
+        ggml_tensor * packed = ggml_reshape_3d(ctx0, ggml_concat(ctx0, k_raw, pzero, 0), 2*idx_dim, 1, n_tokens);
+        ggml_build_forward_expand(gf, mctx_idx->cpy_k(ctx0, packed, inp_kpool->k_idxs, il));
+    }
 
     // pool only the blocks this ubatch completes or regroups
     ggml_tensor * rows = kpool_cache.gather_key_gate(inp_kpool->new_pool_flat);
@@ -891,7 +899,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
 
     // keep the cells of the live picked pools and the tail, -inf elsewhere
     // all retained cells are in the token's sequence, so the kq_mask is not needed
-    if (cparams.fused_top_k_mask) {
+    if (cparams.fused_top_k_mask && !mctx_hyb->paged()) {
         GGML_ASSERT(kpool*n_top_pool + inp_kpool->tail_idxs->ne[0] == inp_kpool->n_sel);
 
         ggml_tensor * keep = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, type_mask, inp_kpool->n_kv), 0.0f);
@@ -946,6 +954,17 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
     idx_f   = ggml_add(ctx0, ggml_mul(ctx0, ggml_sub(ctx0, idx_f, dump), live), dump);
     sel_idx = ggml_cast(ctx0, idx_f, GGML_TYPE_I32);
 
+    if (mctx_hyb->paged()) {
+        // Cross to the host with only selected ranks. The CPU op seals old
+        // pages and fills missing rows before this layer overwrites its ring.
+        auto & page = mctx_hyb->pager(il);
+        ggml_tensor * args[] = { sel_idx, inp_kpool->ranks, inp_kpool->writes };
+        auto * live_mask = ggml_custom_4d(ctx0, GGML_TYPE_F16, page.k->ne[1], n_tokens, 1, 1,
+                                         args, 3, mf_qsa::layer::select, 1, &page);
+        ggml_build_forward_expand(gf, live_mask);
+        return live_mask;
+    }
+
     ggml_tensor * sel = ggml_set_rows(ctx0, mask_all, zeros, ggml_reshape_3d(ctx0, sel_idx, n_sel, n_tokens, 1));
 
     sel = ggml_view_2d(ctx0, sel, n_kv, n_tokens, sel->nb[2], 0);
@@ -987,8 +1006,14 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
 
     // store to KV cache
     {
-        const auto & k_idxs = inp->get_k_idxs();
-        const auto & v_idxs = inp->get_v_idxs();
+        if (sel->op == GGML_OP_CUSTOM) {
+            // Hybrid set_input also populates the original logical scatter
+            // indices. Preserve their storage when writes use physical ranks.
+            ggml_build_forward_expand(gf, inp->get_k_idxs());
+            ggml_build_forward_expand(gf, inp->get_v_idxs());
+        }
+        auto * k_idxs = sel->op == GGML_OP_CUSTOM ? sel->src[2] : inp->get_k_idxs();
+        auto * v_idxs = sel->op == GGML_OP_CUSTOM ? sel->src[2] : inp->get_v_idxs();
 
         ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
         ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
