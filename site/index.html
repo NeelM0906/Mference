@@ -17,9 +17,9 @@
     <meta name="theme-color" content="#ffe6b8" />
     <link rel="icon" href="assets/icon.png" />
     <link rel="preload" href="assets/fonts/Geist-SemiBold.otf" as="font" type="font/otf" crossorigin />
-    <link rel="stylesheet" href="assets/css/lake.css?v=3" />
+    <link rel="stylesheet" href="assets/css/lake.css?v=4" />
     <link rel="preload" href="assets/lake/day.webp" as="image" />
-    <link rel="stylesheet" href="assets/css/guides.css?v=3" />
+    <link rel="stylesheet" href="assets/css/guides.css?v=4" />
   </head>
   <body>
     <main id="screen">
@@ -53,12 +53,11 @@
           #hint,
           #start,
           nav button,
-          #fly,
           #dusk,
           #night {
             display: none;
           }
-          #day {
+          #day img {
             object-fit: cover;
           }
           .fallback {
@@ -85,13 +84,9 @@
       <div id="scene" class="layer">
         <div id="sky"></div>
         <div id="camera">
-          <img class="art" id="day" fetchpriority="high" src="assets/lake/day.webp" alt="" /><img
-            class="art"
-            id="dusk"
-            src="assets/lake/dusk.webp"
-            alt=""
-          /><img class="art" id="night" src="assets/lake/night.webp" alt="" />
-          <div id="fly"></div>
+          <div class="art" id="day"><img fetchpriority="high" src="assets/lake/day.webp" alt="" /></div>
+          <div class="art" id="dusk"><img src="assets/lake/dusk.webp" alt="" /></div>
+          <div class="art" id="night"><img src="assets/lake/night.webp" alt="" /></div>
           <canvas id="water"></canvas>
         </div>
       </div>
@@ -331,10 +326,9 @@
                 <path d="M7 10V7a5 5 0 1 1 10 0v3m-5 5v2" /></svg
               >Privacy
             </p>
-            <h1 id="privacy-title" tabindex="-1">That lease<br />stays here.</h1>
+            <h1 id="privacy-title" tabindex="-1">Between you<br />and your Mac.</h1>
             <p>
-              Ask when you can move out of apartment 4B. Your Mac reads the lease and writes the answer, even
-              with Wi-Fi off.
+              “Does this sound too harsh?” Get a second opinion on a draft without sending it to the cloud.
             </p>
             <div class="actions">
               <a class="pill" href="#privacy/offline">Try offline mode <span aria-hidden="true">↓</span></a
@@ -602,6 +596,6 @@ App/Scripts/run.sh</code></pre>
     </section>
     <script src="assets/js/site.js?v=3"></script>
     <script src="data.js"></script>
-    <script src="assets/js/lake.js?v=3"></script>
+    <script src="assets/js/lake.js?v=4"></script>
   </body>
 </html>

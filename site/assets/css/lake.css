@@ -96,9 +96,15 @@ canvas {
 #sky {
   background: #ffe6b8;
 }
-.art {
-  object-fit: fill;
+.art img {
+  width: 100%;
+  height: 100%;
   display: block;
+}
+/* Register the dusk roofline and dock with the other two paintings. */
+#dusk {
+  transform: scale(1.006, 1.01);
+  transform-origin: 20% 0;
 }
 #water {
   mix-blend-mode: normal;

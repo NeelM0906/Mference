@@ -164,6 +164,11 @@
     L = mobile ? W * 0.605 - B * 0.728 : W * 0.746 - B * 0.746;
     T = mobile ? H - B * 0.625 : 0;
     A = H - T;
+    // One framing for all three pages, including the cabin zoom on small phones.
+    if (W <= 600 && H >= W) {
+      L += Math.min(0, W * 0.31 - H * 0.17);
+      T += Math.max(0, Math.min(395 - H * 0.5, H * 0.07));
+    }
     X = L + 0.728 * B;
     Y = T + 0.688 * A;
     Object.assign(camera.style, {
@@ -183,7 +188,6 @@
       el.getContext("2d").scale(d, d);
     }
     if (old && !reading && point > 0) jump(point);
-    prepareBirds();
     prev = -1;
     render(point, 0);
   }
@@ -197,6 +201,10 @@
   const glints = Array.from({ length: 270 }, () => [rnd(), rnd(), rnd() * 6.28, rnd()]);
   function lake(t, d) {
     water.clearRect(0, 0, B, A);
+    const phase = clamp(d / 0.46);
+    const setting = phase + 0.75 * phase ** 2 * (1 - phase);
+    const sunX = mix(0.904, 0.32, setting);
+    daylight(d, sunX, 0.16 + 0.517 * setting ** 2 + 0.034 * s(0.46, 0.55, d));
     for (let [x, y, k, v] of glints) {
       const f = 0.5 + 0.5 * Math.cos(k + t * (0.7 + v * 1.2)),
         spark = Math.pow(f, 4);
@@ -206,7 +214,7 @@
       }
       const glow =
         Math.exp(-Math.pow((x - 0.738) * 13, 2)) * d +
-        Math.exp(-Math.pow((x - 0.32) * 13, 2)) * 4 * d * (1 - d);
+        Math.exp(-Math.pow((x - sunX) * 13, 2)) * s(0, 0.39, d) * (1 - s(0.47, 0.75, d));
       water.fillStyle =
         "rgba(255," +
         (glow > 0.2 ? 165 : 242) +
@@ -313,47 +321,78 @@
     }
   }
   const skyLayers = [$("#day"), $("#dusk"), $("#night")];
-  const patches = [];
-  function prepareBirds() {
-    const wrap = $("#fly"),
-      fly = document.createElement("div");
-    wrap.replaceChildren(fly);
-    patches.length = 0;
-    Object.assign(fly.style, {
-      position: "absolute",
-      left: "75%",
-      top: "16%",
-      width: "10%",
-      height: "12%",
-      maskImage: "radial-gradient(ellipse closest-side,black 77%,transparent)",
+  let skyReady = false;
+  // The paintings include stationary birds and discs. Feather nearby sky over
+  // them once, inside each layer, so the moving shapes only appear once.
+  function patch(layer, x, y, width, height, dx, dy) {
+    const image = layer.firstElementChild;
+    const tile = document.createElement("canvas");
+    tile.width = width;
+    tile.height = height;
+    Object.assign(tile.style, {
+      left: (100 * x) / image.naturalWidth + "%",
+      top: (100 * y) / image.naturalHeight + "%",
+      width: (100 * width) / image.naturalWidth + "%",
+      height: (100 * height) / image.naturalHeight + "%",
+      maskImage: "radial-gradient(ellipse closest-side, black 72%, transparent)",
     });
-    for (let im of skyLayers) {
-      if (!im.complete || !im.naturalWidth) continue;
-      const el = document.createElement("canvas");
-      el.width = 180;
-      el.height = 136;
-      Object.assign(el.style, { inset: "0", width: "100%", height: "100%" });
-      const c = el.getContext("2d");
-      c.drawImage(
-        im,
-        0.65 * im.naturalWidth,
-        0.16 * im.naturalHeight,
-        0.1 * im.naturalWidth,
-        0.12 * im.naturalHeight,
-        0,
-        0,
-        180,
-        136,
-      );
-      el.style.opacity = im === skyLayers[0] ? "1" : "0";
-      fly.append(el);
-      patches.push(el);
-    }
+    const ctx = tile.getContext("2d");
+    ctx.drawImage(image, x + dx, y + dy, width, height, 0, 0, width, height);
+    layer.append(tile);
+    return tile;
   }
-  function birds(t, d, evening, moon) {
-    if (patches.length !== 3) return;
-    fade(patches[1], evening);
-    fade(patches[2], moon);
+
+  function prepareSky() {
+    if (!skyLayers.every((layer) => layer.firstElementChild.naturalWidth)) return;
+    for (const layer of skyLayers) patch(layer, 1182, 158, 180, 120, -180, 0);
+    patch(skyLayers[0], 1377, 102, 114, 114, -99, -80);
+    patch(skyLayers[2], 1377, 107, 100, 100, -110, -95);
+    // Follow the ridge cutting across the setting sun in the dusk painting.
+    const horizon = patch(skyLayers[1], 446, 597, 120, 98, -95, 0);
+    horizon.style.clipPath = "polygon(0 0,100% 0,100% 38%,74% 46%,22% 63%,0 70%)";
+    skyReady = true;
+  }
+
+  function daylight(d, sunX, sunY) {
+    if (!skyReady) return;
+    const night = d > 0.55;
+    const rise = s(0.55, 1, d);
+    const x = night ? mix(0.696, 0.9005, rise) : sunX;
+    const y = night ? mix(0.37, 0.158, Math.sqrt(rise)) : sunY;
+    const r = B * (night ? 0.0168 : 0.0235);
+    const light = night ? s(0, 0.16, rise) : 1 - s(0.46, 0.55, d);
+    water.save();
+    water.translate(B * x, A * y);
+    water.globalAlpha = light;
+    const halo = water.createRadialGradient(0, 0, r * 0.7, 0, 0, r * 5);
+    halo.addColorStop(0, night ? "#95d6ff42" : "#ffcc5166");
+    halo.addColorStop(1, night ? "#70aaff00" : "#ffa02500");
+    water.fillStyle = halo;
+    water.fillRect(-5 * r, -5 * r, 10 * r, 10 * r);
+    if (night) {
+      water.beginPath();
+      water.arc(0, 0, r, 0, 2 * Math.PI);
+      water.clip();
+      water.drawImage(skyLayers[2].firstElementChild, 1400, 130, 54, 54, -r, -r, 2 * r, 2 * r);
+    } else {
+      // Let the disc slip below the sloping treeline, leaving the glow in the sky.
+      const edge = (0.663 - (x - 0.32) * 0.43 - y) * A;
+      water.beginPath();
+      water.moveTo(-r, -r);
+      water.lineTo(r, -r);
+      water.lineTo(r, edge - 0.27 * r);
+      water.lineTo(-r, edge + 0.27 * r);
+      water.clip();
+      water.fillStyle = "#fff4ab";
+      water.beginPath();
+      water.arc(0, 0, r, 0, 2 * Math.PI);
+      water.fill();
+    }
+    water.restore();
+  }
+
+  function birds(t, d, evening) {
+    if (!skyReady) return;
     const tt = reduce ? 0 : t;
     for (let i = 0; i < 2; i++) {
       const cycle = tt * 0.36 + i * 0.59,
@@ -457,19 +496,38 @@
   let lastGraph = -10,
     graphKey = "",
     deckTime = 0;
-  function render(p, t) {
+  let daylightLevel = 0,
+    journey = null;
+  function lightAt(target, travel) {
+    if (travel) {
+      journey = {
+        from: daylightLevel,
+        to: target,
+        start: performance.now(),
+        duration: 900 + 1850 * Math.abs(target - daylightLevel),
+      };
+    }
+    if (!journey || reduce) return target;
+    const u = clamp((performance.now() - journey.start) / journey.duration);
+    const level = mix(journey.from, target, mix(u, ease(u), 0.6));
+    if (u === 1) journey = null;
+    return level;
+  }
+  function render(p, t, travel = false) {
     if (reading) p = 0;
     let dawn = reduce ? Number(p >= 9.75) : s(9.16, 10.43, p);
     const pp = p > 9.16 ? 0 : p;
-    let d = reading
+    const target = reading
         ? reading === "privacy"
           ? 1
           : 0.46
         : p > 9.16
           ? 1 - dawn
           : Math.max(theme, s(0.025, 1.09, pp)),
+      d = lightAt(target, travel),
       sunset = s(0, 0.46, d),
       dark = s(0.55, 1, d);
+    daylightLevel = d;
     const into = s(1, 2.67, pp),
       zoom = Math.exp(3.42 * into),
       cx = mix(X, W * 0.5, s(0, 0.77, into)),
@@ -503,7 +561,7 @@
       fade(skyLayers[2], dark);
       move(camera, cx - X, cy - Y, Math.min(10, z) * (p > 9.16 && !reduce ? 1 + 0.067 * (1 - dawn) : 1));
       lake(t, d);
-      birds(t, d, sunset, dark);
+      birds(t, d, sunset);
     }
     if (!reduce && pp > 1.26 && pp < 2.61) {
       port.hidden = false;
@@ -684,6 +742,9 @@
   };
   motion.onchange = (event) => {
     reduce = event.matches;
+    if (reduce) for (const fade of fades) fade.finish();
+    journey = null;
+    if (reading) render(0, 0);
     setPaused(reduce);
   };
   tint.onclick = () => {
@@ -915,17 +976,48 @@
     originControl;
   const featurePositions = new Map(legend.map(([name], i) => [name.toLowerCase(), keys[i]]));
 
-  function switchPage(change, instant) {
+  // Only fade the foreground. A full-page snapshot would freeze the birds
+  // and water and skip the intervening hours on the way to the next scene.
+  let fades = [];
+  function foreground() {
+    if (reading) return [guides];
+    return home.hidden ? [front, controls] : [home];
+  }
+  function switchPage(change, instant, interior) {
     if (reduce || instant) return change();
-    if (document.startViewTransition) {
-      document.startViewTransition(change);
-    } else {
-      change();
-      (reading ? guides : $("#screen")).animate([{ opacity: 0 }, { opacity: 1 }], {
-        duration: 520,
-        easing: "ease-out",
-      });
+    if (interior) {
+      journey = null;
+      if (document.startViewTransition) document.startViewTransition(change);
+      else change();
+      return;
     }
+    const previous = fades;
+    const outgoing = foreground().map((el) =>
+      el.animate([{ opacity: getComputedStyle(el).opacity }, { opacity: 0 }], {
+        duration: 240,
+        easing: "ease-in",
+        fill: "forwards",
+      }),
+    );
+    for (const fade of previous) fade.cancel();
+    fades = outgoing;
+    outgoing[0].onfinish = () => {
+      if (fades !== outgoing) return;
+      for (const fade of fades) fade.cancel();
+      if (reduce) return change();
+      change(true);
+      const { from, to, duration } = journey;
+      // Keep dark text off the night sky and light text off the bright sky.
+      const delay = to < 0.28 ? duration * 0.72 * s(0.25, 0.68, from) : from < 0.28 ? duration * 0.39 : 0;
+      fades = foreground().map((el) =>
+        el.animate([{ opacity: 0 }, { opacity: getComputedStyle(el).opacity }], {
+          duration: 720,
+          delay,
+          easing: "ease-out",
+          fill: "backwards",
+        }),
+      );
+    };
   }
 
   function scrollGuide(section, instant) {
@@ -941,12 +1033,17 @@
   function route(initial = false) {
     const [name, section] = location.hash.slice(1).split("/");
     const guide = name === "privacy" || name === "developers" ? name : "";
+    const interior = name === "features" || name === "models" || (!reading && point > 1 && point < 9.98);
+    if (reduce || interior || (guide && reading === guide)) {
+      for (const fade of fades) fade.cancel();
+      fades = [];
+    }
     if (guide && reading === guide) {
       scrollGuide(section, false);
       return;
     }
     stopTour(6500);
-    switchPage(() => {
+    switchPage((travel = false) => {
       const previous = reading;
       reading = guide;
       if (!previous && guide) originControl = document.activeElement;
@@ -978,9 +1075,9 @@
         if (name === "top") topOfLake();
         if (previous && !name) originControl?.focus({ preventScroll: true });
       }
-      render(point, reduce ? 0 : performance.now() * 0.001);
+      render(point, reduce ? 0 : performance.now() * 0.001, travel);
       prev = -1;
-    }, initial);
+    }, initial, interior);
   }
 
   function navigate(hash) {
@@ -1006,8 +1103,8 @@
   stopTour(6500);
   size();
   if (location.hash) route(true);
-  Promise.allSettled(skyLayers.map((im) => im.decode())).then(() => {
-    prepareBirds();
+  Promise.allSettled(skyLayers.map((layer) => layer.firstElementChild.decode())).then(() => {
+    prepareSky();
     render(point, reduce ? 0 : performance.now() * 0.001);
     prev = -1;
   });

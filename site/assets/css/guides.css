@@ -511,22 +511,13 @@ html.reading {
     top: 25%;
   }
 }
-/* Crossfade the whole scene and let the new text settle into place. */
+/* Only the interior feature and model pages need a full scene change. */
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation-duration: 0.55s;
   animation-timing-function: ease-in-out;
 }
-@media (prefers-reduced-motion: no-preference) {
-  #guides article:not([hidden]) .guide-copy {
-    animation: arrive 0.85s cubic-bezier(0.2, 0.7, 0.25, 1) both;
-  }
-}
-/* Keep the cabin and moving birds clear of the buttons on compact phones. */
 @media (max-width: 600px) and (orientation: portrait) {
-  .reading #camera {
-    translate: min(0px, calc(31vw - 17svh)) clamp(0px, 395px - 50svh, 7svh);
-  }
   .commands pre {
     padding-inline: 16px;
   }
