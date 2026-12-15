@@ -1,251 +1,258 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mference — Private AI for your Mac</title>
-<meta name="description" content="Ask questions about files, draft email and plan your week with private AI on your Mac. Free and open source for Apple silicon. No account required.">
-<meta property="og:title" content="Mference — Private AI for your Mac">
-<meta property="og:description" content="Ask questions about files, draft email and plan your week with private AI on your Mac. Free and open source for Apple silicon. No account required.">
-<meta property="og:image" content="https://neelm0906.github.io/Mference/assets/shots/files.jpg">
-<meta name="theme-color" content="#FBFBFC">
-<link rel="icon" href="assets/icon.png">
-<link rel="preload" href="assets/fonts/Geist-SemiBold.otf" as="font" type="font/otf" crossorigin>
-<link rel="stylesheet" href="assets/css/site.css">
-</head>
-<body>
-<a class="skip" href="#main">Skip to content</a>
-<header class="top">
-  <nav class="wrap" aria-label="Main">
-    <a class="brand" href="index.html"><img src="assets/icon.png" alt="" width="28" height="28">Mference</a>
-    <button class="menu-btn" type="button" aria-expanded="false" aria-controls="links" aria-label="Menu"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
-    <div class="links" id="links">
-      <a href="features.html">Features</a>
-      <a href="privacy.html">Privacy</a>
-      <a href="models.html">Models</a>
-      <a href="developers.html">Developers</a>
-      <a href="https://github.com/NeelM0906/Mference">GitHub</a>
-    </div>
-    <a class="btn btn-ink nav-cta" href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg">Download for Mac</a>
-  </nav>
-</header>
-
-<main id="main">
-<section class="hero wrap">
-  <p class="pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>On device · No account needed</p>
-  <h1 class="display">Private AI for your Mac.</h1>
-  <p class="lede">Ask about a file, draft a reply, or find time on your calendar. Mference runs locally, even when you’re offline.</p>
-  <div class="cta-row">
-    <a class="btn btn-ink btn-lg" href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Download for Mac</a>
-    <a class="btn btn-line btn-lg" href="assets/film/mference-launch.mp4" data-film><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 2.4a1 1 0 0 1 1.5-.9l9 5.6a1 1 0 0 1 0 1.8l-9 5.6a1 1 0 0 1-1.5-.9Z"/></svg>Watch demo <span>0:52</span></a>
-  </div>
-  <p class="small">Free and open source · Notarized by Apple<br class="phone-break"><span class="divider"> · </span><a href="#compatibility">Apple silicon · macOS 26+ ↓</a></p>
-  <dialog class="film" aria-label="Mference product demonstration">
-    <form method="dialog"><button aria-label="Close demo" autofocus>×</button></form>
-    <video controls playsinline preload="none" aria-label="Mference in use on a Mac"></video>
-  </dialog>
-</section>
-
-<section class="tour wrap" id="tour" data-tour aria-label="Product tour">
-  <div class="tabs" role="tablist" aria-label="Screens">
-    <button class="tab" role="tab" id="t-chat" aria-controls="p-chat" data-caption="How much did the plumber quote? Mference finds the PDF and breaks down the $395 total by line item."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>Files<span class="bar"></span></button>
-    <button class="tab" role="tab" id="t-mail" aria-controls="p-mail" data-caption="Open an email in Mference and get a draft in your voice. Edit the reply and send it yourself."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>Mail<span class="bar"></span></button>
-    <button class="tab" role="tab" id="t-cal" aria-controls="p-cal" data-caption="Ask whether Saturday evening is free. Mference checks the calendars you’ve connected and shows your week."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>Calendar<span class="bar"></span></button>
-    <button class="tab" role="tab" id="t-find" aria-controls="p-find" data-caption="Find searches what is inside your files, photos, videos and voice memos. Press ⌥Space from any app."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Find<span class="bar"></span></button>
-    <button class="tab" role="tab" id="t-notes" aria-controls="p-notes" data-caption="Record a meeting: speakers are labelled as they talk, and the decisions and action items are waiting when it ends."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></svg>Notes<span class="bar"></span></button>
-    <button class="tab" role="tab" id="t-scan" aria-controls="p-scan" data-caption="Scan a receipt. On-device text recognition reads it and the model fills in the fields for you to check."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 12h10"/></svg>Scan<span class="bar"></span></button>
-  </div>
-  <div class="stage">
-    <div class="frame">
-      <div class="panel" role="tabpanel" id="p-chat" aria-labelledby="t-chat"><img src="assets/shots/files.jpg" alt="Quick reads a plumbing quote from a local file and lists the three charges totaling $395 before tax" width="1600" height="997"></div>
-      <div class="panel" role="tabpanel" id="p-mail" aria-labelledby="t-mail"><img src="assets/shots/mail.jpg" alt="Mail showing an important message and a reply drafted in your voice, not sent until you press Send" width="1600" height="997" loading="lazy"></div>
-      <div class="panel" role="tabpanel" id="p-cal" aria-labelledby="t-cal"><img src="assets/shots/calendar.jpg" alt="Week view answering what Thursday looks like and whether Saturday evening is free" width="1600" height="997" loading="lazy"></div>
-      <div class="panel" role="tabpanel" id="p-find" aria-labelledby="t-find" data-play="find">
-        <div class="app">
-          <div class="app-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="app-title">Find</span><span class="app-badge">Index on this Mac</span></div>
-          <div class="app-body">
-            <div class="app-side"><p>Looking in</p><span class="sel">Everything</span><span>Documents</span><span>Photos</span><span>Voice memos</span><span>Videos</span></div>
-            <div class="app-main">
-              <div class="spot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span><span class="q"></span><span class="caret"></span></span></div>
-              <p class="group-label">Best matches</p>
-              <div class="hits"></div>
-            </div>
-          </div>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Mference — Private AI for your Mac</title>
+    <meta
+      name="description"
+      content="Ask questions about files, draft email and plan your week with private AI on your Mac. Free and open source for Apple silicon. No account required."
+    />
+    <meta property="og:title" content="Mference — Private AI for your Mac" />
+    <meta
+      property="og:description"
+      content="Ask questions about files, draft email and plan your week with private AI on your Mac. Free and open source for Apple silicon. No account required."
+    />
+    <meta property="og:image" content="https://neelm0906.github.io/Mference/assets/lake/preview.jpg" />
+    <meta name="theme-color" content="#ffe6b8" />
+    <link rel="icon" href="assets/icon.png" />
+    <link rel="preload" href="assets/fonts/Geist-SemiBold.otf" as="font" type="font/otf" crossorigin />
+    <link rel="stylesheet" href="assets/css/lake.css" />
+    <link rel="preload" href="assets/lake/day.webp" as="image" />
+  </head>
+  <body>
+    <main id="screen">
+      <a class="skip" href="features.html">Read about all features</a>
+      <noscript
+        ><style>
+          body {
+            height: auto;
+          }
+          #hint,
+          #start,
+          nav button,
+          #fly,
+          #dusk,
+          #night {
+            display: none;
+          }
+          #day {
+            object-fit: cover;
+          }
+          .fallback {
+            position: absolute;
+            bottom: 8%;
+            left: 6%;
+            display: flex;
+            gap: 1em;
+            background: var(--ivory);
+            color: var(--ink);
+            padding: 1em;
+            border-radius: 1em;
+            font-size: 14px;
+            z-index: 4;
+            flex-wrap: wrap;
+            max-width: 88%;
+          }
+        </style>
+        <div class="fallback">
+          <a href="features.html">Features</a><a href="privacy.html">Privacy</a
+          ><a href="models.html">Models</a><a href="developers.html">Developers</a
+          ><a href="assets/film/mference-launch.mp4">Watch the film</a>
+        </div></noscript
+      >
+      <div id="scene" class="layer">
+        <div id="sky"></div>
+        <div id="camera">
+          <img class="art" id="day" fetchpriority="high" src="assets/lake/day.webp" alt="" /><img
+            class="art"
+            id="dusk"
+            src="assets/lake/dusk.webp"
+            alt=""
+          /><img class="art" id="night" src="assets/lake/night.webp" alt="" />
+          <div id="fly"></div>
+          <canvas id="water"></canvas>
         </div>
       </div>
-      <div class="panel" role="tabpanel" id="p-notes" aria-labelledby="t-notes" data-play="notes">
-        <div class="app">
-          <div class="app-bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="app-title">Product sync, Tuesday</span><span class="rec"><i></i>Recording</span><span class="app-badge">Speech on this Mac</span></div>
-          <div class="app-body">
-            <div class="app-side"><p>Notes</p><span class="sel">Product sync, Tuesday</span><span>Lisbon packing list</span><span>Kitchen quotes</span><span>Reading list</span></div>
-            <div class="app-main">
-              <div class="transcript">
-                <div class="line"><span class="who a">Priya</span><span>Can we ship the onboarding screens next Wednesday?</span></div>
-                <div class="line"><span class="who b">Tom</span><span>Yes, if the copy is settled by Monday. I'll take the contract redlines.</span></div>
-                <div class="line"><span class="who a">Priya</span><span>Then I'll book the review for Wednesday at eleven.</span></div>
-                <div class="line"><span class="who b">Tom</span><span>And let's drop the tutorial video from this release.</span></div>
-              </div>
-              <div class="summary"><p>Decisions and action items</p><ul><li>Ship onboarding screens Wednesday; tutorial video moves to next release</li><li>Tom: contract redlines and final copy by Monday</li><li>Priya: book the design review, Wed 11:00</li></ul></div>
+      <section class="layer" id="room" hidden>
+        <canvas id="sound"></canvas>
+        <div id="inside">
+          <div class="story">
+            <svg viewBox="0 0 152 100" id="draw" aria-hidden="true"></svg>
+            <div id="words">
+              <h2></h2>
+              <p></p>
             </div>
+            <button id="demo"></button><button class="reelLink" data-film>Watch the app film</button>
+          </div>
+          <div role="group" class="steps" aria-label="App features"></div>
+          <div id="display">
+            <button id="preview" aria-label="Enlarge the app screenshot">
+              <img src="assets/shots/chat-dark.webp" alt="Mference home with upcoming events" /><img
+                src="assets/shots/meetings.webp"
+                alt="Team meeting recording"
+              /><img
+                src="assets/shots/notes-dark.webp"
+                alt="Meeting recap with decisions and three action items"
+              /><img src="assets/shots/inbox.webp" alt="A request to move the budget review" /><img
+                src="assets/shots/draft.webp"
+                alt="Unsent reply to Priya"
+              /><img src="assets/shots/ask.webp" alt="Question about a lease" /><img
+                src="assets/shots/file.webp"
+                alt="Sixty days of written notice in the lease"
+              /><img src="assets/shots/drop.webp" alt="Scan drop zone" /><img
+                src="assets/shots/reading.webp"
+                alt="Reading a café receipt"
+              /><img src="assets/shots/receipt.webp" alt="Receipt total and tax ready to review" /><img
+                src="assets/shots/calendar-dark.webp"
+                alt="Weekly calendar"
+              /><span id="tap"></span>
+            </button>
+            <div class="legend">Preview of the next Mac release · Scripted examples</div>
           </div>
         </div>
+      </section>
+      <div id="glow" style="opacity: 0"></div>
+      <div id="portal" hidden>
+        <svg viewBox="0 0 160 160" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="wood">
+              <stop stop-color="#291917" />
+              <stop offset=".5" stop-color="#6d2615" />
+              <stop offset="1" stop-color="#2b150e" />
+            </linearGradient>
+            <linearGradient id="glass" x2="0" y2="1">
+              <stop stop-color="#714121" stop-opacity=".2" />
+              <stop offset="1" stop-color="#ffc04c" stop-opacity=".7" />
+            </linearGradient>
+          </defs>
+          <g fill="url(#glass)" stroke="#422213" stroke-width="2" id="panes">
+            <path d="M0 160L80 0V160Z" />
+            <path d="M80 0L160 160H80Z" />
+          </g>
+          <g fill="none" stroke="url(#wood)" stroke-linejoin="round">
+            <path stroke-width="9" d="M-5 165L80 -5L165 165Z" />
+            <path stroke="#ffb05e" stroke-width="1" d="M2 158L80 3L158 158Z" />
+            <path stroke-width="2" d="M40 80H120 M21 120H139 M60 40H100 M39 84V159M121 84V159" />
+          </g>
+        </svg>
       </div>
-      <div class="panel" role="tabpanel" id="p-scan" aria-labelledby="t-scan"><img src="assets/shots/scan.jpg" alt="A scanned receipt with merchant, date, total and tax filled in" width="1600" height="997" loading="lazy"></div>
-    </div>
-  </div>
-  <p class="caption" aria-live="polite"></p>
-  <a class="full-shot" target="_blank" rel="noopener">View full screenshot ↗</a>
-  <p class="small renders-note">Screenshots use sample data. Find and Notes are animated examples.</p>
-</section>
-
-<section class="wrap" id="compatibility" data-models>
-  <div class="two" style="align-items:end">
-    <div class="sec-head reveal">
-      <p class="kicker">Models</p>
-      <h2 class="h2">Which models fit your Mac?</h2>
-      <p class="lede">Choose your Mac’s memory for an estimate. You’ll download a model in the app. Quick (2.9 GB) is a good place to start.</p>
-    </div>
-    <div class="reveal memory-choice"><div class="seg" role="group" aria-label="Your Mac’s memory"></div></div>
-  </div>
-  <p class="verdict reveal" aria-live="polite"></p>
-  <div class="model-grid"></div>
-  <p style="margin-top:24px"><a href="models.html" style="font-weight:600">See all supported models →</a></p>
-</section>
-
-<section class="wrap reveal" aria-label="At a glance">
-  <div class="stats">
-    <div><b>On device</b><span>The model, your index and your memory are files on your Mac</span></div>
-    <div><b>9 models</b><span>From a 0.6 GB MiniCPM5 to a 35B Qwen</span></div>
-    <div><b>One switch</b><span>Offline mode turns off web search and model downloads</span></div>
-    <div><b>MIT</b><span>Read every line that touches your data</span></div>
-  </div>
-</section>
-
-<section class="wrap" id="features">
-  <div class="sec-head reveal">
-    <p class="kicker">One assistant</p>
-    <h2 class="h2">More ways to use Mference.</h2>
-  </div>
-  <div class="bento">
-    <article class="card span2 reveal">
-      <p class="label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Find</p>
-      <h3 class="h3">Find a file by what’s inside.</h3>
-      <div class="finder" data-finder>
-        <label for="findq">Try it: this searches a sample index in your browser</label>
-        <input id="findq" type="search" value="lease clause about pets" autocomplete="off">
-        <div class="hits" aria-live="polite"></div>
-        <div class="try"><button type="button">the zebra photo</button><button type="button">voice memo about the plumber</button><button type="button">wifi password</button><button type="button">when does my passport expire</button></div>
+      <section class="layer" id="range" hidden>
+        <canvas id="mountains"></canvas>
+        <div class="range">
+          <div>
+            <h2>Models that fit your machine</h2>
+            <p>Choose your Mac’s memory to highlight compatible models.</p>
+          </div>
+          <div role="group" class="modes" aria-label="Unified memory"></div>
+        </div>
+        <div id="summits"></div>
+        <div id="facts" aria-live="polite"></div>
+      </section>
+      <section id="front" class="layer">
+        <header>
+          <button class="brand" aria-label="Mference home" data-home>
+            <img class="appmark" src="assets/icon.png" alt="" />Mference
+          </button>
+          <nav>
+            <button data-step="2.8">Workspace</button><button data-step="9.04">Models</button
+            ><a href="https://github.com/NeelM0906/Mference" target="_blank" rel="noopener">GitHub</a>
+            <button id="time" aria-label="Switch to night"></button>
+          </nav>
+        </header>
+        <div class="intro">
+          <h1>AI that stays<br />on your Mac.</h1>
+          <p>
+            Ask about a file, recap a meeting or draft a reply.<br class="copy" />
+            Mference works even when you’re offline.
+          </p>
+          <div class="actions">
+            <a class="pill" href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg"
+              ><svg width="19" height="21" viewBox="0 0 24 26" fill="currentColor" aria-hidden="true">
+                <path
+                  d="M17.65.8c.19 1.68-.65 3.34-1.65 4.42-1.08 1.16-2.56 1.96-4.07 1.83-.18-1.53.58-3.13 1.58-4.19C14.49 1.79 16.2.94 17.65.8ZM21.94 9.11c-3.73 2.05-3.42 7.52.78 9.16-.57 1.7-1.49 3.24-2.62 4.75-1.04 1.4-2.14 2.57-3.99 2.47-1.67-.08-2.21-1.06-4.18-1.06-1.94 0-2.62 1.04-4.2 1.1-1.74.07-2.91-1.37-3.97-2.8C1.3 19.39-.18 13.32 2.26 9.49c1.25-1.96 3.3-3.12 5.48-3.15 1.7-.03 3.3 1.11 4.32 1.11 1.05 0 3.02-1.38 5.1-1.2 1.02.04 3.28.41 4.78 2.86Z"
+                /></svg
+              >Download for Mac</a
+            >
+            <button class="movie" id="start">
+              <svg width="22" height="22" viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5" />
+                <path d="M10 7L17 12L10 17Z" fill="currentColor" /></svg
+              >Play tour
+            </button>
+          </div>
+        </div>
+        <button id="hint" data-step="2.8">
+          <svg
+            width="20"
+            height="22"
+            viewBox="0 0 20 22"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+          >
+            <path d="M10 1V20M3 13L10 20L17 13" /></svg
+          >Scroll inside
+        </button>
+      </section>
+      <section id="home" class="layer" hidden>
+        <div class="intro">
+          <h2>Bring it<br />home.</h2>
+          <p>
+            Free and open source for Apple silicon Macs<br class="copy" />
+            running macOS 26 or later. No account required.
+          </p>
+          <div class="actions">
+            <a class="pill" href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg"
+              ><svg width="19" height="21" viewBox="0 0 24 26" fill="currentColor" aria-hidden="true">
+                <path
+                  d="M17.65.8c.19 1.68-.65 3.34-1.65 4.42-1.08 1.16-2.56 1.96-4.07 1.83-.18-1.53.58-3.13 1.58-4.19C14.49 1.79 16.2.94 17.65.8ZM21.94 9.11c-3.73 2.05-3.42 7.52.78 9.16-.57 1.7-1.49 3.24-2.62 4.75-1.04 1.4-2.14 2.57-3.99 2.47-1.67-.08-2.21-1.06-4.18-1.06-1.94 0-2.62 1.04-4.2 1.1-1.74.07-2.91-1.37-3.97-2.8C1.3 19.39-.18 13.32 2.26 9.49c1.25-1.96 3.3-3.12 5.48-3.15 1.7-.03 3.3 1.11 4.32 1.11 1.05 0 3.02-1.38 5.1-1.2 1.02.04 3.28.41 4.78 2.86Z"
+                /></svg
+              >Download for Mac</a
+            ><button class="movie" data-film>Watch the film</button>
+          </div>
+        </div>
+        <footer>
+          <a href="https://github.com/NeelM0906/Mference">GitHub</a
+          ><a href="https://github.com/NeelM0906/Mference/releases">Releases</a
+          ><a href="features.html">Features</a><a href="privacy.html">Privacy</a
+          ><a href="models.html">Models</a><a href="developers.html">Developers</a
+          ><button id="again">Replay tour</button><button data-home>Back to top</button>
+        </footer>
+      </section>
+      <div class="controls" hidden>
+        <button id="back" data-home>Back to lake</button
+        ><input
+          id="track"
+          type="range"
+          min="0"
+          max="10.5"
+          step=".01"
+          value="0"
+          aria-label="Tour position"
+        /><button id="play">Pause</button>
       </div>
-    </article>
-    <article class="card reveal">
-      <p class="label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Chat</p>
-      <h3 class="h3">Answers from the web, with sources.</h3>
-      <p class="body">A search engine bundled inside the app sends the search query to public search engines; the conversation never leaves your Mac. Answers carry numbered citations.</p>
-      <div class="chips"><span class="chip">1 stride-desks</span><span class="chip">2 oakline/sale</span><span class="chip">3 deskreviews</span></div>
-    </article>
-    <article class="card reveal">
-      <p class="label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>Mail</p>
-      <h3 class="h3">Replies drafted in your voice.</h3>
-      <p class="body">Reads your Apple Mail, sorts what matters and removes trackers. Nothing is sent until you press Send.</p>
-      <a class="more" href="features.html#mail">More on Mail →</a>
-    </article>
-    <article class="card reveal">
-      <p class="label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>Calendar and to-dos</p>
-      <h3 class="h3">Your week, planned from your inbox.</h3>
-      <p class="body">Events proposed from mail, to-dos kept in sync with Reminders, and a plain answer to "what's my week like?"</p>
-      <a class="more" href="features.html#calendar">More on Calendar →</a>
-    </article>
-    <article class="card reveal">
-      <p class="label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></svg>Notes and meetings</p>
-      <h3 class="h3">Record a meeting. Get the decisions.</h3>
-      <p class="body">Speaker labels, a summary of decisions and action items, and dictation into any note. Speech recognition runs on your Mac.</p>
-      <a class="more" href="features.html#notes">More on Notes →</a>
-    </article>
-    <article class="card dark split span2 reveal">
-      <div>
-        <p class="label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 12h10"/></svg>Scan</p>
-        <h3 class="h3">Receipts read themselves.</h3>
-        <p class="body">On-device text recognition reads the receipt; the model fills in merchant, date, total and tax for you to check.</p>
-        <a class="more" href="features.html#scan">More on Scan →</a>
-      </div>
-      <img src="assets/shots/scan.jpg" alt="A scanned receipt with its fields filled in" width="1600" height="997" loading="lazy">
-    </article>
-  </div>
-</section>
-
-<div class="night" data-offline>
-  <div class="wrap two">
-    <div class="reveal">
-      <p class="kicker">Privacy</p>
-      <h2 class="h2" style="margin-top:12px">What stays on your Mac?</h2>
-      <p class="lede" style="margin-top:24px;max-width:32em">There is no Mference account and no Mference server. Flip Offline mode and web search and model downloads stop; everything marked Mac only keeps working. Apple Mail and Calendar keep syncing your accounts on their own.</p>
-      <p style="margin-top:28px"><a class="link" href="privacy.html">What stays on your Mac →</a></p>
-    </div>
-    <div class="console reveal">
-      <div class="switch-row">
-        <div><b id="off-l">Offline mode</b><span data-offline-sub data-on="On. No web search, no model downloads." data-off="Off. Only what you ask for goes out."></span></div>
-        <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="off-l"></button>
-      </div>
-      <ul class="flows">
-        <li data-flow="local"><span>Chats and memory</span><span class="wire local"></span><span class="tag local">Mac only</span></li>
-        <li data-flow="local"><span>Find index and searches</span><span class="wire local"></span><span class="tag local">Mac only</span></li>
-        <li data-flow="out" data-on-label="Bundled engine"><span>Web search</span><span class="wire"></span><span class="tag ask">Bundled engine</span></li>
-        <li data-flow="system"><span>Mail and calendar sync</span><span class="wire"></span><span class="tag ask">Your providers</span></li>
-        <li data-flow="out" data-on-label="When you ask"><span>Model downloads</span><span class="wire"></span><span class="tag ask">When you ask</span></li>
-      </ul>
-    </div>
-  </div>
-</div>
-
-<section class="wrap" id="dev">
-  <div class="two">
-    <div class="reveal">
-      <p class="kicker">Open source</p>
-      <h2 class="h2" style="margin-top:12px;font-size:clamp(32px,3.8vw,48px)">Its own engine, in Swift and Metal.</h2>
-      <p class="lede" style="margin-top:20px;font-size:17px">MferenceEngine serves every model through one API, with a local OpenAI-compatible server for your own tools. MIT licensed.</p>
-      <p style="margin-top:24px;display:flex;gap:20px;flex-wrap:wrap"><a href="developers.html" style="font-weight:600">For developers →</a><a href="https://github.com/NeelM0906/Mference" style="font-weight:600">GitHub →</a></p>
-    </div>
-    <div class="copy-wrap reveal">
-<pre class="code" id="quick-build"><span class="c"># build and open the app</span>
-git clone https://github.com/NeelM0906/Mference.git
-cd Mference
-App/Scripts/searxng/prepare.sh --fetch
-App/Scripts/run.sh</pre>
-      <button class="copy-btn" type="button" data-copy="quick-build">Copy</button>
-    </div>
-  </div>
-</section>
-
-<section class="wrap">
-  <h2 class="h2 reveal" style="text-align:center;font-size:clamp(32px,3.8vw,48px)">Questions</h2>
-  <div class="faq reveal">
-    <details open><summary>What stays on my Mac?</summary><p>Your chats, notes, files, mail, calendar, the Find index and the model itself. Mail and calendars keep syncing with your own providers through Apple Mail and Calendar, as they already do.</p></details>
-    <details><summary>Does it need the internet?</summary><p>Only for what you ask for: web search, model downloads, and syncing your own accounts. Offline mode turns off web search and model downloads, and chat, Find, Notes and Scan keep working with what is on your Mac; your accounts keep syncing through Apple Mail and Calendar.</p></details>
-    <details><summary>Which Macs does it run on?</summary><p>Apple Silicon Macs on macOS 26 or later. An 8 GB Mac runs Quick and the small MiniCPM5 models; Maple and MiniCPM5 15B want 16 GB, Deep and Bonsai more than 16 GB, and Inkling 2 Mini and Qwen 4 32 GB. The app shows how much memory each model needs before you load it.</p></details>
-    <details><summary>Will the app ask for access to my data?</summary><p>Only when you first use the feature that needs it. Calendar, Reminders, Mail, Full Disk Access, the microphone, call audio, the camera and Photos are each requested at that moment, never at install.</p></details>
-    <details><summary>What does it cost?</summary><p>Nothing. Mference is open source under the MIT license. It is pre-release, signed with a Developer ID and notarized by Apple: download it, install it with one line in Terminal, or build it from source.</p></details>
-  </div>
-</section>
-
-<section class="wrap" id="get">
-  <div class="cta reveal">
-    <img src="assets/icon.png" alt="" width="72" height="72">
-    <h2 class="h2">Bring your AI home.</h2>
-    <p class="lede">Open the download and drag Mference to Applications. Choose your first model when you open the app. Requires Apple silicon and macOS 26 or later.</p>
-    <div class="cta-row"><a class="btn btn-ink btn-lg" href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg">Download for Mac</a><a class="btn btn-line btn-lg" href="developers.html#get-started">Install in one line</a></div>
-  </div>
-</section>
-</main>
-
-<footer class="foot">
-  <div class="wrap">
-    <div><a class="brand" href="index.html"><img src="assets/icon.png" alt="" width="28" height="28">Mference</a><p>A private AI assistant that runs entirely on your Mac. Apple Silicon, macOS 26 or later.</p></div>
-    <div><h4>Product</h4><ul><li><a href="features.html">Features</a></li><li><a href="privacy.html">Privacy</a></li><li><a href="models.html">Models</a></li></ul></div>
-    <div><h4>Developers</h4><ul><li><a href="developers.html">Engine and server</a></li><li><a href="developers.html#get-started">Build from source</a></li><li><a href="https://github.com/NeelM0906/Mference/blob/main/docs/COMMUNITY_BENCHMARKS.md">Benchmark your Mac</a></li></ul></div>
-    <div><h4>Project</h4><ul><li><a href="https://github.com/NeelM0906/Mference">GitHub</a></li><li><a href="https://github.com/NeelM0906/Mference/blob/main/LICENSE">MIT license</a></li><li><a href="https://github.com/NeelM0906/Mference/blob/main/SECURITY.md">Security</a></li></ul></div>
-  </div>
-</footer>
-<script src="data.js"></script>
-<script src="assets/js/site.js"></script>
-</body>
+      <dialog id="full"><img alt="Full size preview" /><button>Close preview</button></dialog>
+      <dialog id="film" aria-label="Preview of the next Mac release with scripted examples">
+        <div id="caption"></div>
+        <div id="viewport">
+          <div id="still"><span id="spot"></span></div>
+        </div>
+        <div id="fin">
+          <img class="appmark" src="assets/icon.png" alt="" /><span>Mference</span>
+          <p>Private AI for your Mac.</p>
+        </div>
+        <div class="transport">
+          <button id="freeze">Pause</button
+          ><input type="range" id="scrub" aria-label="Film position" min="0" max="37" step=".01" /><button
+            id="done"
+          >
+            Close
+          </button>
+        </div>
+      </dialog>
+    </main>
+    <script src="data.js"></script>
+    <script src="assets/js/lake.js"></script>
+  </body>
 </html>

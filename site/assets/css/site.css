@@ -1,15 +1,15 @@
-/* Mference site. Colors and type follow the app's own tokens (App/Sources/MferenceDesign/Tokens.swift). */
+/* Shared styles for the feature, model, privacy and developer pages. */
 @font-face{font-family:Geist;src:url(../fonts/Geist-Regular.otf) format("opentype");font-weight:400;font-display:swap}
 @font-face{font-family:Geist;src:url(../fonts/Geist-Medium.otf) format("opentype");font-weight:500;font-display:swap}
 @font-face{font-family:Geist;src:url(../fonts/Geist-SemiBold.otf) format("opentype");font-weight:600 700;font-display:swap}
 
 :root{
-  --ink:#17181C;--ink2:#4F535D;--ink3:#5E626C;
-  --canvas:#FBFBFC;--surface:#FFFFFF;--fill:#F0F1F4;--sidebar:#F6F6F8;
+  --ink:#092f2b;--ink2:#4F535D;--ink3:#5E626C;
+  --canvas:#fffaf0;--surface:#FFFFFF;--fill:#F0F1F4;--sidebar:#F6F6F8;
   --hair:#E3E5EA;--hair-strong:#DFE1E6;--hair-faint:#E9EAEE;
-  --accent:#2F47B8;--accent-strong:#1F338F;--accent-fill:#E8ECFF;
+  --accent:#175f53;--accent-strong:#16463c;--accent-fill:#deeee6;
   --ok:#1C6B43;--ok-fill:#E3F4EA;
-  --night:#17181C;--night-2:#1C1D22;--night-3:#25272D;--night-hair:#33363E;--night-ink:#F2F3F5;--night-ink2:#B4B8C2;
+  --night:#092f2b;--night-2:#1C1D22;--night-3:#25272D;--night-hair:#33363E;--night-ink:#F2F3F5;--night-ink2:#B4B8C2;
   --on-ink:#FFFFFF;
   --wall:linear-gradient(135deg,#E7E3FF 0%,#F3F4F9 50%,#FFE5D4 100%);
   --sans:Geist,-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif;
@@ -23,10 +23,10 @@
     --ink:#F2F3F5;--ink2:#B4B8C2;--ink3:#9A9EA8;
     --canvas:#16171B;--surface:#1C1D22;--fill:#2A2C33;--sidebar:#1A1B20;
     --hair:#33363E;--hair-strong:#3A3D45;--hair-faint:#2B2E36;
-    --accent:#8FA2FF;--accent-strong:#B4C1FF;--accent-fill:#262E55;
+    --accent:#ace3ca;--accent-strong:#d3f5e6;--accent-fill:#143833;
     --ok:#6FD3A0;--ok-fill:#173527;
     --night:#0F1013;--night-2:#1C1D22;--night-3:#25272D;
-    --on-ink:#17181C;
+    --on-ink:#092f2b;
     --wall:linear-gradient(135deg,#1D1A33 0%,#16171B 50%,#2A1E18 100%);
     --shadow:0 40px 80px -30px rgba(0,0,0,.7),0 0 0 1px rgba(255,255,255,.06);
     color-scheme:dark;
@@ -74,6 +74,8 @@ p{margin:0}
 
 /* type */
 .kicker{font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
+.btn[href$="/Mference.dmg"]::before{content:"";width:17px;height:19px;background:currentColor;mask:url(../apple.svg) center/contain no-repeat}
+.display,.h2{font-family:"Times New Roman",Times,serif;font-weight:400}
 .display{font-size:clamp(46px,7.4vw,104px);line-height:.96;letter-spacing:-.05em}
 .h2{font-size:clamp(34px,4.6vw,60px);line-height:1.02;letter-spacing:-.04em}
 .h3{font-size:clamp(24px,2.2vw,28px);line-height:1.15;letter-spacing:-.03em}
@@ -232,7 +234,7 @@ body:has(.film[open]){overflow:hidden}
 
 /* night band */
 .night{margin-top:clamp(80px,10vw,128px);background:var(--night);color:var(--night-ink);padding:clamp(80px,10vw,120px) 0}
-.night .kicker{color:#8FA2FF}
+.night .kicker{color:#ace3ca}
 .night .lede{color:var(--night-ink2)}
 .night a.link{color:#FFFFFF;font-weight:600}
 .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:clamp(32px,6vw,72px);align-items:center}
@@ -249,9 +251,9 @@ body:has(.film[open]){overflow:hidden}
 .flows li span:first-child{flex:1}
 .tag{font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;white-space:nowrap}
 .tag.local{background:#173527;color:#6FD3A0}
-.tag.ask{background:#262E55;color:#B4C1FF}
+.tag.ask{background:#143833;color:#d3f5e6}
 .tag.off{background:#2E3038;color:#B4B8C2}
-.flows li .wire{width:56px;height:2px;border-radius:2px;background:repeating-linear-gradient(90deg,#8FA2FF 0 6px,transparent 6px 10px);background-size:20px 2px;animation:wire 1s linear infinite}
+.flows li .wire{width:56px;height:2px;border-radius:2px;background:repeating-linear-gradient(90deg,#ace3ca 0 6px,transparent 6px 10px);background-size:20px 2px;animation:wire 1s linear infinite}
 .flows li .wire.local{background:#6FD3A0;animation:none;opacity:.5}
 .flows li .wire.cut{background:#4A4D56;animation:none}
 @keyframes wire{to{background-position:20px 0}}
@@ -274,8 +276,14 @@ body:has(.film[open]){overflow:hidden}
 .badge.big{background:var(--accent-fill);color:var(--accent-strong)}
 .verdict{margin-top:28px;font-size:clamp(30px,4vw,52px);font-weight:650;letter-spacing:-.035em;line-height:1.05;font-variant-numeric:tabular-nums}
 .verdict b{color:var(--accent)}
+@media(max-width:600px){
+  [data-models] .seg{display:grid;grid-template-columns:repeat(5,1fr);width:100%}
+  [data-models] .seg button{font-size:clamp(11px,3.2vw,14px);padding:10px 2px;white-space:nowrap}
+  .table-box th,.table-box td{padding:12px 8px;font-size:13px}
+  .table-box th:last-child,.table-box td:last-child{white-space:nowrap}
+}
 .table-box{margin-top:32px;overflow-x:auto;border:1px solid var(--hair-strong);border-radius:20px;background:var(--surface)}
-table{width:100%;min-width:760px;border-collapse:collapse;font-size:15px}
+table{width:100%;border-collapse:collapse;font-size:15px}
 th{text-align:left;padding:16px 20px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink3);font-weight:600}
 td{padding:18px 20px;border-top:1px solid var(--hair-faint);font-variant-numeric:tabular-nums;vertical-align:top}
 td small{display:block;font-size:13px;color:var(--ink3)}

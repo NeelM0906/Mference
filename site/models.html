@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Models · Mference</title>
-<meta name="description" content="The nine models Mference supports, all running on your Mac. Pick your Mac's memory to see which ones it can run.">
+<meta name="description" content="The nine models Mference supports, all running on your Mac. Choose your Mac’s memory to see compatible models.">
 <meta property="og:title" content="Models supported by Mference">
-<meta property="og:image" content="assets/icon.png">
+<meta property="og:image" content="https://neelm0906.github.io/Mference/assets/lake/preview.jpg">
 <link rel="icon" href="assets/icon.png">
 <link rel="stylesheet" href="assets/css/site.css">
 </head>
@@ -30,8 +30,8 @@
 <main id="main">
 <section class="page-hero wrap">
   <p class="kicker">Models supported</p>
-  <h1 class="display">Nine models, all on your Mac.</h1>
-  <p class="lede">Every model runs locally. Pick your Mac's memory to see which ones it can run.</p>
+  <h1 class="display">Models that fit your machine</h1>
+  <p class="lede">Every model runs locally. Choose your Mac’s memory to see compatible models.</p>
 </section>
 
 <section class="wrap" style="padding-top:56px" data-models>
@@ -39,11 +39,11 @@
     <span id="memlab" style="font-size:14px;font-weight:600;color:var(--ink2)">Your Mac's memory</span>
     <div class="seg" role="group" aria-labelledby="memlab"></div>
   </div>
-  <p class="verdict" aria-live="polite"></p>
+
   <div class="table-box">
     <table>
-      <thead><tr><th scope="col">Model</th><th scope="col">Made by</th><th scope="col">Size</th><th scope="col">Download</th><th scope="col">Install</th><th scope="col">On this Mac</th></tr></thead>
-      <tbody></tbody>
+      <thead><tr><th scope="col">Model</th><th scope="col">Made by</th><th scope="col">Install size</th></tr></thead>
+      <tbody aria-live="polite"></tbody>
     </table>
   </div>
 </section>
@@ -55,7 +55,7 @@
   </div>
   <ol class="steps">
     <li class="tile reveal"><span class="num">1</span><h3>Pick one on first run</h3><p>The app helps you choose a model when you first open it, and recommends Quick for every Mac.</p></li>
-    <li class="tile reveal"><span class="num">2</span><h3>Install in the app</h3><p>Every model installs from inside the app, which shows its size and the memory it needs before you load it. Developers can also <a href="developers.html#models">install the five Mference models from the terminal</a>, and the app finds them on its own.</p></li>
+    <li class="tile reveal"><span class="num">2</span><h3>Install in the app</h3><p>Every model installs from inside the app, which shows its size and the memory it needs before you load it. Developers can also <a href="developers.html#models">install models from the terminal</a>, and the app finds them on its own.</p></li>
     <li class="tile reveal"><span class="num">3</span><h3>Switch any time</h3><p>Choose the model for each chat from the composer.</p><span class="picker-chip" aria-hidden="true">Quick 4B <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></li>
   </ol>
 </section>

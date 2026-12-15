@@ -27,8 +27,8 @@
 </p>
 
 <p align="center">
-  <a href="https://neelm0906.github.io/Mference/assets/film/mference-launch.mp4"><img src="docs/assets/readme/film-poster.jpg" alt="Mference launch film: 52 seconds of the app in use" width="520"></a><br>
-  <a href="https://neelm0906.github.io/Mference/assets/film/mference-launch.mp4"><b>▶ Watch the 52-second film</b></a>
+  <a href="https://neelm0906.github.io/Mference/assets/film/mference-launch.mp4"><img src="docs/assets/readme/film-poster.jpg" alt="Mference for Mac with scripted examples" width="520"></a><br>
+  <a href="https://neelm0906.github.io/Mference/assets/film/mference-launch.mp4"><b>▶ Watch the 37-second preview</b></a>
 </p>
 
 ## What it does
