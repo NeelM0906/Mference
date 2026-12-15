@@ -17,9 +17,9 @@
     <meta name="theme-color" content="#ffe6b8" />
     <link rel="icon" href="assets/icon.png" />
     <link rel="preload" href="assets/fonts/Geist-SemiBold.otf" as="font" type="font/otf" crossorigin />
-    <link rel="stylesheet" href="assets/css/lake.css?v=6" />
+    <link rel="stylesheet" href="assets/css/lake.css?v=7" />
     <link rel="preload" href="assets/lake/day.webp" as="image" />
-    <link rel="stylesheet" href="assets/css/guides.css?v=4" />
+    <link rel="stylesheet" href="assets/css/guides.css?v=5" />
   </head>
   <body>
     <main id="screen">
@@ -250,27 +250,13 @@
           <div id="features" role="group" class="steps" aria-label="App features"></div>
           <div id="display">
             <button id="preview" aria-label="Enlarge the app screenshot">
-              <img src="assets/shots/chat-dark.webp" alt="Mference home with upcoming events" /><img
-                src="assets/shots/meetings.webp"
-                alt="Team meeting recording"
-              /><img
-                src="assets/shots/notes-dark.webp"
-                alt="Meeting recap with decisions and three action items"
-              /><img src="assets/shots/inbox.webp" alt="A request to move the budget review" /><img
-                src="assets/shots/draft.webp"
-                alt="Unsent reply to Priya"
-              /><img src="assets/shots/ask.webp" alt="Question about a lease" /><img
-                src="assets/shots/file.webp"
-                alt="Sixty days of written notice in the lease"
-              /><img src="assets/shots/drop.webp" alt="Scan drop zone" /><img
-                src="assets/shots/reading.webp"
-                alt="Reading a café receipt"
-              /><img src="assets/shots/receipt.webp" alt="Receipt total and tax ready to review" /><img
-                src="assets/shots/calendar-dark.webp"
-                alt="Weekly calendar"
-              /><span id="tap"></span>
+              <img src="assets/shots/today.webp" alt="Mference Today with shortcuts to Mail, Meetings, Errands and Find" />
+              <img src="assets/shots/meetings.webp" alt="Meeting recording and audio import controls" />
+              <img src="assets/shots/mail.webp" alt="Apple Mail setup in Mference" />
+              <img src="assets/shots/find.webp" alt="Find searching Mference’s public release notes for “chat”" />
+              <img src="assets/shots/scan.webp" alt="Scan workspace for importing a receipt or document" />
+              <img src="assets/shots/calendar.webp" alt="Calendar before granting access to Apple Calendar" />
             </button>
-            <div class="legend">Preview of the next Mac release · Scripted examples</div>
           </div>
         </div>
       </section>
@@ -400,11 +386,12 @@
           <path d="M5 4h14M12 21V9m-6 6 6-6 6 6" />
         </svg>
       </button>
-      <dialog id="full"><img alt="Full size preview" /><button>Close preview</button></dialog>
-      <dialog id="film" aria-label="Preview of the next Mac release with scripted examples">
+      <dialog id="film" aria-label="Mference for Mac walkthrough">
         <div id="caption"></div>
         <div id="viewport">
-          <div id="still"><span id="spot"></span></div>
+          <div id="still">
+            <img src="assets/shots/notes.webp" alt="Published Mference release notes open in Notes" hidden />
+          </div>
         </div>
         <div id="fin">
           <img class="appmark" src="assets/icon.png" alt="" /><span>Mference</span>
@@ -420,6 +407,7 @@
         </div>
       </dialog>
     </main>
+    <dialog id="full"><img alt="Full size preview" /><button>Close preview</button></dialog>
     <section id="guides" hidden aria-label="Mference guides">
       <div class="guide-bar">
         <header>
@@ -517,26 +505,21 @@
           <section class="spread" id="find">
             <div class="aside">
               <p class="eyeline">Find</p>
-              <h2>Where’s that voice memo?</h2>
+              <h2>Search your own folders.</h2>
               <p>
-                Your search index lives on your Mac. You choose which folders to include and whether to index
-                photos, video or audio.
+                Choose which folders to index and whether to include photos, video or audio.
+                The index stays on your Mac.
               </p>
             </div>
-            <div class="finder" data-finder>
-              <label for="query">Try searching these sample files</label>
-              <input
-                type="search"
-                id="query"
-                value="plumber"
-                autocomplete="off"
-                placeholder="Search the samples"
-              />
-              <div class="try">
-                <button>lease</button><button>zebra</button><button>birthday</button><button>plumber</button>
-              </div>
-              <div class="hits" aria-live="polite"></div>
-            </div>
+            <figure class="finder">
+              <button aria-label="Enlarge the Find screenshot">
+                <img src="assets/shots/find.webp" alt="Five matching files for “chat” in the Mference release notes" />
+              </button>
+              <figcaption>
+                Find matched “chat” in five files from the
+                <a href="https://github.com/NeelM0906/Mference/tree/main/App/ReleaseNotes">Mference release notes</a>.
+              </figcaption>
+            </figure>
           </section>
           <section class="spread" id="questions">
             <div class="aside">
@@ -725,8 +708,8 @@ App/Scripts/run.sh</code></pre>
         </div>
       </article>
     </section>
-    <script src="assets/js/site.js?v=3"></script>
+    <script src="assets/js/site.js?v=4"></script>
     <script src="data.js"></script>
-    <script src="assets/js/lake.js?v=6"></script>
+    <script src="assets/js/lake.js?v=7"></script>
   </body>
 </html>

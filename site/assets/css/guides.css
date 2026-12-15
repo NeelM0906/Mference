@@ -254,52 +254,25 @@ html.reading {
 }
 .finder {
   align-self: center;
+  margin: 0;
+  min-width: 0;
 }
-.finder input {
-  background: transparent;
-  color: var(--ivory);
-  border: 0;
-  border-radius: 0;
-  border-bottom: 1px solid #c4d9d686;
-  width: 100%;
-  padding: 16px 0;
-  margin: 8px 0;
-  font: clamp(36px, 3.4vw, 53px) var(--serif);
-  letter-spacing: -0.035em;
-}
-.finder input:focus-visible {
-  outline: 0;
-  border-color: var(--gold);
-}
-.try {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  color: var(--gold);
-}
-.try button {
-  padding: 8px 0;
-  text-decoration: underline;
-  text-underline-offset: 4px;
-}
-.hits {
-  margin-top: 20px;
-  min-height: 102px;
-}
-.hit {
-  padding: 16px 0;
-  border-top: 1px solid var(--rule);
-  line-height: 1.55;
-}
-.hit .k {
-  display: inline-block;
-  color: var(--mint);
-  margin-right: 16px;
-}
-.hit em {
+.finder button,
+.finder img {
   display: block;
+  width: 100%;
+  border-radius: 14px;
+  cursor: zoom-in;
+}
+.finder figcaption {
+  margin-top: 1em;
+  line-height: 1.55;
   color: var(--body);
-  font-style: normal;
+}
+.finder a {
+  color: var(--mint);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .answers details {
   border-bottom: 1px solid var(--rule);

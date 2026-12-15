@@ -24,7 +24,7 @@
     [
       "Today",
       "Your day at a glance.",
-      "See what’s coming up, catch up on mail or pick a quiet hour for focused work.",
+      "Open Mail, start a meeting or check your schedule from the home screen.",
     ],
     [
       "Meetings",
@@ -34,12 +34,12 @@
     [
       "Mail",
       "Draft email replies.",
-      "Pick a thread from Apple Mail. Mference drafts a reply in your voice. You review it and hit send.",
+      "Connect Apple Mail and choose a thread. Review the draft in Mail before you send it.",
     ],
     [
       "Files",
       "Find answers in your files.",
-      "Ask about a contract, quote or set of notes. See which files Mference used to answer.",
+      "Search your folders, read the matching passage and open the file or ask about it in Chat.",
     ],
     [
       "Scan",
@@ -49,7 +49,7 @@
     [
       "Calendar",
       "Sync with your calendar.",
-      "View your Apple Calendar events in Mference and ask when you’re free this week.",
+      "Allow access to Apple Calendar to see upcoming events and find a free hour.",
     ],
   ];
   let W,
@@ -80,9 +80,6 @@
   // Positions of the six feature tabs, in viewport heights.
   const keys = [2.78, 3.95, 4.95, 5.95, 6.95, 7.8],
     home = $("#home");
-  const initial = [0, 1, 3, 5, 7, 10],
-    final = [0, 2, 4, 6, 9, 10];
-  const taps = [[], [0.23, 0.616], [0.46, 0.775], [0.937, 0.413], [0.5, 0.633], []];
   const tabs = () => $$(".steps button");
 
   const btn = (el, txt, fn) => {
@@ -424,47 +421,16 @@
     const visibility = enter - exit;
     fade($(".story"), visibility);
     move($(".story"), 0, reduce ? 0 : 16 * (1 - enter - exit));
-    const show = reduce ? Number(u > 0.47) : s(0.435, 0.595, u);
-    let current = initial[i],
-      next = final[i],
-      ratio = show;
-    if (i === 4 && !reduce) {
-      if (u < 0.54) {
-        next = 8;
-        ratio = s(0.35, 0.45, u);
-      } else {
-        current = 8;
-        ratio = s(0.54, 0.665, u);
-      }
-    }
-    active = ratio < 0.5 ? current : next;
     const split = reduce ? 1 : s(-0.14, 0.14, u);
-    const coming = reduce || i === 5 ? 0 : s(0.86, 1.14, u);
-    for (let j = 0; j < shots.length; j++) {
-      let alpha = 0;
-      if (j === current) alpha = 1;
-      if (j === next && next !== current) alpha = ratio;
-      if (i > 0 && u < 0.14) {
-        if (j === final[i - 1]) alpha = 1;
-        if (j === initial[i]) alpha = split;
-      }
-      if (i < 5 && j === initial[i + 1]) alpha = coming;
-      let el = shots[j];
-      if (!alpha && el.hidden) continue;
+    const coming = reduce || i === shots.length - 1 ? 0 : s(0.86, 1.14, u);
+    active = i;
+    shots.forEach((el, j) => {
+      const alpha = j === i ? (i === 0 ? 1 : split) : j === i - 1 && split < 1 ? 1 : j === i + 1 ? coming : 0;
+      if (!alpha && el.hidden) return;
       el.hidden = alpha === 0;
       fade(el, alpha);
       el.setAttribute("aria-hidden", j !== active);
-    }
-    const tap = $("#tap");
-    if (taps[i].length && !reduce) {
-      const beat = s(0.275, 0.365, u) * (1 - s(0.39, 0.53, u));
-      Object.assign(tap.style, {
-        opacity: beat,
-        left: taps[i][0] * 100 + "%",
-        top: taps[i][1] * 100 + "%",
-        transform: "translate(-50%,-50%) scale(" + (0.45 + 1.2 * s(0.335, 0.53, u)) + ")",
-      });
-    } else tap.style.opacity = 0;
+    });
   }
 
   let lastGraph = -10,
@@ -724,12 +690,14 @@
     if (reduce) theme = tw;
   };
   const full = $("#full");
-  $("#preview").onclick = () => {
+  function enlarge(image) {
     stopTour();
-    $("#full img").src = shots[active].src;
-    $("#full img").alt = shots[active].alt;
+    $("#full img").src = image.src;
+    $("#full img").alt = image.alt;
     full.showModal();
-  };
+  }
+  $("#preview").onclick = () => enlarge(shots[active]);
+  $(".finder button").onclick = () => enlarge($(".finder img"));
   full.onclick = () => full.close();
   full.onclose = () => stopTour(1800);
 
@@ -810,15 +778,16 @@
     still = $("#still"),
     title = $("#caption"),
     viewport = $("#viewport");
-  // Each take defines start time, initial and final captures, caption, and crossfade point.
+  // Start time, native screenshot and caption. Notes shows the public release history.
   const takes = [
-    [0, 0, 0, legend[0][1], 0.47],
-    [3.25, 1, 2, legend[1][1], 0.34],
-    [9.35, 3, 4, legend[2][1], 0.36],
-    [15.65, 5, 6, legend[3][1], 0.34],
-    [22.6, 7, 9, legend[4][1], 0.33],
-    [28.9, 10, 10, legend[5][1], 0.44],
-    [33.25, 0, 0, "Mference", 0.5],
+    [0, shots[0], legend[0][1]],
+    [4.5, shots[1], "Record a meeting."],
+    [8.75, $("#still img"), "Keep your notes together."],
+    [14, shots[2], "Connect Apple Mail."],
+    [18.5, shots[3], "Search your files."],
+    [24.25, shots[4], legend[4][1]],
+    [28.9, shots[5], "Connect your calendar."],
+    [33.25, null, "Mference"],
   ];
   let filmRequest = 0,
     filmTime = 0,
@@ -826,62 +795,33 @@
     filmLive = false,
     priorTake = -1;
   const secs = 37;
-  const plates = shots.map((im) => {
-    let copy = im.cloneNode();
-    copy.hidden = true;
-    copy.removeAttribute("style");
-    copy.removeAttribute("aria-hidden");
-    still.append(copy);
-    return copy;
-  });
   function appFrame(t) {
-    const i = Math.max(
-        0,
-        takes.findLastIndex((k) => t >= k[0]),
-      ),
-      [start, inID, outID, text, cut] = takes[i];
-    const duration = (takes[i + 1]?.[0] || secs) - start;
-    const u = clamp((t - start) / duration),
-      amp = i === 0 ? 1 : s(0, 0.42, t - start),
-      out = i === 6 ? 0 : s(duration - 0.42, duration, t - start);
+    const i = takes.findLastIndex(([start]) => t >= start);
+    const [start, image, text] = takes[i];
+    const end = takes[i + 1]?.[0] ?? secs;
+    const enter = i === 0 ? 1 : s(start, start + 0.42, t);
+    const exit = image ? s(end - 0.42, end, t) : 0;
     if (priorTake !== i) {
       title.textContent = text;
       priorTake = i;
-      $("#fin").hidden = i !== 6;
-      viewport.hidden = i === 6;
-      title.hidden = i === 6;
+      $("#fin").hidden = !!image;
+      viewport.hidden = title.hidden = !image;
+      if (image) {
+        const frame = image.cloneNode();
+        frame.hidden = false;
+        frame.removeAttribute("style");
+        frame.removeAttribute("aria-hidden");
+        still.replaceChildren(frame);
+      }
     }
-    const blend = s(cut, cut + 0.065, u);
-    if (i === 6) {
-      fade($("#fin"), amp);
-      move($("#fin"), 0, reduce ? 0 : (1 - amp) * 12);
+    if (!image) {
+      fade($("#fin"), enter);
+      move($("#fin"), 0, reduce ? 0 : (1 - enter) * 12);
       return;
     }
-    fade(title, amp - out);
-    move(title, 0, reduce ? 0 : (1 - amp - out) * 12);
-    fade(viewport, amp - out);
-    plates.forEach((im, j) => {
-      let a = j === inID ? 1 : j === outID ? blend : 0;
-      if (i === 4) {
-        if (j === 8) a = s(0.28, 0.34, u);
-        if (j === 9) a = s(0.445, 0.51, u);
-      }
-      if (!a && im.hidden) return;
-      im.hidden = a === 0;
-      fade(im, a);
-    });
-    const loc = taps[i] || [],
-      spot = $("#spot");
-    if (loc.length && !reduce) {
-      const v = i === 4 ? 0.275 : cut;
-      const tapPhase = s(v - 0.13, v - 0.03, u) * (1 - s(v - 0.02, v + 0.06, u));
-      Object.assign(spot.style, {
-        opacity: tapPhase,
-        left: loc[0] * 100 + "%",
-        top: loc[1] * 100 + "%",
-        transform: "translate(-50%,-50%) scale(" + (0.4 + 1.3 * s(v - 0.07, v + 0.055, u)) + ")",
-      });
-    } else fade(spot, 0);
+    fade(title, enter - exit);
+    move(title, 0, reduce ? 0 : (1 - enter - exit) * 12);
+    fade(viewport, enter - exit);
   }
   function reelTick(now) {
     if (!film.open || !filmLive) return;

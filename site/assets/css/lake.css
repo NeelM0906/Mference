@@ -304,16 +304,6 @@ svg {
   height: 100%;
   display: block;
 }
-.legend {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  text-align: center;
-  color: #bfcdca;
-  margin-top: 22px;
-  font-size: 13px;
-}
 #portal {
   position: absolute;
   pointer-events: none;
@@ -556,10 +546,6 @@ svg {
   #display {
     width: min(85vw, 50svh);
   }
-  .legend {
-    font-size: 12px;
-    margin-top: 14px;
-  }
   .range {
     top: 7%;
     display: block;
@@ -625,7 +611,6 @@ svg {
   header {
     height: 13svh;
   }
-  .legend,
   #hint {
     display: none;
   }
@@ -698,15 +683,6 @@ footer button:hover {
 #preview img {
   will-change: opacity;
   object-fit: contain;
-}
-#tap {
-  position: absolute;
-  width: 22px;
-  aspect-ratio: 1;
-  background: #ffdda652;
-  box-shadow: 0 0 0 1.5px #ffd494;
-  border-radius: 50%;
-  opacity: 0;
 }
 #inside {
   padding-bottom: 8svh;
@@ -868,9 +844,6 @@ footer button:hover {
   #back {
     bottom: calc(6% - 12px);
   }
-  .legend {
-    margin-top: 10px;
-  }
 }
 @media (max-height: 640px) {
   #words p {
@@ -879,9 +852,6 @@ footer button:hover {
   }
   #display {
     width: min(95%, 81svh);
-  }
-  .legend {
-    display: none;
   }
   #words h2 {
     font-size: 7svh;
@@ -944,15 +914,6 @@ footer button:hover {
   height: 100%;
   position: absolute;
   inset: 0;
-}
-#spot {
-  position: absolute;
-  z-index: 4;
-  border: 0.11cqw solid #ffedb3;
-  border-radius: 50%;
-  background: #ffee9960;
-  width: 2.45cqw;
-  height: 2.45cqw;
 }
 #fin {
   position: absolute;

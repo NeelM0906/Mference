@@ -27,8 +27,8 @@
 </p>
 
 <p align="center">
-  <a href="https://neelm0906.github.io/Mference/assets/film/mference-launch.mp4"><img src="docs/assets/readme/film-poster.jpg" alt="Mference for Mac with scripted examples" width="520"></a><br>
-  <a href="https://neelm0906.github.io/Mference/assets/film/mference-launch.mp4"><b>▶ Watch the 37-second preview</b></a>
+  <a href="https://mference.app/assets/film/mference-launch.mp4"><img src="docs/assets/readme/film-poster.jpg" alt="Mference for Mac, showing the Today screen" width="520"></a><br>
+  <a href="https://mference.app/assets/film/mference-launch.mp4"><b>▶ Watch the 37-second preview</b></a>
 </p>
 
 ## What it does

@@ -10,9 +10,9 @@ Mference is a static site with one shared lake scene and no build step. All asse
 | `assets/lake/` | Day, dusk and night artwork plus a share preview |
 | `assets/film/mference-launch.mp4` | Standalone 37-second app preview linked from the project README |
 | `assets/css/guides.css` | Reading layout, transitions, terminal and offline demo |
-| `assets/js/site.js` | Sample search, offline switch and copy buttons |
+| `assets/js/site.js` | Offline switch and copy buttons |
 | `data.js` | Model sizes from the [README](../README.md), and the memory each needs by the app's `MemoryFit` rule |
-| `assets/shots/` | App captures made with sample accounts and scripted responses |
+| `assets/shots/` | Native Mac window captures with public project documents and no connected accounts |
 | `assets/fonts/` | Geist (OFL, see `OFL.txt`), copied from `App/Resources/Fonts/` |
 
 Run the preview from the repository root.
@@ -25,11 +25,17 @@ When a size in the README changes, change it in `data.js` and recompute that
 model's `need` (install x resident share + headroom, as in
 `App/Sources/MferenceAppCore/Models/MemoryFit.swift`).
 
-The tour and the in-page film reuse the same 1920 × 1384 WebP captures.
-Keep the full app window visible and preserve the order in `#preview` when
-replacing images. Check both the home screen and the file prompt for a
-local greeting before publishing. The fixtures use Sam. The MP4 and its
-README poster are separate exports.
+The six feature tabs reuse full-window WebP captures from the Mac app. The film
+adds a seventh view of Notes. These captures come from an isolated debug build
+of the Mac sources at `7447582f` with in-memory stores, no models loaded, no
+account connections and the local name omitted from the greeting. Find uses
+word search for “chat” in text exports of the five public release notes in
+`App/ReleaseNotes/`. The same text is open in Notes.
+No answer, mail thread, transcript, calendar event or scan result is seeded.
+
+Keep the window visible in full and preserve the order in `#preview`. Check for
+personal names, local paths and private content before publishing. Export the
+standalone MP4 and README poster from the same film when captures change.
 
 The homepage advances after 6.5 seconds at rest. Scrolling takes priority and
 progression resumes after a short pause. Reduced motion starts with progression
@@ -42,7 +48,7 @@ while the lake animation continues. Verify Back, Forward and the close
 button from both the opening and closing scenes.
 
 Before publishing, check the tour and film on desktop and mobile. Try the
-feature tabs, question and answer states, model filter, enlarged screenshots,
+feature tabs, Find in the privacy guide, model filter, enlarged screenshots,
 replay and links on the closing scene. Check that both download buttons
 point to the latest release and leave `appcast.xml` to the release process.
 
