@@ -34,7 +34,7 @@
     [
       "Mail",
       "Draft email replies.",
-      "Connect Apple Mail and choose a thread. Review the draft in Mail before you send it.",
+      "Read a message from Apple Mail alongside your inbox. Draft a reply and review it before sending.",
     ],
     [
       "Files",
@@ -49,7 +49,7 @@
     [
       "Calendar",
       "Sync with your calendar.",
-      "Allow access to Apple Calendar to see upcoming events and find a free hour.",
+      "See your Apple Calendar events side by side and spot a free hour between meetings.",
     ],
   ];
   let W,
@@ -783,10 +783,10 @@
     [0, shots[0], legend[0][1]],
     [4.5, shots[1], "Record a meeting."],
     [8.75, $("#still img"), "Keep your notes together."],
-    [14, shots[2], "Connect Apple Mail."],
+    [14, shots[2], "Catch up on mail."],
     [18.5, shots[3], "Search your files."],
     [24.25, shots[4], legend[4][1]],
-    [28.9, shots[5], "Connect your calendar."],
+    [28.9, shots[5], "See your week in Calendar."],
     [33.25, null, "Mference"],
   ];
   let filmRequest = 0,

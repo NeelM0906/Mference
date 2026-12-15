@@ -31,7 +31,11 @@ of the Mac sources at `7447582f` with in-memory stores, no models loaded, no
 account connections and the local name omitted from the greeting. Find uses
 word search for “chat” in text exports of the five public release notes in
 `App/ReleaseNotes/`. The same text is open in Notes.
-No answer, mail thread, transcript, calendar event or scan result is seeded.
+Mail shows excerpts from six real [IETF announcements](https://mailarchive.ietf.org/arch/browse/ietf-announce/),
+including the [DAWN meeting notice](https://mailarchive.ietf.org/arch/msg/ietf-announce/QhDdZd6z0aiaOFWS55p5qIIOaNw/).
+Calendar shows 23 selected sessions from the [IETF 124 agenda](https://datatracker.ietf.org/meeting/124/agenda.ics)
+for November 3–7, 2025. The capture build read those public records from memory.
+These screenshots do not test Apple account sync, drafting or event creation.
 
 Keep the window visible in full and preserve the order in `#preview`. Check for
 personal names, local paths and private content before publishing. Export the
