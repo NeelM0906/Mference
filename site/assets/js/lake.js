@@ -9,7 +9,8 @@
     fade = (el, n) => (el.style.opacity = clamp(n)),
     move = (el, x, y, k = 1) =>
       (el.style.transform = "translate3d(" + x + "px," + y + "px,0) scale(" + k + ")");
-  const reduce = matchMedia("(prefers-reduced-motion:reduce)").matches;
+  const motion = matchMedia("(prefers-reduced-motion: reduce)");
+  let reduce = motion.matches;
   const front = $("#front"),
     room = $("#room"),
     range = $("#range"),
@@ -23,38 +24,38 @@
   const legend = [
     [
       "Today",
-      "Your day,<br> at a glance.",
-      "Check your next meeting, catch up on mail or find a quiet hour to focus.",
+      "Is it nine<br> already?",
+      "Standup at nine, budget review at two. Open Mference to see what’s coming up and find an hour to think.",
       '<path d="M4 72H148M27 81H121M48 90H95M17 64L45 36L70 60L105 21L144 64"/><path class="hot" d="M58 46A22 22 0 1 1 94 31M66 9L62 2M44 21L35 16M92 10L99 2"/>',
     ],
     [
       "Meetings",
-      "What did<br> we decide?",
-      "Turn a recording into a recap. See what the team decided, who owns each task and when it’s due.",
+      "Who’s on<br> support?",
+      "Ana’s got Monday and Tuesday. The meeting recap has the launch date and both of Leo’s to-dos, too.",
       '<path d="M8 37V50M18 26V61M28 13V74M38 20V67M48 31V56M58 26V61M68 11V76M78 4V83M88 18V69M98 28V59M108 20V67M118 34V53M128 26V61M138 34V53M148 39V48"/><path class="hot" d="M58 26V61M68 11V76M78 4V83M88 18V69M98 28V59M47 94H108"/>',
     ],
     [
       "Mail",
-      "A reply,<br> ready to edit.",
-      "Priya needs to move the review. Draft a response, adjust the tone and send it when you’re ready.",
+      "Thursday<br> works, Priya.",
+      "Priya wants to move the review. The draft says yes to Thursday and promises the numbers by Wednesday night. Read it over, then send.",
       '<path d="M14 30L76 59L138 30V74L76 99L14 74ZM14 74L59 51M138 74L94 51M14 30L28 22M138 30L124 22"/><path class="hot" d="M28 36V5H124V36M42 18H83M42 27H110M55 36H99"/>',
     ],
     [
       "Files",
-      "Ask your<br> documents.",
-      "How much notice does the lease require? Ask Mference to look through your files for the clause.",
+      "I thought it<br> was 30 days.",
+      "It’s 60, in writing. Ask how much notice you need to give. Mference finds the clause in your lease.",
       '<path d="M10 45L68 72L144 42V68L68 98L10 71ZM68 72V98M18 49V26L65 48V70M73 65V47L135 23V46M24 28V18L71 40M80 43L131 23V14L93 29"/><path class="hot" d="M40 25V5L91 26V56M50 17L81 30M50 24L73 34"/>',
     ],
     [
       "Scan",
-      "From receipt<br> to row.",
-      "Drop in a receipt. Check the merchant, date, total and tax, then export your expenses to CSV.",
+      "Oh, right.<br> The croissant.",
+      "That explains the $14.04. Drop in the café receipt and Mference fills in the date, total and tax for your expense report.",
       '<path d="M18 28V9H39M114 9H135V28M18 69V88H39M114 88H135V69M45 92V4H108V92L98 85L88 92L77 85L66 92L56 85ZM55 17H94M55 25H84M56 59H76M86 59H97M56 69H68M81 69H97"/><path class="hot" d="M8 43H144M40 46H113"/>',
     ],
     [
       "Calendar",
-      "Thursday<br> at two?",
-      "Check the whole week in one view. The design critique ends at eleven, and the afternoon is open.",
+      "Lunch with<br> Ana stays.",
+      "Design crit ends at eleven. Lunch is at half past twelve. There’s that quiet hour you were looking for.",
       '<path d="M16 18Q16 10 24 10H128Q136 10 136 18V84Q136 92 128 92H24Q16 92 16 84ZM16 31H136M40 2V19M112 2V19M30 47H41M57 47H68M84 47H95M111 47H122M30 65H41M57 65H68M111 65H122M30 81H41M57 81H68"/><circle class="hot" cx="90" cy="66" r="11"/><path class="hot" d="M85 66L89 70L96 62"/>',
     ],
   ];
@@ -77,6 +78,10 @@
     anim = null,
     last = 0,
     playing = false,
+    paused = reduce,
+    resumeAt = 0,
+    expectedScroll = 0,
+    pointerDown = false,
     shown = -1,
     active = 0;
   // Positions of the six feature tabs, in viewport heights.
@@ -130,12 +135,14 @@
   }
   for (let r of [8, 16, 24, 32])
     btn(".modes", r + " GB", () => {
+      stopTour(6000);
       ram = r;
       chosen = data.findLastIndex((f) => fits(f, r));
       details();
     });
   data.forEach((m, i) => {
     let b = btn("#summits", m.short, () => {
+      stopTour(6000);
       chosen = i;
       details();
     });
@@ -175,7 +182,7 @@
       el.height = Math.round(h * d);
       el.getContext("2d").scale(d, d);
     }
-    if (old && point > 0) scrollTo(0, point * H);
+    if (old && point > 0) jump(point);
     prepareBirds();
     prev = -1;
     render(point, 0);
@@ -338,6 +345,7 @@
         180,
         136,
       );
+      el.style.opacity = im === skyLayers[0] ? "1" : "0";
       fly.append(el);
       patches.push(el);
     }
@@ -559,11 +567,11 @@
       fade(home, a);
       move($("#home .intro"), 0, reduce ? 0 : 40 * (1 - a));
     }
-    controls.hidden = (!playing && p < 0.12) || p >= 9.98;
-    $("#hint").hidden = playing || p >= 0.12;
+    controls.hidden = p >= 9.98;
+    controls.classList.toggle("at-start", p < 0.12);
+    $("#hint").hidden = p >= 0.12;
     meter.value = p;
     meter.style.setProperty("--progress", (p * 100) / 10.5 + "%");
-    $("#play").textContent = playing ? "Pause" : "Play tour";
     if (shown !== d > 0.5) {
       shown = d > 0.5;
       tint.ariaLabel = shown ? "Switch to day" : "Switch to night";
@@ -575,31 +583,40 @@
         "</svg>";
     }
   }
-  function stopTour() {
+  // A user gesture interrupts the current movement. Only an explicit pause
+  // (or reduced motion) disables automatic progression across gestures.
+  function stopTour(delay = 1200) {
     playing = false;
     anim = null;
+    resumeAt = performance.now() + delay;
     prev = -1;
   }
   function jump(p) {
     point = p;
     scrollTo(0, H * point);
+    expectedScroll = scrollY;
     prev = -1;
   }
   function topOfLake() {
-    stopTour();
+    stopTour(6500);
     theme = tw = 0;
     jump(0);
   }
   function go(target) {
     stopTour();
-    if (reduce) jump(target);
-    else
+    // Returning from the footer shouldn't rewind every demo.
+    if (reduce || point >= 9.98) {
+      jump(target);
+      if (!reduce)
+        $("#screen").animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 420, easing: "ease-out" });
+    } else {
       anim = {
         from: point,
         target,
         start: performance.now(),
         duration: Math.min(4100, 390 + Math.abs(point - target) * 975),
       };
+    }
   }
   // Seconds and scroll positions in viewport heights. Each workspace occupies one height.
   const beats = [
@@ -633,30 +650,36 @@
     if (i === 4 || i === 15 || i === 17) u = mix(u, ease(u), 0.38);
     return mix(x, y, u);
   }
-  function play() {
-    if (playing) return stopTour();
-    if (point >= 10.41) topOfLake();
-    let a = 0,
-      b = 47.5;
+  // Rejoin the existing camera path at the exact scroll position. The
+  // eased transitions make a linear conversion from position to time jump.
+  function startProgression() {
+    let low = 1.7,
+      high = 47.5;
     for (let i = 0; i < 20; i++) {
-      let mid = (a + b) / 2;
-      if (timeline(mid) < point) a = mid;
-      else b = mid;
+      const mid = (low + high) / 2;
+      if (timeline(mid) < point) low = mid;
+      else high = mid;
     }
-    deckTime = point === 0 ? 1.6 : a;
-    anim = null;
+    deckTime = low;
     playing = true;
-    last = performance.now();
-    prev = -1;
   }
-  $("#start").onclick = play;
-  $("#play").onclick = play;
+  function setPaused(value) {
+    stopTour(0);
+    paused = value;
+    $("#play").classList.toggle("is-paused", paused);
+    $("#play").ariaLabel = paused ? "Resume automatic scrolling" : "Pause automatic scrolling";
+  }
+  $("#play").onclick = () => setPaused(!paused);
   $("#again").onclick = () => {
     topOfLake();
-    play();
+    setPaused(false);
+  };
+  motion.onchange = (event) => {
+    reduce = event.matches;
+    setPaused(reduce);
   };
   tint.onclick = () => {
-    stopTour();
+    stopTour(6500);
     tw = theme > 0.5 ? 0 : 1;
     if (point > 0) jump(0);
     if (reduce) theme = tw;
@@ -665,50 +688,61 @@
     stopTour();
     jump(+meter.value);
   };
+  const full = $("#full");
   $("#preview").onclick = () => {
     stopTour();
     $("#full img").src = shots[active].src;
     $("#full img").alt = shots[active].alt;
-    $("#full").showModal();
+    full.showModal();
   };
-  $("#full").onclick = () => $("#full").close();
-  for (let name of ["wheel", "touchmove"])
-    addEventListener(
-      name,
-      (e) => {
-        if (!e.target.closest(".controls")) stopTour();
-      },
-      { passive: true },
-    );
+  full.onclick = () => full.close();
+  full.onclose = () => stopTour(1800);
+
+  // Yield immediately to trackpads, touch, keyboard and scrollbar drags.
+  for (const name of ["wheel", "touchmove"]) addEventListener(name, () => stopTour(), { passive: true });
+  addEventListener("pointerdown", () => {
+    pointerDown = true;
+    stopTour();
+  });
+  for (const name of ["pointerup", "pointercancel"])
+    addEventListener(name, () => {
+      pointerDown = false;
+      stopTour();
+    });
   addEventListener("keydown", (e) => {
-    if ($("#full").open || film.open || e.target === meter) return;
-    if (["PageDown", "PageUp", "ArrowDown", "ArrowUp", "End", "Home"].includes(e.key)) stopTour();
+    if (full.open || film.open) return;
+    if (["PageDown", "PageUp", "ArrowDown", "ArrowUp", "End", "Home", "Tab"].includes(e.key)) stopTour();
     if (e.key === " " && e.target === document.body) {
       e.preventDefault();
-      play();
+      if (!e.repeat) setPaused(!paused);
     }
-    if (e.key === "Escape") stopTour();
+    if (e.key === "Escape") setPaused(true);
   });
   addEventListener("resize", size);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) stopTour();
+    pointerDown = false;
+    stopTour(1800);
   });
   function frame(now) {
-    if (film.open || $("#full").open) {
-      last = now;
-      requestAnimationFrame(frame);
-      return;
-    }
-    let dt = last ? Math.min(0.08, Math.max(0, (now - last) / 1000)) : 0;
+    const dt = last ? Math.min(0.08, Math.max(0, (now - last) / 1000)) : 0;
     last = now;
-    if (playing) {
-      deckTime += dt;
+    requestAnimationFrame(frame);
+    if (document.hidden || film.open || full.open) return;
+    if (Math.abs(scrollY - expectedScroll) > 1) {
+      expectedScroll = scrollY;
+      stopTour();
+    }
+    if (anim) {
+      const f = clamp((now - anim.start) / anim.duration);
+      jump(mix(anim.from, anim.target, ease(f)));
+      if (f === 1) stopTour(1800);
+    } else if (playing) {
+      // Give each example about nine seconds. Keep the camera moving
+      // through transitions, easing in gently after each interruption.
+      const speed = point < 2.6 || point > 9.13 ? 0.78 : 0.54;
+      deckTime += dt * speed * s(0, 650, now - resumeAt);
       jump(timeline(deckTime));
       if (deckTime >= 47.5) stopTour();
-    } else if (anim) {
-      let f = clamp((now - anim.start) / anim.duration);
-      jump(mix(anim.from, anim.target, ease(f)));
-      if (f === 1) anim = null;
     } else {
       const wanted = Math.min(10.5, Math.max(0, scrollY / H));
       const delta = wanted - point;
@@ -716,6 +750,9 @@
         reduce || Math.abs(delta) < 0.00015
           ? wanted
           : point + Math.sign(delta) * Math.min(Math.abs(delta) * (1 - Math.exp(-dt * 10)), 1.8 * dt);
+      if (!paused && !pointerDown && now >= resumeAt && Math.abs(delta) < 0.002 && point < 10.49) {
+        startProgression();
+      }
     }
     if (theme !== tw) {
       theme += Math.sign(tw - theme) * Math.min(dt / 3.45, Math.abs(tw - theme));
@@ -725,7 +762,6 @@
       render(point, reduce ? 0 : now * 0.001);
       prev = point;
     }
-    requestAnimationFrame(frame);
   }
   const film = $("#film"),
     still = $("#still"),
@@ -734,11 +770,11 @@
   // Each take defines start time, initial and final captures, caption, and crossfade point.
   const takes = [
     [0, 0, 0, "Your own AI, on your Mac.", 0.47],
-    [3.25, 1, 2, "Leave the meeting with a plan.", 0.34],
-    [9.35, 3, 4, "Draft the reply. Keep the last word.", 0.36],
-    [15.65, 5, 6, "Find the answer in your lease.", 0.34],
-    [22.6, 7, 9, "Turn a receipt into an expense.", 0.33],
-    [28.9, 10, 10, "Find an opening in your week.", 0.44],
+    [3.25, 1, 2, "Who’s on support next Monday?", 0.34],
+    [9.35, 3, 4, "Thursday works, Priya.", 0.36],
+    [15.65, 5, 6, "I thought it was 30 days.", 0.34],
+    [22.6, 7, 9, "Oh, right. The croissant.", 0.33],
+    [28.9, 10, 10, "Lunch with Ana stays.", 0.44],
     [33.25, 0, 0, "Mference", 0.5],
   ];
   let filmRequest = 0,
@@ -847,6 +883,7 @@
   };
   $("#done").onclick = () => film.close();
   film.onclose = () => {
+    stopTour(1800);
     filmLive = false;
     cancelAnimationFrame(filmRequest);
   };
@@ -854,9 +891,19 @@
   for (const b of $$("[data-home]")) b.onclick = topOfLake;
   for (const b of $$("[data-film]")) b.onclick = showReel;
 
+  setPaused(reduce);
+  stopTour(6500);
   size();
+  if (location.hash === "#features") {
+    jump(keys[0]);
+    render(point, 0);
+  }
+  addEventListener("hashchange", () => {
+    if (location.hash === "#features") go(keys[0]);
+  });
   Promise.allSettled(skyLayers.map((im) => im.decode())).then(() => {
     prepareBirds();
+    render(point, reduce ? 0 : performance.now() * 0.001);
     prev = -1;
   });
   requestAnimationFrame(frame);

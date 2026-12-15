@@ -466,10 +466,26 @@ svg {
 .controls button {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 0;
-  white-space: nowrap;
-  text-shadow: 0 1px 4px #001b28;
+  justify-content: center;
+  flex: 0 0 40px;
+  height: 40px;
+  border-radius: 50%;
+  filter: drop-shadow(0 1px 3px #001b28);
+}
+.controls button:hover {
+  background: #ffffff24;
+}
+.controls.at-start {
+  left: auto;
+}
+.controls.at-start #track,
+.controls.at-start #back,
+#play .resume,
+#play.is-paused .pause {
+  display: none;
+}
+#play.is-paused .resume {
+  display: block;
 }
 #track {
   min-width: 0;
@@ -636,8 +652,12 @@ svg {
   }
 }
 @media (max-width: 410px) {
-  nav button:first-child {
-    display: none;
+  nav {
+    gap: 12px;
+    font-size: 13px;
+  }
+  #time {
+    width: 30px;
   }
 }
 @media (max-height: 540px) {
@@ -782,6 +802,7 @@ footer button:hover,
   width: clamp(106px, 12.6vw, 197px);
 }
 #words h2 {
+  text-wrap: balance;
   margin-top: 3.3svh;
   font-size: clamp(44px, 4.65vw, 88px);
 }
@@ -847,6 +868,13 @@ footer button:hover,
   #inside {
     padding-bottom: 13svh;
     gap: 2.8svh;
+  }
+  .story {
+    min-height: min(33svh, 290px);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
   }
   #display {
     width: min(88vw, 48svh);

@@ -5,7 +5,7 @@ Mference has five static pages with no build step. All assets are served locally
 | File | Role |
 | --- | --- |
 | `index.html` | Lake scene, workspace tour, app film, model picker and download |
-| `features.html` | Chat, Find, Mail, Calendar, Notes and Scan in detail |
+| `features.html` | Entry point for old links. Opens `index.html#features` and retains the text articles for direct section links and visitors without JavaScript. |
 | `privacy.html` | What stays on the Mac, how the app uses the network, and what Offline mode stops |
 | `models.html` | Supported models, the memory picker, and how to get a model |
 | `developers.html` | Build from source, install models, engine, server and CLI |
@@ -33,6 +33,11 @@ Keep the full app window visible and preserve the order in `#preview` when
 replacing images. Check both the home screen and the file prompt for a
 local greeting before publishing. The fixtures use Sam. The MP4 and its
 README poster are separate exports.
+
+The homepage advances after 6.5 seconds at rest. Scrolling takes priority and
+progression resumes after a short pause. Reduced motion starts with progression
+off. The pause button keeps that choice through manual navigation. The closing
+scene stays put until the visitor navigates away or chooses Replay.
 
 Before publishing, check the tour and film on desktop and mobile. Try the
 feature tabs, question and answer states, model filter, enlarged screenshots,

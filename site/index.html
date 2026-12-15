@@ -17,17 +17,18 @@
     <meta name="theme-color" content="#ffe6b8" />
     <link rel="icon" href="assets/icon.png" />
     <link rel="preload" href="assets/fonts/Geist-SemiBold.otf" as="font" type="font/otf" crossorigin />
-    <link rel="stylesheet" href="assets/css/lake.css" />
+    <link rel="stylesheet" href="assets/css/lake.css?v=2" />
     <link rel="preload" href="assets/lake/day.webp" as="image" />
   </head>
   <body>
     <main id="screen">
-      <a class="skip" href="features.html">Read about all features</a>
+      <button class="skip" data-step="2.8">Skip to features</button>
       <noscript
         ><style>
           body {
             height: auto;
           }
+          .skip,
           #hint,
           #start,
           nav button,
@@ -85,7 +86,7 @@
             </div>
             <button id="demo"></button><button class="reelLink" data-film>Watch the app film</button>
           </div>
-          <div role="group" class="steps" aria-label="App features"></div>
+          <div id="features" role="group" class="steps" aria-label="App features"></div>
           <div id="display">
             <button id="preview" aria-label="Enlarge the app screenshot">
               <img src="assets/shots/chat-dark.webp" alt="Mference home with upcoming events" /><img
@@ -155,7 +156,7 @@
             <img class="appmark" src="assets/icon.png" alt="" />Mference
           </button>
           <nav>
-            <button data-step="2.8">Workspace</button><button data-step="9.04">Models</button
+            <button data-step="2.8">Features</button><button data-step="9.04">Models</button
             ><a href="https://github.com/NeelM0906/Mference" target="_blank" rel="noopener">GitHub</a>
             <button id="time" aria-label="Switch to night"></button>
           </nav>
@@ -174,11 +175,11 @@
                 /></svg
               >Download for Mac</a
             >
-            <button class="movie" id="start">
+            <button class="movie" id="start" data-film>
               <svg width="22" height="22" viewBox="0 0 24 24">
                 <circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="1.5" />
                 <path d="M10 7L17 12L10 17Z" fill="currentColor" /></svg
-              >Play tour
+              >Watch the film
             </button>
           </div>
         </div>
@@ -192,7 +193,7 @@
             stroke-width="1.5"
           >
             <path d="M10 1V20M3 13L10 20L17 13" /></svg
-          >Scroll inside
+          >Scroll
         </button>
       </section>
       <section id="home" class="layer" hidden>
@@ -215,13 +216,26 @@
         <footer>
           <a href="https://github.com/NeelM0906/Mference">GitHub</a
           ><a href="https://github.com/NeelM0906/Mference/releases">Releases</a
-          ><a href="features.html">Features</a><a href="privacy.html">Privacy</a
-          ><a href="models.html">Models</a><a href="developers.html">Developers</a
-          ><button id="again">Replay tour</button><button data-home>Back to top</button>
+          ><button data-step="2.8">Features</button><a href="privacy.html">Privacy</a
+          ><button data-step="9.04">Models</button><a href="developers.html">Developers</a
+          ><button id="again">Replay</button><button data-home>Back to top</button>
         </footer>
       </section>
       <div class="controls" hidden>
-        <button id="back" data-home>Back to lake</button
+        <button id="back" data-home aria-label="Back to top">
+          <svg
+            aria-hidden="true"
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M5 4h14M12 21V9m-6 6 6-6 6 6" />
+          </svg></button
         ><input
           id="track"
           type="range"
@@ -229,8 +243,13 @@
           max="10.5"
           step=".01"
           value="0"
-          aria-label="Tour position"
-        /><button id="play">Pause</button>
+          aria-label="Page position"
+        /><button id="play" aria-label="Pause automatic scrolling">
+          <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="currentColor">
+            <path class="pause" d="M6 4h4v16H6zm8 0h4v16h-4z" />
+            <path class="resume" d="M6 3v18l14-9z" />
+          </svg>
+        </button>
       </div>
       <dialog id="full"><img alt="Full size preview" /><button>Close preview</button></dialog>
       <dialog id="film" aria-label="Preview of the next Mac release with scripted examples">
@@ -253,6 +272,6 @@
       </dialog>
     </main>
     <script src="data.js"></script>
-    <script src="assets/js/lake.js"></script>
+    <script src="assets/js/lake.js?v=2"></script>
   </body>
 </html>
