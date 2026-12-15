@@ -93,7 +93,6 @@ struct HarnessComposer: View {
     var files: ComposerChipState?
     var canSend: Bool
     var onSend: () -> Void
-    var placeholder = "Message Mference"
     /// Files waiting to be sent, above the text.
     var attachments: AnyView?
     /// Replaces the plain + button (the live chat's Add files / Add images menu).
@@ -201,8 +200,7 @@ struct HarnessComposer: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: MFSpacing.s) {
             if let attachments { attachments }
-            TextField(models.queue.isAnswering ? "Add to the queue" : placeholder,
-                      text: $draft, axis: .vertical)
+            TextField("", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(MFFont.body)
                 .foregroundStyle(MFColor.ink)
@@ -300,11 +298,6 @@ struct HarnessComposer: View {
 
     private var busyRow: some View {
         HStack(spacing: MFSpacing.s) {
-            Text(BusyComposerKeys.hint)
-                .font(MFFont.caption)
-                .foregroundStyle(MFColor.tertiary)
-                .lineLimit(1)
-                .accessibilityHidden(true)
             Spacer(minLength: MFSpacing.s)
             // Web answers only: other answers show Stop alone.
             if models.queue.canAnswerNow {

@@ -32,7 +32,12 @@ public struct RootView: View {
     }
 
     public var body: some View {
-        content.modifier(UpdateReadyNotice(updates: screenModels?.updates))
+        // Keep the same view hierarchy across a clock boundary so an active
+        // conversation, editor focus and sheets survive the appearance change.
+        TimelineView(.everyMinute) { clock in
+            content.modifier(UpdateReadyNotice(updates: screenModels?.updates))
+                .preferredColorScheme(model.appearance.colorScheme(at: clock.date))
+        }
     }
 
     @ViewBuilder
@@ -45,7 +50,6 @@ public struct RootView: View {
                 .frame(minWidth: MFLayout.minimumWindow.width, minHeight: MFLayout.minimumWindow.height)
                 .toolbar(removing: .title)
                 .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-                .preferredColorScheme(model.appearance.colorScheme)
         } else {
             shell
         }
@@ -64,7 +68,6 @@ public struct RootView: View {
                     ShellChromeBar(model: model, items: items)
                 }
             .mfWindowBackground()
-            .preferredColorScheme(model.appearance.colorScheme)
         case .toolbar:
             HStack(spacing: 0) {
                 if let chat {
@@ -136,7 +139,6 @@ public struct RootView: View {
             .toolbar(removing: .title)
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
             .containerBackground(for: .window) { MFColor.canvas }
-            .preferredColorScheme(model.appearance.colorScheme)
         }
     }
 }

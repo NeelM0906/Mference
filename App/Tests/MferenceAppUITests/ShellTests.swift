@@ -50,12 +50,35 @@ import Testing
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = ShellModel(defaults: defaults)
-        #expect(model.appearance == .system)
+        #expect(model.appearance == .automatic)
         model.setAppearance(model.appearance.next)
         #expect(model.appearance == .light)
         #expect(ShellModel(defaults: defaults).appearance == .light)
         #expect(ShellModel.Appearance.dark.next == .system)
-        #expect(ShellModel.Appearance.system.colorScheme == nil)
+        #expect(ShellModel.Appearance.system.next == .automatic)
+        for choice in ShellModel.Appearance.allCases {
+            model.setAppearance(choice)
+            #expect(ShellModel(defaults: defaults).appearance == choice)
+        }
+    }
+
+    @Test func automaticFollowsLocalClockAndExplicitChoicesStayFixed() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/New_York"))
+        let cases: [(Int, Int, ColorScheme)] = [
+            (0, 0, .dark), (5, 59, .dark), (6, 0, .light),
+            (16, 59, .light), (17, 0, .dark), (23, 59, .dark)
+        ]
+        for month in [1, 7] {
+            for (hour, minute, expected) in cases {
+                let date = try #require(calendar.date(from: DateComponents(
+                    year: 2026, month: month, day: 10, hour: hour, minute: minute)))
+                #expect(ShellModel.Appearance.automatic.colorScheme(at: date, calendar: calendar) == expected)
+                #expect(ShellModel.Appearance.light.colorScheme(at: date, calendar: calendar) == .light)
+                #expect(ShellModel.Appearance.dark.colorScheme(at: date, calendar: calendar) == .dark)
+                #expect(ShellModel.Appearance.system.colorScheme(at: date, calendar: calendar) == nil)
+            }
+        }
     }
 
     @Test func notesIsBuiltWithItsNoteIcon() {

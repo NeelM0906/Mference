@@ -22,9 +22,6 @@ struct Composer: View {
         HarnessComposer(draft: $model.draft, models: HarnessComposerModels(harness),
                         web: webChip, files: model.offersFiles ? filesChip : nil,
                         canSend: model.canSend, onSend: model.send,
-                        placeholder: model.webEnabled && model.webBlockedReason == nil
-                            ? "Ask anything. Web searches go out through SearXNG."
-                            : "Ask anything…",
                         attachments: model.pendingAttachments.isEmpty ? nil : AnyView(attachmentRow),
                         attachControl: AnyView(moreMenu),
                         pasteAttachment: {

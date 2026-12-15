@@ -7,12 +7,15 @@ import SwiftUI
 /// commands, so keyboard shortcuts and the pill bar drive the same state.
 @Observable
 public final class ShellModel {
-    /// Light, dark, or follow the system.
+    /// Automatic follows local time. Explicit choices persist independently of the clock.
     public enum Appearance: String, CaseIterable, Sendable {
-        case system, light, dark
+        case automatic, light, dark, system
 
-        public var colorScheme: ColorScheme? {
+        public var colorScheme: ColorScheme? { colorScheme(at: .now) }
+
+        func colorScheme(at date: Date, calendar: Calendar = .autoupdatingCurrent) -> ColorScheme? {
             switch self {
+            case .automatic: (6..<17).contains(calendar.component(.hour, from: date)) ? .light : .dark
             case .system: nil
             case .light: .light
             case .dark: .dark
@@ -21,7 +24,8 @@ public final class ShellModel {
 
         public var next: Appearance {
             switch self {
-            case .system: .light
+            case .automatic: .light
+            case .system: .automatic
             case .light: .dark
             case .dark: .system
             }
@@ -29,6 +33,7 @@ public final class ShellModel {
 
         public var title: String {
             switch self {
+            case .automatic: "Automatic"
             case .system: "Match the system"
             case .light: "Light"
             case .dark: "Dark"
@@ -37,6 +42,7 @@ public final class ShellModel {
 
         public var systemImage: String {
             switch self {
+            case .automatic: "clock"
             case .system: "circle.lefthalf.filled"
             case .light: "sun.max"
             case .dark: "moon"
@@ -58,7 +64,7 @@ public final class ShellModel {
     public init(selection: AppSection = .chat, defaults: UserDefaults? = .standard) {
         self.selection = Self.shown(selection)
         self.defaults = defaults
-        appearance = defaults?.string(forKey: Self.appearanceKey).flatMap(Appearance.init(rawValue:)) ?? .system
+        appearance = defaults?.string(forKey: Self.appearanceKey).flatMap(Appearance.init(rawValue:)) ?? .automatic
         hasCompletedOnboarding = defaults?.bool(forKey: Self.onboardingKey) ?? false
     }
 

@@ -142,7 +142,13 @@ struct ChatDetail: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(alignment: .top) {
-            if home { Landscape().frame(height: 336) }
+            // Keep the horizon in place and soften the art where messages scroll.
+            Landscape()
+                .frame(height: 336)
+                .mask(LinearGradient(stops: [
+                    .init(color: .black, location: 0),
+                    .init(color: .black.opacity(home ? 1 : 0.38), location: 0.16)
+                ], startPoint: .top, endPoint: .bottom))
         }
         .coordinateSpace(.named(SeatMenuRoom.space))
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailHeight = $0 }
