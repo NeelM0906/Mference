@@ -182,7 +182,7 @@
       el.height = Math.round(h * d);
       el.getContext("2d").scale(d, d);
     }
-    if (old && point > 0) jump(point);
+    if (old && !reading && point > 0) jump(point);
     prepareBirds();
     prev = -1;
     render(point, 0);
@@ -458,9 +458,16 @@
     graphKey = "",
     deckTime = 0;
   function render(p, t) {
+    if (reading) p = 0;
     let dawn = reduce ? Number(p >= 9.75) : s(9.16, 10.43, p);
     const pp = p > 9.16 ? 0 : p;
-    let d = p > 9.16 ? 1 - dawn : Math.max(theme, s(0.025, 1.09, pp)),
+    let d = reading
+        ? reading === "privacy"
+          ? 1
+          : 0.46
+        : p > 9.16
+          ? 1 - dawn
+          : Math.max(theme, s(0.025, 1.09, pp)),
       sunset = s(0, 0.46, d),
       dark = s(0.55, 1, d);
     const into = s(1, 2.67, pp),
@@ -598,6 +605,7 @@
     prev = -1;
   }
   function topOfLake() {
+    if (location.hash) history.replaceState(null, "", location.pathname + location.search);
     stopTour(6500);
     theme = tw = 0;
     jump(0);
@@ -711,6 +719,10 @@
     });
   addEventListener("keydown", (e) => {
     if (full.open || film.open) return;
+    if (reading) {
+      if (e.key === "Escape") navigate("");
+      return;
+    }
     if (["PageDown", "PageUp", "ArrowDown", "ArrowUp", "End", "Home", "Tab"].includes(e.key)) stopTour();
     if (e.key === " " && e.target === document.body) {
       e.preventDefault();
@@ -728,6 +740,10 @@
     last = now;
     requestAnimationFrame(frame);
     if (document.hidden || film.open || full.open) return;
+    if (reading) {
+      if (!reduce && guides.scrollTop < H) render(0, now * 0.001);
+      return;
+    }
     if (Math.abs(scrollY - expectedScroll) > 1) {
       expectedScroll = scrollY;
       stopTour();
@@ -891,16 +907,105 @@
   for (const b of $$("[data-home]")) b.onclick = topOfLake;
   for (const b of $$("[data-film]")) b.onclick = showReel;
 
+  // The lake keeps moving while a guide is open. Its scroll position and the
+  // reader's position in the product tour are independent.
+  const guides = $("#guides");
+  const originalTitle = document.title;
+  let reading = "",
+    originControl;
+  const featurePositions = new Map(legend.map(([name], i) => [name.toLowerCase(), keys[i]]));
+
+  function switchPage(change, instant) {
+    if (reduce || instant) return change();
+    if (document.startViewTransition) {
+      document.startViewTransition(change);
+    } else {
+      change();
+      (reading ? guides : $("#screen")).animate([{ opacity: 0 }, { opacity: 1 }], {
+        duration: 520,
+        easing: "ease-out",
+      });
+    }
+  }
+
+  function scrollGuide(section, instant) {
+    const anchor = section && document.getElementById(section);
+    const article = document.getElementById(reading);
+    let top = 0;
+    if (anchor && article.contains(anchor)) {
+      top = guides.scrollTop + anchor.getBoundingClientRect().top - $(".guide-bar header").offsetHeight - 24;
+    }
+    guides.scrollTo({ top, behavior: instant || reduce ? "instant" : "smooth" });
+  }
+
+  function route(initial = false) {
+    const [name, section] = location.hash.slice(1).split("/");
+    const guide = name === "privacy" || name === "developers" ? name : "";
+    if (guide && reading === guide) {
+      scrollGuide(section, false);
+      return;
+    }
+    stopTour(6500);
+    switchPage(() => {
+      const previous = reading;
+      reading = guide;
+      if (!previous && guide) originControl = document.activeElement;
+      document.documentElement.classList.toggle("reading", Boolean(guide));
+      $("#screen").inert = Boolean(guide);
+      guides.hidden = !guide;
+      document.title = guide
+        ? (guide === "privacy" ? "Privacy" : "Developers") + " · Mference"
+        : originalTitle;
+      if (guide) {
+        for (const article of $$("#guides article")) article.hidden = article.id !== guide;
+        for (const link of $$("#guides nav a")) {
+          if (link.hash === "#" + guide) link.setAttribute("aria-current", "page");
+          else link.removeAttribute("aria-current");
+        }
+        document.getElementById(guide + "-title").focus({ preventScroll: true });
+        scrollGuide(section, true);
+        guides.classList.toggle("scrolled", guides.scrollTop > 24);
+      } else {
+        if (previous) jump(history.state?.point ?? point);
+        if (name === "features") jump(featurePositions.get(section) ?? keys[0]);
+        if (name === "models") {
+          // The last preset includes every model available at higher capacities.
+          const capacity = section === "256" ? "32" : section;
+          const filter = $$(".modes button").find((b) => b.textContent === capacity + " GB");
+          if (filter) filter.click();
+          jump(9.04);
+        }
+        if (name === "top") topOfLake();
+        if (previous && !name) originControl?.focus({ preventScroll: true });
+      }
+      render(point, reduce ? 0 : performance.now() * 0.001);
+      prev = -1;
+    }, initial);
+  }
+
+  function navigate(hash) {
+    if (location.hash !== hash) {
+      if (!reading) history.replaceState({ point }, "", location.href);
+      history.pushState({ point }, "", hash || location.pathname + location.search);
+    }
+    route();
+  }
+  for (const link of $$('a[href^="#"]')) {
+    link.addEventListener("click", (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      navigate(link.hash);
+    });
+  }
+  for (const button of $$("[data-exit]")) {
+    button.onclick = () => navigate(button.dataset.exit === "top" ? "#top" : "");
+  }
+  history.scrollRestoration = "manual";
+  addEventListener("hashchange", () => route());
   setPaused(reduce);
   stopTour(6500);
   size();
-  if (location.hash === "#features") {
-    jump(keys[0]);
-    render(point, 0);
-  }
-  addEventListener("hashchange", () => {
-    if (location.hash === "#features") go(keys[0]);
-  });
+  if (location.hash) route(true);
   Promise.allSettled(skyLayers.map((im) => im.decode())).then(() => {
     prepareBirds();
     render(point, reduce ? 0 : performance.now() * 0.001);

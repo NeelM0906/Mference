@@ -17,8 +17,9 @@
     <meta name="theme-color" content="#ffe6b8" />
     <link rel="icon" href="assets/icon.png" />
     <link rel="preload" href="assets/fonts/Geist-SemiBold.otf" as="font" type="font/otf" crossorigin />
-    <link rel="stylesheet" href="assets/css/lake.css?v=2" />
+    <link rel="stylesheet" href="assets/css/lake.css?v=3" />
     <link rel="preload" href="assets/lake/day.webp" as="image" />
+    <link rel="stylesheet" href="assets/css/guides.css?v=3" />
   </head>
   <body>
     <main id="screen">
@@ -27,6 +28,26 @@
         ><style>
           body {
             height: auto;
+          }
+          #guides:has(article:target),
+          #guides article:target {
+            display: block !important;
+          }
+          #guides .guide-bar button,
+          #guides nav a:nth-child(-n + 2),
+          #guides .actions,
+          .finder,
+          .try,
+          .guide-end,
+          .destinations {
+            display: none;
+          }
+          #guides .guide-intro {
+            background: #071f23;
+            min-height: 0;
+          }
+          #guides .guide-bar {
+            display: none;
           }
           .skip,
           #hint,
@@ -57,8 +78,7 @@
           }
         </style>
         <div class="fallback">
-          <a href="features.html">Features</a><a href="privacy.html">Privacy</a
-          ><a href="models.html">Models</a><a href="developers.html">Developers</a
+          <a href="#privacy">Privacy</a><a href="#developers">Developers</a
           ><a href="assets/film/mference-launch.mp4">Watch the film</a>
         </div></noscript
       >
@@ -140,7 +160,7 @@
       </div>
       <section class="layer" id="range" hidden>
         <canvas id="mountains"></canvas>
-        <div class="range">
+        <div id="models" class="range">
           <div>
             <h2>Models that fit your machine</h2>
             <p>Choose your Mac’s memory to highlight compatible models.</p>
@@ -156,8 +176,11 @@
             <img class="appmark" src="assets/icon.png" alt="" />Mference
           </button>
           <nav>
-            <button data-step="2.8">Features</button><button data-step="9.04">Models</button
-            ><a href="https://github.com/NeelM0906/Mference" target="_blank" rel="noopener">GitHub</a>
+            <div class="destinations">
+              <button data-step="2.8">Features</button><button data-step="9.04">Models</button
+              ><a href="#privacy">Privacy</a><a href="#developers">Developers</a>
+            </div>
+            <a href="https://github.com/NeelM0906/Mference" target="_blank" rel="noopener">GitHub</a>
             <button id="time" aria-label="Switch to night"></button>
           </nav>
         </header>
@@ -216,8 +239,8 @@
         <footer>
           <a href="https://github.com/NeelM0906/Mference">GitHub</a
           ><a href="https://github.com/NeelM0906/Mference/releases">Releases</a
-          ><button data-step="2.8">Features</button><a href="privacy.html">Privacy</a
-          ><button data-step="9.04">Models</button><a href="developers.html">Developers</a
+          ><button data-step="2.8">Features</button><a href="#privacy">Privacy</a
+          ><button data-step="9.04">Models</button><a href="#developers">Developers</a
           ><button id="again">Replay</button><button data-home>Back to top</button>
         </footer>
       </section>
@@ -271,7 +294,314 @@
         </div>
       </dialog>
     </main>
+    <section id="guides" hidden aria-label="Mference guides">
+      <div class="guide-bar">
+        <header>
+          <button class="brand" data-exit="top" aria-label="Mference home">
+            <img class="appmark" src="assets/icon.png" alt="" />Mference
+          </button>
+          <nav aria-label="Guides">
+            <a href="#features">Features</a>
+            <a href="#models">Models</a>
+            <a href="#privacy">Privacy</a>
+            <a href="#developers">Developers</a>
+            <button class="dismiss" aria-label="Close guide" data-exit="return">
+              <svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                aria-hidden="true"
+              >
+                <path d="M5 5l14 14M19 5 5 19" />
+              </svg>
+            </button>
+          </nav>
+        </header>
+      </div>
+      <article id="privacy" hidden aria-labelledby="privacy-title">
+        <div class="guide-intro">
+          <div class="guide-copy">
+            <p class="eyeline">
+              <svg width="20" height="22" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="4" y="10" width="16" height="12" rx="3" />
+                <path d="M7 10V7a5 5 0 1 1 10 0v3m-5 5v2" /></svg
+              >Privacy
+            </p>
+            <h1 id="privacy-title" tabindex="-1">That lease<br />stays here.</h1>
+            <p>
+              Ask when you can move out of apartment 4B. Your Mac reads the lease and writes the answer, even
+              with Wi-Fi off.
+            </p>
+            <div class="actions">
+              <a class="pill" href="#privacy/offline">Try offline mode <span aria-hidden="true">↓</span></a
+              ><a class="movie" href="#privacy/questions">Common questions</a>
+            </div>
+          </div>
+        </div>
+        <div class="guide-content">
+          <section class="spread" id="offline">
+            <div class="aside">
+              <p class="eyeline">Offline mode</p>
+              <h2>What still works on the train?</h2>
+              <p>
+                Flip the switch to see what changes when Mference goes offline. This demo only changes the
+                page.
+              </p>
+            </div>
+            <div class="network">
+              <button type="button" id="offline-switch" role="switch" aria-checked="false">
+                Offline mode<span aria-hidden="true"></span>
+              </button>
+              <p id="network-state" aria-live="polite">
+                Online features are available. You choose when to search the web or install a model.
+              </p>
+              <dl>
+                <dt>Chat, Find, Notes and Scan <span>On your Mac</span></dt>
+                <dd>
+                  Use installed models to search files, transcribe recordings, summarize meetings and read
+                  receipts.
+                </dd>
+                <dt>Web search <span data-online="When asked">When asked</span></dt>
+                <dd>
+                  The bundled search engine sends a query to public search engines and fetches pages directly.
+                  Your full conversation stays on your Mac.
+                </dd>
+                <dt>Model downloads <span data-online="During setup">During setup</span></dt>
+                <dd>
+                  Model downloads come from Hugging Face when you choose what to install. Notes downloads
+                  speech models at setup. Find downloads a search model and, if you include media, a media
+                  encoder.
+                </dd>
+                <dt>Update checks <span data-online="Optional">Optional</span></dt>
+                <dd>
+                  Turn on automatic checks in Settings. Switching to offline mode lets an update already
+                  downloading finish.
+                </dd>
+                <dt>Mail and calendar <span>Apple sync</span></dt>
+                <dd>
+                  Offline mode applies to Mference. Apple Mail and Calendar can still sync with your accounts
+                  if the Mac has a connection.
+                </dd>
+              </dl>
+            </div>
+          </section>
+          <section class="spread" id="find">
+            <div class="aside">
+              <p class="eyeline">Find</p>
+              <h2>Where’s that voice memo?</h2>
+              <p>
+                Your search index lives on your Mac. You choose which folders to include and whether to index
+                photos, video or audio.
+              </p>
+            </div>
+            <div class="finder" data-finder>
+              <label for="query">Try searching these sample files</label>
+              <input
+                type="search"
+                id="query"
+                value="plumber"
+                autocomplete="off"
+                placeholder="Search the samples"
+              />
+              <div class="try">
+                <button>lease</button><button>zebra</button><button>birthday</button><button>plumber</button>
+              </div>
+              <div class="hits" aria-live="polite"></div>
+            </div>
+          </section>
+          <section class="spread" id="questions">
+            <div class="aside">
+              <p class="eyeline">Privacy questions</p>
+              <h2>Before you let it in.</h2>
+            </div>
+            <div class="answers">
+              <details open>
+                <summary>Where do my chats go?</summary>
+                <p>
+                  Mference runs the model locally. Chats, memory, notes, recordings and transcripts live on
+                  your Mac. You don’t need a Mference account. Web searches send a query outside your Mac when
+                  you use them.
+                </p>
+              </details>
+              <details>
+                <summary>Can I see what it remembers?</summary>
+                <p>
+                  Review saved memories and remove any you no longer want. Mark a chat private to keep it out
+                  of memory.
+                </p>
+              </details>
+              <details>
+                <summary>Can it send mail on my behalf?</summary>
+                <p>
+                  You review the draft and press Send. Calendar suggestions also wait for you to add them.
+                  Mference reads mail as text and removes tracking pixels.
+                </p>
+              </details>
+              <details>
+                <summary>Which permissions will it ask for?</summary>
+                <p>
+                  Access depends on the feature you open. Mail, Full Disk Access, Calendar, Reminders, Photos,
+                  microphone, call audio and camera access are requested as needed.
+                </p>
+              </details>
+              <details>
+                <summary>What does an update check share?</summary>
+                <p>
+                  The updater requests a list of versions from this site when you check manually or turn on
+                  automatic checks. The request includes app and updater versions, preferred languages and
+                  your IP address. Downloads come from GitHub. Offline mode stops new checks.
+                </p>
+              </details>
+              <details>
+                <summary>How can I report a problem?</summary>
+                <p>
+                  Use the
+                  <a href="https://github.com/NeelM0906/Mference/blob/main/SECURITY.md">security policy</a> to
+                  send a private report. You can also
+                  <a href="https://github.com/NeelM0906/Mference">inspect the source</a>.
+                </p>
+              </details>
+            </div>
+          </section>
+          <div class="guide-end">
+            <a href="#features">See the app</a><a href="#developers">Developers →</a>
+          </div>
+        </div>
+      </article>
+      <article id="developers" hidden aria-labelledby="developers-title">
+        <div class="guide-intro">
+          <div class="guide-copy">
+            <p class="eyeline">
+              <svg width="24" height="22" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m3 6 6 6-6 6m9 0h9" /></svg
+              >Developers
+            </p>
+            <h1 id="developers-title" tabindex="-1">
+              Hello,<br />localhost<span class="caret" aria-hidden="true">_</span>
+            </h1>
+            <p>
+              The same Swift and Metal engine that answers your chats can run in Terminal, serve your editor
+              or live inside your app.
+            </p>
+            <div class="actions">
+              <a class="pill" href="#developers/build">Build from source <span aria-hidden="true">↓</span></a
+              ><a class="movie" href="https://github.com/NeelM0906/Mference">GitHub ↗</a>
+            </div>
+          </div>
+        </div>
+        <div class="guide-content">
+          <section class="spread" id="get-started">
+            <div class="aside">
+              <p class="eyeline">Get started</p>
+              <h2>From a fresh Terminal.</h2>
+              <p>
+                Use an Apple silicon Mac with macOS 26 or later. Install the latest release or build the app
+                from source with Xcode 26.
+              </p>
+              <a
+                class="download"
+                href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg"
+                >Download for Mac</a
+              >
+            </div>
+            <div class="commands">
+              <h3 id="install">Install the release</h3>
+              <p>
+                <a href="https://github.com/NeelM0906/Mference/blob/main/install.sh">Review the script</a>
+                before running it. It verifies the download, moves any previous copy to the Trash and installs
+                Mference in Applications. Your chats and models stay in place.
+              </p>
+              <pre><code>curl -fsSL https://raw.githubusercontent.com/NeelM0906/Mference/main/install.sh | bash</code></pre>
+              <h3 id="build">Build the Mac app</h3>
+              <p>
+                The app uses SwiftData and needs the full Xcode installation. Fetch the bundled search engine
+                once, then launch the app.
+              </p>
+              <pre><code>git clone https://github.com/NeelM0906/Mference.git
+cd Mference
+App/Scripts/searxng/prepare.sh --fetch
+App/Scripts/run.sh</code></pre>
+              <h3 id="repack">Install a model</h3>
+              <p>
+                Choose a model in Settings → Models, or install Maple from the repository root. The app finds
+                it in <code>~/llm-models</code>. Add <code>--resume</code> to continue an interrupted install.
+              </p>
+              <pre><code>swift run -c release MferenceRepack \
+  --model maple --output ~/llm-models/maple.gturbo</code></pre>
+              <p>
+                Other installer names include <code>minicpm5</code>, <code>minicpm5-1b</code> and
+                <code>inkling2mini</code>. <a href="#models">Explore models →</a>
+              </p>
+            </div>
+          </section>
+          <section class="spread" id="engine">
+            <div class="aside">
+              <p class="eyeline">Local inference</p>
+              <h2>Give your editor a local model.</h2>
+              <p>
+                The Mac app, CLI and server share the same engine. Run one model process at a time. Quit the
+                app before starting the CLI or server.
+              </p>
+            </div>
+            <div class="commands">
+              <h3 id="server">Start the local server</h3>
+              <p>
+                From the repository root, serve your installed models through the OpenAI-compatible API. Keep
+                the default loopback address. The server has no built-in authentication.
+              </p>
+              <pre><code>swift build -c release --product MferenceServer
+.build/release/MferenceServer --library</code></pre>
+              <p>In another Terminal window, check which models are available.</p>
+              <pre><code>curl http://127.0.0.1:8080/v1/models</code></pre>
+              <a href="https://github.com/NeelM0906/Mference/blob/main/docs/OPENAI_SERVER.md"
+                >Server guide ↗</a
+              >
+              <h3 id="cli">Run a prompt in Terminal</h3>
+              <p>With the server stopped and Maple installed, try a single prompt.</p>
+              <pre><code>swift run -c release MferenceCLI \
+  --model ~/llm-models/maple.gturbo \
+  --prompt "Why does the lake look blue?" --max-new 96</code></pre>
+              <a href="https://github.com/NeelM0906/Mference/blob/main/docs/RUNTIME_CONTROLS.md"
+                >Runtime controls ↗</a
+              >
+              <h3>Embed the engine in Swift</h3>
+              <p>
+                <code>MferenceEngine</code> exposes the native Swift and Metal runtime for .gturbo installs
+                and links llama.cpp in process for GGUF models.
+              </p>
+              <a href="https://github.com/NeelM0906/Mference/blob/main/docs/ENGINE.md">Engine API ↗</a>
+            </div>
+          </section>
+          <section class="spread" id="contribute">
+            <div class="aside">
+              <p class="eyeline">Project</p>
+              <h2>See you on GitHub.</h2>
+            </div>
+            <div class="resources">
+              <a href="https://github.com/NeelM0906/Mference/blob/main/CONTRIBUTING.md"
+                >Contributing guide ↗</a
+              >
+              <a href="https://github.com/NeelM0906/Mference/blob/main/docs/COMMUNITY_BENCHMARKS.md"
+                >Benchmark your Mac ↗</a
+              >
+              <a href="https://github.com/NeelM0906/Mference/blob/main/SECURITY.md">Security policy ↗</a>
+              <p>
+                Mference code is MIT licensed. TurboFieldfare, llama.cpp, ggml, the MLX-derived kernels,
+                SearXNG and Geist carry their own licenses.
+                <a href="https://github.com/NeelM0906/Mference#license">Read the notices</a>.
+              </p>
+            </div>
+          </section>
+          <div class="guide-end"><a href="#privacy">← Privacy</a><a href="#features">See the app</a></div>
+        </div>
+      </article>
+    </section>
+    <script src="assets/js/site.js?v=3"></script>
     <script src="data.js"></script>
-    <script src="assets/js/lake.js?v=2"></script>
+    <script src="assets/js/lake.js?v=3"></script>
   </body>
 </html>

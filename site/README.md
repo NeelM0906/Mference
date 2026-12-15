@@ -1,19 +1,16 @@
 # Mference site
 
-Mference has five static pages with no build step. All assets are served locally.
+Mference is a static site with one shared lake scene and no build step. All assets are served locally.
 
 | File | Role |
 | --- | --- |
-| `index.html` | Lake scene, workspace tour, app film, model picker and download |
-| `features.html` | Entry point for old links. Opens `index.html#features` and retains the text articles for direct section links and visitors without JavaScript. |
-| `privacy.html` | What stays on the Mac, how the app uses the network, and what Offline mode stops |
-| `models.html` | Supported models, the memory picker, and how to get a model |
-| `developers.html` | Build from source, install models, engine, server and CLI |
+| `index.html` | Product tour, film, model picker, Privacy and Developers guides |
+| `features.html`, `models.html`, `privacy.html`, `developers.html` | Compatibility links handled by `assets/js/redirect.js` |
 | `assets/css/lake.css`, `assets/js/lake.js` | Responsive homepage, scroll timeline, controls and film playback |
 | `assets/lake/` | Day, dusk and night artwork plus a share preview |
 | `assets/film/mference-launch.mp4` | Standalone 37-second app preview linked from the project README |
-| `assets/css/site.css` | Light and dark styles for the supporting pages |
-| `assets/js/site.js` | Find demo, Offline switch, memory picker and copy buttons |
+| `assets/css/guides.css` | Reading layout, transitions, terminal and offline demo |
+| `assets/js/site.js` | Sample search, offline switch and copy buttons |
 | `data.js` | Model sizes from the [README](../README.md), and the memory each needs by the app's `MemoryFit` rule |
 | `assets/shots/` | App captures made with sample accounts and scripted responses |
 | `assets/fonts/` | Geist (OFL, see `OFL.txt`), copied from `App/Resources/Fonts/` |
@@ -38,6 +35,11 @@ The homepage advances after 6.5 seconds at rest. Scrolling takes priority and
 progression resumes after a short pause. Reduced motion starts with progression
 off. The pause button keeps that choice through manual navigation. The closing
 scene stays put until the visitor navigates away or chooses Replay.
+
+Use `#privacy` and `#developers` to open the guides, or link to a section such
+as `#privacy/offline` or `#developers/build`. Opening a guide pauses the tour
+while the lake animation continues. Verify Back, Forward and the close
+button from both the opening and closing scenes.
 
 Before publishing, check the tour and film on desktop and mobile. Try the
 feature tabs, question and answer states, model filter, enlarged screenshots,
