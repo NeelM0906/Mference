@@ -14,7 +14,7 @@ struct FindSettingsSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
             VStack(alignment: .leading, spacing: MFSpacing.xs) {
-                Text("Find").font(MFFont.sectionTitle).foregroundStyle(MFColor.ink).accessibilityAddTraits(.isHeader)
+                Text("Find").font(MFFont.largeTitle).foregroundStyle(MFColor.ink).accessibilityAddTraits(.isHeader)
                 Text("Search your files by what is in them. The index and the search model stay on this Mac.")
                     .font(MFFont.callout).foregroundStyle(MFColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)

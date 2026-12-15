@@ -3,21 +3,11 @@ import MferenceAppCore
 import MferenceDesign
 import SwiftUI
 
-/// A new chat opens as one centered group, a short greeting right above the
-/// composer (and its metrics row); from the first message on, the list fills
-/// the area and the composer sits at the bottom. No starter chips (owner
-/// decisions 2026-12-10).
+/// Only a submitted message or an answer can replace Today with the thread.
+/// Draft changes, menus and validation errors leave its geometry intact.
 enum ChatEmptyLayout {
-    /// What fills the chat area under the title bar, top to bottom.
-    enum Part: Equatable { case space, greeting, messages, composer }
-
-    /// No message, no answer being written and no error line to show.
     @MainActor static func isCentered(_ model: ChatViewModel) -> Bool {
-        model.messages.isEmpty && model.visibleStreaming == nil && model.errorMessage == nil
-    }
-
-    @MainActor static func parts(_ model: ChatViewModel) -> [Part] {
-        isCentered(model) ? [.space, .greeting, .composer, .space] : [.messages, .composer]
+        model.messages.isEmpty && model.visibleStreaming == nil
     }
 }
 

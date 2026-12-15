@@ -60,13 +60,23 @@ struct MeetingsHome: View {
                     TextField("Search transcripts", text: $query)
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: 270)
+                    if !query.isEmpty {
+                        Button("Clear search", systemImage: "xmark.circle.fill") { query = "" }
+                            .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(MFColor.secondary)
+                    }
                 }
                 if let failure {
                     Text(failure).foregroundStyle(MFColor.danger)
                 } else if recordings.isEmpty {
-                    ContentUnavailableView(query.isEmpty ? "No recordings here yet" : "No matching recordings",
-                                           systemImage: "waveform",
-                                           description: Text("Recordings and transcripts also appear in Notes."))
+                    let imported = scope == .audioTranscripts
+                    ContentUnavailableView {
+                        Label(query.isEmpty ? (imported ? "No imported files" : "No recordings yet") : "No matching transcripts",
+                              systemImage: imported ? "doc.badge.plus" : "waveform")
+                    } description: {
+                        Text(!query.isEmpty ? "Try another phrase or clear the search."
+                             : imported ? "Drop audio or video here, or choose Transcribe file."
+                             : "Choose Record meeting to start. The transcript will also appear in Notes.")
+                    }
                 } else if let notes = screens?.notes {
                     LazyVStack(spacing: 0) {
                         ForEach(recordings) { note in
@@ -91,7 +101,10 @@ struct MeetingsHome: View {
             do {
                 recordings = try screens?.notes?.store.notes(in: scope, matching: query) ?? []
                 failure = nil
-            } catch { failure = error.localizedDescription }
+            } catch {
+                recordings = []
+                failure = error.localizedDescription
+            }
         }
         .task(id: refresh) {
             guard let calendar else { return }

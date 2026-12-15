@@ -38,12 +38,31 @@ struct ScanContent: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            imagePane
-                .frame(width: ScanMetrics.imagePaneWidth)
-                .clipped()
-            Rectangle().fill(MFColor.hairline).frame(width: 1)
-            detailPane
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            if session.phase == .empty {
+                VStack(alignment: .leading, spacing: MFSpacing.l) {
+                    Text("Scan").font(MFFont.workspaceTitle).foregroundStyle(MFColor.ink)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Read text on this Mac. Review the details before saving or adding anything.")
+                        .font(MFFont.body).foregroundStyle(MFColor.secondary)
+                    imagePane
+                        .clipShape(RoundedRectangle(cornerRadius: MFRadius.xl))
+                    HStack(spacing: MFSpacing.xl) {
+                        Label("Receipts and tables to CSV", systemImage: "tablecells")
+                        Label("Events to Calendar", systemImage: "calendar")
+                        Label("Cards to Contacts", systemImage: "person.crop.circle")
+                    }
+                    .font(MFFont.callout).foregroundStyle(MFColor.secondary)
+                }
+                .padding(MFSpacing.xxl)
+                .frame(maxWidth: MFLayout.contentMaxWidth)
+            } else {
+                imagePane
+                    .frame(width: ScanMetrics.imagePaneWidth)
+                    .clipped()
+                Rectangle().fill(MFColor.hairline).frame(width: 1)
+                detailPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
         }
         .background(MFColor.surface)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -87,7 +106,7 @@ struct ScanContent: View {
                     Text("Drop a document or photo here")
                         .font(MFFont.bodyEmphasis)
                         .foregroundStyle(MFColor.ink)
-                    Text("Receipts, letters, flyers, business cards, tables. PNG, JPEG, HEIC or PDF, read on this Mac.")
+                    Text("PNG, JPEG, HEIC or PDF")
                         .multilineTextAlignment(.center)
                         .font(MFFont.callout)
                         .foregroundStyle(MFColor.secondary)
@@ -239,10 +258,7 @@ struct ScanContent: View {
     private var detailPane: some View {
         switch session.phase {
         case .empty:
-            AppleEmptyState(systemImage: "doc.text.viewfinder", title: "Scan a document",
-                            message: "Apple's built-in text recognition reads it on this Mac and shows all of its text. "
-                                + "Receipts, events, business cards and tables get their own next step; "
-                                + "you check everything first.")
+            EmptyView() // The drop target fills the workspace until a file is selected.
         case .reading:
             VStack(spacing: MFSpacing.m) {
                 ProgressView().controlSize(.regular)

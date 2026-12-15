@@ -213,7 +213,7 @@ struct FindPanelView: View {
             }
             .padding(MFSpacing.l)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        } else if model.results.strong.isEmpty && !model.isSearching {
+        } else if model.visible.isEmpty && !model.isSearching {
             FindNothingFound(model: model)
         } else {
             ScrollViewReader { proxy in

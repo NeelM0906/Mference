@@ -13,6 +13,7 @@ struct Composer: View {
     let harness: LiveChatHarness
     @Binding var menu: ComposerMenu?
     let actions: ChatActions
+    let homeHeight: CGFloat?
     /// The open panel being shown: files or images.
     @State private var importing: ChatAttachment.Kind?
     @State private var dropTargeted = false
@@ -23,7 +24,7 @@ struct Composer: View {
                         canSend: model.canSend, onSend: model.send,
                         placeholder: model.webEnabled && model.webBlockedReason == nil
                             ? "Ask anything. Web searches go out through SearXNG."
-                            : "Ask anything. It stays on this Mac.",
+                            : "Ask anything…",
                         attachments: model.pendingAttachments.isEmpty ? nil : AnyView(attachmentRow),
                         attachControl: AnyView(moreMenu),
                         pasteAttachment: {
@@ -33,7 +34,7 @@ struct Composer: View {
                         },
                         onManageModels: actions.openModelLibrary,
                         onToolSettings: actions.openToolSettings,
-                        menu: $menu)
+                        menu: $menu, homeHeight: homeHeight)
             .overlay {
                 if dropTargeted {
                     RoundedRectangle(cornerRadius: MFRadius.xl)

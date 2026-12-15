@@ -56,7 +56,7 @@ struct CalendarContent: View {
     /// Opens a Private chat seeded with the answers; nil hides the button.
     var continueInChat: (() -> Void)?
     /// The to-do panel per view, once the person toggled it; by default it
-    /// shows in Day and Week and hides in Month and Year.
+    /// shows in Day and Week when the calendar has room.
     @State private var todoPanel: [CalendarViewMode: Bool] = [:]
 
     @State private var roomy = false
@@ -104,7 +104,7 @@ struct CalendarContent: View {
         }
         .background(MFColor.surface)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onGeometryChange(for: Bool.self) { $0.size.width >= MFLayout.contentMaxWidth } action: { roomy = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.width >= MFLayout.contentMaxWidth + 120 } action: { roomy = $0 }
         // Back from System Settings: look again while access is missing,
         // and pick up Reminders changes made while away.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -136,7 +136,7 @@ struct CalendarContent: View {
         case .granted: nil
         case .notAsked:
             EmptyStateCopy(systemImage: "calendar", title: "Ask about your week",
-                           message: "Let Mference see your calendars to plan your days and find free time. It stays on this Mac.",
+                           message: "Mference reads events on this Mac to find free time. Your calendar accounts can still sync.",
                            actionTitle: "Allow Calendar access")
         case .blocked:
             EmptyStateCopy(systemImage: "lock", title: "Calendar is turned off for Mference",
@@ -160,57 +160,71 @@ struct CalendarContent: View {
     }
 
     private var header: some View {
-        HStack(spacing: MFSpacing.m) {
-            Text(model.title)
-                .font(MFFont.title)
-                .foregroundStyle(MFColor.ink)
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: MFSpacing.m)
-            ViewThatFits(in: .horizontal) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: MFSpacing.m) {
+                periodTitle.fixedSize()
+                Spacer(minLength: MFSpacing.m)
                 ModeSwitch(model: model).fixedSize()
-                Picker("Calendar view", selection: Binding(
-                    get: { model.mode },
-                    set: { mode in Task { await model.show(mode) } }
-                )) {
-                    ForEach(CalendarViewMode.allCases, id: \.self) { mode in
-                        Text(mode.title).tag(mode)
-                    }
+                Spacer(minLength: MFSpacing.m)
+                dateNavigation
+                todoButton.fixedSize()
+            }
+            VStack(spacing: MFSpacing.s) {
+                HStack {
+                    periodTitle.minimumScaleFactor(0.7)
+                    Spacer()
+                    dateNavigation
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .fixedSize()
+                HStack {
+                    ModeSwitch(model: model)
+                    Spacer()
+                    todoButton.labelStyle(.iconOnly)
+                }
             }
-            Spacer(minLength: MFSpacing.m)
-            HStack(spacing: MFSpacing.xs) {
-                Button { Task { await model.step(-1) } } label: { Image(systemName: "chevron.left") }
-                    .accessibilityLabel("Previous \(model.mode.title.lowercased())")
-                    .keyboardShortcut(.leftArrow, modifiers: .command)
-                    .buttonStyle(.appleQuiet)
-                Button("Today") { Task { await model.showToday() } }
-                    .buttonStyle(.appleSecondary)
-                    .keyboardShortcut("t", modifiers: .command)
-                Button { Task { await model.step(1) } } label: { Image(systemName: "chevron.right") }
-                    .accessibilityLabel("Next \(model.mode.title.lowercased())")
-                    .keyboardShortcut(.rightArrow, modifiers: .command)
-                    .buttonStyle(.appleQuiet)
-            }
-            .fixedSize()
-            Button {
-                todoPanel[model.mode] = !showsTodos
-            } label: {
-                Image(systemName: "checklist")
-                    .foregroundStyle(showsTodos ? MFColor.accent : MFColor.secondary)
-            }
-            .buttonStyle(.appleQuiet)
-            .accessibilityLabel(showsTodos ? "Hide to-dos" : "Show to-dos")
-            .keyboardShortcut("t", modifiers: [.command, .option])
         }
         .lineLimit(1)
     }
+
+    private var periodTitle: some View {
+        Text(model.title)
+            .font(MFFont.title)
+            .foregroundStyle(MFColor.ink)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var dateNavigation: some View {
+        HStack(spacing: MFSpacing.xs) {
+            Button { Task { await model.step(-1) } } label: { Image(systemName: "chevron.left") }
+                .accessibilityLabel("Previous \(model.mode.title.lowercased())")
+                .keyboardShortcut(.leftArrow, modifiers: .command)
+                .buttonStyle(.appleQuiet)
+            Button("Today") { Task { await model.showToday() } }
+                .buttonStyle(.appleSecondary)
+                .keyboardShortcut("t", modifiers: .command)
+            Button { Task { await model.step(1) } } label: { Image(systemName: "chevron.right") }
+                .accessibilityLabel("Next \(model.mode.title.lowercased())")
+                .keyboardShortcut(.rightArrow, modifiers: .command)
+                .buttonStyle(.appleQuiet)
+        }
+        .fixedSize()
+    }
+
+    private var todoButton: some View {
+        Button {
+            todoPanel[model.mode] = !showsTodos
+        } label: {
+            Label("To-dos", systemImage: "checklist")
+                .font(MFFont.calloutEmphasis)
+                .foregroundStyle(showsTodos ? MFColor.accent : MFColor.secondary)
+        }
+        .buttonStyle(.appleQuiet)
+        .accessibilityLabel(showsTodos ? "Hide to-dos" : "Show to-dos")
+        .help(showsTodos ? "Hide to-dos" : "Show to-dos and week questions")
+        .keyboardShortcut("t", modifiers: [.command, .option])
+    }
 }
 
-/// Day, Week, Month, Year (⌘1 to ⌘4).
+/// Calendar modes use Option–Command to avoid the workspace shortcuts.
 struct ModeSwitch: View {
     var model: CalendarWeekModel
 
@@ -228,9 +242,9 @@ struct ModeSwitch: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.option, .command])
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .help("\(mode.title) (⌘\(index + 1))")
+                .help("\(mode.title) (⌥⌘\(index + 1))")
             }
         }
         .padding(MFSpacing.xxs)
@@ -606,19 +620,33 @@ struct MonthEventChip: View {
     var model: CalendarWeekModel
     @State private var editing = false
 
+    private var description: String {
+        event.isAllDay ? "\(event.title), all day" : "\(event.title), \(EventBlockView.range(event.start, event.end))"
+    }
+
+    private var title: some View {
+        Text(event.title)
+            .foregroundStyle(MFColor.ink)
+            .fontWeight(event.isAllDay ? .semibold : .regular)
+    }
+
     var body: some View {
         let tint = EventBlockView.tint(for: event)
         Button { editing = true } label: {
             HStack(spacing: MFSpacing.xs) {
                 Circle().fill(tint).frame(width: 7, height: 7)
-                if !event.isAllDay {
-                    Text(event.start.formatted(date: .omitted, time: .shortened))
-                        .foregroundStyle(MFColor.tertiary)
-                        .monospacedDigit()
+                ViewThatFits(in: .horizontal) {
+                    if !event.isAllDay {
+                        HStack(spacing: MFSpacing.xs) {
+                            Text(event.start.formatted(date: .omitted, time: .shortened))
+                                .foregroundStyle(MFColor.tertiary)
+                                .monospacedDigit()
+                            title
+                        }
+                        .fixedSize()
+                    }
+                    title
                 }
-                Text(event.title)
-                    .foregroundStyle(MFColor.ink)
-                    .fontWeight(event.isAllDay ? .semibold : .regular)
             }
             .font(MFFont.caption)
             .lineLimit(1)
@@ -629,8 +657,8 @@ struct MonthEventChip: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(event.isAllDay ? "\(event.title), all day"
-                            : "\(event.title), \(EventBlockView.range(event.start, event.end))")
+        .accessibilityLabel(description)
+        .help(description)
         .popover(isPresented: $editing, arrowEdge: .trailing) {
             EventEditForm(event: event, model: model) { editing = false }
         }

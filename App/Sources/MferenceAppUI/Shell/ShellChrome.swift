@@ -96,7 +96,7 @@ struct ShellTrailingControls: View {
             }
             if Self.showsGeneralControls(screenItems: items) {
                 MFChip("On this Mac", systemImage: "lock", tone: .success)
-                    .help("Runs on this Mac. Nothing leaves it except web searches and update checks you turn on, and model downloads.")
+                    .help("Models run on this Mac. Web requests, downloads and update checks use the network. Connected apps can sync separately.")
 
                 Button {
                     model.isSearchPresented.toggle()
@@ -108,7 +108,7 @@ struct ShellTrailingControls: View {
                     }
                 }
                 .buttonStyle(.mfSecondary)
-                .accessibilityLabel("Search everything")
+                .accessibilityLabel("Search sections, settings and notes")
 
                 Button {
                     model.setAppearance(model.appearance.next)

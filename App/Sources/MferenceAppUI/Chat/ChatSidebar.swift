@@ -53,11 +53,17 @@ struct ChatSidebar: View {
             .scrollIndicators(.automatic)
             if let shell {
                 Divider()
-                destination("Models", "cpu", key: model.model.shortName) {
+                destination("Models", "cpu", key: model.model.shortName,
+                            selected: shell.selection == .settings && shell.settingsShowsLibrary) {
                     shell.openSettings(.models, showingLibrary: true)
                 }
                 HStack {
-                    destination("Settings", "gearshape") { shell.toggleSettings() }
+                    destination("Settings", "gearshape", selected: shell.selection == .settings
+                                && !shell.settingsShowsLibrary && shell.settingsPane != .memory) {
+                        if shell.selection == .settings && (shell.settingsShowsLibrary || shell.settingsPane == .memory) {
+                            shell.openSettings(.models)
+                        } else { shell.toggleSettings() }
+                    }
                     Menu {
                         ForEach(ShellModel.Appearance.allCases, id: \.self) { choice in
                             Button {

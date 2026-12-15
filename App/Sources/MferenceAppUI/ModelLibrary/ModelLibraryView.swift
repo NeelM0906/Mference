@@ -4,10 +4,7 @@ import MferenceDesign
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Settings > Models: the model library (`08b-model-library.png`). Installed
-/// and downloading models, the active downloads, adding a model file, and
-/// model behaviour (default model, MTP, idle unload). Deep downloads from
-/// Settings > Models after approval (L4); browsing other models is Later.
+/// The model catalog, active transfers and preferences for this Mac.
 public struct ModelLibraryView: View {
     let library: any ModelLibraryModel
     /// False in offline mode: downloads are off and say why.
@@ -37,12 +34,13 @@ public struct ModelLibraryView: View {
                     DownloadBanner(entry: entry, library: library, downloadsAllowed: downloadsAllowed,
                                    onCancel: { pendingDiscard = entry })
                 }
-                modelTable
+                modelGrid
                 behaviour
             }
+            .frame(maxWidth: MFLayout.contentMaxWidth)
             .padding(.horizontal, LibraryMetrics.pagePadding.width)
             .padding(.vertical, LibraryMetrics.pagePadding.height)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
         .sheet(item: Binding(get: { detailsID.map(DetailsTarget.init) },
                              set: { detailsID = $0?.id })) { target in
@@ -195,77 +193,79 @@ public struct ModelLibraryView: View {
         }
     }
 
+    static func catalog(_ entries: [ModelEntry], on machine: MachineSummary) -> [ModelEntry] {
+        entries.filter { $0.state != .notInstalled || $0.isOffered(on: machine) || $0.unusableReason != nil }
+    }
+
     private var header: some View {
-        HStack(alignment: .bottom, spacing: MFSpacing.m) {
-            VStack(alignment: .leading, spacing: MFSpacing.xs) {
-                Text("Models")
-                    .font(MFFont.title)
-                    .foregroundStyle(MFColor.ink)
-                    .accessibilityAddTraits(.isHeader)
-                Text(ModelFormat.machineLine(library.machine)
-                     + " One model is loaded at a time; switching unloads the current one first.")
-                    .font(MFFont.callout)
-                    .foregroundStyle(MFColor.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Add a model file") { importing = true }
-                .buttonStyle(.mfSecondary)
-                .help("Add a model file you already have: the file a model's row downloads, or either part of a model in two parts.")
-            browseMenu
-        }
-    }
-
-    /// Every offered model downloads or installs from its own row; browsing
-    /// models beyond those comes later.
-    private var browseMenu: some View {
-        HStack(spacing: MFSpacing.s) {
-            Button("Browse models") {}
-                .buttonStyle(.mfSecondary)
-                .disabled(true)
-            MFBadge(.later)
-        }
-        .help("Coming later")
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Browse models, coming later")
-    }
-
-    private var modelTable: some View {
-        MFCard {
-            HStack(spacing: MFSpacing.m) {
-                MFSectionHeader("Model").frame(maxWidth: .infinity, alignment: .leading)
-                MFSectionHeader("On disk").frame(width: LibraryMetrics.sizeColumn, alignment: .leading)
-                MFSectionHeader("Status").frame(width: LibraryMetrics.statusColumn, alignment: .leading)
-                Color.clear.frame(width: LibraryMetrics.actionColumn, height: MFLayout.hairline)
-            }
-            .padding(.horizontal, MFSpacing.l)
-            .padding(.vertical, MFSpacing.s)
-            .background(MFColor.canvas)
-            // Installed, downloading and failed models, plus any model this
-            // Mac is offered (L4) but has not downloaded: its Download opens
-            // the approval dialog.
-            ForEach(library.entries.filter {
-                $0.state != .notInstalled || $0.isOffered(on: library.machine) || $0.unusableReason != nil
-            }) { entry in
-                ModelTableRow(entry: entry,
-                              canRetry: Self.canRetry(entry, on: library.machine, downloadsAllowed: downloadsAllowed),
-                              onDetails: { detailsID = entry.id },
-                              onRetry: {
-                                  if entry.installsWithoutApproval, case .downloadFailed = entry.state {
-                                      Self.retryDownload(entry, in: library)
-                                  } else {
-                                      pendingDownload = entry
-                                  }
-                              },
-                              onCancel: { pendingDiscard = entry })
-                if entry.state.isInstalled, let addOn = entry.imageUnderstanding {
-                    ImageUnderstandingLine(
-                        entry: entry, addOn: addOn,
-                        canDownload: downloadsAllowed && library.machine.hasRoom(for: addOn.sizeBytes),
-                        onDownload: { pendingImageDownload = entry },
-                        onPause: { library.pauseImageUnderstanding(entry.id) },
-                        onRemove: { library.removeImageUnderstanding(entry.id) })
+        VStack(alignment: .leading, spacing: MFSpacing.l) {
+            HStack {
+                VStack(alignment: .leading, spacing: MFSpacing.xs) {
+                    Text("Model library")
+                        .font(MFFont.workspaceTitle)
+                        .foregroundStyle(MFColor.ink)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(ModelFormat.machineLine(library.machine))
+                        .font(MFFont.callout).foregroundStyle(MFColor.secondary)
                 }
+                Spacer()
+                Button("Add a model file", systemImage: "plus") { importing = true }
+                    .buttonStyle(.mfSecondary)
+                    .help("Add a supported GGUF file, or either part of a two-part model.")
+            }
+            HStack(spacing: MFSpacing.m) {
+                Image(systemName: "cpu").font(MFFont.largeTitle).foregroundStyle(MFColor.accent)
+                VStack(alignment: .leading, spacing: MFSpacing.xs) {
+                    let loaded = library.entries.first { $0.state == .loaded }
+                    Text(loaded.map { "\($0.productName) is loaded" } ?? "No model loaded")
+                        .font(MFFont.headline).foregroundStyle(MFColor.ink)
+                    Text(downloadsAllowed ? "One model runs at a time. Switching unloads the current model."
+                         : "Offline mode is on. Downloads are unavailable.")
+                        .font(MFFont.callout).foregroundStyle(MFColor.secondary)
+                }
+                Spacer()
+                Text("\(library.entries.filter(\.state.isInstalled).count) installed")
+                    .font(MFFont.calloutEmphasis).foregroundStyle(MFColor.accent)
+            }
+            .padding(MFSpacing.l)
+            .background(MFColor.accentFillFaint, in: RoundedRectangle(cornerRadius: MFRadius.l))
+        }
+    }
+
+    private var modelGrid: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 268), spacing: MFSpacing.l, alignment: .top)],
+                  spacing: MFSpacing.l) {
+            ForEach(Self.catalog(library.entries, on: library.machine)) { entry in
+                let isDefault = entry.id == library.defaultModelID && entry.state.isInstalled
+                VStack(alignment: .leading, spacing: MFSpacing.m) {
+                    ModelTableRow(entry: entry, isDefault: isDefault,
+                                  canRetry: Self.canRetry(entry, on: library.machine, downloadsAllowed: downloadsAllowed),
+                                  onDetails: { detailsID = entry.id },
+                                  onRetry: {
+                                      if entry.installsWithoutApproval, case .downloadFailed = entry.state {
+                                          Self.retryDownload(entry, in: library)
+                                      } else {
+                                          pendingDownload = entry
+                                      }
+                                  },
+                                  onCancel: { pendingDiscard = entry },
+                                  onDefault: { library.defaultModelID = entry.id },
+                                  onRetryLoad: { library.retryLoad(entry.id) })
+                    if entry.state.isInstalled, let addOn = entry.imageUnderstanding {
+                        Divider()
+                        ImageUnderstandingLine(
+                            entry: entry, addOn: addOn,
+                            canDownload: downloadsAllowed && library.machine.hasRoom(for: addOn.sizeBytes),
+                            onDownload: { pendingImageDownload = entry },
+                            onPause: { library.pauseImageUnderstanding(entry.id) },
+                            onRemove: { library.removeImageUnderstanding(entry.id) })
+                    }
+                }
+                .padding(MFSpacing.l)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(MFColor.surface, in: RoundedRectangle(cornerRadius: MFRadius.l))
+                .overlay(RoundedRectangle(cornerRadius: MFRadius.l)
+                    .strokeBorder(isDefault ? MFColor.accent : MFColor.hairline))
             }
         }
     }
@@ -348,16 +348,14 @@ struct DetailsTarget: Identifiable {
 
 enum LibraryMetrics {
     static let pagePadding = CGSize(width: 30, height: 22)
-    static let sizeColumn: CGFloat = 170
-    static let statusColumn: CGFloat = 200
-    static let actionColumn: CGFloat = 96
     static let detailsWidth: CGFloat = 440
     static let idleChoices = [5, 10, 30, 60]
 }
 
-/// One installed, downloading or failed model.
+/// One model and the actions available in its current state.
 struct ModelTableRow: View {
     let entry: ModelEntry
+    let isDefault: Bool
     /// Downloads are allowed (not offline) and the disk has room (Download
     /// and Retry).
     let canRetry: Bool
@@ -367,6 +365,9 @@ struct ModelTableRow: View {
     /// library's confirmation).
     let onCancel: () -> Void
 
+    let onDefault: () -> Void
+    let onRetryLoad: () -> Void
+
     @ViewBuilder
     private var failedRowMenu: some View {
         Button("Retry", action: onRetry)
@@ -375,48 +376,41 @@ struct ModelTableRow: View {
     }
 
     var body: some View {
-        HStack(spacing: MFSpacing.m) {
-            VStack(alignment: .leading, spacing: MFSpacing.xxs) {
-                Text(entry.title)
-                    .font(MFFont.calloutSemibold)
-                    .foregroundStyle(MFColor.ink)
-                Text(entry.summary)
-                    .font(MFFont.caption)
-                    .foregroundStyle(MFColor.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                // Why a load or download failed, so the person knows what
-                // to fix before Retry (the badge stays short).
-                if let reason = Self.failureLine(entry.state) {
-                    Text(reason)
-                        .font(MFFont.caption)
-                        .foregroundStyle(MFColor.preview)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
-                // An install found on this Mac that cannot be used: why.
-                if let reason = entry.unusableReason {
-                    Text(reason)
-                        .font(MFFont.caption)
-                        .foregroundStyle(MFColor.danger)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(entry.sizeBytes.map(ModelFormat.bytes) ?? "—")
-                .font(MFFont.callout)
-                .foregroundStyle(MFColor.ink)
-                .lineLimit(1)
-                .frame(width: LibraryMetrics.sizeColumn, alignment: .leading)
+        VStack(alignment: .leading, spacing: MFSpacing.s) {
             HStack {
+                Image(systemName: "cpu")
+                    .font(MFFont.headline).foregroundStyle(MFColor.accent)
+                    .frame(width: MFSpacing.xxl, height: MFSpacing.xxl)
+                    .background(MFColor.accentFillFaint, in: RoundedRectangle(cornerRadius: MFRadius.s))
+                Spacer()
+                if isDefault { MFBadge(.custom("Default", .accent)) }
                 if entry.unusableReason != nil, entry.state == .notInstalled {
                     MFBadge(.custom(UnusableInstall.status, .preview))
                 } else {
                     ModelStatusBadge(state: entry.state)
                 }
             }
-            .frame(width: LibraryMetrics.statusColumn, alignment: .leading)
-            Group {
+            Text(entry.title).font(MFFont.headline).foregroundStyle(MFColor.ink)
+                .accessibilityAddTraits(.isHeader)
+            Text(entry.summary).font(MFFont.callout).foregroundStyle(MFColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let size = entry.sizeBytes {
+                Text(ModelFormat.bytes(size) + (entry.state.isInstalled ? " on disk" : " required on disk"))
+                    .font(MFFont.caption).foregroundStyle(MFColor.secondary)
+            }
+            if let reason = Self.failureLine(entry.state) ?? entry.unusableReason {
+                Text(reason).font(MFFont.caption).foregroundStyle(MFColor.danger)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            HStack(spacing: MFSpacing.s) {
+                if !isDefault && (entry.state == .ready || entry.state == .loaded) {
+                    Button("Make default", action: onDefault).buttonStyle(.mfSecondary)
+                        .accessibilityLabel("Make \(entry.title) the default")
+                }
+                if case .loadFailed = entry.state {
+                    Button("Retry load", action: onRetryLoad).buttonStyle(.mfSecondary)
+                }
+                Spacer(minLength: 0)
                 if Self.offersCancel(entry.state) {
                     // Retry, with Cancel in its menu: a failure may have left
                     // bytes that cannot be continued (a saved install of
@@ -470,10 +464,8 @@ struct ModelTableRow: View {
                         .accessibilityLabel("Details for \(entry.title)")
                 }
             }
-            .frame(width: LibraryMetrics.actionColumn, alignment: .trailing)
+            .padding(.top, MFSpacing.xs)
         }
-        .padding(.horizontal, MFSpacing.l)
-        .padding(.vertical, MFSpacing.m)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(entry.title)
     }
@@ -507,49 +499,28 @@ struct ImageUnderstandingLine: View {
     let onRemove: () -> Void
 
     var body: some View {
-        HStack(spacing: MFSpacing.m) {
-            VStack(alignment: .leading, spacing: MFSpacing.xxs) {
-                Text(ImageUnderstandingEntry.title)
-                    .font(MFFont.callout)
-                    .foregroundStyle(MFColor.ink)
-                Text(ImageUnderstandingEntry.summary)
-                    .font(MFFont.caption)
-                    .foregroundStyle(MFColor.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let external = addOn.externalLocation {
-                    Text("Added outside Mference: \(external). Remove that file to turn it off.")
-                        .font(MFFont.caption)
-                        .foregroundStyle(MFColor.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
+        VStack(alignment: .leading, spacing: MFSpacing.s) {
+            HStack(spacing: MFSpacing.s) {
+                VStack(alignment: .leading, spacing: MFSpacing.xs) {
+                    Text(ImageUnderstandingEntry.title).font(MFFont.calloutEmphasis).foregroundStyle(MFColor.ink)
+                    Text("\(ModelFormat.bytes(addOn.sizeBytes)) · \(Self.badge(addOn.state).title)")
+                        .font(MFFont.caption).foregroundStyle(MFColor.secondary)
                 }
-                if case .downloadFailed(let message) = addOn.state {
-                    Text("Download failed: \(message)")
-                        .font(MFFont.caption)
-                        .foregroundStyle(MFColor.preview)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let progress = addOn.state.transfer {
-                    MFProgressBar(progress.fraction, label: "Downloading image understanding for \(entry.productName)")
-                        .padding(.top, MFSpacing.xs)
-                }
+                Spacer(minLength: 0)
+                action
             }
-            .padding(.leading, MFSpacing.l)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(ModelFormat.bytes(addOn.sizeBytes))
-                .font(MFFont.callout)
-                .foregroundStyle(MFColor.ink)
-                .lineLimit(1)
-                .frame(width: LibraryMetrics.sizeColumn, alignment: .leading)
-            HStack {
-                MFBadge(Self.badge(addOn.state))
+            if let external = addOn.externalLocation {
+                Text("Added outside Mference at \(external). Remove that file to turn it off.")
+                    .font(MFFont.caption).foregroundStyle(MFColor.secondary).textSelection(.enabled)
             }
-            .frame(width: LibraryMetrics.statusColumn, alignment: .leading)
-            action
-                .frame(width: LibraryMetrics.actionColumn, alignment: .trailing)
+            if case .downloadFailed(let message) = addOn.state {
+                Text(message).font(MFFont.caption).foregroundStyle(MFColor.danger).textSelection(.enabled)
+            }
+            if let progress = addOn.state.transfer {
+                MFProgressBar(progress.fraction, label: "Downloading image understanding for \(entry.productName)")
+            }
         }
-        .padding(.horizontal, MFSpacing.l)
-        .padding(.bottom, MFSpacing.m)
+        .help(ImageUnderstandingEntry.summary)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(ImageUnderstandingEntry.title) for \(entry.productName)")
     }
@@ -709,7 +680,7 @@ struct ModelDetailsSheet: View {
                         MFListRow("Licence") { value(licence) }
                     }
                     MFListRow("Size") { value(entry.sizeBytes.map(ModelFormat.bytes) ?? "Unknown") }
-                    MFListRow("Status", subtitle: Self.failure(entry.state)) { ModelStatusBadge(state: entry.state) }
+                    MFListRow("Status", subtitle: Self.failure(entry.state) ?? entry.unusableReason) { ModelStatusBadge(state: entry.state) }
                     if let location = entry.location {
                         MFListRow("Location", subtitle: location)
                     }

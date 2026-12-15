@@ -90,16 +90,28 @@ struct TodoList: View {
                     if standalone {
                         if filter != .completed {
                             let open = model.todos.filter { !$0.isDone }
-                            ForEach(TodoSection.sections(open, today: model.today, selected: model.selectedDate,
-                                                         calendar: calendar)) { section in
-                                sectionView(section)
+                            if open.isEmpty && (filter == .open || model.todos.isEmpty) {
+                                Text(model.todos.isEmpty ? "Add your first errand above. Use the date to change when it’s due."
+                                     : "All caught up. View Completed to see finished errands.")
+                                    .font(MFFont.body).foregroundStyle(MFColor.secondary)
+                                    .padding(.vertical, MFSpacing.m)
+                            } else if !open.isEmpty {
+                                ForEach(TodoSection.sections(open, today: model.today, selected: model.selectedDate,
+                                                             calendar: calendar)) { section in
+                                    sectionView(section)
+                                }
                             }
                         }
                         if filter != .open {
                             let done = model.todos.filter(\.isDone).sorted {
                                 ($0.completedAt ?? $0.createdAt) > ($1.completedAt ?? $1.createdAt)
                             }
-                            header("Completed · \(done.count)", tone: MFColor.accent)
+                            if done.isEmpty && filter == .completed {
+                                Text("Completed errands will appear here.")
+                                    .font(MFFont.body).foregroundStyle(MFColor.secondary)
+                            } else if !done.isEmpty {
+                                header("Completed · \(done.count)", tone: MFColor.accent)
+                            }
                             rows(done, overdue: false)
                         }
                     } else {
@@ -290,26 +302,41 @@ struct TodoList: View {
 
     private func rows(_ todos: [TodoItem], overdue: Bool) -> some View {
         ForEach(todos) { todo in
-            TodoRow(todo: todo, overdue: overdue, calendar: calendar) { model.setDone($0, for: todo.id) }
-                .contextMenu {
-                    Button("Move to Today") { model.setDue(model.today, for: todo.id) }
-                    Button("Move to Tomorrow") {
-                        model.setDue(calendar.date(byAdding: .day, value: 1, to: model.today), for: todo.id)
+            HStack {
+                TodoRow(todo: todo, overdue: overdue, calendar: calendar) { model.setDone($0, for: todo.id) }
+                if standalone {
+                    Menu {
+                        todoActions(todo)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(MFFont.headline).foregroundStyle(MFColor.secondary)
                     }
-                    if !model.isSelected(model.today) {
-                        Button("Move to \(TodoDateFormat.short(model.selectedDate, calendar: calendar))") {
-                            model.setDue(model.selectedDate, for: todo.id)
-                        }
-                    }
-                    Button("Remove the date") { model.setDue(nil, for: todo.id) }
-                    Divider()
-                    Button("Delete\u{2026}", role: .destructive) {
-                        if let confirmation = model.deleteConfirmation(forTodo: todo.id) {
-                            pendingDelete = (todo.id, confirmation)
-                        }
-                    }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("Actions for \(todo.title)")
                 }
+            }
+            .contextMenu { todoActions(todo) }
             Rectangle().fill(MFColor.hairlineFaint).frame(height: 1)
+        }
+    }
+
+    @ViewBuilder
+    private func todoActions(_ todo: TodoItem) -> some View {
+        Button("Move to Today") { model.setDue(model.today, for: todo.id) }
+        Button("Move to Tomorrow") {
+            model.setDue(calendar.date(byAdding: .day, value: 1, to: model.today), for: todo.id)
+        }
+        if !model.isSelected(model.today) {
+            Button("Move to \(TodoDateFormat.short(model.selectedDate, calendar: calendar))") {
+                model.setDue(model.selectedDate, for: todo.id)
+            }
+        }
+        Button("Remove the date") { model.setDue(nil, for: todo.id) }
+        Divider()
+        Button("Delete\u{2026}", role: .destructive) {
+            if let confirmation = model.deleteConfirmation(forTodo: todo.id) {
+                pendingDelete = (todo.id, confirmation)
+            }
         }
     }
 

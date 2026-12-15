@@ -132,10 +132,10 @@ struct NotesList: View {
         } else {
             switch model.scope {
             case .all:
-                NotesEmptyState(systemImage: "note.text", title: "No notes yet",
-                                message: "Start a note, dictate one, or transcribe a recording.") {
-                    NotesStartActions(model: model)
-                }
+                Text("Your notes will appear here.")
+                    .font(MFFont.callout).foregroundStyle(MFColor.secondary)
+                    .padding(MFSpacing.l)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             case .meetings:
                 NotesEmptyState(systemImage: "waveform", title: "No meetings yet",
                                 message: "Record a meeting to get a live transcript beside your notes.") {

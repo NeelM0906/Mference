@@ -59,7 +59,7 @@ struct UsageSettingsSection: View {
         HStack(alignment: .bottom, spacing: MFSpacing.l) {
             VStack(alignment: .leading, spacing: MFSpacing.xs) {
                 Text(Self.title)
-                    .font(MFFont.sectionTitle)
+                    .font(MFFont.largeTitle)
                     .foregroundStyle(MFColor.ink)
                     .accessibilityAddTraits(.isHeader)
                 Text(Self.subtitle)

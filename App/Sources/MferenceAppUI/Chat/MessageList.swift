@@ -177,7 +177,7 @@ struct EmptyChat: View {
     static func subtitle(_ model: ChatViewModel) -> String {
         model.webEnabled
             ? "\(model.model.shortName) answers on this Mac. Web search is on for this chat."
-            : "\(model.model.shortName) answers on this Mac. Nothing you type leaves it."
+            : "\(model.model.shortName) answers on this Mac. Web search is off."
     }
 
     var body: some View {

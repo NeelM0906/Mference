@@ -221,6 +221,11 @@ private struct ScheduleBoard: View {
                             Capsule().fill(MFColor.accent).frame(width: 3, height: 20)
                             Text(event.title).font(MFFont.bodySmallEmphasis).lineLimit(1)
                             Spacer(minLength: 0)
+                            if !event.isAllDay, event.end > event.start {
+                                Text(Duration.seconds(event.end.timeIntervalSince(event.start))
+                                    .formatted(.units(allowed: [.hours, .minutes], width: .narrow)))
+                                    .font(MFFont.caption).foregroundStyle(MFColor.secondary).fixedSize()
+                            }
                         }
                         .padding(.vertical, MFSpacing.m)
                         .contentShape(Rectangle())

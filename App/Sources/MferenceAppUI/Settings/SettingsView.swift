@@ -2,10 +2,8 @@ import MferenceAppCore
 import MferenceDesign
 import SwiftUI
 
-/// Settings (`08-settings.png`): Models, Memory, Privacy, Connections on one
-/// scrolling page with a section sidebar that follows the scroll; the model
-/// library (`08b`) opens from Models. Later rows (errands,
-/// payments, other mail providers, iPhone) are shown as "Later".
+/// Each destination owns its scroll position. Direct links and sidebar clicks
+/// select the same pane, even when the last section is shorter than the window.
 public struct SettingsView: View {
     public enum Pane: String, CaseIterable, Identifiable, Hashable, Comparable, Sendable {
         case models, chat, tools, usage, find, memory, privacy, connections, speech, shortcuts, updates, iPhone
@@ -45,13 +43,12 @@ public struct SettingsView: View {
     let tools: (any ToolSettingsPage)?
 
     @State var showsLibrary: Bool
-    @State private var position: ScrollPosition
+    @State private var currentPane: Pane
     @State private var detailsID: String?
     @State private var pendingDownload: ModelEntry?
     @State private var editing: MemoryEditTarget?
     @State private var pendingDelete: MemoryEntry?
     @State private var showsAllMemories = false
-    @Environment(\.mfRendersStatically) private var rendersStatically
     /// Settings › Speech's model (team N3); nil shows the pane's "not available" state.
     @Environment(VoiceModels.self) private var voice: VoiceModels?
     /// The pane Settings opened at: a static render (snapshot) starts there.
@@ -72,29 +69,25 @@ public struct SettingsView: View {
         self.tools = tools
         // A pane that is not shown opens Settings at the top instead.
         let start: Pane = Self.hiddenPanes(toolsWired: tools != nil).contains(pane) ? .models : pane
-        _position = State(initialValue: ScrollPosition(id: start, anchor: .top))
+        _currentPane = State(initialValue: start)
         initialPane = start
         _showsLibrary = State(initialValue: showsLibrary)
     }
 
-    /// The section at the top of the page (the sidebar's selection).
-    /// The section the person clicked; it stays selected until they scroll
-    /// (a short last section such as iPhone may never reach the top).
-    @State private var clickedPane: Pane?
-
-    /// The sidebar's selection: the clicked section, else the one at the top.
-    private var currentPane: Pane { clickedPane ?? position.viewID(type: Pane.self) ?? .models }
+    private func select(_ pane: Pane, library: Bool = false) {
+        currentPane = pane
+        showsLibrary = library
+        shell?.selectSettingsPane(pane, showingLibrary: library)
+    }
 
     private var offline: Bool { !Self.downloadsAllowed(settings) }
 
     public var body: some View {
         HStack(spacing: 0) {
-            sidebar
-            Rectangle().fill(MFColor.hairline).frame(width: MFLayout.hairline)
             if showsLibrary, let library {
                 VStack(alignment: .leading, spacing: 0) {
                     Button {
-                        showsLibrary = false
+                        select(.models)
                     } label: {
                         Label("Settings", systemImage: "chevron.left")
                     }
@@ -105,6 +98,8 @@ public struct SettingsView: View {
                     ModelLibraryView(library: library, downloadsAllowed: !offline)
                 }
             } else {
+                sidebar
+                Rectangle().fill(MFColor.hairline).frame(width: MFLayout.hairline)
                 page
             }
         }
@@ -199,9 +194,7 @@ public struct SettingsView: View {
         VStack(alignment: .leading, spacing: MFSpacing.xxs) {
             ForEach(visiblePanes) { item in
                 Button {
-                    showsLibrary = false
-                    clickedPane = item
-                    withAnimation { position.scrollTo(id: item, anchor: .top) }
+                    select(item)
                 } label: {
                     Text(item.title)
                         .font(item == currentPane ? MFFont.bodySmallEmphasis : MFFont.bodySmall)
@@ -239,46 +232,30 @@ public struct SettingsView: View {
 
     // MARK: Page
 
-    private var sections: some View {
-        VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
-            // A static render cannot scroll, so it starts at the pane Settings
-            // opened at, as the scroll view would show it.
-            let first = rendersStatically ? initialPane : .models
-            if first <= .models { modelsSection.id(Pane.models) }
-            if first <= .chat {
-                section("Chat", ChatSettingsSection.subtitle) { ChatSettingsSection() }.id(Pane.chat)
-            }
-            if tools != nil, first <= .tools {
-                section("Tools", ToolsSettingsSection.subtitle) { ToolsSettingsSection(tools: tools) }.id(Pane.tools)
-            }
-            if first <= .usage { UsageSettingsSection(usage: usage).id(Pane.usage) }
-            if first <= .find { FindSettingsSection(find: find).id(Pane.find) }
-            if first <= .memory { memorySection.id(Pane.memory) }
-            if first <= .privacy { privacySection.id(Pane.privacy) }
-            if first <= .connections { connectionsSection.id(Pane.connections) }
-            if first <= .speech { speechSection.id(Pane.speech) }
-            if first <= .shortcuts { shortcutsSection.id(Pane.shortcuts) }
-            if first <= .updates { updatesSection.id(Pane.updates) }
-            iPhoneSection.id(Pane.iPhone)
-        }
-        .scrollTargetLayout()
-        .padding(.horizontal, SettingsMetrics.pagePadding.width)
-        .padding(.vertical, SettingsMetrics.pagePadding.height)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder
     private var page: some View {
-        if rendersStatically {
-            MFScroll { sections }
-        } else {
-            ScrollView { sections }
-                .scrollPosition($position)
-                .onScrollPhaseChange { _, phase in
-                    // The person scrolls: follow the scroll again.
-                    if phase == .interacting { clickedPane = nil }
+        MFScroll {
+            VStack(alignment: .leading, spacing: MFSpacing.l) {
+                switch currentPane {
+                case .models: modelsSection
+                case .chat: section("Chat", ChatSettingsSection.subtitle) { ChatSettingsSection() }
+                case .tools: section("Tools", ToolsSettingsSection.subtitle) { ToolsSettingsSection(tools: tools) }
+                case .usage: UsageSettingsSection(usage: usage)
+                case .find: FindSettingsSection(find: find)
+                case .memory: memorySection
+                case .privacy: privacySection
+                case .connections: connectionsSection
+                case .speech: speechSection
+                case .shortcuts: shortcutsSection
+                case .updates: updatesSection
+                case .iPhone: iPhoneSection
                 }
+            }
+            .frame(maxWidth: MFLayout.contentMaxWidth, alignment: .leading)
+            .padding(.horizontal, SettingsMetrics.pagePadding.width)
+            .padding(.vertical, SettingsMetrics.pagePadding.height)
+            .frame(maxWidth: .infinity)
         }
+        .id(currentPane)
     }
 
     func section<Content: View>(_ title: String, _ subtitle: String,
@@ -286,7 +263,7 @@ public struct SettingsView: View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
             VStack(alignment: .leading, spacing: MFSpacing.xs) {
                 Text(title)
-                    .font(MFFont.sectionTitle)
+                    .font(MFFont.largeTitle)
                     .foregroundStyle(MFColor.ink)
                     .accessibilityAddTraits(.isHeader)
                 Text(subtitle)
@@ -304,27 +281,21 @@ public struct SettingsView: View {
         section("Models", modelsSubtitle) {
             MFCard {
                 if let library {
+                    let installed = library.entries.filter(\.state.isInstalled)
+                    let preferred = installed.first { $0.id == library.defaultModelID }
+                    MFListRow(preferred == nil ? "Choose a model" : "Models on this Mac",
+                              subtitle: "\(installed.count) installed · Unload after \(ModelLibraryView.idleText(library.idleUnloadMinutes)) of inactivity") {
+                        Button("Model library") { select(.models, library: true) }
+                            .buttonStyle(.mfPrimary)
+                    }
                     ForEach(library.entries.filter {
-                        $0.id == AppModel.quick.modelID || ($0.id == AppModel.deep.modelID && ($0.state.isInstalled || $0.isOffered(on: library.machine)))
+                        $0.id == library.defaultModelID && $0.state.isInstalled ||
+                        $0.state.transfer != nil || (!$0.state.isInstalled && $0.isRecommended && $0.isOffered(on: library.machine))
                     }) { entry in
                         modelRow(entry, isDefault: entry.id == library.defaultModelID)
                     }
-                    MFListRow("All models", subtitle: "\(library.entries.filter(\.state.isInstalled).count) on this Mac. Default model, unload when idle (\(ModelLibraryView.idleText(library.idleUnloadMinutes))), details.") {
-                        Button("Open model library") { showsLibrary = true }
-                            .buttonStyle(.mfSecondary)
-                    }
                 } else {
                     MFListRow("Models", subtitle: "Not available in this build yet.")
-                }
-                MFListRow("Choose the model for me",
-                          subtitle: "Coming later. For now you choose the model for each chat yourself.") {
-                    MFBadge(.later)
-                    // The normal off look: the Later chip carries the state, and a
-                    // constant binding keeps it off (L3).
-                    Toggle("Choose the model for me", isOn: .constant(false))
-                        .toggleStyle(.mf)
-                        .allowsHitTesting(false)
-                        .accessibilityValue("Off, coming later")
                 }
                 MFListRow("Speech · Fluid Speech Pro",
                           subtitle: "Dictation, meetings and audio files, transcribed on this Mac. Set up in Speech.") {
@@ -339,7 +310,6 @@ public struct SettingsView: View {
                     MFBadge(.custom("Built in", .neutral))
                 }
                 MFListRow("Apple Intelligence model", subtitle: Self.appleModelSubtitle) {
-                    MFBadge(.custom("Chats and small jobs", .success))
                     settingToggle("Apple Intelligence model", .useAppleModel)
                 }
             }
@@ -392,7 +362,7 @@ public struct SettingsView: View {
                 ModelStatusBadge(state: entry.state)
                 Button("Download…") { pendingDownload = entry }
                     .buttonStyle(.mfSecondary)
-                    .disabled(offline)
+                    .disabled(offline || !(library?.machine.hasRoom(for: entry.sizeBytes) ?? false))
                     .help(offline ? "Offline mode is on." : "Download \(entry.title)")
                     .accessibilityLabel("Download \(entry.title)")
             case .loaded, .ready, .loading, .loadFailed:
@@ -440,7 +410,7 @@ public struct SettingsView: View {
                         MFListRow("Memory unavailable", subtitle: error)
                     }
                     ForEach(shown) { entry in
-                        MFListRow(entry.text, subtitle: entry.source) {
+                        MFListRow(entry.text, subtitle: entry.source + (entry.isEnabled ? " · In use" : " · Paused")) {
                             Toggle("Use “\(entry.text)” in chats", isOn: Binding(
                                 get: { entry.isEnabled }, set: { memory.setEnabled(entry.id, $0) }))
                                 .toggleStyle(.mf)
@@ -461,8 +431,8 @@ public struct SettingsView: View {
                             Button(showsAllMemories ? "Show fewer" : "Show all") { showsAllMemories.toggle() }
                                 .buttonStyle(.mfSecondary)
                         }
-                        Button("Add") { editing = .new }
-                            .buttonStyle(.mfSecondary)
+                        Button("Add memory") { editing = .new }
+                            .buttonStyle(.mfPrimary)
                             .accessibilityLabel("Add a memory")
                     }
                     .padding(.horizontal, MFSpacing.l)
@@ -477,12 +447,12 @@ public struct SettingsView: View {
     // MARK: Privacy
 
     private var privacySection: some View {
-        section("Privacy", "No account and no usage reporting. Runs on this Mac. Nothing leaves it except web searches and update checks you turn on, and model downloads.") {
+        section("Privacy", "Models run on this Mac. Web requests, downloads and update checks use the network. Connected apps can sync separately.") {
             MFCard {
                 MFListRow("Web search through SearXNG",
                           subtitle: offline
                             ? "Off while offline mode is on."
-                            : "Off until you turn it on. Only your search queries leave this Mac. Runs as a bundled SearXNG on this Mac.") {
+                            : "When enabled in a chat, search queries can include words from your messages. SearXNG contacts search engines and Mference can open result pages.") {
                     settingToggle("Web search through SearXNG", .webSearchEnabled)
                 }
                 MFListRow("Offline mode",
@@ -493,13 +463,10 @@ public struct SettingsView: View {
                           subtitle: "Removed before a message is shown.") {
                     settingToggle("Block remote images and trackers in mail", .blockRemoteMailContent)
                 }
-                MFListRow("Ask before any purchase, booking, send or delete",
-                          subtitle: "Always on. Errands arrive in a later version and will stop at an approval card.") {
-                    MFBadge(.custom("Always", .neutral))
-                }
-                MFListRow("Payments",
-                          subtitle: "You pay at checkout yourself. Arrives with Errands in a later version.") {
-                    MFBadge(.later)
+                MFListRow("Sending and deleting", subtitle: "Assistant tools ask for approval before sending or deleting.") {
+                    Button("Review tools") { select(.tools) }
+                        .buttonStyle(.mfSecondary)
+                        .disabled(tools == nil)
                 }
             }
         }
@@ -508,7 +475,7 @@ public struct SettingsView: View {
     // MARK: Connections
 
     private var connectionsSection: some View {
-        section("Connections", "Mail and calendar come from the Apple apps on this Mac. Nothing is synced to a server.") {
+        section("Connections", "Mference reads data from Apple apps on this Mac. Your accounts can still sync with their providers.") {
             MFCard {
                 connectionRow(.appleMail, title: "Apple Mail · every account in Mail on this Mac",
                               subtitle: "Read from Mail's local store (asks for Full Disk Access the first time); replies send through Mail when you click Send.")
@@ -614,7 +581,12 @@ public struct SettingsView: View {
                         MFKeycap("⌘\(String(ShellModel.shortcut(for: section).character))")
                     }
                 }
-                MFListRow("Search") { MFKeycap("⌘K") }
+                MFListRow("Search sections, settings and notes") { MFKeycap("⌘K") }
+                MFListRow("Calendar views", subtitle: "Day, week, month and year") { MFKeycap("⌥⌘1–4") }
+                MFListRow("Toggle sidebar") { MFKeycap("⌃⌘S") }
+                MFListRow("Hide or show workspace") { MFKeycap("⇧⌘.") }
+                MFListRow("New chat in Chat") { MFKeycap("⌘N") }
+                MFListRow("New private chat") { MFKeycap("⇧⌘N") }
             }
         }
     }
@@ -699,9 +671,9 @@ public struct SettingsView: View {
     }
 
     private var iPhoneSection: some View {
-        section("iPhone", "Mference on iPhone runs Quick itself and hands off to this Mac on the same Wi-Fi.") {
+        section("iPhone", "Pairing with this Mac is planned for a future release.") {
             MFCard {
-                MFListRow("Pair an iPhone", subtitle: "Arrives with the iPhone app in a later version.") {
+                MFListRow("Pair an iPhone", subtitle: "Pairing is unavailable in this build.") {
                     MFBadge(.later)
                 }
             }
@@ -750,7 +722,6 @@ enum SettingsMetrics {
     static let sidebarRowPadding: CGFloat = 7
     static let pagePadding = CGSize(width: 30, height: 22)
     static let backButtonInset: CGFloat = 18
-    static let sectionSpacing: CGFloat = 26
     static let memoryPreview = 3
     static let editorSize = CGSize(width: 440, height: 120)
 }

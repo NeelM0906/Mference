@@ -6,6 +6,18 @@ import SwiftUI
 import Testing
 
 @Suite struct ModelLibraryViewTests {
+    @Test func catalogKeepsInstalledModelsAndRecoveryWithoutOfferingIncompatibleDownloads() throws {
+        let library = FixtureModelLibrary(memoryGB: 16, quick: .ready, deep: .notInstalled)
+        var deep = try #require(library.entries.first { $0.id == AppModel.deep.modelID })
+        #expect(ModelLibraryView.catalog([deep], on: library.machine).isEmpty)
+        deep.unusableReason = "Move the model back."
+        #expect(ModelLibraryView.catalog([deep], on: library.machine) == [deep])
+        deep.unusableReason = nil
+        deep.state = .ready
+        #expect(ModelLibraryView.catalog([deep], on: library.machine) == [deep])
+        #expect(library.downloads.isEmpty)
+    }
+
     @Test func machineLineAndTransferText() {
         let machine = MachineSummary(chipName: "Apple M1 Max", physicalMemoryBytes: 32 * 1_073_741_824,
                                      freeDiskBytes: 582_000_000_000)

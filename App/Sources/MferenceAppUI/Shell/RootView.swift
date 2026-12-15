@@ -87,6 +87,9 @@ public struct RootView: View {
             .onPreferenceChange(ShellToolbarKey.self) { items in
                 Task { @MainActor in toolbarItems = items }
             }
+            .onChange(of: model.isSearchPresented) { _, requested in
+                if concealed && requested { model.isSearchPresented = false }
+            }
             .disabled(concealed)
             .accessibilityHidden(concealed)
             .overlay {

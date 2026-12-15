@@ -129,10 +129,9 @@ import Testing
         #expect(OnboardingPicture.description(.welcome).contains("Find, Notes"))
         #expect(!OnboardingSidebar.promise.localizedCaseInsensitiveContains("scanning"))
         #expect(OnboardingView.finishTitle == "Start chatting")
-        // Review R1-4: Web sends searches away, so the promise says so.
-        #expect(OnboardingView.welcomeText.contains("unless you turn on Web"))
-        // Review R2-7: models download, so the promise covers what you type and record.
-        #expect(OnboardingView.welcomeText.contains("Nothing you type or record"))
+        #expect(OnboardingView.welcomeText.contains("recordings on this Mac"))
+        #expect(OnboardingView.welcomeText.contains("Web sends search queries online"))
+        #expect(OnboardingView.welcomeText.contains("accounts can still sync"))
         #expect(!OnboardingView.welcomeBadge.localizedCaseInsensitiveContains("everything"))
         // Five tiles fit inside the picture's screen.
         let tiles = CGFloat(OnboardingPictureMetrics.tiles.count)

@@ -5,6 +5,19 @@ import SwiftUI
 import Testing
 
 @Suite struct SettingsViewTests {
+    @Test func paneSelectionMatchesTheWorkspaceWithoutReopeningSettings() {
+        let shell = ShellModel(selection: .mail, defaults: nil)
+        shell.openSettings(.memory)
+        let route = shell.settingsRoute
+        shell.selectSettingsPane(.models, showingLibrary: true)
+        #expect(shell.settingsPane == .models && shell.settingsShowsLibrary)
+        shell.selectSettingsPane(.privacy, showingLibrary: false)
+        #expect(shell.settingsPane == .privacy && !shell.settingsShowsLibrary)
+        #expect(shell.settingsRoute == route)
+        shell.toggleSettings()
+        #expect(shell.selection == .mail)
+    }
+
     /// Each switch reads and writes its own setting. (The shipped defaults
     /// belong to U2's AppSettings and are tested there.)
     @Test func switchesReadAndWriteTheirSetting() {

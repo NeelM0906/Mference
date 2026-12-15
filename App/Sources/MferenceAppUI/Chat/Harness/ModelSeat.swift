@@ -85,7 +85,13 @@ enum SeatMenuRoom {
     static let paneChrome: CGFloat = 120
     static let minimumList: CGFloat = 4 * HarnessMetrics.seatModelRowHeight
     /// The chat detail's coordinate space, where the composer measures it.
-    static let space = "chat-detail"
+    nonisolated static let space = "chat-detail"
+
+    /// Align below Today’s composer, moving only the menu up if a tall draft leaves little room.
+    nonisolated static func topGuide(homeRoom: CGFloat?, composer: CGFloat, menu: CGFloat) -> CGFloat {
+        guard let homeRoom else { return menu + MFSpacing.s }
+        return -min(composer, homeRoom - menu)
+    }
 
     static func listMaxHeight(spaceAbove: CGFloat?) -> CGFloat {
         guard let spaceAbove else { return HarnessMetrics.seatMenuMaxHeight }
@@ -245,28 +251,33 @@ struct ModelSeatMenu: View {
             .padding(.horizontal, MFSpacing.snug)
             .padding(.top, MFSpacing.xs)
             .padding(.bottom, MFSpacing.snug)
-            HarnessScroll {
-                VStack(alignment: .leading, spacing: 0) {
-                    let rows = modelRows
-                    ForEach(sections) { section in
-                        Text(section.title.uppercased())
-                            .font(MFFont.sectionHeader)
-                            .tracking(MFFont.sectionHeaderTracking)
-                            .foregroundStyle(MFColor.tertiary)
-                            .padding(.horizontal, MFSpacing.compact)
-                            .padding(.top, MFSpacing.s)
-                            .padding(.bottom, MFSpacing.xxs)
-                            .accessibilityAddTraits(.isHeader)
-                        ForEach(section.models) { item in
-                            modelRow(item, index: rows.firstIndex(of: item) ?? 0)
+            ScrollViewReader { scroll in
+                HarnessScroll {
+                    VStack(alignment: .leading, spacing: 0) {
+                        let rows = modelRows
+                        ForEach(sections) { section in
+                            Text(section.title.uppercased())
+                                .font(MFFont.sectionHeader)
+                                .tracking(MFFont.sectionHeaderTracking)
+                                .foregroundStyle(MFColor.tertiary)
+                                .padding(.horizontal, MFSpacing.compact)
+                                .padding(.top, MFSpacing.s)
+                                .padding(.bottom, MFSpacing.xxs)
+                                .accessibilityAddTraits(.isHeader)
+                            ForEach(section.models) { item in
+                                modelRow(item, index: rows.firstIndex(of: item) ?? 0).id(item)
+                            }
+                        }
+                        if rows.isEmpty {
+                            Text("No model matches “\(query)”.")
+                                .font(MFFont.caption)
+                                .foregroundStyle(MFColor.tertiary)
+                                .padding(MFSpacing.compact)
                         }
                     }
-                    if rows.isEmpty {
-                        Text("No model matches “\(query)”.")
-                            .font(MFFont.caption)
-                            .foregroundStyle(MFColor.tertiary)
-                            .padding(MFSpacing.compact)
-                    }
+                }
+                .onChange(of: navigation.highlight, initial: true) { _, index in
+                    if modelRows.indices.contains(index) { scroll.scrollTo(modelRows[index]) }
                 }
             }
             .frame(maxHeight: listMaxHeight)

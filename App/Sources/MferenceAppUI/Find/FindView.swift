@@ -81,6 +81,13 @@ struct FindSearchScreen: View {
                     .onKeyPress(.upArrow) { model.moveSelection(by: -1); return .handled }
                     .accessibilityLabel("Search files")
                 if model.isSearching { ProgressView().controlSize(.small) }
+                if !model.query.isEmpty {
+                    Button("Clear search", systemImage: "xmark.circle.fill") {
+                        model.query = ""
+                        focused = true
+                    }
+                    .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(MFColor.secondary)
+                }
                 Text(model.summary).font(MFFont.caption).foregroundStyle(MFColor.tertiary)
             }
             .padding(.horizontal, MFSpacing.comfortable)
@@ -99,7 +106,9 @@ struct FindSearchScreen: View {
     private var askBar: some View {
         HStack(spacing: MFSpacing.compact) {
             Image(systemName: "bubble.left").foregroundStyle(MFColor.accent).accessibilityHidden(true)
-            Text("**Ask across these \(model.results.strong.count) files.** Chat answers from them, with sources.")
+            Text(model.results.strong.count == 1
+                 ? "Ask about this match in Chat."
+                 : "Ask about these \(model.results.strong.count) matches in Chat.")
                 .font(MFFont.callout)
                 .foregroundStyle(MFColor.ink)
             Spacer(minLength: MFSpacing.s)
@@ -116,11 +125,15 @@ struct FindSearchScreen: View {
     private var results: some View {
         if model.query.trimmingCharacters(in: .whitespaces).isEmpty {
             FindEmptyHint(status: find.status)
-        } else if model.results.strong.isEmpty && !model.isSearching {
+        } else if model.visible.isEmpty && !model.isSearching {
             FindNothingFound(model: model)
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: MFSpacing.xxs) {
+                    if model.showsWeak, !model.results.weak.isEmpty {
+                        Button("Hide weaker matches") { model.showsWeak = false }
+                            .buttonStyle(.mfQuiet)
+                    }
                     ForEach(model.visible) { result in
                         FindResultRow(result: result, isSelected: result.url == model.selected?.url)
                             .onTapGesture { model.selection = result.url }
@@ -238,6 +251,9 @@ struct FindNothingFound: View {
             Text("Find shows only results it is confident about, so you are not handed ten guesses.")
                 .font(MFFont.callout).foregroundStyle(MFColor.secondary)
             HStack(spacing: MFSpacing.s) {
+                if model.folder != nil {
+                    Button("All folders") { model.folder = nil }.buttonStyle(.mfSecondary)
+                }
                 if model.kind != .all {
                     Button("Search all kinds") { model.kind = .all }.buttonStyle(.mfSecondary)
                 }

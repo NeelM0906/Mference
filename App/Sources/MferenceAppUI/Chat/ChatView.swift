@@ -79,81 +79,74 @@ struct ChatDetail: View {
 
     let presentation: ChatPresentation
 
+    @State private var detailHeight = MFLayout.defaultWindow.height
+
     var body: some View {
+        let home = ChatEmptyLayout.isCentered(model)
         VStack(spacing: 0) {
-            VStack(spacing: 0) {
-                if !centered {
-                    titleBar
-                    Divider()
-                    MessageList(model: model, stepsExpanded: presentation.stepsExpanded, harness: harness)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .environment(\.openToolTarget,
-                                     actions.openToolTarget.map(OpenToolTargetAction.init(handler:)))
+            if home {
+                HStack(alignment: .top) {
+                    ChatGreetingView(model: model)
+                    Spacer()
+                    privateToggle
+                        .padding(MFSpacing.xs)
+                        .background(MFColor.surface.opacity(0.94), in: Capsule())
                 }
-            }
-            .overlay {
-                if menu != nil {
-                    // Clicking anywhere outside the seat menu closes it.
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture { menu = nil }
-                        .accessibilityHidden(true)
-                }
-            }
-            if centered {
-                if menu != nil {
-                    Spacer(minLength: 0)
-                } else {
-                    HStack(alignment: .top) {
-                        ChatGreetingView(model: model)
-                        Spacer()
-                        privateToggle
-                            .padding(MFSpacing.xs)
-                            .background(MFColor.surface.opacity(0.92), in: Capsule())
-                    }
-                    .frame(maxWidth: MFLayout.contentMaxWidth)
-                    .padding(.horizontal, MFSpacing.xxl)
-                    .padding(.top, MFSpacing.xxl)
-                    .padding(.bottom, MFSpacing.xl)
-                }
+                .frame(maxWidth: MFLayout.contentMaxWidth)
+                .padding(.horizontal, MFSpacing.xxl)
+                .padding(.top, MFSpacing.xxl)
+                .padding(.bottom, MFSpacing.xl)
+            } else {
+                titleBar
+                Divider()
+                MessageList(model: model, stepsExpanded: presentation.stepsExpanded, harness: harness)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.openToolTarget, actions.openToolTarget.map(OpenToolTargetAction.init(handler:)))
             }
             VStack(alignment: .leading, spacing: MFSpacing.m) {
-                if model.historyTrimmed {
-                    LongChatNotice(model: model)
-                }
+                if model.historyTrimmed { LongChatNotice(model: model) }
                 if let note = model.modelNote {
                     ModelNoteNotice(note: note, openModelLibrary: actions.openModelLibrary)
                 }
-                if let load = model.visibleLoad {
-                    ModelLoadCard(model: model, load: load)
-                }
-                Composer(model: model, harness: harness, menu: $menu, actions: actions)
+                if let load = model.visibleLoad { ModelLoadCard(model: model, load: load) }
+                Composer(model: model, harness: harness, menu: $menu, actions: actions,
+                         homeHeight: home ? detailHeight : nil)
             }
-            .frame(maxWidth: centered ? MFLayout.contentMaxWidth : ChatMetrics.columnWidth)
-            .padding(.horizontal, centered ? MFSpacing.xxl : MFSpacing.xl)
+            .frame(maxWidth: home ? MFLayout.contentMaxWidth : ChatMetrics.columnWidth)
+            .padding(.horizontal, home ? MFSpacing.xxl : MFSpacing.xl)
             .padding(.bottom, MFSpacing.l)
-            .zIndex(1)
-            if centered && menu == nil {
+            .zIndex(2)
+            if home {
+                if let error = model.errorMessage {
+                    HStack {
+                        ErrorLine(message: error, retry: model.canRetryAfterError ? { model.regenerate() } : nil)
+                        Spacer()
+                        Button("Dismiss", systemImage: "xmark") { model.errorMessage = nil }
+                            .labelStyle(.iconOnly).buttonStyle(.plain)
+                    }
+                    .frame(maxWidth: MFLayout.contentMaxWidth)
+                    .padding(.horizontal, MFSpacing.xxl)
+                }
                 TodayBoard()
             }
+            Color.clear.frame(height: 0)
+                .overlay(alignment: .bottom) {
+                    if menu != nil {
+                        Color.clear.frame(height: detailHeight)
+                            .contentShape(Rectangle())
+                            .onTapGesture { menu = nil }
+                            .accessibilityHidden(true)
+                    }
+                }
+                .zIndex(1)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(alignment: .top) {
-            if centered { Landscape().frame(height: 336) }
-        }
-        // Behind everything: a click outside an open seat menu closes it,
-        // around the centered greeting and composer too.
-        .background {
-            if menu != nil {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture { menu = nil }
-                    .accessibilityHidden(true)
-            }
+            if home { Landscape().frame(height: 336) }
         }
         .coordinateSpace(.named(SeatMenuRoom.space))
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailHeight = $0 }
     }
-
-    private var centered: Bool { ChatEmptyLayout.parts(model).contains(.greeting) }
 
     private var titleBar: some View {
         HStack(spacing: MFSpacing.s) {
@@ -175,7 +168,7 @@ struct ChatDetail: View {
             model.setPrivate(!model.isPrivate)
         } label: {
             ChatChip(systemImage: model.isPrivate ? "lock" : "lock.open",
-                     title: model.isPrivate ? "Private" : "Not private",
+                     title: model.isPrivate ? "Private chat" : "Regular chat",
                      foreground: model.isPrivate ? MFColor.secondary : MFColor.tertiary)
                 .contentShape(Capsule())
         }

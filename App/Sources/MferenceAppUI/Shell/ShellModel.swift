@@ -80,8 +80,7 @@ public final class ShellModel {
         defaults?.set(appearance.rawValue, forKey: Self.appearanceKey)
     }
 
-    /// Where Settings opens: the section to scroll to, and whether the model
-    /// library shows. Reset to Models whenever Settings opens another way.
+    /// The selected Settings pane and library state. The gear opens Models.
     public private(set) var settingsPane: SettingsView.Pane = .models
     public private(set) var settingsShowsLibrary = false
     private(set) var settingsRoute = 0
@@ -90,9 +89,14 @@ public final class ShellModel {
     /// library (the picker's "Manage models").
     public func openSettings(_ pane: SettingsView.Pane, showingLibrary: Bool = false) {
         settingsRoute += 1
+        selectSettingsPane(pane, showingLibrary: showingLibrary)
+        show(.settings)
+    }
+
+    /// Mirror local navigation in the workspace rail without recreating the Settings view.
+    func selectSettingsPane(_ pane: SettingsView.Pane, showingLibrary: Bool) {
         settingsPane = pane
         settingsShowsLibrary = showingLibrary
-        show(.settings)
     }
 
     /// The section to return to when Settings closes.

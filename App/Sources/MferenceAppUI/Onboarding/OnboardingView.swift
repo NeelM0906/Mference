@@ -158,13 +158,13 @@ public struct OnboardingView: View {
     }
 
     static let welcomeBadge = "Runs on this Mac"
-    static let welcomeText = "Mference answers, searches what's on your Mac and summarises what you record. Nothing you type or record leaves this Mac unless you turn on Web."
+    static let welcomeText = "Mference answers questions, searches files and summarises recordings on this Mac. Turning on Web sends search queries online. Connected accounts can still sync."
 
     private var welcome: some View {
         VStack(alignment: .leading, spacing: MFSpacing.l) {
             VStack(alignment: .leading, spacing: MFSpacing.s) {
                 MFBadge(.custom(Self.welcomeBadge, .success))
-                pageTitle("Your assistant, your files, your recordings")
+                pageTitle("Welcome to Mference")
                 pageText(Self.welcomeText)
             }
             Grid(horizontalSpacing: MFSpacing.m, verticalSpacing: MFSpacing.m) {
@@ -207,9 +207,7 @@ public struct OnboardingView: View {
                     deepOffer(deep)
                 }
             }
-            Text(library.machine.canOfferDeep
-                 ? "Macs with 16 GB or less get Quick only. You can add or remove models any time in Settings."
-                 : "This Mac has \(ModelFormat.memory(library.machine.physicalMemoryBytes)) of memory, so Mference uses Quick. You can add or remove models any time in Settings.")
+            Text("Explore all compatible models in the model library after setup.")
                 .font(MFFont.preview)
                 .foregroundStyle(MFColor.secondary)
         }
@@ -359,7 +357,7 @@ public struct OnboardingView: View {
     private var mail: some View {
         VStack(alignment: .leading, spacing: MFSpacing.l) {
             pageTitle("Connect mail (optional)")
-            pageText("Mference can read Apple Mail on this Mac, sort it and draft replies that send only when you click Send. Mail never leaves this Mac.")
+            pageText("Mference can read Apple Mail on this Mac, sort it and draft replies that send only when you click Send. Your Mail accounts can still sync.")
             MFCard {
                 MFListRow("Apple Mail · every account in Mail on this Mac",
                           subtitle: "Connect it from the Mail tab or Settings > Connections when you want it.")
@@ -415,8 +413,15 @@ public struct OnboardingView: View {
         VStack(spacing: 0) {
             Rectangle().fill(MFColor.hairline).frame(height: MFLayout.hairline)
             HStack(spacing: MFSpacing.m) {
-                downloadStatus
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if step == .welcome, let quick, quick.state == .notInstalled, let bytes = quick.sizeBytes {
+                    Text(library.machine.hasRoom(for: bytes)
+                         ? "Continue to download Quick (\(ModelFormat.bytes(bytes)))."
+                         : "Quick needs \(ModelFormat.bytes(bytes)) plus free space for installation.")
+                        .font(MFFont.callout).foregroundStyle(MFColor.secondary)
+                } else {
+                    downloadStatus
+                }
+                Spacer(minLength: MFSpacing.m)
                 if step != .welcome {
                     Button("Back") { move(by: -1) }
                         .buttonStyle(MFButtonStyle(.secondary, size: .large))

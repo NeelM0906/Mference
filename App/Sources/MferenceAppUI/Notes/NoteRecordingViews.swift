@@ -12,6 +12,7 @@ import SwiftUI
 /// and MeetingSummaries.
 struct NoteRecordingHeader: View {
     @State private var reviewing = false
+    @Environment(ShellModel.self) private var shell: ShellModel?
     @Environment(ChatViewModel.self) private var chat: ChatViewModel?
     let model: NotesModel
     let note: Note
@@ -34,7 +35,13 @@ struct NoteRecordingHeader: View {
                 }
                 kindRow
                 if chat != nil, note.deletedAt == nil, !transcript.segments.isEmpty {
-                    Button("Change recap", systemImage: "slider.horizontal.3") { reviewing = true }
+                    HStack {
+                        Button("Review recap in Chat", systemImage: "slider.horizontal.3") { reviewing = true }
+                        Spacer()
+                        if let shell {
+                            Button("Meetings", systemImage: "arrow.up.right") { shell.show(.meetings) }
+                        }
+                    }
                         .buttonStyle(.plain)
                         .font(MFFont.calloutEmphasis)
                         .foregroundStyle(MFColor.accent)

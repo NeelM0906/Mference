@@ -7,6 +7,22 @@ import Testing
 /// The Find preview opens at the match and steps through the others
 /// (review #1, canvas board 6 "Find preview on the match").
 @Suite struct FindPreviewTests {
+    @Test func weakOnlySearchCanRevealAndPreviewItsMatches() {
+        let model = FindViewModel(find: .preview())
+        var weak = Self.result("/r/lease.txt")
+        weak.isWeak = true
+        model.apply(FindResults(query: "lease", results: [weak], wordsOnly: false, seconds: 0.01))
+        #expect(model.visible.isEmpty)
+        #expect(model.selected == nil)
+        model.showsWeak = true
+        #expect(model.visible == [weak])
+        #expect(model.selected == weak)
+        #expect(model.summary.contains("1 file"))
+        model.selection = weak.url
+        model.showsWeak = false
+        #expect(model.selected == nil)
+    }
+
     static let passage = "6. REMOTE WORK\nWork from home two days a week. "
         + "PAID TIME OFF. Years 1-2: 15 days per year. Years 3-5: 20 days per year."
 

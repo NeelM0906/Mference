@@ -35,7 +35,7 @@ public final class FindViewModel {
     }
 
     public var selected: FindResult? {
-        results.results.first { $0.url == selection } ?? results.strong.first
+        visible.first { $0.url == selection } ?? visible.first
     }
 
     /// Results shown: strong ones, plus the weak ones when unfolded.
@@ -53,6 +53,7 @@ public final class FindViewModel {
     }
 
     private func queryChanged() {
+        showsWeak = false
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         wordsTask?.cancel()
         meaningTask?.cancel()
@@ -83,6 +84,7 @@ public final class FindViewModel {
 
     /// Runs the full search at once (a filter changed, or Return).
     public func searchNow() {
+        showsWeak = false
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         wordsTask?.cancel()
@@ -97,10 +99,10 @@ public final class FindViewModel {
         }
     }
 
-    private func apply(_ results: FindResults) {
+    func apply(_ results: FindResults) {
         self.results = results
-        if let selection, results.results.contains(where: { $0.url == selection }) { return }
-        selection = results.strong.first?.url
+        if let selection, visible.contains(where: { $0.url == selection }) { return }
+        selection = visible.first?.url
     }
 
     /// Moves the selection up or down the visible list.
@@ -115,7 +117,7 @@ public final class FindViewModel {
     /// "48,212 files · 40 ms", or what is still being learned.
     public var summary: String {
         guard !results.query.isEmpty else { return "" }
-        let count = results.strong.count
+        let count = visible.count
         let files = count == 1 ? "1 file" : "\(count) files"
         let time = "\(max(1, Int((results.seconds * 1000).rounded()))) ms"
         return results.wordsOnly ? "\(files) · word matches · \(time)" : "\(files) · \(time)"

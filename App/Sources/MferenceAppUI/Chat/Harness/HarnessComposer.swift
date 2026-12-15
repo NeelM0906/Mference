@@ -105,6 +105,8 @@ struct HarnessComposer: View {
     var onManageModels: () -> Void = {}
     var onToolSettings: (() -> Void)? = {}
     @Binding var menu: ComposerMenu?
+    /// On Today the menu opens over the board. In a conversation it opens above the card.
+    var homeHeight: CGFloat? = nil
     @AppStorage(MetricsRowStyle.storageKey) private var metricsStyle: MetricsRowStyle = MetricsRowStyle.defaultStyle
     @State private var keys = BusyComposerKeys()
     @State private var pasteMonitor: Any?
@@ -112,33 +114,10 @@ struct HarnessComposer: View {
     /// The space above the composer in the chat detail, for the menus that
     /// hang upward from it.
     @State private var spaceAbove: CGFloat?
+    @State private var composerHeight: CGFloat = 126
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.s) {
-            // A zero-height anchor on the stack's top edge: the seat menus
-            // hang from it upward, over the messages (as today's picker).
-            Color.clear
-                .frame(height: 0)
-                .overlay(alignment: .bottomLeading) {
-                    if case .permission(let confirming) = shownMenu, let permission = models.permission {
-                        PermissionSeatMenu(model: permission,
-                                           confirming: confirming ? .allowChanges : nil,
-                                           onToolSettings: onToolSettings) { menu = nil }
-                            .padding(.bottom, MFSpacing.s)
-                    }
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    if case .model(let pane) = shownMenu {
-                        ModelSeatMenu(model: models.seat, pane: pane, onManageModels: onManageModels,
-                                      listMaxHeight: SeatMenuRoom.listMaxHeight(spaceAbove: spaceAbove)) { menu = nil }
-                            .padding(.bottom, MFSpacing.s)
-                    }
-                }
-                .padding(.bottom, -MFSpacing.s)
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(SeatMenuRoom.space)).minY } action: {
-                    spaceAbove = $0
-                }
-                .zIndex(1)
             if ComposerLayout.showsQueue(queuedCount: models.queue.queued.count) {
                 ComposerQueueList(queue: models.queue) { draft = QueuedChatMessage.draftAfterEditing($0, current: draft) }
             }
@@ -151,6 +130,28 @@ struct HarnessComposer: View {
                 card
             }
             MetricsRow(source: models.metrics, style: metricsStyle)
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(SeatMenuRoom.space)) } action: { frame in
+            spaceAbove = frame.minY
+            composerHeight = frame.height
+        }
+        .overlay(alignment: isPermissionOpen ? .topLeading : .topTrailing) {
+            let room = homeHeight.map { $0 - (spaceAbove ?? 0) - MFSpacing.s }
+            Group {
+                if case .permission(let confirming) = shownMenu, let permission = models.permission {
+                    PermissionSeatMenu(model: permission, confirming: confirming ? .allowChanges : nil,
+                                       onToolSettings: onToolSettings) { menu = nil }
+                } else if case .model(let pane) = shownMenu {
+                    ModelSeatMenu(model: models.seat, pane: pane, onManageModels: onManageModels,
+                                  listMaxHeight: SeatMenuRoom.listMaxHeight(spaceAbove: room.map { $0 - composerHeight } ?? spaceAbove)) {
+                        menu = nil
+                    }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .alignmentGuide(.top) { [composerHeight] dimensions in
+                SeatMenuRoom.topGuide(homeRoom: room, composer: composerHeight, menu: dimensions.height)
+            }
         }
         .onAppear {
             focused = fieldTakesFocus

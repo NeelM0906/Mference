@@ -57,36 +57,22 @@ import Testing
         #expect(ChatEmptyLayout.isCentered(chat))
     }
 
-    /// An error with no message yet (a first send that could not be saved)
-    /// shows in the list, so the chat docks to show it.
-    @Test func anErrorBeforeAnyMessageDocksTheComposer() throws {
+    @Test func aDraftAndValidationErrorKeepTodayVisible() throws {
         let container = try AppModelContainer.inMemory()
         let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container))
+        chat.draft = "Hello\nWhat is next?"
+        #expect(ChatEmptyLayout.isCentered(chat))
         chat.errorMessage = "Mference could not save this message."
-        #expect(!ChatEmptyLayout.isCentered(chat))
+        #expect(ChatEmptyLayout.isCentered(chat))
+        #expect(chat.draft == "Hello\nWhat is next?")
     }
 
-    /// The owner dropped the starter chips (2026-12-10): an empty chat is
-    /// one centered group, the greeting right above the composer (with its
-    /// metrics row), between two equal spaces; after the first message the
-    /// list fills the area and the composer sits at the bottom.
-    @Test func anEmptyChatIsOneCenteredGroupWithNoChips() async throws {
-        let container = try AppModelContainer.inMemory()
-        let service = ScriptedEngineService(fallback: .init(content: "Hi.", chunk: 1, delay: .milliseconds(5)))
-        let chat = ChatViewModel(service: service, store: ConversationStore(container: container))
-        #expect(ChatEmptyLayout.parts(chat) == [.space, .greeting, .composer, .space])
-        chat.draft = "Hello"
-        chat.send()
-        #expect(ChatEmptyLayout.parts(chat) == [.messages, .composer])
-        await chat.waitUntilIdle()
-        #expect(ChatEmptyLayout.parts(chat) == [.messages, .composer])
-        chat.newChat()
-        #expect(ChatEmptyLayout.parts(chat) == [.space, .greeting, .composer, .space])
+    @Test func menusMoveIntoAvailableSpaceWithoutMovingTheComposer() {
+        #expect(SeatMenuRoom.topGuide(homeRoom: 480, composer: 126, menu: 250) == -126)
+        #expect(SeatMenuRoom.topGuide(homeRoom: 380, composer: 260, menu: 220) == -160)
+        #expect(SeatMenuRoom.topGuide(homeRoom: nil, composer: 126, menu: 240) == 240 + MFSpacing.s)
     }
 
-    /// The model menu hangs upward from the composer: its list never runs
-    /// past the space above it, which the centered composer halves (review
-    /// R1-1); never shorter than a few rows.
     @Test func theSeatMenuFitsTheSpaceAboveTheComposer() {
         #expect(SeatMenuRoom.listMaxHeight(spaceAbove: 900) == HarnessMetrics.seatMenuMaxHeight)
         #expect(SeatMenuRoom.listMaxHeight(spaceAbove: 314) == 314 - SeatMenuRoom.paneChrome)

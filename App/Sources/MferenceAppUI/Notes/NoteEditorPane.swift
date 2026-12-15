@@ -95,6 +95,12 @@ struct NoteEditorPane: View {
                     try? model.editor.attachFile(url)
                 }
             }
+        } else if model.scope == .all && model.sections.isEmpty && !model.isSearching {
+            NotesEmptyState(systemImage: "note.text", title: "No notes yet",
+                            message: "Start a note, dictate one, or transcribe a recording.") {
+                NotesStartActions(model: model)
+            }
+            .background(MFColor.surface)
         } else {
             NotesEmptyState(systemImage: "square.and.pencil", title: "No note selected",
                             message: "Choose a note, or start a new one with ⌘N.")

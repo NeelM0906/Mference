@@ -372,6 +372,24 @@ struct MailList: View {
             .padding(.horizontal, MFSpacing.m)
             .padding(.bottom, MFSpacing.m)
             let messages = results
+            let filtering = filter != .all || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if filtering {
+                HStack(spacing: MFSpacing.s) {
+                    if let selected = model.selected, !messages.contains(where: { $0.messageID == selected.messageID }) {
+                        Text("Open message outside results")
+                    } else {
+                        Text(messages.count == 1 ? "1 match" : "\(messages.count) matches")
+                    }
+                    Spacer()
+                    Button("Clear filters") {
+                        filter = .all
+                        query = ""
+                    }
+                    .buttonStyle(.plain).foregroundStyle(MFColor.accent)
+                }
+                .font(MFFont.caption).foregroundStyle(MFColor.secondary)
+                .padding(.horizontal, MFSpacing.l).padding(.bottom, MFSpacing.s)
+            }
             MFScroll {
                 LazyVStack(spacing: MFSpacing.xs) {
                     if let error = model.errorMessage {
@@ -385,7 +403,7 @@ struct MailList: View {
                             .padding(.horizontal, MFSpacing.s)
                     }
                     if messages.isEmpty && model.errorMessage == nil {
-                        Text("Nothing here.")
+                        Text(filtering ? "No matching messages." : "No messages in this mailbox.")
                             .font(MFFont.body)
                             .foregroundStyle(MFColor.secondary)
                             .padding(MFSpacing.xl)
