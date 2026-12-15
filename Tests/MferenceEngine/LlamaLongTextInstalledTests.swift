@@ -89,7 +89,7 @@ struct LlamaLongTextInstalledTests {
         let env = ProcessInfo.processInfo.environment
         let precision = try #require(EngineKVCacheType(rawValue: env["MFERENCE_LONG_TEXT_KV"] ?? "f16"))
         let length = try #require(Int(env["MFERENCE_LONG_TEXT_WORDS"] ?? "33000"))
-        // Compare the fixed engine baseline with Standard's adaptive startup.
+        // Compare the fixed engine baseline with Mference's adaptive startup.
         let window = env["MFERENCE_LONG_TEXT_WINDOW"].flatMap(Int.init)
         if let window { try #require(window == 32_768 || window == 65_536 || window == 262_144) }
         let fixed = env["MFERENCE_LONG_TEXT_STARTUP"] == "1"

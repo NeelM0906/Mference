@@ -465,7 +465,7 @@ cp "$app_dir/Resources/Info.plist" "$app_dir/build/Mference.app/Contents/Info.pl
 
 
 class BundleDeveloperIDTests(unittest.TestCase):
-    def test_dev_build_cannot_overwrite_standard(self):
+    def test_dev_build_cannot_overwrite_mference(self):
         import tempfile
         with tempfile.TemporaryDirectory() as dest:
             info = Path(dest) / "Mference.app/Contents/Info.plist"
@@ -492,7 +492,7 @@ class BundleDeveloperIDTests(unittest.TestCase):
     def test_standalone_installer_and_release_require_same_identity(self):
         def requirement(script):
             return next(line.strip() for line in script.read_text().splitlines()
-                        if line.strip().startswith("standard_requirement="))
+                        if line.strip().startswith("mference_requirement="))
         expected = requirement(BUNDLE)
         self.assertIn('identifier "ai.mference.app"', expected)
         self.assertIn('certificate leaf[subject.OU] = WJG99LR2KK', expected)

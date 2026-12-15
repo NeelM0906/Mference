@@ -184,18 +184,18 @@ main() {
     hdiutil detach -quiet "$work/mnt" >/dev/null 2>&1 || true
     # Check the exact copy about to replace the app, before moving anything
     # to the Trash. This installer also runs standalone through curl | bash.
-    local standard_requirement previous incoming_id
-    standard_requirement='identifier "ai.mference.app" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = WJG99LR2KK'
+    local mference_requirement previous incoming_id
+    mference_requirement='identifier "ai.mference.app" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = WJG99LR2KK'
     incoming_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$mference_staging/Contents/Info.plist")"
     if [[ "$base_url" == file://* && "$incoming_id" == ai.mference.app.dev ]]; then
         # Local release_unsigned.sh previews have their own privacy identity.
         if [[ -e "$target" && "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$target/Contents/Info.plist")" != ai.mference.app.dev ]]; then
-            fail "a local preview cannot replace Standard. Use a separate test directory."
+            fail "a local preview cannot replace Mference. Use a separate test directory."
         fi
     else
         [[ "$incoming_id" == ai.mference.app ]] &&
-            codesign --verify --deep --strict -R="$standard_requirement" "$mference_staging" \
-            || fail "invalid Mference Standard signature; nothing was installed."
+            codesign --verify --deep --strict -R="$mference_requirement" "$mference_staging" \
+            || fail "invalid Mference signature; nothing was installed."
         if [[ -e "$target" ]]; then
             previous="$(codesign -d -r- "$target" 2>&1 | sed -n 's/^designated => //p')" || previous=""
             [[ -n "$previous" ]] && codesign --verify --strict -R="$previous" "$mference_staging" \

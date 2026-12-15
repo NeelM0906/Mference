@@ -165,7 +165,7 @@ esac
         self.fake_tool("codesign", "#!/bin/bash\nexit 1\n")
         result = self.run_install(piped=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("invalid Mference Standard signature", result.stderr)
+        self.assertIn("invalid Mference signature", result.stderr)
         self.assertFalse((self.apps / "Mference.app").exists())
         self.assertEqual(self.leftover_staging(), [])
 
@@ -186,7 +186,7 @@ if [[ "$1" == -d ]]; then echo '{requirement}' >&2; exit 0; fi
                 self.assertFalse((self.home / ".Trash").exists())
                 self.assertEqual(self.leftover_staging(), [])
 
-    def test_local_preview_cannot_replace_standard(self):
+    def test_local_preview_cannot_replace_mference(self):
         self.publish("0.2.0")
         self.assertEqual(self.run_install().returncode, 0)
         preview = self.tmp / "preview"
@@ -195,7 +195,7 @@ if [[ "$1" == -d ]]; then echo '{requirement}' >&2; exit 0; fi
         self.publish_folder(preview)
         result = self.run_install()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("preview cannot replace Standard", result.stderr)
+        self.assertIn("preview cannot replace Mference", result.stderr)
         self.assertEqual(self.installed_version(), "0.2.0")
         self.assertEqual(self.leftover_staging(), [])
 

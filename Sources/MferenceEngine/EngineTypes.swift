@@ -344,7 +344,7 @@ public struct EngineLoadOptions: Sendable, Equatable {
     /// Defaults to the server's `--max-context` default.
     public var nativeMaxContext: Int?
 
-    /// Standard uses a single text budget for discovery and live loads.
+    /// Mference uses a single text budget for discovery and live loads.
     /// Library and server clients keep their existing defaults.
     public static let standardApp: Self = {
         let window = 65_536

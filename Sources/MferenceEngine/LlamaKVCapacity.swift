@@ -112,7 +112,7 @@ struct LlamaKVCapacity: Sendable {
             let rolling = usable > minimumKV ? (usable - minimumKV) / (visits * 64 + 128) : 0
             return min(native, max(base, Int(max(usable / packedRow, rolling)) / 4096 * 4096))
         }
-        // A Standard first request needs only one context. Subsequent
+        // The first request in Mference needs only one context. Subsequent
         // resizing is admitted separately with the old allocation charged.
         if let preferredTextWindow {
             let maxRows = Int((physical - headroom - fixed) / row)

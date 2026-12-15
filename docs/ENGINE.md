@@ -82,9 +82,9 @@ template rewrites the header. The checkpoint is released under memory
 pressure. In-memory caches last until unload or context replacement.
 `promptCacheMode: .off` disables reuse.
 
-### Adaptive text windows in Standard
+### Adaptive text windows in Mference
 
-Standard uses `EngineLoadOptions.standardApp` for both discovery and
+Mference uses `EngineLoadOptions.standardApp` for both discovery and
 loading. It requests 65,536 positions including output for all nine
 local models. Native limits and host caps win. In particular, staged
 Inkling 2 Mini is limited to 16,384. Apple's system model runs separately.

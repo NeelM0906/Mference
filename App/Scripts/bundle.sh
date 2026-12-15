@@ -56,9 +56,9 @@
 #    The identity and the designated requirement are printed to the log.
 #    bundle.sh never creates or trusts a certificate.
 # 4. With --copy-to DIR: copies the app to DIR/Mference.app (refusing while a
-#    process runs from there or the signing identity would break Standard's
+#    process runs from there or the signing identity would break Mference's
 #    permissions) and writes DIR/COMMIT with the source commit. Development
-#    builds have a separate bundle ID and cannot replace Standard.
+#    builds have a separate bundle ID and cannot replace the signed Mference app.
 #
 # SearXNG hook (team U3): when U3's App/Scripts/searxng/prepare.sh exists,
 # bundle.sh runs `prepare.sh --offline`, which builds the relocatable runtime
@@ -101,7 +101,7 @@ check_copy_target() {
     existing_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$target/Contents/Info.plist")" || return 78
     if [[ "$developer_id" != 1 ]]; then
         [[ "$existing_id" == ai.mference.app.dev ]] && return 0
-        echo "bundle.sh: a development build cannot replace $target. Use --developer-id for Standard." >&2
+        echo "bundle.sh: a development build cannot replace $target. Use --developer-id for Mference." >&2
         return 78
     fi
     previous="$(codesign -d -r- "$target" 2>&1 | sed -n 's/^designated => //p')" || previous=""
@@ -238,9 +238,8 @@ cp "$EXECUTABLE" "$STAGING/Contents/MacOS/Mference"
 cp "$RESOURCES_SRC/Info.plist" "$STAGING/Contents/Info.plist"
 # Update checks belong to signed releases only (see the header).
 if [[ "$developer_id" != 1 ]]; then
-    # A local or ad hoc signature must never claim Standard's privacy grants.
+    # A local or ad hoc signature must never claim Mference's privacy grants.
     /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier ai.mference.app.dev' "$STAGING/Contents/Info.plist"
-    /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName Mference Dev' "$STAGING/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c 'Delete :SUFeedURL' "$STAGING/Contents/Info.plist" 2>/dev/null || true
 fi
 printf 'APPL????' > "$STAGING/Contents/PkgInfo"
@@ -306,10 +305,10 @@ codesign --verify --strict --verbose=1 "$STAGING"
 codesign --verify --strict --verbose=1 "$SPARKLE"
 if [[ "$developer_id" == 1 ]]; then
     # Also applies to release.sh and explicit MFERENCE_SIGN_IDENTITY overrides.
-    # Match Standard across certificate renewals without pinning a single leaf.
-    standard_requirement='identifier "ai.mference.app" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = WJG99LR2KK'
-    codesign --verify --strict -R="$standard_requirement" "$STAGING" || {
-        echo "bundle.sh: refusing a release outside Mference Standard's Developer ID identity." >&2
+    # Match Mference across certificate renewals without pinning a single leaf.
+    mference_requirement='identifier "ai.mference.app" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = WJG99LR2KK'
+    codesign --verify --strict -R="$mference_requirement" "$STAGING" || {
+        echo "bundle.sh: refusing a release outside Mference’s Developer ID team." >&2
         exit 78
     }
 fi
