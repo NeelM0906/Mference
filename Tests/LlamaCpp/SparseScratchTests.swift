@@ -1,10 +1,14 @@
 import LlamaCpp
+import Metal
 import Testing
 
 @Suite(.serialized)
 struct SparseScratchTests {
     // Zero queries give the arithmetic mean over exactly the selected rows.
     // Poison all other values and switch the selected set on every query.
+    // Metal runs this op from Apple7 up (simdgroup matrices). A GPU below that,
+    // such as the hosted CI runner's paravirtual Apple5 one, must refuse it, and
+    // ggml then places it on the CPU; the same values are checked there.
     @Test(arguments: [GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0])
     func selectedRowsComputeGroupedAttention(_ type: ggml_type) throws {
         llama_backend_init()
@@ -19,10 +23,16 @@ struct SparseScratchTests {
         let mask = try #require(ggml_new_tensor_4d(ctx, GGML_TYPE_F16, 512, 32, 1, 1))
         let op = try #require(ggml_flash_attn_ext(ctx, q, k, v, mask, 0.0625, 0, 0))
         ggml_flash_attn_ext_set_n_kv_max(op, 3)
-        try #require(ggml_backend_supports_op(gpu, op))
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let metalRuns = ggml_backend_supports_op(gpu, op)
+        try #require(metalRuns == device.supportsFamily(.apple7))
+        let cpu = try #require(ggml_backend_cpu_init())
+        defer { ggml_backend_free(cpu) }
+        let backend = metalRuns ? gpu : cpu
+        try #require(ggml_backend_supports_op(backend, op))
         let graph = try #require(ggml_new_graph(ctx))
         ggml_build_forward_expand(graph, op)
-        let buffer = try #require(ggml_backend_alloc_ctx_tensors(ctx, gpu))
+        let buffer = try #require(ggml_backend_alloc_ctx_tensors(ctx, backend))
         defer { ggml_backend_buffer_free(buffer) }
         var masks = [Float16](repeating: -.infinity, count: 512 * 32)
         for i in 0..<32 {
@@ -48,7 +58,7 @@ struct SparseScratchTests {
             ggml_backend_tensor_set(v, $0.baseAddress, 0, $0.count)
             ggml_backend_tensor_set(k, $0.baseAddress, 0, $0.count)
         }
-        try #require(ggml_backend_graph_compute(gpu, graph) == GGML_STATUS_SUCCESS)
+        try #require(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS)
         var output = zeros
         output.withUnsafeMutableBytes { ggml_backend_tensor_get(op, $0.baseAddress, 0, $0.count) }
         let valid = output.indices.allSatisfy { i in
