@@ -12,8 +12,11 @@ public struct ServerArguments: Equatable, Sendable {
     /// default for the loaded model family.
     public let modelIDOverride: String?
     public var modelID: String { modelIDOverride ?? "qwen3.6-35b-a3b" }
-    /// `--max-context`; nil (`max`) gives each model its native context.
+    /// `--max-context` for the native runtime. Nil requests the family's maximum.
     public let maxContext: Int?
+    /// An explicit numeric limit also constrains GGUF allocations. A shared
+    /// large native limit must not increase the server's GGUF memory budget.
+    private let ggufMaxContext: Int?
     public let queueLimit: Int
     public let promptCacheMode: ServerPromptCacheMode
     /// `--prompt-cache-bytes`; the multi-prefix cache's retained-byte ceiling.
@@ -62,11 +65,11 @@ public struct ServerArguments: Equatable, Sendable {
                              loaded at a time and no second process is ever
                              started.
       --catalog <product|all>
-                             With --library: list only the product models
-                             (default: qwen3.6-35b-a3b, minicpm5-2b-int4g64,
-                             minicpm5-1b-mlx-4bit, maple-preview-2bit-mlx) or
-                             every runnable install
-                             (all, a developer switch). A request for an
+                             With --library, the default product catalog
+                             serves installed copies of these models
+                               \(EngineProductSlot.shipping.map(\.modelID).joined(separator: "\n                           "))
+                             Developers can use all to list every runnable
+                             install. A request for an
                              install the product catalog declines gets 400
                              model_not_runnable naming --catalog all.
       --list-models          With --library: print the models the catalog
@@ -83,12 +86,13 @@ public struct ServerArguments: Equatable, Sendable {
                              minicpm5-2b-int4g64, or minicpm5-1b-mlx-4bit).
                              Single-model mode only.
       --max-context <tokens|max>
-                             Context length in tokens (default 16384), up to
-                             the model's native context: 262144 for Qwen 3.6
-                             and Qwen 3.8, 131072 for MiniCPM5, 128000 for
-                             Maple. A model whose
-                             native context is shorter refuses to load. max
-                             gives each model its own native context.
+                             Numeric limits apply to both engines. GGUFs
+                             use at most 32768 tokens or their own shorter
+                             window, including when omitted or set to max.
+                             Native models default to 16384 tokens. max asks
+                             for their native limit, subject to host caps.
+                             Native limits include 128000 for Maple, 131072
+                             for MiniCPM5 and 262144 for Qwen 3.6 and 3.8.
       --kv-reserve           Reserve full-attention KV for the whole context
                              when a model loads. Without it, Qwen 3.6
                              starts at 16384 tokens (a
@@ -137,6 +141,7 @@ public struct ServerArguments: Equatable, Sendable {
         var bindMode = ServerBindMode.loopback
         var modelIDOverride: String?
         var maxContext: Int? = defaultMaxContext
+        var ggufMaxContext: Int?
         var queueLimit = 4
         var promptCacheMode: ServerPromptCacheMode = .multiPrefix
         var promptCacheBytes = ServerPromptCacheBytes.auto
@@ -205,6 +210,7 @@ public struct ServerArguments: Equatable, Sendable {
             case "--max-context":
                 if value == "max" {
                     maxContext = nil
+                    ggufMaxContext = nil
                 } else {
                     guard let parsed = Int(value),
                           (1...ModelFamily.largestMaximumContext).contains(parsed) else {
@@ -212,6 +218,7 @@ public struct ServerArguments: Equatable, Sendable {
                             "--max-context must be max or between 1 and \(ModelFamily.largestMaximumContext)")
                     }
                     maxContext = parsed
+                    ggufMaxContext = min(parsed, EngineModelDescriptor.defaultGGUFContext)
                 }
             case "--queue-limit":
                 guard let parsed = Int(value), parsed > 0 else {
@@ -296,6 +303,7 @@ public struct ServerArguments: Equatable, Sendable {
                                bindMode: bindMode,
                                modelIDOverride: modelIDOverride,
                                maxContext: maxContext,
+                               ggufMaxContext: ggufMaxContext,
                                queueLimit: queueLimit,
                                promptCacheMode: promptCacheMode,
                                promptCacheBytes: promptCacheBytes,
@@ -316,9 +324,7 @@ extension ServerArguments {
     /// (greedy-exact); only speed changes.
     public static let draftDecodingEnvironmentKey = "MFERENCE_DRAFT_DECODING"
 
-    /// The runtime flags as engine load options. `--max-context` applies to
-    /// native models; GGUF models keep the engine's default context (32,768,
-    /// capped at the file's own).
+    /// The runtime flags as engine load options, shared by discovery and load.
     public var engineLoadOptions: EngineLoadOptions {
         engineLoadOptions(environment: ProcessInfo.processInfo.environment)
     }
@@ -343,6 +349,7 @@ extension ServerArguments {
         }
         return EngineLoadOptions(
             nativeMaxContext: maxContext,
+            ggufMaxContext: ggufMaxContext,
             promptCacheMode: mode,
             promptCacheBytes: bytes,
             integrityPolicy: verification,

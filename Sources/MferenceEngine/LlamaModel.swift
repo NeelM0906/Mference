@@ -74,6 +74,7 @@ actor LlamaModel: EngineModel {
                 readsEnableThinking: template.readsEnableThinking,
                 readsReasoningEffort: template.readsReasoningEffort,
                 mediumEffortName: template.mediumEffortName,
+                highEffortName: template.highEffortName,
                 effortFromThinkingSwitch: request.effortFromThinkingSwitch),
             mediaCounts: request.media.mapValues(\.count).filter { $0.value > 0 },
             mediaMarker: mediaMarker)
@@ -85,6 +86,7 @@ actor LlamaModel: EngineModel {
          handle: LlamaModelHandle,
          context: OpaquePointer?, useDraft: Bool,
          precision: EngineKVCacheType,
+         requestedContext: Int,
          vocabulary: LlamaVocabulary,
          tokenizer: MFTokenizer,
          template: LlamaChatTemplate,
@@ -122,7 +124,8 @@ actor LlamaModel: EngineModel {
         self.tokenizer = tokenizer
         self.template = template
         self.batchSize = batchSize
-        let physicalContext = context.map { Int(llama_n_ctx($0)) } ?? EngineModelDescriptor.defaultGGUFContext
+        // llama.cpp rounds allocations up. Padding is not available to the caller.
+        let physicalContext = context.map { min(requestedContext, Int(llama_n_ctx($0))) } ?? requestedContext
         self.physicalContext = physicalContext
         let ceiling = max(physicalContext, growth?.ceiling(physical: ProcessInfo.processInfo.physicalMemory) ?? 0)
         traits = EngineModelTraits(
@@ -171,6 +174,14 @@ actor LlamaModel: EngineModel {
         if prompt >= limit {
             let reason = prompt >= growth.native ? "native" : "ceiling"
             fputs("[kv] reason=\(reason) prompt=\(prompt) ceiling=\(limit) native=\(growth.native)\n", stderr)
+            return
+        }
+        if context == nil, growth.product == .gemma4_12b {
+            guard let (size, hold) = growth.reserveGemmaStart(prompt: prompt, completion: completion) else {
+                throw LlamaBackendError.memoryUnavailable
+            }
+            defer { hold.release() }
+            try installContexts(pointer, tokens: size, precision: growth.precision)
             return
         }
         // Request the full chat window once on a cold text load so a
@@ -228,6 +239,16 @@ actor LlamaModel: EngineModel {
         // without allocating a baseline pair that won't fit its prompt.
         if context == nil && prompt < physicalContext {
             let start = growth.startupPrecision(text: prompt > 0)
+            if EngineProductSlot.shipping.contains(growth.product) {
+                guard let (size, hold) = LlamaKVCapacity.reserveBaseline(
+                    descriptor, positions: physicalContext, prompt: prompt, completion: completion,
+                    precision: start, useDraft: traits.usesDraftDecoding) else {
+                    throw LlamaBackendError.memoryUnavailable
+                }
+                defer { hold.release() }
+                try installContexts(pointer, tokens: size, precision: start)
+                return
+            }
             try installContexts(pointer, tokens: physicalContext, precision: start)
             // The live counters now include the new context. Quick can use
             // part of the saved KV space to rewind its thinking header.
@@ -239,26 +260,46 @@ actor LlamaModel: EngineModel {
         }
     }
 
-    private func installContexts(_ pointer: OpaquePointer, tokens: Int, precision: EngineKVCacheType, rolling: QwenRollingStore? = nil) throws {
+    private func installContexts(_ pointer: OpaquePointer, tokens: Int, precision: EngineKVCacheType,
+                                 rolling: QwenRollingStore? = nil, retainingProjector: Bool = false) throws {
         let (target, mtp) = try LlamaBackend.makeContexts(
-            pointer, id: descriptor.id, tokens: tokens, useDraft: traits.usesDraftDecoding, precision: precision, adaptiveText: true, rolling: rolling)
+            pointer, descriptor: descriptor, tokens: tokens, useDraft: traits.usesDraftDecoding,
+            precision: precision, adaptiveText: true, rolling: rolling)
         let owner = LlamaContextHandle(target, model: handle, rolling: rolling)
         let newDraft = mtp.map { LlamaDrafter($0, draftLimit: LlamaBackend.draftLimit, context: owner) }
         Self.installCancellation(target, mtp: mtp, flag: abortFlag)
         try Task.checkCancellation()
+        // mtmd holds the model and its vocabulary across context changes.
+        // Reuse its preprocessed chunks only with the same image token cap.
+        // llama_batch_ext holds the context's KV pointer and must be rebuilt
+        // before the old batch and context can safely be released.
+        let replacementBatch: OpaquePointer?
+        if retainingProjector {
+            guard descriptor.product == .gemma4_12b, let context, media != nil, mediaBatch != nil,
+                  llama_get_model(context) == llama_get_model(target),
+                  llama_n_ubatch(context) == llama_n_ubatch(target), Int(llama_n_ctx(target)) >= tokens,
+                  let batch = llama_batch_ext_init(target) else {
+                throw LlamaBackendError.contextCreationFailed(descriptor.id)
+            }
+            replacementBatch = batch
+        } else {
+            replacementBatch = nil
+        }
         preparedMedia = nil
         if context != nil { discardCachedPrompt() }
         if let mediaBatch { llama_batch_ext_free(mediaBatch) }
-        mediaBatch = nil
-        if let media { mtmd_free(media) }
-        media = nil
+        mediaBatch = replacementBatch
+        if !retainingProjector {
+            if let media { mtmd_free(media) }
+            media = nil
+        }
         drafter?.free()
         contextOwner?.free()
         contextOwner = owner
         drafter = newDraft
         context = target
         self.precision = precision
-        physicalContext = Int(llama_n_ctx(target))
+        physicalContext = min(tokens, Int(llama_n_ctx(target)))
     }
 
     private func releaseRollingContext() {
@@ -286,12 +327,18 @@ actor LlamaModel: EngineModel {
         }
         preparedMedia = nil
         let tokens: [Int32]
+        var pendingMedia: LlamaMediaPrompt?
         if request.hasMedia {
-            // Media always starts within the baseline window.
             try await growIfNeeded(prompt: 0, completion: 0)
             let prompt = try mediaPrompt(request)
-            preparedMedia = prompt
             tokens = prompt.layout.promptTokens
+            if let growth, let pointer = handle.pointer {
+                try growth.growGemmaMedia(prompt: tokens.count, completion: request.maximumCompletionTokens,
+                                          current: physicalContext) { size in
+                    try installContexts(pointer, tokens: size, precision: growth.precision, retainingProjector: true)
+                }
+            }
+            pendingMedia = prompt
         } else {
             tokens = vocabulary.tokenIDs(try renderedPrompt(request), addSpecial: true)
         }
@@ -309,6 +356,7 @@ actor LlamaModel: EngineModel {
             throw EngineError.invalidRequest(message: "effective prompt exceeds the configured context",
                                              param: "messages", code: "context_length_exceeded")
         }
+        preparedMedia = pendingMedia
         var prepared = EnginePreparedPrompt(request: request, promptTokens: tokens,
                                             needsToolTemplate: request.needsToolTemplate)
         prepared.contextLimit = contextLimit
@@ -376,6 +424,12 @@ actor LlamaModel: EngineModel {
     }
 
     // MARK: Generation
+
+    private func slidingState(_ context: OpaquePointer) -> LlamaPromptCache.SlidingState? {
+        guard descriptor.product == .gemma4_12b else { return nil }
+        let memory = llama_get_memory(context)
+        return .init(first: Int(llama_memory_seq_pos_min(memory, 0)), last: Int(llama_memory_seq_pos_max(memory, 0)))
+    }
 
     private func run(_ prepared: EnginePreparedPrompt,
                      context: OpaquePointer,
@@ -502,6 +556,7 @@ actor LlamaModel: EngineModel {
             } else {
                 let live = promptCache.begin(
                     prompt: prompt,
+                    sliding: slidingState(context),
                     trim: { llama_memory_seq_rm(memory, 0, llama_pos($0), -1) },
                     clear: { llama_memory_clear(memory, true) },
                     rewind: { common in
@@ -511,11 +566,16 @@ actor LlamaModel: EngineModel {
                     })
                 // A restored state must match the caller's exact token prefix.
                 let file = traits.reusesPromptPrefixes && drafter == nil
-                    && (descriptor.product == .quick || descriptor.product == .minicpm5_15b)
+                    && (descriptor.product == .quick || descriptor.product == .minicpm5_15b || descriptor.product == .gemma4_12b)
                     ? request.prefixFile : nil
                 if live == 0, let restored = file?.restore(context, prompt: prompt, format: precision) {
-                    promptCache.append(Array(prompt.prefix(restored)))
-                    reused = restored
+                    if let local = slidingState(context), !local.permits(prefix: restored, recorded: restored) {
+                        llama_memory_clear(memory, true)
+                        reused = 0
+                    } else {
+                        promptCache.append(Array(prompt.prefix(restored)))
+                        reused = restored
+                    }
                 } else {
                     reused = live
                 }
@@ -618,6 +678,14 @@ actor LlamaModel: EngineModel {
         var params = mtmd_context_params_default()
         params.use_gpu = projectorUsesGPU
         params.print_timings = false
+        if descriptor.product == .gemma4_12b {
+            if projectorUsesGPU,
+               !LlamaKVCapacity.canLoadGemmaProjector(sizeBytes: descriptor.visionProjector?.sizeBytes ?? 0) {
+                throw LlamaBackendError.memoryUnavailable
+            }
+            // A non-causal image must fit in a single physical batch.
+            params.image_max_tokens = Int32(llama_n_ubatch(context))
+        }
         let loaded = mediaMarker.withCString { marker -> OpaquePointer? in
             params.media_marker = marker
             return mtmd_init_from_file(projector.path, model, params)
@@ -663,6 +731,7 @@ actor LlamaModel: EngineModel {
         let reusedPositions = promptCache.begin(
             prompt: keys,
             media: layout.mediaStarts,
+            sliding: slidingState(context),
             trim: { llama_memory_seq_rm(memory, 0, llama_pos($0), -1) },
             clear: { llama_memory_clear(memory, true) })
         var plan = layout.remaining(afterReusing: reusedPositions)
@@ -705,12 +774,15 @@ actor LlamaModel: EngineModel {
             case .media(let segment, let start):
                 guard case .media(let count, let positions, let hash) = layout.segments[segment],
                       let chunk = prompt.chunk(segment) else { continue }
+                let nonCausal = mtmd_decode_use_non_causal(media, chunk)
+                guard !nonCausal || count <= Int(llama_n_ubatch(context)) else {
+                    throw LlamaBackendError.projectorFailed("The image exceeds the model's physical batch size.")
+                }
                 guard mtmd_encode_chunk(media, chunk) == 0, let rows = mtmd_get_output_embd(media) else {
                     if abortFlag.isSet { throw CancellationError() }
                     throw LlamaBackendError.projectorFailed("an image could not be encoded")
                 }
                 let imageTokens = mtmd_input_chunk_get_tokens_image(chunk)
-                let nonCausal = mtmd_decode_use_non_causal(media, chunk)
                 if nonCausal { llama_set_causal_attn(context, false) }
                 defer { if nonCausal { llama_set_causal_attn(context, true) } }
                 var offset = 0
@@ -773,6 +845,20 @@ actor LlamaModel: EngineModel {
 /// also keeps each image's full SHA-256 by the position it starts at, and an
 /// image is reused only when the memory holds that very image there.
 struct LlamaPromptCache {
+    struct SlidingState {
+        let first: Int
+        let last: Int
+
+        /// llama.cpp guarantees a contiguous range [first, last]. seq_rm
+        /// can succeed even after a key needed by the next query was evicted.
+        /// Gemma's window includes the new token, leaving 1,023 prior keys.
+        func permits(prefix: Int, recorded: Int) -> Bool {
+            if recorded == 0 { return prefix == 0 && first == -1 && last == -1 }
+            return prefix > 0 && prefix <= recorded && last == recorded - 1
+                && first >= 0 && first <= max(0, prefix - (LlamaKVCapacity.gemmaWindow - 1))
+        }
+    }
+
     private(set) var tokens: [Int32] = []
     private(set) var isTrusted = true
     /// The full hash of each image the memory holds, by its first position.
@@ -784,6 +870,7 @@ struct LlamaPromptCache {
     /// position `n` on and reports whether the memory could (a recurrent state
     /// cannot roll back); `clear()` empties it.
     mutating func begin(prompt: [Int32], media: [Int: String] = [:],
+                        sliding: SlidingState? = nil,
                         trim: (Int) -> Bool, clear: () -> Void,
                         rewind: (Int) -> Int? = { _ in nil }) -> Int {
         defer { isTrusted = false }
@@ -794,6 +881,11 @@ struct LlamaPromptCache {
                 limit = start
             }
             while common < limit, tokens[common] == prompt[common] { common += 1 }
+            if let sliding, !sliding.permits(prefix: common, recorded: tokens.count) {
+                clear()
+                invalidate()
+                return 0
+            }
             if common == tokens.count {
                 return common
             }

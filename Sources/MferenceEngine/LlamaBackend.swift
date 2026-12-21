@@ -10,6 +10,7 @@ public enum LlamaBackendError: Error, Equatable, Sendable, CustomStringConvertib
     case notGGUF(String)
     case modelLoadFailed(String)
     case contextCreationFailed(String)
+    case memoryUnavailable
     case vocabularyUnavailable
     /// The GGUF carries no `tokenizer.chat_template`.
     case missingChatTemplate(String)
@@ -29,6 +30,7 @@ public enum LlamaBackendError: Error, Equatable, Sendable, CustomStringConvertib
         case .notGGUF(let id): "model \(id) is not a GGUF file"
         case .modelLoadFailed(let path): "llama.cpp could not load \(path)"
         case .contextCreationFailed(let id): "llama.cpp could not create a context for \(id)"
+        case .memoryUnavailable: "There isn’t enough free memory for this request. Close other apps or shorten the conversation and try again."
         case .vocabularyUnavailable: "the GGUF model has no vocabulary"
         case .missingChatTemplate(let id): "model \(id) has no chat template in its GGUF metadata"
         case .invalidChatTemplate(let reason): "the GGUF chat template does not parse: \(reason)"
@@ -46,9 +48,9 @@ public enum LlamaBackendError: Error, Equatable, Sendable, CustomStringConvertib
 /// A load maps the file (`use_mmap`; the weights never pass through Swift
 /// memory), offloads every layer to Metal when the device supports
 /// llama.cpp's fast paths (otherwise the CPU backend, which is faster on
-/// paravirtual GPUs in VMs), and creates one context of
-/// `descriptor.resolvedContext(options:)` tokens with llama.cpp's default
-/// batch sizes and KV cache types. `EngineHost` loads only with no other model
+/// paravirtual GPUs in VMs). Fixed allocations use the configured limit.
+/// Adaptive text sessions wait for a rendered prompt before sizing the KV
+/// cache. `EngineHost` loads only with no other model
 /// resident, and `LlamaModel.unload` frees the context and the model before the
 /// host drops it.
 ///
@@ -92,8 +94,15 @@ public struct LlamaBackend: EngineBackend {
         guard case .gguf(let metadata) = descriptor.format else {
             throw LlamaBackendError.notGGUF(descriptor.id)
         }
-        let options = LlamaKVCapacity.resolved(descriptor, options: options,
-                                                physical: ProcessInfo.processInfo.physicalMemory)
+        let physical = ProcessInfo.processInfo.physicalMemory
+        if let reason = descriptor.product?.memoryFloorReason(physicalMemory: physical) {
+            throw EngineError.modelNotRunnable(id: descriptor.id, reason: reason)
+        }
+        if let product = descriptor.product, EngineProductSlot.shipping.contains(product),
+           !LlamaKVCapacity.pressureIsNormal() || LiveMemoryBudget.shared.pressure != .normal {
+            throw LlamaBackendError.memoryUnavailable
+        }
+        let options = LlamaKVCapacity.resolved(descriptor, options: options, physical: physical)
         let checkpointLimit = LlamaRecurrentCheckpoint.limit(for: descriptor, options: options)
         let slot = checkpointLimit > 0
             ? LlamaRecurrentCheckpoint.reserve(limit: checkpointLimit, loading: true) : nil
@@ -120,6 +129,14 @@ public struct LlamaBackend: EngineBackend {
             throw LlamaBackendError.modelLoadFailed(descriptor.location.path)
         }
         let handle = LlamaModelHandle(modelPointer)
+        if descriptor.product == .gemma4_12b {
+            guard llama_model_n_swa(modelPointer) == LlamaKVCapacity.gemmaWindow,
+                  llama_model_n_layer(modelPointer) == 48, llama_model_n_embd(modelPointer) == 3_840,
+                  llama_model_n_layer_nextn(modelPointer) == 0 else {
+                handle.free()
+                throw EngineError.modelNotRunnable(id: descriptor.id, reason: "Unexpected Gemma 4 R4 attention layout.")
+            }
+        }
 
         guard let templatePointer = llama_model_chat_template(modelPointer, nil) else {
             handle.free()
@@ -153,7 +170,22 @@ public struct LlamaBackend: EngineBackend {
         var mtp: OpaquePointer?
         if growth == nil {
             do {
-                (context, mtp) = try Self.makeContexts(modelPointer, id: descriptor.id, tokens: contextTokens,
+                let hold: LiveMemoryBudget.Reservation?
+                if descriptor.product == .gemma4_12b, modelParams.n_gpu_layers != 0 {
+                    var fixedOptions = options
+                    fixedOptions.kvCacheType = precision
+                    guard let layout = LlamaKVCapacity(descriptor, options: fixedOptions),
+                          let allocation = layout.reserve(contextTokens, cold: true, declined: {
+                              fputs("[kv] declined gemma-fixed \($0)\n", stderr)
+                          }) else {
+                        throw LlamaBackendError.memoryUnavailable
+                    }
+                    hold = allocation.reservation
+                } else {
+                    hold = nil
+                }
+                defer { hold?.release() }
+                (context, mtp) = try Self.makeContexts(modelPointer, descriptor: descriptor, tokens: contextTokens,
                                                       useDraft: useDraft, precision: precision)
             } catch {
                 handle.free()
@@ -164,7 +196,7 @@ public struct LlamaBackend: EngineBackend {
             mtmd_get_cap_from_file(url.path).inp_vision ? url : nil
         }
         return LlamaModel(descriptor: descriptor, handle: handle, context: context, useDraft: useDraft,
-                          precision: precision,
+                          precision: precision, requestedContext: contextTokens,
                           vocabulary: vocabulary, tokenizer: tokenizer, template: template,
                           batchSize: Self.logicalBatch, mtp: mtp, draftLimit: Self.draftLimit,
                           cacheMode: options.promptCacheMode, cacheBytes: options.promptCacheBytes,
@@ -173,21 +205,34 @@ public struct LlamaBackend: EngineBackend {
     }
 
     /// Keep target and draft parameters identical across initial loads and growth.
-    /// Either both contexts succeed or the caller keeps the original pair.
-    static func makeContexts(_ modelPointer: OpaquePointer, id: String, tokens contextTokens: Int,
-                             useDraft: Bool, precision: EngineKVCacheType = .f16, adaptiveText: Bool = false, rolling: QwenRollingStore? = nil)
-        throws -> (OpaquePointer, OpaquePointer?) {
+    static func contextParameters(_ descriptor: EngineModelDescriptor, tokens contextTokens: Int,
+                                  useDraft: Bool, precision: EngineKVCacheType = .f16,
+                                  adaptiveText: Bool = false, rolling: QwenRollingStore? = nil)
+        throws -> (llama_context_params, mference_mtp_params) {
+        guard contextTokens > 0, contextTokens <= min(descriptor.contextLength, Int(Int32.max) - 255) else {
+            throw EngineError.modelNotRunnable(id: descriptor.id, reason: "Invalid GGUF context size.")
+        }
+        let gemma = descriptor.product == .gemma4_12b
+        if gemma {
+            guard !useDraft, LlamaKVCapacity(descriptor, options: .init()) != nil else {
+                throw EngineError.modelNotRunnable(id: descriptor.id, reason: "Unexpected Gemma 4 R4 checkpoint.")
+            }
+        }
         var contextParams = llama_context_default_params()
         contextParams.n_ctx = UInt32(contextTokens)
         contextParams.n_batch = UInt32(Self.logicalBatch)
-        let qwen = adaptiveText && id == EngineProductSlot.qwen4.modelID && precision != .f16
-        let quick = adaptiveText && id == EngineProductSlot.quick.modelID
+        let adaptiveQwen = adaptiveText && descriptor.product?.isQwen4 == true
+        let qwen = adaptiveQwen && precision != .f16
+        let quick = adaptiveText && descriptor.product == .quick
         var batch = qwen ? LlamaKVCapacity.qwenBatch(contextTokens) : Self.physicalBatch
         if quick && contextTokens <= 65_536 && ProcessInfo.processInfo.physicalMemory == 32 << 30 {
             batch = 1_024
         }
         contextParams.n_ubatch = UInt32(rolling?.batch ?? batch)
-        if !useDraft && (quick || (adaptiveText && id == EngineProductSlot.qwen4.modelID)) {
+        // The local cache needs only Gemma's attention window plus one
+        // physical batch. The eight full-attention layers keep every token.
+        if gemma { contextParams.swa_full = false }
+        if !useDraft && (gemma || descriptor.product == .minicpm5_15b || quick || adaptiveQwen) {
             // Only the last prompt token needs logits. Speculative verification
             // above one token needs its own, wider output matrix.
             contextParams.n_outputs_max = 1
@@ -209,6 +254,17 @@ public struct LlamaBackend: EngineBackend {
         }
         draftParams.compact_index = qwen && contextTokens > EngineModelDescriptor.defaultGGUFContext
         draftParams.rolling = rolling?.binding ?? mference_qsa_io()
+        return (contextParams, draftParams)
+    }
+
+    /// Either both contexts succeed or the caller keeps the original pair.
+    static func makeContexts(_ modelPointer: OpaquePointer, descriptor: EngineModelDescriptor, tokens: Int,
+                             useDraft: Bool, precision: EngineKVCacheType = .f16, adaptiveText: Bool = false,
+                             rolling: QwenRollingStore? = nil) throws -> (OpaquePointer, OpaquePointer?) {
+        let id = descriptor.id
+        let (contextParams, draftParams) = try contextParameters(
+            descriptor, tokens: tokens, useDraft: useDraft, precision: precision,
+            adaptiveText: adaptiveText, rolling: rolling)
         guard let context = mference_qsa_init(modelPointer, contextParams, draftParams.compact_index, draftParams.rolling) else {
             throw LlamaBackendError.contextCreationFailed(id)
         }

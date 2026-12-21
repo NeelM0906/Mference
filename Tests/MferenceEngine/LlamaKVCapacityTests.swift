@@ -31,6 +31,75 @@ struct LlamaKVCapacityTests {
         })
     }
 
+    @Test func gemmaMediaGrowthLeavesOtherModelsAlone() throws {
+        let swift = model(.swiftQwen4, size: ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes)
+        let available = budget(32)
+        for descriptor in [model(.minicpm5_15b), swift, model(.quick)] {
+            let adaptive = try #require(LlamaKVCapacity.automatic(descriptor, options: .standardApp))
+            try adaptive.growGemmaMedia(prompt: 8_312, completion: 48, current: 8_192, budget: available,
+                                        normalPressure: { true }) { _ in Issue.record("Non-Gemma media resized") }
+        }
+    }
+
+    @Test func fallbackChargesTheActualBaselineAndCannotSkipAdmission() throws {
+        let mini = model(.minicpm5_15b)
+        let swift = model(.swiftQwen4, size: ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes)
+        let available = budget(32)
+        for (descriptor, draft, precision, mib) in [
+            (mini, false, EngineKVCacheType.q8_0, UInt64(1_500)),
+            (mini, false, .f16, 1_920),
+            (swift, false, .q8_0, 916),
+            (swift, true, .q8_0, 1_190),
+            (swift, false, .f16, 2_848),
+        ] {
+            let hold = try #require(LlamaKVCapacity.reserveBaseline(
+                descriptor, positions: 32_768, prompt: 512, completion: 4_096, precision: precision, useDraft: draft,
+                budget: available, normalPressure: { true }))
+            #expect(hold.positions == 32_768)
+            #expect(hold.reservation.bytes == mib << 20)
+            #expect(available.reservedBytes(for: .prefixCache) == mib << 20)
+            hold.reservation.release()
+            #expect(available.reservedBytes(for: .prefixCache) == 0)
+            for constrained in [budget(8), budget(32, metal: 0), budget(32, free: 0), budget(32, device: false)] {
+                #expect(LlamaKVCapacity.reserveBaseline(
+                    descriptor, positions: 32_768, prompt: 512, completion: 4_096, precision: precision, useDraft: draft,
+                    budget: constrained, normalPressure: { true }) == nil)
+            }
+            #expect(LlamaKVCapacity.reserveBaseline(
+                descriptor, positions: 32_768, prompt: 512, completion: 4_096, precision: precision, useDraft: draft,
+                budget: available, normalPressure: { false }) == nil)
+        }
+    }
+
+    @Test func fallbackCanRetainASmallWindowWithoutOvercommitting() throws {
+        // Less than the regular RAM margin is available. Even the cold
+        // allowance fits 8K but cannot cover the whole 32K baseline.
+        for (descriptor, mib) in [
+            (model(.minicpm5_15b), UInt64(1_143)),
+            (model(.swiftQwen4, size: ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes), 541),
+        ] {
+            let host = LiveMemoryBudget(snapshot: {
+                LiveMemorySnapshot(physical: 32 << 30, free: (mib + 512) << 20,
+                                   inactive: 0, purgeable: 0, speculative: 0,
+                                   gpuRecommendedMaxWorkingSet: 24 << 30, gpuCurrentAllocated: 12 << 30)
+            })
+            func start(_ prompt: Int) -> (positions: Int, reservation: LiveMemoryBudget.Reservation)? {
+                LlamaKVCapacity.reserveBaseline(
+                    descriptor, positions: 32_768, prompt: prompt, completion: 4_096,
+                    precision: .q8_0, useDraft: false, budget: host, normalPressure: { true })
+            }
+            let held = try #require(start(4_096))
+            #expect(held.positions == 8_192)
+            #expect(held.reservation.bytes == mib << 20)
+            #expect(start(1) == nil)
+            held.reservation.release()
+            #expect(start(4_097) == nil)
+            #expect(start(32_768) == nil)
+            host.deliverPressure(.warning)
+            #expect(start(1) == nil)
+        }
+    }
+
     @Test func targetOnlyOn32GiBQwen4AdaptiveLoads() throws {
         let descriptor = model(.qwen4)
         let options = EngineLoadOptions(growTextContext: true, kvCacheType: .q8_0)

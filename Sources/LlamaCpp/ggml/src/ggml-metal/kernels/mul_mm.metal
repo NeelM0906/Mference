@@ -1,6 +1,21 @@
 #include "common.h"
 #include "dequantize.h"
 
+// The simdgroup Q4_K/Q5_K/Q6_K kernels already convert each activation
+// to half. Stage the same conversion once for all output row blocks.
+kernel void kernel_mul_mm_cast_f32_f16(
+        constant uint       & n16,
+        device const float4 * src,
+        device       half4  * dst,
+        uint gid [[thread_position_in_grid]]) {
+    if (gid >= n16) {
+        return;
+    }
+    for (uint i = 4*gid; i < 4*gid + 4; ++i) {
+        dst[i] = half4(src[i]);
+    }
+}
+
 constant bool    FC_mul_mm_bc_inp       [[function_constant(FC_MUL_MM + 0)]];
 constant bool    FC_mul_mm_bc_out       [[function_constant(FC_MUL_MM + 1)]];
 constant short   FC_mul_mm_ne12         [[function_constant(FC_MUL_MM + 2)]];

@@ -2828,6 +2828,29 @@ static void ggml_metal_op_mul_mat_scale(ggml_metal_op_t ctx, const ggml_tensor *
     ggml_metal_encoder_dispatch_threadgroups(enc, op->ne[1], op->ne[2]*op->ne[3], 1, nth, 1, 1);
 }
 
+// Keep planning and dispatch in lockstep. Only these three quantizations
+// have a checked equivalent half-input simdgroup path. Tensor API hardware
+// keeps its own path even if the API is disabled. At most 32 MiB of transient
+// space lives in the destination allocation and has the same lifetime.
+size_t ggml_metal_op_mul_mat_extra_src1_f16(const ggml_tensor * op, const ggml_metal_device_props * props) {
+    const auto * w = op->src[0];
+    const auto * x = op->src[1];
+    if (props->has_tensor || props->device_id < GGML_METAL_DEVICE_M1 || props->device_id > GGML_METAL_DEVICE_M4_MAX ||
+        !w || !x || (w->type != GGML_TYPE_Q4_K && w->type != GGML_TYPE_Q5_K && w->type != GGML_TYPE_Q6_K) ||
+        x->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 || op->view_src ||
+        !ggml_is_matrix(w) || !ggml_is_matrix(x) || !ggml_is_contiguous(x) || x->view_offs % 16 != 0 ||
+        !ggml_is_contiguous(op) || !ggml_metal_op_mul_mat_use_mm(op, props->has_simdgroup_mm) ||
+        w->ne[1] < 1024 || x->ne[1] < 256 || x->ne[0] % 32 != 0 || x->ne[0] > (16 << 20) / x->ne[1]) {
+        return 0;
+    }
+    const auto prec = ggml_prec_get_src(op, 1);
+    if (prec != GGML_PREC_UNDEFINED && prec != GGML_PREC_F16) {
+        return 0;
+    }
+    const size_t size = ggml_nbytes(op);
+    return GGML_PAD(size, 32) - size + ggml_nelements(x) * sizeof(ggml_fp16_t);
+}
+
 static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
     ggml_tensor * op = ctx->node(idx);
 
@@ -2973,7 +2996,31 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
         //    default: break;
         //}
 
-        auto pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op);
+        ggml_metal_buffer_id input = ggml_metal_get_buffer_id(op->src[1]);
+        const auto output = ggml_metal_get_buffer_id(op);
+        const size_t extra = ggml_metal_op_mul_mat_extra_src1_f16(op, props_dev);
+        const bool staged = extra && input.offs % 16 == 0 && output.offs % 32 == 0 &&
+            ggml_backend_buffer_get_alloc_size(op->buffer, op) >= ggml_nbytes(op) + extra;
+        if (staged) {
+            // The concurrent encoder tracks the full allocation, including
+            // scratch. Do not cache a pointer across operations or graphs.
+            auto scratch = output;
+            scratch.offs += GGML_PAD(ggml_nbytes(op), 32);
+            const char * name = "kernel_mul_mm_cast_f32_f16";
+            auto cast = ggml_metal_library_get_pipeline(lib, name);
+            if (!cast.pipeline) {
+                cast = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+            }
+            uint32_t n16 = ggml_nelements(op->src[1]) / 16;
+            ggml_metal_encoder_set_pipeline(enc, cast);
+            ggml_metal_encoder_set_bytes(enc, &n16, sizeof(n16), 0);
+            ggml_metal_encoder_set_buffer(enc, input, 1);
+            ggml_metal_encoder_set_buffer(enc, scratch, 2);
+            ggml_metal_encoder_dispatch_threadgroups(enc, (n16 + 255)/256, 1, 1, 256, 1, 1);
+            ggml_metal_op_concurrency_reset(ctx);
+            input = scratch;
+        }
+        auto pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op, staged);
 
         ggml_metal_kargs_mul_mm args = {
             /*.ne00 =*/ ne00,
@@ -2982,10 +3029,10 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
             /*.nb02 =*/ nb02,
             /*.nb03 =*/ nb03,
             /*.ne12 =*/ ne12,
-            /*.nb10 =*/ nb10,
-            /*.nb11 =*/ nb11,
-            /*.nb12 =*/ nb12,
-            /*.nb13 =*/ nb13,
+            /*.nb10 =*/ staged ? nb10 / 2 : nb10,
+            /*.nb11 =*/ staged ? nb11 / 2 : nb11,
+            /*.nb12 =*/ staged ? nb12 / 2 : nb12,
+            /*.nb13 =*/ staged ? nb13 / 2 : nb13,
             /*.ne0  =*/ ne0,
             /*.ne1  =*/ ne1,
             /*.r2   =*/ r2,
@@ -2995,8 +3042,8 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
         ggml_metal_encoder_set_pipeline(enc, pipeline);
         ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
-        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
-        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
+        ggml_metal_encoder_set_buffer  (enc, input,  2);
+        ggml_metal_encoder_set_buffer  (enc, output, 3);
 
         const size_t smem = pipeline.smem;
 

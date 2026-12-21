@@ -43,6 +43,7 @@ fi
 ours=(
   include/module.modulemap include/mference_mtp.h shim/mference_mtp.cpp shim/mference_prefix.cpp shim/mference_qsa.h shim/mference_pager.h
   vendoring/qsa-index.patch vendoring/prefix-stream.patch vendoring/sparse-scratch.patch vendoring/rolling-qsa.patch vendoring/prefill.patch
+  vendoring/prefill-staging.patch vendoring/metallib-fallback.patch
   vendoring/vendor.sh vendoring/VENDORING.md vendoring/UPSTREAM.sha256
   vendoring/LICENSE-llama.cpp vendoring/LICENSE-nlohmann-json
 )
@@ -190,6 +191,7 @@ build_tree "$tmp"
 (cd "$tmp" && git apply --no-index --whitespace=error "$here/qsa-index.patch" "$here/prefix-stream.patch" "$here/sparse-scratch.patch")
 (cd "$tmp" && git apply --no-index --whitespace=error "$here/rolling-qsa.patch")
 (cd "$tmp" && git apply --no-index --whitespace=error "$here/prefill.patch")
+(cd "$tmp" && git apply --no-index --whitespace=error "$here/prefill-staging.patch" "$here/metallib-fallback.patch")
 
 if [[ "$mode" == "--check" ]]; then
   status=0

@@ -370,8 +370,10 @@ public final class LiveMemoryBudget: @unchecked Sendable {
     /// Substitution for the initial allocation only. No other context can
     /// exist, and this provision cannot exceed its original byte envelope.
     /// Debit the full amount against competing reservations until release.
+    /// An explicit mapped-context profile may use the smallest
+    /// of that limit, the baseline and 2 GiB. Other callers retain 1,600 MiB.
     public func reserveInitialContext(_ bytes: UInt64, baseline: UInt64,
-                                      mappedGGUF: Bool = false) -> Reservation? {
+                                      mappedGGUF: Bool = false, mappedLimit: UInt64 = 1_600 << 20) -> Reservation? {
         lock.lock()
         defer { lock.unlock() }
         let snap = snapshotProvider()
@@ -381,7 +383,7 @@ public final class LiveMemoryBudget: @unchecked Sendable {
         // reclaimable, including clean mapped pages on the active queue.
         // This is an estimate, never a guarantee of free memory.
         var available = snap.availableIncludingFileCache
-        if mappedGGUF, snap.physical >= 32 << 30, bytes <= 1_600 << 20 {
+        if mappedGGUF, snap.physical >= 32 << 30, bytes <= min(mappedLimit, baseline, 2 << 30) {
             let file = Self.subtract(snap.external, snap.speculative)
             let estimate = file / 2
             let unused = Self.subtract(snap.physical, snap.wired, snap.compressed)

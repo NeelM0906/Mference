@@ -142,9 +142,9 @@ usage.prompt_tokens_details.cached_tokens
 | `single-prefix` | The last finished turn. A different or incompatible history replaces it. |
 | `off` | Nothing; every request prefills its whole prompt. |
 
-In library mode, Deep, Bonsai and Qwen 4 can reuse matching text while
-draft decoding stays on. Quick can restore a document prefix before a
-rewritten thinking header. GGUF models retain at most one conversation
+The library server checks the token prefix before reusing text.
+Gemma's compact attention window can force a fresh prefill after an edit.
+GGUF models retain at most one conversation
 prefix and always process the final prompt token. Edited history, media,
 memory limits and interrupted requests can cause a miss. A zero byte budget
 disables optional snapshots. Use `--prompt-cache-mode off` to disable reuse.
@@ -236,16 +236,13 @@ product models among them through the [engine](ENGINE.md) (`EngineCatalog` and
   `~/llm-models/gguf`. Partial installs and installs locked by a running
   `MferenceRepack` are skipped, and every skip is logged once on stderr with
   its reason.
-- `--catalog product` (the default) lists only the product models, under their
-  stable identifiers: `qwen3.5-4b` (Quick), `qwen3.8-27b` (Deep),
-  `bonsai-2.5-27b-q2_0` (Bonsai), `minicpm5-15b-a2.5b-q4_k_m` (MiniCPM5 15B) and
-  `qwen4-35b-a3b` (Qwen4, on Macs with 32 GB or more) through llama.cpp, and
-  `qwen3.6-35b-a3b`, `minicpm5-2b-int4g64`,
-  `minicpm5-1b-mlx-4bit`, `maple-preview-2bit-mlx` and `inkling-2-mini-ud-q4_k_xl` (on Macs with
-  32 GB or more) through the native runtime. A request for any other
-  runnable install gets `400 model_not_runnable`. `--catalog all` is a
-  developer switch that lists every runnable install; extra installs of one
-  family get an `@<directory basename>` suffix.
+- `--catalog product` (the default) uses the same
+  [three model IDs as the Mac app](ENGINE.md#models-and-identifiers).
+  Gemma 4 12B R4 and MiniCPM5 15B require at least 16 GiB.
+  Swift-Qwen4 IQ2_S requires at least 32 GiB and both original parts.
+  A request for a skipped install gets `400 model_not_runnable`.
+  `--catalog all` is an explicit developer switch for other runnable
+  installs. Extra native installs of one family get a directory suffix.
 - `MferenceServer --library --list-models` prints what would be served, with
   engine, size and path, without loading anything or binding a port.
 - `--model-id` is refused in library mode. The library is fixed at startup.
@@ -266,6 +263,13 @@ failures in-band (see [Errors](#errors)), and one that did not wait still gets
 its real status.
 
 ## Errors
+
+A refusal for current memory conditions is reported as
+`insufficient_memory` with HTTP 503 before streaming starts, or as an
+error frame if the response has already started. A shorter request
+or freeing memory can help. A fixed physical memory floor is checked
+separately during catalog discovery.
+
 
 The prompt is rendered and checked against the context window before any
 response is written, so an overlong prompt, an unknown model, an unsupported
@@ -332,11 +336,10 @@ Endpoints:
 - `GET /v1/models`
 - `POST /v1/chat/completions`
 
-Each model in `GET /v1/models` carries `max_model_len`, vLLM's field: the
-context window for prompt plus completion that the model runs with. That is
-the numeric `--max-context`, or with `--max-context max` the model family's
-native context. In library mode it comes from the engine catalog, so listing
-loads nothing and answers during a model load.
+Each model in `GET /v1/models` carries `max_model_len`, the context window
+for prompt plus completion. The engine applies the requested limit and
+the model's own cap. In library mode this comes from the catalog, so
+listing loads nothing and answers during a model load.
 
 Each model also carries `engine`: what runs it, `mference` (a `.gturbo`
 install on Mference's own runtime) or `llama.cpp` (a GGUF file). It is
@@ -408,8 +411,20 @@ rendered-prefix cache reuse. Preserve that field when replaying history.
 Omitted effort retains Qwen 3.8's legacy behavior, which does not stream
 hidden reasoning.
 
-The GGUF models in library mode take their thinking controls from the chat
-template in the GGUF file:
+The GGUF models take their thinking controls from the embedded chat
+template. In product mode, use the IDs returned by `GET /v1/models`.
+
+- Gemma R4 uses `reasoning_effort: "none"` for direct answers, as the
+  app does by default. `low` and `medium` select the template levels of
+  the same name. The API maps `xhigh` to Gemma's `high`. Replay actual
+  function calls and their matching `tool_call_id` results in order.
+- Swift-Qwen4 uses the checkpoint's own template and the
+  [adaptive policy](ENGINE.md#adaptive-text-windows-in-mference). Do not
+  assume that a draft head is present or active.
+- MiniCPM5 15B uses the template's thinking switch. Set
+  `reasoning_effort: "none"` to turn it off.
+
+The following notes cover earlier checkpoints in developer catalogs.
 
 - Quick (`qwen3.5-4b`) reads only `enable_thinking`. With `reasoning_effort` and
   `chat_template_kwargs.enable_thinking` omitted, its template default applies
@@ -425,7 +440,7 @@ template in the GGUF file:
   without MTP but not guaranteed byte-identical, since verifying drafted
   tokens in a batch differs numerically from single-token decode (8 of 10
   server outputs matched in validation; see [the engine](ENGINE.md)).
-- Qwen4 (`qwen4-35b-a3b`, also in the app, where it replaced Qwen 3.6) reads
+- The older Qwen4 (`qwen4-35b-a3b`) reads
   `enable_thinking` and `reasoning_effort` from its own template, whose levels
   are `xhigh`, `high`, `low` and `off`. Omitted controls, or
   `enable_thinking: true` alone, render its default: `high` with thinking on,
@@ -505,11 +520,17 @@ generous allowance — around 2048 `max_completion_tokens` (when neither cap is
 set the server uses 4096) — or the reasoning budget swallows the visible
 answer and the request finishes with `finish_reason` `"length"`.
 
-`--max-context` takes any length up to the model's native context (default
-16K): 262,144 tokens for Qwen 3.6 and Qwen 3.8; 131,072 for both MiniCPM5 sizes; 128,000
-for Maple. `--max-context max` gives every model its own native context, which
-suits a library of different models; families that do not grow their KV (all
-but Qwen 3.6) then reserve that whole context when they load. A model whose native
+`--max-context 8192` limits both GGUF and native models to 8,192 tokens
+including the reply. For GGUF the server uses the smaller of 32,768 and
+the model's native maximum, unless an explicit number lowers that limit.
+Omitting the flag or choosing `max` keeps this GGUF default. The server
+enforces the advertised limit even when llama.cpp pads the allocation.
+
+Native models default to 16,384 tokens. Their full contexts are 262,144
+tokens for Qwen 3.6 and Qwen 3.8, 131,072 for both native MiniCPM5 sizes
+and 128,000 for Maple. `--max-context max` requests each native model's
+own maximum. Families other than Qwen 3.6 then reserve that whole context
+when they load. A model whose native
 context is shorter refuses to load: with `--model` the server exits at
 startup, and in library mode the request that asked for it gets HTTP 400
 `context_exceeds_model`. Inkling 2 Mini (native 262,144) is the exception on
@@ -532,6 +553,6 @@ instead; the other families always do. Pages the GPU writes into a growing
 KV count as wired system memory rather than in the server process's own
 footprint, so Activity Monitor shows the process smaller than its KV.
 
-Maple uses native BF16
-KV with layer-major chunked prefill; existing families use FP16 KV. On an 8 GB Mac,
-run one model process at a time and watch memory pressure.
+The native Maple runner uses BF16 KV with layer-major chunked prefill.
+This runner is a developer option. The Mac app and the server's product
+catalog require at least 16 GiB. Use one model process at a time.

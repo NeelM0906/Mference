@@ -19,7 +19,11 @@ breaks the suite; the failure names the undocumented fields.
 The enumeration is of axes, not of behavior. What a kernel does with an
 axis lives in the family's runner and kernels.
 
-**Retired families.** Gemma 4 (with its QAT install), DeepSeek-V4-Flash,
+**Retired native families.** These entries describe the old `.gturbo`
+runners. The current [Gemma 4 12B R4](ENGINE.md#models-and-identifiers)
+runs through the GGUF backend and has a separate model identity.
+
+The earlier Gemma 4 runner (with its QAT install), DeepSeek-V4-Flash,
 Inkling-Small, Flint, Qwen3.8-Flash-Next (base and Unsloth GGUF) and GLM-5.3-Flash
 were retired on 2026-11-18: their
 baselines, `ModelFamily` cases and runners are gone. Their axes stay in the

@@ -331,7 +331,7 @@ struct LlamaVisionTests {
     }
 
     static func discover(files: [String], headers: [String: EngineGGUFMetadata],
-                         scope: EngineCatalogScope = .product) -> EngineCatalog {
+                         scope: EngineCatalogScope = .all) -> EngineCatalog {
         let fileSystem = EngineCatalogDiscovery.FileSystem(
             childDirectories: { _ in [] },
             ggufFiles: { $0.path == directory ? files.map { URL(fileURLWithPath: $0) } : [] },

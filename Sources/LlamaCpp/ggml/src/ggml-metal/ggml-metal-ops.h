@@ -31,6 +31,8 @@ int ggml_metal_op_encode(ggml_metal_op_t ctx, int idx);
 // available ops:
 //
 
+size_t ggml_metal_op_mul_mat_extra_src1_f16(const struct ggml_tensor * op, const struct ggml_metal_device_props * props);
+
 // tokens per expert
 size_t ggml_metal_op_mul_mat_id_extra_tpe(const struct ggml_tensor * op);
 

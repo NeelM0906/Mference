@@ -1,4 +1,5 @@
 import LlamaCpp
+import Metal
 import Testing
 
 @Suite(.serialized)
@@ -19,10 +20,18 @@ struct SparseScratchTests {
         let mask = try #require(ggml_new_tensor_4d(ctx, GGML_TYPE_F16, 512, 32, 1, 1))
         let op = try #require(ggml_flash_attn_ext(ctx, q, k, v, mask, 0.0625, 0, 0))
         ggml_flash_attn_ext_set_n_kv_max(op, 3)
-        try #require(ggml_backend_supports_op(gpu, op))
+        // ggml uses Apple7 SIMD-group matrices here. Hosted Macs expose a
+        // virtual GPU that can require CPU execution for the same graph.
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let metalRuns = ggml_backend_supports_op(gpu, op)
+        try #require(metalRuns == device.supportsFamily(.apple7))
+        let cpu = try #require(ggml_backend_cpu_init())
+        defer { ggml_backend_free(cpu) }
+        let backend = metalRuns ? gpu : cpu
+        try #require(ggml_backend_supports_op(backend, op))
         let graph = try #require(ggml_new_graph(ctx))
         ggml_build_forward_expand(graph, op)
-        let buffer = try #require(ggml_backend_alloc_ctx_tensors(ctx, gpu))
+        let buffer = try #require(ggml_backend_alloc_ctx_tensors(ctx, backend))
         defer { ggml_backend_buffer_free(buffer) }
         var masks = [Float16](repeating: -.infinity, count: 512 * 32)
         for i in 0..<32 {
@@ -48,9 +57,11 @@ struct SparseScratchTests {
             ggml_backend_tensor_set(v, $0.baseAddress, 0, $0.count)
             ggml_backend_tensor_set(k, $0.baseAddress, 0, $0.count)
         }
-        try #require(ggml_backend_graph_compute(gpu, graph) == GGML_STATUS_SUCCESS)
+        try #require(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS)
         var output = zeros
         output.withUnsafeMutableBytes { ggml_backend_tensor_get(op, $0.baseAddress, 0, $0.count) }
+        let quant = String(cString: ggml_type_name(type)).lowercased()
+        if metalRuns { logMetalFixture("attention-\(quant)", [output]) }
         let valid = output.indices.allSatisfy { i in
             let query = i / (256 * 16)
             let group = i / (256 * 8) % 2

@@ -56,6 +56,12 @@ struct LlamaChatTemplate: Sendable {
     /// template takes xhigh, high, low and off and raises on any other level.
     var mediumEffortName: String { source.contains("medium") ? "medium" : "high" }
 
+    /// Gemma R4 was trained with low, medium and high. Preserve the
+    /// xhigh spelling on Qwen and on templates without this convention.
+    var highEffortName: String {
+        source.contains("<|channel>thought") && source.contains("effort_meaning") ? "high" : "xhigh"
+    }
+
     /// The template kwargs for a request, as llama-server passes them: an
     /// omitted effort sets nothing, so the template's own default holds;
     /// `none` turns thinking off; any other effort turns it on and, for a
@@ -67,6 +73,7 @@ struct LlamaChatTemplate: Sendable {
                                  readsEnableThinking: Bool,
                                  readsReasoningEffort: Bool = false,
                                  mediumEffortName: String = "medium",
+                                 highEffortName: String = "xhigh",
                                  effortFromThinkingSwitch: Bool = false) -> [String: any Sendable] {
         var kwargs: [String: any Sendable] = [:]
         if readsEnableThinking, let reasoningEffort {
@@ -75,7 +82,11 @@ struct LlamaChatTemplate: Sendable {
         // A bare switch names no level only where the template has the switch.
         let namesLevel = !(effortFromThinkingSwitch && readsEnableThinking)
         if readsReasoningEffort, namesLevel, let reasoningEffort, reasoningEffort != .off {
-            kwargs["reasoning_effort"] = reasoningEffort == .medium ? mediumEffortName : reasoningEffort.rawValue
+            switch reasoningEffort {
+            case .medium: kwargs["reasoning_effort"] = mediumEffortName
+            case .xhigh: kwargs["reasoning_effort"] = highEffortName
+            default: kwargs["reasoning_effort"] = reasoningEffort.rawValue
+            }
         }
         if preserveThinking { kwargs["preserve_thinking"] = true }
         return kwargs

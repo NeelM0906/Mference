@@ -293,6 +293,7 @@ public enum ServerRequestError: Error, Equatable, Sendable {
     case invalid(message: String, param: String?, code: String)
     case unknownModel
     case queueFull
+    case insufficientMemory
 
     public var envelope: OpenAIErrorEnvelope {
         switch self {
@@ -301,6 +302,9 @@ public enum ServerRequestError: Error, Equatable, Sendable {
         case .unknownModel:
             OpenAIErrorEnvelope(message: "requested model is not available",
                                 param: "model", code: "model_not_found")
+        case .insufficientMemory:
+            OpenAIErrorEnvelope(message: "Not enough free memory. Shorten the conversation or close other apps and retry.",
+                                type: "server_error", code: "insufficient_memory")
         case .queueFull:
             OpenAIErrorEnvelope(message: "generation queue is full",
                                 code: "queue_full")

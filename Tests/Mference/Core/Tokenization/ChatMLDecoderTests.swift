@@ -6,6 +6,19 @@ import Testing
 /// `<tool_call>` buffering driven by the fixture tokenizer's special-token IDs.
 @Suite("ChatML decoder")
 struct ChatMLDecoderTests {
+    @Test func toolBodyHasAnExactTokenLimitAndNoPayloadCounts() throws {
+        let d = decoder()
+        _ = try d.consume(tokenID: tok.toolCallStartID, delta: "")
+        let marker = try #require(tok.thinkStartID)
+        let cap = QwenToolCallParser.maximumBytes / MemoryLayout<Int32>.stride
+        for _ in 0..<cap { _ = try d.consume(tokenID: marker, delta: "") }
+        #expect(d.payloadTokenCounts?.visible == 0)
+        #expect(d.payloadTokenCounts?.reasoning == 0)
+        #expect(throws: ToolCallParserError.oversized) { _ = try d.consume(tokenID: 3, delta: "") }
+        #expect(throws: ToolCallParserError.malformed) { _ = try d.finish() }
+    }
+
+
     let tok: MFTokenizer
 
     init() async throws {

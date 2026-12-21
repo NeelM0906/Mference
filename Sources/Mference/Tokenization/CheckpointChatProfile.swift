@@ -101,6 +101,16 @@ extension MFTokenizer {
         // but its tool/history template explicitly closes it. Initializing the
         // decoder as thinking in that case silently discards the visible answer.
         if let promptIDs {
+            if dialect == .gemma {
+                if let start = promptIDs.lastIndex(of: channelStartID) {
+                    let tail = promptIDs[(start + 1)...]
+                    if !tail.contains(channelEndID) && tail.count <= 4 {
+                        let text = decode(Array(tail), skipSpecialTokens: false)
+                        if text.hasPrefix("thought\n") { return true }
+                    }
+                }
+                return false
+            }
             for id in promptIDs.reversed() {
                 if id == thinkStartID { return true }
                 if id == thinkEndID { return false }
