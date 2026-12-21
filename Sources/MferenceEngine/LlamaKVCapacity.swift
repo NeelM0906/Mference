@@ -76,6 +76,7 @@ struct LlamaKVCapacity: Sendable {
     let fixed: UInt64
     let native: Int
     private let adaptive: Bool
+    private let permitsMappedReplacement: Bool
     let preferredTextWindow: Int?
 
     init?(_ descriptor: EngineModelDescriptor, options: EngineLoadOptions) {
@@ -104,6 +105,18 @@ struct LlamaKVCapacity: Sendable {
         }
         preferredTextWindow = options.preferredTextWindow
         adaptive = options.growTextContext && options.ggufMaxContext == nil
+        // The product profile above checks architecture, exact weight size
+        // and absence of draft tensors. Only the app's pinned R4 load can
+        // use the bounded replacement policy.
+        let projector = ProductWeights.gemmaR4Vision
+        permitsMappedReplacement = adaptive && options.preferredTextWindow != nil
+            && options.kvCacheType == .f16 && product == .gemma4_12b
+            && descriptor.engine == .llamaCpp && descriptor.id == product.modelID
+            && descriptor.location.lastPathComponent == ProductWeights.gemmaR4.fileName
+            && meta.embeddingLength == 3_840
+            && (descriptor.visionProjector.map {
+                $0.location.lastPathComponent == projector.fileName && $0.sizeBytes == projector.sizeBytes
+            } ?? true)
         self.visits = meta.hasMTP && options.draftDecoding != .off ? 11 : 10
         self.product = product
         self.row = row
@@ -250,7 +263,7 @@ struct LlamaKVCapacity: Sendable {
         let needed = prompt + min(max(completion, 1), limit - prompt)
         guard needed > current else { return }
         let target = initialSize(minimum: needed, preferred: limit)
-        guard let (size, hold) = reserve(target, budget: budget, normalPressure: normalPressure,
+        guard let (size, hold) = reserve(target, replacing: current, budget: budget, normalPressure: normalPressure,
                                          declined: { fputs("[kv] declined gemma-media \($0)\n", stderr) })
         else { return }
         defer { hold.release() }
@@ -262,6 +275,16 @@ struct LlamaKVCapacity: Sendable {
             // caller validates the prompt against the live window below.
             fputs("[kv] gemma-media allocation failed positions=\(size)\n", stderr)
         }
+    }
+
+    /// The app can shorten the prompt after either failure. Distinguish
+    /// a failed handoff from a request exceeding the configured ceiling.
+    func overflowMessage(prompt: Int, media: Bool, ceiling: Int) -> String {
+        let limit = media ? min(ceiling, EngineModelDescriptor.defaultGGUFContext) : ceiling
+        if adaptive, product == .gemma4_12b, prompt < limit {
+            return LlamaBackendError.memoryUnavailable.description
+        }
+        return "effective prompt exceeds the configured context"
     }
 
     /// A cold adaptive MiniCPM or Swift load may fall back from 64K. Charge
@@ -293,7 +316,8 @@ struct LlamaKVCapacity: Sendable {
     /// Also reserve scratch, recurrent state, and the MTP graph where present.
     /// A machine may have room for the request but not the next doubling.
     /// Pick a smaller aligned context in that case. The actual draw is still atomic.
-    func reserve(_ preferred: Int, minimum: Int? = nil, cold: Bool = false, budget: LiveMemoryBudget = .shared,
+    func reserve(_ preferred: Int, minimum: Int? = nil, cold: Bool = false, replacing: Int? = nil,
+                 budget: LiveMemoryBudget = .shared,
                  normalPressure: () -> Bool = LlamaKVCapacity.pressureIsNormal,
                  declined: (String) -> Void = { _ in })
         -> (positions: Int, reservation: LiveMemoryBudget.Reservation)? {
@@ -345,6 +369,20 @@ struct LlamaKVCapacity: Sendable {
             }
             if let hold = budget.reserveInitialContext(stateBytes(size) + scratch, baseline: baseline,
                                                        mappedGGUF: true, mappedLimit: baseline) {
+                return (size, hold)
+            }
+        }
+        if positions < required, !cold, permitsMappedReplacement,
+           let current = replacing, current > 0, current < required,
+           required <= EngineModelDescriptor.defaultGGUFContext {
+            let size = initialSize(minimum: required, preferred: preferred)
+            let baseline = stateBytes(EngineModelDescriptor.defaultGGUFContext) + scratch
+            // fixed includes a full graph allowance for the old context.
+            // The new context needs its own KV and scratch during handoff.
+            if let hold = budget.reserveMappedReplacement(
+                stateBytes(size) + scratch, baseline: baseline, currentKV: stateBytes(current),
+                residentBase: fixed + ProductWeights.gemmaR4Vision.sizeBytes,
+                mappedBytes: ProductWeights.gemmaR4.sizeBytes, normalPressure: normalPressure) {
                 return (size, hold)
             }
         }

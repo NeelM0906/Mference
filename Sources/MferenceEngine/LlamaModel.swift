@@ -203,9 +203,11 @@ actor LlamaModel: EngineModel {
                 }
             }
             let required = coldText ? max(minimum, physicalContext + 1) : minimum
-            if !force, let (next, reservation) = growth.reserve(size, minimum: required, cold: context == nil, declined: { message in
-                fputs("[kv] declined physical=\(context == nil ? 0 : physicalContext) \(message)\n", stderr)
-            }) {
+            if !force, let (next, reservation) = growth.reserve(
+                size, minimum: required, cold: context == nil, replacing: context == nil ? nil : physicalContext,
+                declined: { message in
+                    fputs("[kv] declined physical=\(context == nil ? 0 : physicalContext) \(message)\n", stderr)
+                }) {
                 defer { reservation.release() }
                 do {
                     let baseline = UInt64(EngineModelDescriptor.defaultGGUFContext) * growth.initialRow
@@ -353,7 +355,9 @@ actor LlamaModel: EngineModel {
         }
         let contextLimit = physicalContext
         guard tokens.count < contextLimit else {
-            throw EngineError.invalidRequest(message: "effective prompt exceeds the configured context",
+            let message = growth?.overflowMessage(prompt: tokens.count, media: request.hasMedia, ceiling: traits.maxContext)
+                ?? "effective prompt exceeds the configured context"
+            throw EngineError.invalidRequest(message: message,
                                              param: "messages", code: "context_length_exceeded")
         }
         preparedMedia = pendingMedia

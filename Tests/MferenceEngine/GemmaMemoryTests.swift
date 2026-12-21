@@ -6,12 +6,13 @@ import Testing
 
 struct GemmaMemoryTests {
     private func gemma(size: UInt64 = ProductWeights.gemmaR4.sizeBytes, hasDraft: Bool = false,
-                       architecture: String = "gemma4") -> EngineModelDescriptor {
+                       architecture: String = "gemma4",
+                       fileName: String = ProductWeights.gemmaR4.fileName) -> EngineModelDescriptor {
         EngineModelDescriptor(
             id: EngineProductSlot.gemma4_12b.modelID, displayName: "fixture", engine: .llamaCpp,
             format: .gguf(.init(architecture: architecture, contextLength: 262_144,
                                 tensorCount: 667, nextNTensorCount: hasDraft ? 1 : 0, embeddingLength: 3840)),
-            location: URL(filePath: "/unused"), sizeBytes: size,
+            location: URL(filePath: "/unused").appending(path: fileName), sizeBytes: size,
             contextLength: 262_144, product: .gemma4_12b)
     }
 
@@ -219,6 +220,125 @@ struct GemmaMemoryTests {
         fixed.ggufMaxContext = 8_192
         #expect(LlamaKVCapacity.automatic(gemma(), options: fixed) == nil)
         #expect(gemma().resolvedContext(options: fixed) == 8_192)
+    }
+
+    // M1 Max at the eeb80ca6 mixed-image refusal. Reconstruct the unlogged
+    // inactive and purgeable components to match the observed lower bounds.
+    private func liveGemmaHost(gib: UInt64 = 32, external: UInt64 = 6_948_814_848,
+                               wired: UInt64 = 11_968_610_304, compressed: UInt64 = 3_422_732_288,
+                               metal: UInt64? = 26_800_603_136, allocated: UInt64? = 8_321_384_448,
+                               pressure: MemoryPressureLevel = .normal) -> LiveMemoryBudget {
+        LiveMemoryBudget(snapshot: {
+            LiveMemorySnapshot(physical: gib << 30, free: 71_696_384, inactive: 8 << 30,
+                               purgeable: 232_685_568, speculative: 0, active: 9_011_347_456,
+                               external: external, wired: wired, compressed: compressed, swapUsed: 924_581_888,
+                               gpuRecommendedMaxWorkingSet: metal, gpuCurrentAllocated: allocated, pressure: pressure)
+        })
+    }
+
+    @Test func recordedNormalPressureImageResizeCanHoldBothGemmaContexts() throws {
+        let options = LlamaKVCapacity.resolved(gemma(), options: .standardApp, physical: 32 << 30)
+        let pin = ProductWeights.gemmaR4Vision
+        let pair = gemma().pairing(.init(location: URL(filePath: "/unused").appending(path: pin.fileName),
+                                          sizeBytes: pin.sizeBytes))
+        let layout = try #require(LlamaKVCapacity.automatic(pair, options: options))
+        let host = liveGemmaHost()
+        let report = host.capacityReport(basis: .includingFileCache)
+        #expect(report.ram == 0)
+        #expect(report.metal == 17_942_347_776)
+        #expect(report.snapshot.availableIncludingFileCache == 304_381_952)
+        #expect(report.snapshot.inactiveFileBackedLowerBound == 0)
+        var replacements = [Int]()
+        for current in [4_096, 8_192] {
+            try layout.growGemmaMedia(prompt: 8_800, completion: 48, current: current,
+                                      budget: host, normalPressure: { true }) { next in
+                replacements.append(next)
+                #expect(host.reservedBytes(for: .prefixCache) == 1_696 << 20)
+                #expect(host.capacityReport(basis: .includingFileCache).pending == 1_696 << 20)
+            }
+            #expect(host.reservedBytes(for: .prefixCache) == 0)
+        }
+        #expect(replacements == [12_288, 12_288])
+    }
+
+    @Test func mappedGemmaGrowthTakesTheSmallestSufficientWindowAndDebitsEveryByte() throws {
+        let options = LlamaKVCapacity.resolved(gemma(), options: .standardApp, physical: 32 << 30)
+        let layout = try #require(LlamaKVCapacity.automatic(gemma(), options: options))
+        let host = liveGemmaHost()
+        let next = try #require(layout.growth(prompt: 4_097, completion: 4_096, current: 8_192, ceiling: 65_536))
+        #expect(next == 16_384)
+        func resize() -> (positions: Int, reservation: LiveMemoryBudget.Reservation)? {
+            layout.reserve(next, minimum: 8_193, replacing: 8_192, budget: host, normalPressure: { true })
+        }
+        let accepted = try #require(resize())
+        #expect(accepted.positions == 12_288)
+        #expect(accepted.reservation.bytes == 1_696 << 20)
+        let report = host.capacityReport(basis: .includingFileCache)
+        #expect(report.pending == 1_696 << 20)
+        #expect(report.metal == 17_942_347_776 - (1_696 << 20))
+        #expect(resize() == nil)
+        #expect(host.reserveInitialContext(1_632 << 20, baseline: 2_016 << 20,
+                                           mappedGGUF: true, mappedLimit: 2_016 << 20) == nil)
+        accepted.reservation.release()
+        #expect(host.reservedBytes(for: .prefixCache) == 0)
+        #expect(layout.reserve(32_768, replacing: 16_384, budget: host, normalPressure: { true }) != nil)
+        #expect(layout.reserve(36_864, replacing: 32_768, budget: host, normalPressure: { true }) == nil)
+        #expect(layout.reserve(12_288, budget: host, normalPressure: { true }) == nil)
+        #expect(layout.reserve(12_288, replacing: 12_288, budget: host, normalPressure: { true }) == nil)
+        // A large strict grant continues to permit windows beyond the substitution cap.
+        let ample = budget(gib: 32, availableMiB: 8_192)
+        #expect(layout.reserve(65_536, replacing: 32_768, budget: ample, normalPressure: { true }) != nil)
+    }
+
+    @Test func liveReplacementRequiresCurrentPressureFullMetalAndIdentifiableGemma() throws {
+        let options = LlamaKVCapacity.resolved(gemma(), options: .standardApp, physical: 32 << 30)
+        let layout = try #require(LlamaKVCapacity.automatic(gemma(), options: options))
+        let metal = UInt64(8_321_384_448) + (2_208 << 20)
+        for host in [
+            liveGemmaHost(gib: 16), liveGemmaHost(gib: 24), liveGemmaHost(external: 5 << 30),
+            liveGemmaHost(wired: 25 << 30), liveGemmaHost(compressed: 16 << 30),
+            liveGemmaHost(metal: nil), liveGemmaHost(allocated: nil), liveGemmaHost(allocated: 607 << 20),
+            liveGemmaHost(metal: metal - 1), liveGemmaHost(pressure: .warning)
+        ] {
+            #expect(layout.reserve(12_288, replacing: 8_192, budget: host, normalPressure: { true }) == nil)
+            #expect(host.reservedBytes(for: .prefixCache) == 0)
+        }
+        let host = liveGemmaHost(metal: metal)
+        var readings = 0
+        #expect(layout.reserve(12_288, replacing: 8_192, budget: host, normalPressure: {
+            readings += 1
+            return readings == 1
+        }) == nil)
+        #expect(readings == 2)
+        #expect(layout.reserve(12_288, replacing: 8_192, budget: host, normalPressure: { true }) != nil)
+        let renamed = try #require(LlamaKVCapacity.automatic(gemma(fileName: "other.gguf"), options: options))
+        let wrongPair = gemma().pairing(.init(location: URL(filePath: "/unused/mmproj.gguf"),
+                                              sizeBytes: ProductWeights.gemmaR4Vision.sizeBytes))
+        let incompatible = try #require(LlamaKVCapacity.automatic(wrongPair, options: options))
+        let override = try #require(LlamaKVCapacity.automatic(gemma(), options: .init(growTextContext: true)))
+        let otherPrecision = try #require(LlamaKVCapacity.automatic(gemma(), options: .standardApp))
+        let fixed = try #require(LlamaKVCapacity(gemma(), options: .init(ggufMaxContext: 8_192)))
+        for prohibited in [renamed, incompatible, override, otherPrecision, fixed] {
+            #expect(prohibited.reserve(12_288, replacing: 8_192, budget: host, normalPressure: { true }) == nil)
+        }
+        host.deliverPressure(.critical)
+        #expect(layout.reserve(12_288, replacing: 8_192, budget: host, normalPressure: { true }) == nil)
+    }
+
+    @Test func gemmaOverflowDistinguishesCapacityFromAConfiguredLimit() throws {
+        let options = LlamaKVCapacity.resolved(gemma(), options: .standardApp, physical: 32 << 30)
+        let layout = try #require(LlamaKVCapacity.automatic(gemma(), options: options))
+        let fixed = try #require(LlamaKVCapacity(gemma(), options: .init(ggufMaxContext: 8_192)))
+        for media in [true, false] {
+            #expect(layout.overflowMessage(prompt: 8_800, media: media, ceiling: 65_536)
+                == LlamaBackendError.memoryUnavailable.description)
+            #expect(fixed.overflowMessage(prompt: 8_800, media: media, ceiling: 8_192)
+                == "effective prompt exceeds the configured context")
+        }
+        #expect(layout.overflowMessage(prompt: 32_768, media: true, ceiling: 65_536)
+            == "effective prompt exceeds the configured context")
+        #expect(layout.overflowMessage(prompt: 65_536, media: false, ceiling: 65_536)
+            == "effective prompt exceeds the configured context")
     }
 
     @Test func mixedGemmaTurnsGrowFromTheMeasuredTokenCountWithinTheMediaCap() throws {

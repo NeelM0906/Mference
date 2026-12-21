@@ -180,9 +180,26 @@ The [live memory budget](../Sources/Mference/Runtime/Configuration/LiveMemoryBud
 also checks available RAM, pending allocations, system pressure and a
 512 MiB Metal margin. Normal pressure alone cannot guarantee a load.
 On a 16 GiB Mac an initial 8K Gemma context needs 1,632 MiB for KV and
-scratch after mapping weights, plus a 512 MiB margin. Only a cold start
-on a Mac with at least 32 GiB can count a bounded estimate of active
-file-backed pages. A resize always charges both contexts during the handoff.
+scratch after mapping weights, plus a 512 MiB margin. On Macs with at least
+32 GiB, a cold mapped load can count a bounded share of file-backed pages.
+
+For a resize, the engine first tries its normal live budget. macOS can
+report no provably inactive file pages even under normal pressure. If
+that check declines, the app's pinned FP16 R4 model on a Mac with at
+least 32 GiB can request the smallest sufficient 4K-aligned replacement,
+up to the compact 32K baseline of 2,016 MiB including scratch.
+
+- The physical plan charges the mapped weights, image encoder, old KV
+  and graph allowance, and the full new KV and scratch at the same time.
+- File-backed pages count at most up to the checkpoint size. Free bytes
+  plus this pool must cover the request and the larger of 4 GiB or one
+  eighth of RAM. The same amount must fit outside wired and compressed
+  memory. Free bytes plus half the pool must independently cover the
+  replacement and 512 MiB. This assumes some file pages are reclaimable.
+  The counters cannot identify individual model pages.
+- The engine checks pressure again, debits pending allocations and
+  requires Metal room for the full replacement plus 512 MiB. The original
+  context stays live until the replacement succeeds.
 
 ### Model descriptors
 
