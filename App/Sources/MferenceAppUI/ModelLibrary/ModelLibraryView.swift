@@ -10,8 +10,7 @@ public struct ModelLibraryView: View {
     /// False in offline mode: downloads are off and say why.
     let downloadsAllowed: Bool
     @State private var detailsID: String?
-    /// A download waiting for the person's approval (the one dialog every
-    /// Deep download goes through, L4).
+    /// All optional weights require explicit approval, including on retry.
     @State private var pendingDownload: ModelEntry?
     /// An image-understanding download waiting for approval.
     @State private var pendingImageDownload: ModelEntry?
@@ -26,11 +25,13 @@ public struct ModelLibraryView: View {
         self.downloadsAllowed = downloadsAllowed
     }
 
+    private var catalogEntries: [ModelEntry] { Self.catalog(library.entries, on: library.machine) }
+
     public var body: some View {
         MFScroll {
             VStack(alignment: .leading, spacing: MFSpacing.roomy) {
                 header
-                ForEach(library.entries.filter { $0.state.transfer != nil }) { entry in
+                ForEach(catalogEntries.filter { $0.state.transfer != nil }) { entry in
                     DownloadBanner(entry: entry, library: library, downloadsAllowed: downloadsAllowed,
                                    onCancel: { pendingDiscard = entry })
                 }
@@ -106,7 +107,8 @@ public struct ModelLibraryView: View {
         case .notInstalled, .downloadFailed: break
         default: return false
         }
-        guard hasRoom(for: entry, on: library.machine) else { return false }
+        guard !entry.isIncluded, entry.isOffered(on: library.machine),
+              hasRoom(for: entry, on: library.machine) else { return false }
         library.download(entry.id)
         return true
     }
@@ -114,7 +116,7 @@ public struct ModelLibraryView: View {
     /// Whether the row's Download or Retry may start: downloads allowed (not
     /// offline) and room on the disk.
     static func canRetry(_ entry: ModelEntry, on machine: MachineSummary, downloadsAllowed: Bool) -> Bool {
-        downloadsAllowed && hasRoom(for: entry, on: machine)
+        downloadsAllowed && !entry.isIncluded && entry.isOffered(on: machine) && hasRoom(for: entry, on: machine)
     }
 
     /// The whole size with a margin, except for a failed native install that
@@ -139,24 +141,12 @@ public struct ModelLibraryView: View {
                 + "and getting \(entry.productName) again starts over.")
     }
 
-    /// Retry after a failed download without a dialog: only for Quick, which
-    /// installs without approval. Every other model (Deep) returns false here
-    /// and goes through the approval dialog (`approveDownload`) again.
-    /// Checks the disk margin. Returns whether it restarted.
-    @discardableResult
-    static func retryDownload(_ entry: ModelEntry, in library: any ModelLibraryModel) -> Bool {
-        guard entry.installsWithoutApproval, case .downloadFailed = entry.state,
-              library.machine.hasRoom(for: entry.sizeBytes) else { return false }
-        library.download(entry.id)
-        return true
-    }
-
     /// The image-understanding dialog's "Download" (here and in the chat's
     /// offer): the only way that download starts or restarts. Checks the
     /// disk margin. Returns whether it started.
     @discardableResult
     static func approveImageUnderstanding(_ entry: ModelEntry, in library: any ModelLibraryModel) -> Bool {
-        guard let addOn = entry.imageUnderstanding, entry.state.isInstalled else { return false }
+        guard !entry.isIncluded, let addOn = entry.imageUnderstanding, entry.state.isInstalled else { return false }
         switch addOn.state {
         case .notInstalled, .downloadFailed, .paused: break
         default: return false
@@ -180,21 +170,26 @@ public struct ModelLibraryView: View {
                 + "then runs here. Nothing else is sent. You can pause it and continue later."
         }
         let size = entry.sizeBytes.map { " (\(ModelFormat.bytes($0)))" } ?? ""
-        return "\(entry.productName) downloads\(size) to this Mac and runs here. Nothing else is sent."
+        return "\(entry.productName) downloads\(size) from Hugging Face and runs on this Mac. "
+            + "Your chats and files stay here. You can pause and resume the download."
     }
 
-    /// Models not installed that may be offered on this Mac (L4 via `isOffered`).
+    /// Optional downloads this Mac can run.
     static func downloadable(_ entries: [ModelEntry], on machine: MachineSummary) -> [ModelEntry] {
         entries.filter { entry in
             switch entry.state {
-            case .notInstalled, .downloadFailed: entry.isOffered(on: machine)
+            case .notInstalled, .downloadFailed: !entry.isIncluded && entry.isOffered(on: machine)
             default: false
             }
         }
     }
 
+    /// Keep current installations, interrupted transfers and recovery rows
+    /// visible even if the machine's memory rules have since changed.
     static func catalog(_ entries: [ModelEntry], on machine: MachineSummary) -> [ModelEntry] {
-        entries.filter { $0.state != .notInstalled || $0.isOffered(on: machine) || $0.unusableReason != nil }
+        entries.filter {
+            $0.isCurrent && ($0.state != .notInstalled || $0.isOffered(on: machine) || $0.unusableReason != nil)
+        }
     }
 
     private var header: some View {
@@ -216,7 +211,7 @@ public struct ModelLibraryView: View {
             HStack(spacing: MFSpacing.m) {
                 Image(systemName: "cpu").font(MFFont.largeTitle).foregroundStyle(MFColor.accent)
                 VStack(alignment: .leading, spacing: MFSpacing.xs) {
-                    let loaded = library.entries.first { $0.state == .loaded }
+                    let loaded = catalogEntries.first { $0.state == .loaded }
                     Text(loaded.map { "\($0.productName) is loaded" } ?? "No model loaded")
                         .font(MFFont.headline).foregroundStyle(MFColor.ink)
                     Text(downloadsAllowed ? "One model runs at a time. Switching unloads the current model."
@@ -224,7 +219,7 @@ public struct ModelLibraryView: View {
                         .font(MFFont.callout).foregroundStyle(MFColor.secondary)
                 }
                 Spacer()
-                Text("\(library.entries.filter(\.state.isInstalled).count) installed")
+                Text("\(catalogEntries.filter(\.state.isInstalled).count) installed")
                     .font(MFFont.calloutEmphasis).foregroundStyle(MFColor.accent)
             }
             .padding(MFSpacing.l)
@@ -235,23 +230,23 @@ public struct ModelLibraryView: View {
     private var modelGrid: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 268), spacing: MFSpacing.l, alignment: .top)],
                   spacing: MFSpacing.l) {
-            ForEach(Self.catalog(library.entries, on: library.machine)) { entry in
+            ForEach(catalogEntries) { entry in
                 let isDefault = entry.id == library.defaultModelID && entry.state.isInstalled
                 VStack(alignment: .leading, spacing: MFSpacing.m) {
                     ModelTableRow(entry: entry, isDefault: isDefault,
                                   canRetry: Self.canRetry(entry, on: library.machine, downloadsAllowed: downloadsAllowed),
                                   onDetails: { detailsID = entry.id },
-                                  onRetry: {
-                                      if entry.installsWithoutApproval, case .downloadFailed = entry.state {
-                                          Self.retryDownload(entry, in: library)
-                                      } else {
-                                          pendingDownload = entry
-                                      }
-                                  },
+                                  onRetry: { pendingDownload = entry },
                                   onCancel: { pendingDiscard = entry },
                                   onDefault: { library.defaultModelID = entry.id },
                                   onRetryLoad: { library.retryLoad(entry.id) })
-                    if entry.state.isInstalled, let addOn = entry.imageUnderstanding {
+                    if let status = entry.includedImageStatus {
+                        Divider()
+                        Text(status)
+                            .font(MFFont.callout)
+                            .foregroundStyle(MFColor.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if !entry.isIncluded, entry.state.isInstalled, let addOn = entry.imageUnderstanding {
                         Divider()
                         ImageUnderstandingLine(
                             entry: entry, addOn: addOn,
@@ -275,12 +270,11 @@ public struct ModelLibraryView: View {
     static let defaultModelSubtitle = "Used for mail drafts and scanning. New chats start on the model you picked last, here or in a chat."
 
     private var behaviour: some View {
-        let defaultTitle = library.entries.first { $0.id == library.defaultModelID }?.title ?? "None"
-        let deepInstalled = library.entries.contains { $0.id == AppModel.deep.modelID && $0.state.isInstalled }
+        let defaultTitle = catalogEntries.first { $0.id == library.defaultModelID }?.title ?? "None"
         return MFCard {
             MFListRow("Default model", subtitle: Self.defaultModelSubtitle) {
                 Menu {
-                    ForEach(library.entries.filter(\.state.isInstalled)) { entry in
+                    ForEach(catalogEntries.filter(\.state.isInstalled)) { entry in
                         Button(entry.title) { library.defaultModelID = entry.id }
                     }
                 } label: {
@@ -291,12 +285,6 @@ public struct ModelLibraryView: View {
                 .fixedSize()
                 .accessibilityLabel("Default model")
                 .accessibilityValue(defaultTitle)
-            }
-            if deepInstalled {
-                MFListRow("Faster answers from Deep (MTP)",
-                          subtitle: "Drafts several tokens per step and checks them. Same quality, less waiting.") {
-                    MFBadge(.custom("On", .success))
-                }
             }
             MFListRow("Unload when idle",
                       subtitle: "Frees memory after \(Self.idleText(library.idleUnloadMinutes)) without use.") {
@@ -394,7 +382,7 @@ struct ModelTableRow: View {
                 .accessibilityAddTraits(.isHeader)
             Text(entry.summary).font(MFFont.callout).foregroundStyle(MFColor.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let size = entry.sizeBytes {
+            if let size = entry.displayedFileBytes {
                 Text(ModelFormat.bytes(size) + (entry.state.isInstalled ? " on disk" : " required on disk"))
                     .font(MFFont.caption).foregroundStyle(MFColor.secondary)
             }
@@ -411,7 +399,11 @@ struct ModelTableRow: View {
                     Button("Retry load", action: onRetryLoad).buttonStyle(.mfSecondary)
                 }
                 Spacer(minLength: 0)
-                if Self.offersCancel(entry.state) {
+                if entry.isIncluded && !entry.state.isInstalled {
+                    Text(ModelEntry.restoreGemmaInstructions)
+                        .font(MFFont.callout).foregroundStyle(MFColor.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if Self.offersCancel(entry.state) {
                     // Retry, with Cancel in its menu: a failure may have left
                     // bytes that cannot be continued (a saved install of
                     // another version), and only Cancel removes them.
@@ -487,8 +479,8 @@ extension ModelTableRow {
     }
 }
 
-/// "Image understanding" under Quick or Deep: download (after approval),
-/// pause, resume or remove the model's vision projector.
+/// Controls for separately installed image support. The included Gemma
+/// encoder uses the installer recovery instructions instead.
 struct ImageUnderstandingLine: View {
     let entry: ModelEntry
     let addOn: ImageUnderstandingEntry
@@ -597,8 +589,7 @@ struct DownloadBanner: View {
     /// Asks before removing what was saved (the library's confirmation).
     var onCancel: (() -> Void)?
 
-    /// "Installing Maple · Preview" (a native install), "Downloading
-    /// Deep · Qwen3.8 27B", or "Paused ...".
+    /// Name the model and its current transfer state.
     var title: String {
         "\(paused ? "Paused" : entry.installsNatively ? "Installing" : "Downloading") \(entry.title)"
     }
@@ -610,10 +601,9 @@ struct DownloadBanner: View {
         return false
     }
 
-    /// "ISTA ... · 12.1 GB · approved by you"; Quick says it installs on every Mac.
     var detail: String {
         [entry.formatDetail, entry.sizeBytes.map(ModelFormat.bytes),
-         entry.installsWithoutApproval ? "installs on every Mac" : "approved by you"]
+         entry.isIncluded ? "included with Mference" : "approved by you"]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
@@ -666,7 +656,7 @@ struct ModelDetailsSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.l) {
-            if let entry = library.entries.first(where: { $0.id == id }) {
+            if let entry = library.entries.first(where: { $0.isCurrent && $0.id == id }) {
                 Text(entry.title)
                     .font(MFFont.headline)
                     .foregroundStyle(MFColor.ink)
@@ -679,7 +669,10 @@ struct ModelDetailsSheet: View {
                     if let licence = entry.licence {
                         MFListRow("Licence") { value(licence) }
                     }
-                    MFListRow("Size") { value(entry.sizeBytes.map(ModelFormat.bytes) ?? "Unknown") }
+                    MFListRow("Size") { value(entry.displayedFileBytes.map(ModelFormat.bytes) ?? "Unknown") }
+                    if let status = entry.includedImageStatus {
+                        MFListRow("Images", subtitle: status)
+                    }
                     MFListRow("Status", subtitle: Self.failure(entry.state) ?? entry.unusableReason) { ModelStatusBadge(state: entry.state) }
                     if let location = entry.location {
                         MFListRow("Location", subtitle: location)

@@ -5,6 +5,8 @@ public struct WebSearchResult: Sendable, Hashable, Codable {
     public var url: URL
     public var title: String
     public var content: String?
+    /// Publication day reported by search, independent of when we read the page.
+    public var publishedDay: String?
 
     public init(url: URL, title: String, content: String? = nil) {
         self.url = url
@@ -79,6 +81,7 @@ public struct SearXNGClient: Sendable {
                 var url: String?
                 var title: String?
                 var content: String?
+                var publishedDate: WebPublicationDay?
             }
             var results: [Item]
         }
@@ -93,8 +96,10 @@ public struct SearXNGClient: Sendable {
                   let key = WebAllowlist.key(url), seen.insert(key).inserted else { continue }
             let title = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let snippet = item.content?.trimmingCharacters(in: .whitespacesAndNewlines)
-            results.append(WebSearchResult(url: url, title: title.isEmpty ? (url.host() ?? string) : title,
-                                           content: snippet?.isEmpty == true ? nil : snippet))
+            var result = WebSearchResult(url: url, title: title.isEmpty ? (url.host() ?? string) : title,
+                                         content: snippet.flatMap { WebEvidence.readable($0, title: title) })
+            result.publishedDay = item.publishedDate?.day
+            results.append(result)
             if results.count == limit { break }
         }
         return results
@@ -192,9 +197,16 @@ public struct PageReader: Sendable {
             throw WebError.unsupportedContent
         }
         let html = Self.decode(data, contentType: type)
-        if type.contains("text/plain") { return (nil, Self.collapse(html)) }
-        let extracted = try HTMLText.extract(html, checkCancellation: true)
-        return (extracted.title, extracted.text)
+        let extracted: (title: String?, text: String)
+        if type.contains("text/plain") {
+            extracted = (nil, Self.collapse(html))
+        } else {
+            extracted = try HTMLText.extract(html, checkCancellation: true)
+        }
+        guard let text = WebEvidence.readable(extracted.text, title: extracted.title) else {
+            throw WebError.noReadableText
+        }
+        return (extracted.title, text)
     }
 
     static func decode(_ data: Data, contentType: String) -> String {

@@ -278,13 +278,13 @@ struct ChatSettingsSection: View {
 
     var body: some View {
         MFCard {
-            MFListRow("Qwen 4 rolling context (experimental)",
+            MFListRow("Swift-Qwen4 rolling context (experimental)",
                       subtitle: "Long text chats can use encrypted temporary storage when memory is tight. This can slow replies. Private chats and images are excluded.") {
-                Toggle("Qwen 4 rolling context", isOn: $qwenPaging)
+                Toggle("Swift-Qwen4 rolling context", isOn: $qwenPaging)
                     .labelsHidden()
             }
             MFListRow("Reuse the last long chat after restart",
-                      subtitle: "Quick and MiniCPM5 15B can save one encrypted text prefix on this Mac, up to 8 GiB. Private chats are excluded. Turning this off clears the file.") {
+                      subtitle: "Gemma and MiniCPM5 15B can save one encrypted text prefix on this Mac, up to 8 GiB. Private chats are excluded. Turning this off clears the file.") {
                 Toggle("Reuse the last long chat after restart", isOn: $keepDocument)
                     .labelsHidden()
                     .onChange(of: keepDocument) { _, enabled in

@@ -62,17 +62,20 @@ public final class PlannerStore: @unchecked Sendable {
     public var snapshot: Contents { lock.withLock { contents } }
 
     public func update(_ change: (inout Contents) -> Void) throws {
-        let data: Data? = try lock.withLock {
-            change(&contents)
-            guard url != nil else { return nil }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            return try encoder.encode(contents)
-        }
-        if let url, let data {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
-                                                    withIntermediateDirectories: true)
-            try data.write(to: url, options: .atomic)
+        // Serialize saves and publish a new snapshot only after it commits.
+        // A failed addition must never reach a later Reminders sync.
+        try lock.withLock {
+            var next = contents
+            change(&next)
+            if let url {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                let data = try encoder.encode(next)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                        withIntermediateDirectories: true)
+                try data.write(to: url, options: .atomic)
+            }
+            contents = next
         }
     }
 }

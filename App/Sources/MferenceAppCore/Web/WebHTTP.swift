@@ -92,6 +92,7 @@ public enum WebError: Error, Sendable, Hashable {
     /// Not a web page (the server's own type text is not passed on: it would
     /// reach the model outside the untrusted-content markers).
     case unsupportedContent
+    case noReadableText
     case searchUnavailable(String)
     case transport(String)
 
@@ -103,6 +104,7 @@ public enum WebError: Error, Sendable, Hashable {
         case .badStatus(let code): "The page answered with HTTP \(code)."
         case .tooLarge: "The page is too large to read."
         case .unsupportedContent: "The page is not a web page (a file or other content type)."
+        case .noReadableText: "No readable page text was available. The page may require consent or verification. Try another source."
         case .searchUnavailable(let reason): "Web search is not available: \(reason)"
         case .transport(let reason): "The page could not be loaded: \(reason)"
         }

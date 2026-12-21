@@ -2,6 +2,8 @@
 # Assemble App/build/Mference.app from the SwiftPM release build (spec 4.2).
 #
 #   App/Scripts/bundle.sh [--no-build] [--developer-id] [--copy-to DIR]
+#   Set MFERENCE_METAL_TOOLS to the Metal toolchain's usr/bin directory
+#   for a verified ahead-of-time build. Source kernels remain available.
 #
 # 1. Builds `MferenceMac` in release with -j 4 (skipped with --no-build),
 #    directly. With MFERENCE_LOCK set to a lock.sh it builds only while that
@@ -253,6 +255,13 @@ for resource_bundle in "$BIN_DIR"/*.bundle; do
 done
 shopt -u nullglob
 
+if [[ -n "${MFERENCE_METAL_TOOLS:-}" ]]; then
+    metal_resources="$STAGING/Contents/Resources/Mference_LlamaCpp.bundle/Contents/Resources"
+    echo "==> Building and verifying the staged Metal libraries"
+    python3 -B "$APP_DIR/Scripts/compile_metal.py" --tools "$MFERENCE_METAL_TOOLS" "$metal_resources"
+    xcrun swift "$APP_DIR/Scripts/VerifyMetalLibrary.swift" "$metal_resources"
+fi
+
 if [[ -d "$RESOURCES_SRC/Fonts" ]]; then
     ditto --norsrc --noextattr "$RESOURCES_SRC/Fonts" "$STAGING/Contents/Resources/Fonts"
 fi
@@ -262,6 +271,10 @@ ditto --norsrc --noextattr "$RESOURCES_SRC/Scenery" "$STAGING/Contents/Resources
 
 # The app icon (CFBundleIconFile), built from docs/assets/mference-app-icon.png.
 cp "$RESOURCES_SRC/AppIcon.icns" "$STAGING/Contents/Resources/AppIcon.icns"
+
+# Seal the engine's model pins and redistribution notices into both the
+# standalone app and app-only updates. Only the offline DMG carries weights.
+python3 -B "$APP_DIR/Scripts/offline_installer.py" prepare "$STAGING/Contents/Resources"
 
 # SearXNG hook (U3), see the header.
 if [[ -d "$RESOURCES_SRC/SearXNG" ]]; then

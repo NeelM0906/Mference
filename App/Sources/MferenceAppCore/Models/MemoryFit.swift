@@ -61,6 +61,10 @@ public struct MemoryFit: Sendable, Hashable {
     /// residency plan); its row here is only a fallback.
     static func profile(_ model: AppModel) -> (residentShare: Double, headroom: UInt64) {
         switch model {
+        // The engine sizes pinned installs directly. These conservative
+        // fallbacks apply to incomplete descriptors.
+        case .gemma4_12b: (1.0, 2_048 << 20)
+        case .swiftQwen4: (1.0, 2_560 << 20)
         case .quick: (1.0, 1_536 << 20)
         case .deep: (1.0, 2_560 << 20)
         case .bonsai27b: (1.0, 2_560 << 20)
@@ -91,9 +95,9 @@ public struct MemoryFit: Sendable, Hashable {
         return UInt64(Double(sizeBytes) * profile.residentShare) + profile.headroom
     }
 
-    public func verdict(for model: AppModel, sizeBytes: UInt64) -> Verdict {
+    public func verdict(for model: AppModel, sizeBytes: UInt64, additionalBytes: UInt64 = 0) -> Verdict {
         guard isOffered(model) else { return .tooLarge }
-        let need = Double(estimatedResidentBytes(model, sizeBytes: sizeBytes))
+        let need = Double(estimatedResidentBytes(model, sizeBytes: sizeBytes)) + Double(additionalBytes)
         let memory = Double(physicalMemory)
         if need <= memory * 0.75 { return .fits }
         if need <= memory * 0.9 { return .tight }

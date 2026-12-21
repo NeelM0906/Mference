@@ -18,7 +18,7 @@ import Testing
         let report = usage.report(.all)
         #expect(report.answers == 1)
         #expect(report.chats == 1)
-        #expect(report.models.map(\.model) == [.quick])
+        #expect(report.models.map(\.model) == [.gemma4_12b])
         #expect(report.totals.reused == 10)
         #expect(report.totals.readFresh == 40)
         #expect(report.totals.written > 0)

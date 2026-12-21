@@ -6,14 +6,14 @@ import Testing
 @Suite struct AppleModelServiceTests {
     static let unavailableApple = AssistantAvailability.unavailable(reason: "Apple Intelligence is turned off.")
 
-    static func quickEngine(answer: String, installed: Bool = true) -> EngineService {
+    static func gemmaEngine(answer: String, installed: Bool = true) -> EngineService {
         let script = FakeEngineScript(events: [.content(answer)])
         let journal = FakeEngineJournal()
         let llama = FakeEngineBackend(engine: .llamaCpp, journal: journal,
-                                      scripts: [AppModel.quick.modelID: script])
+                                      scripts: [AppModel.gemma4_12b.modelID: script])
         let catalog = EngineCatalog(models: installed ? [
-            FakeEngineBackend.descriptor(id: AppModel.quick.modelID, engine: .llamaCpp,
-                                         product: EngineProductSlot(modelID: AppModel.quick.modelID)),
+            FakeEngineBackend.descriptor(id: AppModel.gemma4_12b.modelID, engine: .llamaCpp,
+                                         product: EngineProductSlot(modelID: AppModel.gemma4_12b.modelID)),
         ] : [])
         return EngineService(discover: { catalog }) { catalog, observer in
             EngineHost(catalog: catalog, backends: [llama], idleUnloadAfter: nil, observer: observer)
@@ -30,14 +30,14 @@ import Testing
         #expect(try await service.activeModel().get() == .appleOnDevice)
     }
 
-    @Test func fallsBackToQuickThroughTheEngineWhenAppleIsOff() async throws {
+    @Test func fallsBackToGemmaThroughTheEngineWhenAppleIsOff() async throws {
         let apple = ScriptedAssistantTextModel(kind: .appleOnDevice, availability: Self.unavailableApple,
                                                answer: "unused")
-        let engine = Self.quickEngine(answer: "Lisbon flights under 300 euros")
-        let service = AppleModelService(primary: apple, fallback: QuickTextModel(engine: engine))
-        #expect(try await service.activeModel().get() == .quick)
+        let engine = Self.gemmaEngine(answer: "Lisbon flights under 300 euros")
+        let service = AppleModelService(primary: apple, fallback: EngineTextModel(engine: engine))
+        #expect(try await service.activeModel().get() == .gemma4_12b)
         let result = try await service.title(for: "Found two options under €300.")
-        #expect(result == AssistantResult(value: "Lisbon flights under 300 euros", model: .quick))
+        #expect(result == AssistantResult(value: "Lisbon flights under 300 euros", model: .gemma4_12b))
         #expect(apple.requests.isEmpty)
         await engine.shutdown()
     }
@@ -92,12 +92,12 @@ import Testing
     @Test func explainsWhyNothingCanRun() async {
         let apple = ScriptedAssistantTextModel(kind: .appleOnDevice, availability: Self.unavailableApple,
                                                answer: "unused")
-        let engine = Self.quickEngine(answer: "unused", installed: false)
-        let service = AppleModelService(primary: apple, fallback: QuickTextModel(engine: engine))
+        let engine = Self.gemmaEngine(answer: "unused", installed: false)
+        let service = AppleModelService(primary: apple, fallback: EngineTextModel(engine: engine))
         guard case .failure(.noModelAvailable(let reason)) = await service.activeModel() else {
             Issue.record("expected no model"); return
         }
-        #expect(reason == "Apple Intelligence is off and Quick is not installed. Download it in Settings > Models.")
+        #expect(reason == EngineService.notInstalledReason(.gemma4_12b))
         await #expect(throws: AssistantModelError.self) { try await service.title(for: "x") }
         await engine.shutdown()
     }
@@ -196,22 +196,29 @@ import Testing
         #expect(result.value["<m9@example.com>"] == nil)
     }
 
-    @Test func cancelledQuickRequestNeverReturnsPartialText() async throws {
+    @Test(.timeLimit(.minutes(1))) func cancelledGemmaRequestNeverReturnsPartialText() async throws {
         let gate = FakeEngineLatch()
         let reached = FakeEngineLatch()
         let script = FakeEngineScript(events: [.content("Partial"), .content(" title")], holdAfterEvents: 1,
                                       holdReached: reached, holdGate: gate)
-        let llama = FakeEngineBackend(engine: .llamaCpp, scripts: [AppModel.quick.modelID: script])
+        let llama = FakeEngineBackend(engine: .llamaCpp, scripts: [AppModel.gemma4_12b.modelID: script])
         let catalog = EngineCatalog(models: [
-            FakeEngineBackend.descriptor(id: AppModel.quick.modelID, engine: .llamaCpp,
-                                         product: EngineProductSlot(modelID: AppModel.quick.modelID)),
+            FakeEngineBackend.descriptor(id: AppModel.gemma4_12b.modelID, engine: .llamaCpp,
+                                         product: EngineProductSlot(modelID: AppModel.gemma4_12b.modelID)),
         ])
         let engine = EngineService(discover: { catalog }) { catalog, observer in
             EngineHost(catalog: catalog, backends: [llama], idleUnloadAfter: nil, observer: observer)
         }
-        let service = AppleModelService(primary: QuickTextModel(engine: engine), fallback: nil)
+        let service = AppleModelService(primary: EngineTextModel(engine: engine), fallback: nil)
         let task = Task { try await service.title(for: "Some text") }
+        defer { gate.open() }
+        let timer = Task {
+            try await Task.sleep(for: .seconds(4))
+            if !reached.isOpen { Issue.record("The model never began the request") }
+            reached.open()
+        }
         try await reached.wait()
+        timer.cancel()
         task.cancel()
         gate.open()
         let result = await task.result

@@ -243,14 +243,30 @@ public final class ChatViewModel {
     public private(set) var historyTrimmed = false
     public private(set) var rememberedCount = 0
     /// The model for the selected chat (or the next new one).
-    public private(set) var model: AppModel = .quick
+    public private(set) var model: AppModel = .gemma4_12b
     public private(set) var webEnabled = false
     /// The chat answers from the person's files with Find (`search_files`).
     public private(set) var filesEnabled = false
     public private(set) var isPrivate = false
-    /// Why this new chat is not on the model picked last (it is no longer
-    /// installed); shown above the composer until a model is picked.
-    public private(set) var modelNote: String?
+    private var selectionNote: String?
+    /// Show a missing image encoder while this draft has a picture.
+    /// Re-evaluate on a model switch, a repaired install or chip removal.
+    public private(set) var modelNote: String? {
+        get {
+            guard selectionNote == nil, !seesImages,
+                  DownloadSource.imageUnderstanding[model]?.isIncluded == true,
+                  pendingAttachments.contains(where: { $0.kind == .image }),
+                  let option = option(for: model) else { return selectionNote }
+            if case .notInstalled = option.availability { return nil }
+            let empty = pendingAttachments.contains {
+                $0.kind == .image && $0.attachment?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
+            }
+            let fallback = empty ? "I couldn’t read any text in an attached image."
+                : "Only text recognized in images is available."
+            return "Gemma’s image support is missing. \(fallback) Run the Mference installer again to restore it."
+        }
+        set { selectionNote = newValue }
+    }
     /// The model the engine is loading, whichever chat asked (issue #9);
     /// `visibleLoad` is the one this chat shows.
     public internal(set) var loadProgress: ModelLoadProgress?
@@ -326,7 +342,7 @@ public final class ChatViewModel {
     public init(service: any EngineServicing, store: ConversationStore,
                 tools: (any ChatToolboxProvider)? = nil,
                 files: (any ChatFilesProviding)? = nil,
-                defaultModel: @escaping @MainActor () -> AppModel = { .quick },
+                defaultModel: @escaping @MainActor () -> AppModel = { .gemma4_12b },
                 newChatDefaults: (any NewChatDefaults)? = nil,
                 loadTimes: (any ModelLoadTimes)? = nil,
                 attachmentReader: ChatAttachmentReader = ChatAttachmentReader(),
@@ -533,7 +549,7 @@ public final class ChatViewModel {
         modelOptions.first { $0.model == model }
     }
 
-    /// The chosen model sees pictures: Quick or Deep with image understanding.
+    /// The model has a paired image encoder.
     public var seesImages: Bool { option(for: model)?.seesImages ?? false }
 
     /// What the "+" menu says about pictures for the chosen model.
@@ -552,10 +568,10 @@ public final class ChatViewModel {
         imageUnderstandingOffer = nil
     }
 
-    /// Offers image understanding when a picture is attached on Quick or
-    /// Deep without it, once ever; the Model Library offers it after that.
+    /// Only separately downloadable encoders can trigger this offer.
     private func offerImageUnderstandingIfNeeded() {
-        guard let offering = imageUnderstanding, !offering.hasOffered, imageUnderstandingOffer == nil,
+        guard DownloadSource.imageUnderstanding[model]?.isIncluded == false,
+              let offering = imageUnderstanding, !offering.hasOffered, imageUnderstandingOffer == nil,
               model.supportsImageUnderstanding, !seesImages,
               let option = option(for: model) else { return }
         if case .notInstalled = option.availability { return }
@@ -599,7 +615,7 @@ public final class ChatViewModel {
     }
 
     /// The Web chip's text while Apple's model is chosen.
-    public static let appleWebReason = "Web needs Quick or Deep"
+    public static let appleWebReason = "Choose a Mference model to search the web."
 
     /// Web is off because of the chosen model, not offline mode.
     public var webBlockedByModel: Bool { model == .apple && tools != nil }
@@ -607,7 +623,7 @@ public final class ChatViewModel {
     /// The model the trimmed-chat notice offers: Deep where it can run, else
     /// Quick; nil when neither can.
     public var longChatModel: AppModel? {
-        [AppModel.deep, .quick].first { candidate in
+        AppModel.engineModels.first { candidate in
             guard let availability = option(for: candidate)?.availability else { return false }
             if case .notInstalled = availability { return false }
             return true
@@ -666,13 +682,11 @@ public final class ChatViewModel {
         return filesBlockedReason == nil
     }
 
-    /// Puts a new chat on the default model because `missing` is not
-    /// installed; when the default is gone too, on Deep, then Quick, then
-    /// any installed model (Quick when none is); says so when `missing` was
-    /// the model picked last.
+    /// Keep the order stable across reloads and respect any available
+    /// user preference. Without an install keep the draft for recovery.
     private func fallBackForNewChat(from missing: AppModel) {
-        let candidates = [defaultModel(), .deep, .quick] + AppModel.engineModels
-        let fallback = candidates.first { $0 != missing && isUsable($0) } ?? .quick
+        let candidates = [defaultModel()] + AppModel.engineModels
+        let fallback = candidates.first { $0.isCurrent && $0 != missing && isUsable($0) } ?? .gemma4_12b
         model = fallback
         filesEnabled = newChatFilesEnabled
         if missing != fallback, missing == newChatDefaults?.lastChatModel {
@@ -682,24 +696,25 @@ public final class ChatViewModel {
         }
     }
 
-    @ObservationIgnored private var hasLoadedOptions = false
+    private var hasLoadedOptions = false
     /// `start()` asked for the model list and it has not arrived yet;
     /// observed, so Send turns on when it does.
-    private var isReadingFirstModelList = false
-    /// "Use Quick instead" waiting for the cancelled answer to end; Stop and
+    public private(set) var isReadingFirstModelList = false
+    /// "Use Gemma instead" waiting for the cancelled answer to end; Stop and
     /// `stopObserving()` drop it.
-    @ObservationIgnored var quickRetryTask: Task<Void, Never>?
+    @ObservationIgnored var gemmaRetryTask: Task<Void, Never>?
 
     private func fallBackIfModelHidden() {
-        guard hasLoadedOptions, !model.isEngineModel, option(for: model) == nil else { return }
+        guard hasLoadedOptions, option(for: model) == nil, !model.isCurrent else { return }
         historyTrimmed = false
-        let preferred = defaultModel()
-        model = preferred.isEngineModel ? preferred : .quick
-        // Saved at once, even mid-answer: the running answer keeps the model
-        // it started with, and the next send must not reach Apple's model.
+        let retired = model
+        let candidates = [defaultModel()] + AppModel.engineModels
+        model = candidates.first { $0.isCurrent && isUsable($0) } ?? .gemma4_12b
         if let conversation = selectedConversation {
-            let fallback = model
-            try? store.update(conversation) { $0.model = fallback }
+            let replacement = model
+            modelNote = "\(retired.shortName) is no longer available. New replies use \(replacement.shortName)."
+            // Change only the next model. Existing answers keep their author.
+            try? store.update(conversation) { $0.model = replacement }
         }
     }
 
@@ -723,7 +738,7 @@ public final class ChatViewModel {
     /// Why the Files toggle cannot turn on now (Find off, or Apple's model).
     public var filesBlockedReason: String? {
         guard let files else { return nil }
-        if model == .apple { return "Files needs Quick or Deep" }
+        if model == .apple { return "Choose a Mference model to use files." }
         return files.filesUnavailableReason
     }
 
@@ -827,10 +842,18 @@ public final class ChatViewModel {
 
     // MARK: Sending
 
+    public var needsFirstModel: Bool { selectedID == nil && isModelUnavailable }
+
+    public var isModelUnavailable: Bool {
+        guard hasLoadedOptions else { return false }
+        if case .notInstalled = option(for: model)?.availability { return true }
+        return model.isCurrent && option(for: model) == nil
+    }
+
     /// Off from `start()` until the first model list is read: the model
     /// picked last may be gone, and a chat stored on it could not be answered.
     public var canSend: Bool {
-        guard !isReadingFirstModelList, !isGenerating, !isSummarizing,
+        guard !isReadingFirstModelList, !isModelUnavailable, !isGenerating, !isSummarizing,
               !pendingAttachments.contains(where: \.isReading) else { return false }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || pendingAttachments.contains { $0.attachment != nil }
@@ -1174,8 +1197,8 @@ public final class ChatViewModel {
         // A question waiting for the person ends as nobody's answer, not a no.
         if let id = generatingConversationID { toolApprovals.cancelAll(in: id) }
         generationTask?.cancel()
-        quickRetryTask?.cancel()
-        quickRetryTask = nil
+        gemmaRetryTask?.cancel()
+        gemmaRetryTask = nil
     }
 
     /// "Answer now" while it works: stops searching and reading and has the
@@ -1253,7 +1276,7 @@ public final class ChatViewModel {
         let model = conversation.model
         answeringModel = model
         if selectedID == conversation.id, modelNote == Self.summaryWarning { modelNote = nil }
-        // Apple's model answers without tools (web needs Quick or Deep).
+        // Apple's model answers without tools (web requires a Mference model).
         let tools = model.isEngineModel ? makeTools(for: conversation) : nil
         runningTools = tools
         historyTrimmed = false
@@ -1307,6 +1330,14 @@ public final class ChatViewModel {
         for plugin in plugins { _ = try? registry.register(plugin) }
         var request = toolSettings.request(conversation: conversationID, chips: chips, sources: sources)
         if conversationID == nil { request.mode = permissionMode }
+        if !webEnabled, !filesEnabled, sources.isEmpty,
+           personWrote.allSatisfy(ChatActionContext.isPlainText) {
+            // Change just this request. Keep registered names, custom
+            // plugins, saved settings and per-chat permissions intact.
+            for plugin in registry.plugins where ChatWriteIntent.isBuiltIn(plugin) {
+                for tool in plugin.tools { request.settings[tool.name] = .off }
+            }
+        }
         return registry.makeAnswer(for: request)
     }
 
@@ -1327,7 +1358,8 @@ public final class ChatViewModel {
         if id != nil, conversation == nil { return }
         let tools = model.isEngineModel
             ? makeTools(conversationID: id, webEnabled: webEnabled, filesEnabled: filesEnabled,
-                        sources: conversation.map(ChatRunner.chatSources(in:)) ?? [])
+                        sources: conversation.map(ChatRunner.chatSources(in:)) ?? [],
+                        personWrote: conversation?.orderedMessages.filter { $0.role == .user }.map(\.content) ?? [])
             : nil
         let usage = ChatContextEstimate.usage(
             conversation: conversation, record: id.flatMap { chatRecords[$0] }, model: model,
@@ -1716,13 +1748,18 @@ public final class ImageUnderstandingDownloads: ImageUnderstandingOffering {
         set { settings.hasOfferedImageUnderstanding = newValue }
     }
 
+    private func downloadableSource(for model: AppModel) -> DownloadSource? {
+        guard model.supportsImageUnderstanding, memoryFit.isOffered(model),
+              let source = downloads.source(for: model), !source.isIncluded else { return nil }
+        return source
+    }
+
     public func downloadBytes(for model: AppModel) -> UInt64? {
-        guard memoryFit.isOffered(model) else { return nil }
-        return downloads.source(for: model)?.totalBytes
+        downloadableSource(for: model)?.totalBytes
     }
 
     public func download(_ model: AppModel) {
-        guard memoryFit.isOffered(model), let source = downloads.source(for: model) else { return }
+        guard let source = downloadableSource(for: model) else { return }
         let downloads = self.downloads
         Task { try? await downloads.download(DownloadApproval(confirming: source)) }
     }

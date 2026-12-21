@@ -652,7 +652,16 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
     }
 
     @Test func productSourcesArePinned() {
+        #expect(Set(DownloadSource.product.keys) == Set(AppModel.engineModels))
         for source in DownloadSource.product.values {
+            if source.isIncluded {
+                #expect(source.model == .gemma4_12b)
+                #expect(source.url.isFileURL)
+                #expect(source.sha256 == ProductWeights.gemmaR4.sha256)
+                #expect(source.totalBytes == ProductWeights.gemmaR4.sizeBytes)
+                #expect(EngineCatalogDiscovery.productGGUFFiles[source.localFileName]?.modelID == source.model.modelID)
+                continue
+            }
             #expect(source.url.scheme == "https")
             #expect(source.url.host() == "huggingface.co")
             #expect(source.url.path().contains("/resolve/\(source.revision)/"))
@@ -674,20 +683,20 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
 }
 
 @Suite struct ModelsMemoryFitTests {
-    @Test func deepIsOfferedOnlyAboveSixteenGigabytes() {
-        #expect(MemoryFit(physicalMemory: 16 << 30).isOffered(.deep) == false)
-        #expect(MemoryFit(physicalMemory: 8 << 30).isOffered(.deep) == false)
-        #expect(MemoryFit(physicalMemory: 24 << 30).isOffered(.deep))
-        #expect(MemoryFit(physicalMemory: 16 << 30).isOffered(.bonsai27b) == false)
-        #expect(MemoryFit(physicalMemory: 24 << 30).isOffered(.bonsai27b))
-        #expect(MemoryFit(physicalMemory: 8 << 30).isOffered(.quick))
+    @Test func physicalMemoryFloorsApplyBeforeStartingADownload() {
+        let expected: [(Int, [AppModel])] = [
+            (8, []), (12, []), (16, [.gemma4_12b, .minicpm5_15b]),
+            (24, [.gemma4_12b, .minicpm5_15b]), (32, AppModel.engineModels)
+        ]
+        for (gib, models) in expected {
+            let fit = MemoryFit(physicalMemory: UInt64(gib) << 30)
+            #expect(AppModel.engineModels.filter { fit.isOffered($0) } == models)
+        }
     }
 
-    /// MiniCPM5 15B has no gate of its own: it is fully resident, so its
-    /// Q4_K_M file plus KV fits a 16 GB Mac and not an 8 GB one.
     @Test func miniCPM5MoEFitsSixteenGigabytesNotEight() {
         let size = DownloadSource.minicpm5_15b.sizeBytes
-        #expect(MemoryFit(physicalMemory: 8 << 30).isOffered(.minicpm5_15b))
+        #expect(!MemoryFit(physicalMemory: 8 << 30).isOffered(.minicpm5_15b))
         #expect(MemoryFit(physicalMemory: 8 << 30).verdict(for: .minicpm5_15b, sizeBytes: size) == .tooLarge)
         #expect(MemoryFit(physicalMemory: 16 << 30).verdict(for: .minicpm5_15b, sizeBytes: size) == .fits)
         #expect(AppModel.minicpm5_15b.engineLabel == "llama.cpp")
@@ -697,10 +706,15 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
 
     @Test func verdictsFollowSize() {
         let eight = MemoryFit(physicalMemory: 8 << 30)
-        #expect(eight.verdict(for: .quick, sizeBytes: DownloadSource.quick.sizeBytes) == .fits)
-        #expect(eight.verdict(for: .deep, sizeBytes: DownloadSource.deep.sizeBytes) == .tooLarge)
+        let gemma = DownloadSource.gemma4_12b.totalBytes
+        let swift = DownloadSource.swiftQwen4.totalBytes
+        #expect(eight.verdict(for: .gemma4_12b, sizeBytes: gemma) == .tooLarge)
+        #expect(eight.verdict(for: .swiftQwen4, sizeBytes: swift) == .tooLarge)
         let thirtyTwo = MemoryFit(physicalMemory: 32 << 30)
-        #expect(thirtyTwo.verdict(for: .deep, sizeBytes: DownloadSource.deep.sizeBytes) == .fits)
+        #expect(thirtyTwo.verdict(for: .gemma4_12b, sizeBytes: gemma) == .fits)
+        // The table contributes to disk use. It is mapped on demand.
+        #expect(thirtyTwo.estimatedResidentBytes(.swiftQwen4, sizeBytes: swift) < swift)
+        #expect(thirtyTwo.verdict(for: .swiftQwen4, sizeBytes: swift) == .fits)
         #expect(thirtyTwo.memoryText == "32 GB")
     }
 }
@@ -709,29 +723,29 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
     @Test @MainActor func rowsCombineCatalogDownloadsAndMemory() async throws {
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
-        // A Deep partial file from an earlier session.
-        try fakeModelBytes(1_000).write(to: destination.appending(path: DownloadSource.deep.fileName + ".part"))
-        try Data(DownloadSource.deep.sha256.utf8)
-            .write(to: destination.appending(path: DownloadSource.deep.fileName + ".part.sha256"))
+        // A MiniCPM5 partial file from an earlier session.
+        try fakeModelBytes(1_000).write(to: destination.appending(path: DownloadSource.minicpm5_15b.fileName + ".part"))
+        try Data(DownloadSource.minicpm5_15b.sha256.utf8)
+            .write(to: destination.appending(path: DownloadSource.minicpm5_15b.fileName + ".part.sha256"))
         let downloads = DownloadManager(destination: destination, allowedHosts: [])
         let settings = AppSettings(store: InMemorySettingsStore())
-        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick, .minicpm5]),
+        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.gemma4_12b]),
                                    downloads: downloads, settings: settings,
                                    memoryFit: MemoryFit(physicalMemory: 32 << 30), chipName: "Apple M1 Max")
         await library.refresh()
-        #expect(library.row(for: .quick)?.state == .installed)
-        #expect(library.row(for: .quick)?.badge == "Installed · default")
-        guard case .paused(let fraction, 1_000, DownloadSource.deep.sizeBytes)? = library.row(for: .deep)?.state else {
-            Issue.record("Deep should show its paused partial download"); return
+        #expect(library.row(for: .gemma4_12b)?.state == .installed)
+        #expect(library.row(for: .gemma4_12b)?.badge == "Installed · default")
+        guard case .paused(let fraction, 1_000, DownloadSource.minicpm5_15b.sizeBytes)? = library.row(for: .minicpm5_15b)?.state else {
+            Issue.record("MiniCPM5 should show its paused partial download"); return
         }
         #expect(fraction > 0 && fraction < 0.001)
-        #expect(library.row(for: .deep)?.sizeBytes == DownloadSource.deep.sizeBytes)
-        #expect(library.row(for: .deep)?.licence == "Apache 2.0")
-        guard case .notInstalled = library.row(for: .maple)?.state else {
-            Issue.record("Maple is not downloadable from the app"); return
-        }
+        #expect(library.row(for: .minicpm5_15b)?.sizeBytes == DownloadSource.minicpm5_15b.sizeBytes)
+        #expect(library.row(for: .minicpm5_15b)?.licence == "Apache 2.0")
+        #expect(library.row(for: .maple) == nil)
+        #expect(library.row(for: .swiftQwen4)?.state == .downloadable)
+        #expect(library.row(for: .swiftQwen4)?.sizeBytes == DownloadSource.swiftQwen4.totalBytes)
         #expect(library.machineSummary == "This Mac: Apple M1 Max, 32 GB memory.")
-        #expect(library.downloadSource(for: .deep) == DownloadSource.deep)
+        #expect(library.downloadSource(for: .minicpm5_15b) == DownloadSource.minicpm5_15b)
     }
 
     @Test @MainActor func finishedDownloadShowsInstalled() async throws {
@@ -739,15 +753,15 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         let server = try await LoopbackHTTPServer(routes: ["/q": .init(body: body)])
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
-        let src = source(url: server.url("/q"), body: body)
+        let src = source(.minicpm5_15b, url: server.url("/q"), body: body)
         let file = destination.appending(path: src.fileName)
-        // The engine discovers Quick once its file exists, as the real one does.
+        // The engine discovers MiniCPM5 once its file exists, as the real one does.
         let engine = EngineService(discover: {
-            AppServices.fakeCatalog(FileManager.default.fileExists(atPath: file.path) ? [.quick] : [])
+            AppServices.fakeCatalog(FileManager.default.fileExists(atPath: file.path) ? [.minicpm5_15b] : [])
         }, makeHost: { catalog, observer in
             EngineHost(catalog: catalog, backends: [FakeEngineBackend(engine: .llamaCpp)], observer: observer)
         })
-        let downloads = DownloadManager(destination: destination, sources: [.quick: src], allowedHosts: ["127.0.0.1"],
+        let downloads = DownloadManager(destination: destination, sources: [.minicpm5_15b: src], allowedHosts: ["127.0.0.1"],
                                         policy: .init(memoryFit: bigMac), availableBytes: { _ in 1 << 40 },
                                         onInstalled: { _ in await engine.refreshCatalog() })
         let library = ModelLibrary(engine: engine, downloads: downloads,
@@ -755,22 +769,22 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         let follow = Task { await library.run() }
         defer { follow.cancel() }
         await library.refresh()
-        #expect(library.row(for: .quick)?.state == .downloadable)
+        #expect(library.row(for: .minicpm5_15b)?.state == .downloadable)
         library.startDownload(DownloadApproval(confirming: src))
-        await waitUntil { library.row(for: .quick)?.state == .installed }
-        #expect(library.row(for: .quick)?.state == .installed)
+        await waitUntil { library.row(for: .minicpm5_15b)?.state == .installed }
+        #expect(library.row(for: .minicpm5_15b)?.state == .installed)
     }
 
-    @Test @MainActor func deepIsNotOfferedOnSixteenGigabytes() async {
-        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick]),
+    @Test @MainActor func swiftIsNotOfferedOnSixteenGigabytes() async {
+        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.gemma4_12b]),
                                    downloads: DownloadManager(destination: temporaryDirectory(), allowedHosts: []),
                                    settings: AppSettings(store: InMemorySettingsStore()),
                                    memoryFit: MemoryFit(physicalMemory: 16 << 30), chipName: nil)
         await library.refresh()
-        guard case .notOffered = library.row(for: .deep)?.state else {
-            Issue.record("Deep must not be offered on 16 GB"); return
+        guard case .notOffered = library.row(for: .swiftQwen4)?.state else {
+            Issue.record("Swift-Qwen4 must not be offered on 16 GB"); return
         }
-        #expect(library.downloadSource(for: .deep) == nil)
+        #expect(library.downloadSource(for: .swiftQwen4) == nil)
         #expect(library.machineSummary == "This Mac: 16 GB memory.")
     }
 }

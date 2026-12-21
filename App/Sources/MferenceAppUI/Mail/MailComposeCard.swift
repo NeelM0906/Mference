@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Compose (C), docked at the bottom left of Mail. Not modal: the list and
 /// the reader stay usable while it is open, and it folds down to a bar.
-/// Quick can write the body from a prompt, rewrite it, fix its grammar and
+/// Mference can write the body from a prompt, rewrite it, fix its grammar and
 /// suggest a subject; nothing is sent until Send.
 struct MailComposeCard: View {
     @Bindable var composer: MailComposer
@@ -143,7 +143,7 @@ struct MailComposeCard: View {
             }
             .buttonStyle(.appleQuiet)
             .disabled(!composer.canRewrite)
-            .help("Quick suggests a subject from the message")
+            .help("Mference suggests a subject from the message")
         }
         .padding(.leading, MFSpacing.l)
         .padding(.trailing, MFSpacing.s)
@@ -189,9 +189,9 @@ struct MailComposeCard: View {
         .padding(.vertical, MFSpacing.s)
     }
 
-    static let bodyPlaceholder = "Write your message, or ask Quick below."
+    static let bodyPlaceholder = "Write your message, or ask Mference below."
 
-    // MARK: Quick
+    // MARK: Mference
 
     @ViewBuilder
     private var assist: some View {
@@ -200,7 +200,7 @@ struct MailComposeCard: View {
             case .writing:
                 HStack(spacing: MFSpacing.s) {
                     ProgressView().controlSize(.small)
-                    Text("Quick is writing on this Mac…")
+                    Text("Mference is writing on this Mac…")
                         .font(MFFont.callout)
                         .foregroundStyle(MFColor.secondary)
                     Spacer()
@@ -236,14 +236,14 @@ struct MailComposeCard: View {
             Image(systemName: "sparkles")
                 .foregroundStyle(MFColor.accent)
                 .accessibilityHidden(true)
-            AppleTextField(title: composer.body.isEmpty ? "Describe the email for Quick…"
-                                                        : "Tell Quick how to turn your notes into an email…",
+            AppleTextField(title: composer.body.isEmpty ? "Describe the email for Mference…"
+                                                        : "Tell Mference how to turn your notes into an email…",
                            text: $composer.prompt)
                 .font(MFFont.callout)
                 .focused($focus, equals: .prompt)
                 .disabled(composer.isLocked)
                 .onSubmit { composer.run(.draft) }
-                .accessibilityLabel("What Quick should write")
+                .accessibilityLabel("What Mference should write")
             Button("Write") { composer.run(.draft) }
                 .buttonStyle(.appleSecondary)
                 .disabled(!composer.canDraft)
@@ -258,7 +258,7 @@ struct MailComposeCard: View {
             FlowLayout(spacing: MFSpacing.xs) {
                 if !showsPrompt {
                     Button { promptOpen = true; focus = .prompt } label: {
-                        Label("Write with Quick", systemImage: "sparkles")
+                        Label("Write with Mference", systemImage: "sparkles")
                     }
                     .buttonStyle(ChipButtonStyle())
                     .disabled(composer.isLocked)

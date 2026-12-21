@@ -107,5 +107,14 @@ let package = Package(
             name: "MferenceAppUITests",
             dependencies: ["MferenceAppUI", "MferenceAppCore", "MferenceDesign", "MferenceMac"],
             swiftSettings: uiSwiftSettings),
+        // Compile the actual installer with the app's receipt reader only
+        // for this opt-in integration test. Neither executable links it.
+        .testTarget(
+            name: "OfflineImageTests",
+            dependencies: ["MferenceAppCore"],
+            path: "Scripts/OfflineInstaller",
+            exclude: ["Package.swift", "Gemma.txt", "Tests", "Sources/MferenceInstaller/InstallerApp.swift"],
+            sources: ["Sources/MferenceInstaller/Installer.swift", "ImageTests/OfflineImageInstallTests.swift"],
+            swiftSettings: appSwiftSettings),
     ]
 )

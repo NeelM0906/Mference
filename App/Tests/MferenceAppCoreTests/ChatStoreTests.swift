@@ -8,10 +8,10 @@ import Testing
     @Test func appendSavesAtOnceAndKeepsOrder() throws {
         let container = try AppModelContainer.inMemory()
         let store = ConversationStore(container: container)
-        let conversation = try store.createConversation(model: .deep, webEnabled: true)
+        let conversation = try store.createConversation(model: .minicpm5_15b, webEnabled: true)
         try store.append(to: conversation, role: .user, content: "Which desk has the best warranty?")
         try store.append(to: conversation, role: .assistant, content: "The Stride E2.", reasoning: "Compare.",
-                         model: .deep) { $0.citations = [ChatCitation(number: 1, url: URL(string: "https://a.example/x")!, title: "A")] }
+                         model: .minicpm5_15b) { $0.citations = [ChatCitation(number: 1, url: URL(string: "https://a.example/x")!, title: "A")] }
 
         // A second context sees both messages: they were saved, not just inserted.
         let other = ModelContext(container)
@@ -20,14 +20,14 @@ import Testing
         #expect(saved.map(\.index) == [0, 1])
         #expect(saved[1].reasoning == "Compare.")
         #expect(saved[1].citations.first?.label == "a.example/x")
-        #expect(saved[1].model == .deep)
+        #expect(saved[1].model == .minicpm5_15b)
         #expect(conversation.title == "Which desk has the best warranty?")
-        #expect(conversation.model == .deep)
+        #expect(conversation.model == .minicpm5_15b)
     }
 
     @Test func turnsReplayReasoningAndToolCalls() throws {
         let store = ConversationStore(container: try AppModelContainer.inMemory())
-        let conversation = try store.createConversation(model: .quick)
+        let conversation = try store.createConversation(model: .gemma4_12b)
         let call = ToolCall(id: "c1", name: "web_search", arguments: .object(["query": .string("desk")]),
                             argumentsJSON: #"{"query":"desk"}"#)
         try store.append(to: conversation, role: .user, content: "hi")
@@ -46,7 +46,7 @@ import Testing
 
     @Test func earlierAnswersLeaveTheirToolTurnsAndMarkersOut() throws {
         let store = ConversationStore(container: try AppModelContainer.inMemory())
-        let conversation = try store.createConversation(model: .quick)
+        let conversation = try store.createConversation(model: .gemma4_12b)
         let call = ToolCall(id: "c1", name: "web_search", arguments: .object([:]), argumentsJSON: "{}")
         try store.append(to: conversation, role: .user, content: "First?")
         try store.append(to: conversation, role: .assistant, content: "", reasoning: "search") { $0.toolCalls = [call] }
@@ -73,7 +73,7 @@ import Testing
 
     @Test func writesToADeletedChatAreRefused() throws {
         let store = ConversationStore(container: try AppModelContainer.inMemory())
-        let conversation = try store.createConversation(model: .quick)
+        let conversation = try store.createConversation(model: .gemma4_12b)
         try store.delete(conversation)
         #expect(throws: ConversationStoreError.conversationDeleted) {
             try store.append(to: conversation, role: .assistant, content: "late")
@@ -82,7 +82,7 @@ import Testing
 
     @Test func deleteFromIndexDropsTheTail() throws {
         let store = ConversationStore(container: try AppModelContainer.inMemory())
-        let conversation = try store.createConversation(model: .quick)
+        let conversation = try store.createConversation(model: .gemma4_12b)
         for text in ["a", "b", "c", "d"] { try store.append(to: conversation, role: .user, content: text) }
         try store.deleteMessages(in: conversation, from: 2)
         #expect(conversation.orderedMessages.map(\.content) == ["a", "b"])

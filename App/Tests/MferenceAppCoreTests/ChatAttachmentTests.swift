@@ -154,8 +154,8 @@ import Testing
     }
 
     @Test func applesModelReadsLess() {
-        #expect(ChatAttachment.characterBudget(for: .apple) < ChatAttachment.characterBudget(for: .quick))
-        #expect(ChatAttachment.earlierCharacterBudget(for: .quick) == ChatAttachment.characterBudget(for: .quick) / 4)
+        #expect(ChatAttachment.characterBudget(for: .apple) < ChatAttachment.characterBudget(for: .gemma4_12b))
+        #expect(ChatAttachment.earlierCharacterBudget(for: .gemma4_12b) == ChatAttachment.characterBudget(for: .gemma4_12b) / 4)
     }
 }
 
@@ -230,7 +230,7 @@ import Testing
     /// before (`ChatRecordTests` covers the smaller share once it no longer fits).
     @Test func earlierFilesStayInTheHistoryAsSent() async throws {
         let folder = try FindTempFolder()
-        let budget = ChatAttachment.characterBudget(for: .quick)
+        let budget = ChatAttachment.characterBudget(for: .gemma4_12b)
         let long = try folder.write("long.txt", String(repeating: "x", count: budget))
         let service = ScriptedEngineService(replies: [.init(content: "One"), .init(content: "Two")])
         let (chat, _) = try Self.viewModel(service)

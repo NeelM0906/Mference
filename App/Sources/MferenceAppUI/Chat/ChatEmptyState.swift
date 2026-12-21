@@ -45,7 +45,9 @@ enum ChatGreeting {
 /// The greeting and the chat's privacy line, above the centered composer.
 struct ChatGreetingView: View {
     let model: ChatViewModel
+    let openModelLibrary: () -> Void
     @Environment(\.colorScheme) private var scheme
+    @Environment(ScreenModels.self) private var screens: ScreenModels?
 
     var body: some View {
         let date = model.now()
@@ -65,10 +67,62 @@ struct ChatGreetingView: View {
             .lineLimit(1)
             .minimumScaleFactor(0.65)
             .foregroundStyle(MFColor.ink)
-            Text(EmptyChat.subtitle(model))
-                .font(MFFont.body)
-                .foregroundStyle(MFColor.secondary)
+            if model.isReadingFirstModelList {
+                Text("Checking local models. You can start writing now.")
+                    .font(MFFont.body)
+                    .foregroundStyle(MFColor.secondary)
+            } else if model.needsFirstModel {
+                let entry = screens?.library?.entries.first { $0.id == model.model.modelID }
+                Text(setupMessage(entry))
+                    .font(MFFont.body)
+                    .foregroundStyle(MFColor.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Manage models", action: openModelLibrary)
+                    .buttonStyle(.link)
+            } else {
+                Text(EmptyChat.subtitle(model))
+                    .font(MFFont.body)
+                    .foregroundStyle(MFColor.secondary)
+            }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: model.needsFirstModel ? .contain : .combine)
+    }
+
+    private func setupMessage(_ entry: ModelEntry?) -> String {
+        Self.setupText(for: model.model, state: entry?.state, option: model.option(for: model.model))
+    }
+
+    static func setupText(for model: AppModel, state: ModelEntryState?, option: ModelOption? = nil) -> String {
+        let name = model.name
+        if case .notInstalled(let reason) = option?.availability {
+            if option?.isMemoryLimited == true { return "\(reason) You can keep your draft open while you check Models." }
+            if UnusableInstall.isUnusable(reason) {
+                return "Check \(name) in Models. You can keep writing while you resolve the file problem."
+            }
+        }
+        if model == .gemma4_12b {
+            switch state {
+            case .loading:
+                return "Gemma is starting. You can keep writing."
+            case .downloading:
+                return "Checking Gemma. You can keep writing."
+            case .loadFailed:
+                return "Gemma couldn’t start. Close other apps to free memory and try again in Models."
+            default:
+                return "Choose an installed model, or restore Gemma with “Install Mference”. Copy your draft before quitting."
+            }
+        }
+        switch state {
+        case .downloading(let progress):
+            let percent = MFProgress.percent(progress.fraction)
+            if percent == 100 { return "Checking \(name). You can write while you wait." }
+            return "Downloading \(name)\(percent.map { " · \($0)%" } ?? ""). You can write while you wait."
+        case .paused:
+            return "\(name) is paused. Resume the download in Models to send your message."
+        case .downloadFailed:
+            return "\(name) didn’t finish downloading. Retry in Models to send your message."
+        default:
+            return "Choose a model to send your first message. You can start writing now."
+        }
     }
 }

@@ -1,4 +1,24 @@
-# Mference app: shared contracts (A0)
+# Mference app contracts
+
+## Mac 0.4 beta, December 21, 2026
+
+This section supersedes the earlier model lineup, download policy and
+first-run choices recorded below. Existing transcripts and stored
+preferences can refer to retired IDs. New requests use only
+`AppModel.engineModels`, in this order.
+
+1. Gemma 4 12B · Mference v2 R4 Q4_K_M ships with its F16 image encoder.
+2. MiniCPM5 15B-A2.5B Q4_K_M is an optional text download.
+3. Swift-Qwen4 35B-A3B IQ2_S requires both of its GGUF parts.
+
+See [the engine contract](../docs/ENGINE.md#models-and-identifiers) and
+[offline installer](docs/OFFLINE_INSTALLER.md). Older native installs,
+alternate models, and Apple Foundation Models are excluded from the
+default assistant path. Preserve the user's draft when discovery, memory
+or integrity prevents a send. The actual tool result determines whether
+the assistant may report success for a local action.
+
+## Earlier contracts and ownership (A0)
 
 These files are the contracts the four app teams build against in parallel.
 Changing a name, a case, a stored property or a protocol requirement in them

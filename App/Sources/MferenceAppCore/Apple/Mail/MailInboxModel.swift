@@ -455,20 +455,20 @@ public final class MailInboxModel {
     public func writeDraft(tone: DraftTone = .standard) async {
         guard canReply, draftState != .writing, draftState != .sending, draftState != .sent else { return }
         guard let message = selected, let drafter else {
-            draftState = .failed("Quick is needed to write drafts. Install it from the model library.")
+            draftState = .failed("Choose an installed model in Settings > Models to write drafts.")
             return
         }
         let previous = tone == .standard ? nil : draft
         draftState = .writing
         do {
-            let text = try await drafter.draft(replyTo: message, body: body?.text ?? message.snippet, tone: tone,
+            let result = try await drafter.attributedDraft(replyTo: message, body: body?.text ?? message.snippet, tone: tone,
                                                previous: previous)
             // A different message, or a draft that changed state meanwhile,
             // keeps what it has.
             guard selected?.messageID == message.messageID, draftState == .writing else { return }
             previousReply = draft.isEmpty ? nil : draft
-            draft = text
-            draftModelLabel = drafter.model.shortName
+            draft = result.text
+            draftModelLabel = result.model.shortName
             draftState = .ready
         } catch {
             guard selected?.messageID == message.messageID, draftState == .writing else { return }

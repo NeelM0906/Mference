@@ -85,13 +85,13 @@ enum MeetingResources {
 public enum MeetingSummaryError: Error, Sendable, Hashable {
     /// The model's answer was not the JSON the prompt asks for, twice.
     case unreadableAnswer
-    /// A request was too long for Quick's context even after halving the chunks.
+    /// A request was too long for the model's context even after halving the chunks.
     case inputTooLarge
     /// The note's body is from a newer version or damaged: nothing may be written into it.
     case readOnlyNote
     /// There is nothing to summarize.
     case emptyTranscript
-    /// The engine could not run Quick; `message` is its user-facing line.
+    /// The engine could not run the model; `message` is its user-facing line.
     case engine(String)
 
     public var message: String {
@@ -103,7 +103,7 @@ public enum MeetingSummaryError: Error, Sendable, Hashable {
     }
 }
 
-/// Writes a recording's summary with Quick in its kind's shape (spec 6.5):
+/// Writes a recording's summary with the model in its kind's shape (spec 6.5):
 /// one pass when the transcript fits the context budget, else
 /// map-reduce over chunks (speaker names kept on every line). Each answer is
 /// parsed strictly and asked for once more when it is not readable.
@@ -119,7 +119,7 @@ public struct MeetingSummarizer: Sendable {
     /// The prompt resource could not be read: every summary fails (with Retry)
     /// instead of the app failing at launch. The tests load the resource.
     private let promptMissing: Bool
-    /// Transcript characters per request; nil derives it from Quick's context.
+    /// Transcript characters per request; nil derives it from the model's context.
     private let chunkCharacters: Int?
 
     public init(engine: any EngineServicing, prompt: MeetingSummaryPrompt?, chunkCharacters: Int? = nil) {
@@ -137,7 +137,7 @@ public struct MeetingSummarizer: Sendable {
                 let name = names[segment.speakerID]
                     ?? (segment.track == .microphone ? SpeakerInfo.you.name : SpeakerInfo.others.name)
                 let text = segment.text.components(separatedBy: .newlines).joined(separator: " ")
-                return "[\(timestamp(segment.start))] \(name): \(text)"
+                return "[\(timestamp(segment.start))] \(AssistantPrompts.oneLine(name)): \(text)"
             }
     }
 
@@ -177,10 +177,14 @@ public struct MeetingSummarizer: Sendable {
         let lines = Self.transcriptLines(segments, speakers: speakers)
         guard !lines.isEmpty else { throw MeetingSummaryError.emptyTranscript }
         guard !promptMissing else { throw MeetingSummaryError.unreadableAnswer }
-        let request = Request(kind: kind, prompts: prompt.prompts(for: kind))
-        // The estimate can be short for dense speech: a request Quick
+        guard let option = await engine.everydayModel() else {
+            throw MeetingSummaryError.engine("Choose an installed model in Settings > Models to summarize a recording.")
+        }
+        // Use the same model and budget for all chunks of this recording.
+        let request = Request(kind: kind, prompts: prompt.prompts(for: kind), option: option)
+        // The estimate can be short for dense speech: a request the model
         // refuses as too long is tried again in chunks half the size.
-        var limit = await budget(request)
+        var limit = budget(request)
         while true {
             do {
                 let sections = try await summarize(lines: lines, notes: notes, limit: limit, request: request,
@@ -196,9 +200,10 @@ public struct MeetingSummarizer: Sendable {
     private struct Request {
         var kind: RecordingKind
         var prompts: MeetingSummaryPrompt.Kind
+        var option: ModelOption
     }
 
-    /// Below this, a request too long for Quick is not worth splitting further.
+    /// Below this, a request too long for the model is not worth splitting further.
     static let smallestChunk = 1_000
 
     private func summarize(lines: [String], notes: String, limit: Int, request: Request,
@@ -317,7 +322,7 @@ public struct MeetingSummarizer: Sendable {
             // without completing, is asked for once more.
             do {
                 let answer = try await generate(system: system + "\n\n" + prompt.untrustedRule, input: input,
-                                                tokens: request.prompts.maximumCompletionTokens)
+                                                tokens: request.prompts.maximumCompletionTokens, model: request.option.model)
                 if let sections = Self.parse(answer, as: request.kind) { return sections }
             } catch MeetingSummaryError.unreadableAnswer {
                 continue
@@ -326,16 +331,19 @@ public struct MeetingSummarizer: Sendable {
         throw MeetingSummaryError.unreadableAnswer
     }
 
-    private func generate(system: String, input: String, tokens: Int) async throws -> String {
+    private func generate(system: String, input: String, tokens: Int, model: AppModel) async throws -> String {
         let turns = [ChatTurn(role: .system, content: system), ChatTurn(role: .user, content: input)]
         let options = GenerationOptions(thinking: false, maximumCompletionTokens: tokens,
                                         temperature: prompt.temperature)
         var streamed = ""
         do {
-            for try await update in engine.generate(model: .quick, turns: turns, options: options) {
+            for try await update in engine.generate(model: model, turns: turns, options: options) {
                 switch update {
                 case .content(let text): streamed += text
-                case .completed(let summary): return summary.content.isEmpty ? streamed : summary.content
+                case .completed(let summary):
+                    try Task.checkCancellation()
+                    guard summary.finish == .stop else { throw MeetingSummaryError.unreadableAnswer }
+                    return summary.content.isEmpty ? streamed : summary.content
                 case .prepared, .reasoning, .toolCall: break
                 }
             }
@@ -348,12 +356,12 @@ public struct MeetingSummarizer: Sendable {
         throw MeetingSummaryError.unreadableAnswer
     }
 
-    /// Characters of transcript per request: Quick's context less the
+    /// Characters of transcript per request: the model's context less the
     /// answer and the instructions, at about 2.5 characters a token (dense
     /// transcript lines run near 2.3).
-    private func budget(_ request: Request) async -> Int {
+    private func budget(_ request: Request) -> Int {
         if let chunkCharacters { return max(200, chunkCharacters) }
-        let context = await engine.models().first { $0.model == .quick }?.contextLength ?? 0
+        let context = request.option.textContextCeiling ?? request.option.contextLength
         let tokens = (context > 0 ? min(context, 32_768) : 8_192) - request.prompts.maximumCompletionTokens - 1_024
         return max(4_000, tokens * 5 / 2)
     }

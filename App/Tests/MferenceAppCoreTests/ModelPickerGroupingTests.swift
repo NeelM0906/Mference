@@ -1,31 +1,29 @@
 @testable import MferenceAppCore
 import Testing
 
-/// The picker's two groupings: every model listed exactly once, Apple's row
-/// only while it is offered, and no empty sections.
+/// The picker ignores retired rows, duplicates and empty sections.
 @Suite struct ModelPickerGroupingTests {
     @Test(arguments: ModelPickerGrouping.allCases)
-    func everyModelIsListedExactlyOnce(_ grouping: ModelPickerGrouping) {
-        let listed = grouping.sections(for: AppModel.allCases).flatMap(\.models)
-        #expect(listed.count == AppModel.allCases.count)
-        #expect(Set(listed) == Set(AppModel.allCases))
+    func everySupportedModelIsListedExactlyOnce(_ grouping: ModelPickerGrouping) {
+        let listed = grouping.sections(for: AppModel.allCases + AppModel.engineModels).flatMap(\.models)
+        #expect(listed.count == AppModel.engineModels.count)
+        #expect(listed == AppModel.engineModels)
     }
 
-    @Test func bySizeIsSmallLargeThenMixtureOfExperts() {
-        let sections = ModelPickerGrouping.size.sections(for: AppModel.allCases)
-        #expect(sections.map(\.title) == ["Small", "Large", "Mixture of experts"])
-        #expect(sections.map(\.models) == [[.quick, .minicpm5, .minicpm5_1b, .apple],
-                                           [.deep, .bonsai27b],
-                                           [.qwen4, .minicpm5_15b, .inkling2Mini, .maple]])
-        // Inkling keeps much of itself resident: no SSD claim on its section.
-        #expect(sections[2].hint == nil)
+    @Test func bySizeListsTheThreeCheckpointsInIncreasingOrder() {
+        let sections = ModelPickerGrouping.size.sections(for: AppModel.allCases.reversed())
+        #expect(sections.map(\.title) == ["Models"])
+        #expect(sections.map(\.models) == [[.gemma4_12b, .minicpm5_15b, .swiftQwen4]])
+        #expect(sections.allSatisfy { $0.hint == nil })
     }
 
-    @Test func byFamilyGroupsTheQwenModelsTogether() {
+    @Test func byFamilyHidesUnavailableFamilies() {
         let sections = ModelPickerGrouping.family.sections(for: AppModel.allCases)
-        #expect(sections.map(\.title) == ["Qwen", "MiniCPM", "Inkling", "Bonsai", "Maple", "Apple"])
-        #expect(sections[0].models == [.quick, .deep, .qwen4])
-        #expect(sections[1].models == [.minicpm5_15b, .minicpm5, .minicpm5_1b])
+        #expect(sections.map(\.title) == ["Gemma", "MiniCPM", "Swift-Qwen"])
+        #expect(sections.map(\.models) == [[.gemma4_12b], [.minicpm5_15b], [.swiftQwen4]])
+        let two = ModelPickerGrouping.family.sections(for: [.apple, .quick, .swiftQwen4, .gemma4_12b])
+        #expect(two.map(\.title) == ["Gemma", "Swift-Qwen"])
+        #expect(ModelPickerGrouping.family.sections(for: [.minicpm5_1b, .apple]).isEmpty)
     }
 
     @Test func appleIsLeftOutWhileNotOfferedAndItsEmptySectionDropped() {
@@ -34,8 +32,8 @@ import Testing
         #expect(!ModelPickerGrouping.family.sections(for: offered).map(\.title).contains("Apple"))
     }
 
-    @Test func recommendedStaysQuickAndDeep() {
-        #expect(AppModel.allCases.filter { $0.group == .recommended } == [.quick, .deep])
+    @Test func onlyGemmaIsRecommended() {
+        #expect(AppModel.allCases.filter { $0.group == .recommended } == [.gemma4_12b])
         #expect(ModelPickerGrouping(rawValue: "size") == .size)
         // The saved choice reads back as stored.
         #expect(ModelPickerGrouping(rawValue: "family") == .family)

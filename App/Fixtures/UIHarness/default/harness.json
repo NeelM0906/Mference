@@ -1,15 +1,19 @@
 {
   "models": [
-    {"model": "quick"},
-    {"model": "deep"},
-    {"model": "bonsai27b"},
-    {"model": "minicpm5"},
-    {"model": "minicpm5_1b"},
-    {"model": "maple", "loadError": "The install is incomplete: packed_experts/layer_07.bin is missing. Reinstall Maple from the model library."},
-    {"model": "inkling2Mini", "state": "notInstalled", "reason": "Needs a Mac with 32 GB of memory or more."},
-    {"model": "qwen4", "state": "notInstalled", "reason": "Not installed."}
+    {
+      "model": "gemma4_12b"
+    },
+    {
+      "model": "minicpm5_15b",
+      "loadError": "The MiniCPM5 file is incomplete. Check Settings › Models."
+    },
+    {
+      "model": "swiftQwen4",
+      "state": "notInstalled",
+      "reason": "Not installed."
+    }
   ],
-  "defaultModel": "quick",
+  "defaultModel": "gemma4_12b",
   "calendar": "filled",
   "mail": "filled",
   "firstRunDone": true,

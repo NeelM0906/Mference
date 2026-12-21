@@ -64,6 +64,7 @@ public final class ChatRunner {
     /// did not list (the engine cannot read such a call) is asked again,
     /// with a note that the tool is not available (`toolUnavailableNote`).
     static let maxUndeclaredCallRetries = 2
+    private static let noAction = "That action didn’t run. No tools were active for this reply."
 
     /// The engine's failure for a call to a tool the request did not list
     /// (`ToolCallParserError.unknownTool`, as `EngineService` passes it on).
@@ -183,6 +184,13 @@ public final class ChatRunner {
 
     /// What the current round streamed (kept if the answer is stopped).
     private var roundContent = ""
+    /// Hold only a possible claim of a completed action. Ordinary partial
+    /// answers still follow the existing Retry and Answer now paths.
+    private var waitingForReceipt = false
+    /// These lines come only from the built-in action results. A new user
+    /// instruction starts a fresh list, including an in-flight steer.
+    private var actionReceipts: [(tool: String, line: String, badArguments: Bool)] = []
+    private var receiptLines: [String] { actionReceipts.map { $0.line } }
     private var roundReasoning = ""
     /// "Answer now" was pressed (or the answer started without tools).
     private var answerNowRequested: Bool
@@ -278,6 +286,8 @@ public final class ChatRunner {
         // Whether any tool call actually ran (not just "Not run").
         var ranTool = false
         var writes: [ChatAction.Key: String] = [:]
+        var declinedWrites = Set<String>()
+        var attemptedWrites = Set<String>()
         let previousResults = answerNowRequested && conversation.orderedMessages.last?.role == .tool
         // The answer has a tool session: tools offered, or tool results it
         // writes from (Answer from what it read, with the web turned off
@@ -289,6 +299,7 @@ public final class ChatRunner {
         // How often a round was asked again after a call to a tool no
         // tool list has (the engine cannot read such a call).
         var undeclaredCallRetries = 0
+        var retryingMalformedCall = false
         // Said with the request asked again after a call to a tool this
         // chat does not list.
         var unavailableNote: String?
@@ -321,6 +332,14 @@ public final class ChatRunner {
             while true {
                 try Task.checkCancellation()
                 let offerTools = tools != nil && !toolsWithdrawn(round: round)
+                let direct: ToolCall?
+                if round == 0, carried == nil, offerTools, !previousResults,
+                   tools?.known[NoteChangePlugin.createNote.name]?.plugin is NoteChangePlugin,
+                   offered(tools).contains(where: { $0.name == NoteChangePlugin.createNote.name }) {
+                    direct = ChatWriteIntent.copyAnswer(in: conversation.orderedMessages)
+                } else {
+                    direct = nil
+                }
                 let hasResults = previousResults || ranTool || steps.contains { $0.kind != .elapsed }
                 // Without tools, Answer from what it read still writes
                 // from the tool results in the chat (Web or Offline mode may
@@ -338,6 +357,14 @@ public final class ChatRunner {
                 // Writes that finished after an earlier answer stopped: the
                 // model hears what they did before this request.
                 let late = host?.takeLateNotes(conversationID: conversation.id) ?? []
+                // Late completions must reach the next model request with
+                // their timing and context, even on a status question.
+                if late.isEmpty, usesRecord, round == 0, carried == nil, !answerNowRequested, let tools,
+                   let status = ChatWriteIntent.status(in: conversation.orderedMessages,
+                                                       record: records[conversation.id], tools: tools) {
+                    try finishReceipt(status, steps: [])
+                    return
+                }
                 if usesRecord, let last = conversation.orderedMessages.last(where: { $0.role != .system }) {
                     for text in late { records.update(conversation.id) { $0.add(text, after: last.index) } }
                 }
@@ -366,11 +393,11 @@ public final class ChatRunner {
                 }
                 if usesRecord {
                     options.reservedAnswerTokens = budget.output
-                    if model == .qwen4, !conversation.isPrivate,
+                    if model == .swiftQwen4 || model == .qwen4, !conversation.isPrivate,
                        UserDefaults.standard.bool(forKey: EngineService.qwenPagingKey) {
                         options.qwenPagingScope = conversation.id
                     }
-                    if model == .quick || model == .minicpm5_15b {
+                    if model == .gemma4_12b || model == .minicpm5_15b || model == .quick {
                         options.documentTicket = DocumentCache.ticket(for: conversation.id, isPrivate: conversation.isPrivate)
                     }
                 }
@@ -380,7 +407,7 @@ public final class ChatRunner {
                 // Near the context's end: older messages are summarized
                 // first (the newest stay word for word); shortening older
                 // results is what is left when that cannot help.
-                if usesRecord, unshortenedTokens(budget: budget, tools: options.tools) >= budget.trigger,
+                if direct == nil, usesRecord, unshortenedTokens(budget: budget, tools: options.tools) >= budget.trigger,
                    try await compact(tools: options.tools, tailTokens: budget.verbatimTail) {
                     turns = recordTurns(note: nil, budget: budget, characters: characters, shrink: resultShrink)
                 }
@@ -394,7 +421,12 @@ public final class ChatRunner {
                 cutOff = nil
                 var summary: GenerationSummary
                 do {
-                    if let carrying = carried {
+                    if let direct {
+                        // Same permission, persistence, cancellation and receipt path as a
+                        // generated call. Copying requires no model or summary request.
+                        summary = GenerationSummary(content: "", reasoning: nil, toolCalls: [direct],
+                                                    finish: .toolCalls, promptTokens: 0, completionTokens: 0)
+                    } else if let carrying = carried {
                         // "Answer now" on a cut-off answer: straight to the
                         // answer, from the cut-off thinking (kept for a retry
                         // until that request goes through).
@@ -442,6 +474,31 @@ public final class ChatRunner {
                     discardRound()
                     continue
                 } catch EngineServiceError.generationFailed(let message)
+                            where tools == nil && waitingForReceipt && !Task.isCancelled &&
+                            (Self.isUndeclaredToolCall(message) || message == "malformed" || message == "oversized") {
+                    // The parser can reject a call after streaming prose.
+                    // Keep that prose out of both the chat and its history.
+                    discardRound()
+                    try finishReceipt(Self.noAction, steps: steps)
+                    return
+                } catch EngineServiceError.generationFailed(let message)
+                            where toolSession && (message == "malformed" || message == "oversized") && !Task.isCancelled {
+                    // A broken call has no trusted payload. Drop any preceding
+                    // prose. Give the model one chance to correct its syntax,
+                    // and require review of a corrected change.
+                    discardRound()
+                    if retryingMalformedCall || !actionReceipts.isEmpty || !offerTools {
+                        let detail = "I couldn’t read the proposed tool call, so that step wasn’t run."
+                        try finishReceipt((receiptLines + [detail]).joined(separator: "\n"),
+                                          steps: withElapsed(steps + [ChatStep(kind: .failed, detail: detail)],
+                                                             since: startedAt))
+                        return
+                    }
+                    retryingMalformedCall = true
+                    unavailableNote = "Mference couldn’t read the previous call. That step did not run. "
+                        + "Use a listed tool with valid arguments, preserving the user’s details, or ask for clarification."
+                    continue
+                } catch EngineServiceError.generationFailed(let message)
                             where toolSession && Self.isUndeclaredToolCall(message)
                                 && undeclaredCallRetries < Self.maxUndeclaredCallRetries && !Task.isCancelled {
                     // A call to a tool the request does not list (switched
@@ -454,6 +511,15 @@ public final class ChatRunner {
                 }
                 // Still no text: it says it ran out of room if either request did.
                 if cutOff == .length, ChatThinkingCutoff.endedWithoutAnswer(summary) { summary.finish = .length }
+
+                // A provider can return a call alongside a claim of success
+                // even with no tools offered. Neither part is a receipt.
+                if tools == nil, waitingForReceipt, summary.finish == .toolCalls || !summary.toolCalls.isEmpty {
+                    try Task.checkCancellation()
+                    discardRound()
+                    try finishReceipt(Self.noAction, steps: steps)
+                    return
+                }
 
                 // Calls after tool use ended are stored and answered "Not run".
                 if let tools, summary.finish == .toolCalls, !summary.toolCalls.isEmpty {
@@ -477,7 +543,14 @@ public final class ChatRunner {
                         $0.isWriting = false
                         $0.canAnswerNow = canAnswerNow
                     }
+                    var directReply: String?
                     var lastResult: Int?
+                    // Arguments within a batch were all generated before
+                    // seeing any of its results, regardless of call order.
+                    // Let the model choose whether and when to check the
+                    // calendar after it can read the dates in the files.
+                    let readingFiles = summary.toolCalls.contains { $0.name == "search_files" }
+                        && (tools.known["search_files"]?.session as? ToolboxSession)?.toolbox is FilesToolbox
                     for call in summary.toolCalls {
                         try Task.checkCancellation()
                         // After Answer now or a runaway, the rest are not run.
@@ -491,8 +564,13 @@ public final class ChatRunner {
                             outcome = ToolOutcome(content: Self.toolNoLongerAvailableNote)
                         } else if toolsWithdrawn(round: round) {
                             outcome = ToolOutcome(content: Self.notRunNote)
+                        } else if readingFiles, call.name == CalendarChangePlugin.findEvents.name,
+                                  tools.known[call.name]?.plugin is CalendarChangePlugin {
+                            outcome = ToolOutcome(content: CalendarChangePlugin.waitingForFiles)
                         } else if let key, let prior = writes[key] {
                             outcome = ToolOutcome(content: "Not repeated. The earlier call returned:\n" + prior)
+                        } else if declinedWrites.contains(call.name) {
+                            outcome = ToolOutcome(content: "The person already declined this change. Do not ask again.")
                         } else {
                             if key != nil, let spec {
                                 receipt = try store.append(to: conversation, role: .tool,
@@ -506,13 +584,28 @@ public final class ChatRunner {
                             // The one path every call takes: its arguments,
                             // permission, the person's approval, the run and
                             // its result (`ToolPipeline`). Never throws.
-                            let result = await runTool(call, in: tools, after: steps, receiptID: receipt?.id)
+                            let result = await runTool(call, in: tools, after: steps, receiptID: receipt?.id,
+                                                       copyingReply: direct != nil,
+                                                       additionalWrite: retryingMalformedCall || attemptedWrites.contains(call.name))
                             stillRunning = result.status == .stillRunning
                             if let key, result.status.ranTheTool || result.status == .declined {
                                 writes[key] = result.fullContent
                             }
                             outcome = result.outcome
                             mark = ToolResultMark(result)
+                            if key != nil, ChatWriteIntent.isBuiltIn(tools.known[call.name]?.plugin) {
+                                attemptedWrites.insert(call.name)
+                                if mark == .declined { declinedWrites.insert(call.name) }
+                                if (mark != .notRun || stillRunning), result.fullContent != ToolPipeline.noChangeRequested {
+                                    // A corrected proposal supersedes only a
+                                    // malformed attempt. Never erase a real
+                                    // success, failure or refusal.
+                                    actionReceipts.removeAll { $0.tool == call.name && $0.badArguments }
+                                    let line = ChatWriteIntent.receipt(tool: call.name, mark: mark,
+                                                                      result: result.fullContent)
+                                    actionReceipts.append((call.name, line, result.status == .badArguments))
+                                }
+                            }
                             // The whole text is stored: each request fits it
                             // to the model's context (`ChatRequestBuilder`).
                             outcome.content = result.fullContent
@@ -554,6 +647,17 @@ public final class ChatRunner {
                             markToolResult(mark, at: stored.index)
                             unanswered.removeFirst()
                         }
+                        if direct != nil {
+                            switch mark {
+                            case .done: directReply = outcome.content
+                            case .declined: directReply = "You declined the save. No note was created."
+                            case .failed:
+                                directReply = outcome.content == ToolPipeline.exclusionConflict
+                                    ? "I didn’t save the note. That reply includes something you asked me to leave out."
+                                    : "I couldn’t save the note. Check the action details."
+                            case .notRun: directReply = stillRunning ? "The save is still pending." : "I didn’t save the note."
+                            }
+                        }
                         steps += outcome.steps
                         Self.merge(outcome.citations, into: &citations)
                         let shownSteps = steps
@@ -575,8 +679,15 @@ public final class ChatRunner {
                     // next step reads them, with the tools as they were.
                     if try takeSteered() {
                         writes.removeAll()
+                        attemptedWrites.removeAll()
+                        declinedWrites.removeAll()
+                        retryingMalformedCall = false
+                        actionReceipts.removeAll()
                         repeatGuard.reset(steps: steps, citations: citations)
                         toolSessionEnded = false
+                    } else if let directReply {
+                        try finishReceipt(directReply, steps: withElapsed(steps, since: startedAt))
+                        return
                     } else if offerTools {
                         repeatGuard.endRound()
                         if repeatGuard.shouldEndToolUse { toolSessionEnded = true }
@@ -613,7 +724,17 @@ public final class ChatRunner {
                     : CitationMarkers.removingUnknown(summary.content,
                                                       valid: Set(citations.map(\.number)).union(earlierNumbers))
                 // Cut at the token cap: it ends on its last complete line.
-                let content = noAnswer ? "" : summary.finish == .length ? CutAnswerEnding.trimmed(written) : written
+                let prose = noAnswer ? "" : summary.finish == .length ? CutAnswerEnding.trimmed(written) : written
+                let content: String
+                // A reply with no tools cannot confirm a change either.
+                // Custom plugins own their own write results.
+                if writes.isEmpty || !actionReceipts.isEmpty,
+                   tools?.known.values.contains(where: { ChatWriteIntent.isBuiltIn($0.plugin) }) ?? true,
+                   let user = conversation.orderedMessages.last(where: { $0.role == .user }) {
+                    content = ChatWriteIntent.answer(prose, to: user.content, receipts: receiptLines)
+                } else {
+                    content = prose
+                }
                 let sources = noAnswer ? citations : Self.shown(citations, in: content, earlier: earlierSources)
                 let finalSteps = withElapsed(steps, since: startedAt)
                 let saved = try store.append(to: conversation, role: .assistant, content: content,
@@ -641,8 +762,10 @@ public final class ChatRunner {
                 else { false }
             if failedAfterTools { toolSessionEnded = true }
             let first = firstTry.flatMap { (roundContent.isEmpty || failedAfterTools) && !ranTool ? $0 : nil }
-            // A line written before a call that could not be read is no answer.
-            let partial = failedAfterTools && first == nil ? ""
+            // A failed final generation must not obscure a completed
+            // change or invite the person to repeat it.
+            let partial = !actionReceipts.isEmpty ? receiptLines.joined(separator: "\n")
+                : failedAfterTools && first == nil ? ""
                 : first.map { CitationMarkers.removingUnknown($0.content, valid: earlierNumbers) } ?? roundContent
             // An answer request the chat is too long for would fail again:
             // that answer is failed (the error says why), with no "Answer now".
@@ -661,6 +784,15 @@ public final class ChatRunner {
                 host?.answerFailed(error, conversationID: conversation.id)
             }
         }
+    }
+
+    private func finishReceipt(_ content: String, steps: [ChatStep]) throws {
+        let saved = try store.append(to: conversation, role: .assistant, content: content,
+                                     model: model, now: now()) {
+            $0.steps = steps
+            $0.finishRawValue = ChatFinish.stop.rawValue
+        }
+        host?.appendFinished(saved, conversationID: conversation.id)
     }
 
     /// Requests on the app's own models are rendered from the chat's record.
@@ -683,12 +815,14 @@ public final class ChatRunner {
         let date = ChatSystemPrompt.dateNote(now: now())
         let context = ordered.filter { $0.role == .system }.map(\.content)
         let question = ordered.last { $0.role == .user }?.index
+        let reminder = ChatRequestBuilder.userContext(ordered).flatMap { $0.earlier.note(for: $0.current) }
         // Answers from before this run of the app: what the model was shown
         // then is not known.
         let restoring = ordered.contains { $0.role == .assistant }
         records.update(conversation.id) {
             $0.prepare(base: base, tools: tools, memory: memory, context: context, date: date, anchor: question,
                        restoring: restoring)
+            if let question, let reminder { $0.add(reminder, after: question) }
         }
     }
 
@@ -1051,6 +1185,7 @@ public final class ChatRunner {
         try Task.checkCancellation()
         roundContent = ""
         roundReasoning = thinking
+        waitingForReceipt = false
         if usesRecord {
             records.update(conversation.id) { $0.sent(turns: turns, tools: options.tools.map(\.name)) }
         }
@@ -1076,6 +1211,15 @@ public final class ChatRunner {
                 case .toolCall:
                     break
                 case .content(let text):
+                    guard self.actionReceipts.isEmpty, !self.waitingForReceipt else { continue }
+                    // A tool call may arrive after the model says it acted.
+                    // Hold this sentence until the round is validated. Normal
+                    // writing still comes from the complete summary, while
+                    // an interrupted or rejected call cannot leave a claim.
+                    if self.roundContent.utf8.count < 112, ChatWriteIntent.startsWithClaim(self.roundContent + text) {
+                        self.waitingForReceipt = true
+                        continue
+                    }
                     self.roundContent += text
                     host.enqueue(content: text, reasoning: "")
                     if host.answerProgress?.isWriting == false {
@@ -1124,7 +1268,7 @@ public final class ChatRunner {
     /// what it has; Stop cancels the whole answer. A question waiting for
     /// the person is cancelled by the chat first (`ToolApprovals.cancelAll`).
     private func runTool(_ call: ToolCall, in tools: ToolAnswer, after steps: [ChatStep],
-                         receiptID: UUID?) async -> ToolCallResult {
+                         receiptID: UUID?, copyingReply: Bool, additionalWrite: Bool) async -> ToolCallResult {
         let (events, continuation) = AsyncStream<ToolProgress>.makeStream()
         let consumer = Task { [weak self] in
             var live = steps
@@ -1144,6 +1288,21 @@ public final class ChatRunner {
         var pipeline = self.pipeline
         pipeline.writeReceiptID = receiptID
         if let receiptID {
+            let messages = conversation.orderedMessages
+            let plugin = tools.known[call.name]?.plugin
+            if ChatWriteIntent.isBuiltIn(plugin) {
+                let request = messages.last(where: { $0.role == .user })?.content ?? ""
+                pipeline.writeIntent = ChatWriteIntent.evaluate(request, tool: call.name, copyingReply: copyingReply)
+                pipeline.continuityReview = ChatWriteIntent.review(call, in: messages)
+                pipeline.fileSources = ChatWriteIntent.sources(in: messages)
+                // A second proposal with different arguments must not
+                // silently spend the same request or evade a decline.
+                if additionalWrite, pipeline.writeIntent == .ordinary { pipeline.writeIntent = .confirm }
+                if pipeline.writeIntent != .refuse,
+                   ChatWriteIntent.repeated(call, in: messages, record: records[conversation.id]) {
+                    pipeline.repeatedWrite = true
+                }
+            }
             // A new request may deliberately repeat an action. When a
             // previous write is still unconfirmed, require a fresh decision
             // even under Allow changes or an existing tool grant.
@@ -1238,6 +1397,10 @@ public final class ChatRunner {
                 continue
             }
             // The same source again: a later call may have read it.
+            if citation.url.isFileURL, citations[index].url == citation.url {
+                citations[index] = citation
+                continue
+            }
             if citation.isRead { citations[index].wasRead = true }
             if citations[index].snippet == nil { citations[index].snippet = citation.snippet }
         }
@@ -1271,12 +1434,17 @@ public final class ChatRunner {
     /// first, with the chat's numbers: an answer's tools number new pages
     /// after them (`ToolRequest.sources`), and it may cite them again.
     static func chatSources(in conversation: Conversation) -> [ChatCitation] {
-        var seen: Set<String> = []
+        var bySource: [String: Int] = [:]
         var sources: [ChatCitation] = []
         for message in conversation.orderedMessages where message.role == .tool || message.role == .assistant {
-            for source in message.citations where source.number > 0
-                && seen.insert("\(source.number) \(source.url.absoluteString)").inserted {
-                sources.append(source)
+            for source in message.citations where source.number > 0 {
+                let key = "\(source.number) \(source.url.absoluteString)"
+                if let index = bySource[key] {
+                    if source.url.isFileURL, message.role == .tool { sources[index] = source }
+                } else {
+                    bySource[key] = sources.count
+                    sources.append(source)
+                }
             }
         }
         return sources

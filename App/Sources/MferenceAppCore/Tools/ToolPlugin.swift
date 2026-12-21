@@ -140,6 +140,8 @@ public protocol ToolPlugin: Sendable {
     /// How a call shows. Must be pure: no I/O, no clock, the same call always
     /// gives the same presentation.
     func presentation(of call: ToolCall) -> ToolPresentation
+    /// Check constraints between otherwise valid fields before asking for approval.
+    func argumentProblem(_ call: ToolCall) -> String?
     /// The card the person answers when the call asks first: by default the
     /// pure `presentation(of:)`. A plugin may read what the call would act
     /// on (an event's day and time, say) so the person knows exactly what
@@ -148,6 +150,8 @@ public protocol ToolPlugin: Sendable {
 }
 
 extension ToolPlugin {
+    public func argumentProblem(_ call: ToolCall) -> String? { nil }
+
     public func approvalPresentation(of call: ToolCall) async -> ToolPresentation { presentation(of: call) }
 
     public var chip: ToolChip? { nil }

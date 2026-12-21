@@ -156,6 +156,7 @@ public struct FindResult: Sendable, Hashable, Identifiable {
     public var url: URL
     public var kind: FindKind
     public var modified: Date
+    var fileVersion: FindFileVersion?
     /// Where in the file: "Page 4", "Slide 7", "Lines 212–221", nil when the
     /// whole file is one passage.
     public var location: String?

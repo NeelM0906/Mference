@@ -35,14 +35,21 @@ import Testing
 
     @Test func groupsFollowTodaysPicker() {
         let sections = ModelSeatList.sections(for: HarnessPreview.models, grouping: .size, query: "")
-        #expect(sections.map(\.title) == ["Small", "Large", "Mixture of experts"])
-        #expect(ModelSeatList.rows(sections) == [.quick, .minicpm5, .deep, .bonsai27b, .qwen4, .minicpm5_15b, .maple])
+        #expect(sections.map(\.title) == ["Models"])
+        #expect(HarnessPreview.models == [.gemma4_12b, .minicpm5_15b, .swiftQwen4])
+        #expect(ModelSeatList.rows(sections) == HarnessPreview.models)
+        #expect(Set(HarnessPreview.facts.keys) == Set(HarnessPreview.models))
+        let chat = HarnessPreviewChat()
+        #expect(chat.currentModel == .gemma4_12b)
+        #expect(chat.thinking == .off)
     }
 
     @Test func searchFiltersByNameAndDropsEmptyGroups() {
         let sections = ModelSeatList.sections(for: HarnessPreview.models, grouping: .size, query: "minicpm")
-        #expect(ModelSeatList.rows(sections) == [.minicpm5, .minicpm5_15b])
-        #expect(!sections.map(\.title).contains("Large"))
+        #expect(ModelSeatList.rows(sections) == [.minicpm5_15b])
+        let families = ModelSeatList.sections(for: HarnessPreview.models, grouping: .family, query: "qwen")
+        #expect(families.map(\.title) == ["Swift-Qwen"])
+        #expect(ModelSeatList.rows(families) == [.swiftQwen4])
         #expect(ModelSeatList.rows(ModelSeatList.sections(for: HarnessPreview.models, grouping: .size, query: "zzz")).isEmpty)
     }
 
@@ -55,27 +62,29 @@ import Testing
         #expect(ModelSeatFact.download.title == "Download")
     }
 
-    @Test func thinkingRowOnlyForModelsThatReadIt() throws {
-        let chat = HarnessPreviewChat(currentModel: .qwen4)
-        #expect(chat.thinkingChoices == (AppModel.qwen4.supportsThinking ? [.off, .on] : []))
-        let quiet = try #require(AppModel.allCases.first { !$0.supportsThinking })
-        chat.facts[quiet] = .onThisMac
-        chat.selectModel(quiet)
-        #expect(chat.thinkingChoices.isEmpty, "D5: no Thinking row")
-        #expect(ModelSeatList.triggerDetail(thinking: chat.thinking, choices: chat.thinkingChoices) == nil)
+    @Test func thinkingRowOnlyForModelsThatReadIt() {
+        for model in AppModel.engineModels {
+            let chat = HarnessPreviewChat(currentModel: model)
+            #expect(chat.thinkingChoices == (model.supportsThinking ? [.off, .on] : []))
+            #expect(chat.thinking == LiveChatMapping.thinking(nil, model: model))
+        }
+        #expect(ModelSeatList.triggerDetail(thinking: .on, choices: []) == nil)
         #expect(ModelSeatList.triggerDetail(thinking: .on, choices: [.off, .on]) == "Thinking")
         #expect(ModelSeatList.triggerDetail(thinking: .off, choices: [.off, .on]) == nil)
         #expect(ModelSeatList.triggerDetail(thinking: .high, choices: ThinkingLevel.effortChoices) == "Thinking high")
     }
 
     @Test func switchingUnloadsTheCurrentModel() {
-        let chat = HarnessPreviewChat(currentModel: .qwen4)
+        let chat = HarnessPreviewChat()
+        chat.selectModel(.minicpm5_15b)
+        #expect(chat.currentModel == .minicpm5_15b)
+        #expect(chat.fact(for: .minicpm5_15b) == .loaded)
+        #expect(chat.fact(for: .gemma4_12b) == .onThisMac)
+        chat.selectModel(.swiftQwen4)
+        #expect(chat.currentModel == .minicpm5_15b, "an uninstalled model is not picked")
+        chat.facts[.quick] = .onThisMac
         chat.selectModel(.quick)
-        #expect(chat.currentModel == .quick)
-        #expect(chat.fact(for: .quick) == .loaded)
-        #expect(chat.fact(for: .qwen4) == .onThisMac)
-        chat.selectModel(.deep)
-        #expect(chat.currentModel == .quick, "a model to download is not picked")
+        #expect(chat.currentModel == .minicpm5_15b, "retired rows cannot become the current model")
     }
 
     @Test func keyboardDrillsInAndBackOut() {

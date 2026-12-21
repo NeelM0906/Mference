@@ -219,7 +219,7 @@ public actor DownloadManager {
     }
 
     private func checkPolicyAndRun(_ source: DownloadSource) async throws -> URL {
-        if await policy.isOffline() { throw DownloadError.offline }
+        if !source.isIncluded, await policy.isOffline() { throw DownloadError.offline }
         if let reason = policy.memoryFit.notOfferedReason(source.model) { throw DownloadError.notOffered(reason) }
         return try await run(source)
     }
@@ -285,7 +285,10 @@ public actor DownloadManager {
             }
         }
         states[model] = nil
-        if file == finalURL(source) { try? FileManager.default.removeItem(at: Self.receiptURL(source, in: destination)) }
+        if file == finalURL(source) {
+            let receipt = VerificationReceipt(Self.receiptURL(source, in: destination))
+            receipt.remove(for: pinnedFiles(source).map(\.sha256))
+        }
         await onInstalled(model)
         setState(state(of: model), for: model)
     }
@@ -340,26 +343,30 @@ public actor DownloadManager {
         directory.appending(path: "." + source.localFileName + ".verified.json")
     }
 
-    private static func matchesReceipt(_ receipt: URL, stamps: [FileStamp]) -> Bool {
-        guard fileSize(receipt) < 16_384, let data = try? Data(contentsOf: receipt),
-              let recorded = try? JSONDecoder().decode([FileStamp].self, from: data) else { return false }
-        return recorded == stamps
-    }
-
-    /// Discovery checks the GGUF header, which may survive a truncated
-    /// download. Check each managed part as well. Imports and pre-receipt
-    /// installations retain their size check without hashing GB at startup.
+    /// The offline installer and downloads leave a verification receipt.
+    /// For unreceipted imports and files in other libraries, verify content
+    /// on the background discovery worker before exposing the model.
     static func discoveryProblem(_ source: DownloadSource, at url: URL,
-                                 in directory: URL = DownloadSource.defaultDestination) -> String? {
-        let files = pinnedFiles(source, in: directory)
-        guard files.first?.destination.standardizedFileURL == url.standardizedFileURL else { return nil }
-        guard let stamps = try? files.map({ try $0.stamp() }) else {
+                                 in directory: URL = DownloadSource.defaultDestination,
+                                 cache: DiscoveryCache? = nil) -> String? {
+        let actual = url.deletingLastPathComponent()
+        let files = pinnedFiles(source, in: actual)
+        guard url.lastPathComponent == source.localFileName,
+              let stamps = try? files.map({ try $0.stamp() }) else {
             return "The installed files are incomplete. Check them in Settings > Models."
         }
-        let receipt = receiptURL(source, in: directory)
-        guard FileManager.default.fileExists(atPath: receipt.path),
-              !matchesReceipt(receipt, stamps: stamps) else { return nil }
-        return "The installed files changed. Choose Retry in Settings > Models to verify them."
+        let managed = actual.standardizedFileURL.path == directory.standardizedFileURL.path
+        let receipt = managed ? VerificationReceipt(receiptURL(source, in: actual)) : nil
+        if receipt?.recorded == stamps || cache?.matches(url, stamps) == true { return nil }
+        guard (try? files.map({ try $0.verifyBytes() })) == stamps,
+              (try? files.map({ try $0.stamp() })) == stamps else {
+            return source.isIncluded
+                ? "The installed file does not match Mference R4. Open “Install Mference” to restore it."
+                : "The installed files changed. Choose Retry in Settings > Models to verify them."
+        }
+        cache?.record(url, stamps)
+        receipt?.save(stamps)
+        return nil
     }
 
     /// Status updates never read gigabytes of model data. An approved retry
@@ -368,13 +375,13 @@ public actor DownloadManager {
         let files = pinnedFiles(source)
         guard let stamps = try? files.map({ try $0.stamp() }) else { return false }
         if zip(files, stamps).allSatisfy({ checked[$0.0.destination] == $0.1 }) { return true }
-        let receipt = Self.receiptURL(source, in: destination)
-        guard Self.matchesReceipt(receipt, stamps: stamps) else { return false }
+        let receipt = VerificationReceipt(Self.receiptURL(source, in: destination))
+        guard receipt.recorded == stamps else { return false }
         for (file, stamp) in zip(files, stamps) { checked[file.destination] = stamp }
         return true
     }
 
-    private func recordVerified(_ source: DownloadSource) throws {
+    private func recordVerified(_ source: DownloadSource, receipt: VerificationReceipt) throws {
         let stamps = try pinnedFiles(source).map { file in
             let current = try file.stamp()
             guard checked[file.destination] == current else {
@@ -382,7 +389,7 @@ public actor DownloadManager {
             }
             return current
         }
-        try? JSONEncoder().encode(stamps).write(to: Self.receiptURL(source, in: destination), options: .atomic)
+        receipt.save(stamps)
     }
 
     /// Bytes of the other parts already on disk, finished or partial.
@@ -417,11 +424,15 @@ public actor DownloadManager {
     }
 
     private func run(_ source: DownloadSource) async throws -> URL {
+        let receipt = VerificationReceipt(Self.receiptURL(source, in: destination))
         let final = finalURL(source)
         let part = partURL(source)
         let manager = FileManager.default
         let main = pinnedFiles(source)[0]
         let hasMain = manager.fileExists(atPath: final.path)
+        if source.isIncluded && !hasMain {
+            throw DownloadError.file("Open “Install Mference” again to restore " + source.localFileName + ".")
+        }
         if hasMain {
             setState(.verifying, for: source.model)
             checked[final] = try await main.verifyExisting()
@@ -432,7 +443,7 @@ public actor DownloadManager {
             try await fetchParts(source)
         }
         if hasMain {
-            try recordVerified(source)
+            try recordVerified(source, receipt: receipt)
             return final
         }
         do {
@@ -509,7 +520,7 @@ public actor DownloadManager {
         }
         try? manager.removeItem(at: partSourceURL(source))
         checked[final] = try main.stamp()
-        try recordVerified(source)
+        try recordVerified(source, receipt: receipt)
         return final
     }
 
@@ -573,7 +584,8 @@ public actor DownloadManager {
     static func hash(file: URL, length: UInt64, into hasher: inout SHA256) throws {
         guard length > 0 else { return }
         do {
-            let handle = try FileHandle(forReadingFrom: file)
+            guard let info = LocalModelFile(file) else { throw DownloadError.existingFile(file.lastPathComponent) }
+            let handle = try info.openForReading(file)
             defer { try? handle.close() }
             var remaining = length
             while remaining > 0 {

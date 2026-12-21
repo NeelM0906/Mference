@@ -11,13 +11,13 @@ import Testing
 }
 
 /// Issue #9: a load shows the model, its size and a time estimate in the
-/// chat, with "Use Quick instead"; a message sent meanwhile waits for it.
+/// chat, with "Use Gemma instead"; a message sent meanwhile waits for it.
 @MainActor
 @Suite struct ModelLoadProgressTests {
     static let start = Date(timeIntervalSince1970: 1_800_000_000)
 
     @Test func theEstimateCountsDownAndNeverClaimsToBeDone() {
-        let load = ModelLoadProgress(model: .qwen4, sizeBytes: 15_000_000_000, startedAt: Self.start,
+        let load = ModelLoadProgress(model: .swiftQwen4, sizeBytes: 15_000_000_000, startedAt: Self.start,
                                      expectedSeconds: 45, isMeasured: true)
         #expect(load.fraction(at: Self.start) == 0)
         #expect(load.timeLeft(at: Self.start) == "about 45 s left")
@@ -26,7 +26,7 @@ import Testing
         #expect(load.timeLeft(at: Self.start + 43) == "almost ready")
         #expect(load.fraction(at: Self.start + 90) < 1, "the bar fills only when the model is loaded")
         #expect(load.timeLeft(at: Self.start + 90) == "taking longer than usual")
-        let slow = ModelLoadProgress(model: .deep, sizeBytes: 0, startedAt: Self.start, expectedSeconds: 130,
+        let slow = ModelLoadProgress(model: .minicpm5_15b, sizeBytes: 0, startedAt: Self.start, expectedSeconds: 130,
                                      isMeasured: true)
         #expect(slow.timeLeft(at: Self.start) == "about 2 min left")
     }
@@ -42,7 +42,7 @@ import Testing
     /// left" from its size and took 21.6 s. A model never loaded on this Mac
     /// gives no figure; the size only moves the bar.
     @Test func aFirstLoadGivesNoTimeFigure() async throws {
-        let first = ModelLoadProgress(model: .qwen4, sizeBytes: 15_000_000_000, startedAt: Self.start,
+        let first = ModelLoadProgress(model: .swiftQwen4, sizeBytes: 15_000_000_000, startedAt: Self.start,
                                       expectedSeconds: 90, isMeasured: false)
         #expect(first.timeLeft(at: Self.start) == "no time estimate yet")
         #expect(first.timeLeft(at: Self.start + 200) == "no time estimate yet", "never late against a guess")
@@ -55,63 +55,63 @@ import Testing
         let chat = ChatViewModel(service: service, store: ConversationStore(container: try AppModelContainer.inMemory()),
                                  newChatDefaults: settings, loadTimes: settings)
         chat.start()
-        for _ in 0..<500 where chat.option(for: .qwen4)?.sizeBytes != 15_000_000_000 { await Task.yield() }
-        chat.selectModel(.qwen4)
-        service.setStatus(EngineServiceStatus(phase: .loading, targetModel: .qwen4))
+        for _ in 0..<500 where chat.option(for: .swiftQwen4)?.sizeBytes != 15_000_000_000 { await Task.yield() }
+        chat.selectModel(.swiftQwen4)
+        service.setStatus(EngineServiceStatus(phase: .loading, targetModel: .swiftQwen4))
         for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
         let load = try #require(chat.visibleLoad)
         #expect(!load.isMeasured)
         #expect(load.timeLeft(at: load.startedAt) == "no time estimate yet")
-        service.setStatus(EngineServiceStatus(phase: .ready, residentModel: .qwen4))
+        service.setStatus(EngineServiceStatus(phase: .ready, residentModel: .swiftQwen4))
         for _ in 0..<500 where chat.visibleLoad != nil { await Task.yield() }
 
-        service.setStatus(EngineServiceStatus(phase: .loading, targetModel: .qwen4))
+        service.setStatus(EngineServiceStatus(phase: .loading, targetModel: .swiftQwen4))
         for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
         let second = try #require(chat.visibleLoad)
         #expect(second.isMeasured, "the second load has the first one's time")
-        service.setStatus(EngineServiceStatus(phase: .ready, residentModel: .qwen4))
+        service.setStatus(EngineServiceStatus(phase: .ready, residentModel: .swiftQwen4))
         chat.stopObserving()
     }
 
     @Test func loadTimesAreMeasuredAndSaved() {
         let store = InMemorySettingsStore()
         let settings = AppSettings(store: store)
-        #expect(settings.loadSeconds(for: .qwen4) == nil)
-        settings.recordLoadSeconds(41.5, for: .qwen4)
-        #expect(AppSettings(store: store).loadSeconds(for: .qwen4) == 41.5)
-        settings.recordLoadSeconds(-1, for: .quick)
-        #expect(settings.loadSeconds(for: .quick) == nil, "a nonsense reading is not kept")
+        #expect(settings.loadSeconds(for: .swiftQwen4) == nil)
+        settings.recordLoadSeconds(41.5, for: .swiftQwen4)
+        #expect(AppSettings(store: store).loadSeconds(for: .swiftQwen4) == 41.5)
+        settings.recordLoadSeconds(-1, for: .gemma4_12b)
+        #expect(settings.loadSeconds(for: .gemma4_12b) == nil, "a nonsense reading is not kept")
     }
 
     @Test func theChatFollowsTheEnginesLoadAndRecordsHowLongItTook() async throws {
         let clock = TestClock()
         let settings = AppSettings(store: InMemorySettingsStore())
-        settings.recordLoadSeconds(40, for: .qwen4)
+        settings.recordLoadSeconds(40, for: .swiftQwen4)
         let service = ScriptedEngineService(options: AppModel.engineModels.map {
-            ModelOption(model: $0, availability: .ready, sizeBytes: $0 == .qwen4 ? 15_000_000_000 : 3_000_000_000)
+            ModelOption(model: $0, availability: .ready, sizeBytes: $0 == .swiftQwen4 ? 15_000_000_000 : 3_000_000_000)
         })
         let chat = ChatViewModel(service: service, store: ConversationStore(container: try AppModelContainer.inMemory()),
                                  newChatDefaults: settings, loadTimes: settings)
         chat.now = { clock.now }
         chat.start()
-        for _ in 0..<500 where chat.option(for: .qwen4)?.sizeBytes != 15_000_000_000 { await Task.yield() }
-        #expect(chat.option(for: .qwen4)?.sizeBytes == 15_000_000_000)
-        chat.selectModel(.qwen4)
+        for _ in 0..<500 where chat.option(for: .swiftQwen4)?.sizeBytes != 15_000_000_000 { await Task.yield() }
+        #expect(chat.option(for: .swiftQwen4)?.sizeBytes == 15_000_000_000)
+        chat.selectModel(.swiftQwen4)
         #expect(chat.visibleLoad == nil)
 
-        service.setStatus(EngineServiceStatus(phase: .loading, targetModel: .qwen4))
+        service.setStatus(EngineServiceStatus(phase: .loading, targetModel: .swiftQwen4))
         for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
         let load = try #require(chat.visibleLoad)
-        #expect(load.model == .qwen4)
+        #expect(load.model == .swiftQwen4)
         #expect(load.sizeBytes == 15_000_000_000)
         #expect(load.expectedSeconds == 40, "the last measured load on this Mac")
-        #expect(chat.canUseQuickInstead)
+        #expect(chat.canUseGemmaInstead)
 
         clock.advance(37)
-        service.setStatus(EngineServiceStatus(phase: .ready, residentModel: .qwen4))
+        service.setStatus(EngineServiceStatus(phase: .ready, residentModel: .swiftQwen4))
         for _ in 0..<500 where chat.visibleLoad != nil { await Task.yield() }
         #expect(chat.visibleLoad == nil)
-        #expect(settings.loadSeconds(for: .qwen4) == 37)
+        #expect(settings.loadSeconds(for: .swiftQwen4) == 37)
 
         // Another chat's model loading is not this chat's card.
         service.setStatus(EngineServiceStatus(phase: .loading, targetModel: .maple))
@@ -126,10 +126,10 @@ import Testing
         let service = ScriptedEngineService()
         let chat = ChatViewModel(service: service, store: ConversationStore(container: try AppModelContainer.inMemory()))
         chat.start()
-        service.setStatus(EngineServiceStatus(phase: .loading, targetModel: .quick))
+        service.setStatus(EngineServiceStatus(phase: .loading, targetModel: .gemma4_12b))
         for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
-        #expect(chat.visibleLoad?.model == .quick)
-        #expect(!chat.canUseQuickInstead)
+        #expect(chat.visibleLoad?.model == .gemma4_12b)
+        #expect(!chat.canUseGemmaInstead)
         chat.stopObserving()
     }
 
@@ -138,17 +138,17 @@ import Testing
     @Test func aMessageSentDuringALoadWaitsForIt() async throws {
         let started = FakeEngineLatch()
         let gate = FakeEngineLatch()
-        let engine = AppServices.fakeEngine(scripts: [AppModel.qwen4.modelID: FakeEngineScript(loadStarted: started,
+        let engine = AppServices.fakeEngine(scripts: [AppModel.swiftQwen4.modelID: FakeEngineScript(loadStarted: started,
                                                                                                 loadGate: gate)])
         let chat = ChatViewModel(service: engine, store: ConversationStore(container: try AppModelContainer.inMemory()))
         chat.start()
-        for _ in 0..<500 where chat.option(for: .qwen4)?.availability != .ready { await Task.yield() }
-        chat.selectModel(.qwen4)
+        for _ in 0..<500 where chat.option(for: .swiftQwen4)?.availability != .ready { await Task.yield() }
+        chat.selectModel(.swiftQwen4)
         chat.draft = "Plan a week in Lisbon"
         chat.send()
         try await started.wait()
         for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
-        #expect(chat.visibleLoad?.model == .qwen4)
+        #expect(chat.visibleLoad?.model == .swiftQwen4)
         #expect(chat.isGenerating)
         #expect(chat.visibleStreaming?.content.isEmpty == true, "nothing is answered before the model is ready")
 
@@ -159,55 +159,55 @@ import Testing
         #expect(chat.visibleLoad == nil)
         #expect(!chat.isWaitingForLoad)
         #expect(chat.messages.last?.content == "Hello world")
-        #expect(chat.messages.last?.model == .qwen4)
+        #expect(chat.messages.last?.model == .swiftQwen4)
         chat.stopObserving()
     }
 
-    /// "Use Quick instead": the waiting message is answered by Quick, and the
-    /// chat moves to Quick.
-    @Test func useQuickInsteadAnswersWithQuick() async throws {
+    /// "Use Gemma instead": the waiting message is answered by Gemma, and the
+    /// chat moves to Gemma.
+    @Test func useGemmaInsteadAnswersWithGemma() async throws {
         let started = FakeEngineLatch()
         let gate = FakeEngineLatch()
         let journal = FakeEngineJournal()
-        let engine = AppServices.fakeEngine(scripts: [AppModel.qwen4.modelID: FakeEngineScript(loadStarted: started,
+        let engine = AppServices.fakeEngine(scripts: [AppModel.swiftQwen4.modelID: FakeEngineScript(loadStarted: started,
                                                                                                 loadGate: gate)],
                                             journal: journal)
         let chat = ChatViewModel(service: engine, store: ConversationStore(container: try AppModelContainer.inMemory()))
         chat.start()
-        for _ in 0..<500 where chat.option(for: .qwen4)?.availability != .ready { await Task.yield() }
-        chat.selectModel(.qwen4)
+        for _ in 0..<500 where chat.option(for: .swiftQwen4)?.availability != .ready { await Task.yield() }
+        chat.selectModel(.swiftQwen4)
         chat.draft = "Plan a week in Lisbon"
         chat.send()
         try await started.wait()
         for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
 
-        chat.useQuickInstead()
-        #expect(chat.model == .quick)
-        // A load in progress cannot be interrupted; Quick answers once the
+        chat.useGemmaInstead()
+        #expect(chat.model == .gemma4_12b)
+        // A load in progress cannot be interrupted; Gemma answers once the
         // engine is free.
         gate.open()
         for _ in 0..<2_000 where chat.messages.last?.role != .assistant || chat.isGenerating { await Task.yield() }
         await chat.waitUntilIdle()
         let answers = chat.messages.filter { $0.role == .assistant }
         #expect(answers.count == 1)
-        #expect(answers.first?.model == .quick)
-        #expect(chat.selectedConversation?.model == .quick)
+        #expect(answers.first?.model == .gemma4_12b)
+        #expect(chat.selectedConversation?.model == .gemma4_12b)
         #expect(chat.messages.filter { $0.role == .user }.map(\.content) == ["Plan a week in Lisbon"])
         chat.stopObserving()
     }
 
-    /// Review R1-1: "Use Quick instead" answers only the chat it was asked
-    /// in, even when the person moves to another chat before Quick starts.
-    @Test func useQuickInsteadNeverAnswersAnotherChat() async throws {
+    /// Review R1-1: "Use Gemma instead" answers only the chat it was asked
+    /// in, even when the person moves to another chat before Gemma starts.
+    @Test func useGemmaInsteadNeverAnswersAnotherChat() async throws {
         let started = FakeEngineLatch()
         let gate = FakeEngineLatch()
         let journal = FakeEngineJournal()
-        let engine = AppServices.fakeEngine(scripts: [AppModel.qwen4.modelID: FakeEngineScript(loadStarted: started,
+        let engine = AppServices.fakeEngine(scripts: [AppModel.swiftQwen4.modelID: FakeEngineScript(loadStarted: started,
                                                                                                 loadGate: gate)],
                                             journal: journal)
         let chat = ChatViewModel(service: engine, store: ConversationStore(container: try AppModelContainer.inMemory()))
         chat.start()
-        for _ in 0..<500 where chat.option(for: .qwen4)?.availability != .ready { await Task.yield() }
+        for _ in 0..<500 where chat.option(for: .swiftQwen4)?.availability != .ready { await Task.yield() }
         chat.draft = "First chat"
         chat.send()
         await chat.waitUntilIdle()
@@ -216,13 +216,13 @@ import Testing
         #expect(firstMessages.count == 2)
 
         chat.newChat()
-        chat.selectModel(.qwen4)
+        chat.selectModel(.swiftQwen4)
         chat.draft = "Second chat"
         chat.send()
         try await started.wait()
         for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
-        try #require(chat.canUseQuickInstead)
-        chat.useQuickInstead()
+        try #require(chat.canUseGemmaInstead)
+        chat.useGemmaInstead()
         chat.select(first)
         gate.open()
         await chat.waitUntilIdle()
@@ -235,53 +235,53 @@ import Testing
 }
 
 extension ModelLoadProgressTests {
-    /// Review R4-2: an answer on Quick waiting behind another model's load
-    /// (after "Use Quick instead") keeps that load's card, which says Quick
+    /// Review R4-2: an answer on Gemma waiting behind another model's load
+    /// (after "Use Gemma instead") keeps that load's card, which says Gemma
     /// is waiting and offers no second switch.
     @Test func quickWaitingBehindALoadKeepsTheCard() async throws {
         let service = ScriptedEngineService(fallback: .init(content: "Hi there", delay: .milliseconds(300)))
         let chat = ChatViewModel(service: service, store: ConversationStore(container: try AppModelContainer.inMemory()))
         chat.start()
-        for _ in 0..<500 where chat.option(for: .qwen4)?.availability != .ready { await Task.yield() }
-        #expect(chat.model == .quick)
-        service.setStatus(EngineServiceStatus(phase: .loading, targetModel: .qwen4))
+        for _ in 0..<500 where chat.option(for: .swiftQwen4)?.availability != .ready { await Task.yield() }
+        #expect(chat.model == .gemma4_12b)
+        service.setStatus(EngineServiceStatus(phase: .loading, targetModel: .swiftQwen4))
         for _ in 0..<500 where chat.loadProgress == nil { await Task.yield() }
         #expect(chat.visibleLoad == nil, "nothing waits yet: another model's load is not this chat's")
         chat.draft = "Hello"
         chat.send()
         try #require(chat.isGenerating)
-        #expect(chat.visibleLoad?.model == .qwen4, "the load that holds the answer up")
-        #expect(chat.modelWaitingBehindLoad == .quick)
-        #expect(!chat.canUseQuickInstead)
+        #expect(chat.visibleLoad?.model == .swiftQwen4, "the load that holds the answer up")
+        #expect(chat.modelWaitingBehindLoad == .gemma4_12b)
+        #expect(!chat.canUseGemmaInstead)
         await chat.waitUntilIdle()
         #expect(chat.modelWaitingBehindLoad == nil)
         chat.stopObserving()
     }
 
-    /// Review R2-1: the Quick answer waiting behind a load is dropped when
+    /// Review R2-1: the Gemma answer waiting behind a load is dropped when
     /// the chat stops (quit, or the view goes away); it never reaches an
     /// engine that is shutting down.
-    @Test func useQuickInsteadStopsWithTheChat() async throws {
+    @Test func useGemmaInsteadStopsWithTheChat() async throws {
         let started = FakeEngineLatch()
         let gate = FakeEngineLatch()
-        let engine = AppServices.fakeEngine(scripts: [AppModel.qwen4.modelID: FakeEngineScript(loadStarted: started,
+        let engine = AppServices.fakeEngine(scripts: [AppModel.swiftQwen4.modelID: FakeEngineScript(loadStarted: started,
                                                                                                 loadGate: gate)])
         let chat = ChatViewModel(service: engine, store: ConversationStore(container: try AppModelContainer.inMemory()))
         chat.start()
-        for _ in 0..<500 where chat.option(for: .qwen4)?.availability != .ready { await Task.yield() }
-        chat.selectModel(.qwen4)
+        for _ in 0..<500 where chat.option(for: .swiftQwen4)?.availability != .ready { await Task.yield() }
+        chat.selectModel(.swiftQwen4)
         chat.draft = "Hello"
         chat.send()
         try await started.wait()
         for _ in 0..<500 where chat.visibleLoad == nil { await Task.yield() }
-        try #require(chat.canUseQuickInstead)
-        chat.useQuickInstead()
+        try #require(chat.canUseGemmaInstead)
+        chat.useGemmaInstead()
         chat.stopObserving()
         gate.open()
         await chat.waitUntilIdle()
         for _ in 0..<500 { await Task.yield() }
         await chat.waitUntilIdle()
-        #expect(chat.messages.filter { $0.role == .assistant }.isEmpty, "no Quick answer after the chat stopped")
+        #expect(chat.messages.filter { $0.role == .assistant }.isEmpty, "no Gemma answer after the chat stopped")
         #expect(!chat.isGenerating)
     }
 }
@@ -300,8 +300,8 @@ extension ModelLoadProgressTests {
     }
 
     @Test func theReviewedModelsSayWhatTheyAreGoodAt() {
-        #expect(AppModel.quick.purpose.contains("Web"), "Quick needs Web for facts")
-        #expect(AppModel.qwen4.purpose.contains("research"))
+        #expect(AppModel.gemma4_12b.purpose.contains("Web"), "Gemma needs Web for facts")
+        #expect(AppModel.swiftQwen4.purpose.contains("research"))
         #expect(AppModel.bonsai27b.purpose.contains("files"))
         #expect(AppModel.maple.purpose.contains("not for facts"))
     }
@@ -320,19 +320,19 @@ extension ModelLoadProgressTests {
 /// load time reports `.loading`, then `.ready`, before it answers.
 @Suite struct ScriptedLoadDelayTests {
     @Test @MainActor func aSlowLoadShowsInTheChat() async throws {
-        let service = ScriptedEngineService(loadDelays: [.qwen4: .milliseconds(300)])
+        let service = ScriptedEngineService(loadDelays: [.swiftQwen4: .milliseconds(300)])
         let chat = ChatViewModel(service: service, store: ConversationStore(container: try AppModelContainer.inMemory()))
         chat.start()
-        for _ in 0..<500 where chat.option(for: .qwen4)?.availability != .ready { await Task.yield() }
-        chat.selectModel(.qwen4)
+        for _ in 0..<500 where chat.option(for: .swiftQwen4)?.availability != .ready { await Task.yield() }
+        chat.selectModel(.swiftQwen4)
         chat.draft = "Hello"
         chat.send()
         for _ in 0..<2_000 where chat.visibleLoad == nil { await Task.yield() }
-        #expect(chat.visibleLoad?.model == .qwen4)
+        #expect(chat.visibleLoad?.model == .swiftQwen4)
         await chat.waitUntilIdle()
         for _ in 0..<2_000 where chat.visibleLoad != nil { await Task.yield() }
         #expect(chat.visibleLoad == nil)
-        #expect(service.status.residentModel == .qwen4)
+        #expect(service.status.residentModel == .swiftQwen4)
         #expect(chat.messages.last?.role == .assistant)
         chat.stopObserving()
     }
@@ -340,22 +340,22 @@ extension ModelLoadProgressTests {
     /// Review R1-2: a load whose request is cancelled still finishes, like
     /// the real engine's, so the model can be used again afterwards.
     @Test func aCancelledSlowLoadStillFinishes() async throws {
-        let service = ScriptedEngineService(loadDelays: [.qwen4: .milliseconds(200)])
+        let service = ScriptedEngineService(loadDelays: [.swiftQwen4: .milliseconds(200)])
         let turns = [ChatTurn(role: .user, content: "hi")]
         let request = Task {
-            for try await _ in service.generate(model: .qwen4, turns: turns, options: GenerationOptions()) {}
+            for try await _ in service.generate(model: .swiftQwen4, turns: turns, options: GenerationOptions()) {}
         }
         for _ in 0..<150 where service.status.phase != .loading { try await Task.sleep(for: .milliseconds(10)) }
         #expect(service.status.phase == .loading)
         request.cancel()
         _ = await request.result
-        for _ in 0..<150 where service.status.residentModel != .qwen4 { try await Task.sleep(for: .milliseconds(20)) }
-        try #require(service.status.residentModel == .qwen4, "the load finished after the cancel")
+        for _ in 0..<150 where service.status.residentModel != .swiftQwen4 { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(service.status.residentModel == .swiftQwen4, "the load finished after the cancel")
         #expect(service.status.phase == .ready)
 
         let again = Task {
             var updates = 0
-            for try await _ in service.generate(model: .qwen4, turns: turns, options: GenerationOptions()) { updates += 1 }
+            for try await _ in service.generate(model: .swiftQwen4, turns: turns, options: GenerationOptions()) { updates += 1 }
             return updates
         }
         let timeout = Task { try await Task.sleep(for: .seconds(5)); again.cancel() }
@@ -368,50 +368,50 @@ extension ModelLoadProgressTests {
     /// running, like the real engine's, and the earlier load's end never
     /// overwrites the later model's ready status.
     @Test func aLoadOfAnotherModelWaitsBehindTheRunningOne() async throws {
-        let service = ScriptedEngineService(loadDelays: [.qwen4: .milliseconds(400)])
-        let slow = Task { try await service.load(.qwen4) }
+        let service = ScriptedEngineService(loadDelays: [.swiftQwen4: .milliseconds(400)])
+        let slow = Task { try await service.load(.swiftQwen4) }
         for _ in 0..<150 where service.status.phase != .loading { try await Task.sleep(for: .milliseconds(10)) }
-        try #require(service.status.phase == .loading && service.status.targetModel == .qwen4)
+        try #require(service.status.phase == .loading && service.status.targetModel == .swiftQwen4)
 
         let clock = ContinuousClock()
         let started = clock.now
-        try await service.load(.quick)
+        try await service.load(.gemma4_12b)
         let waited = clock.now - started
-        #expect(waited >= .milliseconds(200), "Quick waited behind Qwen 4 (\(waited))")
+        #expect(waited >= .milliseconds(200), "Gemma waited behind Qwen 4 (\(waited))")
         try await slow.value
 
         try await Task.sleep(for: .milliseconds(600))
         #expect(service.status.phase == .ready)
-        #expect(service.status.residentModel == .quick, "Qwen 4's load did not overwrite Quick")
+        #expect(service.status.residentModel == .gemma4_12b, "Qwen 4's load did not overwrite Gemma")
     }
 
     /// A load that was overtaken (here by an unload and a new load of the
     /// same model) does not end the newer one early.
     @Test func aStaleLoadDoesNotEndANewerOne() async throws {
-        let service = ScriptedEngineService(loadDelays: [.qwen4: .seconds(1)])
-        let first = Task { try await service.load(.qwen4) }
+        let service = ScriptedEngineService(loadDelays: [.swiftQwen4: .seconds(1)])
+        let first = Task { try await service.load(.swiftQwen4) }
         for _ in 0..<150 where service.status.phase != .loading { try await Task.sleep(for: .milliseconds(10)) }
         try #require(service.status.phase == .loading)
         try await service.unload()
         _ = await first.result
         try await Task.sleep(for: .milliseconds(500))
 
-        let second = Task { try await service.load(.qwen4) }
+        let second = Task { try await service.load(.swiftQwen4) }
         try await Task.sleep(for: .milliseconds(700))
         #expect(service.status.phase == .loading, "the first load's end left the second one loading")
         try await second.value
-        #expect(service.status.residentModel == .qwen4)
+        #expect(service.status.residentModel == .swiftQwen4)
     }
 
     @Test func theModelsFixtureDecodes() throws {
         let directory = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "Fixtures/UIHarness/models-firstrun", directoryHint: .isDirectory)
         let fixture = try UIHarnessFixture.load(from: directory)
-        #expect(fixture.settings.loadDelays()[.qwen4] == .seconds(30))
+        #expect(fixture.settings.loadDelays()[.swiftQwen4] == .seconds(30))
         #expect(fixture.settings.mail == .notSetUp)
         #expect(!fixture.settings.firstRunDone)
-        let maple = try #require(fixture.settings.engineOptions().options.first { $0.model == .maple })
-        guard case .notInstalled(let reason) = maple.availability else { Issue.record("\(maple)"); return }
+        let mini = try #require(fixture.settings.engineOptions().options.first { $0.model == .minicpm5_15b })
+        guard case .notInstalled(let reason) = mini.availability else { Issue.record("\(mini)"); return }
         #expect(UnusableInstall.isUnusable(reason))
     }
 }

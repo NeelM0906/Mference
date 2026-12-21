@@ -47,7 +47,7 @@ public enum DocumentCache {
     }
 
     static func checkpoint(ticket: Ticket?, model: AppModel, inputCharacters: Int) -> EnginePrefixFile? {
-        guard let ticket, inputCharacters >= 8_192, model == .quick || model == .minicpm5_15b,
+        guard let ticket, inputCharacters >= 8_192, model == .gemma4_12b || model == .minicpm5_15b,
               UserDefaults.standard.bool(forKey: preference),
               UserDefaults.standard.string(forKey: generation) == ticket.epoch.uuidString,
               let source = DownloadSource.product[model] else { return nil }

@@ -179,7 +179,7 @@ public final class SpeechSettingsModel {
     /// The summaries field's text.
     static func summaryName(_ model: SpeechPreferences.SummaryModel) -> String {
         switch model {
-        case .quick: "Quick · Qwen3.5 4B"
+        case .quick: "Mference · On this Mac"
         case .off: "Off"
         }
     }

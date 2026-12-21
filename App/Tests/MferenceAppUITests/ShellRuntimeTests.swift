@@ -40,11 +40,11 @@ import Testing
         let gate = FakeEngineLatch()
         let script = FakeEngineScript(events: [.content("a"), .content("b")], holdAfterEvents: 1,
                                       holdReached: reached, holdGate: gate)
-        let services = AppServices.preview(scripts: [AppModel.quick.modelID: script], updater: FakeUpdaterDriver())
+        let services = AppServices.preview(scripts: [AppModel.gemma4_12b.modelID: script], updater: FakeUpdaterDriver())
         let runtime = AppRuntime(services: services, web: WebAnswers(settings: services.settings, runtime: nil, legacyStore: InMemorySettingsStore()))
         let engine = services.engine
         let answer = Task {
-            for try await _ in engine.generate(model: .quick, turns: [ChatTurn(role: .user, content: "hi")],
+            for try await _ in engine.generate(model: .gemma4_12b, turns: [ChatTurn(role: .user, content: "hi")],
                                                options: GenerationOptions()) {}
         }
         try await reached.wait()
@@ -72,7 +72,7 @@ import Testing
         let gate = FakeEngineLatch()
         let script = FakeEngineScript(events: [.content("a"), .content("b")], holdAfterEvents: 1,
                                       holdReached: reached, holdGate: gate)
-        let services = AppServices.preview(scripts: [AppModel.quick.modelID: script])
+        let services = AppServices.preview(scripts: [AppModel.gemma4_12b.modelID: script])
         let probe = Probe()
         let runtime = AppRuntime(services: services,
                                  web: WebAnswers(settings: services.settings, runtime: nil,
@@ -100,8 +100,7 @@ import Testing
         let text = try files.map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
         #expect(!text.contains("EngineService.live("), "the app must not build a second EngineService")
         #expect(!text.contains("EngineHost("), "the app must not build an engine host of its own")
-        // One `AppServices.live(presentPermissionReason:)` call (written
-        // `.live(` as AppRuntime's default argument).
+        // One `AppServices.live(presentPermissionReason:)` call.
         #expect(text.components(separatedBy: "live(presentPermissionReason:").count - 1 == 1)
     }
 }

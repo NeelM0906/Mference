@@ -128,6 +128,14 @@ import Testing
 
     // MARK: find_events
 
+    @Test func theConflictToolAsksForACompleteTimeComparison() {
+        let tool = CalendarChangePlugin.findEvents.definition
+        #expect(tool.description.contains("window_start"))
+        #expect(tool.description.contains("window_end"))
+        #expect(tool.description.contains("both time ranges"))
+        #expect(tool.description.contains("overlap in minutes"))
+    }
+
     @Test func findListsEventsWithTheirIDs() async throws {
         let fixture = try Access.fixture(Self.all)
         let approver = ScriptedApprover()

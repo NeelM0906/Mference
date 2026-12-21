@@ -128,7 +128,9 @@ extension ChatAttachment {
     var isShown: Bool { kind == .image && imageData != nil }
 
     func block(characters: Int, seesImages: Bool = false) -> String {
-        let name = filename.replacingOccurrences(of: "\"", with: "'")
+        let name = filename.split(whereSeparator: \.isNewline).joined(separator: " ")
+            .replacingOccurrences(of: "\"", with: "'")
+            .replacingOccurrences(of: "<", with: "‹").replacingOccurrences(of: ">", with: "›")
         var attributes = "name=\"\(name)\""
         if let pageCount { attributes += " pages=\"\(pageCount)\"" }
         let shown = seesImages && isShown
@@ -137,7 +139,9 @@ extension ChatAttachment {
                              : "(An image. No text was found in it, and this model cannot see images.)"
             return "<attachment \(attributes)>\n\(note)\n</attachment>"
         }
-        let safe = text.replacingOccurrences(of: "</attachment>", with: "</attachment >")
+        let safe = ToolEvidenceText.external(text)
+            .replacingOccurrences(of: "</attachment>", with: "</attachment >")
+            .replacingOccurrences(of: "<attachment", with: "‹attachment")
         let shortened = characters < safe.count || truncated
         let body = characters < safe.count ? String(safe.prefix(characters)) : safe
         if shortened { attributes += " shortened=\"only the start of the file is included\"" }
@@ -219,7 +223,9 @@ public struct ChatAttachmentReader: Sendable {
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
         if size > FindExtractor.maxFileBytes { return .failure(.init("Too large (over 200 MB)")) }
 
-        let extraction = await extractor.extract(url, kind: findKind, options: FindExtractOptions(ocr: true))
+        var options = FindExtractOptions(ocr: true)
+        if findKind == .image { options.attachedImage = true }
+        let extraction = await extractor.extract(url, kind: findKind, options: options)
         let passages: [FindExtraction.Passage]
         switch extraction {
         case .skipped(let reason): return .failure(.init(reason))

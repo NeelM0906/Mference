@@ -135,7 +135,7 @@ public enum ToolResultBudget {
     /// defaults), never more than the model's own `listed` context.
     public static func contextTokens(for model: AppModel, listed: Int) -> Int {
         let runtime = switch model {
-        case .quick, .deep, .bonsai27b, .qwen4, .minicpm5_15b: 32_768
+        case .gemma4_12b, .swiftQwen4, .quick, .deep, .bonsai27b, .qwen4, .minicpm5_15b: 32_768
         case .inkling2Mini, .minicpm5, .minicpm5_1b, .maple: 16_384
         case .apple: 4_096
         }
@@ -227,27 +227,30 @@ public enum ToolResultBudget {
         return turns
     }
 
-    /// `content` cut to its first `length` characters with a note, keeping
-    /// the data fenced: a web or file block the cut leaves open is closed
-    /// with its own end marker before the note, and a marker the cut splits
-    /// is removed.
+    /// Move a cut out of a marker, even if it would keep just "<" or "<<".
+    static func boundary(in text: String, at position: String.Index) -> String.Index {
+        let left = text.index(position, offsetBy: -80, limitedBy: text.startIndex) ?? text.startIndex
+        let right = text.index(position, offsetBy: 2, limitedBy: text.endIndex) ?? text.endIndex
+        guard let marker = text[left..<right].range(of: "<<<", options: .backwards),
+              marker.lowerBound < position, !text[marker.lowerBound..<position].contains(">>>") else { return position }
+        return marker.lowerBound
+    }
+
+    /// Only the toolbox can create a marker. File names, page text and
+    /// excerpts are escaped before the tool returns.
+    static func openFence(in prefix: Substring) -> (start: String, end: String, offset: String.Index)? {
+        guard let marker = prefix.range(of: "<<<", options: .backwards),
+              let close = prefix[marker.upperBound...].range(of: ">>>") else { return nil }
+        let tag = prefix[marker.upperBound..<close.lowerBound]
+        guard tag == "FILE CONTENT" || tag.wholeMatch(of: /WEB CONTENT [0-9a-zA-Z]+/) != nil else { return nil }
+        return ("<<<\(tag)>>>", "<<<END \(tag)>>>", marker.lowerBound)
+    }
+
     public static func shortened(_ content: String, to length: Int) -> String {
         guard content.count > length + shortenedNote.count else { return content }
-        var head = String(content.prefix(length))
-        if let open = head.range(of: "<<<", options: .backwards),
-           !head[open.lowerBound...].contains(">>>") {
-            head = String(head[..<open.lowerBound])
-        }
-        var closing = ""
-        let starts = head.matches(of: #/<<<WEB CONTENT ([0-9a-zA-Z]+)>>>/#).map { String($0.output.1) }
-        if let code = starts.last, !head.contains("<<<END WEB CONTENT \(code)>>>") {
-            closing = "\n<<<END WEB CONTENT \(code)>>>"
-        }
-        if let start = head.range(of: "<<<FILE CONTENT>>>", options: .backwards),
-           !head[start.upperBound...].contains("<<<END FILE CONTENT>>>") {
-            closing = "\n<<<END FILE CONTENT>>>"
-        }
-        // The note is the app's, so it follows the closed block.
-        return head + closing + shortenedNote
+        let edge = boundary(in: content, at: content.index(content.startIndex, offsetBy: max(0, length)))
+        let head = content[..<edge]
+        let closing = openFence(in: head).map { "\n" + $0.end } ?? ""
+        return String(head) + closing + shortenedNote
     }
 }

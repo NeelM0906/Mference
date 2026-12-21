@@ -281,14 +281,15 @@ public struct SettingsView: View {
         section("Models", modelsSubtitle) {
             MFCard {
                 if let library {
-                    let installed = library.entries.filter(\.state.isInstalled)
+                    let catalog = ModelLibraryView.catalog(library.entries, on: library.machine)
+                    let installed = catalog.filter(\.state.isInstalled)
                     let preferred = installed.first { $0.id == library.defaultModelID }
                     MFListRow(preferred == nil ? "Choose a model" : "Models on this Mac",
                               subtitle: "\(installed.count) installed · Unload after \(ModelLibraryView.idleText(library.idleUnloadMinutes)) of inactivity") {
                         Button("Model library") { select(.models, library: true) }
                             .buttonStyle(.mfPrimary)
                     }
-                    ForEach(library.entries.filter {
+                    ForEach(catalog.filter {
                         $0.id == library.defaultModelID && $0.state.isInstalled ||
                         $0.state.transfer != nil || (!$0.state.isInstalled && $0.isRecommended && $0.isOffered(on: library.machine))
                     }) { entry in
@@ -309,19 +310,8 @@ public struct SettingsView: View {
                           subtitle: "Built into macOS. Reads receipts, documents and tables for Scan. Nothing to download.") {
                     MFBadge(.custom("Built in", .neutral))
                 }
-                MFListRow("Apple Intelligence model", subtitle: Self.appleModelSubtitle) {
-                    settingToggle("Apple Intelligence model", .useAppleModel)
-                }
             }
         }
-    }
-
-    /// Names the model this Mac runs once the chat has asked macOS for it.
-    static var appleModelSubtitle: String {
-        let labels = AppleModelLabels.current
-        let onThisMac = labels == .fallback ? ""
-            : ", \(labels.variantName) on this Mac (\(labels.contextLabel) context)"
-        return "Apple's on-device model\(onThisMac). When on, you can pick it for chats, and it sorts mail, writes titles and short summaries, and fills scan fields. Quick does those jobs when it is off."
     }
 
     private var modelsSubtitle: String {
@@ -343,17 +333,12 @@ public struct SettingsView: View {
                     .buttonStyle(.mfSecondary)
                     .disabled(offline)
                     .accessibilityLabel("Resume downloading \(entry.title)")
+            case .notInstalled where entry.isIncluded, .downloadFailed where entry.isIncluded:
+                Text(ModelEntry.restoreGemmaInstructions)
+                    .font(MFFont.callout).foregroundStyle(MFColor.secondary)
             case .downloadFailed:
                 ModelStatusBadge(state: entry.state)
-                // Quick retries directly; Deep asks again (L4: one approval
-                // dialog for every Deep download).
-                Button("Retry") {
-                    if entry.installsWithoutApproval {
-                        if let library { ModelLibraryView.retryDownload(entry, in: library) }
-                    } else {
-                        pendingDownload = entry
-                    }
-                }
+                Button("Retry") { pendingDownload = entry }
                     .buttonStyle(.mfSecondary)
                     .disabled(offline || !(library?.machine.hasRoom(for: entry.sizeBytes) ?? false))
                     .help(offline ? "Offline mode is on." : "Download \(entry.title) again")
@@ -381,12 +366,14 @@ public struct SettingsView: View {
     /// One line; sizes never break inside ("12.1 GB" stays together).
     static func modelRowSubtitle(_ entry: ModelEntry) -> String {
         var parts = [entry.summary.hasSuffix(".") ? String(entry.summary.dropLast()) : entry.summary]
-        if let size = entry.sizeBytes {
+        if let size = entry.displayedFileBytes {
             let bytes = ModelFormat.bytes(size).replacingOccurrences(of: " ", with: "\u{00A0}")
-            parts.append("\(bytes) \(entry.state.isInstalled ? "on disk" : "download")")
+            let use = entry.state.isInstalled ? "on disk" : entry.isIncluded ? "to restore" : "download"
+            parts.append("\(bytes) \(use)")
         }
         if let licence = entry.licence { parts.append(licence) }
         var subtitle = parts.joined(separator: " · ")
+        if let status = entry.includedImageStatus { subtitle += "\n" + status }
         // Why a load or download failed (the badge stays short).
         if let reason = ModelTableRow.failureLine(entry.state) {
             subtitle += "\n" + reason
@@ -694,7 +681,7 @@ public struct SettingsView: View {
 
 /// The on/off settings, so one toggle helper can bind any of them.
 enum SettingSwitch {
-    case webSearchEnabled, offlineMode, blockRemoteMailContent, remindersSyncEnabled, useAppleModel
+    case webSearchEnabled, offlineMode, blockRemoteMailContent, remindersSyncEnabled
 
     func get(_ settings: any AppSettingsModel) -> Bool {
         switch self {
@@ -702,7 +689,6 @@ enum SettingSwitch {
         case .offlineMode: settings.offlineMode
         case .blockRemoteMailContent: settings.blockRemoteMailContent
         case .remindersSyncEnabled: settings.remindersSyncEnabled
-        case .useAppleModel: settings.useAppleModel
         }
     }
 
@@ -712,7 +698,6 @@ enum SettingSwitch {
         case .offlineMode: settings.offlineMode = value
         case .blockRemoteMailContent: settings.blockRemoteMailContent = value
         case .remindersSyncEnabled: settings.remindersSyncEnabled = value
-        case .useAppleModel: settings.useAppleModel = value
         }
     }
 }

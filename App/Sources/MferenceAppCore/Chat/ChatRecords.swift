@@ -16,6 +16,10 @@ public struct ChatCitation: Sendable, Hashable, Codable, Identifiable {
     /// The page itself was read for the answer, not only its search snippet.
     /// Optional so older rows decode; nil means no.
     public var wasRead: Bool?
+    /// File facts known at search time. Older conversations and web
+    /// citations have neither field. No extra text is persisted.
+    var fileVersion: FindFileVersion?
+    var fileNeedsVerification: Bool?
 
     public var id: Int { number }
 
@@ -257,7 +261,7 @@ extension StoredMessage {
 
 extension Conversation {
     public var model: AppModel {
-        get { AppModel(rawValue: modelRawValue) ?? .quick }
+        get { AppModel(rawValue: modelRawValue) ?? .gemma4_12b }
         set { modelRawValue = newValue.rawValue }
     }
 

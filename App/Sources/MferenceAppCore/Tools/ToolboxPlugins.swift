@@ -93,7 +93,7 @@ extension ToolboxPlugin {
     }
 
     static func filesPresentation(_ call: ToolCall, _ spec: ToolSpec?) -> ToolPresentation {
-        ToolPresentation(title: spec?.title ?? call.name, summary: call.arguments[string: "query"] ?? "",
+        ToolPresentation(title: spec?.title ?? call.name, summary: FilesToolbox.searchQuery(for: call)?.text ?? "",
                          kind: .file)
     }
 }

@@ -63,6 +63,9 @@ public struct FindExtractOptions: Sendable, Hashable, Codable {
     /// Also decode a photo for the encoders now, while it is open (learning
     /// follows soon), into `FindMediaFolder.ready`.
     public var prepareMedia: Bool
+    /// Explicit picture attachments need a full read, including short
+    /// labels. Absent on older worker requests and ordinary index scans.
+    var attachedImage: Bool?
 
     public init(ocr: Bool = true, media: Bool = false, prepareMedia: Bool = false) {
         self.ocr = ocr
@@ -104,7 +107,7 @@ public enum FindExtractor {
         case .image:
             var passages: [FindExtraction.Passage] = []
             if options.ocr {
-                switch image(url) {
+                switch image(url, attached: options.attachedImage == true) {
                 case .text(let read): passages = read
                 case .skipped(let reason): return .skipped(reason: reason)
                 }
@@ -216,14 +219,14 @@ public enum FindExtractor {
 
     // MARK: Images
 
-    static func image(_ url: URL) -> FindExtraction {
+    static func image(_ url: URL, attached: Bool = false) -> FindExtraction {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             return .skipped(reason: "Not a readable image.")
         }
         // Most photos have no text: a quick look for text at a small size
         // (about 12 ms) decides whether the full read (about 60 ms) runs.
         // Screenshots always get the full read.
-        if FindMedia.imageTokens(for: url) != FindMedia.screenshotTokens, !mayHaveText(source) {
+        if !attached, FindMedia.imageTokens(for: url) != FindMedia.screenshotTokens, !mayHaveText(source) {
             return .text([])
         }
         let options: [CFString: Any] = [
@@ -234,7 +237,7 @@ public enum FindExtractor {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             return .skipped(reason: "Not a readable image.")
         }
-        guard let text = recognize(image), text.count >= 8 else { return .text([]) }
+        guard let text = recognize(image), text.count >= (attached ? 1 : 8) else { return .text([]) }
         return .text([.init(location: nil, text: text, fromOCR: true)])
     }
 

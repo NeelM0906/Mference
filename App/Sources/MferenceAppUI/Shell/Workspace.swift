@@ -13,9 +13,21 @@ struct Landscape: View {
     private static let morning = load("Morning")
     private static let moonrise = load("Moonrise")
 
-    private static func load(_ name: String) -> NSImage? {
-        Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Scenery")
-            .flatMap { NSImage(contentsOf: $0) }
+    static func load(_ name: String) -> NSImage? {
+        if let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Scenery") {
+            return NSImage(contentsOf: url)
+        }
+        #if DEBUG
+        // SwiftPM test runners don't have the app's Resources folder.
+        let app = URL(filePath: #filePath)
+            .deletingLastPathComponent()  // Shell
+            .deletingLastPathComponent()  // MferenceAppUI
+            .deletingLastPathComponent()  // Sources
+            .deletingLastPathComponent()  // App
+        return NSImage(contentsOf: app.appending(path: "Resources/Scenery/\(name).png"))
+        #else
+        return nil
+        #endif
     }
 
     var body: some View {

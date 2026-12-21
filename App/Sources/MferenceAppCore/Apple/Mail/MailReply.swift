@@ -67,15 +67,15 @@ public enum DraftTone: String, Sendable, Hashable, CaseIterable {
     }
 }
 
-/// Writes reply drafts with Quick through the engine ("in your voice ·
-/// Quick 4B"). The draft is text only; nothing is sent here.
+/// Writes reply drafts with Mference through the engine ("in your voice ·
+/// model"). The draft is text only; nothing is sent here.
 public struct MailReplyDrafter: Sendable {
     private let engine: any EngineServicing
-    public let model: AppModel
+    private let preferredModel: AppModel?
 
-    public init(engine: any EngineServicing, model: AppModel = .quick) {
+    public init(engine: any EngineServicing, model: AppModel? = nil) {
         self.engine = engine
-        self.model = model
+        self.preferredModel = model
     }
 
     static let instructions = AssistantPrompts.instructions("""
@@ -86,6 +86,11 @@ public struct MailReplyDrafter: Sendable {
 
     public func draft(replyTo message: MailMessageSummary, body: String, tone: DraftTone = .standard,
                       previous: String? = nil) async throws -> String {
+        try await attributedDraft(replyTo: message, body: body, tone: tone, previous: previous).text
+    }
+
+    func attributedDraft(replyTo message: MailMessageSummary, body: String, tone: DraftTone,
+                         previous: String?) async throws -> (text: String, model: AppModel) {
         // The task first, then the email (and any earlier draft) as fenced,
         // untrusted data.
         let sender = AssistantPrompts.oneLine(message.senderName.isEmpty ? message.senderAddress : message.senderName,
@@ -102,49 +107,54 @@ public struct MailReplyDrafter: Sendable {
         }
         let turns = [ChatTurn(role: .system, content: Self.instructions), ChatTurn(role: .user, content: prompt)]
         let options = GenerationOptions(thinking: false, maximumCompletionTokens: 400)
+        let model = try await engine.requireEverydayModel(preferred: preferredModel).model
         var text = ""
+        var finish: GenerationFinish?
         for try await update in engine.generate(model: model, turns: turns, options: options) {
             switch update {
             case .content(let chunk): text += chunk
-            case .completed(let summary): if !summary.content.isEmpty { text = summary.content }
+            case .completed(let summary):
+                finish = summary.finish
+                if !summary.content.isEmpty { text = summary.content }
             case .prepared, .reasoning, .toolCall: break
             }
         }
+        try Task.checkCancellation()
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { throw AssistantModelError.unreadableAnswer }
-        return cleaned
+        guard finish == .stop, !cleaned.isEmpty else { throw AssistantModelError.unreadableAnswer }
+        return (cleaned, model)
     }
 }
 
-/// Why Quick did not change the compose card's text.
+/// Why Mference did not change the compose card's text.
 public enum MailComposeError: Error, Sendable, Hashable {
-    /// The text is longer than Quick is given at once; rewriting a clipped
+    /// The text is longer than Mference is given at once; rewriting a clipped
     /// copy would drop the rest of the message.
     case tooLong(limit: Int)
-    /// Quick stopped at its length limit, so the text is incomplete.
+    /// Mference stopped at its length limit, so the text is incomplete.
     case incomplete
 
     public var userMessage: String {
         switch self {
         case .tooLong(let limit):
-            "This message is too long for Quick to rewrite (over \(limit.formatted()) characters). Nothing was changed."
-        case .incomplete: "Quick's version came out incomplete, so nothing was changed. Try a shorter message."
+            "This message is too long for Mference to rewrite (over \(limit.formatted()) characters). Nothing was changed."
+        case .incomplete: "The rewrite was incomplete. Your message is unchanged. Try a shorter message."
         }
     }
 }
 
-/// Writes and rewrites a new message with Quick through the engine, for the
+/// Writes and rewrites a new message with Mference through the engine, for the
 /// compose card. The text is only shown for review; nothing is sent here.
-/// The person's text is never clipped: text Quick would only see part of is
+/// The person's text is never clipped: text Mference would only see part of is
 /// refused, and an answer cut off at the length limit is never used, since
 /// either one would replace the whole body with part of it.
 public struct MailComposeWriter: Sendable {
     private let engine: any EngineServicing
-    public let model: AppModel
+    private let preferredModel: AppModel?
 
-    public init(engine: any EngineServicing, model: AppModel = .quick) {
+    public init(engine: any EngineServicing, model: AppModel? = nil) {
         self.engine = engine
-        self.model = model
+        self.preferredModel = model
     }
 
     static let instructions = AssistantPrompts.instructions("""
@@ -154,7 +164,7 @@ public struct MailComposeWriter: Sendable {
         person did not say. Do not invent facts, names, dates or numbers.
         """)
 
-    /// The most text, in characters, sent to Quick to rewrite or build on.
+    /// The most text, in characters, sent to Mference to rewrite or build on.
     public static let maximumInput = 4_000
     /// Room for a rewrite of the longest accepted text.
     static let maximumOutputTokens = 1_600
@@ -213,6 +223,7 @@ public struct MailComposeWriter: Sendable {
 
     private func generate(_ prompt: String, maximumTokens: Int) async throws -> String {
         let turns = [ChatTurn(role: .system, content: Self.instructions), ChatTurn(role: .user, content: prompt)]
+        let model = try await engine.requireEverydayModel(preferred: preferredModel).model
         let options = GenerationOptions(thinking: false, maximumCompletionTokens: maximumTokens)
         var text = ""
         var finish: GenerationFinish?
@@ -225,7 +236,8 @@ public struct MailComposeWriter: Sendable {
             case .prepared, .reasoning, .toolCall: break
             }
         }
-        guard finish != .length else { throw MailComposeError.incomplete }
+        try Task.checkCancellation()
+        guard finish == .stop else { throw MailComposeError.incomplete }
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { throw AssistantModelError.unreadableAnswer }
         return cleaned

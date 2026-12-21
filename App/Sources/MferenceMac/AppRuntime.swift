@@ -33,19 +33,26 @@ final class AppRuntime {
     /// one engine host can hold a model. Chat goes through
     /// `services.chatEngine`, the same engine plus Apple's on-device model. Nothing here loads or warms a model;
     /// that happens only when the person picks a model or opens a chat.
-    convenience init(services: AppServices = .live(presentPermissionReason: PermissionReasonAlert.present,
-                                                   findHelper: Bundle.main.executableURL),
-                     web: WebAnswers? = nil, usage: UsageLog? = nil) {
+    convenience init(services: AppServices, web: WebAnswers? = nil, usage: UsageLog? = nil) {
         // Web search follows Settings > Privacy (services.settings).
         let web = web ?? WebAnswers(settings: services.settings)
         self.init(services: services, web: web, usage: usage, shutDownWeb: { await web.shutdown() })
+    }
+
+    private static func live() throws -> AppRuntime {
+        let services = try AppServices.live(presentPermissionReason: PermissionReasonAlert.present,
+                                            findHelper: Bundle.main.executableURL)
+        return AppRuntime(services: services, usage: .live())
     }
 
     /// The runtime the launch environment asks for: the app's, or in a debug
     /// build with `MFERENCE_UI_HARNESS` set, the UI harness's over fake
     /// services (App/docs/UI_HARNESS.md). A harness fixture that does not
     /// load stops the launch; it never falls back to the real services.
-    static func launch(mode: AppLaunchMode = .current()) -> AppRuntime {
+    /// A failed store open leaves only the recovery window. Keep private
+    /// database paths and migration errors out of the UI and logs.
+    static func launch(mode: AppLaunchMode = .current(),
+                       live: @MainActor () throws -> AppRuntime = AppRuntime.live) -> AppRuntime? {
         #if DEBUG
         if let refusal = launchRefusal(mode: mode, bundleIdentifier: Bundle.main.bundleIdentifier) {
             fatalError(refusal)
@@ -53,7 +60,7 @@ final class AppRuntime {
         #endif
         switch mode {
         case .live:
-            return AppRuntime(usage: .live())
+            return try? live()
         #if DEBUG
         case .uiHarness(let directory):
             do {
@@ -120,7 +127,7 @@ final class AppRuntime {
         // In memory, like the harness's stores: each launch starts empty and
         // nothing lands in the fixture folder (review R1-1).
         return AppRuntime(services: harness.services, web: harness.web,
-                          usage: UsageLog.preview([]), shutDownWeb: {})
+                          usage: UsageLog.preview([]), memoryFit: harness.memoryFit, shutDownWeb: {})
     }
 
     /// `ShellModel`'s first-run key (MferenceAppUI keeps it internal; a test
@@ -139,7 +146,7 @@ final class AppRuntime {
     #endif
 
     /// `shutDownWeb` is the web step of quit (tests watch it).
-    init(services: AppServices, web: any ChatToolboxProvider, usage: UsageLog? = nil,
+    init(services: AppServices, web: any ChatToolboxProvider, usage: UsageLog? = nil, memoryFit: MemoryFit = MemoryFit(),
          shutDownWeb: @escaping @MainActor () async -> Void) {
         self.services = services
         self.web = web
@@ -160,7 +167,7 @@ final class AppRuntime {
                              toolSettings: services.toolSettings,
                              plugins: services.changeTools)
         chat.usage = usage
-        screenModels = ScreenModels.live(services: services)
+        screenModels = ScreenModels.live(services: services, memoryFit: memoryFit)
         voice = VoiceModels.live(services: services)
         // The voice screens talk to N4's meeting session and file queue, and
         // Notes' voice buttons talk to the voice screens.
@@ -265,7 +272,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var terminating = false
     private var replied = false
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        runtime == nil
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let runtime else { return .terminateNow }
         // A meeting is recording: ask first (spec 6.1, D7).
         if !terminating, runtime.voice.isMeetingActive,
            !QuitConfirmation.confirm(finishing: runtime.voice.isMeetingFinishing) {

@@ -41,6 +41,15 @@ import Testing
         #expect(!second.fileSpeakerLabels && !second.fileSummary)
     }
 
+    @Test func summaryToggleSurvivesAModelUpgrade() {
+        // "quick" was stored when it was the only summary option.
+        let store = InMemorySettingsStore([SpeechPreferences.Key.summaryModel: "quick"])
+        let preferences = SpeechPreferences(store: store)
+        #expect(preferences.writesMeetingSummary)
+        preferences.summaryModel = .off
+        #expect(!SpeechPreferences(store: store).writesMeetingSummary)
+    }
+
     @Test func storedFormsRoundTripAndRejectJunk() {
         for source in [CallAudioSource.off, .allApps, .app(bundleID: "com.microsoft.teams2", name: "Microsoft Teams")] {
             #expect(SpeechPreferences.decodeCallAudio(SpeechPreferences.encode(source)) == source)

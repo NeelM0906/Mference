@@ -28,32 +28,34 @@ extension DownloadManager {
         /// Bind a successful hash to the actual file and pin. A replacement,
         /// truncation or in-place write invalidates the status cache.
         func stamp() throws -> FileStamp {
-            var info = stat()
-            guard lstat(destination.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-                  info.st_size == size else {
+            guard let info = LocalModelFile(destination), info.size == size else {
                 throw DownloadError.existingFile(destination.lastPathComponent)
             }
-            return FileStamp(pin: sha256, device: info.st_dev, inode: info.st_ino,
-                             seconds: info.st_ctimespec.tv_sec, nanos: info.st_ctimespec.tv_nsec)
+            return FileStamp(pin: sha256, device: info.device, inode: info.inode,
+                             seconds: info.seconds, nanos: info.nanos)
         }
 
-        func verifyExisting() async throws -> FileStamp {
+        /// Called from catalog discovery's blocking worker, or the detached
+        /// task below. Validate the same file before and after the read.
+        func verifyBytes() throws -> FileStamp {
             let before = try stamp()
-            let hashing = Task.detached {
-                var hasher = SHA256()
-                try DownloadManager.hash(file: destination, length: size, into: &hasher)
-                return hasher.finalize().map { String(format: "%02x", $0) }.joined()
-            }
-            let digest = try await withTaskCancellationHandler {
-                try await hashing.value
-            } onCancel: {
-                hashing.cancel()
-            }
+            var hasher = SHA256()
+            try DownloadManager.hash(file: destination, length: size, into: &hasher)
             try Task.checkCancellation()
+            let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
             guard digest == sha256, try stamp() == before else {
                 throw DownloadError.existingFile(destination.lastPathComponent)
             }
             return before
+        }
+
+        func verifyExisting() async throws -> FileStamp {
+            let hashing = Task.detached { try verifyBytes() }
+            return try await withTaskCancellationHandler {
+                try await hashing.value
+            } onCancel: {
+                hashing.cancel()
+            }
         }
     }
 

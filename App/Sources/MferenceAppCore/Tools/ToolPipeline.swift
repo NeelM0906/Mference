@@ -120,8 +120,16 @@ extension ToolCallHook {
 /// timeout → shorten the result → record the result. Never throws: every
 /// failure is a result the model can read.
 public struct ToolPipeline: Sendable {
+    static let exclusionConflict = "No change was made. The proposed content included something the person asked "
+        + "to leave out. Explain this without repeating the excluded content."
+    static let sourceChanged = "No change was made. A file source changed or is no longer available. Check the source again before retrying."
+    static let noChangeRequested = "No change was made. Answer the person's request without changing anything."
     var writeReceiptID: UUID? = nil
     var unresolvedPriorWrite = false
+    var repeatedWrite = false
+    var writeIntent = ChatWriteIntent.ordinary
+    var continuityReview = ChatContinuity.Review.clear
+    var fileSources: [ChatCitation] = []
     public var limits: ToolPipelineLimits
     public var approvals: (any ToolApprovalAsking)?
     public var hooks: [any ToolCallHook]
@@ -156,6 +164,11 @@ public struct ToolPipeline: Sendable {
             await finish(call, status, outcome, plugin: known.plugin, spec: spec, presentation: presentation,
                          in: answer, late: late)
         }
+        func stopped() async -> ToolCallResult {
+            await done(.cancelled, ToolOutcome(
+                content: "Stopped before \(spec.title.lowercasedFirst) started, so it was not run."))
+        }
+        if Task.isCancelled { return await stopped() }
 
         if answer.withdrawnTools.contains(call.name) {
             return await done(.withdrawn, ToolOutcome(
@@ -168,16 +181,27 @@ public struct ToolPipeline: Sendable {
         let revision = answer.permissionRevision
         let granted = await approvals?.approvalGranted(tool: call.name, conversation: answer.request.conversation)
             ?? false
+        if Task.isCancelled { return await stopped() }
         let decision = answer.decision(for: spec, grantedForChat: granted)
         if case .refuse(let refusal) = decision {
             return await done(.refused, Self.failure(refusal.message(tool: spec.title)))
         }
+        if spec.effect.isWrite, continuityReview == .conflict {
+            return await done(.refused, Self.failure(Self.exclusionConflict,
+                detail: "Stopped because the content included something you asked to leave out."))
+        }
+        if spec.effect.isWrite, writeIntent == .refuse {
+            return await done(.refused, Self.failure(Self.noChangeRequested))
+        }
         guard let session = known.session else {
             return await done(.refused, Self.failure(ToolRefusal.unavailable.message(tool: spec.title)))
         }
-        if let problem = ToolArguments.problem(with: call.arguments, schema: spec.definition.parameters) {
+        if let problem = ToolArguments.problem(with: call.arguments, schema: spec.definition.parameters)
+            ?? known.plugin.argumentProblem(call) {
+            let next = spec.effect.isWrite && problem.contains("unsupported")
+                ? "Ask before dropping any details from the request." : "Fix the arguments and call it again."
             return await done(.badArguments, Self.failure(
-                "\(call.name) was not run: \(problem) Fix the arguments and call it again.",
+                "\(call.name) was not run: \(problem) \(next)",
                 detail: "\(spec.title): \(problem)"))
         }
         for hook in hooks {
@@ -190,15 +214,37 @@ public struct ToolPipeline: Sendable {
         // obsolete automatic permission or an obsolete chat grant.
         let changed = Self.failure("\(spec.title) was not run because permissions changed.")
         guard revision == answer.permissionRevision else { return await done(.refused, changed) }
-        let review: ToolDecision = unresolvedPriorWrite ? .ask(mayAllowForChat: false) : decision
+        let requireReview = unresolvedPriorWrite || repeatedWrite || writeIntent == .confirm || continuityReview == .check
+            || !fileSources.isEmpty
+        let review: ToolDecision = requireReview ? .ask(mayAllowForChat: false) : decision
         if case .ask(let mayAllowForChat) = review {
             guard let approvals else {
                 return await done(.refused, Self.failure(
                     "\(spec.title) needs the person's approval, which cannot be asked here. Answer without it."))
             }
-            var preview = await known.plugin.approvalPresentation(of: call)
+            let proposed = await known.plugin.approvalPresentation(of: call)
+            if Task.isCancelled { return await stopped() }
+            var preview = proposed
+            if !fileSources.isEmpty {
+                let valid = await sourcesAreCurrent(in: answer)
+                if Task.isCancelled { return await stopped() }
+                guard valid else { return await done(.refused, Self.failure(Self.sourceChanged)) }
+                let names = fileSources.prefix(3).map {
+                    String($0.url.lastPathComponent.split(whereSeparator: \.isNewline).joined(separator: " ").prefix(80))
+                }.joined(separator: ", ")
+                preview.summary += " · \(names)"
+                if fileSources.allSatisfy({ $0.fileNeedsVerification != false }) {
+                    preview.summary = "Check who these files concern. " + preview.summary
+                }
+            }
             if unresolvedPriorWrite {
                 preview.summary = "A previous change is unconfirmed. Check before repeating. " + preview.summary
+            } else if repeatedWrite {
+                preview.summary = "This change already succeeded. Repeat it? " + preview.summary
+            } else if continuityReview == .check {
+                preview.summary = "Check that the details match your corrections and exclusions. " + preview.summary
+            } else if writeIntent == .confirm {
+                preview.summary = "Check that you want this change. " + preview.summary
             }
             let request = ToolApprovalRequest(conversation: answer.request.conversation, toolName: call.name,
                                               pluginID: known.plugin.id, effect: spec.effect,
@@ -223,6 +269,7 @@ public struct ToolPipeline: Sendable {
                     steps: [ChatStep(kind: .failed, detail: "Declined: \(spec.title)")]))
             }
             // Things may have changed while the question waited.
+            if Task.isCancelled { return await stopped() }
             if answer.toolsClosed {
                 return await done(.closed, ToolOutcome(content: Self.closedMessage))
             }
@@ -234,15 +281,22 @@ public struct ToolPipeline: Sendable {
             if case .refuse(let refusal) = answer.decision(for: spec, grantedForChat: true) {
                 return await done(.refused, Self.failure(refusal.message(tool: spec.title)))
             }
+            // Calendar items may have moved or changed while their card was open.
+            if spec.effect.isWrite, await known.plugin.approvalPresentation(of: call) != proposed {
+                return await done(.refused, Self.failure(
+                    "\(spec.title) was not run because the details changed during review. Check the latest details and ask again."))
+            }
+            if !fileSources.isEmpty {
+                let valid = await sourcesAreCurrent(in: answer)
+                if Task.isCancelled { return await stopped() }
+                guard valid else { return await done(.refused, Self.failure(Self.sourceChanged)) }
+            }
         }
 
         guard revision == answer.permissionRevision else { return await done(.refused, changed) }
         if answer.toolsClosed { return await done(.closed, ToolOutcome(content: Self.closedMessage)) }
         // A stopped answer starts nothing new.
-        if Task.isCancelled {
-            return await done(.cancelled, ToolOutcome(
-                content: "Stopped before \(spec.title.lowercasedFirst) started, so it was not run."))
-        }
+        if Task.isCancelled { return await stopped() }
 
         // Progress stops with the call: a tool given up on cannot post into
         // later steps.
@@ -320,6 +374,15 @@ public struct ToolPipeline: Sendable {
     /// What a call gets once tools are closed for the answer.
     public static let closedMessage = "Tools are closed for this answer, so the call was not run. Write your "
         + "answer now from what you already have."
+
+    private func sourcesAreCurrent(in answer: ToolAnswer) async -> Bool {
+        guard !Task.isCancelled, !answer.toolsClosed, !answer.withdrawnTools.contains("search_files"),
+              let files = answer.known["search_files"],
+              let session = files.session as? ToolboxSession, let toolbox = session.toolbox as? FilesToolbox
+        else { return false }
+        if case .refuse = answer.decision(for: files.spec, grantedForChat: false) { return false }
+        return await toolbox.sourcesAreCurrent(fileSources)
+    }
 
     static func failure(_ message: String, detail: String? = nil) -> ToolOutcome {
         ToolOutcome(content: message, steps: [ChatStep(kind: .failed, detail: detail ?? message)])

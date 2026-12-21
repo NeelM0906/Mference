@@ -245,8 +245,12 @@ import Testing
     }
 
     @Test func modelsWithoutAThinkingSwitchKeepTheirDefault() async throws {
-        let (chat, _) = try Self.viewModel(ScriptedEngineService(replies: []))
-        let model = try #require(AppModel.engineModels.first { !$0.supportsThinking })
+        #expect(AppModel.engineModels.allSatisfy { $0.supportsThinking })
+        // The app no longer offers a switchless chat model. Exercise the
+        // separate injected Apple route without invoking the system model.
+        let (routing, _, _, _) = AppleChatTests.routing()
+        let (chat, _) = try Self.viewModel(routing)
+        let model = AppModel.apple
         chat.refreshModels()
         for _ in 0..<500 where chat.option(for: model)?.availability != .ready {
             try await Task.sleep(for: .milliseconds(2))

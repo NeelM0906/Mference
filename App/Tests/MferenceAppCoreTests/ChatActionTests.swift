@@ -174,7 +174,7 @@ extension ChatPipelineTests {
         ])
         let (chat, container) = try Self.viewModel(service, plugins: [NotesPlugin(log: log)])
         let store = ConversationStore(container: container)
-        let conversation = try store.createConversation(model: .quick)
+        let conversation = try store.createConversation(model: .gemma4_12b)
         try store.append(to: conversation, role: .user, content: "Write a note")
         try store.append(to: conversation, role: .assistant, content: "") { $0.toolCalls = [Self.note("n1")] }
         try store.append(to: conversation, role: .tool, content: "Unknown") {
@@ -200,7 +200,7 @@ extension ChatPipelineTests {
         let service = ScriptedEngineService()
         let (chat, container) = try Self.viewModel(service, plugins: [NotesPlugin(log: log)])
         let store = ConversationStore(container: container)
-        let conversation = try store.createConversation(model: .quick)
+        let conversation = try store.createConversation(model: .gemma4_12b)
         try store.append(to: conversation, role: .user, content: "Write a note")
         try store.append(to: conversation, role: .assistant, content: "") { $0.toolCalls = [Self.note("a")] }
         chat.select(conversation.id)

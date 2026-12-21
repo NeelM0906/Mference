@@ -2,7 +2,7 @@ import MferenceAppCore
 import MferenceDesign
 import SwiftUI
 
-/// "Loading Qwen 4 · 15 GB · about 30 s left", a bar, and "Use Quick
+/// "Loading Qwen 4 · 15 GB · about 30 s left", a bar, and "Use Gemma
 /// instead" (board 7, issue #9). Shown above the composer while this chat's
 /// model loads; a message sent meanwhile waits for it.
 struct ModelLoadCard: View {
@@ -22,10 +22,10 @@ struct ModelLoadCard: View {
                         .font(MFFont.caption)
                         .foregroundStyle(MFColor.tertiary)
                     Spacer(minLength: MFSpacing.s)
-                    if model.canUseQuickInstead {
-                        Button("Use Quick instead") { model.useQuickInstead() }
+                    if model.canUseGemmaInstead {
+                        Button("Use Gemma instead") { model.useGemmaInstead() }
                             .buttonStyle(MFButtonStyle(.secondary))
-                            .help("Quick answers once the engine is free; a load that started can’t be stopped.")
+                            .help("Gemma answers once the current model finishes loading.")
                     }
                 }
                 MFProgressBar(load.fraction(at: now), label: Self.title(load))

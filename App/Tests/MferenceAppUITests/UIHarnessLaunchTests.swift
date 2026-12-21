@@ -14,6 +14,47 @@ import Testing
 
     static let harnessBundle = UIHarness.bundleIdentifier + ".0123abcd"
 
+    @Test(arguments: ["models-firstrun", "models-missing", "models-limited", "empty"])
+    func firstRunReflectsTheFixtureWithoutTransferringWeights(name: String) async throws {
+        let directory = Self.defaultFixture.deletingLastPathComponent().appending(path: name)
+        let runtime = try AppRuntime.harness(fixture: directory)
+        let services = runtime.services
+        let screens = try #require(runtime.screenModels.library)
+        let expectedMemory = UInt64(name == "models-limited" ? 8 : 64) << 30
+        #expect(screens.machine.physicalMemoryBytes == expectedMemory)
+        let options = await services.engine.models()
+        #expect(options.map(\.model) == AppModel.engineModels)
+        if name == "models-limited" {
+            #expect(options.allSatisfy { $0.isMemoryLimited })
+            #expect(options.allSatisfy { !LiveChatMapping.fact($0).opensLibrary })
+        } else {
+            #expect(!options.contains { $0.isMemoryLimited })
+        }
+        let library = ModelLibrary(engine: services.engine, downloads: services.downloads,
+                                   imageDownloads: services.imageDownloads, installs: services.installs,
+                                   settings: services.settings, memoryFit: MemoryFit(physicalMemory: expectedMemory))
+        await library.refresh()
+        let model = LiveModelLibraryModel(library: library, settings: services.settings, downloads: services.downloads)
+        let view = OnboardingView(library: model, onFinish: {})
+        #expect(model.defaultModelID == AppModel.gemma4_12b.modelID)
+        if name == "models-firstrun" {
+            #expect(view.finishTitle == "Start chatting")
+            #expect(view.status.readyID == AppModel.gemma4_12b.modelID)
+            #expect(!view.status.detail.contains("restore"))
+        } else {
+            #expect(view.finishTitle == "Open Mference")
+            #expect(view.status.readyID == nil)
+            #expect(view.status.detail.contains(name == "models-limited" ? "16 GB" : "Install Mference"))
+        }
+        view.finish()
+        for current in AppModel.engineModels {
+            let state = await services.downloads?.state(of: current)
+            #expect(state == .notStarted)
+        }
+        #expect(services.engine.status.residentModel == nil)
+        await runtime.shutdown()
+    }
+
     @Test func harnessModeBuildsTheRuntimeOverFakeServices() async throws {
         let runtime = try AppRuntime.harness(fixture: Self.defaultFixture)
         #expect(runtime.services.engine is ScriptedEngineService)

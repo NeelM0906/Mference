@@ -3,8 +3,8 @@ import Foundation
 /// Checks a call's arguments against its tool's JSON Schema before it runs
 /// (harness spec 3.1, "Bad arguments"). Covers what the app's schemas use:
 /// `type`, `required`, `properties`, `enum`, `items`, `pattern` and the
-/// `date` / `date-time` formats. Unknown properties are allowed: small models
-/// add them, and the tool ignores them.
+/// `date` / `date-time` formats. Schemas for write tools reject unknown
+/// properties so an unsupported part of a change cannot silently disappear.
 public enum ToolArguments {
     /// The first problem, phrased for the model ("\"date\" must be
     /// YYYY-MM-DD."); nil when the arguments fit the schema.
@@ -41,6 +41,13 @@ public enum ToolArguments {
                 }
             }
             if case .object(let properties)? = schema["properties"] {
+                if schema["additionalProperties"] == .bool(false),
+                   let key = object.keys.filter({ properties[$0] == nil }).min() {
+                    guard (1...64).contains(key.utf8.count),
+                          key.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") })
+                    else { return "There is an unsupported field." }
+                    return "\"\(qualified(key, in: path))\" is unsupported."
+                }
                 for key in properties.keys.sorted() {
                     guard let child = object[key], child != .null,
                           case .object(let childSchema)? = properties[key] else { continue }
@@ -122,21 +129,32 @@ public enum ToolArguments {
         }
     }
 
+    static func isSingleLine(_ string: String) -> Bool {
+        string.rangeOfCharacter(from: .newlines.union(.controlCharacters)) == nil
+            && !string.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
     private static func formatProblem(_ string: String, format: String) -> String? {
         switch format {
         case "date":
             return isDate(string) ? nil : "must be a date written YYYY-MM-DD."
         case "date-time":
-            // YYYY-MM-DDTHH:MM, optional :SS and fraction, optional Z or ±HH:MM.
-            let pattern = #"^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}):([0-9]{2})(:([0-9]{2})(\.[0-9]+)?)?(Z|[+-][0-9]{2}:?[0-9]{2})?$"#
-            if let regex = try? Regex(pattern), let match = try? regex.wholeMatch(in: string),
-               let day = match.output[1].substring, isDate(String(day)),
-               let hour = match.output[2].substring.flatMap({ Int($0) }), hour < 24,
-               let minute = match.output[3].substring.flatMap({ Int($0) }), minute < 60,
-               (match.output[5].substring.flatMap { Int($0) } ?? 0) < 61 {
-                return nil
-            }
+            if AppleChangeTools.dateTime(string) != nil { return nil }
             return "must be a date and time written YYYY-MM-DDTHH:MM."
+        case "email":
+            // Match the single-recipient composer and keep every field on
+            // its own line in the approval preview.
+            let address = string.trimmingCharacters(in: .whitespaces)
+            guard AppleMailSender.isPlausibleAddress(address),
+                  address.filter({ $0 == "@" }).count == 1,
+                  !address.contains(where: { ",;".contains($0) }),
+                  address.rangeOfCharacter(from: .controlCharacters) == nil,
+                  !address.contains(".."), !address.contains("@."), !address.hasSuffix(".") else {
+                return "must be one email address."
+            }
+            return nil
+        case "single-line":
+            return isSingleLine(string) ? nil : "must be one non-empty line."
         default:
             return nil
         }

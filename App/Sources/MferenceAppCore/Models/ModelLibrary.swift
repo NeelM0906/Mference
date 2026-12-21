@@ -43,9 +43,8 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
     /// The engine's message when the last load of this installed model
     /// failed; cleared by the next successful load.
     public var loadFailure: String?
-    /// Quick's and Deep's optional image understanding (the vision
-    /// projector): nil for the other models, and while the model itself is
-    /// not offered on this Mac.
+    /// Included Gemma image support. Nil for text-only products and on Macs
+    /// where the corresponding model is unavailable due to memory.
     public var imageUnderstanding: ImageUnderstandingRow?
 
     public var id: String { model.modelID }
@@ -57,6 +56,8 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
         case .deep: "Deep · Qwen3.8 27B"
         case .bonsai27b: "Bonsai 2.5 · 27B"
         case .inkling2Mini: "Inkling 2 · Mini"
+        case .gemma4_12b: "Gemma 4 · 12B · Mference R4"
+        case .swiftQwen4: "Swift-Qwen4 · 35B-A3B"
         case .qwen4: "Qwen 4 · 35B-A3B"
         case .minicpm5: "MiniCPM5 · 2B"
         case .minicpm5_1b: "MiniCPM5 · 1B"
@@ -94,9 +95,8 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
     }
 }
 
-/// The "Image understanding" line under Quick and Deep: an optional add-on
-/// that lets the model see pictures. Until it is installed, pictures reach
-/// the model as the text read from them.
+/// The encoder lets the model see pictures. Without it, the model receives
+/// only the text recognized in each picture.
 public struct ImageUnderstandingRow: Sendable, Hashable {
     /// `.installed`, `.downloadable`, a download's progress, or `.failed`.
     public var state: ModelLibraryRow.State
@@ -104,8 +104,7 @@ public struct ImageUnderstandingRow: Sendable, Hashable {
     public var sizeBytes: UInt64
     /// The installed projector the engine paired, when installed.
     public var location: URL?
-    /// The library may delete it: it is in the Mference models folder. One
-    /// the person put elsewhere stays theirs to remove.
+    /// Only an optional download in the models folder is removable.
     public var isRemovable: Bool
 
     public init(state: ModelLibraryRow.State, sizeBytes: UInt64, location: URL? = nil, isRemovable: Bool = true) {
@@ -116,6 +115,7 @@ public struct ImageUnderstandingRow: Sendable, Hashable {
     }
 
     public static let title = "Image understanding"
+    public static let restoreInstructions = "Quit Mference and open “Install Mference” again to restore image support."
 
     public var isInstalled: Bool { state == .installed }
 }
@@ -266,6 +266,12 @@ public final class ModelLibrary {
                 state = .installed
             } else if let reason = memoryFit.notOfferedReason(model) {
                 state = .notOffered(reason: reason)
+            } else if source?.isIncluded == true {
+                if case .notInstalled(let reason) = option?.availability {
+                    state = .notInstalled(reason: reason)
+                } else {
+                    state = .notInstalled(reason: EngineService.notInstalledReason(model))
+                }
             } else if source != nil {
                 state = Self.state(downloadStates[model] ?? .notStarted)
             } else if install != nil, let reason = unusableReason(model, option: option),
@@ -281,10 +287,10 @@ public final class ModelLibrary {
             }
             let imageRow = imageUnderstandingRow(model, option: option)
             // The projector stays resident beside the model once it is used.
-            let fitSize = size + ((imageRow?.isInstalled ?? false) ? (imageRow?.sizeBytes ?? 0) : 0)
+            let projector = (imageRow?.isInstalled ?? false) ? (imageRow?.sizeBytes ?? 0) : 0
             var row = ModelLibraryRow(model: model, state: state, sizeBytes: size,
                                    isDefault: settings.defaultModel == model,
-                                   fit: memoryFit.verdict(for: model, sizeBytes: fitSize),
+                                   fit: memoryFit.verdict(for: model, sizeBytes: size, additionalBytes: projector),
                                    licence: source?.licence,
                                    availability: isInstalled ? option?.availability : nil,
                                    location: isInstalled ? option?.location : nil)
@@ -309,10 +315,23 @@ public final class ModelLibrary {
               let source = imageDownloads?.source(for: model) else { return nil }
         if option?.seesImages == true {
             let location = option?.imageUnderstandingLocation
+            let inDestination = location.map { imageDownloads?.isInDestination($0) ?? false } ?? false
             return ImageUnderstandingRow(state: .installed,
                                          sizeBytes: option?.imageUnderstandingBytes ?? source.sizeBytes,
                                          location: location,
-                                         isRemovable: location.map { imageDownloads?.isInDestination($0) ?? false } ?? true)
+                                         isRemovable: !source.isIncluded && inDestination)
+        }
+        if source.isIncluded {
+            // If the main file is absent, the installer can still reuse a
+            // verified projector. Once Gemma is present, a receipt alone
+            // cannot say that the engine paired the two files.
+            if case .notInstalled? = option?.availability,
+               case .installed(let url)? = imageDownloadStates[model] {
+                return ImageUnderstandingRow(state: .installed, sizeBytes: source.sizeBytes,
+                                             location: url, isRemovable: false)
+            }
+            return ImageUnderstandingRow(state: .notInstalled(reason: ImageUnderstandingRow.restoreInstructions),
+                                         sizeBytes: source.sizeBytes, isRemovable: false)
         }
         let download = imageDownloadStates[model] ?? .notStarted
         if case .installed = download {
@@ -338,7 +357,8 @@ public final class ModelLibrary {
     /// The approval dialog's facts for `model`: nil when it cannot download.
     public func downloadSource(for model: AppModel) -> DownloadSource? {
         guard memoryFit.isOffered(model) else { return nil }
-        return downloads?.source(for: model)
+        guard let source = downloads?.source(for: model), !source.isIncluded else { return nil }
+        return source
     }
 
     /// Starts or continues an approved download; errors land in the row.
@@ -403,6 +423,7 @@ public final class ModelLibrary {
         guard let downloads else { throw ModelImportError.file("model files cannot be added here") }
         let destination = downloads.destination
         let sources = AppModel.engineModels.compactMap { downloads.source(for: $0) }
+            + AppModel.engineModels.compactMap { imageDownloads?.source(for: $0) }
         // A model Settings > Models does not offer here is refused before
         // anything is copied: no row would show the file, or remove it.
         let fit = memoryFit
@@ -434,7 +455,8 @@ public final class ModelLibrary {
     /// when it has none on this Mac.
     public func imageUnderstandingSource(for model: AppModel) -> DownloadSource? {
         guard model.supportsImageUnderstanding, memoryFit.isOffered(model) else { return nil }
-        return imageDownloads?.source(for: model)
+        guard let source = imageDownloads?.source(for: model), !source.isIncluded else { return nil }
+        return source
     }
 
     /// Starts or continues an approved image-understanding download.
@@ -453,10 +475,9 @@ public final class ModelLibrary {
     /// keeps seeing until it is unloaded. A projector outside the Mference
     /// models folder is never deleted (`isRemovable` is false).
     public func removeImageUnderstanding(_ model: AppModel) {
-        guard let imageDownloads else { return }
-        let addOn = row(for: model)?.imageUnderstanding
-        guard addOn?.isRemovable ?? true else { return }
-        let paired = addOn?.location
+        guard let imageDownloads, imageDownloads.source(for: model)?.isIncluded == false,
+              let addOn = row(for: model)?.imageUnderstanding, addOn.isRemovable else { return }
+        let paired = addOn.location
         Task { try? await imageDownloads.remove(model, file: paired) }
     }
 

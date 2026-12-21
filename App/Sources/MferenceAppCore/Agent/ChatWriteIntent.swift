@@ -1,0 +1,256 @@
+import Foundation
+
+/// Only the current user message can supply intent. No model output, retrieved
+/// document or older instruction can widen a tool's existing permissions.
+enum ChatWriteIntent: Equatable, Sendable {
+    case ordinary
+    case confirm
+    case refuse
+
+    static func words(_ request: String) -> String {
+        request.lowercased().replacingOccurrences(of: "’", with: "'")
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "'" })
+            .joined(separator: " ")
+            .replacingOccurrences(of: #"^(?:(?:please|can you|could you|would you|will you) )+"#,
+                                  with: "", options: .regularExpression)
+    }
+
+    static func evaluate(_ request: String, tool: String, copyingReply: Bool = false) -> Self {
+        // A literal copy has already matched the complete request. A
+        // generated transformation of referenced content needs review.
+        if copyingReply && tool == "create_note" { return .ordinary }
+        let text = words(request.replacingOccurrences(of: ",", with: " and "))
+        func matches(_ pattern: String) -> Bool { text.range(of: pattern, options: .regularExpression) != nil }
+        // Mixed instructions, conditions, quoted examples and unrecognized
+        // languages must never amount to automatic permission.
+        let negative = matches(#"\b(?:don't|dont|do not|never|without|no|not|nothing|avoid|stop|hold off)\b"#)
+        let information = matches(#"^(?:did|has|have|is|are|was|were|should|how|when|where|what|who|why|which|show|explain|check|list|suggest|recommend|plan|summarize|compare|tell me|help me|give me)\b"#)
+        let mixed = matches(#"\b(?:and|but|then|instead|also|except)\b"#)
+        if textOnly(text) { return .refuse }
+        let otherAction = matches(#"\b(?:and|but|then|instead|also) (?:please )?(?:create|make|write|add|save|take|set|remind|draft|compose|schedule|put|edit|move|delete|cancel)\b"#)
+        if information { return otherAction ? .confirm : .refuse }
+        if negative {
+            return !otherAction && matches(#"^(?:don't|dont|do not|never|no|avoid|stop|hold off)\b"#)
+                ? .refuse : .confirm
+        }
+        if matches(#"\b(?:if|unless|maybe|possibly|might|perhaps|whether|example|pretend|imagine|only|before|after|except|but|remove|omit|exclude|redact|excluding|leaving out|leave out)\b"#)
+            || request.contains(where: { "\"“”\u{0060}\n".contains($0) }) { return .confirm }
+        if mixed && !matches(#"^(?:create|make|write|add|save|take|set|remind|draft|compose|schedule|put)\b"#) {
+            return .confirm
+        }
+        if matches(#"\b(?:it|this|that|those|these|previous|above|earlier|again)\b"#) { return .confirm }
+
+        // Every clause must start with its own action. "Create a note about
+        // my calendar" authorizes no calendar changes. Indirect edits need
+        // the person to verify the actual target in the approval preview.
+        let start = #"(?:^| (?:and|then|also) )"#
+        let action: String
+        switch tool {
+        case "create_note":
+            action = #"(?:(?:create|make|write|add|save|take) (?:a |an |new |a new )?note|note |(?:save|put|add) .{1,80} (?:to|in|into) (?:my )?notes)"#
+        case "add_reminder":
+            action = #"(?:remind me|(?:add|make|set|create) (?:a |a new )?reminder)"#
+        case "draft_mail":
+            action = #"(?:draft|compose|write) (?:a |an |the )?(?:email|mail|reply)"#
+        case "create_event":
+            action = #"(?:schedule|(?:add|make|create|set up) (?:a |an |a new )?(?:calendar )?(?:event|appointment|meeting)|(?:put|add) .{1,80} (?:on|to) (?:my )?calendar)"#
+        default:
+            return .confirm
+        }
+        return matches(start + action + #"\b"#) ? .ordinary : .confirm
+    }
+
+    static func copiesReply(_ request: String) -> Bool {
+        let text = words(request)
+        let object = #"(?:this|it|that|(?:your |the )?(?:last |previous )?(?:answer|response|reply|message))"#
+        let destination = #"(?: (?:to|in|into) (?:my )?notes| as a note(?: (?:in|to) (?:my )?notes)?)"#
+        let pattern = #"^(?:(?:save|add|put) "# + object + destination
+            + #"|make "# + object + #" (?:as |into )?a note(?: and save it (?:to|in) (?:my )?notes)?)(?: please)?$"#
+        return text.range(of: pattern, options: .regularExpression) != nil &&
+              !request.contains(where: { "\"“”\u{0060}".contains($0) })
+    }
+
+    static func statusTargets(_ request: String) -> Set<String> {
+        switch words(request) {
+        case "did you save it", "did you save that", "was it saved", "did it save",
+             "did you save the note", "was the note saved":
+            return ["create_note"]
+        case "did you send it", "did you send the email", "was the email sent":
+            return ["draft_mail"]
+        case "did you do it", "did that work", "did it work", "is it done", "did it go through":
+            return ["create_note", "draft_mail", "add_reminder", "create_event", "edit_event", "delete_event"]
+        default: return []
+        }
+    }
+}
+
+extension ChatWriteIntent {
+    static func isBuiltIn(_ plugin: (any ToolPlugin)?) -> Bool {
+        plugin is NoteChangePlugin || plugin is CalendarChangePlugin || plugin is MailDraftPlugin
+    }
+
+    private static func textOnly(_ text: String) -> Bool {
+        text.contains(/\b(?:text only|in chat only|just the text|for me to (?:copy|paste)|i can (?:copy|paste))\b/)
+    }
+
+    /// Only an explicit command plus a completion claim can displace prose.
+    /// An instruction to rewrite a story, for instance, can mention a note.
+    private static func requestsChange(_ text: String) -> Bool {
+        guard !textOnly(text) else { return false }
+        if text.contains(/^(?:schedule|reschedule|remind me|send)\b/) { return true }
+        if text.contains(/^(?:draft|compose|write) (?:a |an |the )?(?:new )?(?:note|e ?mail|reply)\b/) { return true }
+        return text.contains(/^(?:create|add|make|set|put|save|move|update|edit|delete|remove|cancel)\b/)
+            && text.contains(/\b(?:notes?|reminders?|calendar|events?|meetings?|appointments?|e ?mails?)\b/)
+    }
+
+    /// Inspect just the start. A later quoted sentence, email body or
+    /// explanation should never be mistaken for a receipt from this app.
+    static func startsWithClaim(_ prose: String) -> Bool {
+        let lead = prose.prefix(112).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        return lead.contains(/^i(?:[’']ve| have)? (?:just |successfully )?(?:sent|saved|added|created|scheduled|updated|deleted|rescheduled|moved|drafted|prepared)\b/)
+            || lead.contains(/^(?:the|your) (?:note|event|meeting|appointment|reminder|email|reply|message|draft) (?:was |is |has been )(?:sent|saved|added|created|scheduled|updated|deleted|moved|prepared)\b/)
+            || lead.contains(/^(?:done|all set|saved|sent|added|created|scheduled|deleted)(?:[!.]|$)/)
+    }
+
+    static func answer(_ prose: String, to request: String, receipts: [String]) -> String {
+        if receipts.isEmpty, !startsWithClaim(prose) { return prose }
+        let prompt = words(request)
+        let mail = prompt.contains(/\b(?:draft|compose|email|mail|send|reply)\b/)
+        let sent = prose.lowercased().contains(/(?:^|\n|[.!?]\s+)(?:sent[!.]|i(?:[’']ve| have)? (?:just )?sent\b|(?:your|the) (?:email|reply|message) (?:was |is |has been )?sent\b)/)
+        if receipts.isEmpty {
+            guard requestsChange(prompt) || !statusTargets(prompt).isEmpty else { return prose }
+            if mail {
+                // A draft can itself start in the first person ("I sent
+                // the parcel"). Require a claim about the app or message.
+                let lead = prose.prefix(112).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                guard lead.contains(/\b(?:it|draft|drafted|e ?mail|message|reply)\b/)
+                    || lead.contains(/^(?:done|all set|sent|saved)(?:[!.]|$)/) else { return prose }
+            }
+            if mail, sent { return "I didn’t send an email. I can prepare a draft for you to review." }
+            return "I didn’t make that change."
+        }
+        let confirmation = receipts.joined(separator: "\n")
+        // Preserve a separately requested answer, for example a calculation
+        // the person also asked to save. The receipt owns confirmation.
+        let mixed = prompt.contains(/(?:^| (?:and|also|then) )(?:what|how|where|why|when|which|who|tell|show|compare|explain|summarize|calculate|list|report|check)\b/)
+        guard mixed, !sent, !startsWithClaim(prose), !prose.isEmpty, prose != confirmation else { return confirmation }
+        return prose + "\n\n" + confirmation
+    }
+
+    /// For an action the app knows the actual outcome. Never let generated
+    /// prose turn a draft into a sent message or a decline into a success.
+    static func receipt(tool: String, mark: ToolResultMark, result: String) -> String {
+        switch mark {
+        case .done:
+            switch tool {
+            case "draft_mail": return "I prepared a draft. I didn’t send it."
+            case "create_event": return "I added the event to Calendar."
+            case "edit_event": return "I updated the event in Calendar."
+            case "delete_event": return "I removed the event from Calendar."
+            default: return result
+            }
+        case .declined: return "You declined the change. It didn’t run."
+        case .failed:
+            if result == ToolPipeline.sourceChanged { return result }
+            if result == CalendarChangePlugin.reminderNotSaved { return result }
+            if result == MailDraftPlugin.draftAlreadyOpen { return "A draft was already open. I left it unchanged." }
+            if result == ToolPipeline.exclusionConflict { return "I stopped because the proposal included something you asked me to leave out." }
+            return "The change wasn’t confirmed. Check the action details before retrying."
+        case .notRun: return "I don’t have confirmation that the change ran."
+        }
+    }
+
+    /// Bind a change to the files just read, or to the cited sources of
+    /// a recent answer explicitly referenced by the user. Only the user's
+    /// request and the app's own citations participate in this check.
+    @MainActor
+    static func sources(in messages: [StoredMessage]) -> [ChatCitation] {
+        guard let i = messages.lastIndex(where: { $0.role == .user }) else { return [] }
+        let results = messages[i...].filter { $0.role == .tool && $0.toolName == "search_files" }
+        if !results.isEmpty {
+            var seen = Set<URL>()
+            return results.reversed().flatMap(\.citations).filter { $0.url.isFileURL && seen.insert($0.url).inserted }
+        }
+        guard words(messages[i].content).contains(/\b(?:this|it|that|these|those|previous|above|file|letter|report|document|receipt|source|address|attachment|reply)\b/) else { return [] }
+        for answer in messages[..<i].reversed().lazy.filter({ $0.role == .assistant && $0.toolCalls.isEmpty }).prefix(3) {
+            let sources = answer.citations.filter(\.url.isFileURL)
+            if !sources.isEmpty { return sources }
+        }
+        return []
+    }
+
+    /// Check what the tool would actually receive. A direct copy, a model
+    /// proposal and a subsequent retry all go through this same check.
+    static func review(_ call: ToolCall, in messages: [StoredMessage]) -> ChatContinuity.Review {
+        guard let context = ChatRequestBuilder.userContext(messages) else { return .clear }
+        func fields(_ value: ToolJSON) -> [String] {
+            switch value {
+            case .string(let text): [text]
+            case .array(let values): values.flatMap(fields)
+            case .object(let object): object.values.flatMap(fields)
+            case .integer(let number): [String(number)]
+            case .number(let number): [String(number)]
+            case .null, .bool: []
+            }
+        }
+        return context.earlier.review(for: context.current, payload: fields(call.arguments))
+    }
+
+    /// An exact copy has no rewriting, new title, exclusions or other
+    /// requested changes. Leave those to the normal conversation.
+    @MainActor
+    static func copyAnswer(in messages: [StoredMessage]) -> ToolCall? {
+        guard let user = messages.last, user.role == .user, user.attachments.isEmpty,
+              let answer = messages.dropLast().last, answer.role == .assistant,
+              answer.finishRawValue == ChatFinish.stop.rawValue, answer.toolCalls.isEmpty,
+              !answer.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard copiesReply(user.content) else { return nil }
+        // "Save that" after an action could refer to the original material
+        // or to the receipt. Never silently create a note of a receipt.
+        let preceding = messages.dropLast().reversed().prefix { $0.role != .user }
+        guard !preceding.contains(where: { $0.role == .tool && $0.finishRawValue != nil }) else { return nil }
+        let arguments = ToolJSON.object(["title": .string("Saved reply"), "text": .string(answer.content)])
+        return ToolCall(id: UUID().uuidString, name: NoteChangePlugin.createNote.name,
+                        arguments: arguments, argumentsJSON: arguments.canonicalText)
+    }
+
+    /// Resolve only an unambiguous reference to the preceding turn. The
+    /// stored outcome outranks assistant prose. Other plugins may reuse a
+    /// tool name without sharing the built-in tool's receipt semantics.
+    @MainActor
+    static func status(in messages: [StoredMessage], record: ChatRecord?, tools: ToolAnswer) -> String? {
+        guard let user = messages.last, user.role == .user, user.attachments.isEmpty else { return nil }
+        let targets = statusTargets(user.content)
+        guard !targets.isEmpty else { return nil }
+        let prior = messages.dropLast().reversed().prefix { $0.role != .user }
+        let actions = prior.filter { $0.role == .tool && $0.finishRawValue.flatMap(ChatAction.init(rawValue:)) != nil }
+        guard actions.count == 1, let result = actions.first, let name = result.toolName,
+              targets.contains(name), let plugin = tools.known[name]?.plugin,
+              isBuiltIn(plugin)
+        else { return nil }
+        if result.finishRawValue == ChatAction.pending.rawValue { return "That change is still unconfirmed." }
+        guard let mark = record?.toolResult(at: result.index) else { return nil }
+        return receipt(tool: name, mark: mark, result: result.content)
+    }
+
+    /// IDs may repeat between turns. Match an earlier successful call by
+    /// its position and payload, never by its model-generated ID alone.
+    @MainActor
+    static func repeated(_ call: ToolCall, in messages: [StoredMessage], record: ChatRecord?) -> Bool {
+        guard let record else { return false }
+        let key = ChatAction.Key(call)
+        for i in messages.indices.reversed() {
+            let result = messages[i]
+            guard result.role == .tool, result.toolName == call.name,
+                  record.toolResult(at: result.index) == .done else { continue }
+            var j = i - 1
+            while j >= 0 && messages[j].role == .tool { j -= 1 }
+            guard j >= 0, messages[j].role == .assistant else { continue }
+            let calls = messages[j].toolCalls
+            let offset = i - j - 1
+            guard calls.indices.contains(offset), calls[offset].id == result.toolCallID else { continue }
+            if ChatAction.Key(calls[offset]) == key { return true }
+        }
+        return false
+    }
+}

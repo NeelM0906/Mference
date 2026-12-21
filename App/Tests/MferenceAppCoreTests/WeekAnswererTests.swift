@@ -9,12 +9,12 @@ import Testing
 @Suite struct WeekAnswererTests {
     static func context(focus: Date? = nil) -> WeekContext { WeekContextTests.context(focus: focus) }
 
-    static let deepResident = EngineServiceStatus(phase: .ready, residentModel: .deep)
+    static let miniCPMResident = EngineServiceStatus(phase: .ready, residentModel: .minicpm5_15b)
 
-    static func engine(status: EngineServiceStatus = deepResident, replies: [ScriptedEngineService.Reply] = [],
-                       quickInstalled: Bool = true) -> ScriptedEngineService {
+    static func engine(status: EngineServiceStatus = miniCPMResident, replies: [ScriptedEngineService.Reply] = [],
+                       gemmaInstalled: Bool = true) -> ScriptedEngineService {
         let options = AppModel.engineModels.map { model in
-            ModelOption(model: model, availability: model == .quick && !quickInstalled
+            ModelOption(model: model, availability: model == .gemma4_12b && !gemmaInstalled
                 ? .notInstalled(reason: "Not downloaded.") : .ready)
         }
         return ScriptedEngineService(options: options, status: status, replies: replies)
@@ -40,7 +40,7 @@ import Testing
         _ = try await Self.answerer(engine).answer("When am I free for 2 hours?", context: context)
         #expect(engine.requests.count == 1)
         let request = engine.requests[0]
-        #expect(request.model == .deep)
+        #expect(request.model == .minicpm5_15b)
         #expect(request.options.tools.isEmpty)
         #expect(request.options.thinking == false)
         #expect(request.options.temperature == 0)
@@ -83,7 +83,7 @@ import Testing
                                         "Can I fit a 90 minute meeting tomorrow morning?")
         #expect(answer.sentence == "No 90-minute opening tomorrow morning. The longest is 1 h, 9 to 10 AM.")
         #expect(answer.rows.isEmpty)
-        #expect(answer.source == .calendar(askedBy: "Deep 27B"))
+        #expect(answer.source == .calendar(askedBy: "MiniCPM5 15B"))
         #expect(answer.freeQuery == FreeQuery(minMinutes: 90, days: ["2026-09-16"], part: .morning))
         #expect(answer.warnings.isEmpty)
         #expect(answer.trace?.route == .freeQuery)
@@ -118,7 +118,7 @@ import Testing
             "When is the contract call?")
         #expect(answer.sentence == "The contract call is Friday from 1 to 1:30 PM.")
         #expect(answer.rows.map(\.id) == ["E8"])
-        #expect(answer.source == .model(label: "Deep 27B"))
+        #expect(answer.source == .model(label: "MiniCPM5 15B"))
         #expect(answer.warnings.isEmpty)
         #expect(answer.trace?.route == .answer)
         #expect(answer.trace?.jsonParsed == true)
@@ -178,9 +178,9 @@ import Testing
         let context = Self.context()
         let chip = WeekAnswerer.answer(.freeFor(minutes: 120), context: context)
         let lookup = WeekAnswer(question: "When is the contract call?", sentence: "Friday 1 to 1:30 PM.",
-                                rows: [try #require(context.fact("E8"))], source: .model(label: "Quick 4B"),
+                                rows: [try #require(context.fact("E8"))], source: .model(label: "Gemma 4 12B"),
                                 record: .lookup(answer: "Friday 1 to 1:30 PM.", refs: [try #require(context.fact("E8"))]))
-        let prose = WeekAnswer(question: "hello?", sentence: "Hi there.", rows: [], source: .model(label: "Quick 4B"),
+        let prose = WeekAnswer(question: "hello?", sentence: "Hi there.", rows: [], source: .model(label: "Gemma 4 12B"),
                                record: .prose)
         let turns = WeekAnswerer.turns("only mornings", context: context, history: [chip, prose, lookup])
         #expect(turns.map(\.role) == [.system, .user, .assistant, .user, .assistant, .user])
@@ -282,7 +282,7 @@ import Testing
         #expect(entries[0].freeQuery == #"{"free_query": {"min_minutes": 60}}"#)
         #expect(entries[1].cited == ["E1"])
         #expect(entries[1].warnings.count == 1)
-        #expect(entries.allSatisfy { $0.source == "model" && $0.model == "Deep 27B" })
+        #expect(entries.allSatisfy { $0.source == "model" && $0.model == "MiniCPM5 15B" })
         #expect(entries[0].schedule == Self.context().json)
         let attributes = try FileManager.default.attributesOfItem(atPath: log.url.path)
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
@@ -322,7 +322,7 @@ import Testing
     // MARK: Waiting for Chat
 
     @Test func aRequestQueuedBehindChatSaysSoUntilItStarts() async throws {
-        let engine = Self.engine(status: EngineServiceStatus(phase: .ready, residentModel: .deep, isGenerating: true),
+        let engine = Self.engine(status: EngineServiceStatus(phase: .ready, residentModel: .minicpm5_15b, isGenerating: true),
                                  replies: [.init(content: #"{"free_query": {}}"#)])
         let steps = StepRecorder()
         _ = try await Self.answerer(engine).answer("free?", context: Self.context()) { await steps.add($0) }
@@ -368,18 +368,22 @@ import Testing
     @Test func theResidentModelAnswersAndNothingIsSwapped() async {
         let engine = Self.engine()
         let picked = await WeekModelPicker(engine: engine).pick()
-        #expect(picked?.label == "Deep 27B")
-        #expect((picked as? EngineWeekLanguageModel)?.model == .deep)
+        #expect(picked?.label == "MiniCPM5 15B")
+        #expect((picked as? EngineWeekLanguageModel)?.model == .minicpm5_15b)
     }
 
-    @Test func withNothingResidentQuickLoadsAndAppleIsNeverPicked() async {
+    @Test func withNothingResidentGemmaIsPreferredAndAppleIsNeverPicked() async {
         let engine = Self.engine(status: .empty)
-        #expect(await WeekModelPicker(engine: engine).pick()?.label == "Quick 4B")
-        let noQuick = Self.engine(status: .empty, quickInstalled: false)
-        #expect(await WeekModelPicker(engine: noQuick).pick() == nil)
+        #expect(await WeekModelPicker(engine: engine).pick()?.label == "Gemma 4 12B")
+        let noGemma = Self.engine(status: .empty, gemmaInstalled: false)
+        #expect(await WeekModelPicker(engine: noGemma).pick()?.label == "MiniCPM5 15B")
+        let onlySwift = ScriptedEngineService(options: [.init(model: .swiftQwen4, availability: .ready)])
+        #expect(await WeekModelPicker(engine: onlySwift).pick()?.label == "Swift-Qwen4 35B")
+        let empty = ScriptedEngineService(options: [])
+        #expect(await WeekModelPicker(engine: empty).pick() == nil)
         #expect(await WeekModelPicker.none.pick() == nil)
-        #expect(await WeekModelPicker.fixed(EngineWeekLanguageModel(engine: noQuick, model: .deep)).pick()?.label
-            == "Deep 27B")
+        #expect(await WeekModelPicker.fixed(EngineWeekLanguageModel(engine: noGemma, model: .minicpm5_15b)).pick()?.label
+            == "MiniCPM5 15B")
     }
 
     // MARK: The Thanksgiving regression
@@ -395,7 +399,7 @@ import Testing
             let user = engine.requests[0].turns[1].content ?? ""
             #expect(user.contains(context.json))
             #expect(user.contains(question))
-            #expect(answer.source == .model(label: "Deep 27B"))
+            #expect(answer.source == .model(label: "MiniCPM5 15B"))
         }
     }
 }

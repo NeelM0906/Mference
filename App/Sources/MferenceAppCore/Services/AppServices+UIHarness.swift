@@ -22,10 +22,18 @@ public struct UIHarnessSettings: Decodable, Sendable {
         public init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             model = try container.decode(AppModel.self, forKey: .model)
+            guard model.isCurrent else {
+                throw DecodingError.dataCorruptedError(forKey: .model, in: container,
+                                                       debugDescription: "Choose a current Mference model")
+            }
             state = try container.decodeIfPresent(State.self, forKey: .state) ?? .ready
             reason = try container.decodeIfPresent(String.self, forKey: .reason)
             loadError = try container.decodeIfPresent(String.self, forKey: .loadError)
             loadSeconds = try container.decodeIfPresent(Double.self, forKey: .loadSeconds)
+            if let loadSeconds, loadSeconds < 0 || !(loadSeconds * 1_000 < Double(Int.max)) {
+                throw DecodingError.dataCorruptedError(forKey: .loadSeconds, in: container,
+                                                       debugDescription: "Expected a nonnegative load duration")
+            }
         }
     }
 
@@ -33,7 +41,7 @@ public struct UIHarnessSettings: Decodable, Sendable {
     /// `notSetUp`: no account in the Mail app on this Mac.
     public enum MailData: String, Decodable, Sendable { case filled, empty, needsFullDiskAccess, notSetUp }
 
-    /// Nil: every engine model installed and ready. Models left out are not installed.
+    /// Missing means the standard Gemma install. An empty list means no models.
     public var models: [Model]?
     public var defaultModel: AppModel?
     public var calendar: CalendarData
@@ -62,6 +70,14 @@ public struct UIHarnessSettings: Decodable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         models = try container.decodeIfPresent([Model].self, forKey: .models)
         defaultModel = try container.decodeIfPresent(AppModel.self, forKey: .defaultModel)
+        if let models, Set(models.map(\.model)).count != models.count {
+            throw DecodingError.dataCorruptedError(forKey: .models, in: container,
+                                                   debugDescription: "Each model may appear only once")
+        }
+        if let defaultModel, !defaultModel.isCurrent {
+            throw DecodingError.dataCorruptedError(forKey: .defaultModel, in: container,
+                                                   debugDescription: "Choose a current Mference model")
+        }
         calendar = try container.decodeIfPresent(CalendarData.self, forKey: .calendar) ?? .filled
         mail = try container.decodeIfPresent(MailData.self, forKey: .mail) ?? .filled
         firstRunDone = try container.decodeIfPresent(Bool.self, forKey: .firstRunDone) ?? true
@@ -74,14 +90,19 @@ public struct UIHarnessSettings: Decodable, Sendable {
         }
     }
 
+    var memoryFit: MemoryFit {
+        MemoryFit(physicalMemory: physicalMemoryGB.map { UInt64($0) << 30 } ?? AppServices.fakePhysicalMemory)
+    }
+
     /// The picker's rows and the loads that fail.
     func engineOptions() -> (options: [ModelOption], loadFailures: [AppModel: String]) {
-        guard let models else {
-            return (AppModel.engineModels.map(Self.ready), [:])
-        }
         var failures: [AppModel: String] = [:]
         let options = AppModel.engineModels.map { model -> ModelOption in
-            guard let entry = models.first(where: { $0.model == model }) else {
+            if let reason = memoryFit.notOfferedReason(model) {
+                return ModelOption(model: model, availability: .notInstalled(reason: reason), isMemoryLimited: true)
+            }
+            if models == nil && model == .gemma4_12b { return Self.ready(model) }
+            guard let entry = models?.first(where: { $0.model == model }) else {
                 return ModelOption(model: model, availability: .notInstalled(reason: "Not installed."))
             }
             if let loadError = entry.loadError { failures[model] = loadError }
@@ -104,9 +125,12 @@ public struct UIHarnessSettings: Decodable, Sendable {
     }
 
     static func ready(_ model: AppModel) -> ModelOption {
-        ModelOption(model: model, availability: .ready, sizeBytes: AppServices.previewSize(model),
-                    contextLength: 32_768,
-                    location: URL(filePath: "/nonexistent/mference-ui-harness/\(model.modelID)"))
+        let directory = URL(filePath: "/nonexistent/mference-ui-harness")
+        let image = DownloadSource.imageUnderstanding[model]
+        return ModelOption(model: model, availability: .ready, sizeBytes: AppServices.previewSize(model),
+                           contextLength: 32_768, location: directory.appending(path: model.modelID),
+                           seesImages: image != nil, imageUnderstandingBytes: image?.sizeBytes ?? 0,
+                           imageUnderstandingLocation: image.map { directory.appending(path: $0.localFileName) })
     }
 }
 
@@ -215,6 +239,7 @@ public struct UIHarnessFixture: Sendable {
 public struct UIHarnessRuntime {
     public let services: AppServices
     public let web: UIHarnessWebAnswers
+    public let memoryFit: MemoryFit
 }
 
 extension AppServices {
@@ -239,17 +264,18 @@ extension AppServices {
         let engine = ScriptedEngineService(options: options, loadFailures: loadFailures,
                                            loadDelays: fixture.settings.loadDelays(), recordsRequests: false,
                                            chooser: { script.reply(for: $0, tools: Set($1.tools.map(\.name))) })
-        let physicalMemory = fixture.settings.physicalMemoryGB.map { UInt64($0) << 30 } ?? fakePhysicalMemory
+        let policy = DownloadManager.Policy(memoryFit: fixture.settings.memoryFit)
         let scratch = FileManager.default.temporaryDirectory.appending(path: "mference-ui-harness-\(getpid())")
         // Downloads that can never reach the network (no host allowed), and
         // installs that fail at once.
-        let downloads = DownloadManager(destination: scratch.appending(path: "downloads"), allowedHosts: [])
+        let downloads = DownloadManager(destination: scratch.appending(path: "downloads"), allowedHosts: [],
+                                        policy: policy)
         let imageDownloads = DownloadManager(destination: scratch.appending(path: "downloads"),
-                                             sources: DownloadSource.imageUnderstanding, allowedHosts: [])
+                                             sources: DownloadSource.imageUnderstanding, allowedHosts: [], policy: policy)
         let installs = NativeInstallManager(
             destination: scratch.appending(path: "installs"),
             sources: NativeInstallSource.product, installer: UnavailableNativeInstaller(),
-            policy: DownloadManager.Policy(memoryFit: MemoryFit(physicalMemory: physicalMemory)))
+            policy: policy)
         let container = try AppModelContainer.inMemory()
 
         let calendar = InMemoryCalendarService(
@@ -279,7 +305,8 @@ extension AppServices {
                                    noteAttachments: .temporary(),
                                    find: FindService.preview(settings: findSettings))
         if let notes = fixture.notes { try seed(notes, into: services.notes, now: now) }
-        return UIHarnessRuntime(services: services, web: UIHarnessWebAnswers(settings: settings, web: fixture.web))
+        return UIHarnessRuntime(services: services, web: UIHarnessWebAnswers(settings: settings, web: fixture.web),
+                                memoryFit: policy.memoryFit)
     }
 
     /// Writes the fixture's notes and recordings into the (in-memory) store.

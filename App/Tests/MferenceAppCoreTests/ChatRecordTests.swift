@@ -171,7 +171,7 @@ import Testing
     @Test func migrationCleansLegacyNotesEventsAndSummariesInUnopenedChats() throws {
         let container = try AppModelContainer.inMemory()
         let store = ConversationStore(container: container)
-        let conversation = try store.createConversation(model: .quick)
+        let conversation = try store.createConversation(model: .gemma4_12b)
         try store.append(to: conversation, role: .user, content: "The user wrote ORIGINAL-911")
         let old = """
         {"events":[{"sections":{"_0":[{"kind":"memory","text":"ORIGINAL-911"}]}},
@@ -204,8 +204,8 @@ import Testing
             let container = try AppModelContainer.inMemory()
             let memory = MemoryStore(container: container)
             let store = ConversationStore(container: container)
-            let source = try store.createConversation(model: .quick)
-            let other = try store.createConversation(model: .quick)
+            let source = try store.createConversation(model: .gemma4_12b)
+            let other = try store.createConversation(model: .gemma4_12b)
             try memory.learn("Known via source", from: .chat(id: source.id))
             var record = ChatRecord()
             record.prepare(base: "Base", tools: nil, memory: ChatMemoryPrompt.text(facts: store.rememberedFacts()),
@@ -222,7 +222,7 @@ import Testing
 
     @Test func deletingMemoryStopsAnInFlightSummary() async throws {
         let service = ScriptedEngineService(
-            options: [ModelOption(model: .quick, availability: .ready, contextLength: 0)],
+            options: [ModelOption(model: .gemma4_12b, availability: .ready, contextLength: 0)],
             fallback: .init(content: String(repeating: "e", count: 2_000)),
             chooser: { turns, _ in
                 ChatBudgetTests.isSummaryRequest(turns)
@@ -346,11 +346,11 @@ import Testing
 
     @Test func earlierFilesStayAsSentUntilTheChatIsSummarized() async throws {
         let folder = try FindTempFolder()
-        let budget = ChatAttachment.characterBudget(for: .quick)
+        let budget = ChatAttachment.characterBudget(for: .gemma4_12b)
         let service = ScriptedEngineService(fallback: .init(content: "Read."), chooser: ChatBudgetTests.summarizer)
         let (chat, _) = try ChatAttachmentFlowTests.viewModel(service)
         // Two such files fit as sent; with the third the request reaches
-        // the summary trigger (about 92,000 characters on Quick).
+        // the summary trigger (about 92,000 characters on Gemma).
         for name in ["a.txt", "b.txt", "c.txt"] {
             let file = try folder.write(name, String(repeating: "x", count: budget))
             chat.draft = "Read \(name)"

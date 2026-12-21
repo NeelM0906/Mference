@@ -86,7 +86,7 @@ struct ChatDetail: View {
         VStack(spacing: 0) {
             if home {
                 HStack(alignment: .top) {
-                    ChatGreetingView(model: model)
+                    ChatGreetingView(model: model, openModelLibrary: actions.openModelLibrary)
                     Spacer()
                     privateToggle
                         .padding(MFSpacing.xs)
@@ -105,7 +105,7 @@ struct ChatDetail: View {
             }
             VStack(alignment: .leading, spacing: MFSpacing.m) {
                 if model.historyTrimmed { LongChatNotice(model: model) }
-                if let note = model.modelNote {
+                if let note = model.modelNote, !model.needsFirstModel {
                     ModelNoteNotice(note: note, openModelLibrary: actions.openModelLibrary)
                 }
                 if let load = model.visibleLoad { ModelLoadCard(model: model, load: load) }

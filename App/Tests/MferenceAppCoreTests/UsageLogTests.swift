@@ -38,8 +38,8 @@ import Testing
 
     @Test func totalsAddUpProcessedIsReusedPlusFreshPlusWritten() throws {
         let log = UsageLog(url: Self.temporaryURL())
-        log.append(Self.record(.quick, at: Self.daysAgo(1)))
-        log.append(Self.record(.qwen4, at: Self.daysAgo(2), prompt: 5_000, cached: 4_000, completion: 900, reasoning: 300))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(1)))
+        log.append(Self.record(.swiftQwen4, at: Self.daysAgo(2), prompt: 5_000, cached: 4_000, completion: 900, reasoning: 300))
         let report = log.report(.days30, now: Self.now, calendar: Self.calendar)
         #expect(report.totals.reused == 4_600)
         #expect(report.totals.readFresh == 1_400)
@@ -56,7 +56,7 @@ import Testing
     @Test func eachRangeCountsOnlyItsRows() throws {
         let log = UsageLog(url: Self.temporaryURL())
         let ages: [Double] = [0.1, 3, 20, 60, 200]
-        for age in ages { log.append(Self.record(.quick, at: Self.daysAgo(age))) }
+        for age in ages { log.append(Self.record(.gemma4_12b, at: Self.daysAgo(age))) }
         let counts = UsageRange.allCases.map { log.report($0, now: Self.now, calendar: Self.calendar).answers }
         #expect(UsageRange.allCases == [.hours24, .days7, .days30, .days90, .all])
         #expect(counts == [1, 2, 3, 4, 5])
@@ -65,11 +65,11 @@ import Testing
     @Test func modelsAreRankedByTokensWithTheirShareAndAnswers() throws {
         let log = UsageLog(url: Self.temporaryURL())
         let chat = UUID()
-        for _ in 0..<3 { log.append(Self.record(.quick, at: Self.daysAgo(1), chat: chat)) }
-        log.append(Self.record(.qwen4, at: Self.daysAgo(1), prompt: 10_000, cached: 7_000, completion: 1_000,
+        for _ in 0..<3 { log.append(Self.record(.gemma4_12b, at: Self.daysAgo(1), chat: chat)) }
+        log.append(Self.record(.swiftQwen4, at: Self.daysAgo(1), prompt: 10_000, cached: 7_000, completion: 1_000,
                                reasoning: 0, decode: 20))
         let report = log.report(.days7, now: Self.now, calendar: Self.calendar)
-        #expect(report.models.map(\.model) == [.qwen4, .quick])
+        #expect(report.models.map(\.model) == [.swiftQwen4, .gemma4_12b])
         let qwen = try #require(report.models.first)
         #expect(qwen.processed == 11_000)
         #expect(qwen.answers == 1)
@@ -77,25 +77,25 @@ import Testing
         #expect(qwen.reusedShare == 0.7)
         #expect(qwen.written == 1_000)
         #expect(qwen.writingSpeed == 50)
-        let quick = report.models[1]
-        #expect(quick.processed == 3 * 1_200)
-        #expect(quick.answers == 3)
-        #expect(quick.writingSpeed == 50)
+        let gemma = report.models[1]
+        #expect(gemma.processed == 3 * 1_200)
+        #expect(gemma.answers == 3)
+        #expect(gemma.writingSpeed == 50)
         #expect(abs(report.models.map(\.share).reduce(0, +) - 1) < 1e-9)
         #expect(report.chats == 2)
     }
 
     @Test func daysStackEveryModelAndFillTheRange() throws {
         let log = UsageLog(url: Self.temporaryURL())
-        log.append(Self.record(.quick, at: Self.daysAgo(0, hours: 1)))
-        log.append(Self.record(.qwen4, at: Self.daysAgo(0, hours: 2)))
-        log.append(Self.record(.quick, at: Self.daysAgo(2)))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(0, hours: 1)))
+        log.append(Self.record(.swiftQwen4, at: Self.daysAgo(0, hours: 2)))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(2)))
         let report = log.report(.days7, now: Self.now, calendar: Self.calendar)
         #expect(report.days.count == 7)
         let today = try #require(report.days.last)
         #expect(today.start == Self.calendar.startOfDay(for: Self.now))
-        #expect(today.byModel[.quick] == 1_200)
-        #expect(today.byModel[.qwen4] == 1_200)
+        #expect(today.byModel[.gemma4_12b] == 1_200)
+        #expect(today.byModel[.swiftQwen4] == 1_200)
         #expect(today.processed == 2_400)
         #expect(report.days[report.days.count - 3].processed == 1_200)
         #expect(report.days.filter { $0.processed == 0 }.count == 5)
@@ -107,7 +107,7 @@ import Testing
 
     @Test func twentyFourHoursGoesByTheHour() throws {
         let log = UsageLog(url: Self.temporaryURL())
-        log.append(Self.record(.quick, at: Self.daysAgo(0, hours: 3)))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(0, hours: 3)))
         let report = log.report(.hours24, now: Self.now, calendar: Self.calendar)
         #expect(report.days.count == 24)
         #expect(report.days.map(\.processed).reduce(0, +) == 1_200)
@@ -115,8 +115,8 @@ import Testing
 
     @Test func summariesCountInTotalsButAreNoAnswers() throws {
         let log = UsageLog(url: Self.temporaryURL())
-        log.append(Self.record(.quick, at: Self.daysAgo(1)))
-        log.append(Self.record(.quick, at: Self.daysAgo(1), kind: .summary, prompt: 3_000, cached: 0,
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(1)))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(1), kind: .summary, prompt: 3_000, cached: 0,
                                completion: 400, reasoning: 0))
         let report = log.report(.days7, now: Self.now, calendar: Self.calendar)
         #expect(report.answers == 1)
@@ -129,7 +129,7 @@ import Testing
     @Test func applesAnswersCountWithoutTokens() throws {
         let log = UsageLog(url: Self.temporaryURL())
         log.append(UsageRecord(date: Self.daysAgo(1), model: .apple, chat: UUID(), kind: .answer))
-        log.append(Self.record(.quick, at: Self.daysAgo(1)))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(1)))
         let report = log.report(.days7, now: Self.now, calendar: Self.calendar)
         #expect(report.answers == 2)
         #expect(report.totals.processed == 1_200)
@@ -147,7 +147,7 @@ import Testing
         let row = UsageRecord(answer: stats, model: .apple, chat: UUID(), kind: .answer, at: Self.now)
         #expect(row?.promptTokens == nil)
         #expect(row?.completionTokens == nil)
-        let none = UsageRecord(answer: AnswerStats(), model: .quick, chat: UUID(), kind: .answer, at: Self.now)
+        let none = UsageRecord(answer: AnswerStats(), model: .gemma4_12b, chat: UUID(), kind: .answer, at: Self.now)
         #expect(none == nil, "an answer that made no model request is not counted")
     }
 
@@ -156,8 +156,8 @@ import Testing
     @Test func rowsSurviveARelaunchAndResetClearsThemOnly() throws {
         let url = Self.temporaryURL()
         let first = UsageLog(url: url)
-        first.append(Self.record(.quick, at: Self.daysAgo(1)))
-        first.append(Self.record(.deep, at: Self.daysAgo(2)))
+        first.append(Self.record(.gemma4_12b, at: Self.daysAgo(1)))
+        first.append(Self.record(.minicpm5_15b, at: Self.daysAgo(2)))
         let second = UsageLog(url: url)
         #expect(second.report(.all, now: Self.now, calendar: Self.calendar).answers == 2)
         second.reset()
@@ -165,7 +165,7 @@ import Testing
         #expect(second.isEmpty)
         #expect(UsageLog(url: url).isEmpty)
         // Recording goes on after a reset.
-        second.append(Self.record(.quick, at: Self.daysAgo(0.5)))
+        second.append(Self.record(.gemma4_12b, at: Self.daysAgo(0.5)))
         #expect(UsageLog(url: url).report(.all, now: Self.now, calendar: Self.calendar).answers == 1)
     }
 
@@ -174,9 +174,9 @@ import Testing
         let log = UsageLog(url: url)
         let oldDay = Self.daysAgo(120)
         let chat = UUID()
-        for _ in 0..<5 { log.append(Self.record(.quick, at: oldDay, chat: chat)) }
-        log.append(Self.record(.quick, at: oldDay, kind: .summary, prompt: 100, cached: 0, completion: 10, reasoning: 0))
-        log.append(Self.record(.quick, at: Self.daysAgo(3)))
+        for _ in 0..<5 { log.append(Self.record(.gemma4_12b, at: oldDay, chat: chat)) }
+        log.append(Self.record(.gemma4_12b, at: oldDay, kind: .summary, prompt: 100, cached: 0, completion: 10, reasoning: 0))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(3)))
         let before = log.report(.all, now: Self.now, calendar: Self.calendar)
         log.compact(now: Self.now, calendar: Self.calendar)
         let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
@@ -198,7 +198,7 @@ import Testing
         stats.completionTokens = 80
         stats.reasoningTokens = 20
         let chat = UUID()
-        let row = try #require(UsageRecord(answer: stats, model: .quick, chat: chat, kind: .answer, at: Self.now))
+        let row = try #require(UsageRecord(answer: stats, model: .gemma4_12b, chat: chat, kind: .answer, at: Self.now))
         log.append(row)
         let text = try String(contentsOf: url, encoding: .utf8)
         let object = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
@@ -208,7 +208,7 @@ import Testing
         #expect(Set(object.keys).isSubset(of: allowed))
         for value in object.values {
             if let string = value as? String {
-                #expect(string == chat.uuidString || string == "qwen3.5-4b" || string == "answer"
+                #expect(string == chat.uuidString || string == AppModel.gemma4_12b.modelID || string == "answer"
                         || ISO8601DateFormatter().date(from: string) != nil, "only ids and dates: \(string)")
             }
         }
@@ -217,12 +217,12 @@ import Testing
     @Test func aDamagedLineIsSkipped() throws {
         let url = Self.temporaryURL()
         let log = UsageLog(url: url)
-        log.append(Self.record(.quick, at: Self.daysAgo(1)))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(1)))
         let handle = try FileHandle(forWritingTo: url)
         try handle.seekToEnd()
         try handle.write(contentsOf: Data("{\"date\": broken\n".utf8))
         try handle.close()
-        log.append(Self.record(.quick, at: Self.daysAgo(1)))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(1)))
         #expect(UsageLog(url: url).report(.all, now: Self.now, calendar: Self.calendar).answers == 2)
     }
 
@@ -231,12 +231,12 @@ import Testing
     @Test func aRowAfterACutShortWriteKeepsItsOwnLine() throws {
         let url = Self.temporaryURL()
         let log = UsageLog(url: url)
-        log.append(Self.record(.quick, at: Self.daysAgo(1)))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(1)))
         let handle = try FileHandle(forWritingTo: url)
         try handle.seekToEnd()
         try handle.write(contentsOf: Data("{\"date\":\"2026-12-0".utf8))
         try handle.close()
-        log.append(Self.record(.quick, at: Self.daysAgo(1)))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(1)))
         #expect(UsageLog(url: url).report(.all, now: Self.now, calendar: Self.calendar).answers == 2)
     }
 
@@ -245,11 +245,11 @@ import Testing
     @Test func anUnwritableFileIsNeverReplaced() throws {
         let url = Self.temporaryURL()
         let log = UsageLog(url: url)
-        log.append(Self.record(.quick, at: Self.daysAgo(1)))
-        log.append(Self.record(.quick, at: Self.daysAgo(1)))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(1)))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(1)))
         try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path) }
-        log.append(Self.record(.quick, at: Self.daysAgo(1)))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(1)))
         #expect(UsageLog(url: url).report(.all, now: Self.now, calendar: Self.calendar).answers == 2)
     }
 
@@ -258,7 +258,7 @@ import Testing
     @Test func rowsThisBuildCannotReadSurviveFolding() throws {
         let url = Self.temporaryURL()
         let log = UsageLog(url: url)
-        log.append(Self.record(.quick, at: Self.daysAgo(120)))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(120)))
         let foreign = #"{"date":"2026-01-01T00:00:00Z","kind":"answer","model":"retired-model-1","promptTokens":5}"#
         let handle = try FileHandle(forWritingTo: url)
         try handle.seekToEnd()
@@ -273,14 +273,14 @@ import Testing
 
     @Test func csvHasAHeaderAndOneLinePerModelAndDay() throws {
         let log = UsageLog(url: Self.temporaryURL())
-        log.append(Self.record(.quick, at: Self.daysAgo(1)))
-        log.append(Self.record(.quick, at: Self.daysAgo(1)))
-        log.append(Self.record(.qwen4, at: Self.daysAgo(2)))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(1)))
+        log.append(Self.record(.gemma4_12b, at: Self.daysAgo(1)))
+        log.append(Self.record(.swiftQwen4, at: Self.daysAgo(2)))
         let csv = log.csv(.days7, now: Self.now, calendar: Self.calendar)
         let lines = csv.split(separator: "\n")
         #expect(lines.first == "day,model,answers,read,reused,read_fresh,answer,thinking,written,processed")
         #expect(lines.count == 3)
-        #expect(lines.contains("2026-12-09,qwen3.5-4b,2,2000,1200,800,300,100,400,2400"))
+        #expect(lines.contains("2026-12-09,\(AppModel.gemma4_12b.modelID),2,2000,1200,800,300,100,400,2400"))
     }
 
     // MARK: Formatting

@@ -52,24 +52,12 @@ public actor EngineService: EngineServicing {
     /// The production service: default discovery roots, native and llama.cpp
     /// backends, idle unload driven by `idleUnload`.
     public static func live(idleUnload: IdleUnloadControl = IdleUnloadControl()) -> EngineService {
-        EngineService(
-            discover: {
-                let found = EngineCatalogDiscovery.discoverDefault(scope: .product)
-                var skipped = found.skipped
-                let models = found.models.filter { descriptor in
-                    guard let model = AppModel(modelID: descriptor.id),
-                          let source = DownloadSource.product[model],
-                          let reason = DownloadManager.discoveryProblem(source, at: descriptor.location)
-                    else { return true }
-                    skipped.append(EngineCatalogSkip(location: descriptor.location, reason: reason,
-                                                     modelID: descriptor.id))
-                    return false
-                }
-                return EngineCatalog(models: models, skipped: skipped)
-            },
+        let catalog = AppCatalog()
+        return EngineService(
+            discover: { catalog.discover() },
             makeHost: { catalog, observer in
                 EngineHost(catalog: catalog,
-                           backends: [NativeBackend(), LlamaBackend()],
+                           backends: [LlamaBackend()],
                            loadOptions: .standardApp,
                            idleUnloadAfter: defaultIdleUnload,
                            maxQueuedRequests: 8,
@@ -111,6 +99,9 @@ public actor EngineService: EngineServicing {
     /// Settings > Models (`DownloadManager`, `NativeInstallManager`), so the
     /// row says where.
     static func notInstalledReason(_ model: AppModel) -> String {
+        if DownloadSource.product[model]?.isIncluded == true {
+            return "Import the R4 file in Settings › Models, or quit Mference and open “Install Mference” from the disk image."
+        }
         if DownloadSource.product[model] != nil { return "Not installed. Download it in Settings > Models." }
         if NativeInstallSource.product[model] != nil { return "Not installed. Install it in Settings > Models." }
         return "Not installed on this Mac."
@@ -121,6 +112,12 @@ public actor EngineService: EngineServicing {
     /// downloads from Settings > Models, which fetches only the parts not
     /// already in place. Any other reason passes through unchanged.
     static func unavailableReason(_ engineReason: String, for model: AppModel) -> String {
+        if model == .gemma4_12b {
+            return UnusableInstall.prefix + "Gemma’s files are unavailable or failed verification. Keep the files on this Mac or open “Install Mference” again."
+        }
+        if model.isCurrent, engineReason.hasPrefix("unreadable GGUF") {
+            return UnusableInstall.prefix + "Keep the model files on this Mac and check them in Settings > Models."
+        }
         guard engineReason.hasPrefix("incomplete split GGUF") else { return engineReason }
         let files = (DownloadSource.product[model]?.parts.count ?? 0) + 1
         return "One of its \(files == 2 ? "two " : "")files is missing. Download it in Settings > Models."
@@ -156,35 +153,23 @@ public actor EngineService: EngineServicing {
         broadcaster.publish()
     }
 
-    /// The folders discovery reads native installs from (an unusable
-    /// install's reason says "move it back" only into one of them).
-    static let scannedRoots = EngineCatalogDiscovery.defaultRoots()
-
     static func options(catalog: EngineCatalog, status: EngineHostStatus,
-                        physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory,
-                        scannedRoots: [URL] = EngineService.scannedRoots) -> [ModelOption] {
+                        physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> [ModelOption] {
         AppModel.engineModels.map { model in
             guard let descriptor = catalog.descriptor(for: model.modelID) else {
                 // Where Settings > Models does not offer it (below its floor,
                 // or too large for this Mac), the memory reason comes first,
                 // not a pointer to a row that is not there.
-                if let reason = MemoryFit(physicalMemory: physicalMemory).missingModelReason(model)
-                    ?? catalog.unavailableReason(for: model.modelID).map({ unavailableReason($0, for: model) }) {
-                    return ModelOption(model: model, availability: .notInstalled(reason: reason))
+                if let reason = MemoryFit(physicalMemory: physicalMemory).missingModelReason(model) {
+                    return ModelOption(model: model, availability: .notInstalled(reason: reason), isMemoryLimited: true)
                 }
-                // A folder of this model the engine skipped without naming
-                // it (a moved install): its reason, and where it is.
-                for skip in catalog.skipped where skip.modelID == nil {
-                    if let reason = UnusableInstall.reason(for: model, location: skip.location, engineReason: skip.reason,
-                                                           scannedRoots: scannedRoots) {
-                        return ModelOption(model: model, availability: .notInstalled(reason: reason),
-                                           location: skip.location.standardizedFileURL)
-                    }
+                if let reason = catalog.unavailableReason(for: model.modelID) {
+                    return ModelOption(model: model, availability: .notInstalled(reason: unavailableReason(reason, for: model)))
                 }
                 return ModelOption(model: model, availability: .notInstalled(reason: notInstalledReason(model)))
             }
             if let reason = memoryGateReason(model, physicalMemory: physicalMemory) {
-                return ModelOption(model: model, availability: .notInstalled(reason: reason),
+                return ModelOption(model: model, availability: .notInstalled(reason: reason), isMemoryLimited: true,
                                    sizeBytes: descriptor.sizeBytes, location: descriptor.location)
             }
             let availability: ModelAvailability
@@ -365,6 +350,7 @@ public actor EngineService: EngineServicing {
     /// Runs `body` on the host for `model`, reserved for the duration.
     private func withReservedHost<T: Sendable>(_ model: AppModel,
                                                _ body: (EngineHost) async throws -> T) async throws -> T {
+        guard model.isCurrent else { throw EngineServiceError.unknownModel(model.modelID) }
         if let reason = Self.memoryGateReason(model, physicalMemory: physicalMemory) {
             throw EngineServiceError.notInstalled(model: model.name, reason: reason)
         }
@@ -412,7 +398,7 @@ public actor EngineService: EngineServicing {
                     var config = engineModel.traits.generationDefaults
                     if let temperature = options.temperature { config.temperature = temperature }
                     if let seed = options.seed { config.seed = seed }
-                    let effort: QwenReasoningEffort? = switch options.thinking {
+                    let effort: QwenReasoningEffort? = switch options.thinking ?? model.defaultThinking {
                     case .some(true) where engineModel.traits.acceptsReasoningEffort: .xhigh
                     case .some(false) where engineModel.traits.acceptsReasoningEffort: .off
                     default: nil
@@ -425,7 +411,7 @@ public actor EngineService: EngineServicing {
                                                 preserveThinking: engineModel.traits.acceptsReasoningEffort,
                                                 media: engineModel.traits.supportsVision
                                                     ? Self.media(turns) : [:])
-                    if request.media.isEmpty, model == .qwen4 {
+                    if request.media.isEmpty, model == .swiftQwen4 || model == .qwen4 {
                         request.qwenPagingScope = options.qwenPagingScope
                     }
                     if request.media.isEmpty, engineModel.traits.reusesPromptPrefixes,

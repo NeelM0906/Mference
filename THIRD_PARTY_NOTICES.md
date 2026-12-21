@@ -66,10 +66,35 @@ under the MIT license; its copyright notice is preserved in
 
 ## Model weights
 
-Model weights are not included in this repository. The installer downloads a
-pinned revision of a supported checkpoint and repacks it locally. Most are
-pre-quantized community conversions; MiniCPM5-2B is read from its vendor's own
-BF16 repository and quantized in flight.
+The source repository excludes model weights. The offline Mac installer supplies
+Mference's modified [Gemma 4 12B IT](https://huggingface.co/google/gemma-4-12B-it)
+and its image encoder. Google DeepMind released the base checkpoint under the
+[Apache License 2.0](LICENSE-APACHE). Mference contributors applied reinforcement
+learning and supervised replay to obtain revision R4. See the accompanying
+`Gemma.txt` for the modification notice.
+
+- `gemma4-12b-mference-v2-r4-Q4_K_M.gguf` (7,381,377,792 bytes)
+  has SHA-256 `353689371aa274a6f697d68e81894b2909449139fdc817c9c96b9fd15cd91fa5`.
+- `gemma4-12b-mference-v2-r4-mmproj-F16.gguf` (122,031,040 bytes)
+  has SHA-256 `c98c069a7979eebb2b76429876b0d907d0f4153a0ac73458dc6f12e1c79f45d6`.
+
+The two optional text models download only on request. The MiniCPM5 15B
+Q4_K_M source is recorded below. [Swift-Qwen4 35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF)
+uses both files from the IQ2_S directory at revision
+`660ec6cb76afef682697c24d03c331ee2d9c0d05`. Its model card lists the Apache
+License 2.0.
+
+- `Swift-Qwen4-35B-A3B-IQ2_S-00001-of-00002.gguf` (14,020,075,488 bytes)
+  has SHA-256 `db810cf9580d04ed27683fe675c56eb771a469e1ece200b28391f2bb2a06aee0`.
+- `Swift-Qwen4-35B-A3B-IQ2_S-00002-of-00002.gguf` (11,520,258,240 bytes)
+  has SHA-256 `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4`.
+
+### Developer checkpoints and fixtures
+
+The remaining entries also cover historical checkpoints, command-line
+tools and test fixtures. The Mac app offers only the three models above.
+The separate command-line installer downloads and repacks native
+checkpoints locally.
 
 Qwen 3.6: revision `38740b847e4cb78f352aba30aa41c76e08e6eb46` of
 [`mlx-community/Qwen3.6-35B-A3B-4bit`](https://huggingface.co/mlx-community/Qwen3.6-35B-A3B-4bit),
@@ -129,10 +154,8 @@ OpenBMB publishes it under the same
 is the vendor's template from that revision, unchanged; no reference code was
 imported.
 
-GGUF models run through the `LlamaCpp` target are not installed by
-`MferenceRepack`; they are single files read in place. Four are product
-models, checked against the Hugging Face LFS object ids (SHA-256) on
-2026-11-18 (Bonsai on 2026-11-25, MiniCPM5 15B on 2026-12-04):
+The following GGUF objects are read directly by `LlamaCpp`. Their entries
+record the original Hugging Face LFS digests, including older app pins.
 
 - Quick: `Qwen3.5-4B-UD-Q4_K_XL.gguf` from revision
   `e87f176479d0855a907a41277aca2f8ee7a09523` of
@@ -169,9 +192,8 @@ models, checked against the Hugging Face LFS object ids (SHA-256) on
   `7fb38b9e63b56bf2bf9558a961bccca65fc2d2b6` of `openbmb/MiniCPM5-15B-A2.5B`,
   unchanged.
 
-Each has an optional vision projector, downloaded only when the person adds
-image understanding, read by llama.cpp's `mtmd` from the same revision of the
-same repository and checked the same way on 2026-11-24:
+These legacy vision projectors were checked on 2026-11-24. They are
+separate from the Gemma encoder shipped in the Mac installer.
 
 - Quick's: `mmproj-F16.gguf`, 672,423,616 bytes, SHA-256
   `cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864`

@@ -1,6 +1,11 @@
 import Foundation
 import Observation
 
+extension CalendarEvent {
+    /// Chat and the calendar's conflict check use the same availability.
+    var blocksTime: Bool { !isFree && (!isAllDay || isUserCalendar) }
+}
+
 /// The Calendar screen's state: the day, week, month or year shown, its
 /// events, proposals waiting for one click, and the dated to-do list kept in
 /// step with Apple Reminders.
@@ -379,7 +384,7 @@ public final class CalendarWeekModel {
         do {
             let fresh = try await events(in: DateInterval(start: start, end: end))
             if let conflict = fresh.first(where: {
-                !$0.isFree && (!$0.isAllDay || $0.isUserCalendar) && $0.start < end && $0.end > start
+                $0.blocksTime && $0.start < end && $0.end > start
             }) {
                 errorMessage = "This overlaps “\(conflict.title)”. Choose another time."
                 return nil
@@ -551,18 +556,24 @@ public final class CalendarWeekModel {
         if dueChosen || parsed.due == nil { parsed.due = due.map(calendar.startOfDay) }
         guard !parsed.title.isEmpty else { return nil }
         let todo = TodoItem(title: parsed.title, due: parsed.due, createdAt: now())
-        addTodo(todo)
-        return todo
+        return storeTodo(todo) ? todo : nil
     }
 
     public func addTodo(_ todo: TodoItem) {
+        _ = storeTodo(todo)
+    }
+
+    /// The local write is authoritative. Sync runs separately and cannot
+    /// be inferred from the person's preference or from a successful save.
+    func storeTodo(_ todo: TodoItem) -> Bool {
         let key = todo.source.reference.map { "todo-\(todo.source.kind.rawValue):\($0)" }
-        guard key.map({ !store.snapshot.handledSources.contains($0) }) ?? true else { return }
-        persist {
+        guard key.map({ !store.snapshot.handledSources.contains($0) }) ?? true else { return false }
+        let saved = persist {
             $0.todos.append(todo)
             if let key { $0.handledSources.insert(key) }
         }
-        changedLocally()
+        if saved { changedLocally() }
+        return saved
     }
 
     public func setDone(_ done: Bool, for id: UUID) {
@@ -772,15 +783,18 @@ public final class CalendarWeekModel {
 
     public func clearError() { errorMessage = nil }
 
-    private func persist(_ change: (inout PlannerStore.Contents) -> Void) {
+    @discardableResult
+    private func persist(_ change: (inout PlannerStore.Contents) -> Void) -> Bool {
         do {
             try store.update(change)
         } catch {
             errorMessage = "Mference could not save your to-dos: \(error.localizedDescription)"
+            return false
         }
         let contents = store.snapshot
         todos = contents.todos
         proposals = contents.proposals
         lastReminderSync = contents.lastReminderSync
+        return true
     }
 }

@@ -228,7 +228,7 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(service.requests[4].turns.last?.content?.contains(ChatViewModel.shortAnswerNote) == false)
     }
 
-    /// Many rounds of long results: every request fits Quick's context
+    /// Many rounds of long results: every request fits Gemma's context
     /// (32,768 tokens at about 3.5 characters a token, with room for a
     /// 4,096-token answer). Each result is sent as its head and tail, and
     /// near the context's end the older rounds are summarized; the newest
@@ -241,7 +241,7 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
             chooser: ChatBudgetTests.summarizer)
         // Each result is longer than a quarter of the prompt (about 25,000 characters).
         let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox(size: 28_000))
-        try #require(chat.model == .quick)
+        try #require(chat.model == .gemma4_12b)
         Self.start(chat, "Read them all")
         await chat.waitUntilIdle()
 
@@ -379,7 +379,7 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
                      ChatTurn(role: .assistant, content: String(repeating: "a", count: 8_500)),
                      ChatTurn(role: .user, content: "And today?"),
                      Self.caller("a"), Self.result("a", String(repeating: "r", count: 10_000))]
-        let budget = ToolResultBudget.characters(for: .minicpm5, listed: 0, maximumCompletionTokens: 4_096)
+        let budget = ToolResultBudget.characters(for: .minicpm5_15b, listed: 16_384, maximumCompletionTokens: 4_096)
         #expect(ToolResultBudget.fit(turns, characters: budget).last?.content == turns.last?.content)
     }
 

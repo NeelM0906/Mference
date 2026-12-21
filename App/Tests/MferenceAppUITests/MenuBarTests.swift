@@ -85,32 +85,32 @@ import Testing
     }
 
     @Test func downloadsListRunningPausedAndFailed() {
-        let entries = FixtureModelLibrary(quick: .paused(TransferProgress(completedBytes: 1_000_000_000,
-                                                                          totalBytes: 2_900_000_000)),
-                                          deep: .downloading(TransferProgress(completedBytes: 4_970_000_000,
-                                                                              totalBytes: 12_120_000_000))).entries
+        let paused = TransferProgress(completedBytes: 1_000_000_000, totalBytes: FixtureModelLibrary.miniBytes)
+        let running = TransferProgress(completedBytes: FixtureModelLibrary.swiftBytes / 2, totalBytes: FixtureModelLibrary.swiftBytes)
+        let entries = FixtureModelLibrary(mini: .paused(paused), swift: .downloading(running)).entries
         let summary = Self.summary(.empty, entries: entries)
-        #expect(summary.downloads == ["Quick 4B paused · 1.0 of 2.9 GB", "Deep 27B · 41% · 5.0 of 12.1 GB"])
-        let failed = FixtureModelLibrary(quick: .downloadFailed("The network went away."), deep: .ready).entries
-        #expect(Self.summary(.empty, entries: failed).downloads == ["Quick 4B didn't download: The network went away."])
+        #expect(summary.downloads == ["MiniCPM5 15B paused · \(MenuBarSummary.transfer(paused))",
+                                      "Swift-Qwen4 35B · 50% · \(MenuBarSummary.transfer(running))"])
+        let failed = FixtureModelLibrary(mini: .downloadFailed("The network went away."), swift: .ready).entries
+        #expect(Self.summary(.empty, entries: failed).downloads == ["MiniCPM5 15B didn't download: The network went away."])
     }
 
     /// The model follows the engine's status and asks the engine to unload;
     /// it never loads anything on its own.
     @Test func modelFollowsTheEngineAndUnloads() async throws {
-        let engine = ScriptedEngineService(status: EngineServiceStatus(phase: .ready, residentModel: .quick))
+        let engine = ScriptedEngineService(status: EngineServiceStatus(phase: .ready, residentModel: .gemma4_12b))
         let model = MenuBarModel(engine: engine, physicalMemory: Self.memory32)
         let task = Task { await model.run() }
         defer { task.cancel() }
         try await waitUntil { model.options.count == AppModel.engineModels.count }
-        #expect(model.summary(entries: [], idleUnloadMinutes: 10).headline == "Quick 4B · Loaded")
+        #expect(model.summary(entries: [], idleUnloadMinutes: 10).headline == "Gemma 4 12B · Loaded")
         #expect(engine.requests.isEmpty)
 
-        engine.setStatus(EngineServiceStatus(phase: .loading, targetModel: .deep))
+        engine.setStatus(EngineServiceStatus(phase: .loading, targetModel: .minicpm5_15b))
         try await waitUntil { model.status.phase == .loading }
-        #expect(model.options.first { $0.model == .deep }?.availability == .loading)
+        #expect(model.options.first { $0.model == .minicpm5_15b }?.availability == .loading)
 
-        engine.setStatus(EngineServiceStatus(phase: .ready, residentModel: .deep))
+        engine.setStatus(EngineServiceStatus(phase: .ready, residentModel: .minicpm5_15b))
         model.unload()
         try await waitUntil { model.status.phase == .empty }
         #expect(model.summary(entries: [], idleUnloadMinutes: 10).headline == "No model in memory")

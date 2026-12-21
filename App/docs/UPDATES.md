@@ -2,7 +2,8 @@
 
 How the Mac app updates itself, and how a release feeds it. The release
 script's own header (`App/Scripts/release.sh --help`) is the step-by-step
-reference; this page says how the pieces fit.
+reference. See the [offline installer guide](OFFLINE_INSTALLER.md) for the
+single download that includes Gemma and its image projector.
 
 ## 1. Signing and the bundle
 
@@ -60,7 +61,7 @@ and check Inbox. A normal signed update needs no permission reset.
   | `SUVerifyUpdateBeforeExtraction` | `true` |
 
 - **The person's choices** (`AppSettings`):
-  - First run asks "Check for updates automatically?".
+  - First run offers an optional checkbox for automatic update checks.
   - Settings › Updates has toggles for automatic checks, automatic downloads
     (off by default) and beta versions (Sparkle's `beta` channel). It also
     has Check Now and the time of the last check.

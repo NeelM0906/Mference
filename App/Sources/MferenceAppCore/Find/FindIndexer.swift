@@ -306,9 +306,10 @@ public actor FindIndexer {
                 switch extraction {
                 case .text:
                     try await index.storeText(fileID: file.id, name: file.url.lastPathComponent,
-                                              chunks: extraction.chunks, contentHash: extraction.contentHash)
+                                              chunks: extraction.chunks, contentHash: extraction.contentHash,
+                                              ifCurrent: file)
                 case .skipped(let reason):
-                    try await index.markSkipped(fileID: file.id, reason: reason)
+                    try await index.markSkipped(fileID: file.id, reason: reason, ifCurrent: file)
                 }
                 noteProgress()
                 if !Task.isCancelled, let file = next.next() {

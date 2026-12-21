@@ -10,6 +10,7 @@ import Testing
 /// mail is only ever a draft. No real Calendar, Reminders, Notes or Mail.
 @MainActor
 @Suite struct ChatChangeToolsTests {
+    static let requestAll = "Create an event, add a reminder, create a note and draft an email for Thursday."
     static let names = ["create_event", "add_reminder", "create_note", "draft_mail"]
 
     nonisolated static func calls() -> [ToolCall] {
@@ -73,7 +74,7 @@ import Testing
         let services = AppServices.preview()
         let apple = try #require(services.apple)
         let (chat, service) = Self.chat(services, mode: .askFirst)
-        chat.draft = "Plan Thursday"
+        chat.draft = Self.requestAll
         chat.send()
         var asked: [String] = []
         for _ in Self.names {
@@ -98,14 +99,18 @@ import Testing
         #expect(try services.notes.notes(in: .all).map(\.title) == ["Groceries"])
         #expect(apple.mail.composer.isOpen && apple.mail.composer.subject == "Friday")
         #expect(apple.mail.composer.sendState == .idle, "a draft, never sent")
-        #expect(chat.messages.last?.content == "Done.")
+        let receipt = try #require(chat.messages.last?.content)
+        #expect(receipt.contains("added the event to Calendar"))
+        #expect(receipt.contains("Buy stamps"))
+        #expect(receipt.contains("Groceries"))
+        #expect(receipt.contains("I didn’t send it"))
     }
 
     @Test func readOnlyRunsNone() async throws {
         let services = AppServices.preview()
         let apple = try #require(services.apple)
         let (chat, service) = Self.chat(services, mode: .readOnly)
-        chat.draft = "Plan Thursday"
+        chat.draft = Self.requestAll
         chat.send()
         await chat.waitUntilIdle()
 
@@ -125,7 +130,7 @@ import Testing
         let services = AppServices.preview()
         let apple = try #require(services.apple)
         let (chat, service) = Self.chat(services, mode: .allowChanges)
-        chat.draft = "Plan Thursday"
+        chat.draft = Self.requestAll
         chat.send()
         try await ChatPipelineTests.waitUntil {
             !chat.isGenerating || chat.toolApprovals.current(for: chat.selectedID) != nil
@@ -209,7 +214,7 @@ import Testing
         calls[0] = toolCall("create_event", ["title": "Dentist", "start": "2026-12-10T15:00",
                                              "end": "2026-12-10T14:00"], id: "c1")
         let (chat, _) = Self.chat(services, mode: .askFirst, calls: calls)
-        chat.draft = "Plan Thursday"
+        chat.draft = Self.requestAll
         chat.send()
         while chat.isGenerating {
             try await ChatPipelineTests.waitUntil {
@@ -234,7 +239,7 @@ import Testing
     @Test func stoppedCallsAreNotRunUntilTheyFinishLater() async throws {
         let services = AppServices.preview()
         let (chat, _) = Self.chat(services, mode: .askFirst)
-        chat.draft = "Plan Thursday"
+        chat.draft = Self.requestAll
         chat.send()
         try await ChatPipelineTests.waitUntil { chat.toolApprovals.current(for: chat.selectedID) != nil }
         chat.stop()

@@ -136,7 +136,7 @@ struct Composer: View {
             systemImage: blocked == nil || model.webBlockedByModel ? "globe" : "wifi.slash",
             isOn: model.webEnabled, blockedReason: blocked, accessibilityLabel: "Web search",
             accessibilityHint: blocked == nil ? "Searches go through SearXNG on this Mac; pages are fetched from this Mac"
-                : model.webBlockedByModel ? "Apple’s model answers without the web. Choose Quick or Deep to search"
+                : model.webBlockedByModel ? "Apple’s model answers without the web. Choose a Mference model to search"
                 : "Turn off offline mode in Settings to search the web",
             toggle: { model.setWebEnabled(!model.webEnabled) })
     }

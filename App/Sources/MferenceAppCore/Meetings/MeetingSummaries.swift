@@ -24,7 +24,7 @@ public final class MeetingSummaries {
         case queued
         /// A chat answer is being written; the summary starts after it.
         case waitingForChat
-        /// Quick is writing it; the step shows on long meetings.
+        /// Mference is writing it; the step shows on long meetings.
         case writing(MeetingSummarizer.Step?)
         case written
         /// "Couldn't write a summary", with Retry.
@@ -32,7 +32,7 @@ public final class MeetingSummaries {
     }
 
     /// The label next to the Summary heading.
-    public static let writtenLabel = "Written by Quick on this Mac"
+    public static let writtenLabel = "Written by Mference on this Mac"
     public static let waitingLabel = "Waiting for chat to finish"
 
     /// The note whose Redo asks for a confirm now (the UI shows the dialog).
@@ -246,7 +246,7 @@ public final class MeetingSummaries {
             statuses[noteID] = nil
             return
         }
-        // A body this build may not write: don't run Quick for nothing.
+        // A body this build may not write: don't run Mference for nothing.
         guard writer.canWrite(noteID) else {
             first.summaryState = .failed
             try? context.save()
@@ -263,7 +263,7 @@ public final class MeetingSummaries {
             return
         }
         statuses[noteID] = .writing(nil)
-        // Stored as writing until it ends: if the app dies while Quick runs,
+        // Stored as writing until it ends: if the app dies while Mference runs,
         // the next launch shows Retry instead of trying again by itself
         // every launch (`resumePending()` only resumes pending).
         record.summaryState = .writing
@@ -335,7 +335,7 @@ public final class MeetingSummaries {
         }
     }
 
-    /// Apple's model writes the title from the summary (Quick when it is off
+    /// Apple's model writes the title from the summary (Mference when it is off
     /// or unavailable, inside `AppleModelService`); the time-stamped default
     /// stays if both fail, or if the person already named the note.
     private func nameNote(_ noteID: UUID, from sections: MeetingSections) async {

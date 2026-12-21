@@ -3,18 +3,18 @@ import Foundation
 import Testing
 
 @Suite struct DocumentCacheTests {
-    @Test func privateChatsAndMissingConsentHaveNoDiskPath() {
+    @Test(arguments: AppModel.engineModels)
+    func privateChatsAndMissingConsentHaveNoDiskPath(_ model: AppModel) {
         #expect(DocumentCache.ticket(for: UUID(), isPrivate: true) == nil)
-        #expect(DocumentCache.checkpoint(ticket: nil, model: .quick, inputCharacters: 100_000) == nil)
+        #expect(DocumentCache.checkpoint(ticket: nil, model: model, inputCharacters: 100_000) == nil)
         let ticket = DocumentCache.Ticket(id: UUID(), epoch: UUID())
-        #expect(DocumentCache.checkpoint(ticket: ticket, model: .quick, inputCharacters: 100_000) == nil)
-        #expect(DocumentCache.checkpoint(ticket: ticket, model: .qwen4, inputCharacters: 100_000) == nil)
+        #expect(DocumentCache.checkpoint(ticket: ticket, model: model, inputCharacters: 100_000) == nil)
     }
 }
 
 @MainActor
 @Suite struct LongContextTests {
-    @Test(arguments: [AppModel.quick, .qwen4, .minicpm5_15b, .deep, .bonsai27b, .maple, .minicpm5, .minicpm5_1b, .inkling2Mini])
+    @Test(arguments: AppModel.engineModels)
     func longFileRemainsInTheSamePrefix(_ model: AppModel) throws {
         let file = StoredMessage(index: 0, role: .user, content: "Read this.")
         let text = String(repeating: "development ", count: 14_000) + "orchid"
@@ -37,11 +37,11 @@ import Testing
         file.attachments = [.init(filename: "picture.jpg", kind: .image, byteCount: 1, text: "", imageData: Data([0])),
                             .init(filename: "text.txt", kind: .document, byteCount: 50_000,
                                   text: String(repeating: "a", count: 50_000) + "orchid")]
-        let budget = ContextBudget(model: .quick, listed: 262_144, textContextCeiling: 262_144)
-        let request = ChatRequestBuilder.request(messages: [file], record: .init(), model: .quick,
+        let budget = ContextBudget(model: .gemma4_12b, listed: 262_144, textContextCeiling: 262_144)
+        let request = ChatRequestBuilder.request(messages: [file], record: .init(), model: .gemma4_12b,
                                                   seesImages: true, budget: budget, characters: budget.characters)
         #expect(request.turns.last?.content?.contains("orchid") == false)
-        #expect(ChatAttachment.documentBudget(for: .deep, window: 65_536) == 172_032)
+        #expect(ChatAttachment.documentBudget(for: .minicpm5_15b, window: 65_536) == 172_032)
         #expect(ChatAttachment.documentBudget(for: .apple, window: 262_144) == 6_000)
     }
 }

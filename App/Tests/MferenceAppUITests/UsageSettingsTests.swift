@@ -9,12 +9,12 @@ import Testing
 /// and snapshots of the page with counts and empty.
 @MainActor
 @Suite struct UsageSettingsTests {
-    /// Thirty days of answers on four models, plus Apple's model, a few
+    /// Thirty days of answers on three models, plus historical Apple rows, a few
     /// "Summarize now" runs and one private chat: numbers only.
     static func fixture(now: Date = .now, calendar: Calendar = .current) -> [UsageRecord] {
         var generator = SeededGenerator(seed: 7)
         let models: [(AppModel, Int, Int, Double)] = [
-            (.quick, 7, 26_000, 48), (.qwen4, 3, 31_000, 31), (.minicpm5_15b, 1, 36_000, 39), (.deep, 1, 46_000, 12),
+            (.gemma4_12b, 7, 26_000, 48), (.swiftQwen4, 3, 31_000, 31), (.minicpm5_15b, 1, 36_000, 39),
         ]
         let chats = (0..<52).map { _ in UUID() }
         var rows: [UsageRecord] = []
@@ -35,7 +35,7 @@ import Testing
             }
             if day % 9 == 0 {
                 rows.append(UsageRecord(date: date, model: .apple, chat: chats[day], kind: .answer))
-                rows.append(UsageRecord(date: date, model: .quick, chat: chats[day], kind: .summary,
+                rows.append(UsageRecord(date: date, model: .gemma4_12b, chat: chats[day], kind: .summary,
                                         promptTokens: 9_000, cachedPromptTokens: 0, completionTokens: 700,
                                         reasoningTokens: 0, decodeSeconds: 14, prefillSeconds: 3))
             }
@@ -63,10 +63,10 @@ import Testing
         report.answers = 1
         report.chats = 1
         #expect(UsageSettingsSection.caption(report) == "tokens in the last 30 days · 1 answer in 1 chat")
-        var quick = ModelUsage(model: .quick, answers: 212)
-        quick.share = 0.573
-        quick.reportsTokens = true
-        #expect(UsageSettingsSection.modelLine(quick) == "57% of tokens · 212 answers")
+        var gemma = ModelUsage(model: .gemma4_12b, answers: 212)
+        gemma.share = 0.573
+        gemma.reportsTokens = true
+        #expect(UsageSettingsSection.modelLine(gemma) == "57% of tokens · 212 answers")
         let apple = ModelUsage(model: .apple, answers: 1)
         #expect(UsageSettingsSection.modelLine(apple) == "No token counts · 1 answer")
     }
@@ -76,7 +76,7 @@ import Testing
         let series = UsageSeries(report)
         let counted = report.models.filter(\.reportsTokens)
         let colors = counted.map { series.color(for: $0.model) }
-        #expect(counted.first?.model == .quick)
+        #expect(counted.first?.model == .gemma4_12b)
         #expect(colors.first == MFColor.accent)
         #expect(Set(colors.map { "\($0)" }).count == counted.count, "no two models share a color")
         #expect(series.color(for: .apple) == UsageSeries.noTokens)

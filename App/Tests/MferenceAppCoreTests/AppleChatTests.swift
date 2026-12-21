@@ -67,7 +67,7 @@ final class HoldingAppleChatModel: AppleChatModeling, Sendable {
 
     @Test func appleIsNeverAnEngineModel() {
         #expect(!AppModel.engineModels.contains(.apple))
-        #expect(AppModel.engineModels.count == AppModel.allCases.count - 1)
+        #expect(AppModel.engineModels == [.gemma4_12b, .minicpm5_15b, .swiftQwen4])
         #expect(AppModel.apple.group == .builtIntoMacOS)
         #expect(AppModel(modelID: "apple-foundation-model") == .apple)
         #expect(!AppModel.apple.supportsThinking)
@@ -112,11 +112,11 @@ final class HoldingAppleChatModel: AppleChatModeling, Sendable {
         #expect(engine.requests.isEmpty)
 
         var engineText = ""
-        for try await update in routing.generate(model: .quick, turns: turns, options: GenerationOptions()) {
+        for try await update in routing.generate(model: .gemma4_12b, turns: turns, options: GenerationOptions()) {
             if case .content(let text) = update { engineText += text }
         }
         #expect(engineText == "From the engine.")
-        #expect(engine.requests.map(\.model) == [.quick])
+        #expect(engine.requests.map(\.model) == [.gemma4_12b])
     }
 
     @Test func appleRefusesWhileSwitchedOff() async throws {
@@ -135,6 +135,27 @@ final class HoldingAppleChatModel: AppleChatModeling, Sendable {
     }
 
     // MARK: The chat
+
+    @Test func missingGemmaNeverSwitchesToAnAppleChatOrSubmitsADraft() async throws {
+        let (engine, _) = EngineServiceTests.service(installed: [])
+        let apple = ScriptedAppleChatModel(info: AppleModelInfo(state: .ready))
+        let routing = AppleChatRouting(engine: engine, apple: apple, isEnabled: { true })
+        let settings = AppSettings(store: InMemorySettingsStore(["useAppleModel": true]))
+        #expect(!settings.useAppleModel)
+        let chat = try NewChatDefaultsTests.chat(routing, settings: settings)
+        chat.start()
+        defer { chat.stopObserving() }
+        chat.draft = "Explain a leap year"
+        await waitUntil { chat.needsFirstModel }
+        #expect(chat.model == .gemma4_12b && !chat.canSend)
+        let folder = try FindTempFolder()
+        chat.attach([try folder.write("plan.txt", "Draft a weekly plan")])
+        await chat.waitForAttachments()
+        chat.send()
+        #expect(!chat.canSend && chat.draft == "Explain a leap year")
+        #expect(chat.pendingAttachments.count == 1 && apple.requests.isEmpty)
+        await routing.shutdown()
+    }
 
     @Test func chatAnswersWithAppleWithoutTheWeb() async throws {
         let (routing, engine, apple, _) = Self.routing(answer: .success(Self.summary("Sure thing.")))
@@ -170,8 +191,8 @@ final class HoldingAppleChatModel: AppleChatModeling, Sendable {
         chat.send()
         await chat.waitUntilIdle()
         #expect(chat.historyTrimmed)
-        #expect(chat.longChatModel == .deep)
-        chat.selectModel(.deep)
+        #expect(chat.longChatModel == .gemma4_12b)
+        chat.selectModel(.gemma4_12b)
         #expect(chat.historyTrimmed == false)
         chat.stopObserving()
     }
@@ -190,11 +211,11 @@ final class HoldingAppleChatModel: AppleChatModeling, Sendable {
         toggle.isOn = false
         routing.appleModelChanged()
         await waitUntil { chat.option(for: .apple) == nil }
-        #expect(chat.model == .quick)
-        // The chat itself moved, so its next answer comes from Quick.
+        #expect(chat.model == .gemma4_12b)
+        // The chat itself moved, so its next answer comes from Gemma.
         chat.newChat()
         chat.select(id)
-        #expect(chat.model == .quick)
+        #expect(chat.model == .gemma4_12b)
         chat.stopObserving()
     }
 
@@ -217,7 +238,7 @@ final class HoldingAppleChatModel: AppleChatModeling, Sendable {
     }
 
     @Test func switchingAppleOffMidAnswerSavesTheFallback() async throws {
-        let engine = ScriptedEngineService(fallback: .init(content: "From Quick."))
+        let engine = ScriptedEngineService(fallback: .init(content: "From Gemma."))
         let apple = HoldingAppleChatModel()
         let toggle = AppleSwitch(true)
         let routing = AppleChatRouting(engine: engine, apple: apple, isEnabled: { toggle.isOn })
@@ -232,15 +253,15 @@ final class HoldingAppleChatModel: AppleChatModeling, Sendable {
         toggle.isOn = false
         routing.appleModelChanged()
         await waitUntil { chat.option(for: .apple) == nil }
-        #expect(chat.model == .quick)
+        #expect(chat.model == .gemma4_12b)
         apple.release()
         await chat.waitUntilIdle()
 
-        #expect(chat.selectedConversation?.model == .quick)
+        #expect(chat.selectedConversation?.model == .gemma4_12b)
         chat.draft = "Second"
         chat.send()
         await chat.waitUntilIdle()
-        #expect(engine.requests.map(\.model) == [.quick])
+        #expect(engine.requests.map(\.model) == [.gemma4_12b])
         #expect(chat.errorMessage == nil)
         chat.stopObserving()
     }
@@ -248,9 +269,9 @@ final class HoldingAppleChatModel: AppleChatModeling, Sendable {
     @Test func appleIsNotPickableWithoutTheRouting() async throws {
         let (chat, _) = try ChatViewModelTests.viewModel(ScriptedEngineService())
         chat.start()
-        await waitUntil { chat.option(for: .maple)?.availability == .ready }
+        await waitUntil { chat.option(for: .gemma4_12b)?.availability == .ready }
         chat.selectModel(.apple)
-        #expect(chat.model == .quick)
+        #expect(chat.model == .gemma4_12b)
         #expect(chat.option(for: .apple) == nil)
         chat.stopObserving()
     }

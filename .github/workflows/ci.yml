@@ -104,13 +104,29 @@ jobs:
             Scripts/test.sh
           fi
       - name: Check scripts without model downloads
+        run: python3 -B -m unittest discover -s Scripts/tests -p 'test_*.py'
+
+  application:
+    needs: changes
+    if: needs.changes.outputs.scope == 't0' || needs.changes.outputs.scope == 'full'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Run the Mac app tests with fake services
+        run: Scripts/test.sh -j 4 --package-path App --disable-automatic-resolution
+      - name: Build the release app executable
         run: |
-          python3 Scripts/tests/test_release_task_screen.py
-          python3 Scripts/tests/test_release_screen_summary.py
-          python3 Scripts/tests/test_source_release.py
-          python3 Scripts/tests/test_engine_validate.py
-          python3 App/Scripts/tests/test_install_script.py
-          python3 App/Scripts/tests/test_release_scripts.py
+          swift build -c release -j 4 --package-path App --disable-automatic-resolution --product MferenceMac
+          bin=$(swift build -c release --package-path App --disable-automatic-resolution --show-bin-path)
+          App/Scripts/check-no-ui-harness.sh "$bin/MferenceMac"
+      - name: Check the model pins and bundled licenses
+        run: python3 -B App/Scripts/offline_installer.py prepare "$(mktemp -d)"
+      - name: Test installation and rollback with tiny fixture files
+        run: Scripts/test.sh -j 4 --package-path App/Scripts/OfflineInstaller
+      - name: Check the Mac scripts and round-trip an ad hoc fixture DMG
+        env:
+          MFERENCE_TEST_OFFLINE_DMG: '1'
+        run: python3 -B -m unittest discover -s App/Scripts/tests -p 'test_*.py'
 
   docs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false

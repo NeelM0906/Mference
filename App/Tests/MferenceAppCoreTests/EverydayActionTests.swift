@@ -1,0 +1,291 @@
+import Foundation
+@testable import MferenceAppCore
+import Testing
+
+/// Scripted proposals are deliberately wrong. Assertions check the actual
+/// stores and approvals independently of what the assistant claims.
+@MainActor
+@Suite struct EverydayActionTests {
+    @Test(arguments: [
+        "Plan Thursday", "Did you change my appointment?", "How do I create a note?",
+        "Give me text I can paste", "Don't schedule anything", "Show me my next reminder",
+        "Which email should I reply to?", "Compare two ways to plan a potluck",
+        "Don't schedule anything and don't create a note", "Write a note but give me just the text",
+        "Compare my appointment and my work calendar", "Check my letters and my calendar for conflicts"
+    ])
+    func informationDoesNotWrite(_ prompt: String) async throws {
+        let services = AppServices.preview()
+        let (chat, _) = ChatChangeToolsTests.chat(services, mode: .allowChanges)
+        chat.draft = prompt
+        chat.send()
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        let asked = !chat.toolApprovals.pending.isEmpty
+        if asked { chat.stop() }
+        await chat.waitUntilIdle()
+        #expect(!asked)
+        #expect(try ChatChangeToolsTests.marks(chat, services) == [.failed, .failed, .failed, .failed])
+        #expect(try services.notes.notes(in: .all).isEmpty)
+        #expect(services.apple?.calendar.todos.isEmpty == true)
+        #expect(services.apple?.mail.composer.isOpen == false)
+    }
+
+    @Test(arguments: ["Move it", "Make a reminder for next week", "Guarda la lista", "Looks good",
+                      "If I get the job, create a note", "Translate “create a note”"])
+    func uncertainOrWrongToolNeedsOneTimeApproval(_ prompt: String) async throws {
+        let services = AppServices.preview()
+        let (chat, _) = ChatChangeToolsTests.chat(services, mode: .allowChanges,
+                                                  calls: [ChatChangeToolsTests.calls()[2]])
+        chat.draft = prompt
+        chat.send()
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        let request = try #require(chat.toolApprovals.current(for: chat.selectedID))
+        #expect(!request.mayAllowForChat)
+        #expect(chat.toolApprovals.answer(request.id, with: .decline))
+        await chat.waitUntilIdle()
+        #expect(try services.notes.notes(in: .all).isEmpty)
+    }
+
+    @Test(arguments: [ToolApprovalAnswer.approveOnce, .decline])
+    func copyMatchesPreviewAndReceipt(_ reply: ToolApprovalAnswer) async throws {
+        let services = AppServices.preview()
+        let original = "Weekend kit\n\n  - Torch 🔦\n  - Waterproof bag\nLeave the spare key at home."
+        let service = ScriptedEngineService(replies: [.init(content: original)])
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: services.modelContainer),
+                                 toolApprovals: services.toolApprovals, toolSettings: services.toolSettings,
+                                 plugins: services.changeTools)
+        chat.setPermissionMode(.askFirst)
+        await ChatPipelineTests.ask(chat, "What do I need for the campsite?")
+        chat.draft = "Please put your last answer in my notes."
+        chat.send()
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        let request = try #require(chat.toolApprovals.current(for: chat.selectedID))
+        #expect(request.presentation.preview == original)
+        #expect(try services.notes.notes(in: .all).isEmpty)
+        #expect(chat.toolApprovals.answer(request.id, with: reply))
+        await chat.waitUntilIdle()
+        #expect(service.requests.count == 1)
+        let notes = try services.notes.notes(in: .all)
+        if reply.approves {
+            #expect(notes.count == 1)
+            let note = try #require(notes.first)
+            #expect(services.notes.document(of: note).plainText == note.title + "\n" + original)
+            #expect(try ChatChangeToolsTests.marks(chat, services) == [.done])
+            #expect(chat.messages.last?.content.hasPrefix("Created the note") == true)
+            let confirmation = chat.messages.last?.content
+            await ChatPipelineTests.ask(chat, "Did you save it?")
+            #expect(chat.messages.last?.content == confirmation)
+            #expect(service.requests.count == 1)
+            #expect(try services.notes.notes(in: .all).count == 1)
+        } else {
+            #expect(notes.isEmpty)
+            #expect(try ChatChangeToolsTests.marks(chat, services) == [.declined])
+            #expect(chat.messages.last?.content.contains("declined") == true)
+        }
+    }
+
+    @Test(arguments: [ToolPermissionMode.readOnly, .allowChanges])
+    func copyHonorsPermissionWithoutRegeneration(_ mode: ToolPermissionMode) async throws {
+        let services = AppServices.preview()
+        let original = "Arrive by 9\n\n  Bring a pen."
+        let service = ScriptedEngineService(replies: [.init(content: original)])
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: services.modelContainer),
+                                 toolApprovals: services.toolApprovals, toolSettings: services.toolSettings,
+                                 plugins: services.changeTools)
+        chat.setPermissionMode(mode)
+        await ChatPipelineTests.ask(chat, "What should I remember for orientation?")
+        chat.draft = "Make that into a note and save it to my notes"
+        chat.send()
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        let asked = !chat.toolApprovals.pending.isEmpty
+        if asked { chat.stop() }
+        await chat.waitUntilIdle()
+        #expect(!asked)
+        #expect(service.requests.count == 1)
+        let notes = try services.notes.notes(in: .all)
+        if mode == .readOnly {
+            #expect(notes.isEmpty)
+            #expect(try ChatChangeToolsTests.marks(chat, services) == [.failed])
+        } else {
+            let note = try #require(notes.first)
+            #expect(services.notes.document(of: note).plainText == note.title + "\n" + original)
+        }
+    }
+
+    @Test func differentPayloadCannotRepeatOneInstructionSilently() async throws {
+        let services = AppServices.preview()
+        let calls = [ChatChangeToolsTests.calls()[2],
+                     toolCall("create_note", ["title": "Extra", "text": "More"], id: "second")]
+        let (chat, _) = ChatChangeToolsTests.chat(services, mode: .allowChanges, calls: calls)
+        chat.draft = "Create a note for groceries"
+        chat.send()
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        let request = try #require(chat.toolApprovals.current(for: chat.selectedID))
+        #expect(!request.mayAllowForChat)
+        #expect(request.presentation.preview == "More")
+        #expect(chat.toolApprovals.answer(request.id, with: .decline))
+        await chat.waitUntilIdle()
+        #expect(try services.notes.notes(in: .all).map(\.title) == ["Groceries"])
+    }
+
+    @Test func exactRepeatNeedsFreshApproval() async throws {
+        let services = AppServices.preview()
+        let call = ChatChangeToolsTests.calls()[2]
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [call]), .init(content: "Saved."),
+            .init(content: "", toolCalls: [call]), .init(content: "Skipped.")
+        ])
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: services.modelContainer),
+                                 toolApprovals: services.toolApprovals, toolSettings: services.toolSettings,
+                                 plugins: services.changeTools)
+        chat.setPermissionMode(.allowChanges)
+        await ChatPipelineTests.ask(chat, "Create a note with eggs")
+        chat.draft = "Create a note with eggs"
+        chat.send()
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        let request = try #require(chat.toolApprovals.current(for: chat.selectedID))
+        #expect(!request.mayAllowForChat)
+        #expect(request.presentation.summary.contains("already succeeded"))
+        #expect(chat.toolApprovals.answer(request.id, with: .decline))
+        await chat.waitUntilIdle()
+        #expect(try services.notes.notes(in: .all).count == 1)
+    }
+
+    @Test func draftReceiptOutranksAnIncorrectClaimOfSending() async throws {
+        let services = AppServices.preview()
+        let call = ChatChangeToolsTests.calls()[3]
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [call]), .init(content: "Sent!")
+        ])
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: services.modelContainer),
+                                 toolApprovals: services.toolApprovals, toolSettings: services.toolSettings,
+                                 plugins: services.changeTools)
+        chat.setPermissionMode(.allowChanges)
+        await ChatPipelineTests.ask(chat, "Draft an email asking Sam to lunch")
+        #expect(chat.messages.last?.content == "I prepared a draft. I didn’t send it.")
+        await ChatPipelineTests.ask(chat, "Did you send the email?")
+        #expect(service.requests.count == 2)
+        #expect(chat.messages.last?.content == "I prepared a draft. I didn’t send it.")
+        #expect(services.apple?.mail.composer.sendState == .idle)
+    }
+
+    @Test func copyWithEditsNeedsAnAnswer() async throws {
+        let services = AppServices.preview()
+        let service = ScriptedEngineService(replies: [.init(content: "The key is 1234."), .init(content: "Which parts?")])
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: services.modelContainer),
+                                 plugins: services.changeTools)
+        chat.setPermissionMode(.allowChanges)
+        await ChatPipelineTests.ask(chat, "What's in my welcome packet?")
+        await ChatPipelineTests.ask(chat, "Save this to notes but remove the door code.")
+        #expect(service.requests.count == 2)
+        #expect(try services.notes.notes(in: .all).isEmpty)
+    }
+
+    @Test func aMixedRequestKeepsTheAnswerAndTheVerifiedAction() async throws {
+        let services = AppServices.preview()
+        let note = toolCall("create_note", ["title": "Budget", "text": "Three items at $7 each cost $21."])
+        let engine = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [note]),
+            .init(content: "Three items at $7 each cost $21."),
+        ])
+        let chat = ChatViewModel(service: engine, store: ConversationStore(container: services.modelContainer),
+                                 plugins: services.changeTools)
+        chat.setPermissionMode(.askFirst)
+        chat.draft = "What do three items at $7 cost? Then create a note with the answer."
+        chat.send()
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        let card = try #require(chat.toolApprovals.current(for: chat.selectedID))
+        #expect(chat.toolApprovals.answer(card.id, with: .approveOnce))
+        await chat.waitUntilIdle()
+        let answer = try #require(chat.messages.last?.content)
+        #expect(answer.contains("$21"))
+        #expect(answer.contains("Created the note"))
+        #expect(try services.notes.notes(in: .all).count == 1)
+    }
+
+    @Test func generatedConfirmationCannotInventAnUnattemptedSend() async throws {
+        let services = AppServices.preview()
+        let engine = ScriptedEngineService(replies: [.init(content: "I sent the email to Sam.")])
+        let chat = ChatViewModel(service: engine, store: ConversationStore(container: services.modelContainer),
+                                 plugins: services.changeTools)
+        chat.setPermissionMode(.askFirst)
+        await ChatPipelineTests.ask(chat, "Draft an email asking Sam to lunch.")
+        #expect(services.apple?.mail.composer.isOpen == false)
+        let answer = try #require(chat.messages.last?.content)
+        #expect(!answer.contains("I sent"))
+        #expect(answer.contains("didn’t send"))
+    }
+
+    @Test(arguments: [
+        ("Please create a note called Books.", "I saved the note."),
+        ("Add a reminder to buy bread.", "I’ve added that reminder."),
+        ("Schedule a meeting on Friday.", "Done!"),
+        ("Move the appointment to Thursday.", "I moved the appointment."),
+        ("Delete the event.", "The event was deleted."),
+        ("Draft an email to Rae.", "I prepared a draft in Mail."),
+    ])
+    func aClaimWithoutAnActionIsNeverAReceipt(_ prompt: String, _ claim: String) async throws {
+        let services = AppServices.preview()
+        let engine = ScriptedEngineService(replies: [.init(content: claim)])
+        let store = ConversationStore(container: services.modelContainer)
+        let chat = ChatViewModel(service: engine, store: store, toolApprovals: services.toolApprovals,
+                                 toolSettings: services.toolSettings, plugins: services.changeTools)
+        chat.setPermissionMode(.allowChanges)
+        await ChatPipelineTests.ask(chat, prompt)
+        let answer = try #require(chat.messages.last?.content)
+        #expect(answer.contains("didn’t make that change"))
+        #expect(!answer.contains(claim))
+        let id = try #require(chat.selectedID)
+        #expect(try store.conversation(id: id)?.orderedMessages.last?.content == answer)
+        #expect(try services.notes.notes(in: .all).isEmpty)
+        #expect(services.apple?.calendar.todos.isEmpty == true)
+        #expect(services.apple?.mail.composer.isOpen == false)
+        #expect(services.toolApprovals.pending.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("Translate this into English: J’ai enregistré la note.", "I saved the note."),
+        ("Write a story in the first person about a reminder.", "I added the reminder just before midnight."),
+        ("Rewrite my email in the past tense.", "I sent the agenda yesterday."),
+        ("Give me a draft reply in chat only.", "I sent the parcel on Wednesday."),
+        ("Draft an email to Rae.", "I sent the parcel on Wednesday."),
+        ("Draft an email to Rae.", "Subject: Follow-up\n\nHi Rae,\nI sent the parcel on Wednesday.\nThank you."),
+        ("Create a note called Books.", "What titles should I include?"),
+        ("Schedule a call tomorrow.", "I need a time before I can schedule it."),
+    ])
+    func noCallPreservesRequestedWritingAndClarifications(_ prompt: String, _ prose: String) async throws {
+        let services = AppServices.preview()
+        let engine = ScriptedEngineService(replies: [.init(content: prose)])
+        let chat = ChatViewModel(service: engine, store: ConversationStore(container: services.modelContainer),
+                                 plugins: services.changeTools)
+        await ChatPipelineTests.ask(chat, prompt)
+        #expect(chat.messages.last?.content == prose)
+    }
+
+    @Test func invalidFieldsCannotTurnIntoAGeneratedSuccess() async throws {
+        let services = AppServices.preview()
+        let invalid = toolCall("create_note", ["title": "Invoice", "text": "K-419", "folder": "Tax"])
+        let (chat, _) = ChatChangeToolsTests.chat(services, mode: .allowChanges, calls: [invalid])
+        await ChatPipelineTests.ask(chat, "Create a note with invoice K-419 in the Tax folder.")
+        #expect(try services.notes.notes(in: .all).isEmpty)
+        #expect(try ChatChangeToolsTests.marks(chat, services) == [.failed])
+        let text = try #require(chat.messages.last?.content)
+        #expect(!text.contains("Done."))
+        #expect(text.contains("wasn’t"))
+    }
+
+    @Test func aFailedFinalGenerationKeepsTheCompletedActionReceipt() async throws {
+        let services = AppServices.preview()
+        let engine = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [ChatChangeToolsTests.calls()[2]]),
+            .init(content: "Nothing was saved.", error: .generationFailed("The answer was interrupted.")),
+        ])
+        let chat = ChatViewModel(service: engine, store: ConversationStore(container: services.modelContainer),
+                                 plugins: services.changeTools)
+        chat.setPermissionMode(.allowChanges)
+        await ChatPipelineTests.ask(chat, "Create a note with eggs.")
+        #expect(try services.notes.notes(in: .all).count == 1)
+        #expect(try ChatChangeToolsTests.marks(chat, services) == [.done])
+        #expect(chat.messages.last?.content.hasPrefix("Created the note") == true)
+        #expect(chat.messages.last?.content.contains("Nothing was saved") == false)
+    }
+}

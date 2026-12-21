@@ -28,7 +28,7 @@ public enum AppleChangeTools {
 
     static func schema(_ properties: [String: ToolJSON], required: [String]) -> ToolJSON {
         .object(["type": .string("object"), "properties": .object(properties),
-                 "required": .array(required.map(ToolJSON.string))])
+                 "additionalProperties": .bool(false), "required": .array(required.map(ToolJSON.string))])
     }
 
     static func flag(_ description: String) -> ToolJSON {
@@ -45,6 +45,18 @@ public enum AppleChangeTools {
     static func rawString(_ call: ToolCall, _ key: String) -> String? {
         guard case .object(let object) = call.arguments, case .string(let value)? = object[key] else { return nil }
         return value
+    }
+
+    /// Preserve leading spaces, indentation and final line breaks in the preview and the saved text.
+    static func body(_ call: ToolCall, _ key: String) -> String? {
+        guard let text = rawString(call, key), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return text
+    }
+
+    static func titleProblem(_ call: ToolCall) -> String? {
+        guard let title = rawString(call, "title"), !ToolArguments.isSingleLine(title) else { return nil }
+        return "The title must be one non-empty line."
     }
 
     /// "15:45".
@@ -87,9 +99,10 @@ public enum AppleChangeTools {
         calendar.timeZone = zone
         let parts = DateComponents(year: year, month: month, day: day, hour: hour, minute: minute,
                                    second: number(6) ?? 0)
-        // A day that does not exist (2026-02-30) is refused, not rolled over.
-        guard let date = calendar.date(from: parts), calendar.component(.day, from: date) == day,
-              calendar.component(.month, from: date) == month else { return nil }
+        // Refuse nonexistent days and missing wall times during a daylight-saving transition.
+        guard let date = calendar.date(from: parts), calendar.date(date, matchesComponents: parts) else {
+            return nil
+        }
         return date
     }
 
@@ -145,16 +158,27 @@ public struct CalendarChangePlugin: ToolPlugin {
     public var title: String { "Calendar" }
     public var symbol: String { "calendar" }
 
+    /// A calendar query proposed alongside a file search cannot yet
+    /// incorporate the dates the files establish. Never replay it ourselves.
+    static let waitingForFiles = "Calendar was not checked. Read the file results first. Only if the person asked "
+        + "for a calendar check, call find_events separately for the relevant date. For conflicts, give "
+        + "window_start and window_end and omit text."
+
     public static let findEvents = ToolSpec(
         definition: ToolDefinition(
             name: "find_events",
-            description: "List the events in the person's Apple Calendar on some days, with the id edit_event "
-                + "and delete_event take. Optionally only those whose title or place contains some text.",
+            description: "List events in Apple Calendar with IDs for edit_event and delete_event. If the date comes "
+                + "from files, use search_files first. For conflicts, supply the proposed window_start and window_end "
+                + "without a text filter. Give both time ranges and the overlap in minutes.",
             parameters: AppleChangeTools.schema([
                 "from": AppleChangeTools.property("The first day, YYYY-MM-DD.", format: "date"),
                 "to": AppleChangeTools.property("The last day, YYYY-MM-DD; the same as from if left out.",
                                                 format: "date"),
                 "text": AppleChangeTools.property("Only events whose title or place contains this."),
+                "window_start": AppleChangeTools.property("For conflicts, the proposed start YYYY-MM-DDTHH:MM.",
+                                                          format: "date-time"),
+                "window_end": AppleChangeTools.property("With window_start, the proposed end. Returns overlaps only.",
+                                                        format: "date-time"),
             ], required: ["from"])),
         effect: .reads, title: "Find events", note: "Calendar")
 
@@ -218,11 +242,55 @@ public struct CalendarChangePlugin: ToolPlugin {
                 "title": AppleChangeTools.property("What to do, as a short line."),
                 "due": AppleChangeTools.property("The day it is due, YYYY-MM-DD; leave out for no day.",
                                                  format: "date"),
+                "day_before": AppleChangeTools.property("For the day before an event, give its date YYYY-MM-DD instead of due.",
+                                                        format: "date"),
             ], required: ["title"])),
         effect: .changes, title: "Add a reminder", note: "To-dos and Reminders")
 
     public var tools: [ToolSpec] {
         [Self.findEvents, Self.createEvent, Self.editEvent, Self.deleteEvent, Self.addReminder]
+    }
+
+    /// A calendar day can be 23 or 25 hours long.
+    static func dayBefore(_ day: String, timeZone: TimeZone = .current) -> String? {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = timeZone
+        guard let date = AppleChangeTools.day(day, timeZone: timeZone),
+              let previous = gregorian.date(byAdding: .day, value: -1, to: date) else { return nil }
+        let parts = gregorian.dateComponents([.year, .month, .day], from: previous)
+        guard let year = parts.year, let month = parts.month, let day = parts.day else { return nil }
+        return String(format: "%04d-%02d-%02d", year, month, day)
+    }
+
+    private static func dueDay(_ call: ToolCall) -> String? {
+        if let day = AppleChangeTools.string(call, "day_before") { return dayBefore(day) }
+        return AppleChangeTools.string(call, "due")
+    }
+
+    private static func window(_ call: ToolCall) -> Range<Date>? {
+        guard let first = AppleChangeTools.string(call, "window_start"), let start = AppleChangeTools.dateTime(first),
+              let last = AppleChangeTools.string(call, "window_end"), let end = AppleChangeTools.dateTime(last),
+              start < end else { return nil }
+        return start..<end
+    }
+
+    public func argumentProblem(_ call: ToolCall) -> String? {
+        if let problem = AppleChangeTools.titleProblem(call) { return problem }
+        if let start = AppleChangeTools.string(call, "start").flatMap({ AppleChangeTools.dateTime($0) }),
+           let end = AppleChangeTools.string(call, "end").flatMap({ AppleChangeTools.dateTime($0) }),
+           end <= start {
+            return "The end must be a time after the start, written YYYY-MM-DDTHH:MM."
+        }
+        if call.name == Self.addReminder.name, let event = AppleChangeTools.string(call, "day_before"),
+           AppleChangeTools.string(call, "due") != nil || Self.dayBefore(event) == nil {
+            return "Use either due or a valid event date in day_before."
+        }
+        if call.name == Self.findEvents.name,
+           AppleChangeTools.string(call, "window_start") != nil || AppleChangeTools.string(call, "window_end") != nil,
+           Self.window(call) == nil {
+            return "Give both window_start and a later window_end."
+        }
+        return nil
     }
 
     @MainActor public func makeSession(_ context: ToolSessionContext) -> (any ToolSession)? {
@@ -243,7 +311,7 @@ public struct CalendarChangePlugin: ToolPlugin {
         let title = AppleChangeTools.string(call, "title") ?? ""
         switch call.name {
         case Self.addReminder.name:
-            let due = AppleChangeTools.string(call, "due")
+            let due = Self.dueDay(call)
             return ToolPresentation(title: Self.addReminder.title,
                                     summary: [title, due].compactMap { $0 }.joined(separator: " · "),
                                     kind: .reminder)
@@ -267,7 +335,7 @@ public struct CalendarChangePlugin: ToolPlugin {
             let start = AppleChangeTools.string(call, "start") ?? ""
             let end = AppleChangeTools.string(call, "end")
             return ToolPresentation(title: Self.createEvent.title, summary: "\(title) · \(start)", kind: .event,
-                                    preview: [title, end.map { "\(start) – \($0)" } ?? start].joined(separator: "\n"))
+                                    preview: [title, end.map { "\(start) – \($0)" } ?? "\(start) · 1 hour"].joined(separator: "\n"))
         }
     }
 
@@ -369,6 +437,10 @@ public struct CalendarChangePlugin: ToolPlugin {
               end.timeIntervalSince(from) <= 367 * 86_400 else {
             return AppleChangeTools.failure("Ask for at most a year of days at a time.")
         }
+        let window = Self.window(call)
+        if let window, window.lowerBound < from || window.upperBound > end {
+            return AppleChangeTools.failure("The conflict window must fit the selected days. Check from and to.")
+        }
         let events: [CalendarEvent]
         do {
             events = try await calendar.eventsForChat(from: from, to: end)
@@ -377,16 +449,31 @@ public struct CalendarChangePlugin: ToolPlugin {
         }
         let text = AppleChangeTools.string(call, "text")
         let matching = events.filter { event in
+            if let window, max(window.lowerBound, event.start) >= min(window.upperBound, event.end) { return false }
             guard let text else { return true }
             return event.title.localizedCaseInsensitiveContains(text)
                 || (event.location?.localizedCaseInsensitiveContains(text) ?? false)
         }
         let days = from == last ? "on \(AppleChangeTools.spoken(from, time: false))"
             : "from \(AppleChangeTools.spoken(from, time: false)) to \(AppleChangeTools.spoken(last, time: false))"
-        let matchingText = text.map { " matching \u{201C}\($0)\u{201D}" } ?? ""
-        guard !matching.isEmpty else { return ToolOutcome(content: "No events \(days)\(matchingText).") }
+        let overlap = window.map { " overlapping \(when($0.lowerBound, $0.upperBound))" } ?? ""
+        let matchingText = overlap + (text.map { " matching \u{201C}\($0)\u{201D}" } ?? "")
+        guard !matching.isEmpty else {
+            let scope = text == nil ? "Other times were not checked."
+                : "For conflicts, check the relevant times without a text filter."
+            return ToolOutcome(content: "No events \(days)\(matchingText). \(scope)")
+        }
         let lines = matching.map { event -> String in
             var parts = ["\(when(event.start, event.end, allDay: event.isAllDay))", "calendar \(event.calendarName)"]
+            if !event.blocksTime {
+                parts.append(event.isFree ? "marked free, does not block time" : "all-day listing, does not block time")
+            } else if let window {
+                let start = max(window.lowerBound, event.start)
+                let seconds = Int(min(window.upperBound, event.end).timeIntervalSince(start))
+                let minutes = seconds / 60
+                let duration = seconds % 60 == 0 ? "\(minutes) minute\(minutes == 1 ? "" : "s")" : "\(seconds) seconds"
+                parts.append("overlap \(duration)")
+            }
             if let location = event.location, !location.isEmpty { parts.append("at \(location)") }
             if event.occurrenceDate != nil { parts.append("repeats") }
             if !event.isUserCalendar { parts.append("read-only calendar") }
@@ -551,25 +638,27 @@ public struct CalendarChangePlugin: ToolPlugin {
         return ToolOutcome(content: "Deleted \u{201C}\(event.title)\u{201D} (\(when)) from Calendar.")
     }
 
+    static let reminderNotSaved = "I couldn’t save the reminder to To-dos. No reminder was created."
+
     static func addReminder(_ call: ToolCall, in calendar: CalendarWeekModel) async -> ToolOutcome {
         guard let title = AppleChangeTools.string(call, "title") else {
             return AppleChangeTools.failure("add_reminder needs a title.")
         }
         var due: Date?
-        if let dueText = AppleChangeTools.string(call, "due") {
+        if let dueText = dueDay(call) {
             guard let day = AppleChangeTools.day(dueText) else {
                 return AppleChangeTools.failure("due must be a date written YYYY-MM-DD.")
             }
             due = day
         }
         let todo = TodoItem(title: title, due: due, source: ItemSource(kind: .manual, label: "Added in a chat"))
-        let toReminders = await MainActor.run { () -> Bool in
-            calendar.addTodo(todo)
-            return calendar.remindersSyncEnabled
+        let (saved, syncEnabled) = await MainActor.run {
+            (calendar.storeTodo(todo), calendar.remindersSyncEnabled)
         }
+        guard saved else { return AppleChangeTools.failure(reminderNotSaved) }
         let when = due.map { ", due \(AppleChangeTools.spoken($0, time: false))" } ?? ""
-        return ToolOutcome(content: "Added the reminder \u{201C}\(title)\u{201D} to To-dos\(when)"
-            + (toReminders ? "; it goes to Apple Reminders too." : "."))
+        return ToolOutcome(content: "Added the reminder \u{201C}\(title)\u{201D} to To-dos\(when)."
+            + (syncEnabled ? " Apple Reminders sync is unconfirmed." : ""))
     }
 }
 
@@ -605,6 +694,11 @@ public struct NoteChangePlugin: ToolPlugin {
 
     public var tools: [ToolSpec] { [Self.createNote] }
 
+    public func argumentProblem(_ call: ToolCall) -> String? {
+        if let problem = AppleChangeTools.titleProblem(call) { return problem }
+        return AppleChangeTools.body(call, "text") == nil ? "The note needs some text." : nil
+    }
+
     @MainActor public func makeSession(_ context: ToolSessionContext) -> (any ToolSession)? {
         let notes = notes
         return AppleChangeTools.Session { call in
@@ -617,15 +711,15 @@ public struct NoteChangePlugin: ToolPlugin {
 
     public func presentation(of call: ToolCall) -> ToolPresentation {
         ToolPresentation(title: Self.createNote.title, summary: AppleChangeTools.string(call, "title") ?? "",
-                         kind: .note, preview: AppleChangeTools.string(call, "text"))
+                         kind: .note, preview: AppleChangeTools.body(call, "text"))
     }
 
     static func createNote(_ call: ToolCall, in notes: NoteStore) async -> ToolOutcome {
-        guard let title = AppleChangeTools.string(call, "title"), let text = AppleChangeTools.string(call, "text") else {
+        guard let title = AppleChangeTools.string(call, "title"), let text = AppleChangeTools.body(call, "text") else {
             return AppleChangeTools.failure("create_note needs a title and some text.")
         }
-        let body = text.components(separatedBy: .newlines).map { line in
-            NoteDocument.Block.paragraph(runs: line.isEmpty ? [] : [TextRun(line)])
+        let body = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { line in
+            NoteDocument.Block.paragraph(runs: line.isEmpty ? [] : [TextRun(String(line))])
         }
         let error = await MainActor.run { () -> String? in
             do {
@@ -646,6 +740,8 @@ public struct NoteChangePlugin: ToolPlugin {
 /// and send. Never sends: the composer sends only from its Send button.
 public struct MailDraftPlugin: ToolPlugin {
     public let composer: MailComposer
+    static let draftAlreadyOpen = "A draft is already open in Mail, so this one was not written. Ask "
+        + "the person to send or discard it first."
 
     public init(composer: MailComposer) {
         self.composer = composer
@@ -661,13 +757,17 @@ public struct MailDraftPlugin: ToolPlugin {
             description: "Write a new email as a draft in Mference's Mail, for the person to review and send "
                 + "themselves. It is never sent from here. The person may be asked to allow it first.",
             parameters: AppleChangeTools.schema([
-                "to": AppleChangeTools.property("Who it is for: email addresses, separated by commas."),
-                "subject": AppleChangeTools.property("The subject line."),
+                "to": AppleChangeTools.property("One email address. Omit if unknown.", format: "email"),
+                "subject": AppleChangeTools.property("The subject line.", format: "single-line"),
                 "body": AppleChangeTools.property("The message."),
             ], required: ["subject", "body"])),
         effect: .changes, title: "Draft an email", note: "Mail, never sent")
 
     public var tools: [ToolSpec] { [Self.draftMail] }
+
+    public func argumentProblem(_ call: ToolCall) -> String? {
+        AppleChangeTools.body(call, "body") == nil ? "The message body is empty." : nil
+    }
 
     @MainActor public func makeSession(_ context: ToolSessionContext) -> (any ToolSession)? {
         let composer = composer
@@ -684,20 +784,18 @@ public struct MailDraftPlugin: ToolPlugin {
         let subject = AppleChangeTools.string(call, "subject") ?? ""
         return ToolPresentation(title: Self.draftMail.title,
                                 summary: to.map { "To \($0): \(subject)" } ?? subject,
-                                kind: .mailDraft, preview: AppleChangeTools.string(call, "body"))
+                                kind: .mailDraft, preview: AppleChangeTools.body(call, "body"))
     }
 
     static func draftMail(_ call: ToolCall, in composer: MailComposer) async -> ToolOutcome {
         guard let subject = AppleChangeTools.string(call, "subject"),
-              let body = AppleChangeTools.string(call, "body") else {
+              let body = AppleChangeTools.body(call, "body") else {
             return AppleChangeTools.failure("draft_mail needs a subject and a body.")
         }
         let to = AppleChangeTools.string(call, "to") ?? ""
         let placed = await MainActor.run { () -> Bool in
             // Never write over a draft the person has started.
-            let blank = composer.to.isEmpty && composer.subject.isEmpty
-                && composer.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            guard !composer.isOpen || blank else { return false }
+            guard !composer.hasContent, !composer.isLocked, !composer.canUndo else { return false }
             composer.to = to
             composer.subject = subject
             composer.body = body
@@ -705,8 +803,7 @@ public struct MailDraftPlugin: ToolPlugin {
             return true
         }
         guard placed else {
-            return AppleChangeTools.failure("A draft is already open in Mail, so this one was not written. Ask "
-                + "the person to send or discard it first.")
+            return AppleChangeTools.failure(draftAlreadyOpen)
         }
         return ToolOutcome(content: "The draft \u{201C}\(subject)\u{201D} is open in Mail"
             + (to.isEmpty ? "" : " to \(to)") + ", not sent. The person reviews and sends it.")

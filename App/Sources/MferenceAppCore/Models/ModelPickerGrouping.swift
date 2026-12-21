@@ -1,8 +1,6 @@
 import Foundation
 
-/// How the chat's model picker groups its rows: by size (the default) or by
-/// model family. Recommended is a tag on Quick and Deep inside their group,
-/// not a section of its own, so every model is listed once.
+/// One section per family, or a compact list ordered by size.
 public enum ModelPickerGrouping: String, Sendable, Hashable, CaseIterable, Identifiable {
     case size
     case family
@@ -30,23 +28,14 @@ public enum ModelPickerGrouping: String, Sendable, Hashable, CaseIterable, Ident
         public var id: String { title }
     }
 
-    /// The sections for `models`, in picker order. A model not in `models`
-    /// is left out (Apple's row while Apple Intelligence is off), and an
-    /// empty section is dropped.
     public func sections(for models: [AppModel]) -> [Section] {
         let offered = Set(models)
         let layout: [(String, String?, [AppModel])] = switch self {
         case .size:
-            [("Small", "up to 4B", [.quick, .minicpm5, .minicpm5_1b, .apple]),
-             ("Large", "27B dense", [.deep, .bonsai27b]),
-             ("Mixture of experts", nil, [.qwen4, .minicpm5_15b, .inkling2Mini, .maple])]
+            [("Models", nil, AppModel.engineModels)]
         case .family:
-            [("Qwen", nil, [.quick, .deep, .qwen4]),
-             ("MiniCPM", nil, [.minicpm5_15b, .minicpm5, .minicpm5_1b]),
-             ("Inkling", nil, [.inkling2Mini]),
-             ("Bonsai", "built on Qwen3.8", [.bonsai27b]),
-             ("Maple", nil, [.maple]),
-             ("Apple", nil, [.apple])]
+            [("Gemma", nil, [.gemma4_12b]), ("MiniCPM", nil, [.minicpm5_15b]),
+             ("Swift-Qwen", nil, [.swiftQwen4])]
         }
         return layout.compactMap { title, hint, members in
             let shown = members.filter(offered.contains)

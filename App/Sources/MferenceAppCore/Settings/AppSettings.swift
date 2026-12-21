@@ -191,18 +191,17 @@ public final class AppSettings {
         webSearchEnabled = store.object(forKey: Key.webSearchEnabled) as? Bool ?? false
         offlineMode = store.object(forKey: Key.offlineMode) as? Bool ?? false
         remindersSyncEnabled = store.object(forKey: Key.remindersSyncEnabled) as? Bool ?? false
-        defaultModel = (store.object(forKey: Key.defaultModel) as? String).flatMap(AppModel.init(rawValue:))
-            ?? .quick
+        defaultModel = AppModel.currentSelection(store.object(forKey: Key.defaultModel)) ?? .gemma4_12b
         thinkingByDefault = store.object(forKey: Key.thinkingByDefault) as? Bool ?? true
         blockRemoteMailContent = store.object(forKey: Key.blockRemoteMailContent) as? Bool ?? true
         hasCompletedFirstRun = store.object(forKey: Key.hasCompletedFirstRun) as? Bool ?? false
         hasOfferedImageUnderstanding = store.object(forKey: Key.hasOfferedImageUnderstanding) as? Bool ?? false
-        useAppleModel = store.object(forKey: Key.useAppleModel) as? Bool ?? true
+        useAppleModel = false
         automaticUpdateChecks = store.object(forKey: Key.automaticUpdateChecks) as? Bool ?? false
         automaticUpdateDownloads = store.object(forKey: Key.automaticUpdateDownloads) as? Bool ?? false
         betaUpdates = store.object(forKey: Key.betaUpdates) as? Bool ?? false
         hasAnsweredUpdateChecks = store.object(forKey: Key.hasAnsweredUpdateChecks) as? Bool ?? false
-        lastChatModel = (store.object(forKey: Key.lastChatModel) as? String).flatMap(AppModel.init(rawValue:))
+        lastChatModel = AppModel.currentSelection(store.object(forKey: Key.lastChatModel))
         filesInNewChats = store.object(forKey: Key.filesInNewChats) as? Bool ?? false
     }
 
@@ -220,7 +219,8 @@ public final class AppSettings {
     /// Thinking for a new request on `model`: nil when the model has no
     /// thinking switch, so its own default applies.
     public func thinking(for model: AppModel) -> Bool? {
-        model.supportsThinking ? thinkingByDefault : nil
+        guard model.supportsThinking else { return nil }
+        return (store.object(forKey: Key.thinkingByDefault) as? Bool) ?? model.defaultThinking ?? thinkingByDefault
     }
 }
 

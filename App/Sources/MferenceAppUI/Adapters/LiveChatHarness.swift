@@ -20,10 +20,10 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
 
     public var currentModel: AppModel { chat.model }
 
-    public var offeredModels: [AppModel] { chat.modelOptions.map(\.model) }
+    public var offeredModels: [AppModel] { chat.modelOptions.map(\.model).filter(\.isCurrent) }
 
     public func fact(for model: AppModel) -> ModelSeatFact {
-        LiveChatMapping.fact(chat.option(for: model))
+        LiveChatMapping.fact(chat.option(for: model), for: model)
     }
 
     /// On / Off for models with a thinking switch; none for the rest (D5).
@@ -32,7 +32,7 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
     public var thinking: ThinkingLevel { LiveChatMapping.thinking(chat.thinking, model: chat.model) }
 
     public func selectModel(_ model: AppModel) {
-        guard model != chat.model else { return }
+        guard model.isCurrent, model != chat.model, fact(for: model).isPickable else { return }
         chat.selectModel(model)
     }
 
@@ -373,11 +373,10 @@ enum LiveChatMapping {
         model.supportsThinking ? ThinkingLevel.switchChoices : []
     }
 
-    /// nil is the model's default: a model with a thinking switch thinks
-    /// unless told not to.
+    /// Keep the visible switch in sync with the model's actual default.
     static func thinking(_ value: Bool?, model: AppModel) -> ThinkingLevel {
         guard model.supportsThinking else { return .off }
-        return value == false ? .off : .on
+        return (value ?? model.defaultThinking) == false ? .off : .on
     }
 
     static func mode(_ mode: ToolPermissionMode) -> ComposerPermissionMode {
@@ -426,8 +425,14 @@ enum LiveChatMapping {
                                    mayAllowForChat: request.mayAllowForChat)
     }
 
-    static func fact(_ option: ModelOption?) -> ModelSeatFact {
-        option.map { ModelSeatFact($0.availability) } ?? .download
+    static func fact(_ option: ModelOption?, for model: AppModel? = nil) -> ModelSeatFact {
+        if option?.isMemoryLimited == true { return .unavailable("Needs more memory") }
+        if case .notInstalled(let reason) = option?.availability, UnusableInstall.isUnusable(reason) {
+            return .manage
+        }
+        let fact = option.map { ModelSeatFact($0.availability) } ?? .download
+        if fact == .download, (option?.model ?? model) == .gemma4_12b { return .manage }
+        return fact
     }
 
     static func isAnswering(isGenerating: Bool, selected: UUID?, generating: UUID?) -> Bool {

@@ -116,7 +116,7 @@ import Testing
 
     @Test func snapshotOfAnAnswersActionRow() throws {
         let answer = ChatMessageItem(id: UUID(), role: .assistant, content: "The Oakline Pro has a ten-year warranty.",
-                                     model: .quick)
+                                     model: .gemma4_12b)
         let rows = VStack(alignment: .leading, spacing: MFSpacing.l) {
             MessageView(message: answer, isLastAnswer: true, stepsExpanded: false, onRegenerate: {})
             MessageView(message: answer, isLastAnswer: false, stepsExpanded: false, onRegenerate: {})

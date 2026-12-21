@@ -144,12 +144,8 @@ public struct AssistantWeekLanguageModel: WeekLanguageModel {
     }
 }
 
-/// Which model answers a typed question (canvas board 4): the engine model
-/// already in memory, whatever it is; with none, Quick (L12). Never a swap.
-/// Apple's on-device model does not answer typed questions: at the v1
-/// checkpoint it left 14 of 38 lookups wrong (an empty week, a prompt
-/// example copied as the answer), so Quick is the model Ask is measured on.
-/// Nil when no model can run: the chips still answer, in Swift.
+/// Share a loaded model when possible. Without an install, the built-in
+/// calendar shortcuts can still answer in Swift.
 public struct WeekModelPicker: Sendable {
     private let engine: (any EngineServicing)?
     private var fixed: (any WeekLanguageModel)?
@@ -170,23 +166,7 @@ public struct WeekModelPicker: Sendable {
 
     public func pick() async -> (any WeekLanguageModel)? {
         if let fixed { return fixed }
-        if let engine {
-            let status = engine.status
-            // Resident, or being loaded already: using it costs no swap.
-            if status.phase == .ready, let resident = status.residentModel, resident.isEngineModel {
-                return EngineWeekLanguageModel(engine: engine, model: resident)
-            }
-            if status.phase == .loading, let target = status.targetModel, target.isEngineModel {
-                return EngineWeekLanguageModel(engine: engine, model: target)
-            }
-        }
-        guard let engine else { return nil }
-        // Nothing resident (or it is being released): loading Quick swaps
-        // nothing the person is using.
-        let quick = await engine.models().first { $0.model == .quick }
-        switch quick?.availability {
-        case .loaded, .ready, .loading, .unloading: return EngineWeekLanguageModel(engine: engine, model: .quick)
-        case .notInstalled, nil: return nil
-        }
+        guard let engine, let choice = await engine.everydayModel() else { return nil }
+        return EngineWeekLanguageModel(engine: engine, model: choice.model)
     }
 }

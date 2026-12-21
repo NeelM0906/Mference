@@ -236,13 +236,50 @@ import Testing
         #expect(empty.notes == nil && empty.findRoot == nil)
     }
 
+    @Test func starterAndRecoveryFixturesUseOnlyCurrentModels() throws {
+        for name in ["default", "empty", "models-firstrun", "models-missing", "models-limited", "find-passage"] {
+            let folder = Self.appDirectory.appending(path: "Fixtures/UIHarness/\(name)")
+            let fixture = try UIHarnessFixture.load(from: folder)
+            #expect(fixture.settings.defaultModel == .gemma4_12b)
+            let options = fixture.settings.engineOptions().options
+            #expect(options.map(\.model) == AppModel.engineModels)
+            let installed = options.filter { $0.availability == .ready }
+            if ["models-missing", "models-limited", "empty"].contains(name) {
+                #expect(installed.isEmpty)
+                if name == "models-limited" {
+                    #expect(fixture.settings.memoryFit.physicalMemory == 8 << 30)
+                    #expect(options.allSatisfy { !fixture.settings.memoryFit.isOffered($0.model) })
+                }
+            } else {
+                #expect(installed.first?.model == .gemma4_12b)
+                #expect(installed.first?.seesImages == true)
+            }
+        }
+    }
+
+    @Test func harnessRejectsRetiredDefaultsDuplicateRowsAndInvalidLoadTimes() {
+        for json in [
+            #"{"defaultModel":"quick"}"#, #"{"models":[{"model":"apple"}]}"#,
+            #"{"models":[{"model":"deep"}]}"#,
+            #"{"models":[{"model":"gemma4_12b"},{"model":"gemma4_12b"}]}"#,
+            #"{"models":[{"model":"gemma4_12b","loadSeconds":-1}]}"#,
+            #"{"models":[{"model":"gemma4_12b","loadSeconds":1e100}]}"#,
+        ] {
+            #expect(throws: DecodingError.self) {
+                try JSONDecoder().decode(UIHarnessSettings.self, from: Data(json.utf8))
+            }
+        }
+    }
+
     @Test func absentFilesMeanDefaults() throws {
         let directory = try Self.fixture([:])
         defer { try? FileManager.default.removeItem(at: directory) }
         let fixture = try UIHarnessFixture.load(from: directory)
         #expect(fixture.script.rules.isEmpty && fixture.script.fallback == UIHarnessScript.builtInFallback)
         #expect(fixture.settings.models == nil && fixture.settings.firstRunDone && fixture.settings.calendar == .filled)
-        #expect(fixture.settings.engineOptions().options.allSatisfy { $0.availability == .ready })
+        let ready = fixture.settings.engineOptions().options.filter { $0.availability == .ready }
+        #expect(ready.map(\.model) == [.gemma4_12b])
+        #expect(ready.first?.seesImages == true)
     }
 
     @Test func aBrokenFixtureNamesTheFile() throws {
@@ -282,19 +319,21 @@ import Testing
         #expect((services.chatEngine as AnyObject) === (services.engine as AnyObject))
         #expect(services.speech is FakeSpeechService)
         #expect(services.permissions is FakePermissionBroker)
-        #expect(services.storeError == nil)
+        #expect(services.modelContainer.configurations.first?.isStoredInMemoryOnly == true)
 
         let models = await services.engine.models()
-        #expect(models.first { $0.model == .quick }?.availability == .ready)
-        #expect(models.first { $0.model == .inkling2Mini }?.availability
-            == .notInstalled(reason: "Needs a Mac with 32 GB of memory or more."))
-        #expect(models.first { $0.model == .minicpm5_15b }?.availability == .notInstalled(reason: "Not installed."))
-        await #expect(throws: EngineServiceError.self) { try await services.engine.load(.maple) }
-        #expect(services.engine.status.lastLoadFailureModel == .maple)
-        try await services.engine.load(.quick)
+        #expect(models.first { $0.model == .gemma4_12b }?.availability == .ready)
+        #expect(models.map(\.model) == [.gemma4_12b, .minicpm5_15b, .swiftQwen4])
+        #expect(services.settings.defaultModel == .gemma4_12b)
+        #expect(models.first?.seesImages == true)
+        #expect(models.first?.imageUnderstandingBytes == DownloadSource.gemmaImageUnderstanding.sizeBytes)
+        #expect(models.first { $0.model == .swiftQwen4 }?.availability == .notInstalled(reason: "Not installed."))
+        await #expect(throws: EngineServiceError.self) { try await services.engine.load(.minicpm5_15b) }
+        #expect(services.engine.status.lastLoadFailureModel == .minicpm5_15b)
+        try await services.engine.load(.gemma4_12b)
 
         var content = ""
-        for try await update in services.engine.generate(model: .quick, turns: [Self.user("hello there")],
+        for try await update in services.engine.generate(model: .gemma4_12b, turns: [Self.user("hello there")],
                                                          options: GenerationOptions()) {
             if case .content(let text) = update { content += text }
         }
@@ -330,7 +369,7 @@ import Testing
         #expect(harness.web.needsWebConsent)
         #expect(harness.web.makeToolbox(webEnabled: true) == nil)
         let ready = await harness.services.engine.models().filter { $0.availability == .ready }.map(\.model)
-        #expect(ready == [.quick])
+        #expect(ready.isEmpty)
     }
 
     // MARK: Fake web
@@ -483,10 +522,10 @@ import Testing
     @Test func toolRoundsNeedTheToolOffered() async throws {
         let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: Self.defaultFixture))
         let engine = harness.services.engine
-        try await engine.load(.quick)
+        try await engine.load(.gemma4_12b)
         var calls: [ToolCall] = []
         var content = ""
-        for try await update in engine.generate(model: .quick, turns: [Self.user("Reply about the PTO policy")],
+        for try await update in engine.generate(model: .gemma4_12b, turns: [Self.user("Reply about the PTO policy")],
                                                 options: GenerationOptions()) {
             if case .toolCall(let call) = update { calls.append(call) }
             if case .content(let text) = update { content += text }
@@ -577,7 +616,7 @@ import Testing
     @Test func aModelThatFailsToLoadFailsToAnswer() async throws {
         let harness = try AppServices.uiHarness(fixture: UIHarnessFixture.load(from: Self.defaultFixture))
         await #expect(throws: EngineServiceError.self) {
-            for try await _ in harness.services.engine.generate(model: .maple, turns: [Self.user("hello")],
+            for try await _ in harness.services.engine.generate(model: .minicpm5_15b, turns: [Self.user("hello")],
                                                                  options: GenerationOptions()) {}
         }
     }

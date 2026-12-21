@@ -111,6 +111,8 @@ public enum ModelSeatFact: Sendable, Hashable {
     case unloading
     /// Not installed: the row offers the model library.
     case download
+    /// Local-only files can be checked or repaired from the model library.
+    case manage
     /// Present but cannot run; the text says why ("Turned off").
     case unavailable(String)
 
@@ -121,6 +123,7 @@ public enum ModelSeatFact: Sendable, Hashable {
         case .loading: "Loading"
         case .unloading: "Unloading"
         case .download: "Download"
+        case .manage: "Open Models"
         case .unavailable(let status): status
         }
     }
@@ -129,9 +132,11 @@ public enum ModelSeatFact: Sendable, Hashable {
     public var isPickable: Bool {
         switch self {
         case .loaded, .onThisMac, .unloading: true
-        case .loading, .download, .unavailable: false
+        case .loading, .download, .manage, .unavailable: false
         }
     }
+
+    public var opensLibrary: Bool { self == .download || self == .manage }
 
     /// Today's picker states, as the seat names them.
     public init(_ availability: ModelAvailability) {
@@ -216,7 +221,7 @@ public enum ModelSeatList {
         sections.flatMap(\.models)
     }
 
-    /// The trigger's text: "Qwen 4" and, when thinking is on, "Thinking".
+    /// The trigger adds a label when thinking is enabled.
     public static func triggerDetail(thinking: ThinkingLevel, choices: [ThinkingLevel]) -> String? {
         guard !choices.isEmpty, thinking != .off else { return nil }
         return thinking == .on ? "Thinking" : "Thinking \(thinking.title.lowercased())"
