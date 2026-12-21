@@ -55,13 +55,13 @@ Scripts/test.sh -j 4 --package-path App/Scripts/OfflineInstaller
 MFERENCE_TEST_OFFLINE_DMG=1 python3 -B App/Scripts/tests/test_offline_installer.py
 ```
 
-These tests use synthetic model bytes and temporary ad hoc app fixtures. The disk-image test mounts read-only, installs in a disposable directory and checks both receipts through the app's real reader after ejection.
+The disk-image test installs twice into the same disposable home. Each pass starts with a fresh read-only mount and verifies the app and both model receipts after ejection. The second pass must replace the app in place while reusing the original model and projector files. The synthetic fixtures use ad hoc signatures and tiny files that must stay out of the app's model list.
 
-To check a signed candidate or final DMG, keep its `INSTALLER.json` next to it and supply its absolute path. This opt-in check needs room for a complete installation in `/private/tmp`. It creates a private home and system Applications directory, verifies the image and installer, runs the installation logic, detaches the disk, verifies the installed bundle and receipts and removes the test directory. It never launches the app or runs a model.
+To check a signed candidate or final DMG, keep its `INSTALLER.json` next to it and supply its absolute path. Allow space under `/private/tmp` for one model set, the installed app and a staged app update. After each ejection, the app's catalog reads the installed GGUF headers in the private home with a simulated 16 GiB memory limit. Only Gemma should be ready, with a positive context length and the matching image projector. This check never launches the app or runs a model.
 
 ```sh
 MFERENCE_TEST_OFFLINE_IMAGE="/absolute/path/to/the-signed-image.dmg" \
   Scripts/test.sh -j 4 --package-path App --disable-automatic-resolution --filter OfflineImageInstallTests
 ```
 
-Look for `MFERENCE_OFFLINE_INSTALL_OK` and a successful test exit. Before publishing, verify the actual browser download on a clean supported Mac, disconnect the network, install with quarantine intact, eject the DMG, open the installed app, and check first chat and recovery. Also verify update, relaunch, privacy grants and recovery on a previously installed copy. Real model checks follow the repository's separate run rules.
+Require a successful test exit and `MFERENCE_OFFLINE_INSTALL_OK release` with the expected version, build and commit for a final image. Before publishing, verify the actual browser download on a clean supported Mac, disconnect the network, install with quarantine intact, eject the DMG, open the installed app, and check first chat and recovery. Also verify update, relaunch, privacy grants and recovery on a previously installed copy. Real model checks follow the repository's separate run rules.

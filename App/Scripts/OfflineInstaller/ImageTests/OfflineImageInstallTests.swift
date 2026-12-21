@@ -14,9 +14,10 @@ import Testing
     }
 
     private static let gate = "MFERENCE_TEST_OFFLINE_IMAGE"
+    private static let memory: UInt64 = 16 << 30
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment[gate] != nil))
-    func installToDisposableHomeThenAcceptBothReceiptsAfterEjection() async throws {
+    func installAndReinstallInDisposableHomeThenCheckReceiptsAndCatalogAfterEachEjection() async throws {
         let environment = ProcessInfo.processInfo.environment
         let input = try #require(environment[Self.gate])
         try #require(input.hasPrefix("/") && input.hasSuffix(".dmg"))
@@ -29,6 +30,7 @@ import Testing
         let data = try #require(try handle.read(upToCount: Int(receipt.size)))
         let proof = try JSONDecoder().decode(Proof.self, from: data)
         try #require(proof.image == image.lastPathComponent)
+        try #require(proof.manifest.minimumMemoryGiB == 16)
         let fixture = environment["MFERENCE_TEST_OFFLINE_SYNTHETIC"] == "1"
         let edition: Edition = fixture ? .development : .release
         if fixture {
@@ -51,6 +53,7 @@ import Testing
         try manager.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let mount = root.appending(path: "Disk")
         let home = root.appending(path: "Home")
+        let system = root.appending(path: "System Applications")
         var attached = false
         defer {
             if attached {
@@ -64,32 +67,64 @@ import Testing
                 catch { Issue.record("Unable to remove the isolated test folder") }
             }
         }
-        for url in [mount, home] { try manager.createDirectory(at: url, withIntermediateDirectories: false) }
-        try Self.run("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen",
-                                          "-mountpoint", mount.path, image.path])
-        attached = true
+        for url in [home, system] { try manager.createDirectory(at: url, withIntermediateDirectories: false) }
+        var previous: LaunchTarget?
+        var originalFiles: [LocalModelFile] = []
+        for pass in 1...2 {
+            // Start each pass from a fresh mount and installation plan.
+            // The first copy remains in the private Applications folder.
+            if !manager.fileExists(atPath: mount.path) {
+                try manager.createDirectory(at: mount, withIntermediateDirectories: false)
+            }
+            try Self.run("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen",
+                                              "-mountpoint", mount.path, image.path])
+            attached = true
+            let installer = try Self.plan(mount: mount, edition: edition, home: home, system: system)
+            try #require(installer.manifest == proof.manifest)
+            try installer.install(progress: { step in
+                if pass == 2, case .copying = step {
+                    throw InstallationError("Reinstallation copied model data instead of verifying the existing files")
+                }
+            })
+            try Self.run("/usr/bin/hdiutil", ["detach", mount.path])
+            attached = false
+
+            // Only validation. No NSWorkspace or executable launch takes place.
+            let target = try installer.prepareLaunch()
+            try #require(target.matches(bundleID: edition.appID, url: installer.app))
+            let files = try await Self.checkReceipts(installer)
+            if let previous {
+                try #require(!previous.matches(bundleID: edition.appID, url: installer.app))
+                try #require(files == originalFiles)
+            }
+            try Self.checkCatalog(installer)
+            previous = target
+            originalFiles = files
+        }
+        print("MFERENCE_OFFLINE_INSTALL_OK \(proof.channel) \(proof.manifest.version) build \(proof.manifest.build) commit \(proof.commit)")
+    }
+
+    private static func plan(mount: URL, edition: Edition, home: URL, system: URL) throws -> Installer {
         let volume = try mount.resourceValues(forKeys: [.volumeIsReadOnlyKey])
         try #require(volume.volumeIsReadOnly == true)
         let helper = mount.appending(path: "Install Mference.app")
         var requirement = "identifier \"\(edition.installerID)\""
-        if !fixture { requirement += " and " + Edition.developerID }
+        if edition == .release { requirement += " and " + Edition.developerID }
         try Self.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R=" + requirement, helper.path])
 
-        let installer = try Installer(payload: helper.appending(path: "Contents/Resources"),
-                                      edition: edition, home: home,
-                                      systemApplications: root.appending(path: "System Applications"),
-                                      physicalMemory: ProcessInfo.processInfo.physicalMemory, isRunning: { false })
-        try #require(installer.manifest == proof.manifest)
+        let installer = try Installer(payload: helper.appending(path: "Contents/Resources"), edition: edition,
+                                      home: home, systemApplications: system, physicalMemory: memory, isRunning: { false })
         try #require(installer.app.path == home.appending(path: "Applications/\(edition.appName)").path)
         try #require(installer.models.path == home.appending(path: "llm-models/gguf").path)
-        try installer.install()
-        try Self.run("/usr/bin/hdiutil", ["detach", mount.path])
-        attached = false
-        // Only validation. No NSWorkspace or executable launch takes place.
-        let target = try installer.prepareLaunch()
-        try #require(target.matches(bundleID: edition.appID, url: installer.app))
-        for pin in [proof.manifest.model, proof.manifest.vision] {
+        return installer
+    }
+
+    private static func checkReceipts(_ installer: Installer) async throws -> [LocalModelFile] {
+        var files: [LocalModelFile] = []
+        for pin in [installer.manifest.model, installer.manifest.vision] {
             let file = installer.models.appending(path: pin.fileName)
+            let identity = try #require(LocalModelFile(file))
+            files.append(identity)
             let source = DownloadSource(model: .gemma4_12b, repository: "Mference", revision: "v2-r4",
                                          fileName: pin.fileName, sizeBytes: pin.sizeBytes,
                                          sha256: pin.sha256, licence: "Apache 2.0", url: file)
@@ -100,9 +135,40 @@ import Testing
             let state = await reader.state(of: .gemma4_12b)
             try #require(state == .installed(file))
         }
-        let remaining = try manager.contentsOfDirectory(atPath: installer.models.path)
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: installer.models.path)
         try #require(remaining.count == 4)
-        print("MFERENCE_OFFLINE_INSTALL_OK \(proof.channel) \(proof.manifest.version) build \(proof.manifest.build) commit \(proof.commit)")
+        return files
+    }
+
+    private static func checkCatalog(_ installer: Installer) throws {
+        // No default library roots, engine host or model load. Check stamps
+        // first so discovery can read the GGUF headers without a repair hash.
+        let catalog = AppCatalog(managed: installer.models)
+            .discover(roots: [], home: installer.home, physicalMemory: memory)
+        let rows = EngineService.options(catalog: catalog, status: .init(), physicalMemory: memory)
+        let offered = rows.map { $0.model }
+        try #require(offered == [.gemma4_12b, .minicpm5_15b, .swiftQwen4])
+        // The tiny development fixtures have no product name or valid header.
+        let expected: [AppModel] = installer.edition == .release ? [.gemma4_12b] : []
+        try #require(catalog.models.count == expected.count)
+        let installed = rows.filter {
+            if case .notInstalled = $0.availability { return false }
+            return true
+        }
+        let installedModels = installed.map { $0.model }
+        try #require(installedModels == expected)
+        for row in rows where !expected.contains(row.model) {
+            try #require(row.location == nil && row.imageUnderstandingLocation == nil)
+        }
+        guard installer.edition == .release else { return }
+        let gemma = try #require(installed.first)
+        try #require(gemma.availability == .ready && gemma.contextLength > 0)
+        try #require(gemma.location?.standardizedFileURL == installer.model.standardizedFileURL)
+        try #require(gemma.sizeBytes == installer.manifest.model.sizeBytes)
+        let vision = installer.manifest.vision
+        let projector = installer.models.appending(path: vision.fileName).standardizedFileURL
+        try #require(gemma.seesImages && gemma.imageUnderstandingLocation?.standardizedFileURL == projector)
+        try #require(gemma.imageUnderstandingBytes == vision.sizeBytes)
     }
 
     private static func checkPin(_ pin: Pin, _ source: DownloadSource) throws {

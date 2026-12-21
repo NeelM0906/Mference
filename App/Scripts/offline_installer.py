@@ -102,7 +102,9 @@ def prepare(resources):
             shutil.copyfile(path, dest / path.name)
         third_party = directory / "ThirdPartyLicenses"
         if third_party.is_dir():
-            shutil.copytree(third_party, dest / third_party.name)
+            # SwiftPM marks checkout files read-only. Keep the staged copies
+            # writable so bundle.sh can clear their metadata before signing.
+            shutil.copytree(third_party, dest / third_party.name, copy_function=shutil.copyfile)
 
 
 def digest(path):

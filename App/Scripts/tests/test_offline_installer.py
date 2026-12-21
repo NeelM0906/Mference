@@ -393,6 +393,22 @@ class InstallerScriptTests(unittest.TestCase):
         self.assertTrue(all("notarytool" not in c.args for c in command.call_args_list))
         submit.assert_not_called()
 
+    def test_staged_licenses_are_writable_even_if_the_checkout_is_read_only(self):
+        checkout = self.directory / ".build/checkouts/Example"
+        third_party = Path("ThirdPartyLicenses/audio/NOTICE")
+        original = checkout / third_party
+        original.parent.mkdir(parents=True)
+        original.write_text("Audio credits")
+        original.chmod(0o444)
+        (checkout / "LICENSE").write_text("Example terms")
+        (self.directory / "Package.resolved").write_text(json.dumps({"pins": [{"identity": "example"}]}))
+        with mock.patch.object(builder, "APP", self.directory), mock.patch.object(builder, "engine_pins", return_value=self.pins):
+            builder.prepare(self.payload)
+        staged = self.payload / "Licenses/example" / third_party
+        self.assertEqual(staged.read_bytes(), original.read_bytes())
+        self.assertTrue(staged.stat().st_mode & 0o200)
+        self.assertFalse(original.stat().st_mode & 0o200)
+
     def test_installer_uses_engine_pins_and_licenses_survive_ejection(self):
         self.assertIn("offline_installer.py", (SCRIPTS / "bundle.sh").read_text())
         self.assertTrue((SCRIPTS / "OfflineInstaller/Gemma.txt").is_file())
