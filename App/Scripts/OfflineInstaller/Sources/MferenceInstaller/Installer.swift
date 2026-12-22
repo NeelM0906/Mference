@@ -219,7 +219,7 @@ struct Installer: Sendable {
             let checked: FileVersion
             do {
                 checked = try verify(file.original == nil ? incoming : file.target, bytes: pin.sizeBytes,
-                                     digest: pin.sha256) {
+                                     digest: pin.sha256, recovered: file.recovered) {
                     try progress(.verifying((done + size * $0) / total))
                 }
             } catch is InstallationError where file.original != nil {
@@ -386,6 +386,7 @@ struct Installer: Sendable {
     }
 
     private func verify(_ file: URL, bytes: UInt64, digest: String, copyTo target: URL? = nil,
+                        recovered: Checkpoint.Recovered? = nil,
                         update: (Double) throws -> Void = { _ in }) throws -> FileVersion {
         let bad = InstallationError("Could not verify \(file.lastPathComponent). Check the file or download a new installer.")
         guard let start = try FileVersion.read(file), start.size == bytes else { throw bad }
@@ -412,8 +413,15 @@ struct Installer: Sendable {
             try update(Double(count) / Double(bytes))
         }
         try destination?.synchronize()
-        guard try FileVersion.read(file) == start,
-              hasher.finalize().map({ String(format: "%02x", $0) }).joined() == digest else { throw bad }
+        guard try FileVersion.read(file) == start else { throw bad }
+        guard hasher.finalize().map({ String(format: "%02x", $0) }).joined() == digest else {
+            guard let recovered else { throw bad }
+            // Power loss can leave a checkpoint before the first read-back.
+            // Retire only its marker so the next attempt copies from the image.
+            recovered.removeMarker()
+            throw InstallationError("A saved copy failed verification. Choose Review Again to copy it from the disk image. If space is low, move the damaged copy to another disk first.",
+                                    fileToShow: file)
+        }
         return start
     }
 }

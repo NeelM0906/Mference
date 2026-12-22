@@ -245,12 +245,21 @@ struct OfflineInstallationTests {
 
     // Preserve the on-disk state just before publication, as if the helper
     // lost power without running its normal cleanup. No process is killed.
-    private func interruptBeforeCommit(_ plan: Installer) throws -> URL {
+    private func interruptBeforeCommit(_ plan: Installer, corruptCopy: Bool = false) throws -> URL {
         let fm = FileManager.default
         let snapshot = plan.home.appending(path: "interrupted-stage")
         var staging: URL?
         #expect(throws: CancellationError.self) {
             try plan.install(progress: { step in
+                if corruptCopy, case .copying = step {
+                    // Inject a bad write before setup records the file identity.
+                    let children = try fm.contentsOfDirectory(at: plan.models, includingPropertiesForKeys: nil)
+                    let folder = try #require(children.first { $0.lastPathComponent.hasPrefix(".mference-install-") })
+                    let staged = folder.appending(path: plan.manifest.model.fileName + ".partial")
+                    if fm.fileExists(atPath: staged.path) {
+                        try Data(repeating: 19, count: Self.model.count).write(to: staged, options: .atomic)
+                    }
+                }
                 if case .verifying(let fraction) = step, fraction == 1 {
                     let children = try fm.contentsOfDirectory(at: plan.models, includingPropertiesForKeys: nil)
                     let folder = try #require(children.first { $0.lastPathComponent.hasPrefix(".mference-install-") })
@@ -280,6 +289,27 @@ struct OfflineInstallationTests {
             #expect(verified == 2)
             #expect(try Self.build(at: plan.app) == "12")
             #expect(!FileManager.default.fileExists(atPath: folder.path))
+            _ = try Self.receipt(plan)
+        }
+    }
+
+    @Test func recoveredBadCopyCanBeRetriedWithoutRedownloadingTheInstaller() throws {
+        try fixture { plan in
+            try Self.app(plan.app, build: "9")
+            let folder = try interruptBeforeCommit(plan, corruptCopy: true)
+            let staged = folder.appending(path: plan.manifest.model.fileName + ".partial")
+            do {
+                try plan.install()
+                Issue.record("A damaged copy passed verification")
+            } catch let problem as InstallationError {
+                #expect(problem.fileToShow?.resolvingSymlinksInPath().path == staged.resolvingSymlinksInPath().path)
+            }
+            #expect(try Self.build(at: plan.app) == "9")
+            #expect(!FileManager.default.fileExists(atPath: plan.model.path))
+            try plan.install()
+            #expect(try Data(contentsOf: plan.model) == Self.model)
+            #expect(try Data(contentsOf: staged) == Data(repeating: 19, count: Self.model.count))
+            #expect(try Self.build(at: plan.app) == "12")
             _ = try Self.receipt(plan)
         }
     }
