@@ -26,6 +26,15 @@ public struct EnginePrefixFile: Sendable {
 
     var url: URL { directory.appendingPathComponent(id.uuidString + ".mfkv") }
 
+    func admitted(for product: EngineProductSlot?) -> Self? {
+        // Legacy Quick has no pinned product file. Its caller supplies the identity.
+        if product == .quick { return self }
+        guard let product, product == .minicpm5_15b || product == .gemma4_12b,
+              let files = product.weights?.files, files.count == 1,
+              modelDigest.map({ String(format: "%02x", $0) }).joined() == files[0].sha256 else { return nil }
+        return self
+    }
+
     public func remove() throws {
         do { try FileManager.default.removeItem(at: url) }
         catch CocoaError.fileNoSuchFile {}

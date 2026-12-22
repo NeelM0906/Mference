@@ -608,8 +608,7 @@ actor LlamaModel: EngineColdContextModel {
                     })
                 // A restored state must match the caller's exact token prefix.
                 let file = traits.reusesPromptPrefixes && drafter == nil
-                    && (descriptor.product == .quick || descriptor.product == .minicpm5_15b || descriptor.product == .gemma4_12b)
-                    ? request.prefixFile : nil
+                    ? request.prefixFile?.admitted(for: descriptor.product) : nil
                 if let restored = file?.restore(context, prompt: prompt, format: precision, replacing: live) {
                     // A disk snapshot replaces the entire sequence. Even an earlier
                     // recurrent checkpoint may belong to a different conversation.
