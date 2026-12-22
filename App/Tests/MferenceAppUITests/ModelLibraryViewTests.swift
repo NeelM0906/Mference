@@ -268,18 +268,29 @@ import Testing
         #expect(ModelLibraryView.canRetry(entry, on: machine, downloadsAllowed: true))
         #expect(!ModelLibraryView.canRetry(entry, on: machine, downloadsAllowed: false))
         let approval = ModelLibraryView.approvalMessage(for: entry)
+        #expect(approval.hasPrefix(entry.productName))
+        #expect(approval.contains("Hugging Face"))
         #expect(approval.contains(ModelFormat.bytes(remaining)))
         #expect(approval.contains("verif"))
         #expect(ModelLibraryView.discardPrompt(for: entry).message.contains("local"))
         machine.freeDiskBytes = free - 1
         #expect(!ModelLibraryView.canRetry(entry, on: machine, downloadsAllowed: true))
         entry.downloadBytes = 0
-        #expect(ModelLibraryView.approvalMessage(for: entry).contains("without downloading"))
+        let local = ModelLibraryView.approvalMessage(for: entry)
+        #expect(local.hasPrefix(entry.productName))
+        #expect(local.contains("without downloading"))
+        #expect(!local.contains("Hugging Face"))
     }
 
     @Test func approvalNamesTheSize() throws {
-        let swiftQwen = try #require(FixtureModelLibrary().entries.first { $0.id == AppModel.swiftQwen4.modelID })
-        #expect(ModelLibraryView.approvalMessage(for: swiftQwen).contains(ModelFormat.bytes(FixtureModelLibrary.swiftBytes)))
+        var entry = try #require(FixtureModelLibrary().entries.first { $0.id == AppModel.swiftQwen4.modelID })
+        entry.downloadBytes = nil
+        let full = ModelLibraryView.approvalMessage(for: entry)
+        #expect(full.hasPrefix(entry.productName))
+        #expect(full.contains(ModelFormat.bytes(FixtureModelLibrary.swiftBytes)))
+        #expect(full.contains("Hugging Face"))
+        entry.downloadBytes = FixtureModelLibrary.swiftBytes
+        #expect(ModelLibraryView.approvalMessage(for: entry) == full)
     }
 
     @Test(arguments: [ColorScheme.light, .dark])

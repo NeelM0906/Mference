@@ -194,19 +194,20 @@ public struct ModelLibraryView: View {
     }
 
     static func approvalMessage(for entry: ModelEntry) -> String {
-        if let download = entry.downloadBytes {
-            if !entry.installsNatively {
-                if download == 0 { return "Mference will verify the local files without downloading anything." }
-                if download == entry.sizeBytes {
-                    return "Download \(entry.productName) (\(ModelFormat.bytes(download))) from Hugging Face? Your chats and files stay here."
-                }
-                return "Mference will verify your local files and download about \(ModelFormat.bytes(download)) "
-                    + "from Hugging Face for \(entry.productName). Your chats and files stay here."
-            }
+        if entry.installsNatively, let download = entry.downloadBytes {
             // A native install: what it reads and what it keeps differ.
             let kept = entry.sizeBytes.map { " and takes \(ModelFormat.bytes($0)) on this Mac" } ?? ""
             return "\(entry.productName) downloads about \(ModelFormat.bytes(download)) from Hugging Face\(kept), "
                 + "then runs here. Nothing else is sent. You can pause it and continue later."
+        }
+        if let remaining = entry.downloadBytes {
+            if remaining == 0 {
+                return "\(entry.productName) needs a local file check. Mference will verify the files without downloading anything."
+            }
+            if remaining != entry.sizeBytes {
+                return "\(entry.productName) needs about \(ModelFormat.bytes(remaining)) from Hugging Face. "
+                    + "Mference will verify the files already on this Mac. Your chats and files stay here."
+            }
         }
         let size = entry.sizeBytes.map { " (\(ModelFormat.bytes($0)))" } ?? ""
         return "\(entry.productName) downloads\(size) from Hugging Face and runs on this Mac. "
