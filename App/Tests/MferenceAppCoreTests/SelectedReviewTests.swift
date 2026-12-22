@@ -101,6 +101,41 @@ import Testing
 }
 
 extension SelectedReviewTests {
+    @Test func sameLabelAndBytesNeverGrantAccessToAReplacementOrItsSibling() async throws {
+        let parent = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let bytes = Data(UUID().uuidString.utf8)
+        let urls = try ["left", "right"].map { name in
+            let folder = parent.appending(path: name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appending(path: "Status.txt")
+            try bytes.write(to: url)
+            return url
+        }
+        let engine = ScriptedEngineService(fallback: .init(content: "Ready [1]"))
+        let flow = fixture(engine)
+        await flow.addFiles(urls)
+        let before = flow.sources
+        try #require(before.count == 2)
+        #expect(before[0].id != before[1].id && before[0].revision != before[1].revision)
+        #expect(before[0].title == before[1].title && before[0].text == before[1].text)
+        flow.question = "Review both"
+        await flow.ask()
+        #expect(!flow.answer.isEmpty)
+        try bytes.write(to: urls[0], options: .atomic)
+        await flow.ask()
+        #expect(flow.answer.isEmpty && engine.requests.count == 1)
+        #expect(flow.sources == [before[1]])
+        flow.question = "Review the remaining selection"
+        await flow.ask()
+        try #require(engine.requests.count == 2)
+        let request = engine.requests[1]
+        #expect(request.turns.map(\.role) == [.system, .user])
+        #expect(request.options == GenerationOptions(thinking: false))
+        #expect(request.turns.last?.content?.components(separatedBy: "<attachment ").count == 2)
+        #expect(request.turns.last?.content?.contains(parent.path) == false)
+    }
+
     @Test func simultaneousRevocationsEvictAllUnavailableSearchEntries() async throws {
         let flow = fixture(ScriptedEngineService(), store: .init(url: URL.temporaryDirectory.appending(path: UUID().uuidString)))
         final class Permission { var allowed = true }
