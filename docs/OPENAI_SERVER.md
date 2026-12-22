@@ -546,6 +546,14 @@ the model's native maximum, unless an explicit number lowers that limit.
 Omitting the flag or choosing `max` keeps this GGUF default. The server
 enforces the advertised limit even when llama.cpp pads the allocation.
 
+For the Mac app’s adaptive GGUF memory policy, launch
+`MferenceServer --library --app-gguf`. Omit `--max-context` when using
+this mode. Clients still see the default GGUF request limit. The app
+policy selects the KV format and starting allocation per model and
+can grow the allocation for a longer request. The prompt cache flags
+and native model defaults still apply. See the
+[paired comparison guide](GGUF_BENCHMARKS.md#compare-the-apps-memory-settings).
+
 Native models default to 16,384 tokens. Their full contexts are 262,144
 tokens for Qwen 3.6 and Qwen 3.8, 131,072 for both native MiniCPM5 sizes
 and 128,000 for Maple. `--max-context max` requests each native model's

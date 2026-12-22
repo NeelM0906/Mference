@@ -10,6 +10,13 @@ import gguf_pair as bench
 
 
 class EngineComparisonTests(unittest.TestCase):
+    def test_gguf_policy_is_shared_between_launch_and_discovery(self):
+        for family in ("gemma", "mini"):
+            self.assertEqual(bench.gguf_options(family, False), (["--max-context", "8192"], 8192))
+            self.assertEqual(bench.gguf_options(family, True), (["--app-gguf"], 32768))
+        for enable in (False, True):
+            self.assertEqual(bench.gguf_options("swift", enable), (["--app-gguf"], 32768))
+
     def test_inputs_frozen_in_both_orders(self):
         plan = list(bench.schedule(4))
         self.assertEqual(plan, [(1, "control"), (1, "candidate"),

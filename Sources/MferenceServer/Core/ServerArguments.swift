@@ -17,6 +17,8 @@ public struct ServerArguments: Equatable, Sendable {
     /// An explicit numeric limit also constrains GGUF allocations. A shared
     /// large native limit must not increase the server's GGUF memory budget.
     private let ggufMaxContext: Int?
+    /// Apply the Mac app's adaptive GGUF memory policy in library mode.
+    public let appGGUF: Bool
     public let queueLimit: Int
     public let promptCacheMode: ServerPromptCacheMode
     /// `--prompt-cache-bytes`; the multi-prefix cache's retained-byte ceiling.
@@ -88,6 +90,9 @@ public struct ServerArguments: Equatable, Sendable {
                              qwen3.8-27b-4bit, maple-preview-2bit-mlx,
                              minicpm5-2b-int4g64, or minicpm5-1b-mlx-4bit).
                              Single-model mode only.
+      --app-gguf             With --library, use the Mac app’s GGUF memory
+                             and KV settings. Omit --max-context. Native
+                             models and prompt cache flags are unchanged.
       --max-context <tokens|max>
                              Numeric limits apply to both engines. GGUFs
                              use at most 32768 tokens or their own shorter
@@ -146,6 +151,8 @@ public struct ServerArguments: Equatable, Sendable {
         var modelIDOverride: String?
         var maxContext: Int? = defaultMaxContext
         var ggufMaxContext: Int?
+        var explicitContext = false
+        var appGGUF = false
         var queueLimit = 4
         var promptCacheMode: ServerPromptCacheMode = .multiPrefix
         var promptCacheBytes = ServerPromptCacheBytes.auto
@@ -163,6 +170,11 @@ public struct ServerArguments: Equatable, Sendable {
             if flag == "--help" || flag == "-h" { throw ServerArgumentError.help }
             if flag == "--list-models" {
                 listModels = true
+                index += 1
+                continue
+            }
+            if flag == "--app-gguf" {
+                appGGUF = true
                 index += 1
                 continue
             }
@@ -212,6 +224,7 @@ public struct ServerArguments: Equatable, Sendable {
                 }
                 modelIDOverride = value
             case "--max-context":
+                explicitContext = true
                 if value == "max" {
                     maxContext = nil
                     ggufMaxContext = nil
@@ -302,12 +315,19 @@ public struct ServerArguments: Equatable, Sendable {
             // override could only ever name one of them.
             throw ServerArgumentError.invalid("--model-id cannot be combined with --library")
         }
+        if appGGUF {
+            guard library != nil else { throw ServerArgumentError.invalid("--app-gguf requires --library") }
+            guard !explicitContext else {
+                throw ServerArgumentError.invalid("--app-gguf cannot be used with --max-context")
+            }
+        }
         return ServerArguments(model: model,
                                port: port,
                                bindMode: bindMode,
                                modelIDOverride: modelIDOverride,
                                maxContext: maxContext,
                                ggufMaxContext: ggufMaxContext,
+                               appGGUF: appGGUF,
                                queueLimit: queueLimit,
                                promptCacheMode: promptCacheMode,
                                promptCacheBytes: promptCacheBytes,
@@ -351,15 +371,16 @@ extension ServerArguments {
         case .auto: .auto
         case .bytes(let value): .bytes(value)
         }
-        return EngineLoadOptions(
-            nativeMaxContext: maxContext,
-            ggufMaxContext: ggufMaxContext,
-            promptCacheMode: mode,
-            promptCacheBytes: bytes,
-            integrityPolicy: verification,
-            shadowPrefetchBudget: shadowBudget,
-            prefillChunkTokens: prefillChunk,
-            reserveFullKV: reserveFullKV)
+        var options = appGGUF ? EngineLoadOptions.standardApp : EngineLoadOptions()
+        options.nativeMaxContext = maxContext
+        options.ggufMaxContext = ggufMaxContext
+        options.promptCacheMode = mode
+        options.promptCacheBytes = bytes
+        options.integrityPolicy = verification
+        options.shadowPrefetchBudget = shadowBudget
+        options.prefillChunkTokens = prefillChunk
+        options.reserveFullKV = reserveFullKV
+        return options
     }
 }
 

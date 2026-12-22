@@ -280,7 +280,15 @@ def write(path, data):
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
 
 
-def wait_ready(proc, port, model_id):
+def gguf_options(model, app_gguf):
+    """Keep discovery and the server launch on the same profile on both sides."""
+    if app_gguf or model == "swift":
+        # The app uses a single target with Q8 KV on the 32 GiB Swift-Qwen4 tier.
+        return ["--app-gguf"], 32768
+    return ["--max-context", "8192"], 8192
+
+
+def wait_ready(proc, port, model_id, advertised):
     deadline = time.monotonic() + 40
     while proc.poll() is None and time.monotonic() < deadline:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -289,7 +297,7 @@ def wait_ready(proc, port, model_id):
             response = conn.getresponse()
             body = json.loads(response.read())
             if response.status != 200 or not any(item["id"] == model_id and item["engine"] == "llama.cpp"
-                    and item["max_model_len"] == 8192 for item in body["data"]):
+                    and item["max_model_len"] == advertised for item in body["data"]):
                 raise RuntimeError("The pinned GGUF was not advertised at the requested context")
             return
         except ConnectionRefusedError:
@@ -308,8 +316,9 @@ def run(side, output, args, builds):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
+    context_args, advertised = gguf_options(args.model, args.app_gguf)
     argv = [str(server), "--library", str(args.library.resolve()), "--port", str(port),
-            "--max-context", "8192", "--prompt-cache-mode", "off"]
+            *context_args, "--prompt-cache-mode", "off"]
     info["argv"] = argv
     write(output / "setup.json", info)
     results = {}
@@ -317,7 +326,7 @@ def run(side, output, args, builds):
         proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT)
         try:
             swap_mb = info["before"]["swap_mb"]
-            wait_ready(proc, port, model_id)
+            wait_ready(proc, port, model_id, advertised)
             for name, body in args.requests.items():
                 before = conditions(proc.pid, swap_mb)
                 write(output / (name + "-request.json"), body)
@@ -376,6 +385,8 @@ def main():
     p.add_argument("--candidate", required=True, type=Path, help="Directory containing the candidate release server and bundles")
     p.add_argument("--library", type=Path, default=Path.home() / "llm-models/gguf")
     p.add_argument("--model", required=True, choices=MODELS)
+    p.add_argument("--app-gguf", action="store_true",
+                   help="Use the Mac app’s adaptive GGUF memory settings on both builds (always on for Swift-Qwen4)")
     p.add_argument("--sampling", choices=("greedy", "default"), default="greedy",
                    help="Use greedy decoding or the app's default sampler with a fixed seed")
     p.add_argument("--complete", action="store_true",
@@ -391,6 +402,7 @@ def main():
     args.requests = requests_for(args.model, args.cases, args.sampling, complete=args.complete)
     args.out.mkdir(parents=True, exist_ok=False)
     provenance = dict(command=[sys.executable, "-B", *sys.argv], script_sha256=sha(Path(__file__)),
+                      context_args=gguf_options(args.model, args.app_gguf)[0],
                       tasks=args.cases, rounds=args.rounds, complete=args.complete, sampling=sampling(args.sampling))
     if (ROOT / ".git").exists():
         provenance.update(checkout=cmd("git", "-C", str(ROOT), "rev-parse", "HEAD"),

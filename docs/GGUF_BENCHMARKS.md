@@ -58,8 +58,8 @@ python3 -B Scripts/gguf_pair.py \
 
 Repeat in a new output directory with `--sampling default` for temperature
 0.8, top-k 40, top-p 0.95, min-p 0.05 and seed 2847. Keep those results
-separate. Each side starts a fresh process with an 8,192-token context
-and prompt caching disabled. The script alternates which build runs first.
+separate. Each side starts a fresh process with prompt caching disabled.
+The script alternates which build runs first.
 One short warm-up precedes [chat and document synthesis](benchmark-prompts/real-generation-v1/)
 and [email, meeting and file tasks](benchmark-prompts/everyday-v1/).
 
@@ -68,6 +68,20 @@ any answer that hits the cap. Without it, fixed shorter caps make exploratory
 runs quicker. A capped answer cannot demonstrate task completion. A
 natural stop alone cannot demonstrate correctness. Read the answers and
 check them against the sources, including dates, amounts and attribution.
+
+## Compare the app’s memory settings
+
+Pass `--app-gguf` to the comparison command to use the same adaptive
+GGUF memory policy as the Mac app. Swift-Qwen4 comparisons always use
+this policy. Gemma and MiniCPM5 use a fixed 8,192-token context when
+you omit the flag. Keep the two policies in separate output directories.
+
+Both servers need to support `--app-gguf` for an adaptive comparison.
+The server advertises 32,768 tokens for these GGUFs. The live allocation
+can be smaller and grow between requests. The engine resolves KV precision
+per model and disables the draft for Swift-Qwen4 on the 32 GiB tier.
+The requests still travel over loopback. The test excludes app rendering,
+file extraction, external tools and account access.
 
 ## Read the receipts
 
