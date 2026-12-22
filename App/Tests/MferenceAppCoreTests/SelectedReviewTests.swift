@@ -103,16 +103,17 @@ import Testing
 extension SelectedReviewTests {
     @Test func simultaneousRevocationsEvictAllUnavailableSearchEntries() async throws {
         let flow = fixture(ScriptedEngineService(), store: .init(url: URL.temporaryDirectory.appending(path: UUID().uuidString)))
-        var allowed = true
+        final class Permission { var allowed = true }
+        let permission = Permission()
         for text in ["blue ocean", "blue sky"] {
             let source = try #require(SelectedTextAdapter.source(text, id: UUID()))
-            flow.add(.init(source: source) { allowed })
+            flow.add(.init(source: source) { permission.allowed })
         }
         flow.addText("blue lamp")
         await flow.setPreparation(true)
         await flow.findMatches("blue")
         #expect(flow.matches.count == 3)
-        allowed = false
+        permission.allowed = false
         await flow.resume()
         #expect(flow.sources.map(\.text) == ["blue lamp"])
         #expect(flow.matches.isEmpty)
