@@ -1016,6 +1016,7 @@ public final class ChatViewModel {
     }
 
     public func send() {
+        let sentAt = now()
         if let validateReview {
             guard isPrivate, !webEnabled, !filesEnabled, permissionMode == .readOnly else {
                 errorMessage = "To send this note review, use Private and Read Only with Web and Files off."
@@ -1027,7 +1028,7 @@ public final class ChatViewModel {
             }
         }
         if canQueue {
-            queue()
+            queue(sentAt: sentAt)
             return
         }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1044,7 +1045,7 @@ public final class ChatViewModel {
                 conversation = saved
             } else {
                 conversation = try store.createConversation(model: model, webEnabled: webEnabled,
-                                                            isPrivate: isPrivate, now: now())
+                                                            isPrivate: isPrivate, now: sentAt)
                 selectedID = conversation.id
                 if let mode = newChatPermissionMode ?? draftPermissionLimit {
                     newChatPermissionMode = nil
@@ -1061,7 +1062,7 @@ public final class ChatViewModel {
             if filesEnabled { files?.setFilesEnabled(true, for: conversation.id) }
             // The model a message is sent with is the one picked last.
             newChatDefaults?.lastChatModel = conversation.model
-            let message = try store.append(to: conversation, role: .user, content: text, now: now()) {
+            let message = try store.append(to: conversation, role: .user, content: text, now: sentAt) {
                 $0.attachments = attachments
             }
             draft = ""
@@ -1080,7 +1081,7 @@ public final class ChatViewModel {
     /// The draft waits for the running answer.
     /// A queue left by another chat's stopped answer is set aside first, so
     /// it is never sent into this one.
-    private func queue() {
+    private func queue(sentAt: Date) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = pendingAttachments.compactMap(\.attachment)
         guard let conversationID = generatingConversationID else { return }
@@ -1090,7 +1091,7 @@ public final class ChatViewModel {
             queueConversationID = nil
         }
         unparkQueue(of: conversationID)
-        queuedMessages.append(QueuedMessage(text: text, attachments: attachments))
+        queuedMessages.append(QueuedMessage(text: text, attachments: attachments, sentAt: sentAt))
         queueConversationID = conversationID
         draft = ""
         pendingAttachments = []
@@ -1144,6 +1145,7 @@ public final class ChatViewModel {
         errorMessage = nil
         do {
             let message = try store.append(to: conversation, role: .user, content: queued.text, now: now()) {
+                $0.createdAt = queued.sentAt
                 $0.attachments = queued.attachments
             }
             if selectedID == conversation.id {

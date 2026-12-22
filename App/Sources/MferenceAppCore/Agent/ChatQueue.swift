@@ -8,7 +8,15 @@ public struct QueuedMessage: Identifiable, Sendable, Hashable {
     public var text: String
     public var attachments: [ChatAttachment]
 
+    /// The day of “tomorrow” is fixed at Send, even across Stop and Steer.
+    let sentAt: Date
+
     public init(id: UUID = UUID(), text: String, attachments: [ChatAttachment] = []) {
+        self.init(id: id, text: text, attachments: attachments, sentAt: .now)
+    }
+
+    init(id: UUID = UUID(), text: String, attachments: [ChatAttachment], sentAt: Date) {
+        self.sentAt = sentAt
         self.id = id
         self.text = text
         self.attachments = attachments

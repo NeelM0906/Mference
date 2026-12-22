@@ -710,7 +710,7 @@ public final class ChatRunner {
                     }
                     // Messages the person moved into this answer (Steer): the
                     // next step reads them, with the tools as they were.
-                    if try takeSteered() {
+                    if try takeSteered(memory: memory) {
                         writes.removeAll()
                         attemptedWrites.removeAll()
                         declinedWrites.removeAll()
@@ -841,17 +841,18 @@ public final class ChatRunner {
     /// The stored tool results the last request built sent shorter.
     private var lastShortenedResults: Set<Int> = []
 
-    /// Before the answer's first request: the record takes the system
-    /// turn's sections, the date and the memory as they are now.
-    private func prepareRecord(memory: String?) {
+    /// Resolve relative dates from the saved question, including on retry.
+    private func prepareRecord(memory: String?, steering: Bool = false) {
         let ordered = store.history(in: conversation)
         let base = ChatSystemPrompt.base(model: model)
-        let tools = self.tools?.systemPrompt(now: now())
-        let date = ChatSystemPrompt.dateNote(now: now())
-        let context = ordered.filter { $0.role == .system }.map(\.content)
         let question = ordered.last { $0.role == .user }
+        let sentAt = question?.createdAt ?? now()
+        let tools = self.tools?.systemPrompt(now: sentAt)
+        let date = ChatSystemPrompt.dateNote(now: sentAt)
+        let context = ordered.filter { $0.role == .system }.map(\.content)
         let anchor = ChatSystemPrompt.dateAnchor(for: question)
-        let reminder = ChatRequestBuilder.userContext(ordered).flatMap { $0.earlier.note(for: $0.current) }
+        let reminder = steering ? nil
+            : ChatRequestBuilder.userContext(ordered).flatMap { $0.earlier.note(for: $0.current) }
         // Answers from before this run of the app: what the model was shown
         // then is not known.
         let restoring = ordered.contains { $0.role == .assistant }
@@ -1158,15 +1159,22 @@ public final class ChatRunner {
     static let summaryFailure = "Mference couldn’t summarize the older messages. The chat is unchanged. Try Summarize now again."
 
     /// Adds the messages the person moved into this answer; whether any.
-    private func takeSteered() throws -> Bool {
+    private func takeSteered(memory: String?) throws -> Bool {
         guard let host else { return false }
         let steered = host.takeSteeredMessages(conversationID: conversation.id)
         for message in steered {
             let saved = try store.appendReply(to: conversation, role: .user, content: message.text, now: now(), records: records) {
+                $0.createdAt = message.sentAt
                 $0.attachments = message.attachments
+            }
+            if usesRecord, message.id != steered.last?.id, let anchor = ChatSystemPrompt.dateAnchor(for: saved) {
+                let date = ChatSystemPrompt.dateNote(now: saved.createdAt)
+                records.update(conversation.id) { $0.noteDate(date, after: anchor) }
             }
             host.appendFinished(saved, conversationID: conversation.id)
         }
+        // Only the last steer sets the clock for the next tool request.
+        if usesRecord, !steered.isEmpty { prepareRecord(memory: memory, steering: true) }
         return !steered.isEmpty
     }
 
@@ -1179,8 +1187,9 @@ public final class ChatRunner {
         // tools', the memory, and hidden context stored with the chat.
         let stored = turns.filter { $0.role == .system }.compactMap(\.content)
         turns.removeAll { $0.role == .system }
-        let system = [ChatSystemPrompt.text(model: model, now: now()),
-                      tools?.systemPrompt(now: now()), memory].compactMap { $0 } + stored
+        let sentAt = store.history(in: conversation).last { $0.role == .user }?.createdAt ?? now()
+        let system = [ChatSystemPrompt.text(model: model, now: sentAt),
+                      tools?.systemPrompt(now: sentAt), memory].compactMap { $0 } + stored
         turns.insert(ChatTurn(role: .system, content: system.joined(separator: "\n\n")), at: 0)
         // Many rounds of results: the oldest are shortened to fit (also
         // without tools: Answer from what it read with the web turned

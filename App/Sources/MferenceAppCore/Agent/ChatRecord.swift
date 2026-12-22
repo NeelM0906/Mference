@@ -308,10 +308,20 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         }
         sections = fresh
         refreshMemory(memory)
-        if date != knownDate, let anchor {
-            add(date, after: anchor)
-            knownDate = date
+        noteDate(date, after: anchor)
+    }
+
+    /// Older retries could add a second day to the same question. Only
+    /// repair the generated clock in its notes, never the message or file.
+    mutating func noteDate(_ date: String, after anchor: Int?) {
+        guard let anchor else { return }
+        let count = notes[anchor]?.count
+        notes[anchor]?.removeAll {
+            $0 != date && $0.hasPrefix("(Today is ") && $0.hasSuffix(".)") && !$0.contains(where: \.isNewline)
         }
+        guard date != knownDate || notes[anchor]?.count != count else { return }
+        add(date, after: anchor)
+        knownDate = date
     }
 
     /// A note at the end of the stored message `after`; the same note there

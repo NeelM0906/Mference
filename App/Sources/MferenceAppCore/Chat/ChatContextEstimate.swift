@@ -37,23 +37,25 @@ enum ChatContextEstimate {
         let seesImages = option?.seesImages ?? false
         let definitions = tools?.definitions ?? []
         let messages = conversation.map { store.history(in: $0) } ?? []
+        let question = messages.last { $0.role == .user }
+        let sentAt = question?.createdAt ?? now
         guard model.isEngineModel else {
             // Apple's model: one system turn with the date, as the runner
             // builds it there.
             var turns = conversation.map { store.turns(for: $0, seesImages: seesImages) } ?? []
             let stored = turns.filter { $0.role == .system }.compactMap(\.content)
             turns.removeAll { $0.role == .system }
-            let system = [ChatSystemPrompt.text(model: model, now: now), tools?.systemPrompt(now: now), memory]
+            let system = [ChatSystemPrompt.text(model: model, now: sentAt), tools?.systemPrompt(now: sentAt), memory]
                 .compactMap { $0 } + stored
             turns.insert(ChatTurn(role: .system, content: system.joined(separator: "\n\n")), at: 0)
             turns = ToolResultBudget.fit(turns, characters: budget.characters, shrink: 1)
             return .measured(turns, tools: definitions, budget: budget, record: nil, shortened: [])
         }
         var record = record ?? ChatRecord()
-        record.prepare(base: ChatSystemPrompt.base(model: model), tools: tools?.systemPrompt(now: now),
+        record.prepare(base: ChatSystemPrompt.base(model: model), tools: tools?.systemPrompt(now: sentAt),
                        memory: memory, context: messages.filter { $0.role == .system }.map(\.content),
-                       date: ChatSystemPrompt.dateNote(now: now),
-                       anchor: ChatSystemPrompt.dateAnchor(for: messages.last { $0.role == .user }),
+                       date: ChatSystemPrompt.dateNote(now: sentAt),
+                       anchor: ChatSystemPrompt.dateAnchor(for: question),
                        restoring: messages.contains { $0.role == .assistant })
         let request = ChatRequestBuilder.request(messages: messages, record: record, model: model,
                                                  seesImages: seesImages, budget: budget,

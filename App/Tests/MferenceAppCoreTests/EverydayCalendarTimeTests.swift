@@ -6,6 +6,55 @@ import Testing
 /// follow-up claim too, so a model cannot turn a guess into a clearance.
 @MainActor
 @Suite struct EverydayCalendarTimeTests {
+    @Test func aQueuedCalendarRequestUsesTheDayThePersonPressedSend() async throws {
+        let fixture = try AppleCalendarAccessTests.fixture()
+        let sent = try #require(AppleChangeTools.dateTime("2031-04-18T23:55"))
+        let drained = try #require(AppleChangeTools.dateTime("2031-04-19T00:05"))
+        let call = toolCall("create_event", ["title": "Walkthrough", "start": "2031-04-20T14:30"])
+        let engine = ScriptedEngineService(replies: [
+            .init(content: "Ready."), .init(content: "", toolCalls: [call]), .init(content: "Scheduled!")
+        ])
+        let (chat, _) = try ChatPipelineTests.viewModel(engine, plugins: [fixture.plugin])
+        chat.now = { sent }
+        chat.setPermissionMode(.allowChanges)
+        chat.draft = "Hello"
+        chat.send()
+        // The second Send is before midnight. The first answer finishes after it.
+        chat.draft = "Schedule a walkthrough tomorrow at 14:30."
+        try #require(chat.canQueue)
+        chat.send()
+        try #require(chat.queuedMessages.count == 1)
+        chat.now = { drained }
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        let card = chat.toolApprovals.current(for: chat.selectedID)
+        if let card { _ = chat.toolApprovals.answer(card.id, with: .decline) }
+        await chat.waitUntilIdle()
+        let user = try #require(chat.selectedConversation?.orderedMessages.last { $0.role == .user })
+        #expect(user.createdAt == sent)
+        #expect(card?.toolName == "create_event")
+        #expect(await fixture.service.storedEvents.isEmpty)
+    }
+
+    @Test func regeneratingAfterMidnightKeepsOneDateOnTheOriginalRequest() async throws {
+        let sent = try #require(AppleChangeTools.dateTime("2031-04-18T23:55"))
+        let retry = try #require(AppleChangeTools.dateTime("2031-04-19T00:05"))
+        let engine = ScriptedEngineService(replies: [
+            .init(content: "First"), .init(content: "Second"), .init(content: "Third")
+        ])
+        let (chat, _) = try ChatPipelineTests.viewModel(engine)
+        chat.now = { sent }
+        await ChatPipelineTests.ask(chat, "What day is tomorrow?")
+        chat.now = { retry }
+        chat.regenerate()
+        await chat.waitUntilIdle()
+        await ChatPipelineTests.ask(chat, "And today?")
+        try #require(engine.requests.count == 3)
+        let second = try #require(engine.requests[1].turns.last?.content)
+        #expect(second == "What day is tomorrow?\n\n" + ChatSystemPrompt.dateNote(now: sent))
+        let third = try #require(engine.requests[2].turns.last?.content)
+        #expect(third.contains(ChatSystemPrompt.dateNote(now: retry)))
+    }
+
     private static func lookup(_ first: String = "09:00", _ last: String = "10:00") -> ToolCall {
         toolCall("find_events", ["from": "2027-03-03", "window_start": "2027-03-03T\(first)",
                                  "window_end": "2027-03-03T\(last)"])
