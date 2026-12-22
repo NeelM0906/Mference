@@ -78,4 +78,48 @@ import Testing
         #expect(hasSummary(saved))
         #expect(s.services.summaries.uncheckedActionItemCount(for: s.noteID) == 1)
     }
+
+    @Test func aFailedChecklistSaveCannotImportTheStaleStoredAction() throws {
+        let s = try setup()
+        let sections = MeetingSections(overview: "We discussed the design.",
+                                       actionItems: [MeetingActionItem(text: "Draw the empty state", owner: "Sam")])
+        try s.services.notes.replaceMeetingSections(sections, in: s.noteID)
+        try #require(s.services.summaries.uncheckedActionItemCount(for: s.noteID) == 1)
+        let model = NotesModel(services: s.services)
+        let engine = ScriptedEngineService(fallback: .init(content: Self.summary))
+        let defaults = try #require(UserDefaults(suiteName: "MeetingEditor-\(UUID())"))
+        let calendar = CalendarWeekModel(service: InMemoryCalendarService(), store: PlannerStore(url: nil),
+                                         defaults: defaults, syncsAutomatically: false)
+        model.summaries = MeetingSummaries(engine: engine, summarizer: MeetingSummarizer(engine: engine, prompt: nil),
+                                           assistant: nil, writer: s.services.notes, todos: calendar)
+        let harness = NoteEditorTests.Harness()
+        model.editor.attach(harness.view)
+        model.editor.open(s.note)
+        let range = (harness.view.string as NSString).range(of: "Draw the empty state")
+        try #require(range.location != NSNotFound)
+        harness.view.setSelectedRange(range)
+        harness.type("Review the draft")
+        #expect(model.editor.saveState == .editing)
+
+        // A newer writer has made this copy read-only during the edit.
+        let writable = s.note.bodyJSON
+        var newer = s.stored
+        newer.version = NoteDocument.currentVersion + 1
+        s.note.bodyJSON = try JSONEncoder().encode(newer)
+        model.addActionItemsToTodos(for: s.note)
+        guard case .failed = model.editor.saveState else {
+            Issue.record("Expected a read-only note to reject the edit")
+            return
+        }
+        #expect(model.errorMessage != nil)
+        #expect(calendar.todos.isEmpty)
+        #expect(s.note.recording?.todosAddedAt == nil)
+
+        s.note.bodyJSON = writable
+        model.dismissError()
+        model.addActionItemsToTodos(for: s.note)
+        #expect(model.editor.saveState == .saved)
+        #expect(model.errorMessage == nil)
+        #expect(calendar.todos.map(\.title) == ["Review the draft"])
+    }
 }

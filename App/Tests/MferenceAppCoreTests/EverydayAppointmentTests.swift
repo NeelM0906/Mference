@@ -264,6 +264,153 @@ import Testing
         #expect(results.contains { $0.content?.contains("appointment-change.txt") == true })
     }
 
+    @Test(arguments: ["write-first", "search-first", "stale", "declined", "allowed-tool"])
+    func aFileDependentChangeWaitsForTheModelToReadTheResults(_ scenario: String) async throws {
+        let fixture = try Self.calendar()
+        let letters = Letters()
+        let guessed = toolCall("add_reminder", ["title": "Old date", "day_before": "2027-03-09"], id: "early")
+        let calls = scenario == "search-first" ? [Self.search, guessed] : [guessed, Self.search]
+        let engine = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: calls),
+            .init(content: "", toolCalls: [Self.reminder]),
+            .init(content: "Both reminders were saved."),
+            .init(content: "Both reminders were saved."),
+        ])
+        let settings = ToolSettings(store: InMemorySettingsStore())
+        if scenario == "allowed-tool" { settings.setSetting(.allow, for: "add_reminder") }
+        let store = ConversationStore(container: try AppModelContainer.inMemory())
+        let chat = ChatViewModel(service: engine, store: store, files: letters,
+                                 toolSettings: settings, plugins: [fixture.plugin])
+        chat.setFilesEnabled(true)
+        chat.setPermissionMode(scenario == "allowed-tool" ? .askFirst : .allowChanges)
+        chat.draft = "Create a reminder for the appointment in my clinic letter."
+        chat.send()
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        let card = try #require(chat.toolApprovals.current(for: chat.selectedID))
+        #expect(fixture.calendar.todos.isEmpty)
+        #expect(engine.requests.count == 2)
+        #expect(!card.mayAllowForChat)
+        #expect(card.presentation.summary.contains("appointment-change.txt"))
+        #expect(card.presentation.summary.contains("2027-03-14"))
+        guard engine.requests.count == 2 else {
+            chat.stop()
+            await chat.waitUntilIdle()
+            return
+        }
+        let id = try #require(chat.selectedID)
+        let history = try #require(try store.conversation(id: id)?.orderedMessages)
+        let early = try #require(history.first { $0.role == .tool && $0.toolCallID == "early" })
+        #expect(chat.chatRecords[id]?.toolResult(at: early.index) == .notRun)
+        #expect(engine.requests[1].turns.contains { $0.role == .tool && $0.content?.contains("appointment-change.txt") == true })
+        if scenario == "stale" { letters.records = [] }
+        #expect(chat.toolApprovals.answer(card.id, with: scenario == "declined" ? .decline : .approveOnce))
+        await chat.waitUntilIdle()
+        let titles = ["stale", "declined"].contains(scenario) ? [] : ["Follow up with Wren Clinic"]
+        #expect(fixture.calendar.todos.map(\.title) == titles)
+        #expect(chat.messages.last?.content.contains("Both reminders") == false)
+        if scenario == "stale" { #expect(chat.messages.last?.content.contains("source") == true) }
+        let requestCount = engine.requests.count
+        await ChatPipelineTests.ask(chat, scenario == "write-first" ? "Did you add that reminder?" : "Did you do it?")
+        #expect(engine.requests.count == requestCount)
+        #expect(fixture.calendar.todos.map(\.title) == titles)
+        switch scenario {
+        case "stale": #expect(chat.messages.last?.content == ToolPipeline.sourceChanged)
+        case "declined": #expect(chat.messages.last?.content.contains("declined") == true)
+        default: #expect(chat.messages.last?.content.contains("Follow up with Wren Clinic") == true)
+        }
+    }
+
+    @Test(arguments: [ToolResultMark.done, .failed, .declined, .notRun])
+    func aSecondActionDoesNotEraseAnUnrelatedOrRealOutcome(_ mark: ToolResultMark) throws {
+        let tools = try AppleCalendarAccessTests.answer(Self.calendar())
+        let request = StoredMessage(index: 0, role: .user, content: "Add two reminders.")
+        let first = StoredMessage(index: 1, role: .tool, content: "First receipt")
+        let second = StoredMessage(index: 2, role: .tool, content: "Second receipt")
+        for action in [first, second] {
+            action.toolName = "add_reminder"
+            action.finishRawValue = ChatAction.settled.rawValue
+        }
+        let followup = StoredMessage(index: 3, role: .user, content: "Did you do it?")
+        var record = ChatRecord()
+        record.markToolResult(mark, at: first.index)
+        record.markToolResult(.done, at: second.index)
+        let messages = [request, first, second, followup]
+        #expect(ChatWriteIntent.status(in: messages, record: record, tools: tools) == nil)
+        first.finishRawValue = ChatAction.pending.rawValue
+        #expect(ChatWriteIntent.status(in: messages, record: record, tools: tools) == nil)
+    }
+
+    @Test(arguments: ["empty", "declined", "off", "off-write-first", "off-search-first"])
+    func missingFileEvidenceCannotAuthorizeAnAutomaticChange(_ scenario: String) async throws {
+        let fixture = try Self.calendar()
+        let letters = Letters()
+        if scenario == "empty" { letters.records = [] }
+        let settings = ToolSettings(store: InMemorySettingsStore())
+        if scenario == "declined" { settings.setSetting(.ask, for: "search_files") }
+        if scenario.hasPrefix("off") { settings.setSetting(.off, for: "search_files") }
+        let batches: [[ToolCall]]
+        // The parser rejects a whole batch containing an undeclared
+        // search. Simulate a retry of just the write in either order.
+        switch scenario {
+        case "off-write-first": batches = [[Self.reminder, Self.search], [Self.reminder]]
+        case "off-search-first": batches = [[Self.search, Self.reminder], [Self.reminder]]
+        default: batches = [[Self.search], [Self.reminder]]
+        }
+        let engine = ScriptedEngineService(replies: batches.map { .init(content: "", toolCalls: $0) }
+            + [.init(content: "I added the reminder.")])
+        let store = ConversationStore(container: try AppModelContainer.inMemory())
+        let chat = ChatViewModel(service: engine, store: store, files: letters,
+                                 toolSettings: settings, plugins: [fixture.plugin])
+        chat.setFilesEnabled(true)
+        chat.setPermissionMode(.allowChanges)
+        chat.draft = "Create a reminder for the appointment in my clinic letter."
+        chat.send()
+        if scenario == "declined" {
+            try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+            let card = try #require(chat.toolApprovals.current(for: chat.selectedID))
+            #expect(card.toolName == "search_files")
+            #expect(chat.toolApprovals.answer(card.id, with: .decline))
+        }
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        #expect(chat.toolApprovals.pending.isEmpty)
+        if chat.isGenerating { chat.stop() }
+        await chat.waitUntilIdle()
+        #expect(fixture.calendar.todos.isEmpty)
+        #expect(await fixture.service.reminders.isEmpty)
+        #expect(chat.messages.last?.content.contains("I added") == false)
+        let id = try #require(chat.selectedID)
+        let history = try #require(try store.conversation(id: id)?.orderedMessages)
+        if scenario.hasPrefix("off") {
+            #expect(!history.contains { $0.role == .tool && $0.toolName == "search_files" })
+            #expect(engine.requests.dropFirst().first?.turns.contains {
+                $0.content?.contains(ChatRunner.toolUnavailableNote(named: "search_files")) == true
+            } == true)
+        }
+        let changes = history.filter { $0.role == .tool && $0.toolName == "add_reminder" }
+        #expect(changes.count == 1)
+        let result = try #require(changes.first)
+        #expect(chat.chatRecords[id]?.toolResult(at: result.index) == .notRun)
+    }
+
+    @Test(arguments: [ToolPermissionMode.readOnly, .allowChanges])
+    func enablingFilesDoesNotChangeADirectRemindersPermission(_ mode: ToolPermissionMode) async throws {
+        let fixture = try Self.calendar()
+        let engine = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.reminder]), .init(content: "Done."),
+        ])
+        let chat = ChatViewModel(service: engine, store: ConversationStore(container: try AppModelContainer.inMemory()),
+                                 files: Letters(), plugins: [fixture.plugin])
+        chat.setPermissionMode(mode)
+        chat.setFilesEnabled(true)
+        chat.draft = "Create a reminder to follow up with Wren Clinic on March 14."
+        chat.send()
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        #expect(chat.toolApprovals.pending.isEmpty)
+        if chat.isGenerating { chat.stop() }
+        await chat.waitUntilIdle()
+        #expect(fixture.calendar.todos.count == (mode == .allowChanges ? 1 : 0))
+    }
+
     @Test func anEmptyWindowIsNotAvailabilityForOtherTimesOrFilteredOutEvents() async throws {
         let fixture = try Self.calendar()
         let tools = try AppleCalendarAccessTests.answer(fixture)

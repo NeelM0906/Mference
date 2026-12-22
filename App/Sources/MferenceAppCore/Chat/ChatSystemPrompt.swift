@@ -20,11 +20,42 @@ public enum ChatSystemPrompt {
         prompt(model: model, today: "")
     }
 
-    /// The date, told to the model in the person's message when a chat
-    /// starts and again when the day has changed since.
+    /// Offered once per day, on the first suitable question.
     public static func dateNote(now: Date) -> String {
         "(Today is \(date(now)).)"
     }
+
+    /// A clock appended to pasted notes looks like part of the source.
+    /// Leave today's note pending for the next question unless the person
+    /// asks about a date outside the source. Never edit the person's text,
+    /// prior notes or the shared prompt prefix.
+    @MainActor
+    static func dateAnchor(for message: StoredMessage?) -> Int? {
+        guard let message else { return nil }
+        let text = message.content
+        // A separate paragraph, a quoted block, or labeled speech lines.
+        let block = text.range(of: #"(?m)\R\h*\R|[:：]\h*\R|^\h*(?:>|~~~|```)"#, options: .regularExpression)
+        let speakerLine = #"(?m)^\h*\p{L}[\p{L}\h.'’-]{0,40}[:：]\h*[^/\s]"#
+        var request = String(text[..<(block?.lowerBound ?? text.endIndex)])
+        if request.contains(where: \.isNewline),
+           let speaker = request.range(of: speakerLine, options: .regularExpression) {
+            request.removeSubrange(speaker.lowerBound...)
+        }
+        // The person's question may also follow a block or a greeting.
+        // Exclude questions attributed to a speaker or in a block quote.
+        if block != nil,
+           let last = text.range(of: #"\R\h*\R\h*[^>\s][^\r\n]*[?？؟]\h*$"#, options: .regularExpression),
+           text[last].range(of: speakerLine, options: .regularExpression) == nil {
+            request += " " + String(text[last])
+        }
+        let instruction = request.replacingOccurrences(
+            of: #""[^"]+"|“[^“”]+”|‘[^‘’]+’|«[^«»]+»|「[^「」]+」"#, with: " ", options: .regularExpression)
+        guard message.attachmentsJSON != nil || instruction != text else { return message.index }
+        let range = NSRange(instruction.startIndex..., in: instruction)
+        return dates?.firstMatch(in: instruction, range: range) == nil ? nil : message.index
+    }
+
+    @MainActor private static let dates = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue)
 
     static func date(_ now: Date) -> String {
         now.formatted(.dateTime.weekday(.wide).day().month(.wide).year())
@@ -36,11 +67,12 @@ public enum ChatSystemPrompt {
             ? "Nothing in this chat leaves the Mac unless the person turns on web search."
             : "Nothing in this chat leaves the Mac."
         return """
-            You are Mference, a private assistant running entirely on this Mac. In this chat you run as \
+            You are Mference, a private assistant running entirely on this Mac. You use \
             the \(model.shortName) model. \(leaves)\(today)
 
-            Always reply in the language the person writes in; when they write in English, reply in \
-            English. Be clear and concise, and use Markdown when it helps.
+            Always reply in the language the person writes in. Be concise. Use Markdown when helpful. \
+            When summarizing, quote each task's deadline as written. Resolve relative dates only \
+            from a clear source date.
             """
     }
 }

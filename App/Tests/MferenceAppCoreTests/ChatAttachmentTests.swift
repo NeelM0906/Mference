@@ -175,8 +175,6 @@ import Testing
         let notes = try folder.write("Q3 notes.txt", "Revenue grew 12 percent in Q3.")
         let service = ScriptedEngineService(replies: [.init(content: "It grew 12%.")])
         let (chat, container) = try Self.viewModel(service)
-        let day = Date(timeIntervalSince1970: 1_800_000_000)
-        chat.now = { day }
 
         chat.draft = "How much did revenue grow?"
         chat.attach([notes])
@@ -196,7 +194,7 @@ import Testing
         </attachment>
 
         How much did revenue grow?
-        """ + "\n\n" + ChatSystemPrompt.dateNote(now: day))
+        """)
         let stored = try ChatViewModelTests.storedMessages(container)
         #expect(stored.first?.content == "How much did revenue grow?")
         #expect(stored.first?.attachments.map(\.filename) == ["Q3 notes.txt"])
@@ -214,8 +212,6 @@ import Testing
         let lease = try folder.write("Lease 2026.txt", "Rent is due on the first.")
         let service = ScriptedEngineService(replies: [.init(content: "A lease.")])
         let (chat, _) = try Self.viewModel(service)
-        let day = Date(timeIntervalSince1970: 1_800_000_000)
-        chat.now = { day }
         chat.attach([lease])
         await chat.waitForAttachments()
         #expect(chat.canSend)
@@ -223,7 +219,23 @@ import Testing
         await chat.waitUntilIdle()
         #expect(chat.title == "Lease 2026.txt")
         #expect(service.requests.last?.turns.last { $0.role == .user }?.content?
-            .hasSuffix("Summarize the attached file.\n\n" + ChatSystemPrompt.dateNote(now: day)) == true)
+            .hasSuffix("Summarize the attached file.") == true)
+    }
+
+    @Test func attachedDatesDoNotReplaceAnExplicitRequestForToday() async throws {
+        let folder = try FindTempFolder()
+        let lease = try folder.write("Lease.txt", "The deadline is 1 June 2026.")
+        let service = ScriptedEngineService(replies: [.init(content: "It has expired.")])
+        let (chat, _) = try Self.viewModel(service)
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        chat.now = { day }
+        chat.draft = "Has the deadline passed as of today?"
+        chat.attach([lease])
+        await chat.waitForAttachments()
+        chat.send()
+        await chat.waitUntilIdle()
+        let prompt = try #require(service.requests.last?.turns.last { $0.role == .user }?.content)
+        #expect(prompt.hasSuffix("Has the deadline passed as of today?\n\n" + ChatSystemPrompt.dateNote(now: day)))
     }
 
     /// An earlier file stays as it was sent, so the request extends the one
@@ -234,6 +246,8 @@ import Testing
         let long = try folder.write("long.txt", String(repeating: "x", count: budget))
         let service = ScriptedEngineService(replies: [.init(content: "One"), .init(content: "Two")])
         let (chat, _) = try Self.viewModel(service)
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        chat.now = { day }
         chat.draft = "Read this"
         chat.attach([long])
         await chat.waitForAttachments()
@@ -247,7 +261,10 @@ import Testing
         let first = try #require(turns.first { $0.role == .user }?.content)
         #expect(first == service.requests[0].turns.first { $0.role == .user }?.content)
         #expect(first.count > budget / 2)
-        #expect(turns.last { $0.role == .user }?.content == "And now?")
+        // The clock belongs to the first ordinary question. It must not
+        // change the file turn that the model can reuse from its cache.
+        #expect(first.hasSuffix("Read this"))
+        #expect(turns.last { $0.role == .user }?.content == "And now?\n\n" + ChatSystemPrompt.dateNote(now: day))
     }
 
     @Test func unreadableFilesCannotBeSentAlone() async throws {

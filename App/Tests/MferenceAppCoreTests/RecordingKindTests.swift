@@ -1002,7 +1002,11 @@ import Testing
     @Test func switchingKindsRewritesAndThePickPersists() async throws {
         let h = try harness(replies: [.init(content: Self.talkAnswer), .init(content: Self.meetingAnswer),
                                       .init(content: Self.talkAnswer)])
-        let id = try fileNote(h, segments: Self.talk)
+        let segments = Self.talk + [
+            TranscriptSegment(track: .file, start: 1_080, end: 1_083, speakerID: SpeakerInfo.othersID,
+                              text: "I'll send the menu Friday.", isFinal: true),
+        ]
+        let id = try fileNote(h, segments: segments)
         h.summaries.summarize(id)
         await h.summaries.waitUntilIdle()
 

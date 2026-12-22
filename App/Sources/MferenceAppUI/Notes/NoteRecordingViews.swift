@@ -117,6 +117,11 @@ struct NoteRecordingHeader: View {
                 .font(MFFont.caption)
                 .foregroundStyle(MFColor.tertiary)
         }
+        if showsTodos, let message = summaries.todoImportErrors[note.id] {
+            Text(message)
+                .font(MFFont.caption)
+                .foregroundStyle(MFColor.danger)
+        }
         if state != nil || showsTodos {
             HStack(alignment: .firstTextBaseline, spacing: MFSpacing.compact) {
                 switch state {

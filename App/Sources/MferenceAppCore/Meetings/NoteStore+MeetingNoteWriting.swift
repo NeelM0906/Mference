@@ -189,7 +189,7 @@ enum MeetingBlocks {
     static func rowText(_ item: MeetingActionItem) -> String {
         var text = item.text
         if let owner = item.owner { text += ownerSeparator + owner }
-        if let due = item.due { text += ownerSeparator + duePrefix + due }
+        if let due = item.separateDue { text += ownerSeparator + duePrefix + due }
         return text
     }
 

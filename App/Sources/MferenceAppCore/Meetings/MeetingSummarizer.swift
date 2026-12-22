@@ -189,7 +189,8 @@ public struct MeetingSummarizer: Sendable {
             do {
                 let sections = try await summarize(lines: lines, notes: notes, limit: limit, request: request,
                                                    progress: progress)
-                return Self.anchoringQuotes(sections, in: segments)
+                let quoted = Self.anchoringQuotes(sections, in: segments)
+                return Self.anchoringDeadlines(quoted, in: segments, speakers: speakers)
             } catch MeetingSummaryError.inputTooLarge where limit / 2 >= Self.smallestChunk {
                 limit /= 2
             }
@@ -457,6 +458,120 @@ public struct MeetingSummarizer: Sendable {
     static func isPlaceholder(_ value: String) -> Bool {
         placeholders.contains(value.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")))
     }
+
+    // MARK: Deadlines
+
+    /// Check the final result of either a single pass or a merge against the
+    /// words spoken. A recording offset, a draft segment or a different
+    /// task's date must never become the due text in an imported to-do.
+    private static func anchoringDeadlines(_ sections: MeetingSections, in segments: [TranscriptSegment],
+                                           speakers: [SpeakerInfo]) -> MeetingSections {
+        guard sections.actionItems.contains(where: { $0.due != nil }) else { return sections }
+        let names = Dictionary(speakers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        // Speech recognition may split a sentence mid-phrase. Join adjacent
+        // fragments from a single voice, never across a speaker change.
+        var speech: [TranscriptSegment] = []
+        for segment in segments where segment.isFinal {
+            if let last = speech.indices.last, speech[last].speakerID == segment.speakerID,
+               speech[last].track == segment.track, segment.start - speech[last].end < 1 {
+                speech[last].text += " " + segment.text
+                speech[last].end = segment.end
+            } else {
+                speech.append(segment)
+            }
+        }
+        // Use the same word boundaries for names and dates. A person's
+        // name can be adjacent to the next word without an intervening space.
+        func words(_ text: String) -> String {
+            " " + deadlineTerms(text).map { $0.lowercased() }.joined(separator: " ") + " "
+        }
+        let passages = speech.flatMap { segment in
+            let speaker = names[segment.speakerID]
+                ?? (segment.track == .microphone ? SpeakerInfo.you.name : SpeakerInfo.others.name)
+            return RestatedDecisions.sentences(in: segment.text)
+                .flatMap { $0.split(whereSeparator: { ";；".contains($0) }) }
+                .map { part in
+                    let text = String(part)
+                    return (names: words(speaker + " " + text), text: text,
+                            terms: Set(RestatedDecisions.words(in: text).map(\.word)))
+                }
+        }
+        var result = sections
+        for (index, item) in sections.actionItems.enumerated() {
+            guard let due = item.due else { continue }
+            let task = Set(RestatedDecisions.words(in: item.text).map(\.word))
+                .subtracting(RestatedDecisions.words(in: due).map(\.word))
+            let wanted = deadlineTerms(due).map(deadlineKey)
+            result.actionItems[index].due = nil
+            let owner = item.owner.map(words)
+            // Shared verbs and articles can match a different task. Prefer
+            // the strongest evidence for this task, even when it has no date.
+            let scores = passages.map { passage in
+                if let owner, !passage.names.contains(owner) { return 0 }
+                return task.intersection(passage.terms).count
+            }
+            guard let best = scores.max(), best > 0, best >= min(2, task.count) else { continue }
+            for (passage, score) in zip(passages, scores) where score == best {
+                guard let quoted = deadline(wanted, in: passage.text) else { continue }
+                if !due.contains(where: \.isLetter), quoted != due { continue }
+                result.actionItems[index].due = quoted
+                break
+            }
+        }
+        return result
+    }
+
+    /// Match whole words and retain the source's spelling. An explicit
+    /// month name can precede or follow the day. Numeric dates stay in order.
+    /// There is no parser that can silently fill in today's month or year.
+    private static func deadline(_ wanted: [String], in text: String) -> String? {
+        let words = deadlineTerms(text)
+        guard !wanted.isEmpty, wanted.count <= words.count else { return nil }
+        let keys = words.map(deadlineKey)
+        for start in 0...(words.count - wanted.count) {
+            let window = words[start..<(start + wanted.count)]
+            var actual = Array(keys[window.indices])
+            if actual != wanted, let month = actual.firstIndex(where: { monthNames[$0] != nil }) {
+                for day in [month - 1, month + 1] where actual.indices.contains(day) {
+                    guard let dayNumber = Int(actual[day]), (1...31).contains(dayNumber) else { continue }
+                    actual.swapAt(month, day)
+                    if actual == wanted { break }
+                    actual.swapAt(month, day)
+                }
+            }
+            if actual == wanted, let first = window.first, let last = window.last {
+                return String(text[first.startIndex..<last.endIndex])
+            }
+        }
+        return nil
+    }
+
+    /// Foundation also finds word boundaries in scripts without spaces.
+    private static func deadlineTerms(_ text: String) -> [Substring] {
+        var result: [Substring] = []
+        text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: [.byWords, .substringNotRequired]) {
+            _, range, _, _ in result.append(text[range])
+        }
+        return result
+    }
+
+    private static func deadlineKey(_ word: Substring) -> String {
+        let lower = word.lowercased()
+        return monthNames[lower] ?? lower
+    }
+
+    private static let monthNames: [String: String] = {
+        var calendar = Calendar(identifier: .gregorian)
+        var names: [String: String] = [:]
+        for locale in [Locale.current, Locale(identifier: "en_US_POSIX")] {
+            calendar.locale = locale
+            for (full, short) in zip(calendar.monthSymbols, calendar.shortMonthSymbols) {
+                names[full.lowercased()] = full.lowercased()
+                names[short.lowercased().trimmingCharacters(in: .punctuationCharacters)] = full.lowercased()
+            }
+        }
+        return names
+    }()
 
     /// "03:12" or "1:02:05" in seconds.
     static func seconds(_ stamp: String) -> TimeInterval? {

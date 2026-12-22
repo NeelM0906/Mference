@@ -52,7 +52,8 @@ enum ChatContextEstimate {
         var record = record ?? ChatRecord()
         record.prepare(base: ChatSystemPrompt.base(model: model), tools: tools?.systemPrompt(now: now),
                        memory: memory, context: messages.filter { $0.role == .system }.map(\.content),
-                       date: ChatSystemPrompt.dateNote(now: now), anchor: messages.last { $0.role == .user }?.index,
+                       date: ChatSystemPrompt.dateNote(now: now),
+                       anchor: ChatSystemPrompt.dateAnchor(for: messages.last { $0.role == .user }),
                        restoring: messages.contains { $0.role == .assistant })
         let request = ChatRequestBuilder.request(messages: messages, record: record, model: model,
                                                  seesImages: seesImages, budget: budget,

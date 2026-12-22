@@ -15,7 +15,10 @@ import Testing
 
     @MainActor final class TodoSink: MeetingTodoSink {
         var added: [TodoItem] = []
-        func addTodo(_ todo: TodoItem) { added.append(todo) }
+        func addMeetingTodos(_ batch: [(todo: TodoItem, legacyReference: String)]) -> Int? {
+            added += batch.map { $0.todo }
+            return batch.count
+        }
     }
 
     @MainActor struct Harness {
@@ -37,7 +40,7 @@ import Testing
                  appleTitle: Result<String, AssistantModelError> = .success("Design review: Notes"),
                  appleAvailable: Bool = true,
                  gemmaTitle: Result<String, AssistantModelError> = .success("Notes design review"),
-                 chunkCharacters: Int? = nil) throws -> Harness {
+                 chunkCharacters: Int? = nil, sink: (any MeetingTodoSink)? = nil) throws -> Harness {
         let container = try AppModelContainer.inMemory()
         let writer = InMemoryMeetingNoteWriter(context: container.mainContext)
         let engine = ScriptedEngineService(replies: replies, fallback: .init(content: Self.good))
@@ -52,7 +55,7 @@ import Testing
             summarizer: MeetingSummarizer(engine: engine, prompt: try MeetingSummaryPrompt.load(),
                                           chunkCharacters: chunkCharacters),
             assistant: AppleModelService(primary: apple, fallback: gemma),
-            writer: writer, todos: todos,
+            writer: writer, todos: sink ?? todos,
             now: { Self.start.addingTimeInterval(3_600) }, locale: Locale(identifier: "en_GB"), timeZone: Self.utc)
         return Harness(container: container, writer: writer, summaries: summaries, engine: engine, todos: todos,
                        appleModel: apple, gemmaTitle: gemma)
@@ -122,6 +125,130 @@ import Testing
     }
 
     // MARK: Running
+
+    @Test func inventedOrMisassignedDeadlinesDoNotReachTheNoteOrImportedTasks() async throws {
+        let answer = """
+        {"whatHappened":"The team discussed an update.","decisions":[],"actionItems":[
+          {"owner":"Blake","text":"Upload changes to the test site","due":"Tuesday, March 4, 12:00"},
+          {"owner":"Sam","text":"Test the labels","due":"Wednesday, March 4"},
+          {"owner":"Blake","text":"Publish the change log","due":"Wednesday 4 March"},
+          {"owner":"Sam","text":"Post the map","due":"04:10"},
+          {"owner":"Blake","text":"Check the screen","due":"Friday"}
+        ]}
+        """
+        let h = try harness(replies: [.init(content: answer)])
+        let id = try meeting(h, lines: 0)
+        let recording = try #require(h.note(id)?.recording)
+        recording.speakers = [.init(id: "b", name: "Blake", colorIndex: 0), .init(id: "s", name: "Sam", colorIndex: 1)]
+        recording.segments = [
+            .init(track: .call, start: 0, end: 2, speakerID: "b", text: "Operations meeting, Monday 2 March.", isFinal: true),
+            .init(track: .call, start: 3, end: 8, speakerID: "b",
+                  text: "I can upload the changes to the test site by noon tomorrow.", isFinal: true),
+            .init(track: .call, start: 9, end: 14, speakerID: "s",
+                  text: "I'll test the labels by 15:00 on Wednesday 4 March.", isFinal: true),
+            .init(track: .call, start: 15, end: 18, speakerID: "b", text: "I'll publish the change log.", isFinal: true),
+            .init(track: .call, start: 250, end: 254, speakerID: "s", text: "I'll post the map.", isFinal: true),
+            .init(track: .call, start: 255, end: 257, speakerID: "b", text: "I'll check the screen Friday.", isFinal: false),
+            .init(track: .call, start: 255, end: 258, speakerID: "b", text: "I'll check the screen.", isFinal: true),
+        ]
+        try h.context.save()
+        h.summaries.summarize(id)
+        await h.summaries.waitUntilIdle()
+        try EverydayRequestTests.capture("date-recording", engine: h.engine)
+        #expect(h.engine.requests.count == 1)
+        let sections = try #require(h.writer.body(of: id).sections)
+        #expect(sections.actionItems.map(\.due) == [nil, "Wednesday 4 March", nil, nil, nil])
+        #expect(h.todos.added.isEmpty)
+        #expect(h.summaries.addActionItemsToTodos(for: id) == 5)
+        #expect(h.todos.added.map(\.title) == [
+            "Upload changes to the test site", "Test the labels (due Wednesday 4 March)",
+            "Publish the change log", "Post the map", "Check the screen",
+        ])
+    }
+
+    @Test func mergedDeadlinesMustBelongToTheTaskEvenForOneSpeaker() async throws {
+        let answer = """
+        {"whatHappened":"The team agreed on tasks.","decisions":[],"actionItems":[
+          {"owner":"You","text":"Send the budget","due":"next Thursday"},
+          {"owner":"You","text":"Send the agenda","due":"next Thursday"},
+          {"owner":"You","text":"Review the map","due":"tomorrow"},
+          {"owner":"You","text":"Print the cards","due":"4 March"},
+          {"owner":"You","text":"Share the notes","due":"Friday"}
+        ]}
+        """
+        let engine = ScriptedEngineService(fallback: .init(content: answer))
+        let summarizer = MeetingSummarizer(engine: engine, prompt: try MeetingSummaryPrompt.load(), chunkCharacters: 200)
+        let segments = RecordingKindTests.transcript([
+            "I'll send the budget after approval. I'll send the agenda next Thursday.",
+            String(repeating: "We discussed costs. ", count: 8),
+            "I can review the map tomorrow. I'll print the cards on 14 March.",
+            "I will share the notes next week; I'll upload photos Friday.",
+        ], speakers: ["you"], duration: 120)
+        let sections = try await summarizer.summarize(segments: segments, speakers: [.you])
+        #expect(engine.requests.count >= 3)
+        #expect(sections.actionItems.map(\.due) == [nil, "next Thursday", "tomorrow", nil, nil])
+    }
+
+    @Test func aMemoKeepsRelativePhrasingAndDoesNotReverseNumericDates() async throws {
+        let answer = """
+        {"summary":["Pending errands."],"todos":[
+          {"text":"Llevar los libros","due":"mañana"},
+          {"text":"Pick up the chairs","due":"04/03"},
+          {"text":"Pack the samples","due":"before the demo"}
+        ]}
+        """
+        let engine = ScriptedEngineService(fallback: .init(content: answer))
+        let summarizer = MeetingSummarizer(engine: engine, prompt: try MeetingSummaryPrompt.load())
+        let segments = RecordingKindTests.transcript([
+            "Llevar los libros mañana.", "Pick up the chairs 03/04.", "Pack the samples before the demo.",
+        ], speakers: ["you"], duration: 18)
+        let sections = try await summarizer.summarize(segments: segments, speakers: [.you], kind: .memo)
+        #expect(sections.actionItems.map(\.due) == ["mañana", nil, "before the demo"])
+    }
+
+    @Test func deadlineQuotesAllowSpeechBoundariesAndLanguagesWithoutSpaces() async throws {
+        let answer = """
+        {"whatHappened":"The team assigned follow-ups.","decisions":[],"actionItems":[
+          {"owner":"You","text":"Draft the proposal","due":"before lunch"},
+          {"owner":"Kim","text":"寄出样品","due":"明天"},
+          {"owner":"Kim","text":"Order the cards","due":"Wednesday"},
+          {"owner":"You","text":"Print the tickets","due":"Mar 4"}
+        ]}
+        """
+        let engine = ScriptedEngineService(fallback: .init(content: answer))
+        let summarizer = MeetingSummarizer(engine: engine, prompt: try MeetingSummaryPrompt.load())
+        let segments = [
+            TranscriptSegment(track: .microphone, start: 0, end: 4, speakerID: "you",
+                              text: "I can draft the proposal", isFinal: true),
+            TranscriptSegment(track: .microphone, start: 4, end: 5, speakerID: "you",
+                              text: "before lunch.", isFinal: true),
+            TranscriptSegment(track: .call, start: 6, end: 9, speakerID: "k", text: "明天寄出样品。", isFinal: true),
+            TranscriptSegment(track: .call, start: 9, end: 12, speakerID: "k", text: "I'll order the cards.", isFinal: true),
+            TranscriptSegment(track: .microphone, start: 13, end: 18, speakerID: "you",
+                              text: "I'll order the cards Wednesday. I'll print the tickets on 4 March.", isFinal: true),
+        ]
+        let speakers = [SpeakerInfo.you, SpeakerInfo(id: "k", name: "Kim", colorIndex: 2)]
+        let sections = try await summarizer.summarize(segments: segments, speakers: speakers)
+        #expect(sections.actionItems.map(\.due) == ["before lunch", "明天", nil, "4 March"])
+    }
+
+    @Test func sharedVerbsAndArticlesDoNotTransferDeadlinesAcrossTasks() async throws {
+        let answer = """
+        {"whatHappened":"The team assigned follow-ups.","decisions":[],"actionItems":[
+          {"owner":"You","text":"Enviar el informe","due":"mañana"},
+          {"owner":"You","text":"Enviar el presupuesto","due":"mañana"},
+          {"owner":"小林","text":"寄出样品","due":"明天"}
+        ]}
+        """
+        let engine = ScriptedEngineService(fallback: .init(content: answer))
+        let summarizer = MeetingSummarizer(engine: engine, prompt: try MeetingSummaryPrompt.load())
+        let segments = RecordingKindTests.transcript([
+            "Enviar el informe después de la revisión. Enviar el presupuesto mañana.",
+            "小林请明天寄出样品。",
+        ], speakers: ["you"], duration: 15)
+        let sections = try await summarizer.summarize(segments: segments, speakers: [.you])
+        #expect(sections.actionItems.map(\.due) == [nil, "mañana", "明天"])
+    }
 
     @Test func aSummaryIsWrittenIntoTheNoteAndNamesIt() async throws {
         let h = try harness()
@@ -504,6 +631,91 @@ import Testing
 
     // MARK: Add to To-dos
 
+    private func planner(_ store: PlannerStore) throws -> CalendarWeekModel {
+        let defaults = try #require(UserDefaults(suiteName: "MeetingImportTests-\(UUID())"))
+        return CalendarWeekModel(service: InMemoryCalendarService(), store: store, defaults: defaults,
+                                 syncsAutomatically: false)
+    }
+
+    @Test func aFailedMeetingImportLeavesNoReceiptAndCanBeRetried() throws {
+        let blocker = FileManager.default.temporaryDirectory.appending(path: "meeting-import-\(UUID())")
+        try Data("fixture".utf8).write(to: blocker)
+        defer { try? FileManager.default.removeItem(at: blocker) }
+        let url = blocker.appending(path: "Planner.json")
+        let store = PlannerStore(url: url)
+        let calendar = try planner(store)
+        let h = try harness(sink: calendar)
+        let id = try meeting(h)
+        try h.writer.replaceMeetingSections(try #require(MeetingSummarizer.parse(Self.good)), in: id)
+        #expect(h.summaries.addActionItemsToTodos(for: id) == 0)
+        #expect(!h.summaries.todosAdded(for: id))
+        #expect(h.summaries.todoImportErrors[id] != nil)
+        #expect(calendar.todos.isEmpty)
+        #expect(store.snapshot.handledSources.isEmpty)
+        try FileManager.default.removeItem(at: blocker)
+        #expect(h.summaries.addActionItemsToTodos(for: id) == 2)
+        #expect(h.summaries.todosAdded(for: id))
+        #expect(h.summaries.todoImportErrors[id] == nil)
+        #expect(PlannerStore(url: url).snapshot.todos.map(\.id) == calendar.todos.map(\.id))
+        #expect(calendar.todos.count == 2)
+    }
+
+    @Test func meetingImportKeepsOwnersAndCountsOnlyNewAssignmentsAcrossRedo() throws {
+        let calendar = try planner(PlannerStore(url: nil))
+        let h = try harness(sink: calendar)
+        let id = try meeting(h, title: "Release review")
+        let a = MeetingActionItem(text: "Run the checks", owner: "Sam", due: "Friday")
+        let b = MeetingActionItem(text: a.text, owner: "Blake", due: a.due)
+        let c = MeetingActionItem(text: a.text, owner: a.owner, due: "Monday")
+        try h.writer.replaceMeetingSections(MeetingSections(actionItems: [a, b, c, b]), in: id)
+        #expect(calendar.todos.isEmpty)
+        #expect(h.summaries.addActionItemsToTodos(for: id) == 3)
+        #expect(calendar.todos.map(\.source.label) == [
+            "Release review · Sam", "Release review · Blake", "Release review · Sam",
+        ])
+        #expect(calendar.todos.allSatisfy { $0.due == nil })
+        let saved = calendar.todos.map(\.id)
+        // Redo can reorder the same tasks or recreate a missing note marker.
+        h.note(id)?.recording?.todosAddedAt = nil
+        try h.writer.replaceMeetingSections(MeetingSections(actionItems: [c, b, a]), in: id)
+        #expect(h.summaries.addActionItemsToTodos(for: id) == 0)
+        #expect(calendar.todos.map(\.id) == saved)
+        #expect(h.summaries.todosAdded(for: id))
+    }
+
+    @Test(arguments: [true, false])
+    func aPreexistingMeetingReferenceIsNotAddedAgain(_ hasHandledSources: Bool) throws {
+        let store = PlannerStore(url: nil)
+        let calendar = try planner(store)
+        let h = try harness(sink: calendar)
+        let id = try meeting(h, title: "Review")
+        let legacy = TodoItem(title: "Send the form", source: ItemSource(kind: .meeting, label: "Review",
+                             reference: "note:\(id.uuidString):Send the form"), createdAt: Self.start)
+        calendar.addTodo(legacy)
+        // Older files decode a missing handledSources field to an empty set.
+        if !hasHandledSources { try store.update { $0.handledSources = [] } }
+        let items = [MeetingActionItem(text: legacy.title, owner: "Sam"), MeetingActionItem(text: "Check copy")]
+        try h.writer.replaceMeetingSections(MeetingSections(actionItems: items), in: id)
+        #expect(h.summaries.addActionItemsToTodos(for: id) == 1)
+        #expect(calendar.todos.count == 2)
+        #expect(calendar.todos.first == legacy)
+        #expect(calendar.todos.last?.title == "Check copy")
+    }
+
+    @Test func embeddedDeadlinesStayInTheActionAndAreNotRepeated() {
+        // R4 returns the complete deadline inside the action, sometimes
+        // paired with a less precise due field. Keep the source wording.
+        for (text, due) in [("Test the labels by 15:00 on Wednesday 4 March", "15:00 on Wednesday 4 March"),
+                            ("Report the technician's outcome by 17:00 Wednesday.", "Wednesday"),
+                            ("Enviar la lista mañana.", "mañana")] {
+            let item = MeetingActionItem(text: text, owner: "Sam", due: due)
+            #expect(MeetingBlocks.rowText(item) == "\(text) · Sam")
+            #expect(MeetingSummaries.todoTitle(item) == text)
+        }
+        let partial = MeetingActionItem(text: "Prepare Fridays report", due: "Friday")
+        #expect(MeetingSummaries.todoTitle(partial) == "Prepare Fridays report (due Friday)")
+    }
+
     @Test func uncheckedActionItemsBecomeToDosOnce() async throws {
         let h = try harness()
         let id = try meeting(h)
@@ -516,7 +728,7 @@ import Testing
         #expect(h.summaries.addActionItemsToTodos(for: id) == 1)
         #expect(h.todos.added.map(\.title) == ["Draw the empty state for Meetings"])
         #expect(h.todos.added.first?.source.kind == .meeting)
-        #expect(h.todos.added.first?.source.label == "Design review: Notes")
+        #expect(h.todos.added.first?.source.label == "Design review: Notes · Sam")
         #expect(h.todos.added.first?.due == nil)
         #expect(h.note(id)?.recording?.todosAddedAt == Self.start.addingTimeInterval(3_600))
         #expect(h.summaries.todosAdded(for: id))
@@ -531,6 +743,12 @@ import Testing
         let reply = #"{"whatHappened": "Launch prep.", "decisions": [], "actionItems": [{"text": "Send the deck", "owner": "Sam", "due": "Friday"}, {"text": "Book the room", "owner": "Sam", "due": null}]}"#
         let h = try harness(replies: [.init(content: reply)])
         let id = try meeting(h)
+        let recording = try #require(h.note(id)?.recording)
+        recording.speakers = [.you, SpeakerInfo(id: "spk2", name: "Sam", colorIndex: 2)]
+        recording.segments = RecordingKindTests.transcript(
+            ["Can you handle the launch prep?", "I'll send the deck Friday and book the room."],
+            speakers: ["you", "spk2"], duration: 20)
+        try h.context.save()
         h.summaries.summarize(id)
         await h.summaries.waitUntilIdle()
         #expect(h.summaries.addActionItemsToTodos(for: id) == 2)

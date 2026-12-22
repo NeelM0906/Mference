@@ -189,7 +189,7 @@ public final class ChatRunner {
     private var waitingForReceipt = false
     /// These lines come only from the built-in action results. A new user
     /// instruction starts a fresh list, including an in-flight steer.
-    private var actionReceipts: [(tool: String, line: String, badArguments: Bool)] = []
+    private var actionReceipts: [(tool: String, line: String, replaceable: Bool)] = []
     private var receiptLines: [String] { actionReceipts.map { $0.line } }
     private var roundReasoning = ""
     /// "Answer now" was pressed (or the answer started without tools).
@@ -300,6 +300,7 @@ public final class ChatRunner {
         // tool list has (the engine cannot read such a call).
         var undeclaredCallRetries = 0
         var retryingMalformedCall = false
+        var unavailableFileSearch = false
         // Said with the request asked again after a call to a tool this
         // chat does not list.
         var unavailableNote: String?
@@ -505,7 +506,13 @@ public final class ChatRunner {
                     // Off, not allowed by the mode, or a name no plugin has):
                     // asked again, telling the model it is not available.
                     undeclaredCallRetries += 1
-                    unavailableNote = Self.undeclaredToolName(message).map(Self.toolUnavailableNote(named:))
+                    let name = Self.undeclaredToolName(message)
+                    if name == "search_files", let tools, Self.fileSearchIsBuiltInOrMissing(in: tools) {
+                        // Parsing rejected the entire batch. There will be
+                        // no stored search result to check on the retry.
+                        unavailableFileSearch = true
+                    }
+                    unavailableNote = name.map(Self.toolUnavailableNote(named:))
                     discardRound()
                     continue
                 }
@@ -547,10 +554,11 @@ public final class ChatRunner {
                     var lastResult: Int?
                     // Arguments within a batch were all generated before
                     // seeing any of its results, regardless of call order.
-                    // Let the model choose whether and when to check the
-                    // calendar after it can read the dates in the files.
+                    let hasLookup = summary.toolCalls.contains { tools.known[$0.name]?.spec.effect.isWrite == false }
                     let readingFiles = summary.toolCalls.contains { $0.name == "search_files" }
-                        && (tools.known["search_files"]?.session as? ToolboxSession)?.toolbox is FilesToolbox
+                        && Self.fileSearchIsBuiltInOrMissing(in: tools)
+                    let fileHold: FileWriteHold? = readingFiles ? .awaitingResults
+                        : unavailableFileSearch ? .missingSource : nil
                     for call in summary.toolCalls {
                         try Task.checkCancellation()
                         // After Answer now or a runaway, the rest are not run.
@@ -585,7 +593,7 @@ public final class ChatRunner {
                             // permission, the person's approval, the run and
                             // its result (`ToolPipeline`). Never throws.
                             let result = await runTool(call, in: tools, after: steps, receiptID: receipt?.id,
-                                                       copyingReply: direct != nil,
+                                                       copyingReply: direct != nil, fileHold: fileHold, hasLookup: hasLookup,
                                                        additionalWrite: retryingMalformedCall || attemptedWrites.contains(call.name))
                             stillRunning = result.status == .stillRunning
                             if let key, result.status.ranTheTool || result.status == .declined {
@@ -596,14 +604,14 @@ public final class ChatRunner {
                             if key != nil, ChatWriteIntent.isBuiltIn(tools.known[call.name]?.plugin) {
                                 attemptedWrites.insert(call.name)
                                 if mark == .declined { declinedWrites.insert(call.name) }
-                                if (mark != .notRun || stillRunning), result.fullContent != ToolPipeline.noChangeRequested {
-                                    // A corrected proposal supersedes only a
-                                    // malformed attempt. Never erase a real
-                                    // success, failure or refusal.
-                                    actionReceipts.removeAll { $0.tool == call.name && $0.badArguments }
-                                    let line = ChatWriteIntent.receipt(tool: call.name, mark: mark,
-                                                                      result: result.fullContent)
-                                    actionReceipts.append((call.name, line, result.status == .badArguments))
+                                let hold = result.status == .answeredByHook ? FileWriteHold(rawValue: result.fullContent) : nil
+                                if (mark != .notRun || stillRunning || hold != nil), result.fullContent != ToolPipeline.noChangeRequested {
+                                    // Replace a malformed or premature proposal
+                                    // only. Keep real successes and refusals.
+                                    actionReceipts.removeAll { $0.tool == call.name && $0.replaceable }
+                                    let line = hold?.rawValue ?? ChatWriteIntent.receipt(
+                                        tool: call.name, mark: mark, result: result.fullContent)
+                                    actionReceipts.append((call.name, line, result.status == .badArguments || hold != nil))
                                 }
                             }
                             // The whole text is stored: each request fits it
@@ -682,6 +690,7 @@ public final class ChatRunner {
                         attemptedWrites.removeAll()
                         declinedWrites.removeAll()
                         retryingMalformedCall = false
+                        unavailableFileSearch = false
                         actionReceipts.removeAll()
                         repeatGuard.reset(steps: steps, citations: citations)
                         toolSessionEnded = false
@@ -814,15 +823,16 @@ public final class ChatRunner {
         let tools = self.tools?.systemPrompt(now: now())
         let date = ChatSystemPrompt.dateNote(now: now())
         let context = ordered.filter { $0.role == .system }.map(\.content)
-        let question = ordered.last { $0.role == .user }?.index
+        let question = ordered.last { $0.role == .user }
+        let anchor = ChatSystemPrompt.dateAnchor(for: question)
         let reminder = ChatRequestBuilder.userContext(ordered).flatMap { $0.earlier.note(for: $0.current) }
         // Answers from before this run of the app: what the model was shown
         // then is not known.
         let restoring = ordered.contains { $0.role == .assistant }
         records.update(conversation.id) {
-            $0.prepare(base: base, tools: tools, memory: memory, context: context, date: date, anchor: question,
+            $0.prepare(base: base, tools: tools, memory: memory, context: context, date: date, anchor: anchor,
                        restoring: restoring)
-            if let question, let reminder { $0.add(reminder, after: question) }
+            if let question, let reminder { $0.add(reminder, after: question.index) }
         }
     }
 
@@ -1263,12 +1273,21 @@ public final class ChatRunner {
         host?.discardStreamed()
     }
 
+    /// Turning Files off can remove the registration altogether. A model
+    /// can still propose that lookup, but it cannot supply any evidence.
+    /// Leave a separately registered plugin of the same name alone.
+    private static func fileSearchIsBuiltInOrMissing(in tools: ToolAnswer) -> Bool {
+        guard let known = tools.known["search_files"] else { return true }
+        return (known.plugin as? ToolboxPlugin)?.chip == .files
+    }
+
     /// Runs one tool call through the pipeline, showing its progress on the
     /// answer's step list. Answer now cancels only the call, which returns
     /// what it has; Stop cancels the whole answer. A question waiting for
     /// the person is cancelled by the chat first (`ToolApprovals.cancelAll`).
     private func runTool(_ call: ToolCall, in tools: ToolAnswer, after steps: [ChatStep],
-                         receiptID: UUID?, copyingReply: Bool, additionalWrite: Bool) async -> ToolCallResult {
+                         receiptID: UUID?, copyingReply: Bool, fileHold: FileWriteHold?,
+                         hasLookup: Bool, additionalWrite: Bool) async -> ToolCallResult {
         let (events, continuation) = AsyncStream<ToolProgress>.makeStream()
         let consumer = Task { [weak self] in
             var live = steps
@@ -1295,9 +1314,23 @@ public final class ChatRunner {
                 pipeline.writeIntent = ChatWriteIntent.evaluate(request, tool: call.name, copyingReply: copyingReply)
                 pipeline.continuityReview = ChatWriteIntent.review(call, in: messages)
                 pipeline.fileSources = ChatWriteIntent.sources(in: messages)
-                // A second proposal with different arguments must not
-                // silently spend the same request or evade a decline.
-                if additionalWrite, pipeline.writeIntent == .ordinary { pipeline.writeIntent = .confirm }
+                if let fileHold {
+                    pipeline.hooks.append(fileHold)
+                } else if Self.fileSearchIsBuiltInOrMissing(in: tools),
+                          let latest = messages.reversed().prefix(while: { $0.role != .user })
+                              .first(where: { $0.role == .tool && $0.toolName == "search_files" }),
+                          !latest.citations.contains(where: { $0.url.isFileURL }) {
+                    // An empty, declined or unavailable lookup is not
+                    // evidence, even if an older search returned something.
+                    pipeline.hooks.append(FileWriteHold.missingSource)
+                }
+                // Use the same one-time review for a second proposal or
+                // details guessed before a lookup returned. File holds and
+                // permission refusals still take precedence over approval.
+                if pipeline.writeIntent == .ordinary,
+                   additionalWrite || (hasLookup && !ChatWriteIntent.supplied(call, in: request)) {
+                    pipeline.writeIntent = .confirm
+                }
                 if pipeline.writeIntent != .refuse,
                    ChatWriteIntent.repeated(call, in: messages, record: records[conversation.id]) {
                     pipeline.repeatedWrite = true
@@ -1451,7 +1484,17 @@ public final class ChatRunner {
     }
 }
 
-/// How the runner ends an answer early on its own.
+/// Attached to one built-in change. The pipeline still applies permission,
+/// intent and argument checks before this hook can defer the proposal.
+enum FileWriteHold: String, ToolCallHook {
+    case awaitingResults = "No change was made. The proposal needs to be checked against the file results first."
+    case missingSource = "No change was made. The file search returned no usable source for the change."
+
+    func willRun(_ call: ToolCall, spec: ToolSpec, in answer: ToolAnswer) async -> ToolOutcome? {
+        ToolOutcome(content: rawValue)
+    }
+}
+
 extension ToolCallStatus {
     /// The tool itself ran (or was running when stopped).
     var ranTheTool: Bool {
@@ -1462,6 +1505,7 @@ extension ToolCallStatus {
     }
 }
 
+/// How the runner ends an answer early on its own.
 enum ChatRunnerEnd: Error {
     /// Tool use had ended and the model kept calling tools.
     case keptCallingTools

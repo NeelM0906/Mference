@@ -563,6 +563,31 @@ public final class CalendarWeekModel {
         _ = storeTodo(todo)
     }
 
+    /// Commit the user's whole selection before publishing it or starting
+    /// the normal optional Reminders sync. No partial import on save failure.
+    public func addMeetingTodos(_ batch: [(todo: TodoItem, legacyReference: String)]) -> Int? {
+        var inserted = 0
+        let saved = persist { contents in
+            // Plans saved before handledSources can still contain the
+            // original imported row, including a title edited since then.
+            let existing = Set(contents.todos.compactMap { $0.source.kind == .meeting ? $0.source.reference : nil })
+            for (todo, legacy) in batch {
+                guard let reference = todo.source.reference,
+                      contents.handledSources.insert("todo-meeting:" + reference).inserted,
+                      !existing.contains(reference) else { continue }
+                // Old versions handled at most one row per task text. Count
+                // that row once, keeping its original ID, edits and state.
+                if existing.contains(legacy) || contents.handledSources.contains("todo-meeting:" + legacy),
+                   contents.handledSources.insert("todo-meeting-matched:" + legacy).inserted { continue }
+                contents.todos.append(todo)
+                inserted += 1
+            }
+        }
+        guard saved else { return nil }
+        if inserted > 0 { changedLocally() }
+        return inserted
+    }
+
     /// The local write is authoritative. Sync runs separately and cannot
     /// be inferred from the person's preference or from a successful save.
     func storeTodo(_ todo: TodoItem) -> Bool {

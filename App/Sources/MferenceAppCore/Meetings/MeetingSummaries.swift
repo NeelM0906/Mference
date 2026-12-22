@@ -6,7 +6,9 @@ import SwiftData
 /// (`CalendarWeekModel`), which sync with Reminders as Calendar decided.
 @MainActor
 public protocol MeetingTodoSink: AnyObject {
-    func addTodo(_ todo: TodoItem)
+    /// One local save. Nil means no change committed, zero means every
+    /// assignment was already handled (including by an earlier app version).
+    func addMeetingTodos(_ batch: [(todo: TodoItem, legacyReference: String)]) -> Int?
 }
 
 extension CalendarWeekModel: MeetingTodoSink {}
@@ -48,6 +50,7 @@ public final class MeetingSummaries {
     public static func switchTitle(for kind: RecordingKind) -> String { "Rewrite as a \(kind.label)?" }
     public static let switchMessage = "Your changes to this summary will be lost."
     private var statuses: [UUID: Status] = [:]
+    public private(set) var todoImportErrors: [UUID: String] = [:]
     /// Detections by note, read once per transcript.
     @ObservationIgnored private var detections: [UUID: RecordingKindDetection] = [:]
     /// Bumped when a note's kind changes, so views re-read it.
@@ -305,6 +308,7 @@ public final class MeetingSummaries {
             // New action items: they can be added to To-dos again (also after
             // a failed switch, which runs as a retry, not a redo).
             record.todosAddedAt = nil
+            todoImportErrors[noteID] = nil
             record.summaryState = .written
             try? context.save()
             if !redo { await nameNote(noteID, from: sections) }
@@ -374,30 +378,46 @@ public final class MeetingSummaries {
     /// One to-do per unchecked action item, once per summary. Returns how many were added.
     @discardableResult
     public func addActionItemsToTodos(for noteID: UUID) -> Int {
-        guard let todos, let note = fetchNote(noteID), let record = note.recording, record.todosAddedAt == nil
+        guard let todos, let note = fetchNote(noteID), note.deletedAt == nil,
+              let record = note.recording, record.todosAddedAt == nil
         else { return 0 }
         let rows = writer.actionItems(in: noteID).filter { !$0.isDone }
         guard !rows.isEmpty else { return 0 }
         let label = note.title.isEmpty ? "Meeting" : note.title
         let created = now()
-        for row in rows {
-            todos.addTodo(TodoItem(title: Self.todoTitle(row.item),
-                                   source: ItemSource(kind: .meeting, label: label,
-                                                      reference: "note:\(noteID.uuidString):\(row.item.text)"),
-                                   createdAt: created))
+        let batch = rows.map { row in
+            let item = row.item
+            let owner = item.owner?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            // Length prefixes keep punctuation in names and tasks unambiguous.
+            // A renamed note or reordered summary still identifies the same work.
+            let fields = [item.text, owner, item.separateDue ?? ""].map { "\($0.utf8.count):\($0)" }.joined()
+            let source = ItemSource(kind: .meeting, label: owner.isEmpty ? label : "\(label) · \(owner)",
+                                    reference: "note-v2:\(noteID.uuidString):\(fields)")
+            return (todo: TodoItem(title: Self.todoTitle(item), source: source, createdAt: created),
+                    legacyReference: "note:\(noteID.uuidString):\(item.text)")
+        }
+        guard let added = todos.addMeetingTodos(batch) else {
+            todoImportErrors[noteID] = "Couldn’t save these to-dos. Try adding them again."
+            return 0
         }
         record.todosAddedAt = created
-        try? context.save()
-        return rows.count
+        do {
+            try context.save()
+            todoImportErrors[noteID] = nil
+        } catch {
+            // The planner already committed. A retry can safely finish the
+            // note receipt without creating any duplicate to-dos.
+            record.todosAddedAt = nil
+            todoImportErrors[noteID] = "The to-dos are saved, but the note couldn’t be updated. Try adding again."
+        }
+        return added
     }
 
     /// A to-do's title: the action item, with the due text the recording
     /// named ("Send the deck (due Friday)"). A to-do's due is a date, and
     /// "Friday" or "before the beta" is not one, so it stays in words.
     static func todoTitle(_ item: MeetingActionItem) -> String {
-        guard let due = item.due?.trimmingCharacters(in: .whitespacesAndNewlines), !due.isEmpty else {
-            return item.text
-        }
+        guard let due = item.separateDue else { return item.text }
         return "\(item.text) (due \(due))"
     }
 

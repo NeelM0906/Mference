@@ -229,6 +229,10 @@ public final class NotesModel {
     public func addActionItemsToTodos(for note: Note) {
         guard showsSummaryActions(for: note), let summaries else { return }
         editor.saveNow(force: true)
+        guard editor.saveState == .saved else {
+            errorMessage = "Couldn’t save your edits. No to-dos were added. Save the note and try again."
+            return
+        }
         _ = summaries.addActionItemsToTodos(for: note.id)
     }
 

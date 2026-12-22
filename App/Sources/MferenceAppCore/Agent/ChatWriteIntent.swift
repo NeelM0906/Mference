@@ -15,11 +15,39 @@ enum ChatWriteIntent: Equatable, Sendable {
                                   with: "", options: .regularExpression)
     }
 
+    private static let quotes: [Character: Character] = [
+        "'": "'", "‘": "’", "«": "»", "‹": "›", "「": "」", "『": "』",
+    ]
+
+    /// A quoted title can itself contain an instruction. Keep the position
+    /// of the title but exclude its contents from affirmative commands.
+    /// The original request still supplies every refusal and review check.
+    private static func instructionWords(_ request: String) -> String {
+        guard request.contains(where: { quotes[$0] != nil }) else { return words(request) }
+        var text = ""
+        var closing: [Character] = []
+        for i in request.indices {
+            let c = request[i]
+            let apostrophe = (c == "'" || c == "’") && request[..<i].last?.isLetter == true
+                && request[request.index(after: i)...].first?.isLetter == true
+            if !apostrophe, c == closing.last {
+                closing.removeLast()
+            } else if !apostrophe, let end = quotes[c] {
+                if closing.isEmpty { text += " quoted " }
+                closing.append(end)
+            } else if closing.isEmpty {
+                text.append(c)
+            }
+        }
+        return words(text)
+    }
+
     static func evaluate(_ request: String, tool: String, copyingReply: Bool = false) -> Self {
         // A literal copy has already matched the complete request. A
         // generated transformation of referenced content needs review.
         if copyingReply && tool == "create_note" { return .ordinary }
-        let text = words(request.replacingOccurrences(of: ",", with: " and "))
+        let clauses = request.replacingOccurrences(of: ",", with: " and ")
+        let text = words(clauses)
         func matches(_ pattern: String) -> Bool { text.range(of: pattern, options: .regularExpression) != nil }
         // Mixed instructions, conditions, quoted examples and unrecognized
         // languages must never amount to automatic permission.
@@ -57,11 +85,13 @@ enum ChatWriteIntent: Equatable, Sendable {
         default:
             return .confirm
         }
-        return matches(start + action + #"\b"#) ? .ordinary : .confirm
+        let pattern = start + action + #"\b"#
+        guard matches(pattern) else { return .confirm }
+        return instructionWords(clauses).range(of: pattern, options: .regularExpression) != nil ? .ordinary : .confirm
     }
 
     static func copiesReply(_ request: String) -> Bool {
-        let text = words(request)
+        let text = instructionWords(request)
         let object = #"(?:this|it|that|(?:your |the )?(?:last |previous )?(?:answer|response|reply|message))"#
         let destination = #"(?: (?:to|in|into) (?:my )?notes| as a note(?: (?:in|to) (?:my )?notes)?)"#
         let pattern = #"^(?:(?:save|add|put) "# + object + destination
@@ -70,11 +100,33 @@ enum ChatWriteIntent: Equatable, Sendable {
               !request.contains(where: { "\"“”\u{0060}".contains($0) })
     }
 
+    /// In a batch with a lookup, a change can still be independent when
+    /// every field was supplied verbatim in this request. Do not use the
+    /// normalized words: a substring of an address or time is not a match.
+    static func supplied(_ call: ToolCall, in request: String) -> Bool {
+        guard case .object(let values) = call.arguments, !values.isEmpty else { return false }
+        return values.values.allSatisfy { value in
+            guard case .string(let text) = value, !text.isEmpty else { return false }
+            return request.ranges(of: text).contains { range in
+                var before = request[..<range.lowerBound]
+                var after = request[range.upperBound...]
+                if let left = before.last, let right = after.first, quotes[left] == right {
+                    before = before.dropLast()
+                    after = after.dropFirst()
+                }
+                if let end = after.first, ".,;!?".contains(end) { after = after.dropFirst() }
+                return before.last?.isWhitespace != false && after.first?.isWhitespace != false
+            }
+        }
+    }
+
     static func statusTargets(_ request: String) -> Set<String> {
         switch words(request) {
         case "did you save it", "did you save that", "was it saved", "did it save",
              "did you save the note", "was the note saved":
             return ["create_note"]
+        case "did you add that reminder", "did you add the reminder", "was the reminder added":
+            return ["add_reminder"]
         case "did you send it", "did you send the email", "was the email sent":
             return ["draft_mail"]
         case "did you do it", "did that work", "did it work", "is it done", "did it go through":
@@ -224,10 +276,18 @@ extension ChatWriteIntent {
         guard !targets.isEmpty else { return nil }
         let prior = messages.dropLast().reversed().prefix { $0.role != .user }
         let actions = prior.filter { $0.role == .tool && $0.finishRawValue.flatMap(ChatAction.init(rawValue:)) != nil }
-        guard actions.count == 1, let result = actions.first, let name = result.toolName,
+        guard let result = actions.first, let name = result.toolName,
               targets.contains(name), let plugin = tools.known[name]?.plugin,
               isBuiltIn(plugin)
         else { return nil }
+        // The results are newest first. Resolve a single corrected proposal
+        // after its file lookup. Any other pair remains ambiguous.
+        if actions.count > 1 {
+            guard actions.count == 2, let earlier = actions.last, earlier.toolName == name,
+                  earlier.finishRawValue == ChatAction.settled.rawValue,
+                  record?.toolResult(at: earlier.index) == .notRun,
+                  FileWriteHold(rawValue: earlier.content) != nil else { return nil }
+        }
         if result.finishRawValue == ChatAction.pending.rawValue { return "That change is still unconfirmed." }
         guard let mark = record?.toolResult(at: result.index) else { return nil }
         return receipt(tool: name, mark: mark, result: result.content)
