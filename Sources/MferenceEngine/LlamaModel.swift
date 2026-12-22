@@ -648,11 +648,15 @@ actor LlamaModel: EngineColdContextModel {
                     self.checkpoint = nil
                 }
                 var position = reused
+                let miniWidth = descriptor.product == .minicpm5_15b ? Int(llama_n_ubatch(context)) : nil
                 while position < prompt.count {
                     try Task.checkCancellation()
                     var end = min(position + batchSize, prompt.count)
                     if let boundary, position < boundary { end = min(end, boundary) }
                     if let saveAt, position < saveAt { end = min(end, saveAt) }
+                    if let miniWidth {
+                        end = position + LlamaBackend.miniPrefillCount(end - position, width: miniWidth)
+                    }
                     try decode(Array(prompt[position..<end]), context: context)
                     position = end
                     if position == saveAt {

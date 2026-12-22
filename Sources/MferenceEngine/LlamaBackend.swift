@@ -84,6 +84,14 @@ public struct LlamaBackend: EngineBackend {
         return adaptiveText && precision == .q8_0 && context <= 65_536 ? 1_024 : physicalBatch
     }
 
+    /// A final singleton follows a different projection path from a row in
+    /// a matrix. Keep the reference batch's single row separate even when
+    /// the wider Metal batch could absorb it. Use the actual admitted width.
+    static func miniPrefillCount(_ count: Int, width: Int) -> Int {
+        guard width > physicalBatch, count % physicalBatch == 1, count % width != 1 else { return count }
+        return count - 1
+    }
+
     /// Whether the default Metal device can run llama.cpp's fast kernel
     /// paths — the same `supportsFamily(.apple7)` capability ggml-metal
     /// checks before enabling simdgroup matrix multiply. False when there
