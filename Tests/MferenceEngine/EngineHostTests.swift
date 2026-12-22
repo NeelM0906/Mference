@@ -73,6 +73,33 @@ struct EngineHostTests {
         #expect(fixture.journal.generationsStarted == ["a", "a"])
     }
 
+    @Test func queuedResidentRequestSeesAProductReplacedAtTheSamePath() async throws {
+        let a = FakeEngineBackend.descriptor(id: EngineProductSlot.gemma4_12b.modelID,
+                                             engine: .llamaCpp, product: .gemma4_12b)
+        let b = EngineModelDescriptor(id: EngineProductSlot.minicpm5_15b.modelID,
+                                      displayName: "B", engine: a.engine, format: a.format,
+                                      location: a.location, sizeBytes: a.sizeBytes,
+                                      contextLength: a.contextLength, product: .minicpm5_15b)
+        let held = FakeEngineLatch(), queued = FakeEngineLatch(), gate = FakeEngineLatch()
+        defer { gate.open() }
+        let script = FakeEngineScript(holdAfterEvents: 1, holdReached: held, holdGate: gate)
+        let backend = FakeEngineBackend(engine: .llamaCpp, scripts: [a.id: script])
+        let host = EngineHost(catalog: EngineCatalog(models: [a]), backends: [backend])
+        let active = Task { try await Self.run(host, a.id) }
+        try await held.wait()
+        let next = Task { try await Self.run(host, a.id, onQueued: { queued.open() }) }
+        try await queued.wait()
+        host.validatePendingLoads(against: EngineCatalog(models: [b]))
+        gate.open()
+
+        // The holder may finish. Only the second request is still pending.
+        _ = try await active.value
+        await #expect(throws: EngineError.unknownModel(a.id)) { try await next.value }
+        #expect(backend.journal.entries.generationsStarted == [a.id])
+        #expect(host.status.residentModelID == a.id)
+        await host.shutdown()
+    }
+
     @Test func swapReleasesTheOldModelBeforeLoadingTheNext() async throws {
         let fixture = Self.fixture()
         _ = try await Self.run(fixture.host, "a")

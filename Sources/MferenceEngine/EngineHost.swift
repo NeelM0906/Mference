@@ -139,6 +139,7 @@ public actor EngineHost {
     public nonisolated let idleUnloadAfter: Duration?
 
     private nonisolated let board = EngineHostStatusBoard()
+    private nonisolated let latestCatalog = Mutex<EngineCatalog?>(nil)
     private let backends: [EngineKind: any EngineBackend]
     private let maxQueuedRequests: Int?
     private let sleep: Sleeper
@@ -192,6 +193,13 @@ public actor EngineHost {
 
     /// Current status, readable without awaiting the actor.
     public nonisolated var status: EngineHostStatus { board.current }
+
+    /// The app can refresh discovery while requests wait for the gate.
+    /// Only invalidate stale choices here. New descriptors still need a
+    /// new host, and a load that has already started runs to completion.
+    public nonisolated func validatePendingLoads(against latest: EngineCatalog) {
+        latestCatalog.withLock { $0 = latest }
+    }
 
     // MARK: Requests
 
@@ -407,6 +415,11 @@ public actor EngineHost {
     // MARK: Residency (called with the gate held)
 
     private func makeResident(_ descriptor: EngineModelDescriptor) async throws -> any EngineModel {
+        // A waiter resolved its target before acquire(). Recheck before
+        // releasing the current model or publishing .loading.
+        if let latest = latestCatalog.withLock({ $0 }), try latest.resolve(descriptor.id) != descriptor {
+            throw EngineError.modelNotRunnable(id: descriptor.id, reason: "The model files changed. Try again.")
+        }
         if let resident, resident.id == descriptor.id { return resident.model }
         let replacing = resident?.id
         board.update {

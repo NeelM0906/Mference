@@ -216,6 +216,7 @@ public actor EngineService: EngineServicing {
     /// Stores `fresh` and tells subscribers when it differs.
     private func setCatalog(_ fresh: EngineCatalog) {
         let changed = catalog != fresh
+        if changed { host?.validatePendingLoads(against: fresh) }
         catalog = fresh
         if changed { broadcaster.bumpCatalogRevision() }
     }
@@ -228,13 +229,20 @@ public actor EngineService: EngineServicing {
     private func reserveHost(for model: AppModel) async throws -> EngineHost {
         while true {
             if isShutDown { throw EngineServiceError.shuttingDown }
+            try Task.checkCancellation()
             if let replacement {
                 await replacement.value
                 continue
             }
             let catalog = await currentCatalog()
             if isShutDown { throw EngineServiceError.shuttingDown }
+            try Task.checkCancellation()
             if replacement != nil { continue }
+            // A refresh can remove a previously offered model. Reject it
+            // against the current catalog before displacing the resident.
+            let target: EngineModelDescriptor
+            do { target = try catalog.resolve(model.modelID) }
+            catch { throw Self.map(error, stage: .load) }
             guard let host else {
                 let fresh = makeHost(catalog, observer)
                 host = fresh
@@ -243,10 +251,10 @@ public actor EngineService: EngineServicing {
             }
             if host.catalog == catalog { return reserve(host) }
             // The old host still serves this model exactly as discovered now.
-            if host.catalog.descriptor(for: model.modelID) == catalog.descriptor(for: model.modelID) {
+            if host.catalog.descriptor(for: model.modelID) == target {
                 return reserve(host)
             }
-            await replaceHost(with: catalog)
+            await replaceHost(with: catalog, target: target)
         }
     }
 
@@ -276,18 +284,28 @@ public actor EngineService: EngineServicing {
     /// Waits until every request and load already handed the old host has
     /// finished, shuts it down (releasing its model), then installs a host
     /// over `catalog`. Concurrent callers wait; no request is cancelled.
-    private func replaceHost(with catalog: EngineCatalog) async {
+    private func replaceHost(with catalog: EngineCatalog, target: EngineModelDescriptor? = nil) async {
         if let replacement { return await replacement.value }
         let old = host
         let task = Task {
             if let old {
                 await self.drain(old)
+                // Until shutdown starts, the old host can still serve work.
+                // Wake all waiters to reconsider a cancelled or stale switch.
+                if let target, Task.isCancelled || self.catalog?.descriptor(for: target.id) != target {
+                    self.replacement = nil
+                    return
+                }
                 await old.shutdown()
             }
             self.installHost(catalog)
         }
         replacement = task
-        await task.value
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            if target != nil { task.cancel() }
+        }
     }
 
     private func installHost(_ catalog: EngineCatalog) {

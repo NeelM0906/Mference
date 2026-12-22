@@ -39,6 +39,7 @@ final class TestDiscovery: Sendable {
 
     var runs: Int { state.withLock { $0.runs } }
     func install(_ model: AppModel) { state.withLock { $0.installed.append(model) } }
+    func remove(_ model: AppModel) { state.withLock { $0.installed.removeAll { $0 == model } } }
 
     /// The next run reads the installs, signals `started`, then blocks until
     /// `hold` is signalled before returning what it read.
@@ -122,6 +123,14 @@ func collect(_ stream: GenerationStream) async throws -> [GenerationUpdate] {
 }
 
 let hello = [ChatTurn(role: .user, content: "hi")]
+
+private extension EngineService {
+    // Begin the switch on this actor up to its first suspension. The first
+    // fake load still holds the old host, so replacement cannot commit yet.
+    func startSwitchInTest() -> Task<Void, Error> {
+        Task.immediate { try await self.load(.swiftQwen4) }
+    }
+}
 
 @Suite struct EngineServiceHardeningTests {
     // MARK: Discovery
@@ -347,6 +356,156 @@ let hello = [ChatTurn(role: .user, content: "hi")]
         // Never more than one model across the old and the new host.
         #expect(harness.journal.maxLiveModels == 1)
         #expect(harness.journal.liveModels == 1)
+    }
+
+    @Test func removedSwitchTargetDoesNotEvictAnotherModel() async throws {
+        let discovery = TestDiscovery([.gemma4_12b, .swiftQwen4])
+        let harness = Harness(discovery: discovery)
+        try await harness.service.load(.gemma4_12b)
+        discovery.remove(.swiftQwen4)
+        await harness.service.refreshCatalog()
+        await #expect(throws: EngineServiceError.unknownModel(AppModel.swiftQwen4.modelID)) {
+            try await harness.service.load(.swiftQwen4)
+        }
+        #expect(harness.service.status.residentModel == .gemma4_12b)
+        #expect(harness.counter.count == 1)
+        #expect(harness.journal.liveModels == 1)
+        #expect(!harness.journal.entries.contains(.unloaded(AppModel.gemma4_12b.modelID)))
+        await harness.service.shutdown()
+    }
+
+    @Test func cancelledSwitchCannotStartAHostReplacement() async throws {
+        let discovery = TestDiscovery([.gemma4_12b])
+        let harness = Harness(discovery: discovery)
+        try await harness.service.load(.gemma4_12b)
+        discovery.install(.swiftQwen4)
+        await harness.service.refreshCatalog()
+        let attempt = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await harness.service.load(.swiftQwen4)
+        }
+        await #expect(throws: CancellationError.self) { try await attempt.value }
+        #expect(harness.service.status.residentModel == .gemma4_12b)
+        #expect(harness.counter.count == 1)
+        #expect(harness.journal.liveModels == 1)
+        await harness.service.shutdown()
+    }
+
+    @Test(arguments: [false, true])
+    func pendingSwitchRechecksBeforeDroppingTheOldModel(_ removeTarget: Bool) async throws {
+        let started = FakeEngineLatch()
+        let gate = FakeEngineLatch()
+        let discovery = TestDiscovery([.gemma4_12b])
+        let script = FakeEngineScript(loadStarted: started, loadGate: gate)
+        let harness = Harness(scripts: [AppModel.gemma4_12b.modelID: script], discovery: discovery)
+        let first = Task { try await harness.service.load(.gemma4_12b) }
+        try await started.wait()
+        discovery.install(.swiftQwen4)
+        await harness.service.refreshCatalog()
+        let attempt = await harness.service.startSwitchInTest()
+        if removeTarget {
+            discovery.remove(.swiftQwen4)
+            await harness.service.refreshCatalog()
+        } else {
+            attempt.cancel()
+        }
+        gate.open()
+        try await first.value
+        if removeTarget {
+            await #expect(throws: EngineServiceError.unknownModel(AppModel.swiftQwen4.modelID)) {
+                try await attempt.value
+            }
+        } else {
+            await #expect(throws: CancellationError.self) { try await attempt.value }
+        }
+        #expect(harness.service.status.residentModel == .gemma4_12b)
+        #expect(harness.counter.count == 1)
+        #expect(harness.journal.liveModels == 1)
+        #expect(!harness.journal.entries.contains(.loadStarted(AppModel.swiftQwen4.modelID)))
+        if removeTarget {
+            discovery.install(.swiftQwen4)
+            await harness.service.refreshCatalog()
+        }
+        try await harness.service.load(.swiftQwen4)
+        #expect(harness.service.status.residentModel == .swiftQwen4)
+        #expect(harness.journal.maxLiveModels == 1)
+        #expect(harness.counter.count == 2)
+        await harness.service.shutdown()
+        #expect(harness.journal.liveModels == 0)
+    }
+
+    // A request already handed to the old host can wait inside its FIFO
+    // through a newer discovery. Exercise that route, not host replacement.
+    @Test(arguments: [UInt64(16), 32], [false, true])
+    func queuedSwitchRechecksTheTargetAtTheGate(_ gib: UInt64, _ removeTarget: Bool) async throws {
+        let target: AppModel = gib == 16 ? .minicpm5_15b : .swiftQwen4
+        let unrelated: AppModel = gib == 16 ? .swiftQwen4 : .minicpm5_15b
+        let discovery = TestDiscovery([.gemma4_12b, target, unrelated])
+        let reached = FakeEngineLatch()
+        let gate = FakeEngineLatch()
+        let held = FakeEngineScript(events: [.content("a"), .content("b")], holdAfterEvents: 1,
+                                    holdReached: reached, holdGate: gate)
+        var scripts = [AppModel.gemma4_12b.modelID: held]
+        if removeTarget {
+            // This failure should never be reached once discovery rejects the file.
+            scripts[target.modelID] = FakeEngineScript(loadError: LlamaBackendError.memoryUnavailable)
+        }
+        let harness = Harness(scripts: scripts, discovery: discovery, physicalMemory: gib << 30)
+        let current = Task {
+            try await collect(harness.service.generate(model: .gemma4_12b, turns: hello, options: GenerationOptions()))
+        }
+        try await reached.wait()
+        let next = Task {
+            try await collect(harness.service.generate(model: target, turns: hello, options: GenerationOptions()))
+        }
+        let queued = await waitForStatus(harness.service) { $0.queuedRequests == 1 }
+        #expect(queued?.residentModel == .gemma4_12b)
+        discovery.remove(removeTarget ? target : unrelated)
+        await harness.service.refreshCatalog()
+        gate.open()
+        _ = try await current.value
+        if removeTarget {
+            await #expect(throws: EngineServiceError.unknownModel(target.modelID)) { _ = try await next.value }
+            #expect(harness.service.status.residentModel == .gemma4_12b)
+            #expect(!harness.journal.entries.contains(.unloaded(AppModel.gemma4_12b.modelID)))
+            #expect(!harness.journal.entries.contains(.loadStarted(target.modelID)))
+            #expect(harness.service.status.lastLoadFailure == nil)
+            harness.llama.setScript(FakeEngineScript(), for: target.modelID)
+            discovery.install(target)
+            await harness.service.refreshCatalog()
+            try await harness.service.load(target)
+        } else {
+            _ = try await next.value
+        }
+        #expect(harness.service.status.residentModel == target)
+        #expect(harness.counter.count == 1)
+        #expect(harness.journal.maxLiveModels == 1)
+        #expect(harness.journal.liveModels == 1)
+        await harness.service.shutdown()
+        #expect(harness.journal.liveModels == 0)
+    }
+
+    @Test(arguments: [UInt64(16), 32])
+    func aScriptedBackendDenialAfterReleaseNeverOverlapsOrRetriesAutomatically(_ gib: UInt64) async throws {
+        let target: AppModel = gib == 16 ? .minicpm5_15b : .swiftQwen4
+        let denial = LlamaBackendError.memoryUnavailable
+        let harness = Harness(scripts: [target.modelID: FakeEngineScript(loadError: denial)], physicalMemory: gib << 30)
+        try await harness.service.load(.gemma4_12b)
+        await #expect(throws: EngineServiceError.loadFailed(denial.description)) {
+            try await harness.service.load(target)
+        }
+        let entries = harness.journal.entries
+        let released = try #require(entries.firstIndex(of: .unloaded(AppModel.gemma4_12b.modelID)))
+        let started = try #require(entries.firstIndex(of: .loadStarted(target.modelID)))
+        #expect(released < started)
+        #expect(harness.journal.maxLiveModels == 1)
+        #expect(harness.journal.liveModels == 0)
+        #expect(harness.service.status.lastLoadFailureModel == target)
+        #expect(harness.service.status.phase == .empty)
+        try await harness.service.load(.gemma4_12b)
+        #expect(harness.service.status.residentModel == .gemma4_12b)
+        #expect(harness.service.status.lastLoadFailure == nil)
+        await harness.service.shutdown()
     }
 
     @Test func replacementWaitsForARequestHoldingTheOldHost() async throws {
