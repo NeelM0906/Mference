@@ -500,6 +500,26 @@ class ShellTests(unittest.TestCase):
     def test_syntax(self):
         subprocess.run(["bash", "-n", str(self.SCRIPT)], check=True)
 
+    def test_archive_plans_without_a_git_directory(self):
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            scripts = root / "Scripts"
+            scripts.mkdir()
+            for name in ("engine-validate.sh", "engine_validate.py", "server_stream_bench.py"):
+                shutil.copyfile(SCRIPTS / name, scripts / name)
+            env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(root.parent))
+            for key in ("ENGINE_VALIDATE_PROGRAM", "ENGINE_VALIDATE_LOCK", "GIT_DIR", "GIT_WORK_TREE"):
+                env.pop(key, None)
+            result = subprocess.run(["bash", str(scripts / self.SCRIPT.name), "--dry-run",
+                                     "--models", "quick", "prompts"],
+                                    cwd=root, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(str(root / "scratch" / "engine-program"), result.stdout)
+            self.assertIn(str(root / "scratch" / "program" / "lock.sh"), result.stdout)
+            self.assertFalse((root / "scratch").exists())
+
     def test_dry_run_plans_locked_runs_without_running_anything(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = subprocess.run(
