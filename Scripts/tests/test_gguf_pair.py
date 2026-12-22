@@ -1,4 +1,6 @@
 import copy
+import hashlib
+import json
 import os
 import pathlib
 import signal
@@ -13,6 +15,45 @@ import gguf_pair as bench
 
 
 class EngineComparisonTests(unittest.TestCase):
+    def test_mini_boundaries_use_the_recorded_requests(self):
+        requests = bench.mini_boundaries()
+        self.assertEqual(list(map(int, requests)), [
+            463, 513, 514, 974, 1024, 1025, 1026, 1027, 1029, 1030, 1032, 1033,
+            1040, 1041, 1043, 1044, 1055, 1056, 1495, 1537, 1538,
+        ])
+        # All 21 request bodies sent in the cache-off comparisons.
+        digest = hashlib.sha256(json.dumps(requests, sort_keys=True).encode()).hexdigest()
+        self.assertEqual(digest, "3448153b429658c7fbad2f74c415547245e4d9cb97a25c89d72a37e725ed0b99")
+
+    def test_mini_boundary_parity_rejects_even_matched_mistakes(self):
+        def samples():
+            rows = {}
+            for n in bench.mini_boundaries():
+                row = self.result()
+                row["prompt_tokens"] = row["server_timings"]["prompt_n"] = int(n)
+                rows[n] = row
+            return rows
+
+        a = samples()
+        self.assertEqual(bench.boundary_differences(a, samples()), [])
+        b = samples()
+        b["1026"]["content"] += " "
+        self.assertEqual(bench.boundary_differences(a, b), ["1026"])
+        for field, bad in [("prompt_tokens", 1025), ("completion_tokens", 384), ("finish_reason", "length"),
+                           ("cached_tokens", 1), ("reasoning_chars", 1)]:
+            bad_rows = samples()
+            row = bad_rows["1026"]
+            row[field] = bad
+            if field == "prompt_tokens":
+                row["server_timings"]["prompt_n"] = bad
+            if field == "completion_tokens":
+                row["server_timings"]["predicted_n"] = bad
+            with self.assertRaises(ValueError, msg=field):
+                bench.boundary_differences(bad_rows, bad_rows)
+        del a["1026"]
+        with self.assertRaises(ValueError):
+            bench.boundary_differences(a, a)
+
     def test_stops_only_the_owned_live_child(self):
         for finished in (True, False):
             child = Mock(spec=subprocess.Popen)

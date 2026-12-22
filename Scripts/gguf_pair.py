@@ -392,6 +392,48 @@ def requests_for(model, cases, mode, *, complete):
     return requests
 
 
+def mini_boundaries():
+    """Exercise changes in expert and attention dispatch on a fixed CSV task."""
+    intro, table = workload("files")[0]["content"].split("File: work-orders.csv\n")
+    header, *rows = table.splitlines()
+    selected = ("SV-4276", "SV-4731", "SV-5165")
+    keep = [next(r for r in rows if r.startswith(key + ",")) for key in selected]
+    other = [r for r in rows if r not in keep]
+    requests = {}
+    # Whole CSV rows, measured unpadded prompt length, target lengths.
+    # Check the lengths reported by the server, including special tokens.
+    for size, base, lengths in [
+        (18, 463, [463, 513, 514]),
+        (46, 974, [974, 1024, 1025, 1026, 1027, 1029, 1030, 1032, 1033, 1040, 1041, 1043, 1044, 1055, 1056]),
+        (74, 1495, [1495, 1537, 1538]),
+    ]:
+        records = other[:size - len(keep)]
+        for i, row in zip((1, size // 2, size - 1), keep):
+            records.insert(i, row)
+        if len(records) != size:
+            raise ValueError("Incomplete work orders fixture")
+        prompt = intro + "File: work-orders.csv\n" + "\n".join([header, *records]) + "\n"
+        for n in lengths:
+            content = "Divider (ignore):" + " x" * (n - base) + "\n\n" + prompt
+            requests[str(n)] = dict(model=MODELS["mini"][0], messages=[dict(role="user", content=content)],
+                                    max_tokens=384, stream=True, stream_options={"include_usage": True},
+                                    reasoning_effort="none", **sampling("greedy"))
+    return requests
+
+
+def boundary_differences(a, b):
+    requests = mini_boundaries()
+    for side in (a, b):
+        if side.keys() != requests.keys():
+            raise ValueError("Missing boundary case or unexpected result")
+        for name, row in side.items():
+            check_sample(row, complete=True)
+            if (row["prompt_tokens"] != int(name) or row["reasoning_chars"] or
+                    row["completion_tokens"] >= requests[name]["max_tokens"]):
+                raise ValueError(f"Unexpected token count at {name}")
+    return [name for name in requests if not same_work(a[name], b[name])]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--control", required=True, type=Path, help="Directory containing the control release server and bundles")
@@ -406,13 +448,22 @@ def main():
                    help="Give each answer up to 2048 tokens and require a natural stop")
     p.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
     p.add_argument("--rounds", type=int, default=4)
+    p.add_argument("--mini-boundaries", action="store_true",
+                   help="Check MiniCPM5 parity on 21 lengths, without reporting speed ratios")
     p.add_argument("--out", required=True, type=Path)
     args = p.parse_args()
     if args.rounds < 1 or len(set(args.cases)) != len(args.cases):
         p.error("Expected positive rounds and distinct cases")
     if args.control.resolve() == args.candidate.resolve():
         p.error("Use two different release directories")
-    args.requests = requests_for(args.model, args.cases, args.sampling, complete=args.complete)
+    if args.mini_boundaries:
+        if (args.model != "mini" or not args.app_gguf or args.sampling != "greedy" or not args.complete
+                or args.rounds != 1 or args.cases != list(CASES)):
+            p.error("Boundary checks require --model mini --app-gguf --complete --rounds 1 and greedy sampling")
+        args.requests = mini_boundaries()
+        args.cases = list(args.requests)
+    else:
+        args.requests = requests_for(args.model, args.cases, args.sampling, complete=args.complete)
     args.out.mkdir(parents=True, exist_ok=False)
     provenance = dict(command=[sys.executable, "-B", *sys.argv], script_sha256=sha(Path(__file__)),
                       context_args=gguf_options(args.model, args.app_gguf)[0],
@@ -425,6 +476,13 @@ def main():
     for r, side in schedule(args.rounds):
         pair[side] = run(side, args.out / f"{r}-{side}", args, builds)
         if len(pair) == 2:
+            if args.mini_boundaries:
+                differences = boundary_differences(pair["control"], pair["candidate"])
+                write(args.out / "boundaries.json", dict(lengths=args.cases, differences=differences))
+                if differences:
+                    raise SystemExit("Different replies at " + ", ".join(differences))
+                print("All 21 MiniCPM5 replies match. This run measures parity only.")
+                return
             rows.append(compare(pair))
             pair.clear()
             write(args.out / "pairs.json", rows)

@@ -83,6 +83,28 @@ per model and disables the draft for Swift-Qwen4 on the 32 GiB tier.
 The requests still travel over loopback. The test excludes app rendering,
 file extraction, external tools and account access.
 
+## Check MiniCPM5 batch boundaries
+
+Use the two release directories and the same safety checks as above.
+Run this separately from speed measurements.
+
+```sh
+python3 -B Scripts/gguf_pair.py \
+  --control scratch/paired/control --candidate scratch/paired/candidate \
+  --model mini --app-gguf --rounds 1 --complete --mini-boundaries \
+  --out scratch/paired/mini-boundaries
+```
+
+The 21 prompts use the same three service tickets in different excerpts
+of the orders file. A short divider fixes the input length under the
+pinned tokenizer. The runner checks the actual fresh token count, requires
+a complete greedy answer below 384 tokens and compares the full text and
+completion count. It writes `boundaries.json` with the differing lengths
+and exits unsuccessfully on any difference. This check uses one pair
+without warm-up and produces no aggregate speed result. Read the answers
+to check ticket facts separately. Matching replies alone cannot identify
+the physical width selected on the device.
+
 ## Read the receipts
 
 Check the exit code and each side's `setup.json` first. Keep the invocation,

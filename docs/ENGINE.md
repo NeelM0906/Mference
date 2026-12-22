@@ -199,9 +199,18 @@ expert count stay unchanged. Above 32K the app's
 MiniCPM5 Q8_0 context on eligible devices uses 1,024 tokens per batch
 unless it can reserve an additional 512 MiB of RAM and Metal headroom
 for 2,048. The original context reservation stays in place during the
-attempt. Gemma retains its
-512-token batch so wrapping the sliding cache preserves the original
-order of attention inputs.
+attempt.
+
+MiniCPM5 uses vector products for fewer than 32 fresh rows and grouped
+matrix products from 32 rows. If a wider batch would absorb a final group
+of 1–31 rows from the 512-token reference schedule, the engine submits
+that group separately. It counts from the live or restored prefix to the
+next checkpoint or end of the logical batch, using the physical width
+the allocator actually granted. The [boundary test](GGUF_BENCHMARKS.md#check-minicpm5-batch-boundaries)
+compares complete replies around these transitions.
+
+Gemma retains its 512-token batch so wrapping the sliding cache preserves
+the original order of attention inputs.
 
 **Decode.** Single-token projections specialize the actual dense Gemma
 Q4_K and Q6_K shapes, Swift-Qwen4's Q4_K, Q6_K and Q5_K projections,
