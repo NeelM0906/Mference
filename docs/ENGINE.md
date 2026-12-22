@@ -184,7 +184,11 @@ and FP32 accumulation order.
 MiniCPM5 reductions keep the 16 products in their original FP32 order.
 The larger 2,048-token physical batch at up to 32K requires
 at least 32 GiB RAM and a 20 GiB recommended working set. The engine
-retains the 512-token batch on smaller machines. Above 32K the app's
+retains the 512-token batch on smaller machines. If the wider graph
+cannot be allocated for a window up to 32K, the app can retry once at
+512 under the same reservation. It checks cancellation and memory
+pressure first. The context length, logical batch, cache precision and
+expert count stay unchanged. Above 32K the app's
 MiniCPM5 Q8_0 context on eligible devices uses 1,024 tokens per batch
 unless it can reserve an additional 512 MiB of RAM and Metal headroom
 for 2,048. The original context reservation stays in place during the

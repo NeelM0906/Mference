@@ -280,18 +280,30 @@ public struct LlamaBackend: EngineBackend {
     }
 
     /// The caller holds the entire KV + 1 GiB graph reservation throughout.
-    /// Compete for another 512 MiB using ordinary RAM and GPU headroom only.
-    /// If this fails, keep the same admitted window, precision and logical batch.
+    /// Only the longer Q8 window needs an extra 512 MiB to try a wider graph.
     static func makeAdaptiveMiniContext<Result>(
         _ params: llama_context_params, budget: LiveMemoryBudget = .shared,
         normalPressure: () -> Bool = LlamaKVCapacity.pressureIsNormal,
         create: (llama_context_params) -> Result?
     ) throws -> Result? {
-        guard params.n_ubatch == 1_024, params.n_batch == 2_048, params.n_outputs_max == 1,
-              params.n_ctx > 32_768, params.n_ctx <= 65_536,
-              params.type_k == GGML_TYPE_Q8_0, params.type_v == GGML_TYPE_Q8_0 else { return create(params) }
         func checkPressure() throws {
             guard normalPressure(), budget.pressure == .normal else { throw LlamaBackendError.memoryUnavailable }
+        }
+        guard params.n_ubatch == 1_024, params.n_batch == 2_048, params.n_outputs_max == 1,
+              params.n_ctx > 32_768, params.n_ctx <= 65_536,
+              params.type_k == GGML_TYPE_Q8_0, params.type_v == GGML_TYPE_Q8_0 else {
+            if let context = create(params) { return context }
+            // Short adaptive windows already start wide. Retry once inside
+            // the same reservation, changing only the physical batch.
+            guard params.n_batch == UInt32(logicalBatch), params.n_ubatch == params.n_batch,
+                  params.n_ctx >= params.n_batch, params.n_ctx <= UInt32(EngineModelDescriptor.defaultGGUFContext),
+                  params.n_outputs_max == 1, params.n_outputs_max_per_seq == 1, params.n_seq_max == 1 else { return nil }
+            try Task.checkCancellation()
+            try checkPressure()
+            try Task.checkCancellation()
+            var narrow = params
+            narrow.n_ubatch = UInt32(physicalBatch)
+            return create(narrow)
         }
         try checkPressure()
         if let extra = budget.reserve(512 << 20, for: .prefixCache, basis: .includingFileCache, gpuResident: true) {

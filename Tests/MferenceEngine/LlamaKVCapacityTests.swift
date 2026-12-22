@@ -56,6 +56,119 @@ struct LlamaKVCapacityTests {
         #expect(batch(65_536, precision: .q4_0) == 512)
     }
 
+    private func shortMini(_ positions: Int = 32_768, precision: EngineKVCacheType = .q8_0) throws -> llama_context_params {
+        var params = try LlamaBackend.contextParameters(
+            model(.minicpm5_15b), tokens: positions, useDraft: false, precision: precision, adaptiveText: true).0
+        // Exercise the eligible machine's physical width even on a smaller test host.
+        params.n_ubatch = UInt32(LlamaBackend.miniBatch(
+            physicalMemory: 32 << 30, workingSet: 20 << 30, context: positions,
+            adaptiveText: true, precision: precision))
+        return params
+    }
+
+    @Test func shortMiniRetriesOnlyThePhysicalWidthInsideTheBaselineHold() throws {
+        let host = budget(32, free: 8, metal: 24)
+        let hold = try #require(LlamaKVCapacity.reserveBaseline(
+            model(.minicpm5_15b), positions: 32_768, prompt: 512, completion: 4_096,
+            precision: .q8_0, useDraft: false, budget: host, normalPressure: { true }))
+        defer {
+            hold.reservation.release()
+            #expect(host.reservedBytes(for: .prefixCache) == 0)
+        }
+        #expect(hold.positions == 32_768)
+        let params = try shortMini(hold.positions)
+        var events = [String]()
+        let result = try LlamaBackend.makeAdaptiveMiniContext(params, budget: host, normalPressure: {
+            events.append("pressure")
+            return true
+        }) { p -> UInt32? in
+            events.append(String(p.n_ubatch))
+            #expect(host.reservedBytes(for: .prefixCache) == hold.reservation.bytes)
+            #expect(p.n_ctx == 32_768 && p.n_batch == 2_048)
+            #expect(p.n_outputs_max == 1 && p.n_outputs_max_per_seq == 1)
+            #expect(p.type_k == GGML_TYPE_Q8_0 && p.type_v == GGML_TYPE_Q8_0)
+            #expect(p.flash_attn_type == params.flash_attn_type)
+            return p.n_ubatch == 512 ? p.n_ctx : nil
+        }
+        #expect(events == ["2048", "pressure", "512"])
+        #expect(result == 32_768)
+        #expect(host.reservedBytes(for: .prefixCache) == hold.reservation.bytes)
+    }
+
+    @Test func shortMiniSkipsPressureOnSuccessAndStopsAfterOneRetry() throws {
+        let host = budget(32, free: 8, metal: 24)
+        let params = try shortMini(2_048, precision: .f16)
+        var widths = [UInt32]()
+        let first = try LlamaBackend.makeAdaptiveMiniContext(params, budget: host, normalPressure: {
+            Issue.record("Successful wide creation must not sample pressure again")
+            return false
+        }) { p in
+            widths.append(p.n_ubatch)
+            return p.n_ubatch
+        }
+        #expect(first == 2_048 && widths == [2_048])
+        widths.removeAll()
+        let failed = try LlamaBackend.makeAdaptiveMiniContext(params, budget: host, normalPressure: { true }) { p -> Int? in
+            widths.append(p.n_ubatch)
+            #expect(p.type_k == GGML_TYPE_F16 && p.type_v == GGML_TYPE_F16)
+            return nil
+        }
+        #expect(failed == nil && widths == [2_048, 512])
+        #expect(host.reservedBytes(for: .prefixCache) == 0)
+    }
+
+    @Test func shortMiniStopsOnEitherPressureSignal() throws {
+        let params = try shortMini()
+        for systemNormal in [false, true] {
+            let host = budget(32, free: 8, metal: 24)
+            var widths = [UInt32]()
+            #expect(throws: LlamaBackendError.memoryUnavailable) {
+                _ = try LlamaBackend.makeAdaptiveMiniContext(params, budget: host, normalPressure: { systemNormal }) { p -> Int? in
+                    widths.append(p.n_ubatch)
+                    if systemNormal { host.deliverPressure(.warning) }
+                    return nil
+                }
+            }
+            #expect(widths == [2_048])
+            #expect(host.reservedBytes(for: .prefixCache) == 0)
+        }
+    }
+
+    @Test func shortMiniCancellationPreventsRetry() async {
+        for duringPressure in [false, true] {
+            let attempt = Task {
+                let params = try shortMini()
+                let host = budget(32, free: 8, metal: 24)
+                var widths = [UInt32]()
+                defer { #expect(widths == [2_048]) }
+                _ = try LlamaBackend.makeAdaptiveMiniContext(params, budget: host, normalPressure: {
+                    #expect(duringPressure)
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return true
+                }) { p -> Int? in
+                    widths.append(p.n_ubatch)
+                    if !duringPressure { withUnsafeCurrentTask { $0?.cancel() } }
+                    return nil
+                }
+            }
+            await #expect(throws: CancellationError.self) { try await attempt.value }
+        }
+    }
+
+    @Test func shortMiniRetryRequiresAnEligibleWideContext() throws {
+        let host = budget(32, free: 8, metal: 24)
+        var outside = try shortMini()
+        outside.n_ctx = 32_769
+        for params in [try shortMini(2_047), outside] {
+            var widths = [UInt32]()
+            _ = try LlamaBackend.makeAdaptiveMiniContext(params, budget: host, normalPressure: { false }) { p -> Int? in
+                widths.append(p.n_ubatch)
+                return nil
+            }
+            #expect(widths == [params.n_ubatch])
+        }
+    }
+
     @Test func aWiderMiniGraphMustFitAlongsideTheOrdinaryContext() throws {
         let plan = try #require(LlamaKVCapacity.automatic(model(.minicpm5_15b), options: .standardApp))
         var params = llama_context_default_params()
