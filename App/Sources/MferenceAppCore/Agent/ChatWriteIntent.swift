@@ -315,8 +315,28 @@ extension ChatWriteIntent {
             || lead.contains(/^(?:done|all set|saved|sent|added|created|scheduled|deleted)(?:[!.]|$)/)
     }
 
+    /// A completed, plain mail draft can arrive in a mislabeled thought
+    /// block. Keep all prose, including any follow-up, and actual code intact.
+    private static func draftText(_ prose: String, request: String) -> String {
+        let opening = "```thought\n", closing = "\n```"
+        guard prose.hasPrefix(opening + "Subject: "),
+              let end = prose.range(of: closing),
+              !request.contains("`") else { return prose }
+        let intent = words(request)
+        guard intent.range(of: "^" + draftAction + #"\b"#, options: .regularExpression) != nil,
+              !intent.contains(/\b(?:code|markdown|literal|verbatim|fences?|fenced|blocks?|syntax|thought|examples?|snippet|backticks?|delimiters?)\b/)
+        else { return prose }
+        let body = prose.dropFirst(opening.count)[..<end.lowerBound]
+        let tail = prose[end.upperBound...]
+        guard tail.isEmpty || tail.hasPrefix("\n\n"), !tail.contains("```"),
+              body.contains("\n\n"), !body.contains(where: { "`*_~[]<>|(){}=;$\\#".contains($0) }),
+              MarkdownBlock.parse(String(body)).allSatisfy({ if case .paragraph = $0 { true } else { false } })
+        else { return prose }
+        return String(body) + String(tail)
+    }
+
     static func answer(_ prose: String, to request: String, receipts: [String]) -> String {
-        if receipts.isEmpty, !startsWithClaim(prose) { return prose }
+        if receipts.isEmpty, !startsWithClaim(prose) { return draftText(prose, request: request) }
         let prompt = words(request)
         let mail = prompt.contains(/\b(?:draft|compose|email|mail|send|reply)\b/)
         let sent = prose.lowercased().contains(/(?:^|\n|[.!?]\s+)(?:sent[!.]|i(?:[’']ve| have)? (?:just )?sent\b|(?:your|the) (?:email|reply|message) (?:was |is |has been )?sent\b)/)
