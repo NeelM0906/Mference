@@ -16,7 +16,15 @@ public struct SelectedReviewView: View {
         case discard = "Discard this unsaved draft?"
         case replace = "Replace the saved draft and its excerpts?"
         case forget = "Delete the saved draft and discard any edits?"
+        case reopen = "Replace the current sources, question and answer with the saved draft?"
         var id: String { rawValue }
+        var action: String {
+            switch self {
+            case .forget: "Delete"
+            case .reopen, .replace: "Replace"
+            case .discard: "Discard"
+            }
+        }
     }
 
     public init(flow: SelectedReview, services: AppServices) {
@@ -35,6 +43,14 @@ public struct SelectedReviewView: View {
     private var archived: Bool { !flow.archivedSources.isEmpty }
     private var displayed: [SelectedSource] { archived ? flow.archivedSources : flow.excerpts }
     private var busy: Bool { flow.running || flow.loading }
+    var needsComparisonSource: Bool {
+        let starter = SelectedWorkflow.compare.question
+        return flow.sources.count < 2 &&
+            (flow.question == starter || flow.question.hasPrefix(starter + "\n\n"))
+    }
+    var reviewWarnings: [String] {
+        flow.editing ? SelectedEvidence.review(flow.draft, sources: displayed) : flow.warnings
+    }
 
     public var body: some View {
         GeometryReader { geometry in
@@ -67,11 +83,12 @@ public struct SelectedReviewView: View {
         }
         .alert(item: $confirmation) { change in
             Alert(title: Text(change.rawValue), primaryButton: .cancel(Text("Cancel")),
-                  secondaryButton: .destructive(Text(change == .replace ? "Replace" : "Discard")) {
+                  secondaryButton: .destructive(Text(change.action)) {
                       switch change {
                       case .replace: flow.save()
                       case .discard: flow.endEditing()
                       case .forget: flow.forget()
+                      case .reopen: flow.reopen()
                       }
                   })
         }
@@ -123,7 +140,10 @@ public struct SelectedReviewView: View {
                     Divider()
                     HStack {
                         if !flow.editing {
-                            Button("Open saved draft") { flow.reopen() }.buttonStyle(.mfSecondary)
+                            Button("Open saved draft") {
+                                if flow.sources.isEmpty && flow.question.isEmpty { flow.reopen() }
+                                else { confirmation = .reopen }
+                            }.buttonStyle(.mfSecondary)
                         }
                         Button("Forget…") { confirmation = .forget }.buttonStyle(.mfQuiet)
                     }
@@ -187,6 +207,7 @@ public struct SelectedReviewView: View {
             if flow.editing {
                 Text(verbatim: flow.question).font(MFFont.callout).foregroundStyle(MFColor.secondary)
                 SelectedWorkflowDraft(text: $flow.draft)
+                warningList
                 HStack {
                     Button(archived ? "Close draft" : "Back to answer") {
                         if flow.isSaved { flow.endEditing() } else { confirmation = .discard }
@@ -219,8 +240,12 @@ public struct SelectedReviewView: View {
                     } else {
                         Button(flow.answer.isEmpty ? "Ask" : "Ask again") { Task { await flow.ask() } }
                             .buttonStyle(.mfPrimary).keyboardShortcut(.return, modifiers: [.control, .command])
-                            .disabled(!flow.canAsk)
+                            .disabled(!flow.canAsk || needsComparisonSource)
                     }
+                }
+                if needsComparisonSource {
+                    Text("Choose two sources to compare or edit the question.")
+                        .font(MFFont.callout).foregroundStyle(MFColor.preview)
                 }
                 if !flow.answer.isEmpty {
                     Divider()
@@ -232,15 +257,20 @@ public struct SelectedReviewView: View {
                             inspected = target
                             return .handled
                         })
-                    ForEach(flow.warnings.indices, id: \.self) { index in
-                        Text(verbatim: flow.warnings[index]).font(MFFont.callout).foregroundStyle(MFColor.preview)
-                    }
+                    warningList
                     Button("Edit as unsent draft") { flow.editAnswer() }.buttonStyle(.mfSecondary).disabled(busy)
                 }
             }
             if let message = flow.message {
                 Text(verbatim: message).font(MFFont.calloutEmphasis).foregroundStyle(MFColor.secondary)
             }
+        }
+    }
+
+    private var warningList: some View {
+        let warnings = reviewWarnings
+        return ForEach(warnings.indices, id: \.self) { index in
+            Text(verbatim: warnings[index]).font(MFFont.callout).foregroundStyle(MFColor.preview)
         }
     }
 

@@ -10,6 +10,7 @@ public final class SelectedReview {
     private let sessionIsCurrent: @MainActor () -> Bool
     private let recall = SelectedRecall()
     private var preparation: Task<Void, Never>?
+    private var searchID = UUID()
     public private(set) var preparingEnabled = false
     public private(set) var matches: [SelectedSource] = []
     private var inputs: [SelectedInput] = [] {
@@ -54,6 +55,7 @@ public final class SelectedReview {
     }
 
     private func refreshIndex() {
+        searchID = UUID()
         matches = []
         preparation?.cancel()
         let selection = preparingEnabled ? excerpts : []
@@ -72,12 +74,15 @@ public final class SelectedReview {
 
     public func findMatches(_ query: String) async {
         guard preparingEnabled, !closed, !editing, !running, !loading else { return }
+        let id = UUID()
+        searchID = id
+        matches = []
         let token = epoch
         await preparation?.value
-        guard await validate(token) else { return }
+        guard id == searchID, await validate(token), id == searchID else { return }
         let selection = excerpts
         let results = await recall.search(query, in: selection)
-        guard token == epoch, currentSession(), selection == excerpts, preparingEnabled,
+        guard id == searchID, token == epoch, currentSession(), selection == excerpts, preparingEnabled,
               !editing, !Task.isCancelled else { return }
         matches = results
     }
@@ -217,29 +222,32 @@ public final class SelectedReview {
 
     private func validate(_ token: UUID) async -> Bool {
         guard currentSession() else { return false }
+        var invalid = Set<UUID>()
         for input in inputs {
             guard epoch == token, !Task.isCancelled else { return false }
             let current = await input.validate()
             guard epoch == token, !Task.isCancelled, currentSession() else { return false }
-            if !current {
-                if editing {
-                    if archivedSources.isEmpty { archivedSources = excerpts }
-                    inputs.removeAll()
-                    answer = ""
-                    warnings = []
-                } else {
-                    inputs.removeAll { $0.source.id == input.source.id }
-                    clearAnswer()
-                }
-                message = "A source changed or access ended. It was removed. Check the selection before asking again."
-                return false
+            if !current { invalid.insert(input.source.id) }
+        }
+        if !invalid.isEmpty {
+            if editing {
+                if archivedSources.isEmpty { archivedSources = excerpts }
+                inputs.removeAll()
+                answer = ""
+                warnings = []
+                message = "A source changed or access ended. This draft keeps copies of its excerpts without live access."
+            } else {
+                inputs.removeAll { invalid.contains($0.source.id) }
+                clearAnswer()
+                message = "Changed or unavailable sources were removed. Check the selection before asking again."
             }
+            return false
         }
         return epoch == token && !Task.isCancelled && !inputs.isEmpty
     }
 
     private func generate(_ token: UUID) async {
-        guard model.isCurrent, model.isEngineModel else { message = "Select an installed local model in Chat."; return }
+        guard model.isCurrent else { message = "Select an installed local model in Chat."; return }
         guard await validate(token) else { return }
         let visible = excerpts
         let documents = visible.enumerated().map { index, source in

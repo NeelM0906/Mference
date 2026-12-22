@@ -4,6 +4,20 @@ import Foundation
 import Testing
 
 @MainActor @Suite struct SelectedReviewViewTests {
+    @Test func removingSecondComparisonSourceRequiresANewChoice() {
+        let flow = SelectedReview(engine: ScriptedEngineService(), model: .gemma4_12b, store: .privateSession)
+        let view = SelectedReviewView(flow: flow, services: .preview())
+        flow.addText("Report")
+        flow.question = SelectedWorkflow.compare.question + "\n\nReview the deadline."
+        #expect(view.needsComparisonSource)
+        flow.addText("Changed report")
+        #expect(!view.needsComparisonSource)
+        flow.remove(flow.sources[0].id)
+        #expect(view.needsComparisonSource)
+        flow.question = "My own question"
+        #expect(!view.needsComparisonSource)
+    }
+
     @Test func userDocumentsToReviewedDraftWithoutSetup() async throws {
         let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".csv")
         let archive = SelectedDraftStore(url: URL.temporaryDirectory.appending(path: UUID().uuidString))
@@ -31,6 +45,10 @@ import Testing
         #expect(view.source(for: URL(string: "https://example.invalid/1")!) == nil)
         try HarnessSnapshotTests.render(view, name: "Review-answer", size: FindMetrics.panelSize)
         flow.editAnswer()
+        let original = flow.draft
+        flow.draft = "The quote was 99999 [1]."
+        #expect(view.reviewWarnings.contains { $0.contains("99999") })
+        flow.draft = original
         flow.draft += "\nCan we agree on Tuesday?"
         flow.save()
         try HarnessSnapshotTests.render(view, name: "Review-draft", size: FindMetrics.panelSize)
