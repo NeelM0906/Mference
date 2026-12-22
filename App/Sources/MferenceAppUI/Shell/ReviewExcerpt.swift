@@ -1,5 +1,6 @@
 import Foundation
 import MferenceAppCore
+import SwiftData
 
 /// A selectable passage, not a note-wide search preview. Two lines in
 /// the same note can be chosen and cited independently.
@@ -25,6 +26,43 @@ struct ReviewExcerpt: Identifiable {
             return hit.title + " · " + VoiceFormat.clock(time)
         }
         return hit.title
+    }
+
+    var reviewSelection: NoteReviewIndex.Selection? {
+        let position: NoteReviewIndex.Position
+        if let line {
+            position = .line(line)
+        } else if case .transcript(let id, let start) = hit.match {
+            position = .transcript(id, start)
+        } else {
+            return nil
+        }
+        let location = NoteReviewIndex.Location(note: hit.noteID, kind: hit.kind.rawValue, position: position)
+        return .init(location: location, text: label + "\n" + hit.snippet)
+    }
+
+    static func current(_ location: NoteReviewIndex.Location, in store: NoteStore) -> ReviewExcerpt? {
+        guard let note = try? store.note(id: location.note), !note.isDeleted, note.modelContext != nil,
+              note.deletedAt == nil, !store.isBeingDeleted(note), note.kind.rawValue == location.kind else { return nil }
+        let document = store.document(of: note)
+        guard document.readOnlyReason == nil else { return nil }
+        let title = Self.title(of: note)
+        switch location.position {
+        case .line(let line):
+            guard line > 0,
+                  let value = document.reviewLines.enumerated()
+                    .first(where: { $0.offset + 1 == line })?.element else { return nil }
+            let hit = NoteSearchHit(noteID: note.id, title: title, kind: note.kind, match: .body,
+                                    snippet: String(value.text))
+            return ReviewExcerpt(hit: hit, line: line, isChecked: value.isChecked)
+        case .transcript(let id, let time):
+            let matches = NoteSearch.transcript(note.recording?.transcriptJSON).filter { $0.id == id }
+            guard matches.count == 1, let segment = matches.first, segment.isFinal, segment.start == time,
+                  time.isFinite, time >= 0, time < Double(Int.max) else { return nil }
+            let hit = NoteSearchHit(noteID: note.id, title: title, kind: note.kind,
+                                    match: .transcript(segmentID: id, time: time), snippet: segment.text)
+            return ReviewExcerpt(hit: hit, line: nil, isChecked: nil)
+        }
     }
 
     /// Re-read just the selected note. Transcript edits need not advance updatedAt.

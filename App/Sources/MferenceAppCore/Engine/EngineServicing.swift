@@ -349,6 +349,8 @@ public struct ChatTurn: Sendable, Hashable {
     /// For `role == .user`: pictures, placed before the text. Sent only to a
     /// model that sees images (`ModelOption.seesImages`); dropped otherwise.
     public var images: [ChatImage]
+    /// Local display metadata. The model receives the same content and images.
+    var hasPartialFileText = false
 
     public init(role: Role, content: String?, reasoning: String? = nil, toolCalls: [ToolCall] = [],
                 toolCallID: String? = nil, toolName: String? = nil, images: [ChatImage] = []) {

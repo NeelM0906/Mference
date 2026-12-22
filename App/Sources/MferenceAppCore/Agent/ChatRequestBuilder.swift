@@ -167,6 +167,7 @@ enum ChatRequestBuilder {
                let content = prior.turns[candidate.position].content {
                 document = candidate
                 turn.content = content
+                turn.hasPartialFileText = prior.turns[candidate.position].hasPartialFileText
                 return turn
             }
             let budget = earlierShare && offset != lastUser ? ChatAttachment.earlierCharacterBudget(for: model)
@@ -175,8 +176,10 @@ enum ChatRequestBuilder {
             #if DEBUG
             didRenderAttachment?()
             #endif
-            turn.content = ChatAttachment.modelContent(message: message.content, attachments: attachments,
-                                                       budget: budget, seesImages: seesImages)
+            let rendered = ChatAttachment.renderedContent(
+                message: message.content, attachments: attachments, budget: budget, seesImages: seesImages)
+            turn.content = rendered.content
+            turn.hasPartialFileText = rendered.partial
             if seesImages { turn.images = ChatAttachment.images(of: attachments) }
             if let candidate, !attachments.isEmpty, attachments.allSatisfy({ $0.kind == .document }) {
                 document = candidate

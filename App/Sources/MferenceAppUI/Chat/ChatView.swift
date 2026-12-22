@@ -105,6 +105,11 @@ struct ChatDetail: View {
             }
             VStack(alignment: .leading, spacing: MFSpacing.m) {
                 if model.historyTrimmed { LongChatNotice(model: model) }
+                if let notice = model.contextUsage?.partialFileNotice {
+                    Label(notice, systemImage: "exclamationmark.triangle")
+                        .font(MFFont.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let note = model.modelNote, !model.needsFirstModel {
                     ModelNoteNotice(note: note, openModelLibrary: actions.openModelLibrary)
                 }

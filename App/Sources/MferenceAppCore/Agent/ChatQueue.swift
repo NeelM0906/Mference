@@ -47,6 +47,14 @@ public struct ContextUsage: Sendable, Hashable {
     /// than they are: cut to head and tail, or shortened to fit. Their full
     /// text stays in the chat.
     public var shortenedResults: Set<Int> = []
+    var hasPartialFileText = false
+
+    /// Describes the current context, including when it is a preview on reopen.
+    public var partialFileNotice: String? {
+        hasPartialFileText
+            ? "Only part of the file text is available. Attach the section you want checked."
+            : nil
+    }
 
     public var total: Int { measuredPrompt ?? (instructions + tools + summary + conversation) }
 

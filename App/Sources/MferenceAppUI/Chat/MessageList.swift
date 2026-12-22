@@ -35,6 +35,10 @@ struct MessageList: View {
                                             ? { model.answerFromGathered() } : nil,
                                         onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
                                             ? { model.answerNow() } : nil)
+                            if message.role == .assistant, model.isPrivate,
+                               message.id == model.messages.dropFirst().first?.id {
+                                ReviewExcerptsButton(chat: model, answer: message)
+                            }
                             if message.id == layout.dividerAfter, let divider = layout.divider {
                                 SummaryDividerView(item: divider)
                             }

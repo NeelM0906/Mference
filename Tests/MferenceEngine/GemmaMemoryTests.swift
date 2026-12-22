@@ -98,6 +98,62 @@ struct GemmaMemoryTests {
         })
     }
 
+    /// Synthetic token IDs stand for a synchronized prefix only. No context,
+    /// tokenizer or model is loaded. Ownership must be checked by the host.
+    @Test func anUncommittedAttachmentCannotAppearAsAnOrdinaryHit() {
+        let width = LlamaBackend.physicalBatch
+        let ids = (0..<width).map { Int32($0) }
+        let actual = ids + [71, 72]
+        var staged = LlamaPromptCache()
+        let cold = staged.begin(prompt: ids, sliding: .init(first: -1, last: -1),
+                                trim: { _ in false }, clear: {})
+        #expect(cold == 0 && !staged.isTrusted)
+        staged.append(ids)
+        #expect(!staged.isTrusted)
+        let state = LlamaPromptCache.SlidingState(first: 0, last: width - 1)
+        var unrelated = staged
+        var cleared = false
+        let miss = unrelated.begin(prompt: actual, sliding: state,
+                                   trim: { _ in true }, clear: { cleared = true })
+        #expect(miss == 0 && cleared && unrelated.tokens.isEmpty)
+        var cancelled = staged
+        var drains = 0
+        let abandoned = cancelled.abandonIfUntrusted { drains += 1 }
+        #expect(abandoned && drains == 1 && cancelled.tokens.isEmpty)
+        // Only the matching admitted Send could perform this transition.
+        // The cache alone has no concept of a draft or its permissions.
+        #expect(actual.starts(with: staged.tokens))
+        staged.commit()
+        let hit = staged.begin(prompt: actual, sliding: state, trim: { _ in false }, clear: {})
+        #expect(hit == width && !staged.isTrusted)
+        #expect(hit < LlamaBackend.logicalBatch)
+        #expect(EnginePrefixFile.boundary(LlamaBackend.logicalBatch + 1) == LlamaBackend.logicalBatch)
+    }
+
+    /// This isolates the additional context charge. A resident model and
+    /// sufficient headroom for its mapped weights still need a separate check.
+    @Test func aBackgroundContextMayNotRelyOnReclaimingFilePages() throws {
+        let options = LlamaKVCapacity.resolved(gemma(), options: .standardApp, physical: 16 << 30)
+        let layout = try #require(LlamaKVCapacity.automatic(gemma(), options: options))
+        let bytes = layout.stateBytes(12_288) + (1_024 << 20)
+        #expect(bytes == 1_696 << 20)
+        let tight = LiveMemoryBudget(snapshot: {
+            LiveMemorySnapshot(physical: 16 << 30, free: (4 << 30) + (1_695 << 20),
+                               inactive: 1_024 << 20, purgeable: 0, speculative: 0,
+                               gpuRecommendedMaxWorkingSet: 8 << 30, gpuCurrentAllocated: 0)
+        })
+        #expect(tight.grantableBytes(basis: .includingFileCache, gpuResident: true) >= bytes)
+        #expect(tight.reserve(bytes, for: .prefixCache, basis: .excludingFileCache, gpuResident: true) == nil)
+        let narrow = budget(gib: 16, availableMiB: 1_696, metalMiB: 1_695)
+        #expect(narrow.reserve(bytes, for: .prefixCache, basis: .excludingFileCache, gpuResident: true) == nil)
+        let exact = budget(gib: 16, availableMiB: 1_696, metalMiB: 1_696)
+        let hold = try #require(exact.reserve(bytes, for: .prefixCache, basis: .excludingFileCache, gpuResident: true))
+        #expect(exact.grantableBytes(basis: .excludingFileCache, gpuResident: true) == 0)
+        hold.release()
+        exact.deliverPressure(.warning)
+        #expect(exact.reserve(bytes, for: .prefixCache, basis: .excludingFileCache, gpuResident: true) == nil)
+    }
+
     @Test func smallerAllocationsAccountForLocalLayersAndRejectPressure() throws {
         let layout = try #require(LlamaKVCapacity.automatic(gemma(), options: .init(growTextContext: true)))
         let ordinary = budget(gib: 16, availableMiB: 1_632)

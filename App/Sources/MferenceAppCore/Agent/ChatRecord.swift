@@ -129,6 +129,19 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     /// this one user message grants permission to open a page.
     var editedReviewMessageID: UUID?
 
+    /// Optional picker metadata for comparing the direct reply with the
+    /// question. It never supplies personal links or tool permissions.
+    var noteReview: NoteReviewIndex?
+
+    /// Set only by the unedited Notes picker at Send. A retry rewinds the
+    /// answer's comparison index but keeps the original question's scope.
+    struct ExcerptQuestion: Codable, Hashable, Sendable {
+        let chat: UUID
+        let user: UUID
+        let digest: Data
+    }
+    var excerptQuestion: ExcerptQuestion?
+
     struct Sent: Sendable, Hashable {
         var turns: [ChatTurn]
         var tools: [String]
@@ -141,7 +154,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case events, sections, notes, knownMemory, memoryDigest, knownDate, requestCount, summary, reminders, toolResults, thinking,
-             stats, editedReviewMessageID
+             stats, editedReviewMessageID, noteReview, excerptQuestion
     }
 
     /// The last request and a pending reason are not saved: after a
@@ -161,6 +174,8 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         // Saved numbers that no longer read are dropped, not the record.
         stats = try? container.decodeIfPresent(ChatStats.self, forKey: .stats)
         editedReviewMessageID = try? container.decodeIfPresent(UUID.self, forKey: .editedReviewMessageID)
+        noteReview = try? container.decodeIfPresent(NoteReviewIndex.self, forKey: .noteReview)
+        excerptQuestion = try? container.decodeIfPresent(ExcerptQuestion.self, forKey: .excerptQuestion)
         // Older records copied the initial list into section snapshots and
         // appended corrections as notes. Even a compacted note survives in
         // the event log. Drop summaries too, as they may paraphrase a fact.
@@ -205,6 +220,8 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         try container.encodeIfPresent(thinking, forKey: .thinking)
         try container.encodeIfPresent(stats, forKey: .stats)
         try container.encodeIfPresent(editedReviewMessageID, forKey: .editedReviewMessageID)
+        try container.encodeIfPresent(noteReview, forKey: .noteReview)
+        try container.encodeIfPresent(excerptQuestion, forKey: .excerptQuestion)
     }
 
     /// The record saved as JSON, or nil if it cannot be.
@@ -215,6 +232,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     /// (`lastIndex`) dropped. Nil if `data` does not decode.
     static func restored(from data: Data?, lastIndex: Int) -> ChatRecord? {
         guard let data, var record = try? JSONDecoder().decode(ChatRecord.self, from: data) else { return nil }
+        if lastIndex < 1 { record.noteReview = nil }
         record.notes = record.notes.filter { $0.key <= lastIndex }
         record.reminders = record.reminders.filter { $0.key <= lastIndex }
         record.toolResults = record.toolResults.filter { $0.key <= lastIndex }
@@ -381,6 +399,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
 
     /// Stored messages from `index` on were deleted.
     mutating func rewind(from index: Int) {
+        if index <= 1 { noteReview = nil }
         notes = notes.filter { $0.key < index }
         reminders = reminders.filter { $0.key < index }
         toolResults = toolResults.filter { $0.key < index }
@@ -552,6 +571,22 @@ public final class ChatRecordBook {
             throw error
         }
         records[conversation.id] = next
+    }
+
+    /// Publish only after a successful save. This optional index must
+    /// never cause a completed answer to fail or replace a retry branch.
+    func commitReview(_ review: NoteReviewIndex, for chat: Conversation, in store: ConversationStore) {
+        guard var next = records[chat.id], next.editedReviewMessageID == nil,
+              !store.isRetrying(chat.id), chat.isPrivate else { return }
+        next.noteReview = review
+        guard let data = next.saved else { return }
+        let old = chat.recordJSON
+        do {
+            try store.update(chat) { $0.recordJSON = data }
+            records[chat.id] = next
+        } catch {
+            chat.recordJSON = old
+        }
     }
 
     /// Saves the chat's record with it.

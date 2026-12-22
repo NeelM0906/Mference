@@ -67,7 +67,7 @@ struct SourceReview: View {
         }
         // Do not capture the view, the list of rejected hits, or an unrelated mail body.
         let recap = recordingNoteID == nil ? nil : original
-        return chat.prepareReview(goal: goal, sources: sources) { [weak store] in
+        let prepared = chat.prepareReview(goal: goal, sources: sources) { [weak store] in
             guard let store, selected.allSatisfy({ $0.isCurrent(in: store) }) else { return false }
             if let recordingNoteID {
                 guard let recap, let note = try? store.note(id: recordingNoteID),
@@ -77,6 +77,11 @@ struct SourceReview: View {
             }
             return true
         }
+        if prepared, original == nil, recordingNoteID == nil, store?.container === chat.store.container {
+            let sources = selected.compactMap(\.reviewSelection)
+            if sources.count == selected.count { chat.bindNoteSelection(sources) }
+        }
+        return prepared
     }
 
     private func openNote(_ excerpt: ReviewExcerpt) {
@@ -175,7 +180,10 @@ struct SourceReview: View {
             if let chat {
                 let included = includeOriginal ? original : nil
                 let available = chat.canPrepareReview
-                Text(available ? "Review your excerpts in a private chat before sending. Sent messages stay in your local chat history."
+                let notice = original == nil
+                    ? "Review in a private chat before sending. Sent excerpts stay in chat history even if you delete the note."
+                    : "Review your excerpts in a private chat before sending. Sent messages stay in your local chat history."
+                Text(available ? notice
                      : "Finish the current answer or clear the unsent chat draft and attachments first.")
                     .font(MFFont.callout).foregroundStyle(MFColor.secondary)
                 HStack {

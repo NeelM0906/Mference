@@ -73,7 +73,7 @@ import Testing
         review.send()
         await review.waitUntilIdle()
         let first = try #require(engine.requests.first)
-        #expect(first.options.tools.contains { $0.name == "create_note" })
+        #expect(first.options.tools.isEmpty)
         let prompt = try #require(first.turns.first { $0.role == .user }?.content)
         #expect(prompt.contains("\(labels[0]) Lunch · line 2\nMeet at Iris Café."))
         #expect(prompt.contains("\(labels[1]) Shopping · line 2\nBring peaches."))
@@ -85,6 +85,17 @@ import Testing
         #expect(String(displayed.characters) == answer)
         let conversation = try #require(try chats.conversations().first)
         #expect(conversation.orderedMessages.last?.content == answer)
+
+        // Pasting the identical question has no picker provenance. Keep
+        // the ordinary read-only definition and its normal permission gate.
+        review.newChat(isPrivate: true)
+        review.setPermissionMode(.readOnly)
+        review.draft = prompt
+        engine.enqueue(.init(content: answer))
+        review.send()
+        await review.waitUntilIdle()
+        try #require(engine.requests.count == 2)
+        #expect(engine.requests[1].options.tools.contains { $0.name == "create_note" })
     }
 
     @Test func openingANoteProtectsWorkInProgressAndRejectsStaleResults() async throws {

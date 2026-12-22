@@ -49,6 +49,7 @@ public struct ChatAttachment: Sendable, Hashable, Codable, Identifiable {
 
     /// A short line for the chip ("12 pages", "PNG · no text found").
     public var detail: String {
+        if truncated { return "Only part of the text was read" }
         if kind == .image { return hasText ? "Text read from image" : "No text found" }
         if let pageCount { return pageCount == 1 ? "1 page" : "\(pageCount) pages" }
         return ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file)
@@ -103,11 +104,21 @@ extension ChatAttachment {
     /// pixels (`images(of:)`), and their blocks say so.
     public static func modelContent(message: String, attachments: [ChatAttachment], budget: Int,
                                     seesImages: Bool = false) -> String {
-        guard !attachments.isEmpty else { return message }
+        renderedContent(message: message, attachments: attachments, budget: budget, seesImages: seesImages).content
+    }
+
+    /// Keep the display signal beside the rendered text. Never infer it from
+    /// the filename, user input, marker-like file contents or an estimated size.
+    static func renderedContent(message: String, attachments: [ChatAttachment], budget: Int,
+                                seesImages: Bool) -> (content: String, partial: Bool) {
+        guard !attachments.isEmpty else { return (message, false) }
+        var partial = false
         let shares = shares(for: attachments, budget: budget)
         var blocks: [String] = []
         for (attachment, share) in zip(attachments, shares) {
-            blocks.append(attachment.block(characters: share, seesImages: seesImages))
+            let block = attachment.block(characters: share, seesImages: seesImages)
+            blocks.append(block.content)
+            if block.partial { partial = true }
         }
         let typed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         let request = typed.isEmpty ? defaultRequest(for: attachments) : typed
@@ -118,7 +129,7 @@ extension ChatAttachment {
                 blocks.append(note)
             }
         }
-        return (blocks + [request]).joined(separator: "\n\n")
+        return ((blocks + [request]).joined(separator: "\n\n"), partial)
     }
 
     /// The full file stays first. For a long table, bring the exact records
@@ -158,7 +169,7 @@ extension ChatAttachment {
     /// Whether this picture reaches a model that sees images.
     var isShown: Bool { kind == .image && imageData != nil }
 
-    func block(characters: Int, seesImages: Bool = false) -> String {
+    private func block(characters: Int, seesImages: Bool) -> (content: String, partial: Bool) {
         let name = filename.split(whereSeparator: \.isNewline).joined(separator: " ")
             .replacingOccurrences(of: "\"", with: "'")
             .replacingOccurrences(of: "<", with: "‹").replacingOccurrences(of: ">", with: "›")
@@ -168,7 +179,7 @@ extension ChatAttachment {
         guard hasText else {
             let note = shown ? "(An image, shown to you. No text was found in it.)"
                              : "(An image. No text was found in it, and this model cannot see images.)"
-            return "<attachment \(attributes)>\n\(note)\n</attachment>"
+            return ("<attachment \(attributes)>\n\(note)\n</attachment>", truncated)
         }
         // Escape reserved tags without expanding the file's share. Adding a
         // space here used to clip a character from the final record.
@@ -182,7 +193,7 @@ extension ChatAttachment {
         if shortened { attributes += " shortened=\"only the start of the file is included\"" }
         let source = kind == .image
             ? (shown ? "\n(An image, shown to you. The text read from it:)" : "\n(Text read from an image.)") : ""
-        return "<attachment \(attributes)>\(source)\n\(body)\n</attachment>"
+        return ("<attachment \(attributes)>\(source)\n\(body)\n</attachment>", shortened)
     }
 }
 

@@ -167,6 +167,7 @@ public final class ChatRunner {
     /// The answer's tools (`ToolRegistry.makeAnswer`); every call goes
     /// through `pipeline`.
     private let tools: ToolAnswer?
+    private let excerptsOnly: Bool
     private let pipeline: ToolPipeline
     /// The repeat and progress guard, a hook on `pipeline`.
     private let repeatGuard: RepeatGuardHook
@@ -231,7 +232,7 @@ public final class ChatRunner {
     init(service: any EngineServicing, store: ConversationStore, records: ChatRecordBook, host: any ChatRunnerHost,
          conversation: Conversation, model: AppModel, tools: ToolAnswer?, pipeline: ToolPipeline = ToolPipeline(),
          maxToolRounds: Int, withoutTools: Bool, steps: [ChatStep], citations: [ChatCitation],
-         carrying carried: CarriedThinking?) {
+         carrying carried: CarriedThinking?, excerptsOnly: Bool = false) {
         self.service = service
         self.store = store
         self.records = records
@@ -239,6 +240,7 @@ public final class ChatRunner {
         self.conversation = conversation
         self.model = model
         self.tools = tools
+        self.excerptsOnly = excerptsOnly
         let repeatGuard = RepeatGuardHook(steps: steps, citations: citations)
         self.repeatGuard = repeatGuard
         var pipeline = pipeline
@@ -334,7 +336,7 @@ public final class ChatRunner {
         do {
             // What the person asked Mference to remember (Settings > Memory),
             // read once per answer.
-            let memory = ChatMemoryPrompt.text(facts: store.rememberedFacts())
+            let memory = excerptsOnly ? nil : ChatMemoryPrompt.text(facts: store.rememberedFacts())
             // The app's own models get a request that only grows (the chat's
             // record, `ChatRequestBuilder`); Apple's model, which keeps no
             // prompt cache and trims its own history, the chat as before.

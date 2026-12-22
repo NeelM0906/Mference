@@ -203,8 +203,10 @@ public final class ConversationStore {
                 let budget = offset == lastUser ? ChatAttachment.characterBudget(for: model)
                                                 : ChatAttachment.earlierCharacterBudget(for: model)
                 let attachments = message.attachments
-                turn.content = ChatAttachment.modelContent(message: message.content, attachments: attachments,
-                                                           budget: budget, seesImages: seesImages)
+                let rendered = ChatAttachment.renderedContent(
+                    message: message.content, attachments: attachments, budget: budget, seesImages: seesImages)
+                turn.content = rendered.content
+                turn.hasPartialFileText = rendered.partial
                 if seesImages { turn.images = ChatAttachment.images(of: attachments) }
                 return turn
             }

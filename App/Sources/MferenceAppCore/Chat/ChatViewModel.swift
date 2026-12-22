@@ -123,6 +123,11 @@ public struct PendingAttachment: Sendable, Hashable, Identifiable {
     }
 
     public var isReading: Bool { state == .reading }
+
+    public var isFailed: Bool {
+        if case .failed = state { return true }
+        return false
+    }
 }
 
 /// The chat screen's state and actions (spec 4.3). Streams through
@@ -208,7 +213,12 @@ public final class ChatViewModel {
     // MARK: State
 
     public private(set) var groups = ConversationGroups(rows: [])
-    public private(set) var selectedID: UUID?
+    // A disclosure belongs to one controller, selected chat and idle period.
+    // A fast rollback can restore the same rows before SwiftUI has redrawn.
+    package private(set) var reviewSession = UUID()
+    public private(set) var selectedID: UUID? {
+        didSet { if selectedID != oldValue { reviewSession = UUID() } }
+    }
     public private(set) var messages: [ChatMessageItem] = []
     /// The answer being written (in whichever chat started it).
     public private(set) var streaming: ChatMessageItem?
@@ -226,31 +236,50 @@ public final class ChatViewModel {
     public var visibleAnswerProgress: AnswerProgress? {
         visibleStreaming == nil ? nil : answerProgress
     }
-    /// Only the unsent note review carries a live source check. Dropping the
-    /// draft releases it, including on a successful first send.
+    /// Keep the picker check through its direct answer only. The ordinary
+    /// link restriction survives independently of any comparison.
     @ObservationIgnored private var validateReview: (@MainActor () -> Bool)?
     @ObservationIgnored private var reviewGoal: String?
+    @ObservationIgnored private var reviewDraft: NoteReviewIndex.Draft? {
+        didSet {
+            // Once on picker bind or loss of provenance, never on each keystroke.
+            if (reviewDraft == nil) != (oldValue == nil),
+               selectedID == nil || selectedConversation?.messages.isEmpty == true {
+                estimateContext()
+            }
+        }
+    }
+    @ObservationIgnored private var sentReview: (chat: UUID, user: UUID, draft: NoteReviewIndex.Draft,
+                                               validate: @MainActor () -> Bool)?
     public var draft = "" {
         didSet {
             if draft.isEmpty {
                 validateReview = nil
                 reviewGoal = nil
             }
+            if reviewDraft != nil, !draft.utf8.elementsEqual(oldValue.utf8) { reviewDraft = nil }
         }
     }
+
+    package func bindNoteSelection(_ selection: [NoteReviewIndex.Selection]) {
+        guard validateReview != nil, reviewGoal != nil, selectedID == nil, isPrivate else { return }
+        reviewDraft = NoteReviewIndex.Draft(selection, text: draft)
+    }
+
     // A new private chat can already have an ID when the first append fails.
     // Keep its source check with the unsent text until it is cleared or sent.
     private struct SavedDraft {
         let text: String
         let validateReview: (@MainActor () -> Bool)?
         let reviewGoal: String?
+        let reviewDraft: NoteReviewIndex.Draft?
     }
     @ObservationIgnored private var savedDrafts: [UUID: SavedDraft] = [:]
 
     private func saveDraft() {
         guard let selectedID else { return }
         savedDrafts[selectedID] = draft.isEmpty ? nil : SavedDraft(
-            text: draft, validateReview: validateReview, reviewGoal: reviewGoal)
+            text: draft, validateReview: validateReview, reviewGoal: reviewGoal, reviewDraft: reviewDraft)
     }
 
     /// Files in the composer, waiting to be sent with the next message.
@@ -421,6 +450,7 @@ public final class ChatViewModel {
         case .tool(let name):
             toolApprovals.invalidate(tool: name)
         case .mode(let id, let previous):
+            if id == nil || id == selectedID { reviewSession = UUID() }
             // An unsent message already has a displayed permission. A wider
             // default must not authorize it before it has a conversation ID.
             if id == nil, selectedID == nil, newChatPermissionMode == nil,
@@ -526,6 +556,7 @@ public final class ChatViewModel {
             validateReview = saved?.validateReview
             draft = saved?.text ?? ""
             reviewGoal = saved?.reviewGoal
+            reviewDraft = saved?.reviewDraft
         }
         newChatPermissionMode = nil
         draftPermissionLimit = nil
@@ -775,6 +806,7 @@ public final class ChatViewModel {
             webConsentRequested = true
             return
         }
+        if enabled { reviewSession = UUID() }
         webEnabled = enabled
         if let conversation = selectedConversation {
             try? store.update(conversation) { $0.webEnabled = enabled }
@@ -799,6 +831,7 @@ public final class ChatViewModel {
             return
         }
         if enabled, filesBlockedReason != nil { return }
+        if enabled { reviewSession = UUID() }
         filesEnabled = enabled
         newChatDefaults?.filesInNewChats = enabled
         if let selectedID { files?.setFilesEnabled(enabled, for: selectedID) }
@@ -896,6 +929,41 @@ public final class ChatViewModel {
     }
 
     public func setPrivate(_ value: Bool) {
+        if !value {
+            reviewSession = UUID()
+            reviewDraft = nil
+            if sentReview?.chat == selectedID { sentReview = nil }
+            // A staged retry can hide the last committed binding. Revoke
+            // that copy in the same save that makes the chat nonprivate.
+            if let chat = selectedConversation, let previous = chat.recordJSON,
+               let metadata = NoteReviewIndex.saved(in: previous), metadata.noteReview != nil {
+                let wasPrivate = chat.isPrivate
+                do {
+                    var record = try JSONDecoder().decode(ChatRecord.self, from: previous)
+                    record.noteReview = nil
+                    let data = try JSONEncoder().encode(record)
+                    try store.update(chat) {
+                        $0.recordJSON = data
+                        $0.isPrivate = false
+                    }
+                } catch {
+                    chat.recordJSON = previous
+                    chat.isPrivate = wasPrivate
+                    errorMessage = "Couldn’t change this chat’s privacy. Try again."
+                    return
+                }
+                chatRecords.update(chat.id) {
+                    $0.noteReview = nil
+                    if let id = metadata.editedReviewMessageID { $0.editedReviewMessageID = id }
+                }
+                isPrivate = false
+                reloadConversations()
+                return
+            }
+            if let id = selectedID, chatRecords[id]?.noteReview != nil {
+                chatRecords.update(id) { $0.noteReview = nil }
+            }
+        }
         isPrivate = value
         if let conversation = selectedConversation {
             if value, chatRecords[conversation.id]?.lastRequest?.document != nil {
@@ -933,12 +1001,16 @@ public final class ChatViewModel {
         !isReadingFirstModelList && !isModelUnavailable && !isGenerating && !isSummarizing
     }
 
+    /// A question must never be separated from an unreadable attachment.
+    private var draftIsReady: Bool {
+        pendingAttachments.allSatisfy { $0.attachment != nil }
+            && (!pendingAttachments.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
     /// Off from `start()` until the first model list is read: the model
     /// picked last may be gone, and a chat stored on it could not be answered.
     public var canSend: Bool {
-        guard canRequestReply, !pendingAttachments.contains(where: \.isReading) else { return false }
-        return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || pendingAttachments.contains { $0.attachment != nil }
+        canRequestReply && draftIsReady
     }
 
     // MARK: Attachments
@@ -949,6 +1021,7 @@ public final class ChatViewModel {
     /// Adds files to the next message and reads them into text on this Mac.
     /// Files that cannot be attached show why on their chip.
     public func attach(_ urls: [URL]) {
+        defer { if reviewDraft != nil { estimateContext() } }
         for url in urls {
             guard canAttach else { break }
             guard let kind = ChatAttachmentReader.kind(of: url) else {
@@ -1011,6 +1084,7 @@ public final class ChatViewModel {
 
     public func removeAttachment(_ id: UUID) {
         pendingAttachments.removeAll { $0.id == id }
+        if reviewDraft != nil, pendingAttachments.isEmpty { estimateContext() }
     }
 
     /// Waits until every pending file has been read (tests).
@@ -1023,10 +1097,8 @@ public final class ChatViewModel {
     /// While an answer is written in the chat on screen, a message can wait
     /// for it (`send()` queues it).
     public var canQueue: Bool {
-        guard isGenerating, let selectedID, selectedID == generatingConversationID,
-              !pendingAttachments.contains(where: \.isReading) else { return false }
-        return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || pendingAttachments.contains { $0.attachment != nil }
+        guard isGenerating, let selectedID, selectedID == generatingConversationID else { return false }
+        return draftIsReady
     }
 
     public func send() {
@@ -1082,16 +1154,26 @@ public final class ChatViewModel {
             let editedReview = reviewGoal.map {
                 Self.reviewQuestion(in: text)?.utf8.elementsEqual($0.utf8) != true
             } ?? false
+            var question: ChatRecord.ExcerptQuestion?
             let message = try store.append(to: conversation, role: .user, content: text, now: sentAt) {
                 $0.attachments = attachments
-                if editedReview {
+                if let reviewDraft, validateReview != nil, attachments.isEmpty, $0.index == 0,
+                   reviewDraft.messageDigest == NoteReviewIndex.Draft.hash(text) {
+                    question = .init(chat: conversation.id, user: $0.id, digest: reviewDraft.messageDigest)
+                }
+                if editedReview || question != nil {
                     var record = chatRecords[conversation.id] ?? ChatRecord()
-                    record.editedReviewMessageID = $0.id
+                    if editedReview { record.editedReviewMessageID = $0.id }
+                    if let question { record.excerptQuestion = question }
                     conversation.recordJSON = try JSONEncoder().encode(record)
                 }
             }
             if editedReview {
                 chatRecords.update(conversation.id) { $0.editedReviewMessageID = message.id }
+            }
+            if let question { chatRecords.update(conversation.id) { $0.excerptQuestion = question } }
+            if !editedReview, let reviewDraft, let validateReview, attachments.isEmpty, message.index == 0 {
+                sentReview = (conversation.id, message.id, reviewDraft, validateReview)
             }
             draft = ""
             pendingAttachments = []
@@ -1119,6 +1201,7 @@ public final class ChatViewModel {
             queueConversationID = nil
         }
         unparkQueue(of: conversationID)
+        if sentReview?.chat == conversationID { sentReview = nil }
         queuedMessages.append(QueuedMessage(text: text, attachments: attachments, sentAt: sentAt))
         queueConversationID = conversationID
         draft = ""
@@ -1355,6 +1438,22 @@ public final class ChatViewModel {
 
     // MARK: Generation
 
+    /// Only the active first question, including its staged retry. Later
+    /// turns and explicit changes to the request keep ordinary tool policy.
+    private func isExcerptQuestion(in conversation: Conversation) -> Bool {
+        let id = conversation.id
+        guard let scope = chatRecords[id]?.excerptQuestion, scope.chat == id,
+              conversation.isPrivate, !conversation.webEnabled, files?.filesEnabled(for: id) != true,
+              toolSettings.mode(for: id) == .readOnly else { return false }
+        let rows = store.history(in: conversation)
+        guard rows.count == 1, let question = rows.first, question.index == 0, question.role == .user,
+              question.id == scope.user, question.attachmentsJSON == nil,
+              NoteReviewIndex.Draft.hash(question.content) == scope.digest,
+              let data = conversation.recordJSON,
+              let saved = try? JSONDecoder().decode(ChatRecord.self, from: data) else { return false }
+        return saved.excerptQuestion == scope
+    }
+
     /// `withoutTools` writes the answer from the tool results already in the
     /// chat (Answer from what it read), carrying their `steps` and `citations`;
     /// `carried` starts from a cut-off answer's thinking ("Answer now").
@@ -1362,13 +1461,21 @@ public final class ChatViewModel {
     private func answer(in conversation: Conversation, withoutTools: Bool = false,
                         steps: [ChatStep] = [], citations: [ChatCitation] = [],
                         carrying carried: ChatRunner.CarriedThinking? = nil) {
+        reviewSession = UUID()
         let steps = carried?.steps ?? steps
         let citations = carried?.citations ?? citations
         let model = conversation.model
         answeringModel = model
         if selectedID == conversation.id, modelNote == Self.summaryWarning { modelNote = nil }
         // Apple's model answers without tools (web requires a Mference model).
-        let tools = model.isEngineModel ? makeTools(for: conversation) : nil
+        let excerptsOnly = isExcerptQuestion(in: conversation)
+        if excerptsOnly {
+            // The stored Send date is authoritative, including on a staged retry.
+            contextByConversation[conversation.id] = ChatContextEstimate.usage(
+                conversation: conversation, record: chatRecords[conversation.id], model: model,
+                option: option(for: model), tools: nil, memory: nil, store: store, now: now())
+        }
+        let tools = model.isEngineModel && !excerptsOnly ? makeTools(for: conversation) : nil
         runningTools = tools
         historyTrimmed = false
         isGenerating = true
@@ -1382,7 +1489,8 @@ public final class ChatViewModel {
         let runner = ChatRunner(service: service, store: store, records: chatRecords, host: self,
                                 conversation: conversation, model: model, tools: tools,
                                 pipeline: makePipeline(conversationID: conversation.id), maxToolRounds: maxToolRounds,
-                                withoutTools: withoutTools, steps: steps, citations: citations, carrying: carried)
+                                withoutTools: withoutTools, steps: steps, citations: citations, carrying: carried,
+                                excerptsOnly: excerptsOnly)
         self.runner = runner
         generationTask = Task {
             await runner.run()
@@ -1452,6 +1560,16 @@ public final class ChatViewModel {
         EstimateKey(chat: selectedID, model: model, listed: option(for: model)?.contextLength ?? 0)
     }
 
+    /// Drafts normally stay out of the ring. Only a picker-bound first
+    /// question can preview the narrower request. Send revalidates sources.
+    private func pendingExcerpt(in conversation: Conversation?) -> String? {
+        guard let reviewDraft, validateReview != nil, pendingAttachments.isEmpty,
+              conversation?.messages.isEmpty != false, isPrivate, !webEnabled,
+              !filesEnabled, permissionMode == .readOnly else { return nil }
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return reviewDraft.messageDigest == NoteReviewIndex.Draft.hash(text) ? text : nil
+    }
+
     /// Estimates the context the chat on screen would fill on its next
     /// request, without a request (the metrics row's ring): when it opens,
     /// and when its model or tools change. While its answer runs, the
@@ -1461,15 +1579,20 @@ public final class ChatViewModel {
         if let id, generatingConversationID == id || summarizingConversationID == id { return }
         let conversation = selectedConversation
         if id != nil, conversation == nil { return }
-        let tools = model.isEngineModel
+        let pending = pendingExcerpt(in: conversation)
+        let excerptsOnly = pending != nil || conversation.map {
+            $0.messages.count == 1 && isExcerptQuestion(in: $0)
+        } == true
+        let tools = model.isEngineModel && !excerptsOnly
             ? makeTools(conversationID: id, webEnabled: webEnabled, filesEnabled: filesEnabled,
                         sources: conversation.map { ChatRunner.chatSources(in: store.history(in: $0)) } ?? [],
                         userRows: conversation?.orderedMessages.filter { $0.role == .user } ?? [])
             : nil
         let usage = ChatContextEstimate.usage(
             conversation: conversation, record: id.flatMap { chatRecords[$0] }, model: model,
-            option: option(for: model), tools: tools, memory: ChatMemoryPrompt.text(facts: store.rememberedFacts()),
-            store: store, now: now())
+            option: option(for: model), tools: tools,
+            memory: excerptsOnly ? nil : ChatMemoryPrompt.text(facts: store.rememberedFacts()),
+            store: store, now: now(), pendingExcerpt: pending)
         estimatedFor = estimateKey
         if let id { contextByConversation[id] = usage } else { newChatContext = usage }
     }
@@ -1653,6 +1776,7 @@ public final class ChatViewModel {
     }
 
     func answerTrimmedHistory(conversationID: UUID) {
+        if sentReview?.chat == conversationID { sentReview = nil }
         if selectedID == conversationID { historyTrimmed = true }
     }
 
@@ -1723,6 +1847,20 @@ public final class ChatViewModel {
         answeringModel = nil
         statsByConversation[conversationID]?.finishCurrent()
         saveStats(of: conversationID)
+        if let sent = sentReview, sent.chat == conversationID {
+            sentReview = nil
+            if !failed, !retryAbandoned, !stoppedByPerson, !Task.isCancelled, sent.validate(),
+               let conversation = try? store.conversation(id: conversationID), conversation.isPrivate,
+               !conversation.webEnabled, toolSettings.mode(for: conversationID) == .readOnly,
+               files?.filesEnabled(for: conversationID) != true,
+               let record = chatRecords[conversationID], record.editedReviewMessageID == nil, record.requestCount == 1,
+               let request = record.lastRequest, request.turns.map(\.role) == [.system, .user],
+               let content = request.turns.last?.content, let question = conversation.orderedMessages.first,
+               sent.draft.matches(content, question: question, record: record),
+               let index = NoteReviewIndex(draft: sent.draft, conversation: conversation, user: sent.user) {
+                chatRecords.commitReview(index, for: conversation, in: store)
+            }
+        }
         flushTask?.cancel()
         flushTask = nil
         pendingContent = ""
