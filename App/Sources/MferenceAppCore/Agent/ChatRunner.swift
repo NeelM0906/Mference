@@ -192,6 +192,9 @@ public final class ChatRunner {
     /// instruction starts a fresh list, including an in-flight steer.
     private var actionReceipts: [(tool: String, line: String, replaceable: Bool)] = []
     private var receiptLines: [String] { actionReceipts.map { $0.line } }
+    // A rewrite can describe a settled draft, but it performed no new action.
+    // Keep this separate so failed or empty retries still roll back.
+    private var priorDraftReceipt: String?
     private var roundReasoning = ""
     /// "Answer now" was pressed (or the answer started without tools).
     private var answerNowRequested: Bool
@@ -334,6 +337,27 @@ public final class ChatRunner {
             }
         }
         records.load(conversation)
+        if previousResults, tools?.known[MailDraftPlugin.draftMail.name]?.plugin is MailDraftPlugin {
+            // Only an unambiguous user → single proposal → result in this turn.
+            // The composer may now contain entirely different, unsent edits.
+            var tail = store.history(in: conversation)[...]
+            // A prior rewrite can end in repeated rejected proposals. Peel
+            // only adjacent, matched single calls with an explicit Not run.
+            while let result = tail.last, result.role == .tool, result.finishRawValue == nil,
+                  result.content == Self.notRunNote, records[conversation.id]?.toolResult(at: result.index) == .notRun,
+                  let proposal = tail.dropLast().last, proposal.role == .assistant, proposal.toolCalls.count == 1,
+                  let call = proposal.toolCalls.first, result.toolName == call.name, result.toolCallID == call.id {
+                tail = tail.dropLast(2)
+            }
+            tail = tail.suffix(3)
+            if tail.first?.role == .user, let proposal = tail.dropFirst().first, proposal.role == .assistant,
+               proposal.toolCalls.count == 1, let call = proposal.toolCalls.first, call.name == MailDraftPlugin.draftMail.name,
+               let result = tail.last, result.role == .tool, result.toolName == call.name, result.toolCallID == call.id,
+               result.finishRawValue == ChatAction.settled.rawValue, result.content != ToolPipeline.noChangeRequested,
+               let mark = records[conversation.id]?.toolResult(at: result.index), mark != .notRun {
+                priorDraftReceipt = ChatWriteIntent.receipt(tool: call.name, mark: mark, result: result.content)
+            }
+        }
 
         do {
             // What the person asked Mference to remember (Settings > Memory),
@@ -507,7 +531,8 @@ public final class ChatRunner {
                     discardRound()
                     if retryingMalformedCall || !actionReceipts.isEmpty || !offerTools {
                         let detail = "I couldn’t read the proposed tool call, so that step wasn’t run."
-                        try finishReceipt((receiptLines + [detail]).joined(separator: "\n"),
+                        let receipts = priorDraftReceipt.map { [$0] } ?? receiptLines
+                        try finishReceipt((receipts + [detail]).joined(separator: "\n"),
                                           steps: withElapsed(steps + [ChatStep(kind: .failed, detail: detail)],
                                                              since: startedAt))
                         return
@@ -554,6 +579,11 @@ public final class ChatRunner {
                                      reasoning: summary.reasoning, model: model, now: now(), records: records) {
                         $0.toolCalls = summary.toolCalls
                         $0.finishRawValue = ChatFinish.toolCalls.rawValue
+                    }
+                    // Even a rejected call commits the staged rewrite. The old
+                    // answer can no longer roll back on Stop or interruption.
+                    if let priorDraftReceipt, actionReceipts.isEmpty {
+                        actionReceipts.append((MailDraftPlugin.draftMail.name, priorDraftReceipt, false))
                     }
                     // Stored with the calls: a stop from here on saves none of it again.
                     roundContent = ""
@@ -725,6 +755,7 @@ public final class ChatRunner {
                         retryingMalformedCall = false
                         unavailableFileSearch = false
                         actionReceipts.removeAll()
+                        priorDraftReceipt = nil
                         repeatGuard.reset(steps: steps, citations: citations)
                         toolSessionEnded = false
                     } else if let directReply {
@@ -783,7 +814,11 @@ public final class ChatRunner {
                 if writes.isEmpty || !actionReceipts.isEmpty,
                    tools?.known.values.contains(where: { ChatWriteIntent.isBuiltIn($0.plugin) }) ?? true,
                    let user = store.history(in: conversation).last(where: { $0.role == .user }) {
-                    content = ChatWriteIntent.answer(prose, to: user.content, receipts: receiptLines)
+                    var receipts = receiptLines
+                    if let priorDraftReceipt, !prose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        receipts = [priorDraftReceipt]
+                    }
+                    content = ChatWriteIntent.answer(prose, to: user.content, receipts: receipts)
                 } else {
                     content = prose
                 }
@@ -1205,6 +1240,10 @@ public final class ChatRunner {
     private func takeSteered(memory: String?) throws -> Bool {
         guard let host else { return false }
         let steered = host.takeSteeredMessages(conversationID: conversation.id)
+        if !steered.isEmpty, let priorDraftReceipt {
+            // Close the reviewed turn before the new user instruction.
+            try finishReceipt(priorDraftReceipt, steps: carriedSteps)
+        }
         for message in steered {
             let saved = try store.appendReply(to: conversation, role: .user, content: message.text, now: now(), records: records) {
                 $0.createdAt = message.sentAt
@@ -1309,7 +1348,7 @@ public final class ChatRunner {
                 case .toolCall:
                     break
                 case .content(let text):
-                    guard self.actionReceipts.isEmpty, !self.waitingForReceipt else { continue }
+                    guard self.actionReceipts.isEmpty, self.priorDraftReceipt == nil, !self.waitingForReceipt else { continue }
                     // A tool call may arrive after the model says it acted.
                     // Hold this sentence until the round is validated. Normal
                     // writing still comes from the complete summary, while
