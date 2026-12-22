@@ -6,6 +6,24 @@ import SwiftUI
 import Testing
 
 @Suite struct ModelLibraryViewTests {
+    @Test func memoryLimitedLibraryWithNoDownloads() throws {
+        let library = FixtureModelLibrary(memoryGB: 8, gemma: .notInstalled, mini: .notInstalled, swift: .notInstalled)
+        library.machine.chipName = "Apple M1"
+        #expect(!ModelLibraryView.canRunChat(on: library.machine))
+        #expect(ModelLibraryView.catalog(library.entries, on: library.machine).isEmpty)
+        #expect(ModelLibraryView.downloadable(library.entries, on: library.machine).isEmpty)
+        try Snapshot.render(ModelLibraryView(library: library), name: "library-limited",
+                            canvas: CGSize(width: 960, height: 360))
+        #expect(library.downloads.isEmpty)
+
+        // Already installed files stay visible for management and removal.
+        let installed = FixtureModelLibrary(memoryGB: 8, gemma: .ready, mini: .notInstalled, swift: .notInstalled)
+        #expect(ModelLibraryView.catalog(installed.entries, on: installed.machine).map(\.id)
+                == [AppModel.gemma4_12b.modelID])
+        let supported = FixtureModelLibrary(memoryGB: 16, gemma: .notInstalled, mini: .notInstalled, swift: .notInstalled)
+        #expect(ModelLibraryView.canRunChat(on: supported.machine))
+    }
+
     @Test func retiredAndUnknownProviderRowsCannotAppearOrDownload() throws {
         let library = FixtureModelLibrary()
         var row = try #require(library.entries.first)

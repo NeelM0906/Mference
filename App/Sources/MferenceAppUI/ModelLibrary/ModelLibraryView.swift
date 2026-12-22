@@ -36,7 +36,7 @@ public struct ModelLibraryView: View {
                                    onCancel: { pendingDiscard = entry })
                 }
                 modelGrid
-                behaviour
+                if Self.canRunChat(on: library.machine) { behaviour }
             }
             .frame(maxWidth: MFLayout.contentMaxWidth)
             .padding(.horizontal, LibraryMetrics.pagePadding.width)
@@ -192,8 +192,16 @@ public struct ModelLibraryView: View {
         }
     }
 
+    /// The import button and default picker cannot solve a memory limit.
+    /// Use the entire product lineup even while discovery is still running.
+    static func canRunChat(on machine: MachineSummary) -> Bool {
+        let memory = MemoryFit(physicalMemory: machine.physicalMemoryBytes)
+        return AppModel.engineModels.contains(where: memory.isOffered)
+    }
+
     private var header: some View {
-        VStack(alignment: .leading, spacing: MFSpacing.l) {
+        let supported = Self.canRunChat(on: library.machine)
+        return VStack(alignment: .leading, spacing: MFSpacing.l) {
             HStack {
                 VStack(alignment: .leading, spacing: MFSpacing.xs) {
                     Text("Model library")
@@ -204,17 +212,21 @@ public struct ModelLibraryView: View {
                         .font(MFFont.callout).foregroundStyle(MFColor.secondary)
                 }
                 Spacer()
-                Button("Add a model file", systemImage: "plus") { importing = true }
-                    .buttonStyle(.mfSecondary)
-                    .help("Add a supported GGUF file, or either part of a two-part model.")
+                if supported {
+                    Button("Add a model file", systemImage: "plus") { importing = true }
+                        .buttonStyle(.mfSecondary)
+                        .help("Add a supported GGUF file, or either part of a two-part model.")
+                }
             }
             HStack(spacing: MFSpacing.m) {
-                Image(systemName: "cpu").font(MFFont.largeTitle).foregroundStyle(MFColor.accent)
+                Image(systemName: supported ? "cpu" : "memorychip").font(MFFont.largeTitle).foregroundStyle(MFColor.accent)
                 VStack(alignment: .leading, spacing: MFSpacing.xs) {
                     let loaded = catalogEntries.first { $0.state == .loaded }
-                    Text(loaded.map { "\($0.productName) is loaded" } ?? "No model loaded")
+                    Text(supported ? (loaded.map { "\($0.productName) is loaded" } ?? "No model loaded")
+                         : "Chat needs at least 16 GB of memory")
                         .font(MFFont.headline).foregroundStyle(MFColor.ink)
-                    Text(downloadsAllowed ? "One model runs at a time. Switching unloads the current model."
+                    Text(!supported ? "You can read saved chats on this Mac. Adding a model file won’t enable new replies."
+                         : downloadsAllowed ? "One model runs at a time. Switching unloads the current model."
                          : "Offline mode is on. Downloads are unavailable.")
                         .font(MFFont.callout).foregroundStyle(MFColor.secondary)
                 }
