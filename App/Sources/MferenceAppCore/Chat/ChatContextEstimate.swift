@@ -36,7 +36,7 @@ enum ChatContextEstimate {
                                    textContextCeiling: option?.textContextCeiling)
         let seesImages = option?.seesImages ?? false
         let definitions = tools?.definitions ?? []
-        let messages = conversation?.orderedMessages ?? []
+        let messages = conversation.map { store.history(in: $0) } ?? []
         guard model.isEngineModel else {
             // Apple's model: one system turn with the date, as the runner
             // builds it there.

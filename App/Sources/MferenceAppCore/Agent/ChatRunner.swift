@@ -27,7 +27,7 @@ protocol ChatRunnerHost: AnyObject {
     /// request and tool call.
     func answerStatsChanged(_ stats: AnswerStats, conversationID: UUID)
     /// The answer is over, however it ended.
-    func finishGeneration(conversationID: UUID)
+    func finishGeneration(conversationID: UUID, failed: Bool, retryAbandoned: Bool)
     /// Whether the answer just saved ended with its tool use over: Answer
     /// now on it keeps the tools withdrawn.
     func answerEnded(toolsEnded: Bool, conversationID: UUID)
@@ -244,7 +244,7 @@ public final class ChatRunner {
         var pipeline = pipeline
         pipeline.hooks.append(repeatGuard)
         self.pipeline = pipeline
-        self.earlierSources = Self.chatSources(in: conversation)
+        self.earlierSources = Self.chatSources(in: store.history(in: conversation))
         self.maxToolRounds = maxToolRounds
         self.carriedSteps = steps
         self.carriedCitations = citations
@@ -288,7 +288,7 @@ public final class ChatRunner {
         var writes: [ChatAction.Key: String] = [:]
         var declinedWrites = Set<String>()
         var attemptedWrites = Set<String>()
-        let previousResults = answerNowRequested && conversation.orderedMessages.last?.role == .tool
+        let previousResults = answerNowRequested && store.history(in: conversation).last?.role == .tool
         // The answer has a tool session: tools offered, or tool results it
         // writes from (Answer from what it read, with the web turned off
         // since). A stray tool call in a chat with neither stays an error.
@@ -309,16 +309,25 @@ public final class ChatRunner {
         // The answer sent back to search first: kept if the second try is
         // stopped or fails before it writes anything or runs a tool.
         var firstTry: GenerationSummary?
+        var failed = false
         defer {
-            records.save(conversation, in: store)
+            let abandoned = store.abandonRetry(conversation.id)
+            if abandoned {
+                records.abandonRetry(in: conversation, store: store)
+            } else {
+                records.save(conversation, in: store)
+            }
             if summaryFailed && !Task.isCancelled { host?.summaryUnavailable(conversationID: conversation.id) }
-            host?.finishGeneration(conversationID: conversation.id)
+            host?.finishGeneration(conversationID: conversation.id, failed: failed,
+                                   retryAbandoned: abandoned)
         }
         // Runs before the one above: whether this answer ended with its
         // tool use over.
         defer {
-            host?.answerEnded(toolsEnded: toolSession && toolsWithdrawn(round: round),
-                              conversationID: conversation.id)
+            if !store.isRetrying(conversation.id) {
+                host?.answerEnded(toolsEnded: toolSession && toolsWithdrawn(round: round),
+                                  conversationID: conversation.id)
+            }
         }
         records.load(conversation)
 
@@ -337,7 +346,7 @@ public final class ChatRunner {
                 if round == 0, carried == nil, offerTools, !previousResults,
                    tools?.known[NoteChangePlugin.createNote.name]?.plugin is NoteChangePlugin,
                    offered(tools).contains(where: { $0.name == NoteChangePlugin.createNote.name }) {
-                    direct = ChatWriteIntent.copyAnswer(in: conversation.orderedMessages)
+                    direct = ChatWriteIntent.copyAnswer(in: store.history(in: conversation))
                 } else {
                     direct = nil
                 }
@@ -361,12 +370,12 @@ public final class ChatRunner {
                 // Late completions must reach the next model request with
                 // their timing and context, even on a status question.
                 if late.isEmpty, usesRecord, round == 0, carried == nil, !answerNowRequested, let tools,
-                   let status = ChatWriteIntent.status(in: conversation.orderedMessages,
+                   let status = ChatWriteIntent.status(in: store.history(in: conversation),
                                                        record: records[conversation.id], tools: tools) {
                     try finishReceipt(status, steps: [])
                     return
                 }
-                if usesRecord, let last = conversation.orderedMessages.last(where: { $0.role != .system }) {
+                if usesRecord, let last = store.history(in: conversation).last(where: { $0.role != .system }) {
                     for text in late { records.update(conversation.id) { $0.add(text, after: last.index) } }
                 }
                 let closing = [unavailableNote, withdrawn ?? searchNote].compactMap { $0 }
@@ -398,7 +407,8 @@ public final class ChatRunner {
                        UserDefaults.standard.bool(forKey: EngineService.qwenPagingKey) {
                         options.qwenPagingScope = conversation.id
                     }
-                    if model == .gemma4_12b || model == .minicpm5_15b || model == .quick {
+                    if !store.isRetrying(conversation.id),
+                       model == .gemma4_12b || model == .minicpm5_15b || model == .quick {
                         options.documentTicket = DocumentCache.ticket(for: conversation.id, isPrivate: conversation.isPrivate)
                     }
                 }
@@ -536,8 +546,8 @@ public final class ChatRunner {
                     // An answer request that called tools did act: a stop from
                     // here on is an ordinary stop, not a cut-off answer.
                     cutOff = nil
-                    try store.append(to: conversation, role: .assistant, content: summary.content,
-                                     reasoning: summary.reasoning, model: model, now: now()) {
+                    try store.appendReply(to: conversation, role: .assistant, content: summary.content,
+                                     reasoning: summary.reasoning, model: model, now: now(), records: records) {
                         $0.toolCalls = summary.toolCalls
                         $0.finishRawValue = ChatFinish.toolCalls.rawValue
                     }
@@ -582,7 +592,7 @@ public final class ChatRunner {
                                   call.name == CalendarChangePlugin.findEvents.name,
                                   let known = tools.known[call.name], known.plugin is CalendarChangePlugin,
                                   known.session != nil, tools.decision(for: known.spec, grantedForChat: false).isOffered,
-                                  let user = conversation.orderedMessages.last(where: { $0.role == .user }),
+                                  let user = store.history(in: conversation).last(where: { $0.role == .user }),
                                   ChatWriteIntent.uncertainTime(call, in: user.content) {
                             // No Calendar access or approval prompt for a guessed
                             // window. The skipped call and the person see the same result.
@@ -754,15 +764,15 @@ public final class ChatRunner {
                 // Custom plugins own their own write results.
                 if writes.isEmpty || !actionReceipts.isEmpty,
                    tools?.known.values.contains(where: { ChatWriteIntent.isBuiltIn($0.plugin) }) ?? true,
-                   let user = conversation.orderedMessages.last(where: { $0.role == .user }) {
+                   let user = store.history(in: conversation).last(where: { $0.role == .user }) {
                     content = ChatWriteIntent.answer(prose, to: user.content, receipts: receiptLines)
                 } else {
                     content = prose
                 }
                 let sources = noAnswer ? citations : Self.shown(citations, in: content, earlier: earlierSources)
                 let finalSteps = withElapsed(steps, since: startedAt)
-                let saved = try store.append(to: conversation, role: .assistant, content: content,
-                                             reasoning: summary.reasoning, model: model, now: now()) {
+                let saved = try store.appendReply(to: conversation, role: .assistant, content: content,
+                                             reasoning: summary.reasoning, model: model, now: now(), records: records) {
                     $0.steps = finalSteps
                     $0.citations = sources
                     $0.finishRawValue = ChatFinish(summary.finish).rawValue
@@ -805,14 +815,15 @@ public final class ChatRunner {
                         finish: (keepsCutOff ? cutOff : nil) ?? (failedAfterTools ? .stop
                             : cancelled ? .cancelled : .failed))
             if !cancelled, !failedAfterTools {
+                failed = true
                 host?.answerFailed(error, conversationID: conversation.id)
             }
         }
     }
 
     private func finishReceipt(_ content: String, steps: [ChatStep]) throws {
-        let saved = try store.append(to: conversation, role: .assistant, content: content,
-                                     model: model, now: now()) {
+        let saved = try store.appendReply(to: conversation, role: .assistant, content: content,
+                                     model: model, now: now(), records: records) {
             $0.steps = steps
             $0.finishRawValue = ChatFinish.stop.rawValue
         }
@@ -833,7 +844,7 @@ public final class ChatRunner {
     /// Before the answer's first request: the record takes the system
     /// turn's sections, the date and the memory as they are now.
     private func prepareRecord(memory: String?) {
-        let ordered = conversation.orderedMessages
+        let ordered = store.history(in: conversation)
         let base = ChatSystemPrompt.base(model: model)
         let tools = self.tools?.systemPrompt(now: now())
         let date = ChatSystemPrompt.dateNote(now: now())
@@ -872,7 +883,7 @@ public final class ChatRunner {
     /// from the stored messages and the record.
     private func recordTurns(note: String?, budget: ContextBudget, characters: Int,
                              shrink: Int = 1) -> ChatRequestBuilder.Request {
-        let ordered = conversation.orderedMessages
+        let ordered = store.history(in: conversation)
         if let note, let last = ordered.last(where: { $0.role != .system }) {
             records.update(conversation.id) { $0.add(note, after: last.index) }
         }
@@ -892,7 +903,7 @@ public final class ChatRunner {
         // only after a cut, so the compaction trigger still sees the original.
         if fitted.shortened == nil { return ContextBudget.tokens(fitted.turns, tools: tools) }
         let request = ChatRequestBuilder.request(
-            messages: conversation.orderedMessages, record: records[conversation.id] ?? ChatRecord(), model: model,
+            messages: store.history(in: conversation), record: records[conversation.id] ?? ChatRecord(), model: model,
             seesImages: host?.option(for: model)?.seesImages ?? false, budget: budget, characters: .max)
         return ContextBudget.tokens(request.turns, tools: tools)
     }
@@ -1011,7 +1022,7 @@ public final class ChatRunner {
         guard usesRecord, fitCharacters != nil || !summaryFailed else { return false }
         let record = records[conversation.id]
         let covered = record?.summary?.through ?? -1
-        let history = conversation.orderedMessages.filter { $0.role != .system && $0.index > covered }
+        let history = store.history(in: conversation).filter { $0.role != .system && $0.index > covered }
         guard var cut = Self.cutPoint(history, tailCharacters: ContextBudget.characters(tokens: tailTokens))
         else { return false }
         // Retain the question with the answer when there are earlier exchanges.
@@ -1071,7 +1082,7 @@ public final class ChatRunner {
             // The sources keep their numbers: listed from the citations of
             // every message the summary covers (earlier summaries' too).
             // (Answers' sources, those they cited and read; results list more.)
-            let sources = conversation.orderedMessages.filter { $0.index <= through && $0.role != .tool }
+            let sources = store.history(in: conversation).filter { $0.index <= through && $0.role != .tool }
                 .flatMap(\.citations)
             let written = Self.summary(text, listing: sources)
             try Task.checkCancellation()
@@ -1151,7 +1162,7 @@ public final class ChatRunner {
         guard let host else { return false }
         let steered = host.takeSteeredMessages(conversationID: conversation.id)
         for message in steered {
-            let saved = try store.append(to: conversation, role: .user, content: message.text, now: now()) {
+            let saved = try store.appendReply(to: conversation, role: .user, content: message.text, now: now(), records: records) {
                 $0.attachments = message.attachments
             }
             host.appendFinished(saved, conversationID: conversation.id)
@@ -1332,7 +1343,7 @@ public final class ChatRunner {
         var pipeline = self.pipeline
         pipeline.writeReceiptID = receiptID
         if let receiptID {
-            let messages = conversation.orderedMessages
+            let messages = store.history(in: conversation)
             let plugin = tools.known[call.name]?.plugin
             if ChatWriteIntent.isBuiltIn(plugin) {
                 let request = messages.last(where: { $0.role == .user })?.content ?? ""
@@ -1435,11 +1446,15 @@ public final class ChatRunner {
     private func savePartial(content: String, reasoning: String,
                              steps: [ChatStep], citations: [ChatCitation], finish: ChatFinish) {
         host?.flushNow()
+        // Existing thinking and carried tool steps alone are not a replacement.
+        if store.isRetrying(conversation.id), content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return
+        }
         // A cut-off answer is saved even when empty, so "Answer now" stays.
         guard !content.isEmpty || !reasoning.isEmpty || !steps.isEmpty || finish == .length || finish == .stop
         else { return }
-        guard let saved = try? store.append(to: conversation, role: .assistant, content: content,
-                                            reasoning: reasoning, model: model, now: now(), configure: {
+        guard let saved = try? store.appendReply(to: conversation, role: .assistant, content: content,
+                                            reasoning: reasoning, model: model, now: now(), records: records, configure: {
                                                 $0.steps = steps
                                                 $0.citations = citations
                                                 $0.finishRawValue = finish.rawValue
@@ -1493,9 +1508,13 @@ public final class ChatRunner {
     /// first, with the chat's numbers: an answer's tools number new pages
     /// after them (`ToolRequest.sources`), and it may cite them again.
     static func chatSources(in conversation: Conversation) -> [ChatCitation] {
+        chatSources(in: conversation.orderedMessages)
+    }
+
+    static func chatSources(in messages: [StoredMessage]) -> [ChatCitation] {
         var bySource: [String: Int] = [:]
         var sources: [ChatCitation] = []
-        for message in conversation.orderedMessages where message.role == .tool || message.role == .assistant {
+        for message in messages where message.role == .tool || message.role == .assistant {
             for source in message.citations where source.number > 0 {
                 let key = "\(source.number) \(source.url.absoluteString)"
                 if let index = bySource[key] {

@@ -64,6 +64,66 @@ public final class ConversationStore {
 
     // MARK: Messages
 
+    /// The old suffix stays on disk while a retry runs. Only this chat's
+    /// runner sees the shortened history and can commit the replacement.
+    private struct Retry {
+        let first: Int
+        let ids: [UUID]
+    }
+    private var retries: [UUID: Retry] = [:]
+
+    func beginRetry(in conversation: Conversation, from index: Int) {
+        let rows = conversation.orderedMessages
+        guard rows.last.map({ $0.index >= index }) == true else { return }
+        retries[conversation.id] = Retry(first: index, ids: rows.map(\.id))
+    }
+
+    func isRetrying(_ id: UUID) -> Bool { retries[id] != nil }
+
+    func history(in conversation: Conversation) -> [StoredMessage] {
+        let rows = conversation.orderedMessages
+        guard let retry = retries[conversation.id] else { return rows }
+        return rows.filter { $0.index < retry.first }
+    }
+
+    func abandonRetry(_ id: UUID) -> Bool {
+        retries.removeValue(forKey: id) != nil
+    }
+
+    /// A saved stream fragment, tool call or steered message starts a new
+    /// branch. Replace the old suffix and rewind its record in one save.
+    @discardableResult
+    func appendReply(to conversation: Conversation, role: ChatTurn.Role, content: String,
+                     reasoning: String? = nil, model: AppModel? = nil, now: Date,
+                     records: ChatRecordBook, configure: (StoredMessage) -> Void = { _ in }) throws -> StoredMessage {
+        guard let retry = retries[conversation.id] else {
+            return try append(to: conversation, role: role, content: content, reasoning: reasoning,
+                              model: model, now: now, configure: configure)
+        }
+        let rows = conversation.orderedMessages
+        guard conversation.modelContext != nil, !conversation.isDeleted, rows.map(\.id) == retry.ids else {
+            throw ConversationStoreError.conversationDeleted
+        }
+        // Commit any unrelated edits before this synchronous transaction.
+        if context.hasChanges { try context.save() }
+        let record = try records[conversation.id].map { try JSONEncoder().encode($0) }
+        do {
+            for row in rows where row.index >= retry.first { context.delete(row) }
+            conversation.recordJSON = record
+            let saved = try append(to: conversation, role: role, content: content, reasoning: reasoning,
+                                   model: model, now: now) {
+                $0.index = retry.first
+                configure($0)
+            }
+            retries[conversation.id] = nil
+            DocumentCache.clear()
+            return saved
+        } catch {
+            context.rollback()
+            throw error
+        }
+    }
+
     /// Appends a final message and saves at once.
     @discardableResult
     public func append(to conversation: Conversation, role: ChatTurn.Role, content: String,
@@ -112,7 +172,7 @@ public final class ConversationStore {
     /// message's pictures also go along as pixels, in every turn, so prompt
     /// reuse holds across the chat; their text stays in the turn too.
     public func turns(for conversation: Conversation, seesImages: Bool = false) -> [ChatTurn] {
-        let ordered = conversation.orderedMessages
+        let ordered = history(in: conversation)
         let lastUser = ordered.lastIndex { $0.role == .user } ?? -1
         let model = conversation.model
         return ordered.enumerated().compactMap { offset, message in

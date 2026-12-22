@@ -503,6 +503,19 @@ public final class ChatRecordBook {
         }
     }
 
+    /// Reload the still-committed record, including any intervening memory
+    /// invalidation. Never resurrect a stale in-memory prompt or attachment.
+    func abandonRetry(in conversation: Conversation, store: ConversationStore) {
+        let id = conversation.id
+        let thinking = records[id]?.thinking
+        remove(id)
+        load(conversation)
+        if records[id]?.thinking != thinking {
+            update(id) { $0.setThinking(thinking) }
+            save(conversation, in: store)
+        }
+    }
+
     /// Publish a new boundary only after the replacement has been saved.
     /// Keep both the last good summary and all original messages on failure.
     func commitSummary(_ text: String, through: Int, for conversation: Conversation,
@@ -510,6 +523,10 @@ public final class ChatRecordBook {
         guard var next = records[conversation.id], !conversation.isDeleted,
               conversation.modelContext != nil else { throw ConversationStoreError.conversationDeleted }
         next.summarize(text, through: through)
+        if store.isRetrying(conversation.id) {
+            records[conversation.id] = next
+            return
+        }
         let data = try JSONEncoder().encode(next)
         let previous = conversation.recordJSON
         do {
@@ -523,7 +540,8 @@ public final class ChatRecordBook {
 
     /// Saves the chat's record with it.
     func save(_ conversation: Conversation, in store: ConversationStore) {
-        guard let data = records[conversation.id]?.saved, data != conversation.recordJSON else { return }
+        guard !store.isRetrying(conversation.id),
+              let data = records[conversation.id]?.saved, data != conversation.recordJSON else { return }
         try? store.update(conversation) { $0.recordJSON = data }
     }
 

@@ -175,6 +175,8 @@ public final class ChatViewModel {
     /// Writes that finished after their answer stopped, per chat: the model
     /// is told before its next request there.
     @ObservationIgnored private var lateNotes: [UUID: [String]] = [:]
+    /// A retry can abandon its prompt record without ever saving a turn.
+    @ObservationIgnored private var retryNotes: [UUID: [String]] = [:]
     /// The mode chosen for a chat not saved yet.
     private var newChatPermissionMode: ToolPermissionMode?
     private var draftPermissionLimit: ToolPermissionMode?
@@ -535,7 +537,7 @@ public final class ChatViewModel {
         isPrivate = conversation.isPrivate
         title = conversation.title
         if selectedID != previous { pendingAttachments = [] }
-        messages = ChatMessageItem.items(from: conversation.orderedMessages)
+        messages = ChatMessageItem.items(from: store.history(in: conversation))
         unparkQueue(of: id)
         warmUp(model)
         estimateContext()
@@ -554,6 +556,7 @@ public final class ChatViewModel {
         toolSettings.forgetChat(id)
         toolApprovals.revokeGrants(in: id)
         lateNotes[id] = nil
+        retryNotes[id] = nil
         statsByConversation[id] = nil
         contextByConversation[id] = nil
         chatRecords.remove(id)
@@ -1218,16 +1221,10 @@ public final class ChatViewModel {
         let steps = rewrite ? final?.steps.filter { $0.kind != .elapsed } ?? [] : []
         let citations = rewrite ? final?.citations ?? [] : []
         errorMessage = nil
-        do {
-            if let index = rewrite ? final?.index : lastUser.index + 1 {
-                try store.deleteMessages(in: conversation, from: index)
-                rewindRecord(conversation, from: index)
-            }
-        } catch {
-            errorMessage = "Mference could not change this chat. \(error.localizedDescription)"
-            return
+        if let index = rewrite ? final?.index : lastUser.index + 1 {
+            beginRetry(in: conversation, from: index)
         }
-        messages = ChatMessageItem.items(from: conversation.orderedMessages)
+        messages = ChatMessageItem.items(from: store.history(in: conversation))
         answer(in: conversation, withoutTools: rewrite, steps: steps, citations: citations)
     }
 
@@ -1255,14 +1252,8 @@ public final class ChatViewModel {
                                                  steps: cut.steps, citations: cut.citations,
                                                  toolsEnded: toolsEndedForLastAnswer.contains(conversation.id))
         errorMessage = nil
-        do {
-            try store.deleteMessages(in: conversation, from: cut.index)
-            rewindRecord(conversation, from: cut.index)
-        } catch {
-            errorMessage = "Mference could not change this chat. \(error.localizedDescription)"
-            return
-        }
-        messages = ChatMessageItem.items(from: conversation.orderedMessages)
+        beginRetry(in: conversation, from: cut.index)
+        messages = ChatMessageItem.items(from: store.history(in: conversation))
         answer(in: conversation, withoutTools: policy == .rewrite, carrying: carried)
     }
 
@@ -1308,24 +1299,16 @@ public final class ChatViewModel {
         let steps = stopped.steps
         let citations = stopped.citations
         errorMessage = nil
-        do {
-            try store.deleteMessages(in: conversation, from: stopped.index)
-            rewindRecord(conversation, from: stopped.index)
-        } catch {
-            errorMessage = "Mference could not change this chat. \(error.localizedDescription)"
-            return
-        }
-        messages = ChatMessageItem.items(from: conversation.orderedMessages)
+        beginRetry(in: conversation, from: stopped.index)
+        messages = ChatMessageItem.items(from: store.history(in: conversation))
         answer(in: conversation, withoutTools: true, steps: steps, citations: citations)
     }
 
-    /// Deleted messages take their notes with them (their indices are used
-    /// again by the next messages).
-    private func rewindRecord(_ conversation: Conversation, from index: Int) {
+    private func beginRetry(in conversation: Conversation, from index: Int) {
         chatRecords.load(conversation)
-        guard chatRecords[conversation.id] != nil else { return }
+        store.beginRetry(in: conversation, from: index)
+        guard store.isRetrying(conversation.id), chatRecords[conversation.id] != nil else { return }
         chatRecords.update(conversation.id) { $0.rewind(from: index) }
-        chatRecords.save(conversation, in: store)
     }
 
     /// Waits for the running answer, if any (tests, quit).
@@ -1380,7 +1363,7 @@ public final class ChatViewModel {
     private func makeTools(for conversation: Conversation) -> ToolAnswer? {
         makeTools(conversationID: conversation.id, webEnabled: conversation.webEnabled,
                   filesEnabled: files?.filesEnabled(for: conversation.id) ?? false,
-                  sources: ChatRunner.chatSources(in: conversation),
+                  sources: ChatRunner.chatSources(in: store.history(in: conversation)),
                   personWrote: conversation.orderedMessages.filter { $0.role == .user }.map(\.content))
     }
 
@@ -1433,7 +1416,7 @@ public final class ChatViewModel {
         if id != nil, conversation == nil { return }
         let tools = model.isEngineModel
             ? makeTools(conversationID: id, webEnabled: webEnabled, filesEnabled: filesEnabled,
-                        sources: conversation.map(ChatRunner.chatSources(in:)) ?? [],
+                        sources: conversation.map { ChatRunner.chatSources(in: store.history(in: $0)) } ?? [],
                         personWrote: conversation?.orderedMessages.filter { $0.role == .user }.map(\.content) ?? [])
             : nil
         let usage = ChatContextEstimate.usage(
@@ -1499,8 +1482,21 @@ public final class ChatViewModel {
             }
             return true
         }) else { return }
+        let mark = ToolResultMark(result)
+        let retrying = store.isRetrying(conversationID)
         do {
-            try store.update(conversation) { _ in
+            // A prior turn's receipt settles independently of the retry.
+            // Persist only its mark with the receipt, never the staged rewind.
+            var settledRecord: Data?
+            if retrying {
+                var durable = conversation.recordJSON.flatMap {
+                    try? JSONDecoder().decode(ChatRecord.self, from: $0)
+                } ?? ChatRecord()
+                durable.markToolResult(mark, at: call.index)
+                settledRecord = try JSONEncoder().encode(durable)
+            }
+            try store.update(conversation) { chat in
+                if let settledRecord { chat.recordJSON = settledRecord }
                 call.content = result.fullContent
                 call.citations = result.outcome.citations
                 call.finishRawValue = ChatAction.settled.rawValue
@@ -1514,7 +1510,7 @@ public final class ChatViewModel {
         }
         lateNotes[conversationID, default: []].append(ToolPipeline.lateNote(for: result))
         chatRecords.load(conversation)
-        chatRecords.update(conversationID) { $0.markToolResult(ToolResultMark(result), at: call.index) }
+        chatRecords.update(conversationID) { $0.markToolResult(mark, at: call.index) }
         chatRecords.save(conversation, in: store)
         guard !result.outcome.steps.isEmpty,
               let answer = ordered.first(where: {
@@ -1526,8 +1522,8 @@ public final class ChatViewModel {
         try? store.update(conversation) { _ in
             answer.steps = answer.steps.filter { $0.kind != .elapsed } + result.outcome.steps + elapsed
         }
-        if selectedID == conversationID, generatingConversationID != conversationID {
-            messages = ChatMessageItem.items(from: conversation.orderedMessages)
+        if selectedID == conversationID, generatingConversationID != conversationID || retrying {
+            messages = ChatMessageItem.items(from: store.history(in: conversation))
         }
     }
 
@@ -1584,8 +1580,9 @@ public final class ChatViewModel {
     }
 
     func takeLateNotes(conversationID: UUID) -> [String] {
-        defer { lateNotes[conversationID] = nil }
-        return lateNotes[conversationID] ?? []
+        guard let notes = lateNotes.removeValue(forKey: conversationID) else { return [] }
+        if store.isRetrying(conversationID) { retryNotes[conversationID, default: []] += notes }
+        return notes
     }
 
     func updateProgress(_ change: (inout AnswerProgress) -> Void) {
@@ -1665,7 +1662,13 @@ public final class ChatViewModel {
         }
     }
 
-    func finishGeneration(conversationID: UUID) {
+    func finishGeneration(conversationID: UUID, failed: Bool, retryAbandoned: Bool) {
+        if let consumed = retryNotes.removeValue(forKey: conversationID), retryAbandoned {
+            lateNotes[conversationID, default: []].insert(contentsOf: consumed, at: 0)
+        }
+        if retryAbandoned, selectedID == conversationID, let conversation = selectedConversation {
+            messages = ChatMessageItem.items(from: store.history(in: conversation))
+        }
         if let answer = statsByConversation[conversationID]?.current, let model = answeringModel,
            let row = UsageRecord(answer: answer, model: model, chat: conversationID, kind: .answer, at: now()) {
             usage?.append(row)
@@ -1693,7 +1696,8 @@ public final class ChatViewModel {
         let stopped = stoppedByPerson
         stoppedByPerson = false
         if stopped { heldAfterStop.formUnion(queuedMessages.map(\.id)) }
-        if !stopped, errorMessage == nil, conversationID == queueConversationID,
+        // An offscreen failure has no error banner in the selected chat.
+        if !stopped, !failed, !retryAbandoned, errorMessage == nil, conversationID == queueConversationID,
            let next = queuedMessages.firstIndex(where: { !heldAfterStop.contains($0.id) }) {
             sendQueued(queuedMessages.remove(at: next), to: conversationID)
         }

@@ -263,6 +263,76 @@ import Testing
 
     // MARK: A write still running when the answer stopped
 
+    @Test(arguments: [false, true])
+    func aRetryDoesNotLoseTheOutcomeOfAnEarlierWrite(_ settlesDuringRetry: Bool) async throws {
+        var refusal = ScriptedEngineService.Reply(content: "", error: .loadFailed("Synthetic refusal"))
+        refusal.updates = []
+        let paused = ScriptedEngineService.Reply(content: "Unused", delay: .seconds(30))
+        let service = ScriptedEngineService(replies: [
+            settlesDuringRetry ? paused : refusal, .init(content: "Replacement")
+        ])
+        let (chat, container) = try Self.viewModel(service)
+        let store = chat.store
+        let saved = try store.createConversation(model: .gemma4_12b, isPrivate: true)
+        let other = try store.createConversation(model: .gemma4_12b)
+        let call = Self.note("earlier")
+        try store.append(to: saved, role: .user, content: "Save groceries")
+        try store.append(to: saved, role: .assistant, content: "") { $0.toolCalls = [call] }
+        let receipt = try store.append(to: saved, role: .tool, content: "Pending") {
+            $0.toolCallID = call.id
+            $0.toolName = call.name
+            $0.finishRawValue = ChatAction.pending.rawValue
+        }
+        let stopped = try store.append(to: saved, role: .assistant, content: "") {
+            $0.finishRawValue = ChatFinish.cancelled.rawValue
+            $0.steps = [.elapsed(seconds: 1)]
+        }
+        let question = try store.append(to: saved, role: .user, content: "Which day?")
+        let old = try store.append(to: saved, role: .assistant, content: "Friday")
+        let oldID = old.id
+        var record = ChatRecord()
+        record.markToolResult(.notRun, at: receipt.index)
+        record.add("Belongs to Friday", after: old.index)
+        try store.update(saved) { $0.recordJSON = record.saved }
+        chat.select(saved.id)
+        let text = "Saved the note Groceries."
+        var result = ToolCallResult(call: call, status: .ran,
+                                    outcome: ToolOutcome(content: text, steps: [.search("Groceries", results: 1)]),
+                                    fullContent: text, presentation: .init(title: "Save a note", summary: "Groceries"))
+        result.writeReceiptID = receipt.id
+        if !settlesDuringRetry { chat.toolFinishedLater(result, conversationID: saved.id) }
+        chat.regenerate()
+        if settlesDuringRetry {
+            try await Self.waitUntil { service.requests.count == 1 }
+            chat.toolFinishedLater(result, conversationID: saved.id)
+            #expect(chat.messages.first { $0.id == stopped.id }?.steps.first?.query == "Groceries")
+            chat.select(other.id)
+            #expect(chat.messages.isEmpty)
+            chat.select(saved.id)
+            #expect(chat.messages.last?.id == question.id)
+            chat.stop()
+        }
+        await chat.waitUntilIdle()
+        try #require(service.requests.count == 1 && chat.messages.last?.id == oldID)
+        let reader = ConversationStore(context: ModelContext(container))
+        let reopened = try #require(try reader.conversation(id: saved.id))
+        let bytes = try #require(reopened.recordJSON)
+        let durable = try JSONDecoder().decode(ChatRecord.self, from: bytes)
+        #expect(durable.notes[old.index] == ["Belongs to Friday"])
+        #expect(reopened.orderedMessages.first { $0.id == receipt.id }?.finishRawValue == ChatAction.settled.rawValue)
+        #expect(durable.toolResult(at: receipt.index) == .done)
+        #expect(ChatWriteIntent.repeated(call, in: reopened.orderedMessages, record: durable))
+        #expect(chat.chatRecords[saved.id]?.toolResult(at: receipt.index) == .done)
+        chat.regenerate()
+        await chat.waitUntilIdle()
+        try #require(service.requests.count == 2)
+        let prompt = service.requests[1].turns.compactMap(\.content).joined(separator: "\n")
+        #expect(prompt.contains("was still running when an earlier answer stopped"))
+        #expect(!prompt.contains("Belongs to Friday"))
+        #expect(chat.messages.last?.content == "Replacement")
+        #expect(chat.takeLateNotes(conversationID: saved.id).isEmpty)
+    }
+
     @Test func aWriteThatFinishesAfterStopIsReportedBeforeTheNextRequest() async throws {
         let log = NotesLog()
         let started = FakeEngineLatch()
