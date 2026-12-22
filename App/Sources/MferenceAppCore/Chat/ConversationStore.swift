@@ -49,7 +49,8 @@ public final class ConversationStore {
         change(conversation)
         if conversation.isPrivate && !wasPrivate {
             DocumentCache.clear()
-            try MemoryStore(context: context).forget(learnedFrom: conversation.id)
+            try MemoryStore(context: context).forget(learnedFrom: conversation.id,
+                                                     includingMessages: Set(conversation.messages.map(\.id)))
         } else {
             try context.save()
         }
@@ -58,8 +59,9 @@ public final class ConversationStore {
     public func delete(_ conversation: Conversation) throws {
         DocumentCache.clear()
         let id = conversation.id
+        let messageIDs = Set(conversation.messages.map(\.id))
         context.delete(conversation)
-        try MemoryStore(context: context).forget(learnedFrom: id)
+        try MemoryStore(context: context).forget(learnedFrom: id, includingMessages: messageIDs)
     }
 
     // MARK: Messages
@@ -173,13 +175,14 @@ public final class ConversationStore {
         return message
     }
 
-    /// Deletes every message at or after `index` (regenerate).
+    /// Permanent removal only. A staged retry leaves the committed rows and
+    /// their saved memories in place.
     public func deleteMessages(in conversation: Conversation, from index: Int) throws {
         DocumentCache.clear()
-        for message in conversation.messages where message.index >= index {
-            context.delete(message)
-        }
-        try context.save()
+        let removed = conversation.messages.filter { $0.index >= index }
+        let ids = Set(removed.map(\.id))
+        for message in removed { context.delete(message) }
+        try MemoryStore(context: context).forget(includingMessages: ids)
     }
 
     /// The history sent to the model, in order, reasoning included (engine
@@ -239,7 +242,7 @@ public final class ConversationStore {
     }
 
     public func rememberedCount() -> Int {
-        (try? context.fetchCount(FetchDescriptor<MemoryItem>(predicate: #Predicate { $0.isEnabled == true }))) ?? 0
+        rememberedFacts().count
     }
 
     // MARK: Titles

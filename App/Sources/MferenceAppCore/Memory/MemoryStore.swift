@@ -8,6 +8,8 @@ public enum MemorySource: Sendable, Hashable {
     /// Learned in a chat. The store looks the chat up itself: a private or
     /// missing chat never feeds memory, whatever the caller believes.
     case chat(id: UUID)
+    /// An explicitly reviewed user message, never an assistant response.
+    case message(id: UUID)
     /// Learned from mail; `label` describes it ("14 sent emails").
     case mail(id: UUID?, label: String)
     /// Learned from a confirmed scan.
@@ -17,6 +19,7 @@ public enum MemorySource: Sendable, Hashable {
         switch self {
         case .manual: "manual"
         case .chat: "chat"
+        case .message: "message"
         case .mail: "mail"
         case .scan: "scan"
         }
@@ -25,7 +28,7 @@ public enum MemorySource: Sendable, Hashable {
     var sourceID: UUID? {
         switch self {
         case .manual: nil
-        case .chat(let id): id
+        case .chat(let id), .message(let id): id
         case .mail(let id, _): id
         case .scan(let id, _): id
         }
@@ -33,7 +36,7 @@ public enum MemorySource: Sendable, Hashable {
 
     var label: String? {
         switch self {
-        case .manual, .chat: nil
+        case .manual, .chat, .message: nil
         case .mail(_, let label): label
         case .scan(_, let title): title
         }
@@ -57,10 +60,16 @@ public final class MemoryStore {
     public let context: ModelContext
     /// Held so an in-memory container lives as long as the store.
     private let container: ModelContainer?
+    private var saveEnabled: @MainActor (ModelContext) throws -> Void = { try $0.save() }
 
     public init(context: ModelContext) {
         self.context = context
         self.container = nil
+    }
+
+    convenience init(context: ModelContext, saveEnabled: @escaping @MainActor (ModelContext) throws -> Void) {
+        self.init(context: context)
+        self.saveEnabled = saveEnabled
     }
 
     /// Uses the container's main context and keeps the container alive.
@@ -69,18 +78,50 @@ public final class MemoryStore {
         self.container = container
     }
 
-    /// Every item, newest change first.
+    /// Validate the local sources before exposing a fact or its saved title.
+    /// Older stores may contain rows that missed a privacy or deletion event.
+    /// Reading the list never modifies those rows.
     public func items() throws -> [MemoryItem] {
-        try context.fetch(FetchDescriptor<MemoryItem>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]))
+        let rows = try context.fetch(FetchDescriptor<MemoryItem>(
+            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])).filter { !$0.isDeleted }
+        let chatIDs = rows.compactMap { $0.sourceKind == "chat" ? $0.sourceID : nil }
+        let messageIDs = rows.compactMap { $0.sourceKind == "message" ? $0.sourceID : nil }
+        let scanIDs = rows.compactMap { $0.sourceKind == "scan" ? $0.sourceID : nil }
+        var chats = Set<UUID>()
+        var messages = Set<UUID>()
+        var scans = Set<UUID>()
+        if !chatIDs.isEmpty {
+            let matches = FetchDescriptor<Conversation>(predicate: #Predicate { chatIDs.contains($0.id) })
+            chats = Set(try context.fetch(matches).filter { !$0.isPrivate && !$0.isDeleted }.map(\.id))
+        }
+        if !messageIDs.isEmpty {
+            let matches = FetchDescriptor<StoredMessage>(predicate: #Predicate { messageIDs.contains($0.id) })
+            for row in try context.fetch(matches) where Self.hasUserSource(row) {
+                messages.insert(row.id)
+            }
+        }
+        if !scanIDs.isEmpty {
+            let matches = FetchDescriptor<ScanRecord>(predicate: #Predicate { scanIDs.contains($0.id) })
+            scans = Set(try context.fetch(matches).filter { $0.isConfirmed && !$0.isDeleted }.map(\.id))
+        }
+        return rows.filter { item in
+            switch item.sourceKind {
+            case "chat": item.sourceID.map { chats.contains($0) } ?? false
+            case "message": item.sourceID.map { messages.contains($0) } ?? false
+            case "scan": item.sourceID.map { scans.contains($0) } ?? false
+            case "manual", "mail": true
+            default: false
+            }
+        }
     }
 
     /// The enabled facts, for the model's context.
     public func enabledFacts() throws -> [String] {
-        try items().filter { !$0.isDeleted && $0.isEnabled }.map(\.text)
+        try items().filter(\.isEnabled).map(\.text)
     }
 
     public func count() throws -> Int {
-        try context.fetchCount(FetchDescriptor<MemoryItem>())
+        try items().count
     }
 
     /// Adds a fact the person typed. Returns the existing item when the same
@@ -96,10 +137,20 @@ public final class MemoryStore {
     @discardableResult
     public func learn(_ text: String, from source: MemorySource, now: Date = .now) throws -> MemoryItem? {
         var label = source.label
-        if case .chat(let id) = source {
+        switch source {
+        case .chat(let id):
             let match = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == id })
-            guard let conversation = try context.fetch(match).first, !conversation.isPrivate else { return nil }
+            guard let conversation = try context.fetch(match).first,
+                  !conversation.isDeleted, !conversation.isPrivate else { return nil }
             label = conversation.title
+        case .message(let id):
+            guard let row = try ordinaryMessage(id: id), let chat = row.conversation else { return nil }
+            label = chat.title
+        case .scan(let id, _):
+            let match = FetchDescriptor<ScanRecord>(predicate: #Predicate { $0.id == id })
+            guard let scan = try context.fetch(match).first, !scan.isDeleted, scan.isConfirmed else { return nil }
+            label = scan.title
+        case .manual, .mail: break
         }
         return try insert(text, source: source, label: label, now: now)
     }
@@ -108,38 +159,78 @@ public final class MemoryStore {
                         now: Date) throws -> MemoryItem? {
         let trimmed = Self.normalized(text)
         guard !trimmed.isEmpty else { return nil }
+        guard ChatMemoryPrompt.text(facts: [trimmed]) != nil else { throw EditError.tooLong }
         let key = trimmed.lowercased()
         if let existing = try items().first(where: { $0.text.lowercased() == key }) {
             // Only the person turns a switched-off fact back on.
             guard source == .manual else { return existing.isEnabled ? existing : nil }
-            existing.isEnabled = true
-            existing.updatedAt = now
-            try context.save()
+            try enable(existing, now: now)
             return existing
         }
         let item = MemoryItem(text: trimmed, sourceKind: source.kind, sourceID: source.sourceID,
                               sourceLabel: label ?? source.label, createdAt: now)
         context.insert(item)
-        try context.save()
+        do {
+            try context.save()
+        } catch {
+            // A failed explicit save must not appear later through autosave.
+            context.delete(item)
+            throw error
+        }
         return item
     }
 
-    /// Changes the fact's wording; an empty edit deletes it.
+    public enum EditError: LocalizedError, Equatable {
+        case duplicate, unavailable, tooLong
+
+        public var errorDescription: String? {
+            switch self {
+            case .duplicate: "This memory already exists. Edit the other memory or choose different wording."
+            case .unavailable: "This memory is no longer available."
+            case .tooLong: "Shorten this memory so it fits in a chat."
+            }
+        }
+    }
+
+    /// Keep the original source binding so later revocation still applies.
     public func edit(_ item: MemoryItem, text: String, now: Date = .now) throws {
+        let visible = try items()
+        guard visible.contains(where: { $0 === item }) else { throw EditError.unavailable }
         let trimmed = Self.normalized(text)
         guard !trimmed.isEmpty else { return try delete(item) }
+        guard ChatMemoryPrompt.text(facts: [trimmed]) != nil else { throw EditError.tooLong }
         guard item.text != trimmed else { return }
+        let key = trimmed.lowercased()
+        guard !visible.contains(where: { $0 !== item && $0.text.lowercased() == key }) else {
+            throw EditError.duplicate
+        }
         item.text = trimmed
         item.updatedAt = now
         try saveRemovingMemory()
     }
 
     public func setEnabled(_ item: MemoryItem, _ enabled: Bool, now: Date = .now) throws {
+        guard try items().contains(where: { $0 === item }) else { throw EditError.unavailable }
         guard item.isEnabled != enabled else { return }
-        item.isEnabled = enabled
+        if enabled { return try enable(item, now: now) }
+        item.isEnabled = false
         item.updatedAt = now
-        if enabled { try context.save() }
-        else { try saveRemovingMemory() }
+        try saveRemovingMemory()
+    }
+
+    /// A failed save must leave a paused fact out of prompts without
+    /// discarding unrelated pending changes in the shared context.
+    private func enable(_ item: MemoryItem, now: Date) throws {
+        let previous = (item.isEnabled, item.updatedAt)
+        item.isEnabled = true
+        item.updatedAt = now
+        do {
+            try saveEnabled(context)
+        } catch {
+            item.isEnabled = previous.0
+            item.updatedAt = previous.1
+            throw error
+        }
     }
 
     public func delete(_ item: MemoryItem) throws {
@@ -152,7 +243,15 @@ public final class MemoryStore {
     /// or deleted.
     @discardableResult
     public func forget(learnedFrom id: UUID) throws -> Int {
-        let matches = try context.fetch(FetchDescriptor<MemoryItem>(predicate: #Predicate { $0.sourceID == id }))
+        try forget(learnedFrom: id, includingMessages: [])
+    }
+
+    @discardableResult
+    func forget(learnedFrom id: UUID? = nil, includingMessages messageIDs: Set<UUID>) throws -> Int {
+        let matches = try context.fetch(FetchDescriptor<MemoryItem>()).filter { item in
+            guard let source = item.sourceID else { return false }
+            return source == id || (item.sourceKind == "message" && messageIDs.contains(source))
+        }
         for item in matches { context.delete(item) }
         if matches.isEmpty { try context.save() }
         else { try saveRemovingMemory() }
@@ -161,7 +260,7 @@ public final class MemoryStore {
 
     public func deleteAll() throws {
         // Keep these deletes pending until the chat records are ready.
-        for item in try items() { context.delete(item) }
+        for item in try context.fetch(FetchDescriptor<MemoryItem>()) { context.delete(item) }
         try saveRemovingMemory()
     }
 
@@ -197,12 +296,21 @@ public final class MemoryStore {
             .month(.abbreviated).day()
         let date = item.createdAt.formatted(style)
         let origin = switch item.sourceKind {
-        case "chat": "From chat"
+        case "chat", "message": "From chat"
         case "mail": "From Mail"
         case "scan": "From a scan"
         default: "Added by you"
         }
         return "\(origin), \(date)"
+    }
+
+    /// The label is a snapshot. A chat can be renamed after the fact was saved.
+    public static func provenance(_ item: MemoryItem) -> String {
+        let origin = whereLearned(item)
+        guard item.sourceKind != "manual", let label = item.sourceLabel else { return origin }
+        let text = normalized(label)
+        guard !text.isEmpty else { return origin }
+        return "\(origin) · Saved source “\(text)”"
     }
 
     static func normalized(_ text: String) -> String {

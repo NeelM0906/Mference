@@ -35,7 +35,8 @@ struct MessageList: View {
                                         onAnswerFromGathered: isLast && model.canAnswerFromGathered
                                             ? { model.answerFromGathered() } : nil,
                                         onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
-                                            ? { model.answerNow() } : nil)
+                                            ? { model.answerNow() } : nil,
+                                        memoryChat: model)
                             if message.role == .user, let retry {
                                 Button("Try again", action: retry)
                                     .buttonStyle(.mfSecondary)
@@ -367,6 +368,7 @@ struct MessageView: View {
     var onAnswerFromGathered: (() -> Void)? = nil
     /// Set only on a cut-off answer that "Answer without thinking" can replace.
     var onAnswerNow: (() -> Void)? = nil
+    var memoryChat: ChatViewModel? = nil
     @State private var hovering = false
 
     var body: some View {
@@ -405,9 +407,12 @@ struct MessageView: View {
                     topLeadingRadius: MFRadius.l + MFSpacing.xxs, bottomLeadingRadius: MFRadius.l + MFSpacing.xxs,
                     bottomTrailingRadius: MFRadius.xs - 1, topTrailingRadius: MFRadius.l + MFSpacing.xxs))
                 .frame(maxWidth: ChatMetrics.bubbleWidth, alignment: .trailing)
+                .accessibilityLabel("You: \(message.content)")
+            if let memoryChat, let id = memoryChat.selectedID,
+               RememberMessageButton.canOffer(message, isPrivate: memoryChat.isPrivate) {
+                RememberMessageButton(chat: memoryChat, chatID: id, message: message)
+            }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("You: \(message.content)")
     }
 
     @ViewBuilder

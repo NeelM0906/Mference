@@ -108,8 +108,17 @@ public struct SettingsView: View {
         }
         .sheet(item: $editing) { target in
             MemoryEditor(target: target) { text in
-                if let memory { Self.save(target, text: text, in: memory) }
+                guard let memory else { return "Memory is unavailable." }
+                return Self.save(target, text: text, in: memory)
             }
+        }
+        .onChange(of: memory?.memories) { _, entries in
+            // A source may become private or disappear while a sheet is up.
+            let current = entries ?? []
+            if case .existing(let entry) = editing, !current.contains(where: { $0.id == entry.id }) {
+                editing = nil
+            }
+            if let pendingDelete, !current.contains(pendingDelete) { self.pendingDelete = nil }
         }
         .confirmationDialog(
             pendingDownload.map { $0.downloadBytes == 0 && !$0.installsNatively ? "Verify \($0.title)?" : "Download \($0.title)?" } ?? "",
@@ -124,18 +133,18 @@ public struct SettingsView: View {
             Text(ModelLibraryView.approvalMessage(for: entry))
         }
         .confirmationDialog(
-            pendingDelete.map { "Delete “\($0.text)”?" } ?? "",
+            pendingDelete.map { "Forget “\($0.text)”?" } ?? "",
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
             presenting: pendingDelete
         ) { entry in
-            Button("Delete", role: .destructive) { if let memory { Self.confirmDelete(entry, in: memory) } }
+            Button("Forget", role: .destructive) { if let memory { Self.confirmDelete(entry, in: memory) } }
             Button("Keep", role: .cancel) {}
         } message: { _ in
-            Text("This removes the saved memory and clears affected chat summaries. Existing messages stay in your chats. This can't be undone.")
+            Text("This removes the saved memory and clears affected summaries. Original messages and source documents stay in place. This can’t be undone.")
         }
     }
 
-    /// The confirmation dialog's "Delete": the only path that deletes a memory.
+    /// Only a confirmed request can forget a memory.
     static func confirmDelete(_ entry: MemoryEntry, in memory: any MemoryListModel) {
         memory.delete(entry.id)
     }
@@ -164,13 +173,19 @@ public struct SettingsView: View {
     }
 
     /// Saves the memory editor's text: a new item or an edit.
-    static func save(_ target: MemoryEditTarget, text: String, in memory: any MemoryListModel) {
+    @discardableResult
+    static func save(_ target: MemoryEditTarget, text: String, in memory: any MemoryListModel) -> String? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty else { return "Enter a memory to save." }
         switch target {
         case .new: memory.add(text)
-        case .existing(let entry): memory.update(entry.id, text: text)
+        case .existing(let entry):
+            guard memory.memories.contains(entry) else {
+                return "This memory changed or was removed. Close the editor and check the list."
+            }
+            memory.update(entry.id, text: text)
         }
+        return memory.lastError
     }
 
     /// Panes added before their screens are wired (harness adoption,
@@ -407,29 +422,29 @@ public struct SettingsView: View {
     // MARK: Memory
 
     private var memorySection: some View {
-        section("Memory", "Only enabled memories are added to chat prompts. Editing, disabling or deleting one stops the current answer and clears affected summaries. Chat messages stay in place.") {
+        section("Memory", "Enabled memories can inform replies, including in private chats. Private chats never add memories. Correcting, pausing or forgetting a memory stops the current answer and clears affected summaries. Original messages stay in place.") {
             MFCard {
                 if let memory {
                     let all = memory.memories
                     let shown = showsAllMemories ? all : Array(all.prefix(SettingsMetrics.memoryPreview))
                     if all.isEmpty {
                         MFListRow("Nothing remembered yet",
-                                  subtitle: "When Mference learns something useful about you, it shows here with where it learned it.")
+                                  subtitle: "Add a preference you want Mference to use in future chats.")
                     }
                     if let error = memory.lastError {
                         MFListRow("Memory unavailable", subtitle: error)
                     }
                     ForEach(shown) { entry in
-                        MFListRow(entry.text, subtitle: entry.source + (entry.isEnabled ? " · In use" : " · Paused")) {
+                        MFListRow(entry.text, subtitle: entry.source + (entry.isEnabled ? " · Enabled" : " · Paused")) {
                             Toggle("Use “\(entry.text)” in chats", isOn: Binding(
                                 get: { entry.isEnabled }, set: { memory.setEnabled(entry.id, $0) }))
                                 .toggleStyle(.mf)
-                            Button("Edit") { editing = .existing(entry) }
+                            Button("Correct") { editing = .existing(entry) }
                                 .buttonStyle(.mfSecondary)
-                                .accessibilityLabel("Edit “\(entry.text)”")
-                            Button("Delete") { pendingDelete = entry }
+                                .accessibilityLabel("Correct “\(entry.text)”")
+                            Button("Forget…") { pendingDelete = entry }
                                 .buttonStyle(.mfSecondary)
-                                .accessibilityLabel("Delete “\(entry.text)”")
+                                .accessibilityLabel("Forget “\(entry.text)”")
                         }
                     }
                     HStack(spacing: MFSpacing.m) {
@@ -749,11 +764,12 @@ enum MemoryEditTarget: Identifiable, Hashable {
 /// Add or edit one remembered thing.
 struct MemoryEditor: View {
     let target: MemoryEditTarget
-    let onSave: (String) -> Void
+    let onSave: (String) -> String?
     @State private var text: String
+    @State private var error: String?
     @Environment(\.dismiss) private var dismiss
 
-    init(target: MemoryEditTarget, onSave: @escaping (String) -> Void) {
+    init(target: MemoryEditTarget, onSave: @escaping (String) -> String?) {
         self.target = target
         self.onSave = onSave
         if case .existing(let entry) = target {
@@ -765,11 +781,14 @@ struct MemoryEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
-            Text(target == .new ? "Remember something" : "Edit memory")
+            Text(target == .new ? "Remember something" : "Correct memory")
                 .font(MFFont.sectionTitle)
                 .foregroundStyle(MFColor.ink)
             if case .existing(let entry) = target {
                 Text(entry.source)
+                    .font(MFFont.caption)
+                    .foregroundStyle(MFColor.secondary)
+                Text("Your correction changes only the saved memory. Original messages stay in place.")
                     .font(MFFont.caption)
                     .foregroundStyle(MFColor.secondary)
             }
@@ -780,20 +799,24 @@ struct MemoryEditor: View {
                 .background(RoundedRectangle(cornerRadius: MFRadius.m).fill(MFColor.surface))
                 .overlay(RoundedRectangle(cornerRadius: MFRadius.m).strokeBorder(MFColor.hairlineStrong, lineWidth: MFLayout.hairline))
                 .accessibilityLabel("Memory text")
+            if let error {
+                Text(error).font(MFFont.callout).foregroundStyle(MFColor.preview)
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .buttonStyle(.mfSecondary)
                     .keyboardShortcut(.cancelAction)
                 Button("Save") {
-                    onSave(text)
-                    dismiss()
+                    error = onSave(text)
+                    if error == nil { dismiss() }
                 }
                 .buttonStyle(.mfPrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
+        .frame(width: SettingsMetrics.editorSize.width + 2 * MFSpacing.xs)
         .padding(MFSpacing.xl)
     }
 }
