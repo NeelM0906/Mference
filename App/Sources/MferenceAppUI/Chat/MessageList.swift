@@ -26,15 +26,21 @@ struct MessageList: View {
                         }
                         ForEach(model.messages) { message in
                             let isLast = message.id == lastAnswerID && !model.isGenerating
+                            let retry = retryAction(for: message)
                             MessageView(message: message,
                                         isLastAnswer: isLast,
                                         stepsExpanded: stepsExpanded,
                                         toolGroup: layout.groups[message.id],
-                                        onRegenerate: model.canRequestReply ? { model.regenerate() } : nil,
+                                        onRegenerate: retry,
                                         onAnswerFromGathered: isLast && model.canAnswerFromGathered
                                             ? { model.answerFromGathered() } : nil,
                                         onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
                                             ? { model.answerNow() } : nil)
+                            if message.role == .user, let retry {
+                                Button("Try again", action: retry)
+                                    .buttonStyle(.mfSecondary)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
                             if message.role == .assistant, model.isPrivate,
                                message.id == model.messages.dropFirst().first?.id {
                                 ReviewExcerptsButton(chat: model, answer: message)
@@ -56,7 +62,7 @@ struct MessageList: View {
                             }
                         }
                         if let error = model.errorMessage {
-                            ErrorLine(message: error, retry: model.canRetryAfterError && model.canRequestReply ? { model.regenerate() } : nil)
+                            ErrorLine(message: error, retry: ErrorLine.retryAction(for: model, error: error))
                         }
                     }
                     .frame(maxWidth: ChatMetrics.columnWidth, alignment: .leading)
@@ -148,8 +154,26 @@ struct MessageList: View {
                       behind: model.modelWaitingBehindLoad, note: model.modelNote, trimmed: model.historyTrimmed)
     }
 
+    func retryAction(for message: ChatMessageItem) -> (() -> Void)? {
+        let target = message.id
+        guard model.canRequestReply, let chat = model.selectedID, model.messages.last?.id == target else { return nil }
+        // A failure before any text may leave just the question on return.
+        // Never retry a hidden tool turn or duplicate the error line.
+        let isQuestion = message.role == .user
+        if isQuestion {
+            guard model.errorMessage == nil, model.selectedConversation?.orderedMessages.last?.id == target else { return nil }
+        }
+        return {
+            guard model.selectedID == chat, model.messages.last?.id == target,
+                  !isQuestion || model.errorMessage == nil,
+                  model.selectedConversation?.orderedMessages.last?.id == target else { return }
+            model.regenerate()
+        }
+    }
+
     private var lastAnswerID: UUID? {
-        model.messages.last(where: { $0.role == .assistant })?.id
+        guard let last = model.messages.last, last.role == .assistant else { return nil }
+        return last.id
     }
 }
 
@@ -202,6 +226,19 @@ struct ErrorLine: View {
     let message: String
     /// "Try again", only when the error came from writing an answer.
     let retry: (() -> Void)?
+
+    static func retryAction(for model: ChatViewModel, error: String, home: Bool = false) -> (() -> Void)? {
+        guard model.canRetryAfterError, home || model.canRequestReply,
+              let chat = model.selectedID, let tail = model.selectedConversation?.orderedMessages.last?.id else { return nil }
+        let visible = model.messages.last?.id
+        return {
+            guard model.selectedID == chat, model.errorMessage == error,
+                  model.canRetryAfterError, model.canRequestReply,
+                  model.messages.last?.id == visible,
+                  model.selectedConversation?.orderedMessages.last?.id == tail else { return }
+            model.regenerate()
+        }
+    }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: MFSpacing.s) {

@@ -124,7 +124,7 @@ struct ChatDetail: View {
             if home {
                 if let error = model.errorMessage {
                     HStack {
-                        ErrorLine(message: error, retry: model.canRetryAfterError ? { model.regenerate() } : nil)
+                        ErrorLine(message: error, retry: ErrorLine.retryAction(for: model, error: error, home: true))
                         Spacer()
                         Button("Dismiss", systemImage: "xmark") { model.errorMessage = nil }
                             .labelStyle(.iconOnly).buttonStyle(.plain)
