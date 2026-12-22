@@ -5,25 +5,50 @@ import Foundation
 public struct PricingSource: Identifiable, Equatable, Codable, Sendable {
     public enum Kind: String, CaseIterable, Codable, Sendable { case meeting, row }
 
-    public let id: Kind
+    public enum Origin: Codable, Sendable, Equatable {
+        case transcript(segment: UUID, start: Int)
+        case sheet(attachment: UUID, row: Int, key: String)
+    }
+
+    public var id: Kind {
+        switch origin {
+        case .transcript: .meeting
+        case .sheet: .row
+        }
+    }
+
+    public var locator: String {
+        switch origin {
+        case .transcript(_, let start): NoteExport.clock(TimeInterval(start))
+        case .sheet(_, let row, _): "Row \(row)"
+        }
+    }
+
+    public let origin: Origin
     public let revision: String
     public let title: String
     public let date: String
-    public let locator: String
     public let quote: String
     public let cents: Int?
     public let effectiveDate: String?
 
-    public init(id: Kind, revision: String, title: String, date: String, locator: String,
+    public init(origin: Origin, revision: String, title: String, date: String,
                 quote: String, cents: Int?, effectiveDate: String?) {
-        self.id = id
+        self.origin = origin
         self.revision = revision
         self.title = title
         self.date = date
-        self.locator = locator
         self.quote = quote
         self.cents = cents
         self.effectiveDate = effectiveDate
+    }
+
+    // Swift string equality folds canonical Unicode equivalents. A saved
+    // excerpt can only be matched to the exact bytes originally selected.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.origin == rhs.origin && lhs.title.utf8.elementsEqual(rhs.title.utf8) &&
+            lhs.quote.utf8.elementsEqual(rhs.quote.utf8) && lhs.revision == rhs.revision &&
+            lhs.date == rhs.date && lhs.cents == rhs.cents && lhs.effectiveDate == rhs.effectiveDate
     }
 
     public var permission: String { "Bundled excerpt only" }

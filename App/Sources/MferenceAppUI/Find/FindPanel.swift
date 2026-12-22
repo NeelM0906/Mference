@@ -158,8 +158,12 @@ final class GlobalHotKey {
     private(set) var active: PricingFlow?
     private var ordinary: PricingFlow?
 
-    func open(store: PricingDraftStore) {
-        if store.allowsSaving {
+    private let store: PricingDraftStore
+
+    init(store: PricingDraftStore = .standard) { self.store = store }
+
+    func open(isPrivate: Bool) {
+        if !isPrivate {
             if ordinary == nil { ordinary = PricingFlow(store: store) }
             active = ordinary
         } else {
@@ -184,7 +188,7 @@ struct FindPanelView: View {
     @FocusState private var focused: Bool
 
     func openExample() {
-        session.open(store: isPrivate() ? .privateSession : .standard)
+        session.open(isPrivate: isPrivate())
     }
 
     var body: some View {

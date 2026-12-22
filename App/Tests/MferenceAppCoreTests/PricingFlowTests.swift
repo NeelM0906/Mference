@@ -95,8 +95,8 @@ extension PricingFlowTests {
         defer { try? store.forget() }
         let meeting = try #require(PricingExample.sources.first { $0.id == .meeting })
         let row = try #require(PricingExample.sources.first { $0.id == .row })
-        let updated = PricingSource(id: .row, revision: row.revision + "-2", title: row.title,
-                                    date: row.date, locator: row.locator, quote: row.quote,
+        let updated = PricingSource(origin: row.origin, revision: row.revision + "-2", title: row.title,
+                                    date: row.date, quote: row.quote,
                                     cents: row.cents, effectiveDate: nil)
         let draft = PricingDraft(sources: [meeting, row], choice: .row, body: "Review the price.")
         try store.save(draft)
@@ -121,8 +121,8 @@ extension PricingFlowTests {
         let meeting = try #require(PricingExample.sources.first { $0.id == .meeting })
         let row = try #require(PricingExample.sources.first { $0.id == .row })
         func changed(_ cents: Int?, text: String) -> PricingSource {
-            PricingSource(id: .row, revision: "2", title: row.title, date: row.date,
-                          locator: row.locator, quote: text, cents: cents, effectiveDate: nil)
+            PricingSource(origin: row.origin, revision: "2", title: row.title, date: row.date,
+                          quote: text, cents: cents, effectiveDate: nil)
         }
         for input in [[meeting], [meeting, row, row], [meeting, changed(nil, text: "Unknown")],
                       [meeting, changed(100, text: "  ")], [meeting, changed(12_000, text: "$120")]] {
@@ -167,5 +167,47 @@ extension PricingFlowTests {
         flow.cancel()
         flow.save()
         #expect(try store.load() == nil)
+    }
+}
+
+extension PricingFlowTests {
+    @Test func visuallyIdenticalOrReboundSourcesCannotReattachToASavedDraft() throws {
+        let store = PricingDraftStore(url: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? store.forget() }
+        let segment = UUID()
+        func meeting(_ id: UUID, _ title: String, _ quote: String) -> PricingSource {
+            PricingSource(origin: .transcript(segment: id, start: 754), revision: "unchanged",
+                          title: title, date: "2026-12-10", quote: quote, cents: 12_000, effectiveDate: nil)
+        }
+        let original = meeting(segment, "Café", "Café $120")
+        let row = try #require(PricingExample.sources.first { $0.id == .row })
+        try store.save(.init(sources: [original, row], choice: .meeting, body: "Check $120."))
+        for replacement in [meeting(UUID(), "Café", original.quote),
+                            meeting(segment, "Cafe\u{301}", original.quote),
+                            meeting(segment, original.title, "Cafe\u{301} $120")] {
+            let flow = PricingFlow(sources: [replacement, row], store: store)
+            flow.toggle(original)
+            #expect(flow.selected.isEmpty)
+            flow.reopen()
+            #expect(flow.review.isEmpty)
+            #expect(flow.savedSources.first == original)
+            #expect(!flow.canSave)
+        }
+    }
+
+    @Test func identicalFilesWithDifferentAttachmentIDsStaySeparate() throws {
+        let csv = "Plan,USD per seat,Effective date\nBIRCH-2,$99,\nCEDAR-1,$150,"
+        var file = ChatAttachment(filename: "Pricing.csv", kind: .document,
+                                  byteCount: Int64(csv.utf8.count), text: csv)
+        let first = try #require(PricingExample.row(in: file))
+        #expect(first.origin == .sheet(attachment: file.id, row: 3, key: "CEDAR-1"))
+        file.id = UUID()
+        let second = try #require(PricingExample.row(in: file))
+        #expect(first != second)
+        let meeting = try #require(PricingExample.sources.first { $0.id == .meeting })
+        let flow = PricingFlow(sources: [meeting, first], store: .privateSession)
+        flow.toggle(meeting)
+        flow.toggle(second)
+        #expect(!flow.canCompare)
     }
 }

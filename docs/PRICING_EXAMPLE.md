@@ -32,6 +32,13 @@ to Birch. Neither belongs in the Cedar reply.
    In a private chat, the example has no archive access and discards the
    private edit on exit. Escape returns to Find.
 
+The example never submits a Chat request. It does not consult saved Memory
+or tools, including when edited or reopened. Private mode alone would not
+provide this guarantee in an ordinary chat. The bundled transcript carries
+a segment ID and start time. The sheet carries a stable attachment ID,
+logical row and exact key. Changed identities, revisions or excerpt bytes
+leave only a saved copy, with no link to a live source.
+
 The reply has no recipient, send action or account connection. Choosing a
 price only changes the proposed text. To check keyboard and VoiceOver
 behavior, listen for each source name, date, price and selection state,

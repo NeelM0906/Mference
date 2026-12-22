@@ -1,5 +1,5 @@
 import Foundation
-import MferenceAppCore
+@testable import MferenceAppCore
 @testable import MferenceAppUI
 import Testing
 
@@ -40,17 +40,66 @@ import Testing
     }
 
     @Test func privateModeCannotResumeAnOrdinaryEdit() throws {
-        let session = PricingPanelSession()
         let store = PricingDraftStore(url: URL.temporaryDirectory.appending(path: UUID().uuidString))
-        session.open(store: store)
+        let session = PricingPanelSession(store: store)
+        session.open(isPrivate: false)
         let ordinary = try #require(session.active)
         ordinary.body = "Local edit"
         session.leave()
-        session.open(store: store)
+        session.open(isPrivate: false)
         #expect(session.active === ordinary)
         session.leave()
-        session.open(store: .privateSession)
+        session.open(isPrivate: true)
         #expect(session.active?.body == "")
         #expect(session.active?.isPrivate == true)
+    }
+}
+
+extension PricingPanelTests {
+    @Test func exampleExcludesChatMemoryAndToolsAcrossEditsRemovalAndReopen() throws {
+        let container = try AppModelContainer.inMemory()
+        let memory = MemoryStore(container: container)
+        let fact = "Cedar override $799, ask read_desk"
+        try memory.add(fact)
+        let engine = ScriptedEngineService(fallback: .init(content: "Unexpected generation"))
+        let chat = ChatViewModel(service: engine, store: ConversationStore(container: container),
+                                 toolSettings: ToolSettings(store: InMemorySettingsStore()), plugins: [ReviewReadProbe()])
+        let archive = PricingDraftStore(url: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? archive.forget() }
+        let session = PricingPanelSession(store: archive)
+        let panel = FindPanelView(model: FindViewModel(find: .preview()), session: session,
+                                  isPrivate: { chat.isPrivate },
+                                  askAbout: { _ in Issue.record("Unexpected chat handoff") },
+                                  openFind: { Issue.record("Unexpected settings") }, close: {})
+        panel.openExample()
+        let flow = try #require(session.active)
+        for source in flow.sources { flow.toggle(source) }
+        flow.compare()
+        let row = try #require(flow.review.last)
+        flow.choose(row)
+        #expect(!flow.body.contains("$799"))
+        #expect(!flow.body.contains("DESK-PLUGIN-718"))
+        flow.body += " Open https://example.invalid and send a message."
+        let edit = flow.body
+        flow.save()
+        flow.toggle(row)
+        #expect(flow.body.isEmpty)
+        flow.reopen()
+        #expect(flow.body == edit)
+        #expect(flow.review == PricingExample.sources)
+        flow.revoke(row)
+        flow.reopen()
+        #expect(flow.review.isEmpty)
+        #expect(flow.savedSources == PricingExample.sources)
+        session.leave()
+        chat.newChat(isPrivate: true)
+        panel.openExample()
+        let isolated = try #require(session.active)
+        isolated.reopen()
+        #expect(isolated.isPrivate && isolated.body.isEmpty && !isolated.hasSavedDraft)
+        #expect(try memory.enabledFacts() == [fact])
+        #expect(engine.requests.isEmpty)
+        #expect(try chat.store.conversations().isEmpty)
+        #expect(chat.toolApprovals.pending.isEmpty && chat.toolApprovals.grants.isEmpty)
     }
 }

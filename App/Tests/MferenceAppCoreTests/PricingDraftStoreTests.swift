@@ -22,8 +22,9 @@ import Testing
         // This old row differs from today's example. Reopening must not
         // silently replace it with the current revision.
         let meeting = try #require(PricingExample.sources.first { $0.id == .meeting })
-        let oldRow = PricingSource(id: .row, revision: "previous", title: "Pricing",
-                                   date: "2026-12-09", locator: "Row 2", quote: "CEDAR-1,$110,",
+        let oldRow = PricingSource(origin: .sheet(attachment: UUID(), row: 2, key: "CEDAR-1"),
+                                   revision: "previous", title: "Pricing",
+                                   date: "2026-12-09", quote: "CEDAR-1,$110,",
                                    cents: 11_000, effectiveDate: nil)
         let corrected = PricingDraft(sources: [meeting, oldRow], choice: .row,
                                      body: "Hi team,\nCan we confirm $110 per seat and the effective date?\n")

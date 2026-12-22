@@ -12,8 +12,9 @@ import Testing
         #expect(!missing.canCompare)
         #expect(PricingReviewView(model: missing, back: {}).comparisonPrompt.contains("pricing sheet"))
 
-        let partial = PricingSource(id: .row, revision: "v1", title: "Missing amount", date: "2026-12-12",
-                                    locator: "Row 2", quote: "Cedar,,", cents: nil, effectiveDate: nil)
+        let partial = PricingSource(origin: .sheet(attachment: UUID(), row: 2, key: "CEDAR-1"),
+                                   revision: "v1", title: "Missing amount", date: "2026-12-12",
+                                    quote: "Cedar,,", cents: nil, effectiveDate: nil)
         let flow = PricingFlow(sources: [meeting, partial], store: .privateSession)
         flow.toggle(meeting)
         flow.toggle(partial)
