@@ -6,42 +6,54 @@ Tailscale IPv4 address with `--bind tailnet`. It has no application-level
 authentication or TLS; do not expose it through a wildcard interface, proxy,
 or tunnel.
 
-By default it serves one model per process, named by `--model`.
-[Library mode](#library-mode) (`--library`) instead serves every product model
-from one process and swaps the resident model in place.
+Use [library mode](#library-mode) for the three GGUF models that run
+in the Mac app. A single process loads one model at a time and swaps
+models when a client requests a different ID.
 
 ## Start the server
 
-First, install the model with `MferenceRepack`. Then check that no other
-Mference model process is running:
+Install Gemma R4 with the [offline installer](../App/docs/OFFLINE_INSTALLER.md).
+If you built the app from source without that disk image, open
+**Settings › Models** for MiniCPM5 15B on a Mac with at least 16 GB, or Swift-Qwen4
+on a Mac with at least 32 GB. You only need one installed model.
+
+Quit the app before using the server. Follow the
+[preflight checks](../AGENTS.md#test-rules) and check for existing processes.
 
 ```bash
-pgrep -fl 'MferenceServer|MferenceCLI|MferencePackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm'
+pgrep -fl 'MferenceServer|MferenceCLI|MferencePackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm|/Contents/MacOS/Mference($| )|MferenceMac'
 ```
 
-If the command prints a match, do not start the server.
+If the command prints a match, do not start the server. Otherwise build the
+server and inspect the catalog without loading weights.
 
 ```bash
 swift build -c release --product MferenceServer
-.build/release/MferenceServer \
-  --model scratch/qwen36.gturbo \
-  --port 8080 \
-  --max-context 16384
+.build/release/MferenceServer --library --list-models
 ```
 
-The server loads the model before opening the port. Wait for
-`MferenceServer ready`, then keep the process running while clients use
-it.
+Check that the listing contains the expected [model ID](ENGINE.md#models-and-identifiers)
+and file path. Start the server with an 8,192-token limit for prompt and reply.
 
-To reach the server from other devices in the same Tailnet, let it detect and
-bind the machine's Tailscale IPv4 address:
+```bash
+.build/release/MferenceServer --library --port 8080 --max-context 8192
+```
+
+Wait for `MferenceServer ready` and keep the process running. The first
+request loads the selected model. Adding `--model /path/to/model.gguf` to
+`--library` preloads it at startup. For a split model, name its first part.
+Standalone `--model` accepts native `.gturbo` directories from
+`MferenceRepack`.
+
+If you intend to share every listed model with devices in your Tailnet,
+use this command in place of the loopback launch.
 
 ```bash
 .build/release/MferenceServer \
-  --model scratch/qwen36.gturbo \
+  --library \
   --bind tailnet \
   --port 8080 \
-  --max-context 32768 \
+  --max-context 8192 \
   --queue-limit 32
 ```
 
@@ -55,7 +67,9 @@ prints the address it actually bound.
 Tailnet ACL, and every device the ACL admits gets unauthenticated access to the
 full API. The server still has no application-level authentication or TLS.
 
-Check the server from another terminal:
+Check the loopback server from another terminal. The examples use Gemma R4.
+If you installed a different model, use the exact ID from `/v1/models`
+in each client.
 
 ```bash
 curl --silent --show-error http://127.0.0.1:8080/health
@@ -63,7 +77,8 @@ curl --silent --show-error http://127.0.0.1:8080/v1/models
 curl --silent --show-error http://127.0.0.1:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{
-    "model": "qwen3.6-35b-a3b",
+    "model": "gemma4-12b-mference-v2-r4-q4_k_m",
+    "reasoning_effort": "none",
     "messages": [{"role": "user", "content": "Reply with exactly READY."}],
     "temperature": 0,
     "max_completion_tokens": 16
@@ -73,13 +88,17 @@ curl --silent --show-error http://127.0.0.1:8080/v1/chat/completions \
 By default, the server runs one generation and queues up to four requests. Use
 `--queue-limit` to change the queue size. Press Control-C to stop the server.
 
-Model integrity follows `--verify`, on the first load and on every library
-swap. The default `auto` checks the routed-expert files against the install
-receipt's sizes when that receipt validates and hashes them on first touch
-otherwise, logging a `notice: --verify auto: …` line that names the failed
-receipt check; `--verify full-sha256` always hashes, which adds that time to
-the first prefill after each load. See
-[Runtime settings](RUNTIME_CONTROLS.md#runtime-settings) for the trade-off.
+For GGUFs, the server's product catalog checks filenames, part sizes
+and header metadata. The app and installer verify SHA-256 when installing.
+If you supply the files yourself, check each digest against
+[ProductWeights.swift](../Sources/MferenceEngine/ProductWeights.swift)
+before use. Include both Swift-Qwen4 parts and any Gemma projector.
+
+`--verify` applies only to native `.gturbo` installs. The default `auto`
+checks routed-expert file sizes against a valid receipt and falls back to
+hashing on first touch when validation fails. `full-sha256` always hashes
+those files, adding time to the first prefill after each load. See
+[Runtime settings](RUNTIME_CONTROLS.md#runtime-settings) for the trade-offs.
 
 ## Connect a client
 
@@ -93,7 +112,8 @@ from openai import OpenAI
 
 client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="local")
 response = client.chat.completions.create(
-    model="qwen3.6-35b-a3b",
+    model="gemma4-12b-mference-v2-r4-q4_k_m",
+    reasoning_effort="none",
     messages=[{"role": "user", "content": "Say hello in one sentence."}],
 )
 print(response.choices[0].message.content)
@@ -113,8 +133,8 @@ OpenCode:
         "apiKey": "local"
       },
       "models": {
-        "qwen3.6-35b-a3b": {
-          "name": "Qwen 3.6 35B-A3B"
+        "gemma4-12b-mference-v2-r4-q4_k_m": {
+          "name": "Gemma 4 12B · Mference R4"
         }
       }
     }
@@ -122,7 +142,7 @@ OpenCode:
 }
 ```
 
-Select `mference/qwen3.6-35b-a3b` in OpenCode.
+Select `mference/gemma4-12b-mference-v2-r4-q4_k_m` in OpenCode.
 
 ## Prompt reuse
 

@@ -48,14 +48,17 @@ public struct ServerArguments: Equatable, Sendable {
            MferenceServer --library [dir] [options]
            MferenceServer --library [dir] --list-models
 
-      --model <dir>          Model directory. Required unless --library is
-                             given, where it preloads one install instead.
+      --model <path>         A native .gturbo directory in single-model mode.
+                             With --library, optionally preload a catalog
+                             GGUF file or a supported native install.
       --library [dir]        Serve runnable completed installs under <dir>,
                              repeatable. With no value, scans the default
                              roots: the Mference.libraryRoot default (or
                              MFERENCE_LIBRARY_ROOT), ~/llm-models,
                              the package checkout's scratch/, and
                              ~/Library/Application Support/Mference.
+                             GGUFs are found directly in each root and
+                             in ~/llm-models/gguf, even with explicit roots.
                              Starting with nothing installed is fine: the
                              model list is then empty.
                              GET /v1/models lists the product models found
@@ -127,11 +130,12 @@ public struct ServerArguments: Equatable, Sendable {
                              more memory. auto is 2048 for Inkling 2 Mini, and
                              for Qwen 3.6 on hosts with at least 16 GiB; 128
                              elsewhere. Overrides MFERENCE_SERVER_PREFILL_CHUNK.
-      --verify <mode>        Model integrity on load and model swap: auto
-                             (default) checks file sizes against the install
-                             receipt when it validates and hashes otherwise;
+      --verify <mode>        Native .gturbo integrity on load and model swap.
+                             auto (default) checks file sizes against a valid
+                             install receipt and hashes otherwise.
                              full-sha256 re-hashes every routed-expert file on
-                             first touch; trusted-receipt requires the receipt.
+                             first touch. trusted-receipt requires the receipt.
+                             Verify GGUF hashes separately.
       --help                 Show this help.
     """
 

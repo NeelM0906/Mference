@@ -8,6 +8,12 @@ import Mference
         #expect(try ServerArguments.parse(["--library"]).verification == .trustedReceiptWhenValid)
     }
 
+    @Test func libraryHelpDistinguishesNativeReceiptsFromGGUFChecks() {
+        let help = ServerArguments.usage
+        #expect(help.contains("~/llm-models/gguf"))
+        #expect(help.contains("Verify GGUF hashes separately"))
+    }
+
     @Test func fullHashingIsAnExplicitChoice() throws {
         let arguments = try ServerArguments.parse(["--model", "m.gturbo", "--verify", "full-sha256"])
         #expect(arguments.verification == .fullSha256)
