@@ -250,6 +250,9 @@ public actor AppleMailSource: MailSource {
     /// by SQLite.
     private var snapshotDirectory: URL?
     private var versionDirectory: URL?
+    /// The exact file used by the reader. Validation must never search the
+    /// mailbox or open another index snapshot to rediscover the selection.
+    private var lastRead: (occurrence: MailMessageSummary.Occurrence, url: URL)?
     /// Optional parts of the schema, probed when the store is opened.
     struct Features {
         var summaries = false
@@ -651,6 +654,7 @@ public actor AppleMailSource: MailSource {
     }
 
     public func body(of message: MailMessageSummary) async throws -> MailBody {
+        lastRead = nil
         _ = try open()
         guard let url = emlxURL(for: message) else { throw MailSourceError.messageNotFound }
         let handle: FileHandle
@@ -661,6 +665,28 @@ public actor AppleMailSource: MailSource {
         let data = try handle.read(upToCount: MailMessageParser.maximumBytes) ?? Data()
         guard let body = MailMessageParser.parseEMLX(data) else {
             throw MailSourceError.unreadable("The message could not be read.")
+        }
+        lastRead = (message.occurrence, url)
+        return body
+    }
+
+    /// A partial download or a short read cannot confirm a complete message.
+    /// Unlike the inbox preview, a selected source needs a valid byte count.
+    func selectedBody(of message: MailMessageSummary) -> MailBody? {
+        guard let lastRead, lastRead.occurrence == message.occurrence,
+              lastRead.url.lastPathComponent == "\(message.rowID).emlx",
+              (try? lastRead.url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              let handle = try? FileHandle(forReadingFrom: lastRead.url) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: MailMessageParser.maximumBytes),
+              let newline = data.firstIndex(of: 10), newline <= 20,
+              let count = Int(String(decoding: data[..<newline], as: UTF8.self)),
+              count > 0, count <= data.count - newline - 1,
+              let body = MailMessageParser.parseEMLX(data) else { return nil }
+        if let header = body.headers["message-id"], !message.messageID.hasPrefix("mail-row:") {
+            let trim = CharacterSet(charactersIn: "<> ")
+            guard header.trimmingCharacters(in: trim).utf8.elementsEqual(
+                message.messageID.trimmingCharacters(in: trim).utf8) else { return nil }
         }
         return body
     }

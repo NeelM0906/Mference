@@ -13,12 +13,7 @@ public extension SelectedSourceAdapter {
     /// canonical equivalents, and a stored revision can be stale or copied.
     static func matches(_ snapshot: SelectedSource, input: Input, id: UUID) -> Bool {
         guard snapshot.id == id, let current = source(input, id: id) else { return false }
-        return current.id == id && snapshot.kind == current.kind &&
-            snapshot.isPartial == current.isPartial &&
-            snapshot.title.utf8.elementsEqual(current.title.utf8) &&
-            snapshot.locator.utf8.elementsEqual(current.locator.utf8) &&
-            snapshot.revision.utf8.elementsEqual(current.revision.utf8) &&
-            snapshot.text.utf8.elementsEqual(current.text.utf8)
+        return current == snapshot
     }
 }
 
