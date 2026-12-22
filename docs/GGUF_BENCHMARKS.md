@@ -19,11 +19,16 @@ set `MFERENCE_METAL_TOOLS` using the [Metal checks](ENGINE.md#metal-prefill-and-
 swift build -c release --product MferenceServer
 control=/path/to/control
 tools="$MFERENCE_METAL_TOOLS"
+unset MFERENCE_METAL_TOOLS
 python3 -B Scripts/stage_gguf.py --products "$control/.build/release" \
   --verifier "$control/App/Scripts/VerifyMetalLibrary.swift" \
   --metal-tools "$tools" --out scratch/paired/control
 python3 -B Scripts/stage_gguf.py --metal-tools "$tools" --out scratch/paired/candidate
 ```
+
+The comparison rejects all exported `MFERENCE_`, `LLAMA_` and `GGML_`
+settings, including the compiler path. The commands above keep the path
+in a shell variable for staging.
 
 Each staging directory must be new. It holds the server, resource bundles
 and a digest inventory. For a packaged build you may replace
