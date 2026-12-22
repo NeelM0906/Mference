@@ -9,14 +9,19 @@ It never launches the Mac app or drives account actions.
 ## Stage both builds
 
 Start with two trusted source revisions on the same Mac. Record their full
-commit IDs, any changes and the commands used. Build once in each source
-directory. Use the same Swift, SDK, Metal compiler and release flags for
-both sides. Run the following in the candidate checkout with the control
-path set to a previously built checkout. For precompiled comparisons,
+commit IDs, any changes and the commands used. For source archives, verify
+each supplied checksum list and keep both JSON manifests. The runner records
+Git provenance in `invocation.json` only for its own checkout. It rejects
+builds with identical server and Metal resource hashes, even across commits.
+
+Build once in each source directory. Use the same Swift, SDK, Metal
+compiler and release flags for both sides. Run the following in the
+candidate directory with the control path set to a previously built
+source directory. For precompiled comparisons,
 set `MFERENCE_METAL_TOOLS` using the [Metal checks](ENGINE.md#metal-prefill-and-memory-checks).
 
 ```sh
-swift build -c release --product MferenceServer
+swift build -c release --force-resolved-versions --product MferenceServer
 control=/path/to/control
 tools="$MFERENCE_METAL_TOOLS"
 unset MFERENCE_METAL_TOOLS

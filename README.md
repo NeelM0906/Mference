@@ -135,6 +135,19 @@ swift build -j 4 -c release --package-path App --force-resolved-versions --produ
 App/Scripts/bundle.sh --no-build
 ```
 
+Keep the extracted directory intact. The app uses the parent package,
+which includes a [patched Jinja snapshot](Vendor/swift-jinja/README.md).
+SwiftPM may warn that Swift Transformers also requests `swift-jinja`.
+Keep both lockfiles and the local snapshot. If a shell sets
+`SWIFTCI_USE_LOCAL_DEPS`, unset it before building so SwiftPM uses the
+pinned dependencies instead of looking for sibling checkouts.
+
+After building, run the Mac app tests from the extracted directory with
+`Scripts/test.sh -j 4 --package-path App --disable-automatic-resolution`.
+They use fake services and need no model files. Running `Scripts/test.sh`
+alone tests the root package. The optional disk image fixture needs a Git
+checkout because the installer records the source revision.
+
 The checkout contains no weights. The Google link above identifies the
 base model. The [offline installer](App/docs/OFFLINE_INSTALLER.md)
 requires Mference R4 and its matching projector from an existing verified

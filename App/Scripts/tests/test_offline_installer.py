@@ -466,6 +466,13 @@ class InstallerScriptTests(unittest.TestCase):
         self.assertIn("MFERENCE_OFFLINE_8GIB_REFUSAL_OK", result.stdout, result.stdout[-2000:])
         self.assertIn("MFERENCE_OFFLINE_INSTALL_OK", result.stdout, result.stdout[-2000:])
 
+        # A separate disposable install with a missing projector and a saved conversation.
+        repair = subprocess.run(result.args, env=dict(env, MFERENCE_TEST_PARTIAL_REPAIR="1"),
+                                cwd=builder.ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(repair.returncode, 0, repair.stdout[-4000:])
+        self.assertIn("MFERENCE_PARTIAL_REPAIR_OK from build ", repair.stdout, repair.stdout[-2000:])
+        self.assertNotIn("MFERENCE_OFFLINE_INSTALL_OK", repair.stdout)
+
     @unittest.skipUnless(sys.platform == "darwin", "Uses ad hoc signatures")
     def test_an_app_update_must_not_embed_gguf_weights_or_a_second_archive(self):
         self.make_app()

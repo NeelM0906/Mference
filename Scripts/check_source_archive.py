@@ -35,6 +35,7 @@ def validate_archive(archive):
                 "Sources/LlamaCpp/vendoring/LICENSE-llama.cpp", "Sources/LlamaCpp/vendoring/LICENSE-nlohmann-json",
                 "App/Resources/Info.plist", "App/Resources/AppIcon.icns", "App/Resources/Mference.entitlements",
                 "App/Resources/Scenery/Moonrise.png", "App/Resources/Scenery/Morning.png", "App/Resources/Fonts/OFL.txt",
+                "App/Resources/SearXNG/settings.yml",
                 "App/Resources/SearXNG/THIRD_PARTY_NOTICES.md", "App/Resources/SearXNG/SOURCES.md",
                 "App/Scripts/OfflineInstaller/Gemma.txt", "App/Scripts/OfflineInstaller/Package.swift",
                 "App/Scripts/OfflineInstaller/Sources/MferenceInstaller/Installer.swift",
@@ -65,7 +66,8 @@ def validate_archive(archive):
         if not entries[name].mode & 0o111:
             raise ValueError(f"source archive loses executable bit: {name}")
     for prefix in ["Sources/Mference/Metal/", "Sources/MferenceCLI/", "Sources/MferenceServer/",
-                   "Sources/MferenceRepack/", "Vendor/swift-jinja/Sources/Jinja/", "Tests/"]:
+                   "Sources/MferenceRepack/", "Vendor/swift-jinja/Sources/Jinja/",
+                   "Vendor/swift-jinja/Tests/JinjaTests/", "Tests/"]:
         if not any(name.startswith(prefix) and item.isfile() for name, item in entries.items()):
             raise ValueError(f"missing source-release directory: {prefix}")
     for name, item in entries.items():

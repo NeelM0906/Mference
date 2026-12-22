@@ -17,7 +17,7 @@ Scripts/test.sh                                  # full suite, serial
 Scripts/test.sh --filter RMSNormTests            # one suite
 Scripts/test.sh --filter 'RMSNormTests/rmsNorm_bf16w_d256'   # one test
 LANG=en_US.UTF-8 ruby Scripts/check_markdown_links.rb        # root *.md and docs/**
-python3 Scripts/check_source_archive.py          # what `git archive HEAD` would ship
+python3 Scripts/check_source_archive.py          # Git checkout only, checks HEAD
 ./bringup-check.sh --dry-run <family> [gturbo-dir]
 ```
 
@@ -45,12 +45,12 @@ python3 Scripts/check_source_archive.py          # what `git archive HEAD` would
 The Mac app is a separate SwiftPM package in `App/` (see [The Mac app](#the-mac-app-app)):
 
 ```bash
-swift build --package-path App -j 4               # debug, while iterating
-swift build -c release --package-path App -j 4    # the gate build (warnings are errors)
-swift test --package-path App -j 4                # model-free: fake engine, no network
-App/Scripts/searxng/prepare.sh --offline          # SearXNG runtime from the verified cache
-App/Scripts/searxng/prepare.sh --fetch            # by hand only: downloads the pinned runtime
-App/Scripts/bundle.sh                             # build/Mference.app, ad hoc signed
+App/Scripts/searxng/prepare.sh --fetch          # by hand only on first setup, downloads the pinned runtime
+# For a verified cache, use App/Scripts/searxng/prepare.sh --offline instead.
+swift build -j 4 -c release --package-path App --force-resolved-versions --product MferenceMac
+Scripts/test.sh -j 4 --package-path App --disable-automatic-resolution
+MFERENCE_SIGN_IDENTITY=- App/Scripts/bundle.sh --no-build
+# For debug iterations, use swift build --package-path App -j 4.
 ```
 
 ## Architecture
@@ -198,8 +198,9 @@ schema, `AppSection`, `PermissionBroker`); changing one is its own PR.
   never construct a second `EngineService.live()`. Find's small search model
   (`LlamaEmbedder`, EmbeddingGemma 2 text) is the one exception: a separate
   llama.cpp context, freed when Find is idle (App/CONTRACTS.md).
-- `App/Scripts/bundle.sh` assembles `build/Mference.app` (bundle ID
-  `ai.mference.app`, no App Sandbox, ad hoc signed), copies the
+- `App/Scripts/bundle.sh` assembles `App/build/Mference.app`. The development
+  app uses `ai.mference.app.dev` without an update feed or App Sandbox.
+  The command above forces ad hoc signing. The script copies the
   `Mference_Mference` and `Mference_LlamaCpp` resource bundles and the SearXNG
   runtime, and verifies the bundle. `prepare.sh` never downloads unless run
   with `--fetch`; every download is pinned with its SHA-256 in

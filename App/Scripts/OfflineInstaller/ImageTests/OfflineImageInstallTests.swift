@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SwiftData
 import Testing
 @testable import MferenceAppCore
 
@@ -10,6 +11,7 @@ import Testing
         let image, sha256, channel, commit: String
         let dirty: Bool
         let submission: String?
+        let executableSHA256: String?
         let manifest: Manifest
     }
 
@@ -50,6 +52,7 @@ import Testing
     func installAndReinstallInDisposableHomeThenCheckReceiptsAndCatalogAfterEachEjection() async throws {
         let environment = ProcessInfo.processInfo.environment
         let input = try #require(environment[Self.gate])
+        let repair = environment["MFERENCE_TEST_PARTIAL_REPAIR"] == "1"
         let fixture = environment["MFERENCE_TEST_OFFLINE_SYNTHETIC"] == "1"
         let edition: Edition = fixture ? .development : .release
         let current = try Self.checkedImage(input, fixture: fixture)
@@ -84,6 +87,8 @@ import Testing
             }
         }
         for url in [home, system] { try manager.createDirectory(at: url, withIntermediateDirectories: false) }
+        let history = home.appending(path: "Library/Application Support/Mference/Mference.store")
+        var chatID: UUID?
         var previous: LaunchTarget?
         var originalFiles: [LocalModelFile] = []
         for (index, (image, expected)) in [first, current].enumerated() {
@@ -98,7 +103,7 @@ import Testing
             let installer = try Self.plan(mount: mount, edition: edition, home: home, system: system)
             try #require(installer.manifest == expected.manifest)
             try installer.install(progress: { step in
-                if index == 1, case .copying = step {
+                if index == 1, !repair, case .copying = step {
                     throw InstallationError("Reinstallation copied model data instead of verifying the existing files")
                 }
             })
@@ -108,22 +113,66 @@ import Testing
             // Only validation. No NSWorkspace or executable launch takes place.
             let target = try installer.prepareLaunch()
             try #require(target.matches(bundleID: edition.appID, url: installer.app))
+            if !fixture && expected.manifest.build == proof.manifest.build {
+                let expectedSHA = try #require(proof.executableSHA256)
+                let executable = installer.app.appending(path: "Contents/MacOS/Mference")
+                try #require(try Self.digest(executable) == expectedSHA)
+                if repair && index == 1 {
+                    print("MFERENCE_PARTIAL_SHA256 previous=\(first.1.sha256) final=\(proof.sha256) installed=\(expectedSHA)")
+                }
+            }
             let files = try await Self.checkReceipts(installer)
             if let previous {
                 try #require(!previous.matches(bundleID: edition.appID, url: installer.app))
-                try #require(files == originalFiles)
+                if repair {
+                    try #require(files[0] == originalFiles[0])
+                    try #require(files[1].inode != originalFiles[1].inode)
+                    let saved = try #require(chatID)
+                    try await Self.verifyHistory(history, id: saved)
+                } else {
+                    try #require(files == originalFiles)
+                }
             }
             try Self.checkCatalog(installer)
+            if repair && index == 0 {
+                // Only the disposable install changes. Keep the old receipt and hold
+                // the projector outside the library so its inode cannot be reused.
+                chatID = try await Self.seedHistory(history)
+                let vision = installer.models.appending(path: installer.manifest.vision.fileName)
+                try manager.moveItem(at: vision, to: root.appending(path: "held-projector"))
+            }
             previous = target
             originalFiles = files
         }
         let result = "\(proof.channel) \(proof.manifest.version) build \(proof.manifest.build) commit \(proof.commit)"
+        if repair {
+            print("MFERENCE_PARTIAL_REPAIR_OK from build \(first.1.manifest.build) to \(result)")
+            return
+        }
         print("MFERENCE_OFFLINE_8GIB_REFUSAL_OK \(result)")
         if first.1.manifest.build < proof.manifest.build {
             print("MFERENCE_OFFLINE_UPGRADE_OK from build \(first.1.manifest.build) to \(result)")
         } else {
             print("MFERENCE_OFFLINE_INSTALL_OK \(result)")
         }
+    }
+
+    @MainActor private static func seedHistory(_ url: URL) throws -> UUID {
+        let store = ConversationStore(container: try AppModelContainer.make(at: url))
+        let chat = try store.createConversation(model: .swiftQwen4)
+        try store.append(to: chat, role: .user, content: "Saved question")
+        try store.append(to: chat, role: .assistant, content: "Saved reply", model: .swiftQwen4)
+        return chat.id
+    }
+
+    @MainActor private static func verifyHistory(_ url: URL, id: UUID) throws {
+        let store = ConversationStore(container: try AppServices.openStore(at: url))
+        let chat = try #require(try store.conversation(id: id))
+        let rows = chat.orderedMessages
+        try #require(chat.model == .swiftQwen4 && rows.count == 2)
+        try #require(rows[0].role == .user && rows[0].content == "Saved question")
+        try #require(rows[1].role == .assistant && rows[1].content == "Saved reply")
+        try #require(rows[1].model == .swiftQwen4)
     }
 
     private static func plan(mount: URL, edition: Edition, home: URL, system: URL) throws -> Installer {

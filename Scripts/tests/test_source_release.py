@@ -16,6 +16,7 @@ from package_source_release import package
 BUNDLE_FILES = [
     "App/Scripts/check-no-ui-harness.sh", "App/Scripts/searxng/stage_python.py",
     "THIRD_PARTY_NOTICES.md", "Vendor/swift-jinja/LICENSE",
+    "App/Resources/SearXNG/settings.yml", "Vendor/swift-jinja/Tests/JinjaTests/probe.swift",
     "Sources/LlamaCpp/vendoring/LICENSE-llama.cpp", "Sources/LlamaCpp/vendoring/LICENSE-nlohmann-json",
     "App/Resources/Info.plist", "App/Resources/AppIcon.icns", "App/Resources/Mference.entitlements",
     "App/Resources/Scenery/Moonrise.png", "App/Resources/Scenery/Morning.png", "App/Resources/Fonts/OFL.txt",
