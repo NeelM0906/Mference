@@ -20,7 +20,7 @@ public enum EngineUnloadReason: Sendable, Hashable {
     case swap(to: String)
     /// Nothing used it for `idleUnloadAfter`.
     case idle
-    /// `EngineHost.unload()`.
+    /// `EngineHost.unload()` or a backend requesting release after a cold denial.
     case requested
     case shutdown
 }
@@ -230,11 +230,18 @@ public actor EngineHost {
         let task = Task<T, Error> { try await body(model) }
         cancelActive = { task.cancel() }
         defer { cancelActive = nil }
-        return try await withTaskCancellationHandler {
-            try await task.value
+        let result = await withTaskCancellationHandler {
+            await task.result
         } onCancel: {
             task.cancel()
         }
+        // Clients can translate or catch a failed prepare. Ask the backend
+        // after the body finishes and release under the same FIFO gate so
+        // even a queued retry of this ID gets a fresh placement decision.
+        if let deferred = model as? any EngineColdContextModel, await deferred.requiresColdUnload {
+            await unloadResident(reason: .requested)
+        }
+        return try result.get()
     }
 
     /// Prepares and generates one request on `modelID`. `onPrepared` runs

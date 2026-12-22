@@ -16,7 +16,8 @@ import Synchronization
 /// does (images encoded, then decoded as embeddings at M-RoPE positions);
 /// it always decodes plainly, without MTP. A request without images takes
 /// exactly the text-only path.
-actor LlamaModel: EngineModel {
+actor LlamaModel: EngineColdContextModel {
+    private(set) var requiresColdUnload = false
     nonisolated let descriptor: EngineModelDescriptor
     nonisolated let traits: EngineModelTraits
 
@@ -239,6 +240,13 @@ actor LlamaModel: EngineModel {
                 let snap = LiveMemoryBudget.shared.snapshot()
                 fputs("[kv] rolling refused normal=\(LlamaKVCapacity.pressureIsNormal()) free=\(snap.free) external=\(snap.external) wired=\(snap.wired) compressed=\(snap.compressed) pending=\(LiveMemoryBudget.shared.reservedBytes(for: .prefixCache))\n", stderr)
             }
+            // This valid cold prompt needs a larger first window. No
+            // baseline can fit it, so the usual admission error below
+            // will be skipped. Preserve the existing overflow response.
+            if context == nil, !force, prompt >= physicalContext,
+               EngineProductSlot.shipping.contains(growth.product) {
+                requiresColdUnload = true
+            }
         }
         // Keep the old pair on failure. A cold oversized request can fail
         // without allocating a baseline pair that won't fit its prompt.
@@ -303,6 +311,7 @@ actor LlamaModel: EngineModel {
         contextOwner = owner
         drafter = newDraft
         context = target
+        requiresColdUnload = false
         self.precision = precision
         physicalContext = min(tokens, Int(llama_n_ctx(target)))
     }
@@ -321,6 +330,24 @@ actor LlamaModel: EngineModel {
     // MARK: EngineModel
 
     func prepare(_ request: EngineRequest) async throws -> EnginePreparedPrompt {
+        do {
+            return try await preparePrompt(request)
+        } catch let error as LlamaBackendError {
+            // The host may already be reporting the weights as resident.
+            // Never discard an earlier working context on a failed resize
+            // or projector load. Only a committed context clears a denial.
+            if context == nil, let growth, EngineProductSlot.shipping.contains(growth.product) {
+                switch error {
+                case .memoryUnavailable, .contextCreationFailed, .draftContextFailed:
+                    requiresColdUnload = true
+                default: break
+                }
+            }
+            throw error
+        }
+    }
+
+    private func preparePrompt(_ request: EngineRequest) async throws -> EnginePreparedPrompt {
         guard handle.pointer != nil else { throw EngineError.modelUnloaded(descriptor.id) }
         if request.reasoningEffort != nil, !traits.acceptsReasoningEffort {
             throw EngineError.invalidRequest(message: "reasoning_effort is not supported by this model",

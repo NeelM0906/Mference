@@ -54,6 +54,10 @@ RAM, memory pressure and the Metal working set. It keeps the old context
 until the replacement succeeds. The next prompt must then be prefilled
 again. A fixed context never grows.
 
+If the first context cannot be admitted and the model has no usable
+context, the host releases its weights before handing a retry to the
+engine. A failed expansion retains a working context.
+
 On a 32 GiB Mac the Swift-Qwen4 app profile starts at 8,192 positions
 for a short request. It rounds longer first requests up to the next
 multiple of 4,096 and leaves room for embedding pages read on demand.
@@ -182,7 +186,7 @@ With no model test gates set, run these checks from the repository root.
 They require no model download or personal data.
 
 ```sh
-Scripts/test.sh -j 4 --filter 'LlamaCppTests|LlamaSelectionTests|GemmaMemoryTests|LlamaKVCapacityTests'
+Scripts/test.sh -j 4 --filter 'LlamaCppTests|LlamaSelectionTests|GemmaMemoryTests|LlamaKVCapacityTests|EngineColdAdmissionTests'
 python3 -B -m unittest discover -s Scripts/tests -p 'test_simulate_mac_memory.py' -v
 python3 -B Scripts/simulate_mac_memory.py --output scratch/three-model-release/simulation
 ```
@@ -217,8 +221,11 @@ load the packaged binary without compiling kernel sources. The third
 truncates only the temporary copy of the default library and verifies
 that the loader recovers using source. `parity.json` records the two input
 library hashes, tensor API status and digests of the synthetic outputs.
-The test requires identical bytes in all three runs. Only a tensor-capable
-GPU exercises the separate tensor library.
+Add `--previous-library /path/to/beta.1/default.metallib` for a fourth
+test. A previously valid library can load with incompatible kernels.
+The loader checks for the ordered expert reduction and recompiles from
+source when it is missing. The test requires identical bytes in every
+run. Only a tensor-capable GPU exercises the separate tensor library.
 
 ### Memory simulation and live admission
 

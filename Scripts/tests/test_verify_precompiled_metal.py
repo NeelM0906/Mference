@@ -48,6 +48,17 @@ class MetalParityTests(unittest.TestCase):
             with self.subTest(invalid=invalid[:72]), self.assertRaises(ValueError):
                 metal.compare(self.root, self.source, self.binary, invalid)
 
+    def test_previous_binary_requires_compatibility_rejection_and_matching_recovery(self):
+        stale = self.malformed.replace("could not load", "incompatible")
+        result = metal.compare(self.root, self.source, self.binary, self.malformed, stale=stale)
+        self.assertTrue(result["stale_recovered"])
+        for wrong in (self.binary, self.source, self.malformed,
+                      stale.replace("a" * 64, "b" * 64, 1),
+                      stale.replace("ggml_metal_library_compile_all:", "missing"),
+                      stale.replace("= false", "= true")):
+            with self.assertRaises(ValueError):
+                metal.compare(self.root, self.source, self.binary, self.malformed, stale=wrong)
+
     def test_package_must_retain_the_same_fallback_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

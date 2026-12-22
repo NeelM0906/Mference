@@ -1859,7 +1859,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_moe_reduce(ggml_
     char base[256];
     char name[256];
 
-    snprintf(base, 256, "kernel_moe_reduce_f32");
+    snprintf(base, 256, "kernel_moe_reduce_f32_ordered");
     snprintf(name, 256, "%s_n_expert_used=%d", base, n_expert_used);
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);

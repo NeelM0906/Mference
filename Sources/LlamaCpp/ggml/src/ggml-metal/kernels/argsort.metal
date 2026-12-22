@@ -569,7 +569,7 @@ kernel void kernel_topk_moe_f32(
 
 // fused MoE expert weighting + reduction: weighted = sum(experts[e] * weights[e]).
 // The host guarantees all tensors are contiguous F32.
-kernel void kernel_moe_reduce_f32(
+kernel void kernel_moe_reduce_f32_ordered(
         constant   ggml_metal_kargs_moe_reduce & args,
         device const float * experts,
         device const float * weights,

@@ -38,6 +38,13 @@ public protocol EngineModel: Sendable {
     func unload() async
 }
 
+/// An adaptive backend can finish loading its weights before a prompt
+/// establishes the first context. It can request release at the end of
+/// a turn if that admission failed and no usable context remains.
+protocol EngineColdContextModel: EngineModel {
+    var requiresColdUnload: Bool { get async }
+}
+
 /// Loads models of one engine kind.
 public protocol EngineBackend: Sendable {
     var engine: EngineKind { get }

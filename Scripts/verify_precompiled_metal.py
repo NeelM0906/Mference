@@ -65,9 +65,14 @@ def source_digest(root):
     return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
 
 
-def compare(resources, source, compiled, malformed):
+def compare(resources, source, compiled, malformed, *, stale=None):
     loader = f"ggml_metal_library_init: loading '{resources}/default.metallib'"
-    for mode, text in (("Source", source), ("Recovery", malformed)):
+    recoveries = [("Recovery", malformed)]
+    if stale is not None:
+        if loader not in stale or "incompatible default.metallib" not in stale:
+            raise ValueError("Previous library was not rejected as incompatible")
+        recoveries.append(("Previous", stale))
+    for mode, text in [("Source", source), *recoveries]:
         if (f"ggml_metal_library_init: loading '{resources}/kernels/mul_mm.metal'" not in text
                 or not re.search(r"ggml_metal_library_compile_all: loaded \d+ libraries from source", text)):
             raise ValueError(f"{mode} pass did not compile the relocated kernel resources")
@@ -80,7 +85,7 @@ def compare(resources, source, compiled, malformed):
         raise ValueError("Precompiled pass lacks loader evidence or fell back to kernel sources")
     tensor = re.compile(r"ggml_metal_device_init: has tensor\s+= (true|false)")
     flags = set(tensor.findall(source))
-    if len(flags) != 1 or any(flags != set(tensor.findall(text)) for text in (compiled, malformed)):
+    if len(flags) != 1 or any(flags != set(tensor.findall(text)) for _, text in [("Compiled", compiled), *recoveries]):
         raise ValueError("Missing or mismatched tensor API capability")
     if "true" in flags and f"ggml_metal_library_init: loaded '{resources}/ggml-tensor.metallib'" not in compiled:
         raise ValueError("Tensor-capable device did not load the packaged tensor kernels")
@@ -94,12 +99,12 @@ def compare(resources, source, compiled, malformed):
         return result
 
     expected = digests(source)
-    for mode, text in (("Compiled", compiled), ("Recovery", malformed)):
+    for mode, text in [("Compiled", compiled), *recoveries]:
         actual = digests(text)
         different = sorted(key for key in CASES if expected[key] != actual[key])
         if different:
             raise ValueError(f"{mode} Metal output bytes changed for {different}")
-    return {"tensor_api": "true" in flags, "digests": expected}
+    return {"tensor_api": "true" in flags, "digests": expected, "stale_recovered": stale is not None}
 
 
 def fixture_runner():
@@ -118,6 +123,8 @@ def main():
     parser.add_argument("libraries", type=Path, help="Packaged Metal resource directory")
     parser.add_argument("output", type=Path, help="Directory for source, compiled and recovery logs and parity.json")
     parser.add_argument("--bundle", type=Path, default=ROOT / ".build/debug/LlamaCppTests.xctest")
+    parser.add_argument("--previous-library", type=Path,
+                        help="Load a prior incompatible default.metallib in a fourth, isolated recovery pass")
     args = parser.parse_args()
     args.output.mkdir(exist_ok=True, parents=True)
     receipt = args.output / "parity.json"
@@ -153,12 +160,20 @@ def main():
         # Only the temporary copy changes. Both the original binary and the
         # SwiftPM resources remain intact.
         (resources / "default.metallib").write_bytes(b"MTLB" + bytes(28))
-        result = compare(resources, original, compiled, run("malformed"))
+        malformed = run("malformed")
+        stale = None
+        if args.previous_library:
+            shutil.copyfile(args.previous_library, resources / "default.metallib")
+            stale = run("previous")
+        result = compare(resources, original, compiled, malformed, stale=stale)
+        if args.previous_library:
+            result["previous_library"] = hashlib.sha256((resources / "default.metallib").read_bytes()).hexdigest()
         result["libraries"] = hashes
         result["source_manifest"] = sources
         result["verified"] = True
         receipt.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
-        print(f"{len(CASES)} matching result digests across three modes. Tensor API active: {result['tensor_api']}.")
+        modes = 4 if args.previous_library else 3
+        print(f"{len(CASES)} matching result digests across {modes} modes. Tensor API active: {result['tensor_api']}.")
 
 
 if __name__ == "__main__":
