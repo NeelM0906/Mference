@@ -36,9 +36,11 @@ public final class PricingFlow {
     public var isPrivate: Bool { !store.allowsSaving }
     public var canRestore: Bool { sources != originals }
     public var canCompare: Bool {
-        selected.count == 2 && selected.allSatisfy {
-            ($0.cents ?? -1) >= 0 && !$0.quote.isEmpty && !$0.revision.isEmpty &&
-                !$0.date.isEmpty && !$0.locator.isEmpty
+        selected.count == 2 && selected.allSatisfy { source in
+            (source.cents ?? -1) >= 0 &&
+                [source.quote, source.title, source.revision, source.date, source.locator].allSatisfy {
+                    !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
         }
     }
     public var hasEdits: Bool { choice != nil && body != originalBody }
@@ -112,14 +114,17 @@ public final class PricingFlow {
 
     public func reopen() {
         guard !isPrivate else { return }
+        // A previous successful save is no longer evidence if the file has
+        // disappeared, changed or become unreadable. Keep the edit for retry.
+        savedBody = nil
         do {
             guard let draft = try store.load() else {
                 hasSavedDraft = false
-                savedBody = nil
                 message = "The saved draft is unavailable."
                 return
             }
-            guard draft.sources.map(\.id) == [.meeting, .row], !draft.body.isEmpty else {
+            guard draft.sources.map(\.id) == [.meeting, .row],
+                  !draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 message = "The saved draft is incomplete."
                 return
             }
