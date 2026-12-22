@@ -95,7 +95,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.prepareReview(goal: "Review", sources: ["Email", "Transcript"]))
         #expect(chat.isPrivate && !chat.webEnabled && !chat.filesEnabled)
         #expect(chat.permissionMode == .readOnly)
-        #expect(chat.draft.contains("[1] Email") && chat.draft.contains("[2] Transcript"))
+        #expect(chat.draft.contains("[Source 1] Email") && chat.draft.contains("[Source 2] Transcript"))
         #expect(try store.conversations().isEmpty)
     }
 

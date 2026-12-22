@@ -52,7 +52,9 @@
   on, and questions about your week answered from your own calendar.
 - **Notes** with checklists, headings and attachments, kept on your Mac.
   Dictate into any note, record a meeting with speaker labels and get its
-  decisions and action items, or transcribe an audio file.
+  decisions and action items, or transcribe an audio file. Choose **Ask Notes**
+  to select saved passages and review a draft in a private chat. Check the
+  numbered sources against the quoted lines or transcript times.
 - **Mail** reads your Apple Mail mailboxes and drafts replies in your voice.
   Nothing is sent until you press Send.
 
@@ -99,6 +101,10 @@ keeps those messages intact. Existing model files stay on disk.
    in a chat. Ask for the source and check it before relying on a date or
    amount. Web search, Mail, Calendar and speech are optional. Connected
    services may sync data and some features need their own setup.
+4. To return to a long document in Gemma or MiniCPM5, you can enable
+   **Settings › Chat › Reuse the last long chat after restart**. This saves
+   one encrypted checkpoint of up to 8 GiB. Private chats are excluded.
+   Turn the option off to clear the checkpoint.
 
 If a copy is interrupted, run the installer again. A missing or damaged
 Gemma file requires the original installer or a matching verified local

@@ -68,7 +68,7 @@ import Testing
         chat.send()
         await chat.waitUntilIdle()
         let sent = try #require(service.requests.first)
-        #expect(sent.turns.last?.content?.contains("[1] Mail only") == true)
+        #expect(sent.turns.last?.content?.contains("[Source 1] Mail only") == true)
         #expect(!sent.turns.contains { $0.content?.contains("INTERNAL-9") == true })
     }
 }

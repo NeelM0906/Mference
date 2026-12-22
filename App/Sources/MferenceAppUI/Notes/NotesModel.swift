@@ -308,6 +308,17 @@ public final class NotesModel {
 
     public var isSearching: Bool { !NoteSearch.terms(appliedQuery).isEmpty }
 
+    /// Review the latest saved edits, including typing still waiting for autosave.
+    func prepareNoteReview() -> Bool {
+        guard scope != .recentlyDeleted else { return false }
+        editor.saveNow(force: true)
+        guard editor.saveState == .saved else {
+            errorMessage = "Couldn’t save your latest edits. Try again before asking about your notes."
+            return false
+        }
+        return true
+    }
+
     /// Applies the search now (Return in the field; tests).
     public func commitQuery() {
         searchTask?.cancel()

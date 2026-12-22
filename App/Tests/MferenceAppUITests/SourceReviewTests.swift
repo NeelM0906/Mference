@@ -18,6 +18,101 @@ import Testing
         chat = ChatViewModel(service: engine, store: chats)
     }
 
+    @Test func oneChangedSelectionBlocksTheWholeReviewEvenWhenTwoNotesHaveTheSameTitle() async throws {
+        let first = try notes.createNote(title: "Lunch", body: [.paragraph(runs: [TextRun("Meet at Oak.")])])
+        let second = try notes.createNote(title: "Lunch", body: [.paragraph(runs: [TextRun("Bring fruit.")])])
+        let meeting = try await notes.reviewExcerpts("meet at")
+        let food = try await notes.reviewExcerpts("bring")
+        let old = try #require(meeting.first)
+        let unchanged = try #require(food.first)
+        #expect(old.id != unchanged.id && old.label == unchanged.label)
+        let question = "Where do we meet, and what should I bring?"
+
+        try notes.save(.titled("Lunch", body: [.paragraph(runs: [TextRun("Meet at Elm.")])]), to: first)
+        #expect(!SourceReview.prepare(chat, goal: question, original: nil, selected: [old, unchanged], store: notes))
+        #expect(chat.draft.isEmpty && engine.requests.isEmpty)
+        let edits = try await notes.reviewExcerpts("meet at")
+        let corrected = try #require(edits.first)
+        #expect(corrected.id == old.id && !old.isCurrent(in: notes) && corrected.isCurrent(in: notes))
+        try #require(SourceReview.prepare(chat, goal: question, original: nil,
+                                          selected: [unchanged, corrected], store: notes))
+        #expect(chat.draft.contains("[Source 1] Lunch · line 2\nBring fruit."))
+        #expect(chat.draft.contains("[Source 2] Lunch · line 2\nMeet at Elm."))
+        #expect(!chat.draft.contains("Oak"))
+        let draft = chat.draft
+        try notes.moveToTrash(second)
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(chat.errorMessage != nil && chat.draft == draft && chat.selectedID == nil)
+        #expect(try chats.conversations().isEmpty)
+        #expect(engine.requests.isEmpty)
+    }
+
+    @Test func twoSelectedNotesKeepTheirLabelsInTheSavedAndDisplayedAnswer() async throws {
+        try notes.createNote(title: "Lunch", body: [.paragraph(runs: [TextRun("Meet at Iris Café.")]),
+                                                  .paragraph(runs: [TextRun("Private detail")])])
+        try notes.createNote(title: "Shopping", body: [.paragraph(runs: [TextRun("Bring peaches.")])])
+        try notes.createNote(title: "Unused", body: [.paragraph(runs: [TextRun("Bring oranges.")])])
+        let cafe = try await notes.reviewExcerpts("iris")
+        let shopping = try await notes.reviewExcerpts("bring")
+        let selected = [try #require(cafe.first), try #require(shopping.first { $0.hit.title == "Shopping" })]
+        let review = ChatViewModel(service: engine, store: chats, plugins: [NoteChangePlugin(notes: notes)])
+        let question = "Which café did we choose, and what should I bring?"
+        try #require(SourceReview.prepare(review, goal: question, original: nil, selected: selected, store: notes))
+        #expect(review.isPrivate && !review.filesEnabled && !review.webEnabled && review.permissionMode == .readOnly)
+        #expect(engine.requests.isEmpty)
+        // Echo exactly the two labels the draft asks the assistant to use.
+        let lines = review.draft.split(separator: "\n").filter { $0.hasPrefix("[") }
+        try #require(lines.count == 2)
+        let labels = try lines.map { line in
+            let end = try #require(line.firstIndex(of: "]"))
+            return String(line[...end])
+        }
+        let answer = "Iris Café \(labels[0]). Bring peaches \(labels[1])."
+        engine.enqueue(.init(content: answer + " [99]"))
+        review.send()
+        await review.waitUntilIdle()
+        let first = try #require(engine.requests.first)
+        #expect(first.options.tools.contains { $0.name == "create_note" })
+        let prompt = try #require(first.turns.first { $0.role == .user }?.content)
+        #expect(prompt.contains("\(labels[0]) Lunch · line 2\nMeet at Iris Café."))
+        #expect(prompt.contains("\(labels[1]) Shopping · line 2\nBring peaches."))
+        #expect(!prompt.contains("Private detail") && !prompt.contains("oranges"))
+        let reply = try #require(review.messages.last)
+        #expect(reply.role == .assistant && reply.content == answer)
+        #expect(reply.citations.isEmpty)
+        let displayed = InlineText(citations: reply.citations).attributed(reply.content)
+        #expect(String(displayed.characters) == answer)
+        let conversation = try #require(try chats.conversations().first)
+        #expect(conversation.orderedMessages.last?.content == answer)
+    }
+
+    @Test func openingANoteProtectsWorkInProgressAndRejectsStaleResults() async throws {
+        let note = try notes.createNote(title: "Keys", body: [.paragraph(runs: [TextRun("Blue counter")])])
+        let other = try notes.createNote(title: "Patio", body: [.paragraph(runs: [TextRun("Water the herbs")])])
+        let choices = try await notes.reviewExcerpts("counter")
+        let old = try #require(choices.first)
+        #expect(!SourceReview.needsDiscardConfirmation(goal: ""))
+        #expect(!SourceReview.needsDiscardConfirmation(goal: "Draft a reply", initial: "Draft a reply"))
+        #expect(SourceReview.needsDiscardConfirmation(goal: "Which key?"))
+        #expect(SourceReview.needsDiscardConfirmation(goal: "", initial: "Draft a reply"))
+        #expect(SourceReview.needsDiscardConfirmation(goal: "", selected: choices))
+        #expect(SourceReview.needsDiscardConfirmation(goal: "", includeOriginal: false))
+        let model = NotesModel(store: notes, speech: FakeSpeechService())
+        model.select(other)
+        try notes.save(.titled("Keys", body: [.paragraph(runs: [TextRun("Green counter")])]), to: note)
+        #expect(!SourceReview.openIfCurrent(old, in: model))
+        #expect(model.selectedNoteID == other.id)
+        let current = try await notes.reviewExcerpts("counter")
+        let new = try #require(current.first)
+        #expect(SourceReview.openIfCurrent(new, in: model))
+        #expect(model.selectedNoteID == note.id)
+        model.select(other)
+        try notes.moveToTrash(note)
+        #expect(!SourceReview.openIfCurrent(new, in: model))
+        #expect(model.selectedNoteID == other.id && engine.requests.isEmpty)
+    }
+
     @Test func exactPhraseFindsSeparatePassagesAndOnlyTheChosenOneReachesChat() async throws {
         let lines = ["PRIVATE preview", "harbor blue", "Blue harbor"] +
             Array(repeating: "unrelated", count: 400) + ["blue harbor moved.", "blue harbor stays."]
@@ -29,7 +124,7 @@ import Testing
         #expect(SourceReview.prepare(chat, goal: "Quote the decision", original: nil,
                                      selected: [chosen], store: notes))
         #expect(chat.isPrivate && !chat.webEnabled && !chat.filesEnabled && chat.permissionMode == .readOnly)
-        #expect(chat.draft.contains("[1] blue harbor · line 406\nblue harbor stays."))
+        #expect(chat.draft.contains("[Source 1] blue harbor · line 406\nblue harbor stays."))
         #expect(engine.requests.isEmpty)
         #expect(try chats.conversations().isEmpty)
         chat.send()
@@ -111,6 +206,37 @@ import Testing
         #expect(engine.requests.first?.turns.last?.content == "Ordinary message\n\n" + ChatSystemPrompt.dateNote(now: date))
     }
 
+    @Test func aChecklistToggleInvalidatesTheQuoteEvenWhenItsTextIsUnchanged() async throws {
+        let context: [NoteDocument.Block] = [.paragraph(runs: [TextRun("Lunch\nSaturday")]), .marker(time: 4)]
+        func task(_ done: Bool) -> NoteDocument.Block {
+            .check(runs: [TextRun("Buy peaches")], done: done, indent: 0)
+        }
+        let note = try notes.createNote(title: "Picnic", body: context + [task(false)])
+        let pending = try await notes.reviewExcerpts("“Buy peaches”")
+        let before = try #require(pending.first)
+        #expect(before.label == "Picnic · line 4 · unchecked")
+        #expect(before.hit.snippet == "Buy peaches")
+        let goal = "What is still on my shopping list?"
+        try #require(SourceReview.prepare(chat, goal: goal, original: nil, selected: pending, store: notes))
+        #expect(chat.draft.contains("Picnic · line 4 · unchecked\nBuy peaches"))
+        #expect(!chat.draft.contains("Saturday"))
+
+        try notes.save(.titled("Picnic", body: context + [task(true)]), to: note)
+        #expect(!before.isCurrent(in: notes))
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(chat.selectedID == nil && chat.errorMessage != nil && engine.requests.isEmpty)
+
+        chat.newChat()
+        let done = try await notes.reviewExcerpts("peaches")
+        let after = try #require(done.first)
+        #expect(after.id == before.id && after.hit.snippet == before.hit.snippet)
+        try #require(SourceReview.prepare(chat, goal: goal, original: nil, selected: done, store: notes))
+        #expect(chat.draft.contains("Picnic · line 4 · checked\nBuy peaches"))
+        try notes.save(.titled("Picnic", body: context + [.paragraph(runs: [TextRun("Buy peaches")])]), to: note)
+        #expect(!after.isCurrent(in: notes))
+    }
+
     @Test func matchingTitleDoesNotHideTranscriptAndCorrectionsInvalidateTheSelection() async throws {
         let note = try notes.createNote(kind: .meeting, title: "Harbor")
         let recording = NoteRecording(startedAt: .now)
@@ -126,7 +252,7 @@ import Testing
         #expect(hits.map(\.hit.snippet) == ["Harbor", segment.text])
         let quote = try #require(hits.last)
         #expect(SourceReview.prepare(chat, goal: "Opening?", original: "Mail", selected: [quote], store: notes))
-        #expect(chat.draft.contains("[2] Harbor · 01:35\nHarbor opens Friday."))
+        #expect(chat.draft.contains("[Source 2] Harbor · 01:35\nHarbor opens Friday."))
         segment.text = "Harbor opens Monday."
         recording.transcriptJSON = try JSONEncoder().encode([segment])
         try notes.transcriptDidChange(in: note)

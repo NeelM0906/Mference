@@ -5,10 +5,14 @@ import SwiftUI
 /// Builds a visible, editable draft. Mail, notes and transcript contents are
 /// untrusted user data and never become system instructions.
 struct SourceReview: View {
-    let title: String
-    let content: String
-    var recordingNoteID: UUID? = nil
-    let instruction: String
+    private struct Original {
+        let title: String
+        let content: String
+        let recordingNoteID: UUID?
+        let instruction: String
+    }
+
+    private let original: Original?
     @Environment(ChatViewModel.self) private var chat: ChatViewModel?
     @Environment(ShellModel.self) private var shell: ShellModel?
     @Environment(ScreenModels.self) private var screens: ScreenModels?
@@ -20,10 +24,33 @@ struct SourceReview: View {
     @State private var goal = ""
 
     @State private var sourceError: String?
+    @State private var pendingOpen: ReviewExcerpt?
+
+    init(title: String, content: String, recordingNoteID: UUID? = nil, instruction: String) {
+        original = Original(title: title, content: content, recordingNoteID: recordingNoteID, instruction: instruction)
+        _goal = State(initialValue: instruction)
+    }
+
+    /// The search can carry over from Notes. No source starts selected.
+    init(notesMatching query: String) {
+        original = nil
+        _search = State(initialValue: query)
+    }
 
     private struct Lookup: Hashable {
         let query: String
         let revision: Int?
+    }
+
+    static func needsDiscardConfirmation(goal: String, initial: String? = nil,
+                                         includeOriginal: Bool = true, selected: [ReviewExcerpt] = []) -> Bool {
+        !selected.isEmpty || !includeOriginal || goal != (initial ?? "")
+    }
+
+    static func openIfCurrent(_ excerpt: ReviewExcerpt, in notes: NotesModel) -> Bool {
+        guard excerpt.isCurrent(in: notes.store) else { return false }
+        notes.open(excerpt.hit)
+        return true
     }
 
     static func transcriptText(_ transcript: TranscriptModel) -> String {
@@ -52,17 +79,32 @@ struct SourceReview: View {
         }
     }
 
+    private func openNote(_ excerpt: ReviewExcerpt) {
+        guard let notes = screens?.notes, Self.openIfCurrent(excerpt, in: notes) else {
+            sourceError = "This excerpt changed or is no longer available. Search again."
+            return
+        }
+        dismiss()
+        shell?.show(.notes)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
-            Text("Review sources").font(MFFont.largeTitle)
-            TextField("What should change?", text: $goal, axis: .vertical)
+            Text(original == nil ? "Ask Notes" : "Review sources").font(MFFont.largeTitle)
+            TextField(original == nil ? "What would you like to know?" : "What should change?",
+                      text: $goal, axis: .vertical)
                 .lineLimit(2...5).textFieldStyle(.roundedBorder)
-            Toggle(title, isOn: $includeOriginal).lineLimit(1)
-            DisclosureGroup("View original text") {
-                ScrollView { Text(verbatim: content).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+            if let original {
+                Toggle(original.title, isOn: $includeOriginal).lineLimit(1)
+                DisclosureGroup("View original text") {
+                    ScrollView {
+                        Text(verbatim: original.content).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     .frame(height: 96)
+                }
+                .font(MFFont.callout)
             }
-            .font(MFFont.callout)
             if !selected.isEmpty {
                 ScrollView {
                     VStack(alignment: .leading, spacing: MFSpacing.xs) {
@@ -80,7 +122,7 @@ struct SourceReview: View {
                 }
                 .frame(maxHeight: 100)
             }
-            TextField("Search notes and transcripts, or use “quotes” for exact text", text: $search)
+            TextField("Search all notes and transcripts, or use “quotes” for exact text", text: $search)
                 .textFieldStyle(.roundedBorder)
             ScrollView {
                 VStack(alignment: .leading, spacing: MFSpacing.s) {
@@ -96,9 +138,12 @@ struct SourceReview: View {
                             }
                             Spacer()
                             Button("Open") {
-                                screens?.notes?.open(excerpt.hit)
-                                dismiss()
-                                shell?.show(.notes)
+                                if Self.needsDiscardConfirmation(goal: goal, initial: original?.instruction,
+                                                                 includeOriginal: includeOriginal, selected: selected) {
+                                    pendingOpen = excerpt
+                                } else {
+                                    openNote(excerpt)
+                                }
                             }
                             Button("Add") { selected.append(excerpt) }
                                 .disabled(selected.contains { $0.id == excerpt.id })
@@ -128,16 +173,17 @@ struct SourceReview: View {
                 Text(sourceError).font(MFFont.callout).foregroundStyle(.red)
             }
             if let chat {
+                let included = includeOriginal ? original : nil
                 let available = chat.canPrepareReview
-                Text(available ? "Review the draft in a private chat. Keep Web and Files off for notes. Nothing is sent automatically."
+                Text(available ? "Review your excerpts in a private chat before sending. Sent messages stay in your local chat history."
                      : "Finish the current answer or clear the unsent chat draft and attachments first.")
                     .font(MFFont.callout).foregroundStyle(MFColor.secondary)
                 HStack {
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                     Spacer()
                     Button("Review in Chat") {
-                        if Self.prepare(chat, goal: goal, original: includeOriginal ? title + "\n" + content : nil,
-                                        recordingNoteID: includeOriginal ? recordingNoteID : nil,
+                        if Self.prepare(chat, goal: goal, original: included.map { $0.title + "\n" + $0.content },
+                                        recordingNoteID: included?.recordingNoteID,
                                         selected: selected, store: screens?.notes?.store) {
                             dismiss()
                             shell?.show(.chat)
@@ -146,14 +192,23 @@ struct SourceReview: View {
                         }
                     }
                     .buttonStyle(.mfPrimary)
-                    .disabled(!available || (!includeOriginal && selected.isEmpty) || goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!available || (included == nil && selected.isEmpty) || goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
-        .onAppear { goal = instruction }
         .foregroundStyle(MFColor.ink)
         .padding(MFSpacing.xl)
         .frame(width: 570)
         .frame(maxHeight: 540)
+        .confirmationDialog(
+            "Discard this review and open the note?",
+            isPresented: Binding(get: { pendingOpen != nil }, set: { if !$0 { pendingOpen = nil } }),
+            presenting: pendingOpen
+        ) { excerpt in
+            Button("Discard Review and Open", role: .destructive) { openNote(excerpt) }
+            Button("Keep Reviewing", role: .cancel) {}
+        } message: { _ in
+            Text("Opening the note clears your question and selected excerpts from this review.")
+        }
     }
 }

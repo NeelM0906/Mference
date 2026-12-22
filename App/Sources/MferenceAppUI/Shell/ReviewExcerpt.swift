@@ -6,6 +6,7 @@ import MferenceAppCore
 struct ReviewExcerpt: Identifiable {
     let hit: NoteSearchHit
     let line: Int?
+    let isChecked: Bool?
 
     var id: String { line.map { "\(hit.noteID)-line-\($0)" } ?? hit.id }
 
@@ -15,7 +16,11 @@ struct ReviewExcerpt: Identifiable {
     }
 
     var label: String {
-        if let line { return "\(hit.title) · line \(line)" }
+        if let line {
+            let location = "\(hit.title) · line \(line)"
+            guard let isChecked else { return location }
+            return location + (isChecked ? " · checked" : " · unchecked")
+        }
         if case .transcript(_, let time) = hit.match {
             return hit.title + " · " + VoiceFormat.clock(time)
         }
@@ -28,13 +33,27 @@ struct ReviewExcerpt: Identifiable {
               !store.isBeingDeleted(note), note.kind == hit.kind,
               Self.title(of: note).utf8.elementsEqual(hit.title.utf8) else { return false }
         if let line {
-            let lines = store.document(of: note).plainText.split(omittingEmptySubsequences: false,
-                                                               whereSeparator: \.isNewline)
-            return lines.indices.contains(line - 1) && lines[line - 1].utf8.elementsEqual(hit.snippet.utf8)
+            let lines = store.document(of: note).reviewLines
+            guard let current = lines.enumerated().first(where: { $0.offset + 1 == line })?.element else { return false }
+            return current.isChecked == isChecked && current.text.utf8.elementsEqual(hit.snippet.utf8)
         }
         guard case .transcript(let id, let time) = hit.match else { return false }
         return NoteSearch.transcript(note.recording?.transcriptJSON).contains {
             $0.isFinal && $0.id == id && $0.start == time && $0.text.utf8.elementsEqual(hit.snippet.utf8)
+        }
+    }
+}
+
+private extension NoteDocument {
+    /// Keep the text-only line numbers from plainText. A checkbox adds
+    /// evidence to the label without altering a literal quote or its search.
+    var reviewLines: some Sequence<(text: Substring, isChecked: Bool?)> {
+        blocks.lazy.flatMap { block -> [(text: Substring, isChecked: Bool?)] in
+            let text = block.text
+            guard block.isText || !text.isEmpty else { return [] }
+            let checked: Bool? = if case .check(_, let done, _) = block { done } else { nil }
+            return text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                .map { (text: $0, isChecked: checked) }
         }
     }
 }
@@ -65,14 +84,12 @@ extension NoteStore {
         for note in try notes(in: .all, matching: phrase) {
             try await checkSearch()
             let title = ReviewExcerpt.title(of: note)
-            let lines = document(of: note).plainText.split(omittingEmptySubsequences: false,
-                                                           whereSeparator: \.isNewline)
-            for (index, line) in lines.enumerated() {
+            for (index, line) in document(of: note).reviewLines.enumerated() {
                 if index > 0, index.isMultiple(of: 128) { try await checkSearch() }
-                let text = String(line)
+                let text = String(line.text)
                 guard matches(text) else { continue }
                 let hit = NoteSearchHit(noteID: note.id, title: title, kind: note.kind, match: .body, snippet: text)
-                hits.append(ReviewExcerpt(hit: hit, line: index + 1))
+                hits.append(ReviewExcerpt(hit: hit, line: index + 1, isChecked: line.isChecked))
                 if hits.count == limit { return hits }
             }
             for (index, segment) in NoteSearch.transcript(note.recording?.transcriptJSON).enumerated() {
@@ -81,7 +98,7 @@ extension NoteStore {
                 let hit = NoteSearchHit(noteID: note.id, title: title, kind: note.kind,
                                         match: .transcript(segmentID: segment.id, time: segment.start),
                                         snippet: segment.text)
-                hits.append(ReviewExcerpt(hit: hit, line: nil))
+                hits.append(ReviewExcerpt(hit: hit, line: nil, isChecked: nil))
                 if hits.count == limit { return hits }
             }
         }
