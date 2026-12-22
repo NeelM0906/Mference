@@ -189,7 +189,7 @@ def scenario(model, ram_gib, pressure="normal", ssd_gb_s=2, prompt=3584, output=
     first = 65536
     if model == "gemmaR4":
         followup = math.ceil((prompt + output + 1024) / 4096) * 4096
-        first = min(65536, max(8192, followup))
+        first = min(65536, max(12288 if ram_gib >= 32 else 8192, followup))
     elif model == "swiftQwen4" and ram_gib == 32:
         first = max(8192, positions)
     capacity = max(0, budget - kv - graph)
@@ -406,13 +406,13 @@ def summary(rows, routes, streaming):
         "",
         "## First text turn with 3,584 prompt and 512 reply tokens",
         "",
-        "| Model | Minimum 4K resident GiB | First choice | First choice GiB | Normal-pressure tiers within plan |",
+        "| Model | Minimum 4K resident GiB | First choice on 32 GiB | First choice GiB on 32 GiB | Normal-pressure tiers within plan |",
         "| --- | ---: | ---: | ---: | --- |",
     ]
     for model, (name, _, _) in MODELS.items():
         row = scenario(model, 32)
-        tiers = [str(gib) for gib in RAM if scenario(model, gib)["plan"] == "within-budget"
-                 and row["first_choice_bytes"] <= scenario(model, gib)["budget_bytes"]]
+        tiers = [str(gib) for gib in RAM if (tier := scenario(model, gib))["plan"] == "within-budget"
+                 and tier["first_choice_bytes"] <= tier["budget_bytes"]]
         lines.append(f"| {name} | {row['resident_bytes'] / GIB:.2f} | {row['first_choice_context']:,} "
                      f"| {row['first_choice_bytes'] / GIB:.2f} | {', '.join(tiers)} GiB |")
     lines += [
@@ -420,7 +420,7 @@ def summary(rows, routes, streaming):
         "The planning budget leaves the larger of 4 GiB or one quarter of RAM free. Warning or critical "
         "pressure blocks a new allocation. Graph and scratch allowances are 1.5 GiB for Gemma and "
         "MiniCPM5 and 2.5 GiB for Swift. The engine also checks available RAM and Metal capacity. "
-        "A resize may need both contexts. The Swift table is separate.",
+        "Gemma requests 8,192 positions below 32 GiB. A resize may need both contexts. The Swift table is separate.",
         "",
         "## What an 8 GiB experiment would need",
         "",

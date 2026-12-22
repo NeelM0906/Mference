@@ -63,12 +63,13 @@ for a short request. It rounds longer first requests up to the next
 multiple of 4,096 and leaves room for embedding pages read on demand.
 The 65,536-token ceiling and subsequent growth checks still apply.
 
-Gemma 4 R4 keeps keys and values in FP16. The first text request usually
-starts with 8,192 positions. For longer requests the engine adds 1,024
-positions to the prompt and planned reply, then rounds up in blocks of
-4,096 within the cap. This can keep the next turn in the same context
-for at most 64 MiB of extra KV. Under tighter memory limits it can
-start smaller if the request fits. [Image requests](#images) use a
+Gemma 4 R4 keeps keys and values in FP16. A short first text request
+in the app asks for 12,288 positions on Macs with at least 32 GiB and
+8,192 on smaller Macs. The extra 64 MiB of KV can fit an attachment
+after a short first turn without allocating a second context. For longer
+requests the engine adds 1,024 positions to the prompt and planned reply,
+then rounds up in blocks of 4,096 within the cap. Under tighter memory
+limits it can start smaller if the request fits. [Image requests](#images) use a
 separate growth limit.
 
 The eight global layers retain the whole context. The forty local layers
@@ -245,7 +246,8 @@ the image encoder and Swift's on-demand table pages.
 
 | Model | Minimum at 4K | First window requested | First window estimate |
 | --- | ---: | ---: | ---: |
-| Gemma 4 R4 | 8.91 GiB | 8,192 | 8.97 GiB |
+| Gemma 4 R4 on 16 and 24 GiB Macs | 8.91 GiB | 8,192 | 8.97 GiB |
+| Gemma 4 R4 on a 32 GiB Mac | 8.91 GiB | 12,288 | 9.03 GiB |
 | MiniCPM5 15B | 10.66 GiB | 65,536 | 11.53 GiB |
 | Swift-Qwen4 on a 32 GiB Mac | 15.62 GiB | 8,192 | 15.68 GiB |
 

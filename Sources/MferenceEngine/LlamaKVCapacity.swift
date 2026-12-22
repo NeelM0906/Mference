@@ -236,17 +236,19 @@ struct LlamaKVCapacity: Sendable {
         return sizeBytes <= available
     }
 
-    /// A resize discards the live prefix. Include a short follow-up when
-    /// rounding the first text request to 4K blocks. At most one extra block
-    /// (64 MiB of global FP16 KV) is optional. Media is tokenized later.
+    /// Resizing discards the prefix and temporarily needs two contexts.
+    /// Leave room for a file after a short turn on larger Macs. The
+    /// reservation may still choose a smaller window. Media is sized later.
     func reserveGemmaStart(prompt: Int, completion: Int, budget: LiveMemoryBudget = .shared,
                            normalPressure: () -> Bool = LlamaKVCapacity.pressureIsNormal)
         -> (positions: Int, reservation: LiveMemoryBudget.Reservation)? {
-        let limit = ceiling(physical: budget.snapshot().physical)
+        let physical = budget.snapshot().physical
+        let limit = ceiling(physical: physical)
         guard product == .gemma4_12b, prompt >= 0, prompt < limit else { return nil }
+        let first = permitsMappedReplacement && physical >= 32 << 30 ? 12_288 : 8_192
         let minimum = prompt == 0 ? min(8_192, limit) : prompt + min(max(completion, 1), limit - prompt)
         let target = prompt == 0 ? min(limit, EngineModelDescriptor.defaultGGUFContext)
-            : initialSize(minimum: max(8_192, minimum + 1_024), preferred: limit)
+            : initialSize(minimum: max(first, minimum + 1_024), preferred: limit)
         return reserve(target, minimum: minimum, cold: true, budget: budget, normalPressure: normalPressure,
                        declined: { fputs("[kv] declined gemma-start \($0)\n", stderr) })
     }
@@ -362,10 +364,17 @@ struct LlamaKVCapacity: Sendable {
                 + Self.gemmaLocalBytes(native, precision: .f16) + scratch
             // R4 needs 1,632 MiB at 8K, above the generic mapped allowance.
             // Keep this provision inside its compact 32K (2,016 MiB) budget.
-            if size >= 8_192, preferred == size + 4_096,
-               let hold = budget.reserveInitialContext(stateBytes(preferred) + scratch, baseline: baseline,
-                                                       mappedGGUF: true, mappedLimit: baseline) {
-                return (preferred, hold)
+            // A tiny first turn can otherwise fall straight to 4K even
+            // though either 12K or 8K fits the same cold allocation checks.
+            let fileRoom = permitsMappedReplacement && report.snapshot.physical >= 32 << 30
+                && preferred == 12_288 && size < preferred
+            if fileRoom || (size >= 8_192 && preferred == size + 4_096) {
+                for choice in stride(from: preferred, to: size, by: -4_096) {
+                    if let hold = budget.reserveInitialContext(stateBytes(choice) + scratch, baseline: baseline,
+                                                               mappedGGUF: true, mappedLimit: baseline) {
+                        return (choice, hold)
+                    }
+                }
             }
             if let hold = budget.reserveInitialContext(stateBytes(size) + scratch, baseline: baseline,
                                                        mappedGGUF: true, mappedLimit: baseline) {

@@ -124,8 +124,8 @@ struct GemmaMemoryTests {
             let host = budget(gib: gib, availableMiB: 9_216)
             let small = try #require(layout.reserveGemmaStart(prompt: 800, completion: 4_096,
                                                               budget: host, normalPressure: { true }))
-            #expect(small.positions == 8_192)
-            #expect(small.reservation.bytes == 1_632 << 20)
+            #expect(small.positions == (gib >= 32 ? 12_288 : 8_192))
+            #expect(small.reservation.bytes == (gib >= 32 ? 1_696 : 1_632) << 20)
             small.reservation.release()
             let large = try #require(layout.reserveGemmaStart(prompt: 17_000, completion: 4_096,
                                                               budget: host, normalPressure: { true }))
@@ -173,8 +173,8 @@ struct GemmaMemoryTests {
         fixed.reservation.release()
         let start = try #require(adaptive.reserveGemmaStart(prompt: 25, completion: 4_096, budget: ordinary,
                                                            normalPressure: { true }))
-        #expect(start.positions == 8_192)
-        #expect(start.reservation.bytes == 1_632 << 20)
+        #expect(start.positions == 12_288)
+        #expect(start.reservation.bytes == 1_696 << 20)
         start.reservation.release()
         let followup = try #require(adaptive.reserveGemmaStart(prompt: 3_489, completion: 4_096, budget: ordinary,
                                                               normalPressure: { true }))
@@ -188,6 +188,39 @@ struct GemmaMemoryTests {
         }
         ordinary.deliverPressure(.warning)
         #expect(layout.reserve(8_192, cold: true, budget: ordinary, normalPressure: { true }) == nil)
+    }
+
+    @Test func tinyFirstTurnDoesNotBlockTheNextAttachmentUnderMappedMemory() throws {
+        let options = LlamaKVCapacity.resolved(gemma(), options: .standardApp, physical: 32 << 30)
+        let layout = try #require(LlamaKVCapacity.automatic(gemma(), options: options))
+        // A 25-token warm-up followed by 4,821 tokens including the CSV
+        // and tools plus a 4,096-token reply. Reproduce the live refusal.
+        let host = liveGemmaHost(external: 4_998_709_248, wired: 12_525_371_392,
+                                 compressed: 6_530_564_096, allocated: 8_312_864_768)
+        #expect(layout.reserve(16_384, minimum: 8_917, replacing: 4_096, budget: host,
+                               normalPressure: { true }) == nil)
+        let start = try #require(layout.reserveGemmaStart(prompt: 25, completion: 6,
+                                                         budget: host, normalPressure: { true }))
+        #expect(start.positions == 12_288)
+        #expect(start.reservation.bytes == 1_696 << 20)
+        #expect(layout.growth(prompt: 4_821, completion: 4_096, current: start.positions,
+                              ceiling: 65_536) == nil)
+        start.reservation.release()
+        #expect(host.reservedBytes(for: .prefixCache) == 0)
+        // Tight Metal headroom must admit the smaller windows without
+        // dropping the prompt, lowering precision or bypassing the governor.
+        for (space, target) in [(1_695, 8_192), (1_631, 4_096)] {
+            let limited = liveGemmaHost(metal: 8_321_384_448 + UInt64(space + 512) * 1_048_576)
+            let fallback = try #require(layout.reserveGemmaStart(prompt: 25, completion: 6,
+                                                                 budget: limited, normalPressure: { true }))
+            #expect(fallback.positions == target)
+            fallback.reservation.release()
+        }
+        let tight = liveGemmaHost(metal: 8_321_384_448 + (2_143 << 20))
+        #expect(layout.reserveGemmaStart(prompt: 25, completion: 4_096,
+                                         budget: tight, normalPressure: { true }) == nil)
+        #expect(layout.reserveGemmaStart(prompt: 25, completion: 6,
+                                         budget: host, normalPressure: { false }) == nil)
     }
 
     @Test func gemmaHeadroomAvoidsReplayingADocumentForASmallFollowup() throws {
@@ -204,7 +237,7 @@ struct GemmaMemoryTests {
         // have needed a new context even with every prefix token still valid.
         #expect(layout.growth(prompt: 4_097, completion: 4_096, current: 8_192, ceiling: 65_536) == 16_384)
         #expect(layout.growth(prompt: 4_097, completion: 4_096, current: start.positions, ceiling: 65_536) == nil)
-        for (prompt, target) in [(3_072, 8_192), (3_073, 12_288), (4_096, 12_288), (4_097, 12_288),
+        for (prompt, target) in [(3_072, 12_288), (3_073, 12_288), (4_096, 12_288), (4_097, 12_288),
                                  (7_168, 12_288), (7_169, 16_384), (61_440, 65_536), (65_535, 65_536)] {
             let held = try #require(layout.reserveGemmaStart(prompt: prompt, completion: 4_096,
                                                              budget: host, normalPressure: { true }))

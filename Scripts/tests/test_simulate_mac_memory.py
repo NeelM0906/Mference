@@ -30,12 +30,13 @@ class MemorySimulationTests(unittest.TestCase):
     def test_gemma_first_choice_can_keep_a_followup_without_a_resize(self):
         for prompt, first in [(3072, 8192), (3073, 12288), (3489, 12288),
                               (7168, 12288), (7169, 16384), (61440, 65536)]:
-            row = sim.scenario("gemmaR4", 32, prompt=prompt, output=4096)
-            self.assertEqual(row["first_choice_context"], first)
+            for ram in sim.RAM:
+                row = sim.scenario("gemmaR4", ram, prompt=prompt, output=4096)
+                self.assertEqual(row["first_choice_context"], max(12288, first) if ram >= 32 else first)
         self.assertEqual(sim.kv_bytes("gemmaR4", 12288) - sim.kv_bytes("gemmaR4", 8192), 64 * sim.MIB)
 
     def test_smallest_window_is_distinct_from_the_apps_first_choice(self):
-        for model, first in [("gemmaR4", 8192), ("miniCPM15", 65536), ("swiftQwen4", 8192)]:
+        for model, first in [("gemmaR4", 12288), ("miniCPM15", 65536), ("swiftQwen4", 8192)]:
             row = sim.scenario(model, 32, prompt=512, output=128)
             self.assertEqual(row["context"], 4096)
             self.assertEqual(row["first_choice_context"], first)
