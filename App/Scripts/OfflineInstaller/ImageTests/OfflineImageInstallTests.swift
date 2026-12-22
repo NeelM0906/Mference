@@ -118,6 +118,7 @@ import Testing
             originalFiles = files
         }
         let result = "\(proof.channel) \(proof.manifest.version) build \(proof.manifest.build) commit \(proof.commit)"
+        print("MFERENCE_OFFLINE_8GIB_REFUSAL_OK \(result)")
         if first.1.manifest.build < proof.manifest.build {
             print("MFERENCE_OFFLINE_UPGRADE_OK from build \(first.1.manifest.build) to \(result)")
         } else {
@@ -132,6 +133,22 @@ import Testing
         var requirement = "identifier \"\(edition.installerID)\""
         if edition == .release { requirement += " and " + Edition.developerID }
         try Self.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "-R=" + requirement, helper.path])
+
+        // Exercise the signed helper's own manifest on both the clean and existing destinations.
+        func inventory() throws -> [[String]] {
+            try [home, system].map { try FileManager.default.subpathsOfDirectory(atPath: $0.path).sorted() }
+        }
+        let before = try inventory()
+        var refusal: InstallationError?
+        do {
+            _ = try Installer(payload: helper.appending(path: "Contents/Resources"), edition: edition,
+                              home: home, systemApplications: system, physicalMemory: 8 << 30, isRunning: { false })
+        } catch let error as InstallationError {
+            refusal = error
+        }
+        let message = try #require(refusal).message
+        try #require(message.contains("8 GB") && message.contains("16 GB"))
+        try #require(try inventory() == before)
 
         let installer = try Installer(payload: helper.appending(path: "Contents/Resources"), edition: edition,
                                       home: home, systemApplications: system, physicalMemory: memory, isRunning: { false })

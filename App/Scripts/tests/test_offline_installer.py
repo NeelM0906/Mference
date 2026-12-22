@@ -423,6 +423,7 @@ class InstallerScriptTests(unittest.TestCase):
                                 env=env, cwd=builder.ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True)
         self.assertEqual(result.returncode, 0, result.stdout[-4000:])
+        self.assertIn("MFERENCE_OFFLINE_8GIB_REFUSAL_OK", result.stdout, result.stdout[-2000:])
         self.assertIn("MFERENCE_OFFLINE_INSTALL_OK", result.stdout, result.stdout[-2000:])
 
     @unittest.skipUnless(sys.platform == "darwin", "Uses ad hoc signatures")
