@@ -25,13 +25,28 @@ public struct MailDraft: Sendable, Hashable {
     /// mail was sent to when it is one of the person's accounts.
     public static func reply(to message: MailMessageSummary, headers: [String: String], accountAddresses: [String],
                              body: String) -> MailDraft {
-        let replyTo = headers["reply-to"].flatMap { addresses(in: MailMessageParser.decodeHeader($0)).first }
+        let destination = headers["reply-to"].map { singleReplyAddress($0) } ?? message.senderAddress
         let received = (headers["to"].map { addresses(in: $0) } ?? []) + (headers["cc"].map { addresses(in: $0) } ?? [])
         let accounts = Set(accountAddresses.map { $0.lowercased() })
-        return MailDraft(to: replyTo ?? message.senderAddress,
+        return MailDraft(to: AppleMailSender.isPlausibleAddress(destination) ? destination : "",
                          from: received.first { accounts.contains($0.lowercased()) },
                          subject: replySubject(message.subject), body: body,
                          inReplyTo: message.messageID.hasPrefix("mail-row:") ? nil : message.messageID)
+    }
+
+    /// Accept a single bare address or a single name and angle address. Display
+    /// names need no decoding, and encoded words must never supply an address.
+    private static func singleReplyAddress(_ header: String) -> String {
+        let text = header.trimmingCharacters(in: .whitespaces)
+        guard let open = text.firstIndex(of: "<") else { return text }
+        guard text.last == ">" else { return "" }
+        let name = text[..<open].trimmingCharacters(in: .whitespaces)
+        if name.hasPrefix("\"") && name.hasSuffix("\"") && name.count >= 2 {
+            guard !name.dropFirst().dropLast().contains("\"") else { return "" }
+        } else if name.contains(where: { ",;:>@\"".contains($0) }) {
+            return ""
+        }
+        return text[text.index(after: open)...].dropLast().trimmingCharacters(in: .whitespaces)
     }
 
     /// Addresses in a header ("Priya <p@example.com>, b@example.com").
@@ -247,17 +262,28 @@ public struct MailComposeWriter: Sendable {
 /// Sends a reviewed draft. Only ever called from the Send button.
 public protocol MailSending: Sendable {
     func send(_ draft: MailDraft) async throws
+    /// Senders that suspend before dispatch must recheck after their last suspension.
+    @MainActor func send(_ draft: MailDraft, whileCurrent: @escaping @MainActor @Sendable () -> Bool) async throws
+}
+
+public extension MailSending {
+    @MainActor func send(_ draft: MailDraft, whileCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        guard whileCurrent() else { throw MailSendError.reviewChanged }
+        try await send(draft)
+    }
 }
 
 public enum MailSendError: Error, Sendable, Hashable {
     case notAllowed
     case invalidRecipient
+    case reviewChanged
     case scriptFailed(String)
 
     public var userMessage: String {
         switch self {
         case .notAllowed: "Mference may not control Mail. Allow it in System Settings > Privacy & Security > Automation."
         case .invalidRecipient: "The recipient's address is not valid."
+        case .reviewChanged: "The message or draft changed. Review the reply before sending."
         case .scriptFailed(let detail): "Mail could not send the message: \(detail)"
         }
     }
@@ -273,6 +299,10 @@ public struct AppleMailSender: MailSending {
     }
 
     public func send(_ draft: MailDraft) async throws {
+        try await send(draft, whileCurrent: { true })
+    }
+
+    @MainActor public func send(_ draft: MailDraft, whileCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         guard Self.isPlausibleAddress(draft.to) else { throw MailSendError.invalidRecipient }
         // Only a granted Automation permission runs the script: a declined
         // reason (still not determined) must not reach Mail's own prompt.
@@ -281,6 +311,7 @@ public struct AppleMailSender: MailSending {
         try await MainActor.run {
             var error: NSDictionary?
             guard let script = NSAppleScript(source: source) else { throw MailSendError.scriptFailed("bad script") }
+            guard !Task.isCancelled, whileCurrent() else { throw MailSendError.reviewChanged }
             _ = script.executeAndReturnError(&error)
             if let error {
                 let number = error[NSAppleScript.errorNumber] as? Int
@@ -291,9 +322,12 @@ public struct AppleMailSender: MailSending {
     }
 
     static func isPlausibleAddress(_ address: String) -> Bool {
-        let parts = address.split(separator: "@")
+        let parts = address.split(separator: "@", omittingEmptySubsequences: false)
         return parts.count == 2 && !parts[0].isEmpty && parts[1].contains(".")
-            && !address.contains(where: { $0.isWhitespace || $0 == "\"" || $0 == "\\" || $0 == "<" || $0 == ">" })
+            && !address.unicodeScalars.contains(where: {
+                $0.properties.isWhitespace || $0.properties.generalCategory == .control
+                    || $0.properties.generalCategory == .format || "\"\\<>,;:()".unicodeScalars.contains($0)
+            })
     }
 
     /// AppleScript string literal: backslashes and quotes escaped, control
@@ -316,6 +350,7 @@ public struct AppleMailSender: MailSending {
         tell application "Mail"
             set originals to {}
             if \(literal(messageID)) is not "" then set originals to (messages of inbox whose message id is \(literal(messageID)))
+            if (count of originals) > 1 then error "Multiple originals found. Review the reply in Mail."
             if (count of originals) > 0 then
                 set newMessage to reply (item 1 of originals) without opening window
                 set content of newMessage to \(literal(draft.body))
@@ -325,7 +360,16 @@ public struct AppleMailSender: MailSending {
                 tell newMessage to make new to recipient at end of to recipients with properties \
         {address:\(literal(draft.to))}
             end if\(sender)
-            send newMessage
+            if (count of to recipients of newMessage) is not 1 then error "Check the recipients in Mail."
+            if (count of cc recipients of newMessage) is not 0 then error "Check the Cc recipients in Mail."
+            if (count of bcc recipients of newMessage) is not 0 then error "Check the Bcc recipients in Mail."
+            set actualAddress to address of (item 1 of to recipients of newMessage)
+            if actualAddress is missing value then error "Check the address in Mail."
+            considering case
+                if actualAddress is not equal to \(literal(draft.to)) then error "The reply address changed. Check it in Mail."
+            end considering
+            set didSendReply to send newMessage
+            if didSendReply is not true then error "Mail did not confirm sending. Check Mail before trying again."
         end tell
         """
     }

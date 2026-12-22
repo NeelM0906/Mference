@@ -309,6 +309,14 @@ struct MailList: View {
         case all = "All", unread = "Unread", flagged = "Flagged", drafts = "Replies"
     }
 
+    private var filterPicker: some View {
+        Picker("Filter", selection: $filter) {
+            ForEach(Filter.allCases, id: \.self) { Text($0.rawValue) }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+    }
+
     private var results: [MailMessageSummary] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return model.messages.filter { message in
@@ -362,11 +370,12 @@ struct MailList: View {
             VStack(spacing: MFSpacing.s) {
                 TextField("Search loaded messages", text: $query)
                     .textFieldStyle(.roundedBorder)
-                Picker("Filter", selection: $filter) {
-                    ForEach(Filter.allCases, id: \.self) { Text($0.rawValue) }
+                ViewThatFits(in: .horizontal) {
+                    filterPicker.fixedSize()
+                    filterPicker.controlSize(.small).fixedSize()
+                    filterPicker.controlSize(.mini)
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
+                .frame(maxWidth: .infinity)
                 .help("Replies shows drafts kept in this window until you quit Mference.")
             }
             .padding(.horizontal, MFSpacing.m)
@@ -375,7 +384,7 @@ struct MailList: View {
             let filtering = filter != .all || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if filtering {
                 HStack(spacing: MFSpacing.s) {
-                    if let selected = model.selected, !messages.contains(where: { $0.messageID == selected.messageID }) {
+                    if let selected = model.selected, !messages.contains(where: { $0.occurrence == selected.occurrence }) {
                         Text("Open message outside results")
                     } else {
                         Text(messages.count == 1 ? "1 match" : "\(messages.count) matches")
@@ -396,8 +405,8 @@ struct MailList: View {
                         readError(error)
                         Rectangle().fill(MFColor.hairlineFaint).frame(height: 1)
                     }
-                    ForEach(messages) { message in
-                        MailRow(message: message, selected: model.selected?.messageID == message.messageID)
+                    ForEach(messages, id: \.occurrence) { message in
+                        MailRow(message: message, selected: model.selected?.occurrence == message.occurrence)
                             .onTapGesture { Task { await model.open(message) } }
                             .accessibilityAddTraits(.isButton)
                             .padding(.horizontal, MFSpacing.s)
@@ -438,7 +447,8 @@ struct MailList: View {
                 .keyboardShortcut("j", modifiers: .command)
                 // Not while the compose card is up: ⌘J drafts a reply to the
                 // selected message, not the new one.
-                .disabled(model.composer.isOpen && !model.composer.isMinimized)
+                .disabled(!model.canReply || !model.replySourceReady
+                          || (model.composer.isOpen && !model.composer.isMinimized))
             Spacer()
         }
         .padding(.horizontal, MFSpacing.l)
@@ -557,7 +567,7 @@ struct MailReader: View {
                         ProgressView().controlSize(.small)
                     }
                     if let card = model.eventCard { eventCard(card) }
-                    if let body = model.body, chat != nil, model.canReply {
+                    if let body = model.body, chat != nil, model.canReply, model.replySourceReady {
                         Button("Check against notes and meetings", systemImage: "square.stack.3d.up") {
                             reviewing = true
                         }
@@ -567,7 +577,20 @@ struct MailReader: View {
                                          instruction: "Draft a short reply. Check dates and commitments against the selected notes. Do not send anything.")
                         }
                     }
-                    if model.canReply { DraftCard(model: model) }
+                    if model.canReply {
+                        if model.body != nil && !model.replySourceReady {
+                            Text("Only a preview is available. Reload the message to check the reply address.")
+                                .font(MFFont.callout)
+                            Button("Reload message") {
+                                Task {
+                                    guard let current = model.selected, current.occurrence == message.occurrence else { return }
+                                    await model.open(current)
+                                }
+                            }
+                            .buttonStyle(.appleSecondary)
+                        }
+                        DraftCard(model: model)
+                    }
                 }
                 .padding(.horizontal, MFSpacing.xl + MFSpacing.s)
                 .padding(.vertical, MFSpacing.xl)
@@ -625,7 +648,10 @@ struct MailReader: View {
                         .foregroundStyle(MFColor.secondary)
                 }
                 Spacer(minLength: MFSpacing.m)
-                Button("Add to calendar") { model.addEventCardToCalendar() }
+                Button("Add to calendar") {
+                    guard model.eventCard?.id == card.id else { return }
+                    model.addEventCardToCalendar()
+                }
                     .buttonStyle(.applePrimary)
             }
         }
@@ -636,30 +662,60 @@ struct DraftCard: View {
     @Bindable var model: MailInboxModel
     private var editing: Bool { model.isEditingDraft }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: MFSpacing.xs) {
-                Text("Draft reply").font(MFFont.bodyEmphasis).foregroundStyle(MFColor.ink)
-                Text("· in your voice\(model.draftModelLabel.map { " · \($0)" } ?? "")")
-                    .font(MFFont.body)
-                    .foregroundStyle(MFColor.secondary)
-                Spacer()
-                if model.draftState == .ready || model.draftState == .idle && !model.draft.isEmpty {
-                    if model.previousReply != nil {
-                        Button("Undo rewrite", systemImage: "arrow.uturn.backward") { model.undoRewrite() }
-                            .labelStyle(.iconOnly).buttonStyle(.appleQuiet)
-                    }
-                    Button("Shorter") { Task { await model.writeDraft(tone: .shorter) } }.buttonStyle(.appleQuiet)
-                    Button("Warmer") { Task { await model.writeDraft(tone: .warmer) } }.buttonStyle(.appleQuiet)
+    private var heading: some View {
+        HStack(spacing: MFSpacing.xs) {
+            Text("Draft reply").font(MFFont.bodyEmphasis).foregroundStyle(MFColor.ink)
+                .fixedSize()
+            Text("· in your voice\(model.draftModelLabel.map { " · \($0)" } ?? "")")
+                .font(MFFont.body)
+                .foregroundStyle(MFColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var rewriteActions: some View {
+        HStack(spacing: MFSpacing.xs) {
+            if model.previousReply != nil {
+                Button("Undo rewrite", systemImage: "arrow.uturn.backward") { model.undoRewrite() }
+                    .labelStyle(.iconOnly).buttonStyle(.appleQuiet)
+            }
+            Button("Shorter") { Task { await model.writeDraft(tone: .shorter) } }.buttonStyle(.appleQuiet)
+            Button("Warmer") { Task { await model.writeDraft(tone: .warmer) } }.buttonStyle(.appleQuiet)
+        }
+        .fixedSize()
+    }
+
+    @ViewBuilder private var draftHeader: some View {
+        if model.replySourceReady,
+           model.draftState == .ready || model.draftState == .idle && !model.draft.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: MFSpacing.xs) {
+                    heading.fixedSize()
+                    Spacer(minLength: MFSpacing.xs)
+                    rewriteActions
+                }
+                VStack(alignment: .leading, spacing: MFSpacing.s) {
+                    heading
+                    rewriteActions
                 }
             }
-            .padding(.horizontal, MFSpacing.l + MFSpacing.xs)
-            .padding(.vertical, MFSpacing.m)
-            .background(MFColor.canvas)
+        } else {
+            heading
+        }
+    }
+
+    var body: some View {
+        let review = model.replyReview
+        VStack(alignment: .leading, spacing: 0) {
+            draftHeader
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, MFSpacing.l + MFSpacing.xs)
+                .padding(.vertical, MFSpacing.m)
+                .background(MFColor.canvas)
             Rectangle().fill(MFColor.hairline).frame(height: 1)
             if let reply = model.replyDraft {
                 VStack(alignment: .leading, spacing: MFSpacing.xxs) {
-                    addressLine("To", reply.to)
+                    addressLine("To", reply.to.isEmpty ? "Check the reply address in Mail." : reply.to)
                     if let from = reply.from { addressLine("From", from) }
                     addressLine("Subject", reply.subject)
                 }
@@ -672,8 +728,9 @@ struct DraftCard: View {
             Rectangle().fill(MFColor.hairline).frame(height: 1)
             HStack(spacing: MFSpacing.m) {
                 Button("Send") {
+                    guard let review else { return }
                     model.isEditingDraft = false
-                    Task { await model.send() }
+                    Task { await model.send(review) }
                 }
                     .buttonStyle(.applePrimary)
                     .disabled(!model.canSend)
@@ -703,6 +760,7 @@ struct DraftCard: View {
             .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
         case .idle where model.draft.isEmpty && !editing:
             Button("Write a draft") { Task { await model.writeDraft() } }
+                .disabled(!model.replySourceReady)
                 .buttonStyle(.appleSecondary)
                 .frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
         case .failed(let message) where model.draft.isEmpty && !editing:
@@ -735,10 +793,13 @@ struct DraftCard: View {
             Text(value)
                 .font(MFFont.callout)
                 .foregroundStyle(MFColor.ink)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityValue(Text(verbatim: value))
+        .accessibilityAddTraits(.isStaticText)
     }
 
     private var footer: String {

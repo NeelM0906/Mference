@@ -344,8 +344,12 @@ public final class CalendarWeekModel {
     /// A new suggestion (from Mail, say). Ignored if this source was already
     /// handled, so a dismissed proposal does not come back.
     public func propose(_ proposal: ProposedEvent) {
-        let key = proposal.source.reference.map { "\(proposal.source.kind.rawValue):\($0)" }
-        guard key.map({ !store.snapshot.handledSources.contains($0) }) ?? true else { return }
+        let legacy = proposal.source.reference.map { "\(proposal.source.kind.rawValue):\($0)" }
+        // Old dismissals cannot distinguish copies. Keep honoring them.
+        let handled = store.snapshot.handledSources
+        if let legacy, handled.contains(legacy) { return }
+        let key = proposal.source.kind == .mail ? (proposal.mailOccurrenceKey ?? legacy) : legacy
+        if let key, handled.contains(key) { return }
         persist {
             $0.proposals.append(proposal)
             if let key { $0.handledSources.insert(key) }

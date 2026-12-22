@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// One message in a list, from Mail's Envelope Index.
@@ -27,6 +28,28 @@ public struct MailMessageSummary: Sendable, Hashable, Identifiable {
     public var isInSentOrDrafts: Bool
 
     public var id: String { messageID }
+
+    /// Message-ID is shared by copies. The same physical row can move between
+    /// folders or appear under multiple labels within its account.
+    public struct Occurrence: Hashable, Sendable {
+        fileprivate let scheme: String
+        fileprivate let account: String
+        fileprivate let row: Int64
+        fileprivate let header: String
+        fileprivate let sender: String
+
+        /// Stable across launches and mailbox moves. Keep raw account and address
+        /// fields out of the planner's persistent list of handled suggestions.
+        var plannerKey: String {
+            let text = [scheme, account, String(row), header, sender].map { "\($0.utf8.count):\($0)" }.joined()
+            return "mail-copy:" + Data(SHA256.hash(data: Data(text.utf8))).base64EncodedString()
+        }
+    }
+
+    public var occurrence: Occurrence {
+        Occurrence(scheme: mailbox.scheme, account: mailbox.accountID, row: rowID,
+                   header: messageID, sender: senderAddress)
+    }
 
     public init(rowID: Int64, messageID: String, senderName: String, senderAddress: String, subject: String,
                 snippet: String, date: Date, isRead: Bool, mailbox: MailboxRef, isFlagged: Bool = false,

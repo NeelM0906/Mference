@@ -52,6 +52,10 @@ public final class MailInboxModel {
     public private(set) var messages: [MailMessageSummary] = []
     public private(set) var selected: MailMessageSummary?
     public private(set) var body: MailBody?
+    /// A preview after a read error has no trustworthy reply headers.
+    public private(set) var replySourceReady = false
+    private var replyOpening = UUID()
+    @ObservationIgnored private var folderRequest = UUID()
     public private(set) var eventCard: ProposedEvent?
     public var draft: String = ""
     public private(set) var previousReply: String?
@@ -61,16 +65,16 @@ public final class MailInboxModel {
         let label: String?
     }
     // Window lifetime only. No write to Mail and no extra copy on disk.
-    private var drafts: [String: Reply] = [:]
+    private var drafts: [MailMessageSummary.Occurrence: Reply] = [:]
 
     public func hasReply(for message: MailMessageSummary) -> Bool {
-        if selected?.messageID == message.messageID { return !draft.isEmpty && draftState != .sent }
-        return drafts[message.messageID] != nil
+        if selected?.occurrence == message.occurrence { return !draft.isEmpty && draftState != .sent }
+        return drafts[message.occurrence] != nil
     }
 
     private func keepReply() {
         guard let message = selected else { return }
-        drafts[message.messageID] = draft.isEmpty || draftState == .sent ? nil :
+        drafts[message.occurrence] = draft.isEmpty || draftState == .sent ? nil :
             Reply(text: draft, previous: previousReply, label: draftModelLabel)
     }
 
@@ -98,8 +102,8 @@ public final class MailInboxModel {
     @ObservationIgnored private var changeToken: String?
     /// Replies being sent and already sent, per message: reopening one shows
     /// its real state, and it cannot be sent twice.
-    @ObservationIgnored private var sendingMessageIDs: Set<String> = []
-    @ObservationIgnored private var sentMessageIDs: Set<String> = []
+    @ObservationIgnored private var sendingMessageIDs: Set<MailMessageSummary.Occurrence> = []
+    @ObservationIgnored private var sentMessageIDs: Set<MailMessageSummary.Occurrence> = []
 
     private let source: any MailSource
     private let assistant: any AppleModelServicing
@@ -210,20 +214,33 @@ public final class MailInboxModel {
     }
 
     private func refreshLists() async {
-        let shown = folder
+        let request = folderRequest
         do {
             async let listing = source.mailboxes()
             async let accountList = source.accounts()
-            (self.listing, accounts) = try await (listing, accountList)
+            let result = try await (listing, accountList)
+            guard request == folderRequest else { return }
+            (self.listing, accounts) = result
             if !exists(folder) { folder = .favorite(.inbox) }
             let fresh = try await source.messages(in: selection(for: folder), limit: limit)
-            // The person picked another folder meanwhile: that load wins.
-            if folder == shown || !exists(shown) { messages = fresh }
-            if let open = selected, let updated = fresh.first(where: { $0.messageID == open.messageID }) {
-                selected = updated
-            }
+            guard request == folderRequest else { return }
+            messages = fresh
             errorMessage = nil
+            if let current = selected {
+                if let updated = fresh.first(where: { $0.occurrence == current.occurrence }) {
+                    if updated.mailbox.url == current.mailbox.url {
+                        selected = updated
+                    } else {
+                        // The message moved. Keep its text but verify the new file before sending.
+                        await open(updated)
+                    }
+                } else if fresh.contains(where: { $0.messageID == current.messageID }) {
+                    // A different copy cannot inherit the open reply or its source.
+                    clearSelection()
+                }
+            }
         } catch {
+            guard request == folderRequest else { return }
             errorMessage = Self.readError(error)
         }
         lastRefreshed = now()
@@ -338,15 +355,18 @@ public final class MailInboxModel {
     }
 
     public func select(_ folder: Folder) async {
+        let request = UUID()
+        folderRequest = request
+        if self.folder != folder { replyOpening = request }
         self.folder = folder
         guard case .available = status else { return }
         do {
             let fresh = try await source.messages(in: selection(for: folder), limit: limit)
-            guard self.folder == folder else { return }
+            guard folderRequest == request, self.folder == folder else { return }
             messages = fresh
             errorMessage = nil
         } catch {
-            guard self.folder == folder else { return }
+            guard folderRequest == request, self.folder == folder else { return }
             messages = []
             errorMessage = Self.readError(error)
         }
@@ -373,32 +393,39 @@ public final class MailInboxModel {
 
     public func open(_ message: MailMessageSummary) async {
         keepReply()
-        let saved = drafts.removeValue(forKey: message.messageID)
+        let saved = drafts.removeValue(forKey: message.occurrence)
         isEditingDraft = false
+        let read = UUID()
+        replyOpening = read
+        replySourceReady = false
         selected = message
         body = nil
         eventCard = nil
         draft = saved?.text ?? ""
         draftModelLabel = saved?.label
         previousReply = saved?.previous
-        draftState = sentMessageIDs.contains(message.messageID) ? .sent
-            : sendingMessageIDs.contains(message.messageID) ? .sending : saved == nil ? .idle : .ready
+        draftState = sentMessageIDs.contains(message.occurrence) ? .sent
+            : sendingMessageIDs.contains(message.occurrence) ? .sending : saved == nil ? .idle : .ready
         do {
             let body = try await source.body(of: message)
-            guard selected?.messageID == message.messageID else { return }
+            guard replyOpening == read, selected?.occurrence == message.occurrence else { return }
             self.body = body
+            replySourceReady = true
             await suggestEvent(for: message, body: body)
         } catch {
-            guard selected?.messageID == message.messageID else { return }
+            guard replyOpening == read, selected?.occurrence == message.occurrence else { return }
             self.body = MailBody(text: message.snippet)
         }
     }
 
     private func clearSelection() {
         keepReply()
+        replyOpening = UUID()
+        isEditingDraft = false
         previousReply = nil
         draftModelLabel = nil
         selected = nil
+        replySourceReady = false
         body = nil
         eventCard = nil
         draft = ""
@@ -406,17 +433,20 @@ public final class MailInboxModel {
     }
 
     private func suggestEvent(for message: MailMessageSummary, body: MailBody) async {
+        let opening = replyOpening
         // Automatic: Apple's model only, never Quick over the chat model.
         guard let result = try? await assistant.suggestEvent(subject: message.subject, body: body.text,
                                                               received: message.date, timeZone: timeZone,
                                                               allowFallback: false),
-              let suggestion = result.value, selected?.messageID == message.messageID else { return }
+              let suggestion = result.value, replyOpening == opening, selected?.occurrence == message.occurrence else { return }
         let name = message.senderName.split(separator: " ").first.map(String.init) ?? message.senderAddress
-        eventCard = ProposedEvent(title: suggestion.title, start: suggestion.start, end: suggestion.end,
+        var proposal = ProposedEvent(title: suggestion.title, start: suggestion.start, end: suggestion.end,
                                   source: ItemSource(kind: .mail, label: message.senderName.isEmpty
                                                      ? message.senderAddress : message.senderName,
                                                      reference: message.messageID),
                                   note: "From \(name)'s email. Nothing changes until you add it.")
+        proposal.mailOccurrenceKey = message.occurrence.plannerKey
+        eventCard = proposal
     }
 
     /// "Add to calendar" hands the card to the Calendar screen's proposals.
@@ -437,41 +467,55 @@ public final class MailInboxModel {
 
     /// Who the reply goes to and from, and its subject, for the draft card.
     public var replyDraft: MailDraft? {
-        guard let message = selected, canReply else { return nil }
-        return MailDraft.reply(to: message, headers: body?.headers ?? [:], accountAddresses: accounts.compactMap(\.address),
+        guard let message = selected, canReply, replySourceReady, let body else { return nil }
+        return MailDraft.reply(to: message, headers: body.headers, accountAddresses: accounts.compactMap(\.address),
                                body: draft)
     }
 
     /// Send is possible only for a finished draft that is not being
     /// rewritten, sent or already sent.
     public var canSend: Bool {
-        guard canReply, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard canReply, replySourceReady, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         switch draftState {
         case .writing, .sending, .sent: return false
-        case .idle, .ready, .failed: return true
+        case .idle, .ready, .failed: return replyDraft?.to.isEmpty == false
         }
     }
 
     public func writeDraft(tone: DraftTone = .standard) async {
-        guard canReply, draftState != .writing, draftState != .sending, draftState != .sent else { return }
+        guard canReply, replySourceReady, let body,
+              draftState != .writing, draftState != .sending, draftState != .sent else { return }
+        let read = replyOpening
         guard let message = selected, let drafter else {
             draftState = .failed("Choose an installed model in Settings > Models to write drafts.")
             return
         }
-        let previous = tone == .standard ? nil : draft
+        let original = draft
+        let previous = tone == .standard ? nil : original
+        func stillCurrent() -> Bool {
+            guard replyOpening == read, selected?.occurrence == message.occurrence, draftState == .writing else {
+                return false
+            }
+            // The editor can commit a final change after the rewrite was requested.
+            guard draft.utf8.elementsEqual(original.utf8) else {
+                draftState = draft.isEmpty ? .idle : .ready
+                return false
+            }
+            return true
+        }
         draftState = .writing
         do {
-            let result = try await drafter.attributedDraft(replyTo: message, body: body?.text ?? message.snippet, tone: tone,
+            let result = try await drafter.attributedDraft(replyTo: message, body: body.text, tone: tone,
                                                previous: previous)
             // A different message, or a draft that changed state meanwhile,
             // keeps what it has.
-            guard selected?.messageID == message.messageID, draftState == .writing else { return }
+            guard stillCurrent() else { return }
             previousReply = draft.isEmpty ? nil : draft
             draft = result.text
             draftModelLabel = result.model.shortName
             draftState = .ready
         } catch {
-            guard selected?.messageID == message.messageID, draftState == .writing else { return }
+            guard stillCurrent() else { return }
             switch error {
             case let error as EngineServiceError: draftState = .failed(error.userMessage)
             case let error as AssistantModelError: draftState = .failed(error.userMessage)
@@ -486,22 +530,40 @@ public final class MailInboxModel {
         await MailComposer.send(to: to, subject: subject, body: body, via: sender)
     }
 
-    /// Only the Send button calls this.
+    public struct ReplyReview: Equatable, Sendable {
+        fileprivate let opening: UUID
+        fileprivate let occurrence: MailMessageSummary.Occurrence
+        fileprivate let draft: MailDraft
+    }
+
+    /// Bind the button to the exact card that was shown, including a reopen of the same message.
+    public var replyReview: ReplyReview? {
+        guard let selected, let replyDraft else { return nil }
+        return ReplyReview(opening: replyOpening, occurrence: selected.occurrence, draft: replyDraft)
+    }
+
     public func send() async {
-        guard canSend, let reply = replyDraft, let message = selected,
-              !sendingMessageIDs.contains(message.messageID), !sentMessageIDs.contains(message.messageID) else { return }
+        guard let review = replyReview else { return }
+        await send(review)
+    }
+
+    public func send(_ review: ReplyReview) async {
+        guard !Task.isCancelled, canSend, replyReview == review, let message = selected,
+              !sendingMessageIDs.contains(message.occurrence), !sentMessageIDs.contains(message.occurrence) else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        sendingMessageIDs.insert(message.messageID)
-        defer { sendingMessageIDs.remove(message.messageID) }
+        sendingMessageIDs.insert(message.occurrence)
+        defer { sendingMessageIDs.remove(message.occurrence) }
         draftState = .sending
         let outcome: DraftState
         do {
-            var outgoing = reply
+            var outgoing = review.draft
             outgoing.body = text
-            try await sender.send(outgoing)
+            try await sender.send(outgoing, whileCurrent: { [weak self] in
+                self?.replyReview == review
+            })
             outcome = .sent
-            sentMessageIDs.insert(message.messageID)
-            drafts[message.messageID] = nil
+            sentMessageIDs.insert(message.occurrence)
+            drafts[message.occurrence] = nil
         } catch let error as MailSendError {
             outcome = .failed(error.userMessage)
         } catch {
@@ -509,7 +571,7 @@ public final class MailInboxModel {
         }
         // Whatever is open now: if it is this message (even reopened), it
         // shows the outcome; another message's draft is left alone.
-        guard selected?.messageID == message.messageID else { return }
+        guard selected?.occurrence == message.occurrence else { return }
         draftState = outcome
     }
 }

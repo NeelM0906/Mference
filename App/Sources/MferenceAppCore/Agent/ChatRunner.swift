@@ -1366,7 +1366,8 @@ public final class ChatRunner {
             if ChatWriteIntent.isBuiltIn(plugin) {
                 let user = messages.last(where: { $0.role == .user })
                 let request = user?.content ?? ""
-                pipeline.writeIntent = ChatWriteIntent.evaluate(request, call: call, copyingReply: copyingReply)
+                pipeline.writeIntent = ChatWriteIntent.evaluate(
+                    request, call: call, copyingReply: copyingReply, hasAttachments: user?.attachmentsJSON != nil)
                 pipeline.continuityReview = ChatWriteIntent.review(call, in: messages)
                 pipeline.fileSources = ChatWriteIntent.sources(in: messages)
                 if let fileHold {

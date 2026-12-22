@@ -40,7 +40,8 @@ public enum MailMessageParser {
 
     public static func parseMessage(_ data: Data) -> MailBody? {
         let part = MIMEPart(data: Data(data))
-        guard !part.headers.isEmpty || !part.body.isEmpty else { return nil }
+        // A body alone cannot establish that a Reply-To override was absent.
+        guard part.headers.keys.contains(where: { !$0.isEmpty }) else { return nil }
         var plain: String?
         var html: String?
         collect(part, plain: &plain, html: &html, depth: 0)
@@ -146,18 +147,27 @@ struct MIMEPart {
     static func parseHeaders(_ text: String) -> [String: String] {
         var headers: [String: String] = [:]
         var current: (String, String)?
+        func storeCurrent() {
+            guard let (name, value) = current else { return }
+            if headers[name] == nil {
+                headers[name] = value
+            } else if name == "reply-to" {
+                // Preserve presence but never choose one of several reply destinations.
+                headers[name] = ""
+            }
+        }
         for rawLine in text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n",
                                                                                omittingEmptySubsequences: false) {
             if let first = rawLine.first, first == " " || first == "\t", current != nil {
                 current?.1 += " " + rawLine.trimmingCharacters(in: .whitespaces)
                 continue
             }
-            if let (name, value) = current, headers[name] == nil { headers[name] = value }
+            storeCurrent()
             guard let colon = rawLine.firstIndex(of: ":") else { current = nil; continue }
             current = (rawLine[..<colon].lowercased().trimmingCharacters(in: .whitespaces),
                        rawLine[rawLine.index(after: colon)...].trimmingCharacters(in: .whitespaces))
         }
-        if let (name, value) = current, headers[name] == nil { headers[name] = value }
+        storeCurrent()
         return headers
     }
 

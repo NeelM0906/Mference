@@ -152,7 +152,8 @@ enum ChatWriteIntent: Equatable, Sendable {
     /// Treat a single, explicitly addressed mailbox as data. A word in
     /// its domain should neither request a review nor authorize a draft.
     /// If the proposed recipient differs, show the real draft for review.
-    static func evaluate(_ request: String, call: ToolCall, copyingReply: Bool) -> Self {
+    static func evaluate(_ request: String, call: ToolCall, copyingReply: Bool,
+                         hasAttachments: Bool = false) -> Self {
         let intent = evaluate(request, tool: call.name, copyingReply: copyingReply)
         guard call.name == MailDraftPlugin.draftMail.name else { return intent }
         if intent == .refuse && !request.contains("@") { return .refuse }
@@ -165,7 +166,9 @@ enum ChatWriteIntent: Equatable, Sendable {
             // draft_mail opens a new message. Even a reply has no implicit
             // thread or recipient to inherit from the previous draft.
             let unbound = #"\b"# + draftLead + #"(?:reply|(?:email|mail) to)\b"#
-            if proposed != nil, words(request).range(of: unbound, options: .regularExpression) != nil {
+            // An address in a file can belong to the author or a quoted message.
+            // Review a proposed To that the person never typed on this turn.
+            if proposed != nil, hasAttachments || words(request).range(of: unbound, options: .regularExpression) != nil {
                 return .confirm
             }
             return intent
