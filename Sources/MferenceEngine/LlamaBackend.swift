@@ -287,23 +287,30 @@ public struct LlamaBackend: EngineBackend {
         create: (llama_context_params) -> Result?
     ) throws -> Result? {
         func checkPressure() throws {
-            guard normalPressure(), budget.pressure == .normal else { throw LlamaBackendError.memoryUnavailable }
+            let normal = normalPressure() && budget.pressure == .normal
+            try Task.checkCancellation()
+            guard normal else { throw LlamaBackendError.memoryUnavailable }
+        }
+        func attempt(_ candidate: llama_context_params) throws -> Result? {
+            try Task.checkCancellation()
+            // Hand a successful pointer to the owner before checking cancellation again.
+            if let target = create(candidate) { return target }
+            try Task.checkCancellation()
+            return nil
         }
         guard params.n_ubatch == 1_024, params.n_batch == 2_048, params.n_outputs_max == 1,
               params.n_ctx > 32_768, params.n_ctx <= 65_536,
               params.type_k == GGML_TYPE_Q8_0, params.type_v == GGML_TYPE_Q8_0 else {
-            if let context = create(params) { return context }
+            if let context = try attempt(params) { return context }
             // Short adaptive windows already start wide. Retry once inside
             // the same reservation, changing only the physical batch.
             guard params.n_batch == UInt32(logicalBatch), params.n_ubatch == params.n_batch,
                   params.n_ctx >= params.n_batch, params.n_ctx <= UInt32(EngineModelDescriptor.defaultGGUFContext),
                   params.n_outputs_max == 1, params.n_outputs_max_per_seq == 1, params.n_seq_max == 1 else { return nil }
-            try Task.checkCancellation()
             try checkPressure()
-            try Task.checkCancellation()
             var narrow = params
             narrow.n_ubatch = UInt32(physicalBatch)
-            return create(narrow)
+            return try attempt(narrow)
         }
         try checkPressure()
         if let extra = budget.reserve(512 << 20, for: .prefixCache, basis: .includingFileCache, gpuResident: true) {
@@ -311,10 +318,10 @@ public struct LlamaBackend: EngineBackend {
             try checkPressure()
             var wide = params
             wide.n_ubatch = wide.n_batch
-            if let context = create(wide) { return context }
+            if let context = try attempt(wide) { return context }
         }
         try checkPressure()
-        return create(params)
+        return try attempt(params)
     }
 
     /// Either both contexts succeed or the caller keeps the original pair.

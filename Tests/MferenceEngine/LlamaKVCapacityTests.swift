@@ -155,6 +155,30 @@ struct LlamaKVCapacityTests {
         }
     }
 
+    @Test func cancelledMiniAllocationDoesNotStartAnotherContext() async {
+        for (positions, cancelAt) in [(65_536, 1), (32_768, 2)] {
+            let attempt = Task {
+                let params = try shortMini(positions)
+                let host = budget(32, free: 8, metal: 24)
+                let plan = try #require(LlamaKVCapacity.automatic(model(.minicpm5_15b), options: .standardApp))
+                let hold = try #require(plan.reserve(positions, cold: true, budget: host, normalPressure: { true }))
+                var widths = [UInt32]()
+                defer {
+                    let expected: [UInt32] = cancelAt == 1 ? [2_048] : [2_048, 512]
+                    #expect(widths == expected)
+                    #expect(host.reservedBytes(for: .prefixCache) == hold.reservation.bytes)
+                    hold.reservation.release()
+                }
+                _ = try LlamaBackend.makeAdaptiveMiniContext(params, budget: host, normalPressure: { true }) { p -> Int? in
+                    widths.append(p.n_ubatch)
+                    if widths.count == cancelAt { withUnsafeCurrentTask { $0?.cancel() } }
+                    return nil
+                }
+            }
+            await #expect(throws: CancellationError.self) { try await attempt.value }
+        }
+    }
+
     @Test func shortMiniRetryRequiresAnEligibleWideContext() throws {
         let host = budget(32, free: 8, metal: 24)
         var outside = try shortMini()
