@@ -50,6 +50,41 @@ struct SwiftQwen4CheckpointTests {
         #expect(host.reservedBytes(for: .prefixCache) == 0)
     }
 
+    @Test(arguments: [false, true])
+    func cancelledBatchDrainsBeforeImmediateRetry(_ recorded: Bool) {
+        let prefix: [Int32] = [11, 22]
+        var cache = LlamaPromptCache()
+        cache.append(prefix)
+        cache.commit()
+        let reused = cache.begin(prompt: prefix + [33], trim: { _ in false },
+                                 clear: { Issue.record("unexpected cold start") })
+        #expect(reused == prefix.count)
+
+        // A cancelled llama_decode may already have queued its write when
+        // cancellation is noticed, even before the new tokens are recorded.
+        if recorded { cache.append([33]) }
+        var events: [String] = []
+        let abandoned = cache.abandonIfUntrusted(synchronize: { events.append("drain") })
+        #expect(abandoned)
+        #expect(!cache.isTrusted && cache.tokens.isEmpty)
+        let retried = cache.begin(prompt: prefix + [44], trim: { _ in
+            Issue.record("trimmed a cancelled state")
+            return false
+        }, clear: { events.append("clear") }, rewind: { _ in
+            Issue.record("restored a cancelled state")
+            return nil
+        })
+        #expect(retried == 0 && events == ["drain", "clear"])
+    }
+
+    @Test func aRejectionBeforeBeginKeepsTheCommittedPrefix() {
+        var cache = LlamaPromptCache()
+        cache.append([11, 22])
+        cache.commit()
+        let abandoned = cache.abandonIfUntrusted(synchronize: { Issue.record("no work is pending") })
+        #expect(!abandoned && cache.isTrusted && cache.tokens == [11, 22])
+    }
+
     @Test func exactAppendWinsAndAShorterSharedPrefixCannotUseALaterSnapshot() {
         let input = [Int32](repeating: 45, count: 2_951)
         var cache = LlamaPromptCache()

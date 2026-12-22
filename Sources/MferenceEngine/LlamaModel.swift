@@ -411,6 +411,13 @@ actor LlamaModel: EngineColdContextModel {
                 abortFlag.set()
             }
         } catch {
+            // llama_decode may have returned while Metal still writes the
+            // shared KV or recurrent state. Drain before a retry can zero it.
+            if self.context == context, drafter?.pointer == nil || prepared.request.hasMedia,
+               promptCache.abandonIfUntrusted(synchronize: { llama_synchronize(context) }) {
+                checkpoint = nil
+                committedMTP = 0
+            }
             // A failed CPU selector can have changed the staging slots
             // before a Metal write. Never let a retry inherit that pair.
             let failedIO = contextOwner?.rolling?.failed == true
@@ -963,6 +970,15 @@ struct LlamaPromptCache {
 
     mutating func commit() {
         isTrusted = true
+    }
+
+    /// A failed batch may have submitted work before its IDs were recorded.
+    /// Leave a committed prefix intact on validation errors before begin().
+    mutating func abandonIfUntrusted(synchronize: () -> Void) -> Bool {
+        guard !isTrusted else { return false }
+        synchronize()
+        invalidate()
+        return true
     }
 
     /// Forgets the record; the next `begin` clears the memory.
