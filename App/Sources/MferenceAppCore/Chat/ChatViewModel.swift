@@ -230,7 +230,19 @@ public final class ChatViewModel {
     public var draft = "" {
         didSet { if draft.isEmpty { validateReview = nil } }
     }
-    @ObservationIgnored private var savedDrafts: [UUID: String] = [:]
+    // A new private chat can already have an ID when the first append fails.
+    // Keep its source check with the unsent text until it is cleared or sent.
+    private struct SavedDraft {
+        let text: String
+        let validateReview: (@MainActor () -> Bool)?
+    }
+    @ObservationIgnored private var savedDrafts: [UUID: SavedDraft] = [:]
+
+    private func saveDraft() {
+        guard let selectedID else { return }
+        savedDrafts[selectedID] = draft.isEmpty ? nil : SavedDraft(text: draft, validateReview: validateReview)
+    }
+
     /// Files in the composer, waiting to be sent with the next message.
     public private(set) var pendingAttachments: [PendingAttachment] = []
     public private(set) var isGenerating = false
@@ -258,6 +270,13 @@ public final class ChatViewModel {
     /// Re-evaluate on a model switch, a repaired install or chip removal.
     public private(set) var modelNote: String? {
         get {
+            // Saved chats keep their original model until the person picks another.
+            if selectedID != nil, let option = option(for: model), option.isMemoryLimited,
+               case .notInstalled(let reason) = option.availability {
+                let next = AppModel.engineModels.contains(where: { isUsable($0) })
+                    ? "Choose another model to reply." : "You can still read this chat."
+                return "\(model.shortName) is unavailable. \(reason) \(next)"
+            }
             guard selectionNote == nil, !seesImages,
                   DownloadSource.imageUnderstanding[model]?.isIncluded == true,
                   pendingAttachments.contains(where: { $0.kind == .image }),
@@ -464,7 +483,7 @@ public final class ChatViewModel {
     /// search starts off: each chat opts in on its own (L7), so one chat's
     /// opt-in never carries into another, private or not.
     public func newChat(isPrivate: Bool = false) {
-        if let selectedID { savedDrafts[selectedID] = draft.isEmpty ? nil : draft }
+        saveDraft()
         draft = ""
         selectedID = nil
         newChatPermissionMode = nil
@@ -492,9 +511,10 @@ public final class ChatViewModel {
         guard let conversation = try? store.conversation(id: id) else { return }
         let previous = selectedID
         if previous != id {
-            if let previous { savedDrafts[previous] = draft.isEmpty ? nil : draft }
-            validateReview = nil
-            draft = savedDrafts.removeValue(forKey: id) ?? ""
+            saveDraft()
+            let saved = savedDrafts.removeValue(forKey: id)
+            validateReview = saved?.validateReview
+            draft = saved?.text ?? ""
         }
         newChatPermissionMode = nil
         draftPermissionLimit = nil
@@ -600,7 +620,10 @@ public final class ChatViewModel {
     }
 
     public func selectModel(_ model: AppModel) {
-        if case .notInstalled = option(for: model)?.availability { return }
+        if let option = option(for: model), case .notInstalled(let reason) = option.availability {
+            if option.isMemoryLimited { modelNote = "\(model.shortName) is unavailable. \(reason)" }
+            return
+        }
         guard option(for: model) != nil || model.isEngineModel else { return }
         historyTrimmed = false
         self.model = model
@@ -697,7 +720,13 @@ public final class ChatViewModel {
         if validateReview == nil { filesEnabled = newChatFilesEnabled }
         if missing != fallback, missing == newChatDefaults?.lastChatModel {
             var reason: String?
-            if case .notInstalled(let why)? = option(for: missing)?.availability { reason = why }
+            if let option = option(for: missing), case .notInstalled(let why) = option.availability {
+                if option.isMemoryLimited {
+                    modelNote = "\(missing.shortName) is unavailable. \(why) New chats use \(fallback.shortName)."
+                    return
+                }
+                reason = why
+            }
             modelNote = Self.modelGoneNote(missing, fallback: fallback, reason: reason)
         }
     }
@@ -881,11 +910,16 @@ public final class ChatViewModel {
         return model.isCurrent && option(for: model) == nil
     }
 
+    /// Every action that can replace a saved answer checks the same model
+    /// list as Send before deleting the original messages and their notes.
+    public var canRequestReply: Bool {
+        !isReadingFirstModelList && !isModelUnavailable && !isGenerating && !isSummarizing
+    }
+
     /// Off from `start()` until the first model list is read: the model
     /// picked last may be gone, and a chat stored on it could not be answered.
     public var canSend: Bool {
-        guard !isReadingFirstModelList, !isModelUnavailable, !isGenerating, !isSummarizing,
-              !pendingAttachments.contains(where: \.isReading) else { return false }
+        guard canRequestReply, !pendingAttachments.contains(where: \.isReading) else { return false }
         return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || pendingAttachments.contains { $0.attachment != nil }
     }
@@ -1171,7 +1205,7 @@ public final class ChatViewModel {
 
     /// Writes the last answer again.
     public func regenerate() {
-        guard !isGenerating, !isSummarizing, let conversation = selectedConversation else { return }
+        guard canRequestReply, let conversation = selectedConversation else { return }
         let ordered = conversation.orderedMessages
         guard let lastUser = ordered.last(where: { $0.role == .user }) else { return }
         let policy = retryPolicy(ordered)
@@ -1199,7 +1233,7 @@ public final class ChatViewModel {
 
     /// The last answer ended without text ("Answer now").
     public var canAnswerNow: Bool {
-        !isGenerating && !isSummarizing && messages.last?.endedWithoutAnswer == true
+        canRequestReply && messages.last?.endedWithoutAnswer == true
     }
 
     /// Answers the last question again with thinking off, from the thinking
@@ -1258,7 +1292,7 @@ public final class ChatViewModel {
     /// (only its time is kept): there is nothing to answer from, so the
     /// card offers Retry alone.
     public var canAnswerFromGathered: Bool {
-        guard !isGenerating, !isSummarizing, let last = messages.last, last.isStoppedBeforeAnswering
+        guard canRequestReply, let last = messages.last, last.isStoppedBeforeAnswering
         else { return false }
         return last.steps.contains { $0.kind != .elapsed }
     }

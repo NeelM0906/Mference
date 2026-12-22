@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 @testable import MferenceAppCore
 import Testing
 
@@ -54,6 +55,54 @@ import Testing
         #expect(!chat.keepUnsentReview())
         chat.startChat(question: "Try again")
         #expect(chat.draft == "Try again")
+    }
+
+    @Test(arguments: [false, true])
+    func failedFirstAppendKeepsTheReviewCheckAcrossNavigation(_ startNew: Bool) async throws {
+        let service = ScriptedEngineService()
+        let store = ConversationStore(container: try AppModelContainer.inMemory())
+        store.context.autosaveEnabled = false
+        let settings = ToolSettings(store: InMemorySettingsStore())
+        let chat = ChatViewModel(service: service, store: store, toolSettings: settings)
+        let notes = NoteStore(container: store.container, attachments: .temporary(), speech: FakeSpeechService())
+        let note = try notes.createNote(title: "Dispatch")
+        let other = try store.createConversation(model: .gemma4_12b)
+        chat.select(other.id)
+        chat.draft = "Ordinary draft"
+        try #require(chat.prepareReview(goal: "Quote", sources: ["Dispatch"]) { note.deletedAt == nil })
+        chat.draft += " Include a date."
+        let edited = chat.draft
+
+        // The new chat is saved and selected when its Read Only mode is
+        // committed. Stage a deletion here so the real append guard rejects it.
+        var interrupted: UUID?
+        settings.observeChanges { [weak chat] change in
+            guard case .mode(let id?, _) = change, interrupted == nil,
+                  let row = chat?.selectedConversation, row.id == id, row.isPrivate else { return }
+            interrupted = row.id
+            store.context.delete(row)
+        }
+        chat.send()
+        store.context.rollback()
+        let id = try #require(interrupted)
+        try #require(chat.selectedID == id && chat.errorMessage != nil && service.requests.isEmpty)
+        try #require(chat.selectedConversation?.messages.isEmpty == true)
+        try #require(chat.draft == edited && chat.keepUnsentReview())
+
+        if startNew { chat.newChat() }
+        chat.select(other.id)
+        #expect(chat.draft == "Ordinary draft" && !chat.keepUnsentReview())
+        try notes.moveToTrash(note)
+        chat.select(id)
+        try #require(chat.draft == edited && chat.isPrivate && chat.permissionMode == .readOnly)
+        #expect(chat.keepUnsentReview())
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(chat.draft == edited && chat.errorMessage?.contains("note changed") == true)
+        #expect(service.requests.isEmpty)
+        #expect(chat.selectedConversation?.messages.isEmpty == true)
+        chat.draft = ""
+        #expect(!chat.keepUnsentReview())
     }
 
     @Test func regenerationReplaysOnlyTheAlreadySentSnapshot() async throws {

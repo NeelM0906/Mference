@@ -30,7 +30,7 @@ struct MessageList: View {
                                         isLastAnswer: isLast,
                                         stepsExpanded: stepsExpanded,
                                         toolGroup: layout.groups[message.id],
-                                        onRegenerate: { model.regenerate() },
+                                        onRegenerate: model.canRequestReply ? { model.regenerate() } : nil,
                                         onAnswerFromGathered: isLast && model.canAnswerFromGathered
                                             ? { model.answerFromGathered() } : nil,
                                         onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
@@ -48,11 +48,11 @@ struct MessageList: View {
                                                    onStop: { model.stop() })
                             } else {
                                 MessageView(message: streaming, isLastAnswer: false, stepsExpanded: false,
-                                            onRegenerate: {})
+                                            onRegenerate: nil)
                             }
                         }
                         if let error = model.errorMessage {
-                            ErrorLine(message: error, retry: model.canRetryAfterError ? { model.regenerate() } : nil)
+                            ErrorLine(message: error, retry: model.canRetryAfterError && model.canRequestReply ? { model.regenerate() } : nil)
                         }
                     }
                     .frame(maxWidth: ChatMetrics.columnWidth, alignment: .leading)
@@ -257,7 +257,7 @@ struct MessageView: View {
     /// The answer's tool steps with their output (long-chat rows); nil
     /// lists the steps in the disclosure as before.
     var toolGroup: ToolStepGroup? = nil
-    let onRegenerate: () -> Void
+    let onRegenerate: (() -> Void)?
     /// "Answer from what it read", on a last answer stopped before any text.
     var onAnswerFromGathered: (() -> Void)? = nil
     /// Set only on a cut-off answer that "Answer without thinking" can replace.
@@ -374,7 +374,7 @@ struct MessageView: View {
                         AnswerActionButton(title: "Copy", systemImage: "doc.on.doc", confirms: true,
                                            action: copyAnswer)
                     }
-                    if isLastAnswer {
+                    if isLastAnswer, let onRegenerate {
                         AnswerActionButton(title: "Regenerate", systemImage: "arrow.clockwise", action: onRegenerate)
                             .keyboardShortcut("r", modifiers: .command)
                     }
