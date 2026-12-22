@@ -69,16 +69,28 @@ public final class ConversationStore {
     private struct Retry {
         let first: Int
         let ids: [UUID]
+        let resumingGathered: Bool
     }
     private var retries: [UUID: Retry] = [:]
 
-    func beginRetry(in conversation: Conversation, from index: Int) {
+    func beginRetry(in conversation: Conversation, from index: Int, resumingGathered: Bool = false) {
         let rows = conversation.orderedMessages
         guard rows.last.map({ $0.index >= index }) == true else { return }
-        retries[conversation.id] = Retry(first: index, ids: rows.map(\.id))
+        retries[conversation.id] = Retry(first: index, ids: rows.map(\.id), resumingGathered: resumingGathered)
     }
 
     func isRetrying(_ id: UUID) -> Bool { retries[id] != nil }
+
+    /// Only "Answer from what it read" can move an empty stopped row to
+    /// "Answer now". Never discard a saved answer or a longer retry suffix.
+    func resumedSearch(in conversation: Conversation) -> StoredMessage? {
+        guard let retry = retries[conversation.id], retry.resumingGathered,
+              let last = conversation.orderedMessages.last, last.index == retry.first,
+              last.role == .assistant, last.finish == .cancelled, last.toolCalls.isEmpty,
+              last.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              last.steps.contains(where: { $0.kind != .elapsed }) else { return nil }
+        return last
+    }
 
     func history(in conversation: Conversation) -> [StoredMessage] {
         let rows = conversation.orderedMessages

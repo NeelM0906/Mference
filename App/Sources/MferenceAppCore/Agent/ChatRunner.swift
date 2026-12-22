@@ -812,6 +812,7 @@ public final class ChatRunner {
             savePartial(content: partial,
                         reasoning: first?.reasoning ?? roundReasoning,
                         steps: withElapsed(steps, since: startedAt, always: stoppedInTool), citations: citations,
+                        exhaustedTools: failedAfterTools && !cancelled,
                         finish: (keepsCutOff ? cutOff : nil) ?? (failedAfterTools ? .stop
                             : cancelled ? .cancelled : .failed))
             if !cancelled, !failedAfterTools {
@@ -1455,11 +1456,16 @@ public final class ChatRunner {
     }
 
     private func savePartial(content: String, reasoning: String,
-                             steps: [ChatStep], citations: [ChatCitation], finish: ChatFinish) {
+                             steps: [ChatStep], citations: [ChatCitation],
+                             exhaustedTools: Bool, finish: ChatFinish) {
         host?.flushNow()
-        // Existing thinking and carried tool steps alone are not a replacement.
+        var reasoning = reasoning
+        // A failed or cancelled retry keeps the previous row. Exhausting the
+        // tools on a resumed search instead offers "Answer now" with its sources.
         if store.isRetrying(conversation.id), content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return
+            guard exhaustedTools, finish == .stop || finish == .length,
+                  let stopped = store.resumedSearch(in: conversation) else { return }
+            if reasoning.isEmpty { reasoning = stopped.reasoning ?? "" }
         }
         // A cut-off answer is saved even when empty, so "Answer now" stays.
         guard !content.isEmpty || !reasoning.isEmpty || !steps.isEmpty || finish == .length || finish == .stop

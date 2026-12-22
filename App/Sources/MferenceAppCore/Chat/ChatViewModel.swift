@@ -1254,9 +1254,12 @@ public final class ChatViewModel {
         let rounds = conversation.orderedMessages.filter {
             $0.index > question && $0.role == .assistant && !$0.toolCalls.isEmpty
         }.count
+        // After reopening, the session flag is gone. Answer now must still
+        // use the saved work, even if the person has enabled Web again.
+        let gathered = rounds > 0 || cut.steps.contains { $0.kind != .elapsed }
         let carried = ChatRunner.CarriedThinking(thinking: cut.reasoning ?? "", finish: finish, round: rounds,
                                                  steps: cut.steps, citations: cut.citations,
-                                                 toolsEnded: toolsEndedForLastAnswer.contains(conversation.id))
+                                                 toolsEnded: gathered || toolsEndedForLastAnswer.contains(conversation.id))
         errorMessage = nil
         beginRetry(in: conversation, from: cut.index)
         messages = ChatMessageItem.items(from: store.history(in: conversation))
@@ -1305,14 +1308,14 @@ public final class ChatViewModel {
         let steps = stopped.steps
         let citations = stopped.citations
         errorMessage = nil
-        beginRetry(in: conversation, from: stopped.index)
+        beginRetry(in: conversation, from: stopped.index, resumingGathered: true)
         messages = ChatMessageItem.items(from: store.history(in: conversation))
         answer(in: conversation, withoutTools: true, steps: steps, citations: citations)
     }
 
-    private func beginRetry(in conversation: Conversation, from index: Int) {
+    private func beginRetry(in conversation: Conversation, from index: Int, resumingGathered: Bool = false) {
         chatRecords.load(conversation)
-        store.beginRetry(in: conversation, from: index)
+        store.beginRetry(in: conversation, from: index, resumingGathered: resumingGathered)
         guard store.isRetrying(conversation.id), chatRecords[conversation.id] != nil else { return }
         chatRecords.update(conversation.id) { $0.rewind(from: index) }
     }
