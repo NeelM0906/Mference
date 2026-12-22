@@ -403,19 +403,21 @@ public final class ChatRunner {
                     }
                 }
                 let characters = budget.characters
-                var turns = usesRecord ? recordTurns(note: note, budget: budget, characters: characters, shrink: resultShrink)
-                                       : storedTurns(memory: memory, note: note, characters: characters, shrink: resultShrink)
+                var request = usesRecord
+                    ? recordTurns(note: note, budget: budget, characters: characters, shrink: resultShrink) : nil
                 // Near the context's end: older messages are summarized
                 // first (the newest stay word for word); shortening older
                 // results is what is left when that cannot help.
-                if direct == nil, usesRecord, unshortenedTokens(budget: budget, tools: options.tools) >= budget.trigger,
+                if direct == nil, let first = request,
+                   unshortenedTokens(first, budget: budget, tools: options.tools) >= budget.trigger,
                    try await compact(tools: options.tools, tailTokens: budget.verbatimTail) {
-                    turns = recordTurns(note: nil, budget: budget, characters: characters, shrink: resultShrink)
+                    request = recordTurns(note: nil, budget: budget, characters: characters, shrink: resultShrink)
                 }
                 // After tool results: what it writes is the answer, not notes
                 // (before this request's note, which stays last). The record
                 // renders it after every batch of results (`ChatRequestBuilder`).
-                if !usesRecord { turns = Self.addingAnswerOnlyNote(to: turns, before: note) }
+                let turns = request?.turns ?? Self.addingAnswerOnlyNote(
+                    to: storedTurns(memory: memory, note: note, characters: characters, shrink: resultShrink), before: note)
                 reportContext(turns, tools: options.tools, budget: budget)
                 host?.updateProgress { $0.canAnswerNow = offerTools; $0.isWriting = false; $0.activity = nil }
 
@@ -436,7 +438,8 @@ public final class ChatRunner {
                                                                 thinking: carrying.thinking, mayCallTools: offerTools)
                         carried = nil
                     } else {
-                        summary = try await generateRound(turns: turns, options: options, mayCallTools: offerTools)
+                        summary = try await generateRound(turns: turns, options: options, mayCallTools: offerTools,
+                                                          document: request?.document)
                         if ChatThinkingCutoff.endedWithoutAnswer(summary) {
                             cutOff = ChatFinish(summary.finish)
                             let thinkingTokens = summary.completionTokens
@@ -867,7 +870,8 @@ public final class ChatRunner {
     /// A request on the app's own models: `note` (tools ended, search
     /// first) is logged on the newest message, and the turns are rendered
     /// from the stored messages and the record.
-    private func recordTurns(note: String?, budget: ContextBudget, characters: Int, shrink: Int = 1) -> [ChatTurn] {
+    private func recordTurns(note: String?, budget: ContextBudget, characters: Int,
+                             shrink: Int = 1) -> ChatRequestBuilder.Request {
         let ordered = conversation.orderedMessages
         if let note, let last = ordered.last(where: { $0.role != .system }) {
             records.update(conversation.id) { $0.add(note, after: last.index) }
@@ -877,12 +881,16 @@ public final class ChatRunner {
                                                  budget: budget, characters: characters, shrink: shrink)
         if let reason = request.shortened { records.update(conversation.id) { $0.expectChange(reason) } }
         lastShortenedResults = request.shortenedResults
-        return request.turns
+        return request
     }
 
     /// The estimated tokens of the next request before any result or
     /// attachment is shortened to fit.
-    private func unshortenedTokens(budget: ContextBudget, tools: [ToolDefinition]) -> Int {
+    private func unshortenedTokens(_ fitted: ChatRequestBuilder.Request, budget: ContextBudget,
+                                    tools: [ToolDefinition]) -> Int {
+        // No fitting edits means this is already the full request. Rebuild
+        // only after a cut, so the compaction trigger still sees the original.
+        if fitted.shortened == nil { return ContextBudget.tokens(fitted.turns, tools: tools) }
         let request = ChatRequestBuilder.request(
             messages: conversation.orderedMessages, record: records[conversation.id] ?? ChatRecord(), model: model,
             seesImages: host?.option(for: model)?.seesImages ?? false, budget: budget, characters: .max)
@@ -1131,7 +1139,7 @@ public final class ChatRunner {
         } catch {
             return Task.isCancelled ? nil : Self.summaryFailure
         }
-        reportContext(recordTurns(note: nil, budget: budget, characters: budget.characters), tools: tools,
+        reportContext(recordTurns(note: nil, budget: budget, characters: budget.characters).turns, tools: tools,
                       budget: budget)
         return nil
     }
@@ -1203,13 +1211,18 @@ public final class ChatRunner {
     /// running). `thinking` is reasoning the round continues from (the
     /// answer request after a cut-off).
     private func generateRound(turns: [ChatTurn], options: GenerationOptions,
-                               mayCallTools: Bool, thinking: String = "") async throws -> GenerationSummary {
+                               mayCallTools: Bool, thinking: String = "",
+                               document: ChatRequestBuilder.Document? = nil) async throws -> GenerationSummary {
         try Task.checkCancellation()
         roundContent = ""
         roundReasoning = thinking
         waitingForReceipt = false
         if usesRecord {
-            records.update(conversation.id) { $0.sent(turns: turns, tools: options.tools.map(\.name)) }
+            // A one-off answer after a thinking cutoff changes the user
+            // turn, so only the ordinary request supplies a document index.
+            records.update(conversation.id) {
+                $0.sent(turns: turns, tools: options.tools.map(\.name), document: document)
+            }
         }
         let stream = service.generate(model: model, turns: turns, options: options)
         let clock = self.clock

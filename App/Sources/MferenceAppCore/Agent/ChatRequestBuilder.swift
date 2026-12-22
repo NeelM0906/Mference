@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Renders the turns of a request on one of the app's own models from the
@@ -14,6 +15,11 @@ import Foundation
 /// result longer than the model's per-result share is always sent as its
 /// head and tail, from the first request on, so that does not.
 enum ChatRequestBuilder {
+    #if DEBUG
+    /// Scripted requests count expensive renders, without exposing their contents.
+    @TaskLocal static var didRenderAttachment: (@Sendable () -> Void)? = nil
+    #endif
+
     struct Request {
         var turns: [ChatTurn]
         /// Why earlier turns were shortened to fit, if they were.
@@ -22,6 +28,34 @@ enum ChatRequestBuilder {
         var hasSummary: Bool
         /// The stored tool results (message indices) sent shorter than they are.
         var shortenedResults: Set<Int> = []
+        var document: Document?
+    }
+
+    /// Index into this conversation's previous request, never a second copy
+    /// of a file. Swift String equality folds distinct Unicode byte sequences.
+    struct Document: Hashable, Sendable {
+        let conversation: UUID
+        let message: UUID
+        let position: Int
+        let model: AppModel
+        let seesImages: Bool
+        let budget: Int
+        let source: Data
+        let question: Data
+
+        init?(_ item: StoredMessage, position: Int, model: AppModel, seesImages: Bool, budget: Int) {
+            guard let chat = item.conversation, !chat.isPrivate,
+                  let bytes = item.attachmentsJSON, (8_192...524_288).contains(bytes.count),
+                  item.content.utf8.count <= 32_768 else { return nil }
+            conversation = chat.id
+            message = item.id
+            self.position = position
+            self.model = model
+            self.seesImages = seesImages
+            self.budget = budget
+            source = Data(SHA256.hash(data: bytes))
+            question = Data(SHA256.hash(data: Data(item.content.utf8)))
+        }
     }
 
     static let toolResultsShortened = "Older tool results were shortened to fit."
@@ -53,8 +87,10 @@ enum ChatRequestBuilder {
             message.attachmentsJSON != nil && message.attachments.contains(where: \.isShown)
         }
         let documentBudget = ChatAttachment.documentBudget(for: model, window: withImages ? 0 : budget.window)
-        var turns = lead + render(history, model: model, seesImages: seesImages, earlierShare: false, documentBudget: documentBudget,
-                                  resultLimit: resultLimit)
+        var document: Document?
+        var turns = lead + render(history, model: model, seesImages: seesImages, earlierShare: false,
+                                  documentBudget: documentBudget, resultLimit: resultLimit,
+                                  record: withImages ? nil : record, lead: lead.count, document: &document)
         var shortened: String?
         let fitted = ToolResultBudget.fit(turns, characters: limit, shrink: shrink)
         if fitted != turns {
@@ -64,9 +100,10 @@ enum ChatRequestBuilder {
         if characters(turns) > limit, history.contains(where: { $0.role == .user && $0.attachmentsJSON != nil }) {
             let smaller = ToolResultBudget.fit(
                 lead + render(history, model: model, seesImages: seesImages, earlierShare: true, documentBudget: documentBudget,
-                              resultLimit: resultLimit),
+                              resultLimit: resultLimit, record: nil, lead: lead.count, document: &document),
                 characters: limit, shrink: shrink)
             if smaller != turns {
+                document = nil
                 turns = smaller
                 shortened = attachmentsShortened
             }
@@ -98,7 +135,7 @@ enum ChatRequestBuilder {
             turns[at].content = ([content].filter { !$0.isEmpty } + notes).joined(separator: "\n\n")
         }
         return Request(turns: turns, shortened: shortened, hasSummary: record.summary != nil,
-                       shortenedResults: shortenedResults)
+                       shortenedResults: shortenedResults, document: document)
     }
 
     static func summaryTurn(_ text: String) -> String {
@@ -109,7 +146,8 @@ enum ChatRequestBuilder {
     /// before the newest question get the smaller share. Tool results over
     /// `resultLimit` characters keep their head and tail.
     private static func render(_ history: [StoredMessage], model: AppModel, seesImages: Bool,
-                               earlierShare: Bool, documentBudget: Int, resultLimit: Int) -> [ChatTurn] {
+                               earlierShare: Bool, documentBudget: Int, resultLimit: Int, record: ChatRecord?,
+                               lead: Int, document: inout Document?) -> [ChatTurn] {
         let lastUser = history.lastIndex { $0.role == .user }
         return history.enumerated().map { offset, message in
             var turn = message.turn
@@ -117,12 +155,32 @@ enum ChatRequestBuilder {
                 turn.content = headAndTail(content, limit: resultLimit)
             }
             guard message.role == .user, message.attachmentsJSON != nil else { return turn }
+            // Only a plain, unshortened user turn with no additional notes
+            // can be reused whole. Never reuse a previous tool result or call.
+            let candidate = record.flatMap { record in
+                document == nil && record.notes[message.index] == nil
+                    ? Document(message, position: lead + offset, model: model, seesImages: seesImages,
+                               budget: documentBudget) : nil
+            }
+            if let candidate, let prior = record?.lastRequest, prior.document == candidate,
+               prior.turns.indices.contains(candidate.position),
+               let content = prior.turns[candidate.position].content {
+                document = candidate
+                turn.content = content
+                return turn
+            }
             let budget = earlierShare && offset != lastUser ? ChatAttachment.earlierCharacterBudget(for: model)
                                                             : documentBudget
             let attachments = message.attachments
+            #if DEBUG
+            didRenderAttachment?()
+            #endif
             turn.content = ChatAttachment.modelContent(message: message.content, attachments: attachments,
                                                        budget: budget, seesImages: seesImages)
             if seesImages { turn.images = ChatAttachment.images(of: attachments) }
+            if let candidate, !attachments.isEmpty, attachments.allSatisfy({ $0.kind == .document }) {
+                document = candidate
+            }
             return turn
         }
     }

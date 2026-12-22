@@ -1,6 +1,7 @@
 import Foundation
 @testable import MferenceAppCore
 import SwiftData
+import Synchronization
 import Testing
 
 /// A prompt that only grows (spec 3.1, 8): scripted chats on the fake engine
@@ -387,5 +388,182 @@ import Testing
         #expect(!ChatRecord.extends([system, ChatTurn(role: .user, content: "q")], [system, user]))
         #expect(!ChatRecord.extends([ChatTurn(role: .system, content: "S2"), user], [system, user]))
         #expect(!ChatRecord.extends([system], [system, user]))
+    }
+}
+
+private final class FileRenderCount: Sendable {
+    private let value = Mutex(0)
+    func tick() { value.withLock { $0 += 1 } }
+    var total: Int { value.withLock { $0 } }
+}
+
+@MainActor
+@Suite struct ChatAttachmentPrefixTests {
+    private func makeChat(size: Int, isPrivate: Bool = false, wide: Bool = false) async throws
+        -> (ChatViewModel, ScriptedEngineService, Conversation, StoredMessage) {
+        let store = ConversationStore(container: try AppModelContainer.inMemory())
+        let thread = try store.createConversation(model: .gemma4_12b, isPrivate: isPrivate)
+        let text = String(repeating: "Synthetic stock report. \n", count: size / 25) + "tail-tag"
+        let file = try store.append(to: thread, role: .user, content: "Check the caf\u{e9} report.") {
+            $0.attachments = [.init(filename: "sample.txt", kind: .document, byteCount: Int64(text.utf8.count), text: text)]
+        }
+        try store.append(to: thread, role: .assistant, content: "Which part?")
+        let service = ScriptedEngineService(options: [.init(model: .gemma4_12b, availability: .ready,
+                                                            textContextCeiling: wide ? 65_536 : nil, seesImages: wide)])
+        let chat = ChatViewModel(service: service, store: store)
+        if wide {
+            chat.start()
+            try await ChatPipelineTests.waitUntil { chat.option(for: .gemma4_12b)?.textContextCeiling == 65_536 }
+        }
+        chat.select(thread.id)
+        return (chat, service, thread, file)
+    }
+
+    #if DEBUG
+    @Test func unchangedFileRendersOnceAcrossRealRunnerRequests() async throws {
+        let (chat, service, thread, file) = try await makeChat(size: 20_000)
+        let count = FileRenderCount()
+        await ChatRequestBuilder.$didRenderAttachment.withValue({ count.tick() }) {
+            await ChatRecordTests.ask(chat, "List the reported items.")
+            #expect(count.total == 1)
+            await ChatRecordTests.ask(chat, "Give me a shorter answer.")
+            #expect(count.total == 1)
+        }
+        let requests = service.requests
+        try #require(requests.count == 2)
+        let first = try #require(requests[0].turns.first { $0.role == .user }?.content)
+        let again = try #require(requests[1].turns.first { $0.role == .user }?.content)
+        let expected = ChatAttachment.modelContent(message: file.content, attachments: file.attachments, budget: 32_000)
+        #expect(first.utf8.elementsEqual(expected.utf8))
+        #expect(again.utf8.elementsEqual(first.utf8))
+        #expect(ChatRecord.extends(requests[1].turns, requests[0].turns))
+        let saved = try #require(thread.recordJSON)
+        #expect(!String(decoding: saved, as: UTF8.self).contains("tail-tag"))
+        #expect(try JSONDecoder().decode(ChatRecord.self, from: saved).lastRequest == nil)
+    }
+
+    @Test func switchingChatsAndStoppingNeverReplaysDraftsOrOldFileText() async throws {
+        let (chat, service, thread, file) = try await makeChat(size: 20_000)
+        await ChatRecordTests.ask(chat, "Summarize the report.")
+        chat.draft = "Unsent A"
+        chat.newChat()
+        await ChatRecordTests.ask(chat, "Explain friction in a sentence.")
+        chat.draft = "Unsent B"
+        let count = FileRenderCount()
+        try await ChatRequestBuilder.$didRenderAttachment.withValue({ count.tick() }) {
+            chat.select(thread.id)
+            #expect(chat.draft == "Unsent A")
+            #expect(service.requests.count == 2)
+            service.enqueue(.init(content: "Delayed answer", delay: .seconds(10)))
+            chat.draft = "Continue the review."
+            chat.send()
+            try await ChatPipelineTests.waitUntil { service.requests.count == 3 }
+            chat.stop()
+            await chat.waitUntilIdle()
+            #expect(count.total == 0)
+            var files = file.attachments
+            files[0].text = files[0].text.replacingOccurrences(of: "tail-tag", with: "new-file")
+            file.attachments = files
+            await ChatRecordTests.ask(chat, "Read the latest version.")
+            #expect(count.total == 1)
+        }
+        let sent = service.requests.map { $0.turns.compactMap(\.content).joined() }
+        try #require(sent.count == 4)
+        #expect(!sent.contains { $0.contains("Unsent") || $0.contains("Delayed answer") })
+        #expect(!sent[1].contains("tail-tag"))
+        #expect(sent[2].contains("tail-tag") && !sent[2].contains("friction"))
+        #expect(sent[3].contains("new-file") && !sent[3].contains("tail-tag"))
+    }
+
+    @Test func editsInvalidateEvenWhenSwiftStringsCompareEqual() async throws {
+        let (chat, service, _, file) = try await makeChat(size: 20_000)
+        await ChatRecordTests.ask(chat, "Check quantities.")
+        let count = FileRenderCount()
+        await ChatRequestBuilder.$didRenderAttachment.withValue({ count.tick() }) {
+            let original = file.content
+            file.content = "Check the cafe\u{301} report."
+            #expect(original == file.content)
+            #expect(!original.utf8.elementsEqual(file.content.utf8))
+            await ChatRecordTests.ask(chat, "Read that line.")
+            #expect(count.total == 1)
+            var files = file.attachments
+            files[0].text = files[0].text.replacingOccurrences(of: "tail-tag", with: "next-tag")
+            file.attachments = files
+            await ChatRecordTests.ask(chat, "What changed?")
+            #expect(count.total == 2)
+        }
+        let requests = service.requests
+        try #require(requests.count == 3)
+        let changed = try #require(requests[1].turns.first { $0.role == .user }?.content)
+        #expect(changed.utf8.elementsEqual(changed.decomposedStringWithCanonicalMapping.utf8))
+        #expect(changed.contains("tail-tag"))
+        let newest = try #require(requests.last?.turns.first { $0.role == .user }?.content)
+        #expect(newest.contains("next-tag") && !newest.contains("tail-tag"))
+    }
+
+    @Test func privateFollowUpsAndChangedRenderingInputsUseFreshText() async throws {
+        let (privateChat, _, _, _) = try await makeChat(size: 16_000, isPrivate: true)
+        let count = FileRenderCount()
+        await ChatRequestBuilder.$didRenderAttachment.withValue({ count.tick() }) {
+            await ChatRecordTests.ask(privateChat, "Review it.")
+            await ChatRecordTests.ask(privateChat, "What else?")
+        }
+        #expect(count.total == 2)
+        let (chat, _, thread, file) = try await makeChat(size: 40_000)
+        await ChatRecordTests.ask(chat, "Read it.")
+        var record = try #require(chat.chatRecords[thread.id])
+        let renders = FileRenderCount()
+        func build(_ model: AppModel = .gemma4_12b, window: Int = 32_768, vision: Bool = false,
+                   limit: Int = .max) -> ChatRequestBuilder.Request {
+            let budget = ContextBudget(model: model, listed: window, textContextCeiling: window)
+            return ChatRequestBuilder.$didRenderAttachment.withValue({ renders.tick() }) {
+                ChatRequestBuilder.request(messages: thread.orderedMessages, record: record, model: model,
+                                           seesImages: vision, budget: budget, characters: limit)
+            }
+        }
+        #expect(build().turns[1].content?.contains("tail-tag") == false)
+        #expect(renders.total == 0)
+        #expect(build(window: 65_536).turns[1].content?.contains("tail-tag") == true)
+        _ = build(.minicpm5_15b)
+        _ = build(vision: true)
+        #expect(renders.total == 3)
+        let shortened = build(limit: 10_000)
+        #expect(shortened.shortened == ChatRequestBuilder.attachmentsShortened)
+        #expect((shortened.turns[1].content?.count ?? 0) < 10_000)
+        record.add("A new note.", after: file.index)
+        #expect(build().turns[1].content?.hasSuffix("\n\nA new note.") == true)
+        record.summarize("Earlier material", through: file.index)
+        #expect(!build().turns.contains { $0.content?.contains("Synthetic stock report.") == true })
+    }
+
+    #endif
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MFERENCE_ATTACHMENT_RENDER_BENCH"] == "1"))
+    func generatedDocumentRenderTimes() async throws {
+        for size in [32_000, 100_000] {
+            let (chat, _, thread, _) = try await makeChat(size: size, wide: true)
+            defer { chat.stopObserving() }
+            await ChatRecordTests.ask(chat, "Find the tag.")
+            let warm = try #require(chat.chatRecords[thread.id])
+            let cold = try JSONDecoder().decode(ChatRecord.self, from: #require(warm.saved))
+            let messages = thread.orderedMessages
+            let budget = ContextBudget(model: .gemma4_12b, listed: 65_536, textContextCeiling: 65_536)
+            let clock = ContinuousClock()
+            var samples = [[Int64](), [Int64]()]
+            for trial in 0..<14 {
+                for index in (trial.isMultiple(of: 2) ? [0, 1] : [1, 0]) {
+                    let record = index == 0 ? cold : warm
+                    let start = clock.now
+                    let result = ChatRequestBuilder.request(messages: messages, record: record, model: .gemma4_12b,
+                                                            seesImages: true, budget: budget, characters: budget.characters)
+                    let elapsed = start.duration(to: clock.now).components
+                    if trial > 0 { samples[index].append(elapsed.seconds * 1_000_000_000 + elapsed.attoseconds / 1_000_000_000) }
+                    let actual = try #require(result.turns[1].content)
+                    let sent = try #require(warm.lastRequest?.turns[1].content)
+                    #expect(actual.contains("tail-tag") && actual.utf8.elementsEqual(sent.utf8))
+                }
+            }
+            print("MF_ATTACHMENT_RENDER chars=\(size) cold_ns=\(samples[0]) warm_ns=\(samples[1])")
+        }
     }
 }

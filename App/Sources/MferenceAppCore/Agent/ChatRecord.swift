@@ -128,6 +128,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     struct Sent: Sendable, Hashable {
         var turns: [ChatTurn]
         var tools: [String]
+        var document: ChatRequestBuilder.Document?
     }
 
     public init() {}
@@ -389,8 +390,8 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     /// A request was sent. When it does not extend the one before and
     /// nothing since said why, the rewrite is logged with the reason given
     /// earlier, or as unexplained.
-    mutating func sent(turns: [ChatTurn], tools: [String]) {
-        let request = Sent(turns: turns, tools: tools)
+    mutating func sent(turns: [ChatTurn], tools: [String], document: ChatRequestBuilder.Document? = nil) {
+        let request = Sent(turns: turns, tools: tools, document: document)
         if let last = lastRequest, !Self.extends(request, last), !explainedSinceLastRequest {
             events.append(.rewrite(reason: pendingReason ?? Self.unexplained))
         }
