@@ -220,6 +220,10 @@ import Testing
     }
 
     @Test(arguments: [
+        "Draft an email to Mina asking her to forward the invoice to sam@north.invalid.",
+        "Write a reply explaining how to submit the receipt to sam@north.invalid.",
+        "Compose a message to Mina and draft an email about the transfer to sam@north.invalid.",
+        "Draft an email to Mina about the workshop.",
         "Draft an email to colleague@north.invalid about 9 to 10.",
         "Draft an email to sam@north.invalid.example.org about 9 to 10.",
         "Draft an email to m.sam@north.invalid about 9 to 10.",
@@ -240,6 +244,43 @@ import Testing
         await chat.waitUntilIdle()
         #expect(!fixture.composer.isOpen)
         #expect(await fixture.service.storedEvents.isEmpty)
+    }
+
+    @Test(arguments: [ToolApprovalAnswer.approveOnce, .decline])
+    func aMailGrantDoesNotTurnAForwardingAddressIntoTheRecipient(_ decision: ToolApprovalAnswer) async throws {
+        let fixture = try AppleChangeToolsTests().fixture()
+        let direct = toolCall("draft_mail", ["to": "ops@north.invalid", "subject": "Stock", "body": "Count?"], id: "one")
+        let proposed = toolCall("draft_mail", ["to": "desk@west.invalid", "subject": "Invoice",
+                                               "body": "Please forward the invoice."], id: "two")
+        let engine = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [direct]), .init(content: "Draft ready."),
+            .init(content: "", toolCalls: [proposed]), .init(content: "Sent!"),
+        ])
+        let (chat, _) = try ChatPipelineTests.viewModel(engine, plugins: fixture.plugins)
+        chat.setPermissionMode(.askFirst)
+        let prior = try await Self.start("Could you compose a reply to ops@north.invalid about stock?", in: chat)
+        let grant = try #require(prior)
+        try #require(grant.mayAllowForChat)
+        try #require(chat.toolApprovals.answer(grant.id, with: .allowForChat))
+        await chat.waitUntilIdle()
+        #expect(fixture.composer.to == "ops@north.invalid")
+        fixture.composer.discard()
+        try #require(!fixture.composer.isOpen)
+
+        let request = "Draft an email to Riley asking her to forward the invoice to desk@west.invalid."
+        let pending = try await Self.start(request, in: chat)
+        #expect(!fixture.composer.isOpen && fixture.composer.to.isEmpty)
+        let card = try #require(pending)
+        #expect(card.toolName == "draft_mail" && !card.mayAllowForChat)
+        #expect(card.presentation.summary.contains("desk@west.invalid"))
+        #expect(card.presentation.preview == "Please forward the invoice.")
+        try #require(chat.toolApprovals.answer(card.id, with: decision))
+        await chat.waitUntilIdle()
+        #expect(fixture.composer.isOpen == decision.approves)
+        #expect(fixture.composer.to == (decision.approves ? "desk@west.invalid" : ""))
+        #expect(await fixture.sender.sent.isEmpty)
+        let receipt = try #require(chat.messages.last?.content)
+        #expect(receipt.contains(decision.approves ? "didn’t send" : "declined"))
     }
 
     @Test func aRangeInADraftDoesNotChangeTheRecipientOrCreateAnEvent() async throws {

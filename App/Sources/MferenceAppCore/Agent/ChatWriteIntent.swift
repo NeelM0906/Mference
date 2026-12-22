@@ -124,18 +124,32 @@ enum ChatWriteIntent: Equatable, Sendable {
         return TimeInterval(count * (length.output.2.hasPrefix("h") ? 3600 : 60)) != duration
     }
 
+    private static let draftAction = #"(?:draft|compose|write) (?:a |an |the )?(?:email|mail|reply)"#
+
     /// Treat a single, explicitly addressed mailbox as data. A word in
     /// its domain should neither request a review nor authorize a draft.
     /// If the proposed recipient differs, show the real draft for review.
     static func evaluate(_ request: String, call: ToolCall, copyingReply: Bool) -> Self {
         let intent = evaluate(request, tool: call.name, copyingReply: copyingReply)
-        guard intent != .refuse, call.name == MailDraftPlugin.draftMail.name,
-              request.contains("@") else { return intent }
+        guard intent != .refuse, call.name == MailDraftPlugin.draftMail.name else { return intent }
+        // "Draft an email to Jo asking her to send a quote to …" names a
+        // different recipient from the forwarding address. A name alone
+        // cannot establish a mailbox either. Review the actual proposal.
+        let proposed = AppleChangeTools.string(call, "to")
+        let recipient = draftAction + #" to\b"#
+        guard request.contains("@") else {
+            if proposed != nil, words(request).range(of: #"\b"# + recipient, options: .regularExpression) != nil {
+                return .confirm
+            }
+            return intent
+        }
         guard request.filter({ $0 == "@" }).count == 1,
-              let address = AppleChangeTools.string(call, "to"), address.contains("@"),
+              let address = proposed, address.contains("@"),
               !address.contains(where: \.isWhitespace),
               let range = request.range(of: address, options: .literal),
               request[..<range.lowerBound].lowercased().contains(/\bto[ \t]+$/),
+              words(String(request[..<range.lowerBound])).range(
+                of: "^" + recipient + "$", options: .regularExpression) != nil,
               request[range.upperBound...].prefixMatch(of: /^(?:$|\s|[.,!?;:](?=\s|$))/) != nil
         else { return .confirm }
         return evaluate(request.replacingCharacters(in: range, with: "recipient"), tool: call.name)
@@ -178,7 +192,7 @@ enum ChatWriteIntent: Equatable, Sendable {
         case "add_reminder":
             action = #"(?:remind me|(?:add|make|set|create) (?:a |a new )?reminder)"#
         case "draft_mail":
-            action = #"(?:draft|compose|write) (?:a |an |the )?(?:email|mail|reply)"#
+            action = draftAction
         case "create_event":
             action = #"(?:schedule|(?:add|make|create|set up) (?:a |an |a new )?(?:calendar )?(?:event|appointment|meeting)|(?:put|add) .{1,80} (?:on|to) (?:my )?calendar)"#
         default:
