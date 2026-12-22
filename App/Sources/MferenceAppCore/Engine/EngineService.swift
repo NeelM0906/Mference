@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Mference
 import MferenceEngine
@@ -34,6 +35,11 @@ public actor EngineService: EngineServicing {
     /// Deep is offered, and may be loaded, only on Macs with more than 16 GB
     /// (L4, spec 4.3).
     private let physicalMemory: UInt64
+    typealias PressureWatch = @Sendable (@escaping @Sendable (MemoryPressureLevel) -> Void) -> @Sendable () -> Void
+    private let watchPressure: PressureWatch?
+    private let swiftPressureSample: (@Sendable () -> Int32?)?
+    // The host serializes prepare and unload, including swaps and idle release.
+    private nonisolated let swiftPrepared = Mutex(false)
 
     /// The newest discovery result; picker rows come from it.
     private var catalog: EngineCatalog?
@@ -63,6 +69,22 @@ public actor EngineService: EngineServicing {
                            maxQueuedRequests: 8,
                            sleep: idleUnload.sleeper,
                            observer: observer)
+            },
+            physicalMemory: ProcessInfo.processInfo.physicalMemory,
+            swiftPressureSample: {
+                // Distinguish an unavailable sample from confirmed pressure.
+                // Allocation checks in the engine still require a normal read.
+                var level: Int32 = 0
+                var size = MemoryLayout<Int32>.size
+                guard sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0,
+                      size == MemoryLayout<Int32>.size else { return nil }
+                return level
+            },
+            watchPressure: { notify in
+                let budget = LiveMemoryBudget.shared
+                let token = budget.onPressure(.prefixCache, notify)
+                notify(budget.pressure)
+                return { token.cancel() }
             })
     }
 
@@ -70,6 +92,14 @@ public actor EngineService: EngineServicing {
     /// `FakeEngineBackend`). Neither is called until the service needs them.
     public init(discover: @escaping @Sendable () -> EngineCatalog, makeHost: @escaping HostFactory,
                 physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) {
+        self.init(discover: discover, makeHost: makeHost, physicalMemory: physicalMemory, watchPressure: nil)
+    }
+
+    init(discover: @escaping @Sendable () -> EngineCatalog, makeHost: @escaping HostFactory,
+         physicalMemory: UInt64, swiftPressureSample: (@Sendable () -> Int32?)? = nil,
+         watchPressure: PressureWatch?) {
+        self.swiftPressureSample = swiftPressureSample
+        self.watchPressure = watchPressure
         self.broadcaster = StatusBroadcaster()
         self.discover = discover
         self.makeHost = makeHost
@@ -318,7 +348,10 @@ public actor EngineService: EngineServicing {
     }
 
     private nonisolated var observer: @Sendable (EngineHostEvent) -> Void {
-        { [broadcaster] event in broadcaster.publish(after: event) }
+        { [weak self, broadcaster] event in
+            if case .unloadStarted = event { self?.swiftPrepared.withLock { $0 = false } }
+            broadcaster.publish(after: event)
+        }
     }
 
     // MARK: Status
@@ -421,6 +454,8 @@ public actor EngineService: EngineServicing {
     private func run(model: AppModel, turns: [ChatTurn], options: GenerationOptions,
                      emit: @escaping @Sendable (GenerationUpdate) -> Void) async throws -> GenerationSummary {
         let broadcaster = self.broadcaster
+        let watch = watchPressure
+        let sample = model == .swiftQwen4 && physicalMemory == 32 << 30 ? swiftPressureSample : nil
         let messages = turns.map(Self.message)
         let tools = options.tools.map {
             MFTokenizer.FunctionDefinition(name: $0.name, description: $0.description,
@@ -431,10 +466,13 @@ public actor EngineService: EngineServicing {
         return try await withReservedHost(model) { host in
             let started = StartFlag()
             do {
-                return try await host.withModel(model.modelID,
-                                                onQueued: { broadcaster.publishQueued() }) { engineModel in
-                    started.set()
-                    broadcaster.publish()
+                let answer: @Sendable (any EngineModel) async throws -> GenerationSummary = { engineModel in
+                    // Sample inside the FIFO and after subscribing. A repeat
+                    // inside the live window may need no allocation at all.
+                    if let sample, self.swiftPrepared.withLock({ $0 }),
+                       let level = sample(), level == 2 || level == 4 {
+                        throw EngineServiceError.pressureInterruption
+                    }
                     var config = engineModel.traits.generationDefaults
                     if let temperature = options.temperature { config.temperature = temperature }
                     if let seed = options.seed { config.seed = seed }
@@ -454,7 +492,10 @@ public actor EngineService: EngineServicing {
                     if request.media.isEmpty, model == .swiftQwen4 || model == .qwen4 {
                         request.qwenPagingScope = options.qwenPagingScope
                     }
+                    // A warning may have arrived during the sample or request setup.
+                    try Task.checkCancellation()
                     let prepared = try await engineModel.prepare(request)
+                    if sample != nil { self.swiftPrepared.withLock { $0 = true } }
                     let count = prepared.promptTokens.count
                     // A loaded context can be smaller than its catalog listing.
                     // Apply the same quarter-window ceiling as ContextBudget.
@@ -480,6 +521,12 @@ public actor EngineService: EngineServicing {
                     summary.draftDisablesReuse = engineModel.traits.usesDraftDecoding
                         && !engineModel.traits.reusesPromptPrefixes
                     return summary
+                }
+                return try await host.withModel(model.modelID,
+                                                onQueued: { broadcaster.publishQueued() }) { engineModel in
+                    started.set()
+                    broadcaster.publish()
+                    return try await AnswerPressure().run(watch) { try await answer(engineModel) }
                 }
             } catch {
                 throw Self.map(error, stage: started.isSet ? .generation : .load)
@@ -614,6 +661,63 @@ public actor EngineService: EngineServicing {
             lastLoadFailure: status.lastLoadFailure?.message,
             lastLoadFailureModel: status.lastLoadFailure.flatMap { AppModel(modelID: $0.modelID) })
     }
+}
+
+/// Bound to one host body. A late dispatch callback can only reach this
+/// body's worker, never a successor that has since acquired the FIFO gate.
+private final class AnswerPressure: Sendable {
+    private struct State {
+        var interrupted = false
+        var worker: Task<GenerationSummary, Error>?
+    }
+    private let state = Mutex(State())
+
+    private func interrupt() {
+        let worker = state.withLock { state in
+            state.interrupted = true
+            return state.worker
+        }
+        // Cancellation handlers can run synchronously. Hold no lock here.
+        worker?.cancel()
+    }
+
+    func run(_ watch: EngineService.PressureWatch?,
+             body: @escaping @Sendable () async throws -> GenerationSummary) async throws -> GenerationSummary {
+        guard let watch else { return try await body() }
+        try Task.checkCancellation()
+        let unregister = watch { [self] level in
+            if level != .normal { interrupt() }
+        }
+        defer { unregister() }
+        try Task.checkCancellation()
+        let worker = try state.withLock { state -> Task<GenerationSummary, Error> in
+            guard !state.interrupted else { throw EngineServiceError.pressureInterruption }
+            let task = Task {
+                try Task.checkCancellation()
+                return try await body()
+            }
+            state.worker = task
+            return task
+        }
+        // Always wait for cancellation cleanup under the host reservation.
+        let result = await withTaskCancellationHandler {
+            await worker.result
+        } onCancel: {
+            worker.cancel()
+        }
+        let interrupted = state.withLock { state in
+            state.worker = nil
+            return state.interrupted
+        }
+        try Task.checkCancellation()
+        if interrupted { throw EngineServiceError.pressureInterruption }
+        return try result.get()
+    }
+}
+
+extension EngineServiceError {
+    static let pressureInterruption = Self.generationFailed(
+        "Memory is low on this Mac. Wait for memory to become available, then try again.")
 }
 
 /// Set once the request body runs, so an error before it counts as a load

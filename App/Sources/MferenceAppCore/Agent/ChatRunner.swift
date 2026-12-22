@@ -1103,6 +1103,8 @@ public final class ChatRunner {
             return true
         } catch {
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            // A pressure interruption must also stop the parent answer.
+            if error as? EngineServiceError == .pressureInterruption { throw error }
             summaryFailed = true
             return false
         }
@@ -1160,7 +1162,11 @@ public final class ChatRunner {
                 return summaryFailed ? Self.summaryFailure : "There are no older messages to summarize yet."
             }
         } catch {
-            return Task.isCancelled ? nil : Self.summaryFailure
+            if Task.isCancelled { return nil }
+            if error as? EngineServiceError == .pressureInterruption {
+                return EngineServiceError.pressureInterruption.userMessage
+            }
+            return Self.summaryFailure
         }
         reportContext(recordTurns(note: nil, budget: budget, characters: budget.characters).turns, tools: tools,
                       budget: budget)

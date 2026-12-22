@@ -115,6 +115,56 @@ private struct ReviewReadProbe: ToolPlugin, ToolSession {
         try f.check(expected, restricted: false)
     }
 
+    @Test(arguments: [false, true])
+    func switchingPrivacyAfterPressureBeforeTextRefreshesTheReviewEstimate(_ restorePrivate: Bool) async throws {
+        let container = try AppModelContainer.inMemory()
+        _ = try MemoryStore(container: container).add("DESK-MEMORY-417")
+        let f = Fixture(container, InMemorySettingsStore())
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        f.chat.now = { day }
+        let draft = try await f.prepare(goal: "Which door is open today?")
+        let clock = ChatSystemPrompt.dateNote(now: day)
+        let sent = draft + "\n\n" + clock
+        let revision = f.notes.revision
+        f.engine.enqueue(.init(content: "", error: .pressureInterruption))
+        f.chat.send()
+        await f.chat.waitUntilIdle()
+        let chat = try #require(f.chat.selectedConversation)
+        try #require(f.engine.requests.count == 1 && chat.orderedMessages.count == 1)
+        try #require(f.chat.errorMessage == EngineServiceError.pressureInterruption.userMessage)
+        try #require(f.chat.canRetryAfterError && f.chat.isPrivate)
+        let original = f.engine.requests[0]
+        try #require(original.options.tools.isEmpty && original.turns.last?.content == sent)
+        try #require(f.chat.chatRecords[chat.id]?.excerptQuestion != nil)
+        try #require(f.chat.chatRecords[chat.id]?.noteReview == nil)
+        let held = try #require(f.chat.contextUsage)
+        try #require(held.tools == 0 && held.measuredPrompt != nil)
+
+        // The person's explicit mode change affects the pending retry. It
+        // cannot regenerate, re-date the question or grant a comparison.
+        f.chat.now = { day.addingTimeInterval(172_800) }
+        f.chat.setPrivate(false)
+        let regular = try #require(f.chat.contextUsage)
+        #expect(regular.isEstimate && regular.tools > 0 && regular.instructions > held.instructions)
+        if restorePrivate { f.chat.setPrivate(true) }
+        let before = try #require(f.chat.contextUsage)
+        try #require(f.engine.requests.count == 1 && chat.isPrivate == restorePrivate)
+        f.chat.regenerate()
+        let atRetry = f.chat.contextUsage
+        await f.chat.waitUntilIdle()
+        try #require(f.engine.requests.count == 2 && chat.orderedMessages.count == 2)
+        try f.check(sent, restricted: restorePrivate)
+        let answer = try #require(f.chat.messages.last)
+        #expect(answer.finish == .stop && ReviewInspection.groups(answer, in: f.chat).isEmpty)
+        #expect(f.chat.chatRecords[chat.id]?.noteReview == nil && f.notes.revision == revision)
+        #expect(f.chat.chatRecords[chat.id]?.notes[0] == [clock])
+        var actual = try #require(f.chat.contextUsage)
+        try #require(actual.measuredPrompt != nil)
+        actual.measuredPrompt = nil
+        #expect(before == actual)
+        #expect(atRetry == actual)
+    }
+
     @Test func reviewEstimateFollowsEligibilityWithoutChangingDraftOrControls() async throws {
         let container = try AppModelContainer.inMemory()
         _ = try MemoryStore(container: container).add("DESK-MEMORY-417")

@@ -182,6 +182,10 @@ public final class ChatViewModel {
     @ObservationIgnored private var lateNotes: [UUID: [String]] = [:]
     /// A retry can abandon its prompt record without ever saving a turn.
     @ObservationIgnored private var retryNotes: [UUID: [String]] = [:]
+    /// A pressure failure before the first token can leave no visible row.
+    /// Present it once on return, without saving private text or retrying.
+    private enum InterruptedWork { case answer, summary }
+    @ObservationIgnored private var unseenPressure: [UUID: InterruptedWork] = [:]
     /// The mode chosen for a chat not saved yet.
     private var newChatPermissionMode: ToolPermissionMode?
     private var draftPermissionLimit: ToolPermissionMode?
@@ -579,7 +583,12 @@ public final class ChatViewModel {
         if selectedID != previous { pendingAttachments = [] }
         messages = ChatMessageItem.items(from: store.history(in: conversation))
         unparkQueue(of: id)
-        warmUp(model)
+        if let work = unseenPressure.removeValue(forKey: id) {
+            errorMessage = EngineServiceError.pressureInterruption.userMessage
+            canRetryAfterError = work == .answer
+        } else {
+            warmUp(model)
+        }
         estimateContext()
     }
 
@@ -597,6 +606,7 @@ public final class ChatViewModel {
         toolApprovals.revokeGrants(in: id)
         lateNotes[id] = nil
         retryNotes[id] = nil
+        unseenPressure[id] = nil
         statsByConversation[id] = nil
         contextByConversation[id] = nil
         chatRecords.remove(id)
@@ -971,6 +981,11 @@ public final class ChatViewModel {
             }
             try? store.update(conversation) { $0.isPrivate = value }
             reloadConversations()
+            // An interrupted first answer can leave just the picker question.
+            // Privacy then changes the retry's memory and tool eligibility.
+            if chatRecords[conversation.id]?.excerptQuestion != nil, conversation.messages.count == 1 {
+                estimateContext()
+            }
         }
     }
 
@@ -1299,6 +1314,8 @@ public final class ChatViewModel {
             if !Task.isCancelled, self.selectedID == conversation.id {
                 self.errorMessage = notice
                 self.canRetryAfterError = false
+            } else if !Task.isCancelled, notice == EngineServiceError.pressureInterruption.userMessage {
+                self.unseenPressure[conversation.id] = .summary
             }
             self.summarizingNow = false
             self.summarizingConversationID = nil
@@ -1465,6 +1482,7 @@ public final class ChatViewModel {
         let steps = carried?.steps ?? steps
         let citations = carried?.citations ?? citations
         let model = conversation.model
+        unseenPressure[conversation.id] = nil
         answeringModel = model
         if selectedID == conversation.id, modelNote == Self.summaryWarning { modelNote = nil }
         // Apple's model answers without tools (web requires a Mference model).
@@ -1781,7 +1799,12 @@ public final class ChatViewModel {
     }
 
     func answerFailed(_ error: any Error, conversationID: UUID) {
-        guard selectedID == conversationID else { return }
+        guard selectedID == conversationID else {
+            if error as? EngineServiceError == .pressureInterruption {
+                unseenPressure[conversationID] = .answer
+            }
+            return
+        }
         errorMessage = Self.message(for: error)
         if case EngineServiceError.requestTooLarge = error {
             canRetryAfterError = false
