@@ -849,10 +849,18 @@ public final class ChatViewModel {
     }
 
     /// Entry points outside the sidebar do not have its discard dialog.
-    /// Bring the review back into view instead of overwriting unsent edits.
+    /// Keep the note check and anything the sidebar would ask to discard.
     public func keepUnsentReview() -> Bool {
-        guard validateReview != nil, !draft.isEmpty else { return false }
-        errorMessage = "Send or clear your note review before opening another chat."
+        if validateReview != nil, !draft.isEmpty {
+            errorMessage = "Send or clear your note review before opening another chat."
+            return true
+        }
+        guard (selectedID == nil && !draft.isEmpty) || !pendingAttachments.isEmpty else { return false }
+        // A new error during an answer can prevent the queue from advancing.
+        // Preserve any existing failure and its retry action.
+        if !isGenerating, !isSummarizing, errorMessage == nil {
+            errorMessage = "Send your draft first or use the chat sidebar to discard it."
+        }
         return true
     }
 

@@ -742,21 +742,31 @@ public final class ChatRunner {
                 // once, the answer is dropped and the model searches first.
                 // (Sources earlier answers found may be cited again.)
                 if offerTools, !askedToSearch, !ranTool, citations.isEmpty,
-                   offered(tools).contains(where: { $0.name == "web_search" }),
-                   CitationMarkers.removingUnknown(summary.content, valid: earlierNumbers) != summary.content {
-                    askedToSearch = true
-                    firstTry = summary
-                    discardRound()
-                    continue
+                   offered(tools).contains(where: { $0.name == "web_search" }) {
+                    let prose = CitationMarkers.removingUnknown(summary.content, valid: earlierNumbers)
+                    if prose != summary.content {
+                        // This answer may be restored after Stop or a rejected call.
+                        // Check it against its own question before a later round can steer.
+                        summary.content = prose
+                        if ChatWriteIntent.startsWithClaim(prose),
+                           let user = store.history(in: conversation).last(where: { $0.role == .user }) {
+                            summary.content = ChatWriteIntent.answer(prose, to: user.content, receipts: [])
+                        }
+                        askedToSearch = true
+                        firstTry = summary
+                        discardRound()
+                        continue
+                    }
                 }
                 // A cut-off answer has no text to cite from yet: it keeps every
                 // source, for the answer "Answer now" writes. Whitespace alone
                 // is no answer text: stored empty.
                 let noAnswer = ChatThinkingCutoff.endedWithoutAnswer(summary)
-                // With tools in this answer, numbers with no source are removed.
+                // A scoped review has no tools, but its [Source n] labels
+                // still don't give bare citation numbers a source.
                 // The chat numbers its sources once: an earlier answer's
                 // source cited again counts, and joins this answer's sources.
-                let written = tools == nil ? summary.content
+                let written = tools == nil && !excerptsOnly ? summary.content
                     : CitationMarkers.removingUnknown(summary.content,
                                                       valid: Set(citations.map(\.number)).union(earlierNumbers))
                 // Cut at the token cap: it ends on its last complete line.
@@ -810,7 +820,7 @@ public final class ChatRunner {
             // change or invite the person to repeat it.
             let partial = !actionReceipts.isEmpty ? receiptLines.joined(separator: "\n")
                 : failedAfterTools && first == nil ? ""
-                : first.map { CitationMarkers.removingUnknown($0.content, valid: earlierNumbers) } ?? roundContent
+                : first?.content ?? roundContent
             // An answer request the chat is too long for would fail again:
             // that answer is failed (the error says why), with no "Answer now".
             let tooLong = if case EngineServiceError.requestTooLarge = error { true } else { false }

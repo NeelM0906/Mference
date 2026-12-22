@@ -169,8 +169,8 @@ public enum ThinkingLevel: String, Sendable, Hashable, CaseIterable, Identifiabl
 
     public var summary: String {
         switch self {
-        case .off: "Answers right away"
-        case .on: "Thinks first: better on hard questions, slower to start"
+        case .off: "No separate thinking step"
+        case .on: "Thinks before answering. The reply may take longer to appear."
         case .low: "Thinks briefly"
         case .medium: "Thinks a while on hard questions"
         case .high: "Thinks longest: best on the hardest questions"
