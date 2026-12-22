@@ -9,6 +9,8 @@ the clipboard only when chosen.
    with meeting notes. Open each excerpt to see the text that fits. The
    shared budget is 32,000 characters across the selection. File extraction
    can shorten or omit content. Images contribute extracted text only.
+   Export Pages, Keynote and Numbers documents first. Folders, audio,
+   video and files over 200 MiB are unsupported.
 2. **More sources** also offers matching note lines, final transcript
    segments, the open Mail message and events on the selected Calendar day.
    Open Mail or Calendar in Mference first and grant access there if needed.
@@ -21,7 +23,11 @@ the clipboard only when chosen.
 4. Click a numbered citation to inspect the excerpt. Check facts yourself.
    Warnings can catch some mismatched numbers and references but cannot
    establish that a statement is true. On a complete table, enter a column
-   header to calculate its sum or the last value minus the first.
+   header to calculate its sum or the last value minus the first. Choose
+   **Match an exact value in one column** to narrow the calculation to a
+   particular batch or project. The result lists matching record numbers,
+   counting the header as row 1. Export a complete CSV or TSV for this
+   check. The calculator refuses partial text, including PDF and XLSX extracts.
 5. Choose **Edit as unsent draft**. In an ordinary session, **Save locally**
    keeps one draft, question and displayed excerpts in
    `SelectedReviewDraft.json` in Mference’s Application Support folder.

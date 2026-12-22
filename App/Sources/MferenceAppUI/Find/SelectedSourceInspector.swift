@@ -11,6 +11,9 @@ struct SelectedSourceInspector: View {
     @State private var query = ""
     @State private var numbered = true
     @State private var column = ""
+    @State private var filtering = false
+    @State private var filterColumn = ""
+    @State private var filterValue = ""
     @State private var result: String?
 
     static let size = CGSize(width: FindMetrics.setupMaxWidth, height: FindMetrics.setupMaxWidth)
@@ -30,14 +33,23 @@ struct SelectedSourceInspector: View {
             }
     }
 
-    func calculation(_ operation: SelectedEvidence.Operation, column: String) -> String {
+    private var filter: SelectedEvidence.TableFilter? {
+        filtering ? .init(column: filterColumn, value: filterValue) : nil
+    }
+
+    func calculation(_ operation: SelectedEvidence.Operation, column: String,
+                     matching filter: SelectedEvidence.TableFilter? = nil) -> String {
         do {
-            let value = try SelectedEvidence.calculate(operation, column: column, in: source)
+            let receipt = try SelectedEvidence.calculation(operation, column: column, in: source, matching: filter)
             let label = switch operation {
             case .sum: "Sum"
             case .delta: "Last minus first"
             }
-            return label + " = " + NSDecimalNumber(decimal: value).stringValue
+            let answer = label + " = " + NSDecimalNumber(decimal: receipt.value).stringValue
+            guard filter != nil else { return answer }
+            let visible = receipt.rows.prefix(12).map(String.init).joined(separator: ", ")
+            let remainder = receipt.rows.count > 12 ? " … (\(receipt.rows.count) total)" : ""
+            return answer + " · Rows " + visible + remainder
         } catch {
             return error.localizedDescription
         }
@@ -84,12 +96,25 @@ struct SelectedSourceInspector: View {
             }
             if !source.isPartial && (source.kind == .file || source.kind == .text) {
                 Divider()
-                Text("Calculate across all rows of a CSV or TSV table.").font(MFFont.callout)
+                Toggle("Match an exact value in one column", isOn: $filtering)
+                    .onChange(of: filtering) { result = nil }
+                if filtering {
+                    HStack {
+                        TextField("Filter column", text: $filterColumn)
+                            .onChange(of: Array(filterColumn.utf8)) { result = nil }
+                        TextField("Exact cell value", text: $filterValue)
+                            .onChange(of: Array(filterValue.utf8)) { result = nil }
+                    }
+                    Text("Case and spaces matter. Rows count CSV or TSV records, with the header as row 1.")
+                        .font(MFFont.caption).foregroundStyle(MFColor.secondary)
+                } else {
+                    Text("Calculate across all rows of a CSV or TSV table.").font(MFFont.callout)
+                }
                 HStack {
-                    TextField("Column header", text: $column)
+                    TextField("Numeric column", text: $column)
                         .onChange(of: column) { result = nil }
-                    Button("Sum") { result = calculation(.sum, column: column) }
-                    Button("Last minus first") { result = calculation(.delta, column: column) }
+                    Button("Sum") { result = calculation(.sum, column: column, matching: filter) }
+                    Button("Last minus first") { result = calculation(.delta, column: column, matching: filter) }
                 }
                 .buttonStyle(.mfSecondary)
                 if let result { Text(verbatim: result).font(MFFont.bodyEmphasis).textSelection(.enabled) }

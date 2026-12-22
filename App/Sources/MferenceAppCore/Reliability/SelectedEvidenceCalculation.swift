@@ -10,7 +10,7 @@ extension SelectedEvidence {
     public enum CalculationError: LocalizedError, Equatable, Sendable {
         case partialSource, malformedTable, missingColumn, ambiguousColumn
         case invalidNumber(row: Int)
-        case insufficientRows, precisionLoss
+        case insufficientRows, precisionLoss, noMatch
 
         public var errorDescription: String? {
             switch self {
@@ -21,23 +21,52 @@ extension SelectedEvidence {
             case .invalidNumber(let row): "Use a plain decimal number in row \(row), counting the header as row 1."
             case .insufficientRows: "Select at least one data row for a sum or two for a change."
             case .precisionLoss: "The result exceeds the available decimal precision."
+            case .noMatch: "No rows matched the exact value. Check capitalization and spaces."
             }
         }
     }
 
-    /// One complete CSV, TSV or single column with a header. Never evaluate
-    /// formulas, infer locale or units, skip cells, or return a partial result.
+    public struct TableFilter: Sendable {
+        let column: String
+        let value: String
+
+        public init(column: String, value: String) {
+            self.column = column
+            self.value = value
+        }
+    }
+
+    public struct Calculation: Sendable {
+        public let value: Decimal
+        /// Logical record numbers, counting the header as 1. Quoted
+        /// multiline fields do not change the numbering.
+        public let rows: [Int]
+    }
+
     public static func calculate(_ operation: Operation, column: String, in source: SelectedSource)
         throws(CalculationError) -> Decimal {
+        try calculation(operation, column: column, in: source, matching: nil).value
+    }
+
+    /// One complete CSV, TSV or single column with a header. Validate the
+    /// shape of all records and each included value. Never execute formulas.
+    public static func calculation(_ operation: Operation, column: String, in source: SelectedSource,
+                                   matching filter: TableFilter?) throws(CalculationError) -> Calculation {
         guard !source.isPartial else { throw .partialSource }
         var table = Table(input: source.text[...])
         let header = try table.nextRow()
-        let name = columnName(column)
-        let matches = header.indices.filter { columnName(header[$0]) == name }
-        guard !name.isEmpty, let index = matches.first else { throw .missingColumn }
-        guard matches.count == 1 else { throw .ambiguousColumn }
+        func position(_ column: String) throws(CalculationError) -> Int {
+            let name = columnName(column)
+            let matches = header.indices.filter { columnName(header[$0]) == name }
+            guard !name.isEmpty, let index = matches.first else { throw .missingColumn }
+            guard matches.count == 1 else { throw .ambiguousColumn }
+            return index
+        }
+        let index = try position(column)
+        let key: Int? = if let filter { try position(filter.column) } else { nil }
 
         var row = 1
+        var rows = [Int]()
         var first = Decimal.zero
         var last = Decimal.zero
         var sum = Decimal.zero
@@ -45,25 +74,27 @@ extension SelectedEvidence {
             let fields = try table.nextRow()
             row += 1
             guard fields.count == header.count else { throw .malformedTable }
+            if let key, let filter, !fields[key].utf8.elementsEqual(filter.value.utf8) { continue }
             let cell = fields[index].trimmingCharacters(in: .whitespaces)
             guard cell.utf8.count <= 40, cell.wholeMatch(of: /[+-]?[0-9]+(?:\.[0-9]+)?/) != nil,
                   cell.filter(\.isNumber).count <= 38,
                   let value = Decimal(string: cell, locale: Locale(identifier: "en_US_POSIX")) else {
                 throw .invalidNumber(row: row)
             }
-            if row == 2 { first = value }
+            if rows.isEmpty { first = value }
+            rows.append(row)
             last = value
             if case .sum = operation {
                 var previous = sum
                 guard NSDecimalAdd(&sum, &previous, &last, .plain) == .noError else { throw .precisionLoss }
             }
         }
-        guard row >= 2 else { throw .insufficientRows }
-        if case .sum = operation { return sum }
-        guard row >= 3 else { throw .insufficientRows }
+        guard !rows.isEmpty else { throw filter == nil ? .insufficientRows : .noMatch }
+        if case .sum = operation { return Calculation(value: sum, rows: rows) }
+        guard rows.count >= 2 else { throw .insufficientRows }
         var delta = Decimal.zero
         guard NSDecimalSubtract(&delta, &last, &first, .plain) == .noError else { throw .precisionLoss }
-        return delta
+        return Calculation(value: delta, rows: [rows[0], rows[rows.count - 1]])
     }
 
     private static func columnName(_ string: String) -> String {
