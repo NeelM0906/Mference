@@ -84,12 +84,13 @@ public struct LlamaBackend: EngineBackend {
         return adaptiveText && precision == .q8_0 && context <= 65_536 ? 1_024 : physicalBatch
     }
 
-    /// A final singleton follows a different projection path from a row in
-    /// a matrix. Keep the reference batch's single row separate even when
-    /// the wider Metal batch could absorb it. Use the actual admitted width.
+    /// Below 32 rows MiniCPM uses per-expert vector products instead of
+    /// grouped matrix products. Keep that last physical batch separate when
+    /// a wider batch would absorb it and change the reference arithmetic.
     static func miniPrefillCount(_ count: Int, width: Int) -> Int {
-        guard width > physicalBatch, count % physicalBatch == 1, count % width != 1 else { return count }
-        return count - 1
+        let tail = count % physicalBatch
+        guard width > physicalBatch, (1..<32).contains(tail), count % width > tail else { return count }
+        return count - tail
     }
 
     /// Whether the default Metal device can run llama.cpp's fast kernel

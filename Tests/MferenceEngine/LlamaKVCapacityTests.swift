@@ -6,20 +6,21 @@ import Testing
 
 @Suite("Adaptive GGUF context")
 struct LlamaKVCapacityTests {
-    @Test func miniPreservesTheReferenceSingletonAfterWidePrefill() {
+    @Test func miniPreservesSmallReferenceBatchesAfterWidePrefill() {
         // Each count is the remaining span from the live prefix to the
         // next boundary, e.g. 4096..<5121 for a restored document.
         for width in [512, 1_024, 2_048] {
-            for count in [1, 2, 511, 512, 513, 514, 1_024, 1_025, 1_026, 1_536, 1_537, 1_538, 2_048] {
+            var mismatches = [Int]()
+            for count in 1...LlamaBackend.logicalBatch {
                 let first = LlamaBackend.miniPrefillCount(count, width: width)
-                #expect(first > 0 && first <= count)
-                if count > 1 && count % 512 == 1 && count % width != 1 {
-                    #expect(first == count - 1)
-                    #expect(LlamaBackend.miniPrefillCount(count - first, width: width) == 1)
-                } else {
-                    #expect(first == count)
+                let tail = count % 512
+                let split = (1...31).contains(tail) && count % width > tail
+                let expected = split ? count - tail : count
+                if first != expected || (split && LlamaBackend.miniPrefillCount(tail, width: width) != tail) {
+                    mismatches.append(count)
                 }
             }
+            #expect(mismatches.isEmpty)
         }
     }
 
