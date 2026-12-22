@@ -112,11 +112,13 @@ public struct SettingsView: View {
             }
         }
         .confirmationDialog(
-            pendingDownload.map { "Download \($0.title)?" } ?? "",
+            pendingDownload.map { $0.downloadBytes == 0 && !$0.installsNatively ? "Verify \($0.title)?" : "Download \($0.title)?" } ?? "",
             isPresented: Binding(get: { pendingDownload != nil }, set: { if !$0 { pendingDownload = nil } }),
             presenting: pendingDownload
         ) { entry in
-            Button("Download") { if let library { ModelLibraryView.approveDownload(entry, in: library) } }
+            Button(entry.downloadBytes == 0 && !entry.installsNatively ? "Verify" : "Download") {
+                if let library { ModelLibraryView.approveDownload(entry, in: library) }
+            }
             Button("Not now", role: .cancel) {}
         } message: { entry in
             Text(ModelLibraryView.approvalMessage(for: entry))
@@ -290,8 +292,7 @@ public struct SettingsView: View {
                             .buttonStyle(.mfPrimary)
                     }
                     ForEach(catalog.filter {
-                        $0.id == library.defaultModelID && $0.state.isInstalled ||
-                        $0.state.transfer != nil || (!$0.state.isInstalled && $0.isRecommended && $0.isOffered(on: library.machine))
+                        Self.showsModelRow($0, defaultID: library.defaultModelID, machine: library.machine)
                     }) { entry in
                         modelRow(entry, isDefault: entry.id == library.defaultModelID)
                     }
@@ -319,9 +320,22 @@ public struct SettingsView: View {
         return ModelFormat.machineLine(library.machine) + " Everything runs on this computer."
     }
 
+    static func showsModelRow(_ entry: ModelEntry, defaultID: String, machine: MachineSummary) -> Bool {
+        entry.id == defaultID && entry.state.isInstalled || entry.state.transfer != nil ||
+            (!entry.state.isInstalled && (entry.isRecommended || entry.splitStatus != nil) && entry.isOffered(on: machine))
+    }
+
+    private static func hasRoomForDownload(_ entry: ModelEntry, on machine: MachineSummary) -> Bool {
+        if entry.installsNatively { return machine.hasRoom(for: entry.sizeBytes) }
+        return ModelLibraryView.hasRoom(for: entry, on: machine)
+    }
+
     private func modelRow(_ entry: ModelEntry, isDefault: Bool) -> some View {
         MFListRow(entry.title, subtitle: Self.modelRowSubtitle(entry)) {
             switch entry.state {
+            case .downloading where entry.checkingSplit:
+                MFBadge(.custom("Checking", .accent))
+                Button("Stop") { library?.pause(entry.id) }.buttonStyle(.mfSecondary)
             case .downloading(let progress):
                 MFProgressBadge("Downloading", fraction: progress.fraction)
                 Button("Pause") { library?.pause(entry.id) }
@@ -338,16 +352,24 @@ public struct SettingsView: View {
                     .font(MFFont.callout).foregroundStyle(MFColor.secondary)
             case .downloadFailed:
                 ModelStatusBadge(state: entry.state)
-                Button("Retry") { pendingDownload = entry }
+                Button(entry.isSplit && entry.downloadBytes == 0 ? "Verify" : "Retry") { pendingDownload = entry }
                     .buttonStyle(.mfSecondary)
-                    .disabled(offline || !(library?.machine.hasRoom(for: entry.sizeBytes) ?? false))
-                    .help(offline ? "Offline mode is on." : "Download \(entry.title) again")
-                    .accessibilityLabel("Retry downloading \(entry.title)")
+                    .disabled(offline || !(library.map { Self.hasRoomForDownload(entry, on: $0.machine) } ?? false))
+                    .help(offline ? "Offline mode is on." : entry.isSplit && entry.downloadBytes == 0
+                          ? "Check the local files" : "Download \(entry.title) again")
+                    .accessibilityLabel(entry.isSplit && entry.downloadBytes == 0
+                                         ? "Verify \(entry.title)" : "Retry downloading \(entry.title)")
+            case .notInstalled where entry.isSplit && entry.downloadBytes == 0:
+                MFBadge(.custom("Not verified", .neutral))
+                Button("Verify…") { pendingDownload = entry }
+                    .buttonStyle(.mfSecondary)
+                    .disabled(offline)
+                    .accessibilityLabel("Verify \(entry.title)")
             case .notInstalled:
                 ModelStatusBadge(state: entry.state)
                 Button("Download…") { pendingDownload = entry }
                     .buttonStyle(.mfSecondary)
-                    .disabled(offline || !(library?.machine.hasRoom(for: entry.sizeBytes) ?? false))
+                    .disabled(offline || !(library.map { Self.hasRoomForDownload(entry, on: $0.machine) } ?? false))
                     .help(offline ? "Offline mode is on." : "Download \(entry.title)")
                     .accessibilityLabel("Download \(entry.title)")
             case .loaded, .ready, .loading, .loadFailed:
@@ -366,7 +388,8 @@ public struct SettingsView: View {
     /// One line; sizes never break inside ("12.1 GB" stays together).
     static func modelRowSubtitle(_ entry: ModelEntry) -> String {
         var parts = [entry.summary.hasSuffix(".") ? String(entry.summary.dropLast()) : entry.summary]
-        if let size = entry.displayedFileBytes {
+        if let status = entry.splitStatus { parts.append(status) }
+        if let size = entry.displayedFileBytes, !entry.checkingSplit, !entry.isSplit || size > 0 {
             let bytes = ModelFormat.bytes(size).replacingOccurrences(of: " ", with: "\u{00A0}")
             let use = entry.state.isInstalled ? "on disk" : entry.isIncluded ? "to restore" : "download"
             parts.append("\(bytes) \(use)")

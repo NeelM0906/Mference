@@ -22,10 +22,10 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
     public var state: State
     /// On disk when installed, the download's size otherwise; 0 when unknown.
     public var sizeBytes: UInt64
-    /// What an install reads from Hugging Face when that differs from
-    /// `sizeBytes` (a native install, which re-lays-out or quantizes what it
-    /// reads); nil otherwise.
+    /// Expected remaining transfer for split files, or a native install's
+    /// download size. The installed footprint stays in sizeBytes.
     public var downloadBytes: UInt64?
+    public var hasSplitTransfer = false
     /// Installed by Mference's installer (a native model) rather than
     /// downloaded as one file. A failed install resumes from what it saved.
     public var isNativeInstall = false
@@ -140,6 +140,8 @@ public final class ModelLibrary {
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private var options: [ModelOption] = []
     @ObservationIgnored private var engineStatus = EngineServiceStatus.empty
+    @ObservationIgnored private var splitTransfers: [AppModel: Bool] = [:]
+    @ObservationIgnored private var splitBytes: [AppModel: UInt64] = [:]
     @ObservationIgnored private var downloadStates: [AppModel: DownloadState] = [:]
     @ObservationIgnored private var imageDownloadStates: [AppModel: DownloadState] = [:]
     @ObservationIgnored private var installStates: [AppModel: DownloadState] = [:]
@@ -214,6 +216,17 @@ public final class ModelLibrary {
     private func followDownloads(_ updates: AsyncStream<[AppModel: DownloadState]>?) async {
         guard let updates else { return }
         for await states in updates {
+            for (model, state) in states where downloads?.source(for: model)?.parts.isEmpty == false {
+                switch state {
+                case .downloading(let received, let total), .paused(let received, let total):
+                    splitBytes[model] = total - min(received, total)
+                case .verifying: break
+                case .installed: splitBytes[model] = nil
+                case .notStarted, .failed:
+                    splitBytes[model] = await downloads?.remainingSplitBytes(for: model)
+                    splitTransfers[model] = await downloads?.hasSplitTransfer(model)
+                }
+            }
             downloadStates = states
             // A finished download: the engine's catalog has it now.
             let newlyInstalled = states.contains { model, state in
@@ -228,6 +241,8 @@ public final class ModelLibrary {
         if let downloads {
             for model in AppModel.engineModels where downloads.source(for: model) != nil {
                 downloadStates[model] = await downloads.state(of: model)
+                splitBytes[model] = await downloads.remainingSplitBytes(for: model)
+                splitTransfers[model] = await downloads.hasSplitTransfer(model)
             }
         }
         if let imageDownloads {
@@ -294,6 +309,10 @@ public final class ModelLibrary {
                                    licence: source?.licence,
                                    availability: isInstalled ? option?.availability : nil,
                                    location: isInstalled ? option?.location : nil)
+            if !isInstalled, let remaining = splitBytes[model] {
+                row.downloadBytes = remaining
+                row.hasSplitTransfer = splitTransfers[model] == true
+            }
             if !isInstalled, let install {
                 row.isNativeInstall = true
                 // Only Retry on a failed row reads it.
@@ -364,7 +383,10 @@ public final class ModelLibrary {
     /// Starts or continues an approved download; errors land in the row.
     public func startDownload(_ approval: DownloadApproval) {
         guard let downloads else { return }
-        Task { try? await downloads.download(approval) }
+        let quote = splitBytes[approval.source.model]
+        let resuming: Bool
+        if case .paused? = downloadStates[approval.source.model] { resuming = true } else { resuming = false }
+        Task { try? await downloads.download(approval, quotedBytes: quote, resuming: resuming) }
     }
 
     /// The approval dialog's facts for a native `model`: nil when the app
@@ -429,7 +451,13 @@ public final class ModelLibrary {
         let fit = memoryFit
         let model = try await ModelFileImporter(destination: destination, sources: sources,
                                                 notOffered: { fit.missingModelReason($0) }).importFile(at: url)
+        await downloads.refreshAfterSplitImport(model)
         await engine.refreshCatalog()
+        if downloads.source(for: model)?.parts.isEmpty == false {
+            splitTransfers[model] = await downloads.hasSplitTransfer(model)
+            downloadStates[model] = await downloads.state(of: model)
+            splitBytes[model] = await downloads.remainingSplitBytes(for: model)
+        }
         await refreshOptions()
         return model
     }

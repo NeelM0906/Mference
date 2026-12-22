@@ -385,9 +385,170 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         #expect(server.requests.filter { $0.path == "/main" }.count == 2)
     }
 
-    static func splitSource(main: Data, table: Data, server: LoopbackHTTPServer) -> DownloadSource {
+    @Test(arguments: [false, true])
+    @MainActor func splitRepairBudgetsOnlyTheMissingFile(hasMain: Bool) async throws {
+        let main = fakeModelBytes(300, seed: 3), table = fakeModelBytes(200, seed: 5)
+        let server = try await LoopbackHTTPServer(routes: ["/main": .init(body: main), "/table": .init(body: table)])
+        let src = Self.splitSource(main: main, table: table, server: server, model: .swiftQwen4)
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = root.appending(path: hasMain ? src.localFileName : src.parts[0].localFileName)
+        try (hasMain ? main : table).write(to: local)
+        let remaining: UInt64 = hasMain ? 200 : 300
+        let needed = remaining + DownloadManager.diskMarginBytes
+        let downloads = manager([src], destination: root, available: needed)
+        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.gemma4_12b]),
+                                   downloads: downloads, settings: AppSettings(store: InMemorySettingsStore()),
+                                   memoryFit: bigMac, chipName: "Apple M1 Max")
+        await library.refresh()
+        let row = try #require(library.row(for: .swiftQwen4))
+        #expect(row.state == .downloadable)
+        #expect(row.sizeBytes == 500)
+        #expect(row.downloadBytes == remaining)
+        #expect(await downloads.state(of: .swiftQwen4) == .notStarted)
+        await downloads.discard(.swiftQwen4)
+        let approval = DownloadApproval(confirming: src)
+        let offline = manager([src], destination: root, offline: true)
+        await #expect(throws: DownloadError.offline) { try await offline.download(approval) }
+        let low = manager([src], destination: root, available: needed - 1)
+        await #expect(throws: DownloadError.insufficientDisk(neededBytes: needed, availableBytes: needed - 1)) {
+            try await low.download(approval)
+        }
+        #expect(server.requests.isEmpty)
+        let installed = try await downloads.download(approval)
+        #expect(server.requests.map(\.path) == [hasMain ? "/table" : "/main"])
+        #expect(await downloads.state(of: .swiftQwen4) == .installed(installed))
+        #expect(try Data(contentsOf: local) == (hasMain ? main : table))
+    }
+
+    @Test func verifyingAnImportedTableDoesNotGiveDiscardOwnership() async throws {
+        let main = fakeModelBytes(300), table = fakeModelBytes(200)
+        let server = try await LoopbackHTTPServer(routes: ["/main": .init(body: Data(), status: 503)])
+        let src = Self.splitSource(main: main, table: table, server: server)
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = root.appending(path: src.parts[0].localFileName)
+        try table.write(to: local)
+        let downloads = manager([src], destination: root)
+        await #expect(throws: DownloadError.http(503)) {
+            try await downloads.download(DownloadApproval(confirming: src))
+        }
+        await downloads.discard(src.model)
+        #expect(try Data(contentsOf: local) == table)
+        #expect(await downloads.state(of: src.model) == .notStarted)
+        #expect(server.requests.map(\.path) == ["/main"])
+    }
+
+    @Test(arguments: [false, true])
+    func splitDiscardAfterRelaunchRequiresThePublishedIdentity(replaced: Bool) async throws {
+        let main = fakeModelBytes(300), table = fakeModelBytes(200)
+        let server = try await LoopbackHTTPServer(routes: [
+            "/main": .init(body: Data(), status: 503), "/table": .init(body: table)
+        ])
+        let src = Self.splitSource(main: main, table: table, server: server)
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = manager([src], destination: root)
+        await #expect(throws: DownloadError.http(503)) {
+            try await first.download(DownloadApproval(confirming: src))
+        }
+        let local = root.appending(path: src.parts[0].localFileName)
+        if replaced { try table.write(to: local, options: .atomic) }
+        let next = manager([src], destination: root)
+        let expected: DownloadState = replaced ? .notStarted : .paused(receivedBytes: 200, totalBytes: 500)
+        #expect(await next.state(of: src.model) == expected)
+        await next.discard(src.model)
+        #expect(FileManager.default.fileExists(atPath: local.path) == replaced)
+        #expect(await next.state(of: src.model) == .notStarted)
+    }
+
+    @Test func unrelatedSplitPartialsSurviveDiscardAndRepair() async throws {
+        let main = fakeModelBytes(300), table = fakeModelBytes(200)
+        let server = try await LoopbackHTTPServer(routes: ["/main": .init(body: main), "/table": .init(body: table)])
+        let src = Self.splitSource(main: main, table: table, server: server)
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = root.appending(path: src.localFileName + ".part")
+        let b = root.appending(path: src.parts[0].localFileName + ".part")
+        let tag = b.appendingPathExtension("sha256")
+        let foreign = Data("other".utf8)
+        for file in [a, b, tag] { try foreign.write(to: file) }
+        let downloads = manager([src], destination: root)
+        #expect(await downloads.state(of: src.model) == .notStarted)
+        await downloads.discard(src.model)
+        for file in [a, b, tag] { #expect(try Data(contentsOf: file) == foreign) }
+        _ = try await downloads.download(DownloadApproval(confirming: src))
+        for file in [a, b, tag] { #expect(try Data(contentsOf: file) == foreign) }
+        #expect(server.requests.allSatisfy { $0.rangeStart == nil })
+    }
+
+    @Test(arguments: [true, false])
+    func splitRepairChecksTheExistingPinBeforeAnyRequest(hasMain: Bool) async throws {
+        let main = fakeModelBytes(300), table = fakeModelBytes(200)
+        let server = try await LoopbackHTTPServer(routes: ["/main": .init(body: main), "/table": .init(body: table)])
+        let src = Self.splitSource(main: main, table: table, server: server)
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = hasMain ? src.localFileName : src.parts[0].localFileName
+        let local = root.appending(path: name)
+        let foreign = Data(repeating: 0, count: hasMain ? main.count : table.count)
+        try foreign.write(to: local)
+        let downloads = manager([src], destination: root)
+        await #expect(throws: DownloadError.existingFile(name)) {
+            try await downloads.download(DownloadApproval(confirming: src))
+        }
+        #expect(server.requests.isEmpty)
+        try? await downloads.remove(src.model)
+        #expect(try Data(contentsOf: local) == foreign)
+    }
+
+    @Test func splitFailedDigestCanRetryAndReplacedPartialSurvives() async throws {
+        let main = fakeModelBytes(300), table = fakeModelBytes(200)
+        let bad = Data(repeating: 0, count: table.count)
+        let server = try await LoopbackHTTPServer(routes: ["/table": .init(body: bad)])
+        let src = Self.splitSource(main: main, table: table, server: server)
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloads = manager([src], destination: root)
+        let approval = DownloadApproval(confirming: src)
+        for _ in 0..<2 {
+            await #expect(throws: DownloadError.checksumMismatch) { try await downloads.download(approval) }
+        }
+        server.setRoute(.init(body: Data(), status: 503), for: "/table")
+        await #expect(throws: DownloadError.http(503)) { try await downloads.download(approval) }
+        let part = root.appending(path: src.parts[0].localFileName + ".part")
+        try bad.write(to: part, options: .atomic)
+        let next = manager([src], destination: root)
+        #expect(await next.state(of: src.model) == .notStarted)
+        await next.discard(src.model)
+        #expect(try Data(contentsOf: part) == bad)
+        server.setRoute(.init(body: table), for: "/table")
+        server.setRoute(.init(body: main), for: "/main")
+        _ = try await next.download(approval)
+        #expect(try Data(contentsOf: part) == bad)
+        #expect(server.requests.count == 5)
+    }
+
+    @Test func splitLegacyTaggedPartialStillResumes() async throws {
+        let main = fakeModelBytes(300), table = fakeModelBytes(200)
+        let server = try await LoopbackHTTPServer(routes: ["/main": .init(body: main), "/table": .init(body: table)])
+        let src = Self.splitSource(main: main, table: table, server: server)
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let part = root.appending(path: src.parts[0].localFileName + ".part")
+        try table.prefix(50).write(to: part)
+        try Data(src.parts[0].sha256.utf8).write(to: part.appendingPathExtension("sha256"))
+        let downloads = manager([src], destination: root)
+        #expect(await downloads.state(of: src.model) == .paused(receivedBytes: 50, totalBytes: 500))
+        _ = try await downloads.download(DownloadApproval(confirming: src))
+        #expect(server.requests.first?.rangeStart == 50)
+        #expect(try Data(contentsOf: root.appending(path: src.parts[0].localFileName)) == table)
+    }
+
+    static func splitSource(main: Data, table: Data, server: LoopbackHTTPServer,
+                            model: AppModel = .qwen4) -> DownloadSource {
         DownloadSource(
-            model: .qwen4, repository: "test/test", revision: "abc", fileName: "dir/s-00001-of-00002.gguf",
+            model: model, repository: "test/test", revision: "abc", fileName: "dir/s-00001-of-00002.gguf",
             sizeBytes: UInt64(main.count), sha256: sha256Hex(main), licence: "Apache 2.0", url: server.url("/main"),
             localFileName: "s-00001-of-00002.gguf",
             parts: [.init(repository: "test/test", revision: "abc", fileName: "dir/s-00002-of-00002.gguf",

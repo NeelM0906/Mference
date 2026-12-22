@@ -30,6 +30,31 @@ import Testing
         }
     }
 
+    @Test(arguments: [UInt64(8), 16, 32])
+    func pickerWaitsForPhysicalEligibility(_ gib: UInt64) async throws {
+        let engine = AppServices.fakeEngine(physicalMemory: gib << 30)
+        let chat = ChatViewModel(service: engine,
+                                 store: ConversationStore(container: try AppModelContainer.inMemory()))
+        let seat = LiveChatHarness(chat: chat)
+        chat.start()
+        defer { chat.stopObserving() }
+        // Before yielding the main actor, every row is still a placeholder.
+        #expect(chat.isReadingFirstModelList)
+        #expect(seat.offeredModels == AppModel.engineModels)
+        for model in seat.offeredModels {
+            let fact = seat.fact(for: model)
+            #expect(!fact.opensLibrary && !fact.isPickable)
+        }
+        await waitUntil { !chat.isReadingFirstModelList }
+        for model in seat.offeredModels {
+            let floor: UInt64 = model == .swiftQwen4 ? 32 : 16
+            let fact = seat.fact(for: model)
+            #expect(fact.isPickable == (gib >= floor))
+            #expect(!fact.opensLibrary)
+        }
+        await engine.shutdown()
+    }
+
     @Test(arguments: [true, false])
     func aQuietEngineStillEndsTheFirstCatalogCheck(available: Bool) async throws {
         let chat = ChatViewModel(service: QuietEngine(available: available),

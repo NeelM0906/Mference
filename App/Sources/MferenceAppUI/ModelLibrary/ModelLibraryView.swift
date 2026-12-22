@@ -48,11 +48,13 @@ public struct ModelLibraryView: View {
             ModelDetailsSheet(library: library, id: target.id)
         }
         .confirmationDialog(
-            pendingDownload.map { "Download \($0.title)?" } ?? "",
+            pendingDownload.map { $0.downloadBytes == 0 && !$0.installsNatively ? "Verify \($0.title)?" : "Download \($0.title)?" } ?? "",
             isPresented: Binding(get: { pendingDownload != nil }, set: { if !$0 { pendingDownload = nil } }),
             presenting: pendingDownload
         ) { entry in
-            Button("Download") { Self.approveDownload(entry, in: library) }
+            Button(entry.downloadBytes == 0 && !entry.installsNatively ? "Verify" : "Download") {
+                Self.approveDownload(entry, in: library)
+            }
             Button("Not now", role: .cancel) {}
         } message: { entry in
             Text(Self.approvalMessage(for: entry))
@@ -73,7 +75,7 @@ public struct ModelLibraryView: View {
             isPresented: Binding(get: { pendingDiscard != nil }, set: { if !$0 { pendingDiscard = nil } }),
             presenting: pendingDiscard
         ) { entry in
-            Button("Remove", role: .destructive) { library.cancelDownload(entry.id) }
+            Button("Remove", role: .destructive) { Self.confirmDiscard(entry, in: library) }
             Button("Keep", role: .cancel) {}
         } message: { entry in
             Text(Self.discardPrompt(for: entry).message)
@@ -109,6 +111,11 @@ public struct ModelLibraryView: View {
         }
         guard !entry.isIncluded, entry.isOffered(on: library.machine),
               hasRoom(for: entry, on: library.machine) else { return false }
+        if !entry.installsNatively, let quote = entry.downloadBytes {
+            guard let current = library.entries.first(where: { $0.id == entry.id }),
+                  current.downloadBytes == quote, current.state == entry.state,
+                  !current.checkingSplit, current.installsNatively == entry.installsNatively else { return false }
+        }
         library.download(entry.id)
         return true
     }
@@ -119,18 +126,42 @@ public struct ModelLibraryView: View {
         downloadsAllowed && !entry.isIncluded && entry.isOffered(on: machine) && hasRoom(for: entry, on: machine)
     }
 
-    /// The whole size with a margin, except for a failed native install that
-    /// saved something: it resumes from that, and the install checks the
-    /// space it still needs.
+    /// Keep the margin on bytes still needed. The manager verifies the
+    /// existing files and checks space again when the transfer begins.
     static func hasRoom(for entry: ModelEntry, on machine: MachineSummary) -> Bool {
         if entry.installsNatively, entry.hasSavedInstall, case .downloadFailed = entry.state { return true }
+        if !entry.installsNatively, let remaining = entry.downloadBytes {
+            return remaining == 0 || machine.hasRoom(for: remaining)
+        }
         return machine.hasRoom(for: entry.sizeBytes)
+    }
+
+    @discardableResult
+    static func confirmDiscard(_ entry: ModelEntry, in library: any ModelLibraryModel) -> Bool {
+        if entry.isSplit {
+            guard entry.canDiscardSplit, let current = library.entries.first(where: { $0.id == entry.id }),
+                  current.canDiscardSplit else { return false }
+            // An active download can progress while the dialog is open.
+            if case .downloading = current.state, case .downloading = entry.state {
+                guard current.state.transfer?.totalBytes == entry.state.transfer?.totalBytes else { return false }
+            } else if current.state != entry.state || current.downloadBytes != entry.downloadBytes {
+                return false
+            }
+        }
+        library.cancelDownload(entry.id)
+        return true
     }
 
     /// Cancel's question: what it removes and that installing again starts
     /// over.
     static func discardPrompt(for entry: ModelEntry) -> (title: String, message: String) {
         let verb = entry.installsNatively ? "installing" : "downloading"
+        if !entry.installsNatively, entry.downloadBytes != nil {
+            let progress = entry.state.transfer.map { "Progress includes \(ModelFormat.bytes($0.completedBytes)). " } ?? ""
+            return ("Cancel downloading \(entry.productName)?",
+                    progress + "Only files from this unfinished download are removed. "
+                    + "Your local files are kept. The missing download starts over.")
+        }
         guard let progress = entry.state.transfer else {
             // A failed row: nothing is running, and something may be saved.
             return ("Remove \(entry.productName)'s partial download?",
@@ -164,6 +195,14 @@ public struct ModelLibraryView: View {
 
     static func approvalMessage(for entry: ModelEntry) -> String {
         if let download = entry.downloadBytes {
+            if !entry.installsNatively {
+                if download == 0 { return "Mference will verify the local files without downloading anything." }
+                if download == entry.sizeBytes {
+                    return "Download \(entry.productName) (\(ModelFormat.bytes(download))) from Hugging Face? Your chats and files stay here."
+                }
+                return "Mference will verify your local files and download about \(ModelFormat.bytes(download)) "
+                    + "from Hugging Face for \(entry.productName). Your chats and files stay here."
+            }
             // A native install: what it reads and what it keeps differ.
             let kept = entry.sizeBytes.map { " and takes \(ModelFormat.bytes($0)) on this Mac" } ?? ""
             return "\(entry.productName) downloads about \(ModelFormat.bytes(download)) from Hugging Face\(kept), "
@@ -384,7 +423,11 @@ struct ModelTableRow: View {
                     .background(MFColor.accentFillFaint, in: RoundedRectangle(cornerRadius: MFRadius.s))
                 Spacer()
                 if isDefault { MFBadge(.custom("Default", .accent)) }
-                if entry.unusableReason != nil, entry.state == .notInstalled {
+                if entry.isSplit, entry.downloadBytes == 0, entry.state == .notInstalled {
+                    MFBadge(.custom("Not verified", .neutral))
+                } else if entry.checkingSplit {
+                    MFBadge(.custom("Checking", .accent))
+                } else if entry.unusableReason != nil, entry.state == .notInstalled {
                     MFBadge(.custom(UnusableInstall.status, .preview))
                 } else {
                     ModelStatusBadge(state: entry.state)
@@ -394,7 +437,11 @@ struct ModelTableRow: View {
                 .accessibilityAddTraits(.isHeader)
             Text(entry.summary).font(MFFont.callout).foregroundStyle(MFColor.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let size = entry.displayedFileBytes {
+            if let status = entry.splitStatus {
+                Text(status).font(MFFont.callout).foregroundStyle(MFColor.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let size = entry.displayedFileBytes, !entry.checkingSplit, !entry.isSplit || size > 0 {
                 Text(ModelFormat.bytes(size) + (entry.state.isInstalled ? " on disk" : " required on disk"))
                     .font(MFFont.caption).foregroundStyle(MFColor.secondary)
             }
@@ -415,6 +462,9 @@ struct ModelTableRow: View {
                     Text(ModelEntry.restoreGemmaInstructions)
                         .font(MFFont.callout).foregroundStyle(MFColor.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                } else if entry.isSplit, Self.offersCancel(entry.state), !entry.canDiscardSplit {
+                    Button(entry.downloadBytes == 0 ? "Verify…" : "Retry…", action: onRetry)
+                        .buttonStyle(.mfSecondary).disabled(!canRetry)
                 } else if Self.offersCancel(entry.state) {
                     // Retry, with Cancel in its menu: a failure may have left
                     // bytes that cannot be continued (a saved install of
@@ -457,11 +507,12 @@ struct ModelTableRow: View {
                         .buttonStyle(.mfSecondary)
                         .accessibilityLabel("Details for \(entry.title)")
                 } else if entry.state == .notInstalled {
-                    Button("Download…", action: onRetry)
+                    Button(entry.isSplit && entry.downloadBytes == 0 ? "Verify…" : "Download…", action: onRetry)
                         .buttonStyle(.mfSecondary)
                         .disabled(!canRetry)
-                        .help(canRetry ? "Download \(entry.title), after you approve" : "Offline mode is on, or the disk needs more free space.")
-                        .accessibilityLabel("Download \(entry.title)")
+                        .help(!canRetry ? "Offline mode is on, or the disk needs more free space."
+                              : entry.isSplit && entry.downloadBytes == 0 ? "Check the local files" : "Download \(entry.title), after you approve")
+                        .accessibilityLabel(entry.isSplit && entry.downloadBytes == 0 ? "Verify \(entry.title)" : "Download \(entry.title)")
                 } else {
                     Button("Details", action: onDetails)
                         .buttonStyle(.mfSecondary)
@@ -620,6 +671,18 @@ struct DownloadBanner: View {
     }
 
     var body: some View {
+        if entry.checkingSplit {
+            HStack {
+                Text("Checking \(entry.title)…").font(MFFont.headline)
+                Spacer()
+                Button("Stop") { library.pause(entry.id) }.buttonStyle(.mfSecondary)
+            }
+        } else {
+            transferBanner
+        }
+    }
+
+    @ViewBuilder private var transferBanner: some View {
         let progress = entry.state.transfer
         HStack(spacing: MFSpacing.comfortable) {
             VStack(alignment: .leading, spacing: MFSpacing.xxs) {

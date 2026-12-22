@@ -131,6 +131,8 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
                    fit: fit(row),
                    imageUnderstanding: row.imageUnderstanding.map(imageUnderstanding),
                    downloadBytes: row.downloadBytes.map { Int64(clamping: $0) },
+                   checkingSplit: row.model == .swiftQwen4 && row.state == .verifying,
+                   hasSplitTransfer: row.hasSplitTransfer,
                    installsNatively: row.isNativeInstall,
                    hasSavedInstall: row.hasSavedInstall,
                    unusableReason: unusableReason(row))

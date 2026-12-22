@@ -249,6 +249,34 @@ import Testing
         #expect(ModelLibraryView.idleShort(10) == "10 min")
     }
 
+    @Test(arguments: [Int64(11_520_258_240), Int64(14_020_075_488)])
+    func swiftRepairShowsRemainingBytesAndKeepsTheMargin(remaining: Int64) throws {
+        let library = FixtureModelLibrary(memoryGB: 32, swift: .notInstalled)
+        var entry = try #require(library.entries.first { $0.id == AppModel.swiftQwen4.modelID })
+        let free = remaining + MachineSummary.diskMarginBytes
+        var machine = MachineSummary(chipName: "", physicalMemoryBytes: 32 << 30, freeDiskBytes: free)
+        #expect(!ModelLibraryView.canRetry(entry, on: machine, downloadsAllowed: true))
+        entry.downloadBytes = remaining
+        #expect(entry.displayedFileBytes == remaining)
+        let subtitle = SettingsView.modelRowSubtitle(entry).replacingOccurrences(of: "\u{00A0}", with: " ")
+        #expect(subtitle.contains(ModelFormat.bytes(remaining)))
+        #expect(!ModelLibraryView.approveDownload(entry, in: library), "the live row no longer matches the quote")
+        #expect(library.downloads.isEmpty)
+        let index = try #require(library.entries.firstIndex { $0.id == entry.id })
+        library.entries[index] = entry
+        #expect(ModelLibraryView.approveDownload(entry, in: library))
+        #expect(ModelLibraryView.canRetry(entry, on: machine, downloadsAllowed: true))
+        #expect(!ModelLibraryView.canRetry(entry, on: machine, downloadsAllowed: false))
+        let approval = ModelLibraryView.approvalMessage(for: entry)
+        #expect(approval.contains(ModelFormat.bytes(remaining)))
+        #expect(approval.contains("verif"))
+        #expect(ModelLibraryView.discardPrompt(for: entry).message.contains("local"))
+        machine.freeDiskBytes = free - 1
+        #expect(!ModelLibraryView.canRetry(entry, on: machine, downloadsAllowed: true))
+        entry.downloadBytes = 0
+        #expect(ModelLibraryView.approvalMessage(for: entry).contains("without downloading"))
+    }
+
     @Test func approvalNamesTheSize() throws {
         let swiftQwen = try #require(FixtureModelLibrary().entries.first { $0.id == AppModel.swiftQwen4.modelID })
         #expect(ModelLibraryView.approvalMessage(for: swiftQwen).contains(ModelFormat.bytes(FixtureModelLibrary.swiftBytes)))

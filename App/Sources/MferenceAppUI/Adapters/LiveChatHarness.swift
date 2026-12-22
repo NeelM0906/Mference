@@ -23,7 +23,8 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
     public var offeredModels: [AppModel] { chat.modelOptions.map(\.model).filter(\.isCurrent) }
 
     public func fact(for model: AppModel) -> ModelSeatFact {
-        LiveChatMapping.fact(chat.option(for: model), for: model)
+        if chat.isReadingFirstModelList { return .unavailable("Checking models…") }
+        return LiveChatMapping.fact(chat.option(for: model), for: model)
     }
 
     /// On / Off for models with a thinking switch; none for the rest (D5).

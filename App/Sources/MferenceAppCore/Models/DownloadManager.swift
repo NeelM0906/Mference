@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Synchronization
 
@@ -8,7 +9,7 @@ public enum DownloadState: Sendable, Hashable {
     case downloading(receivedBytes: UInt64, totalBytes: UInt64)
     /// Stopped with the bytes so far kept; `download` continues from here.
     case paused(receivedBytes: UInt64, totalBytes: UInt64)
-    /// Every byte is in; the file is being checked.
+    /// Checking a file on disk, including an existing split member.
     case verifying
     case installed(URL)
     case failed(String)
@@ -135,7 +136,11 @@ public actor DownloadManager {
     /// The state, including a partial file left by an earlier session.
     public func state(of model: AppModel) -> DownloadState {
         if let state = states[model] {
-            if case .installed = state {} else { return state }
+            switch state {
+            case .installed: break
+            case .paused where sources[model]?.parts.isEmpty == false: break
+            default: return state
+            }
         }
         guard let source = sources[model] else { return .notStarted }
         let files = pinnedFiles(source)
@@ -145,6 +150,8 @@ public actor DownloadManager {
         }
         if existing.count == files.count {
             if isVerified(source) { return .installed(finalURL(source)) }
+            // A local pair awaiting its first check has not failed a transfer.
+            if source.model == .swiftQwen4, !source.parts.isEmpty { return .notStarted }
             return .failed("The existing files need verification. Choose Retry to check them without replacing them.")
         }
         let partial = partialBytes(source)
@@ -186,12 +193,17 @@ public actor DownloadManager {
     /// transfers never write one partial file.
     @discardableResult
     public func download(_ approval: DownloadApproval) async throws -> URL {
+        try await download(approval, quotedBytes: nil)
+    }
+
+    @discardableResult
+    func download(_ approval: DownloadApproval, quotedBytes: UInt64?, resuming: Bool = false) async throws -> URL {
         let model = approval.source.model
         guard let source = sources[model] else { throw DownloadError.noSource(model) }
         guard approval.source == source else { throw DownloadError.approvalMismatch }
         if let running = active[model] { return try await running.value }
 
-        let task = Task { try await self.checkPolicyAndRun(source) }
+        let task = Task { try await self.checkPolicyAndRun(source, quotedBytes: quotedBytes, resuming: resuming) }
         active[model] = task
         defer { active[model] = nil }
         do {
@@ -218,9 +230,13 @@ public actor DownloadManager {
         }
     }
 
-    private func checkPolicyAndRun(_ source: DownloadSource) async throws -> URL {
+    private func checkPolicyAndRun(_ source: DownloadSource, quotedBytes: UInt64?, resuming: Bool) async throws -> URL {
         if !source.isIncluded, await policy.isOffline() { throw DownloadError.offline }
         if let reason = policy.memoryFit.notOfferedReason(source.model) { throw DownloadError.notOffered(reason) }
+        if !source.parts.isEmpty {
+            if resuming, !splitProgress(source).resumable { throw DownloadError.approvalMismatch }
+            return try await runSplit(source, quotedBytes: quotedBytes)
+        }
         return try await run(source)
     }
 
@@ -237,25 +253,18 @@ public actor DownloadManager {
     }
 
     /// Stops the download and removes the partial file. Until the main file
-    /// is in place, a split file's finished other parts go too: they are part
-    /// of the same unfinished download.
+    /// is in place, also remove companions this same transfer published.
     public func discard(_ model: AppModel) async {
         if let task = active[model] {
             task.cancel()
             _ = try? await task.value
         }
         guard let source = sources[model] else { return }
-        try? FileManager.default.removeItem(at: partURL(source))
-        try? FileManager.default.removeItem(at: partSourceURL(source))
-        let unfinished = !FileManager.default.fileExists(atPath: finalURL(source).path)
-        for part in source.parts {
-            let file = pinnedFile(part)
-            try? FileManager.default.removeItem(at: file.partURL)
-            try? FileManager.default.removeItem(at: partTagURL(part))
-            if unfinished, let verified = checked[file.destination], (try? file.stamp()) == verified {
-                try? FileManager.default.removeItem(at: file.destination)
-                checked[file.destination] = nil
-            }
+        if source.parts.isEmpty {
+            try? FileManager.default.removeItem(at: partURL(source))
+            try? FileManager.default.removeItem(at: partSourceURL(source))
+        } else {
+            discardSplit(source)
         }
         states[model] = nil
         setState(state(of: model), for: model)
@@ -274,6 +283,11 @@ public actor DownloadManager {
             throw DownloadError.file("\(paired.lastPathComponent) is outside the Mference models folder")
         }
         let file = paired ?? finalURL(source)
+        if !source.parts.isEmpty {
+            guard file == finalURL(source), isVerified(source) else {
+                throw DownloadError.existingFile(file.lastPathComponent)
+            }
+        }
         // The main file first, so the engine never lists a model whose other
         // parts are already gone.
         for file in [file] + source.parts.map({ pinnedFile($0).destination })
@@ -392,35 +406,209 @@ public actor DownloadManager {
         receipt.save(stamps)
     }
 
-    /// Bytes of the other parts already on disk, finished or partial.
-    private func partsBytes(_ source: DownloadSource) -> UInt64 {
-        source.parts.reduce(0) { $0 + partBytes($1) }
+    /// A tagged partial belongs to this pin. Never adopt or remove a different
+    /// file just because it occupies the usual staging name.
+    struct SplitStage: Hashable, Sendable {
+        let body: URL
+        let pin: String
+        var tag: URL { body.appendingPathExtension("sha256") }
+
+        static func candidates(_ file: PinnedFile) -> [Self] {
+            let alternate = file.destination.appendingPathExtension(file.sha256 + ".part")
+            return [file.partURL, alternate].map { Self(body: $0, pin: file.sha256) }
+        }
+
+        private func vacant(_ url: URL) -> Bool {
+            var info = stat()
+            return lstat(url.path, &info) != 0 && errno == ENOENT
+        }
+
+        var available: Bool { vacant(body) && vacant(tag) }
+
+        // Older versions wrote just the pin. Bind new tags to the staging
+        // inode as well, so an atomic replacement does not inherit ownership.
+        private func identity(_ file: LocalModelFile) -> Data {
+            Data("\(pin) \(file.device) \(file.inode)".utf8)
+        }
+
+        var owned: LocalModelFile? {
+            guard let marker = LocalModelFile(tag), marker.size > 0, marker.size <= 256,
+                  marker.owner == geteuid(), marker.links == 1,
+                  let file = LocalModelFile(body), file.owner == geteuid(), file.links == 1,
+                  let handle = try? marker.openForReading(tag) else { return nil }
+            defer { try? handle.close() }
+            guard let data = try? handle.read(upToCount: Int(marker.size)),
+                  data.count == Int(marker.size), data == identity(file) || data == Data(pin.utf8),
+                  LocalModelFile(tag) == marker else { return nil }
+            return file
+        }
+
+        func prepare() throws -> LocalModelFile {
+            if available {
+                try Data().write(to: body, options: .withoutOverwriting)
+                guard let file = LocalModelFile(body) else { throw DownloadError.file(body.lastPathComponent) }
+                do {
+                    try identity(file).write(to: tag, options: .withoutOverwriting)
+                } catch {
+                    if LocalModelFile(body) == file { _ = unlink(body.path) }
+                    throw error
+                }
+            }
+            guard let file = owned else { throw DownloadError.existingFile(body.lastPathComponent) }
+            return file
+        }
+
+        func clearTagIfMovedOrRejected(_ original: LocalModelFile?) {
+            guard let original, vacant(body), LocalModelFile(tag) == original else { return }
+            _ = unlink(tag.path)
+        }
+
+        func discard() {
+            guard let marker = LocalModelFile(tag), let file = owned, LocalModelFile(body) == file,
+                  unlink(body.path) == 0, LocalModelFile(tag) == marker else { return }
+            _ = unlink(tag.path)
+        }
     }
 
-    /// Bytes of one other part on disk: all of it once it has its name, and
-    /// its partial bytes only when they are of this pin.
-    private func partBytes(_ part: DownloadSource.Part) -> UInt64 {
-        let file = pinnedFile(part)
-        let done = Self.fileSize(file.destination)
-        if done == part.sizeBytes { return done }
-        return partIsOfThisPin(part) ? min(Self.fileSize(file.partURL), part.sizeBytes) : 0
+    /// Bind an unfinished download's published companion to the main pin
+    /// and its own file identity. A verification cache entry is not ownership.
+    private func pending(_ file: PinnedFile, _ source: DownloadSource) -> VerificationReceipt {
+        Self.pending(file, source, in: destination)
     }
 
-    /// Names the pin a part's partial file belongs to (its SHA-256), as
-    /// `partSourceURL` does for the main file.
-    private func partTagURL(_ part: DownloadSource.Part) -> URL {
-        destination.appending(path: part.localFileName + ".part.sha256")
+    private static func pending(_ file: PinnedFile, _ source: DownloadSource, in destination: URL) -> VerificationReceipt {
+        VerificationReceipt(destination.appending(path: ".\(file.destination.lastPathComponent).\(source.sha256).pending"))
     }
 
-    private func partIsOfThisPin(_ part: DownloadSource.Part) -> Bool {
-        let recorded = try? String(contentsOf: partTagURL(part), encoding: .utf8)
-        return recorded?.trimmingCharacters(in: .whitespacesAndNewlines) == part.sha256
+    /// An explicit import can reuse identical bytes without replacing the
+    /// inode. Retire the unfinished-download claim before returning success.
+    static func adoptImportedCompanion(_ url: URL, from source: DownloadSource, in directory: URL) throws {
+        guard let file = pinnedFiles(source, in: directory).dropFirst().first(where: { $0.destination == url }),
+              let stamp = try? file.stamp() else { return }
+        let claim = pending(file, source, in: directory)
+        guard claim.recorded == [stamp] else { return }
+        claim.remove(for: [file.sha256])
+        guard pending(file, source, in: directory).recorded != [stamp], (try? file.stamp()) == stamp else {
+            throw ModelImportError.file("The saved download changed. Check the local files before trying again.")
+        }
     }
 
-    /// Bytes of a partial download of this source, 0 when none or another one.
+    func hasSplitTransfer(_ model: AppModel) -> Bool {
+        guard let source = sources[model], !source.parts.isEmpty else { return false }
+        return splitProgress(source).resumable
+    }
+
+    func refreshAfterSplitImport(_ model: AppModel) {
+        guard active[model] == nil, sources[model]?.parts.isEmpty == false else { return }
+        states[model] = nil
+        setState(state(of: model), for: model)
+    }
+
+    private func discardSplit(_ source: DownloadSource) {
+        let unfinished = !FileManager.default.fileExists(atPath: finalURL(source).path)
+        for file in pinnedFiles(source) {
+            for stage in SplitStage.candidates(file) { stage.discard() }
+            guard file.destination != finalURL(source) else { continue }
+            let marker = pending(file, source)
+            if unfinished, let stamp = try? file.stamp(), marker.recorded == [stamp],
+               (try? file.stamp()) == stamp, unlink(file.destination.path) == 0 {
+                checked[file.destination] = nil
+            }
+            marker.remove(for: [file.sha256])
+        }
+    }
+
+    /// Count a local file for planning only. Run verifies all existing
+    /// files before fetching a missing one, even when the estimate is zero.
+    private func splitProgress(_ source: DownloadSource) -> (present: UInt64, resumable: Bool) {
+        var present: UInt64 = 0
+        var resumable = false
+        for file in pinnedFiles(source) {
+            if let stamp = try? file.stamp() {
+                present += file.size
+                if file.destination != finalURL(source), pending(file, source).recorded == [stamp] {
+                    resumable = true
+                }
+            } else if let partial = SplitStage.candidates(file).compactMap({ $0.owned }).first,
+                      partial.size > 0, partial.size <= file.size {
+                present += partial.size
+                resumable = true
+            }
+        }
+        return (present, resumable)
+    }
+
+    func remainingSplitBytes(for model: AppModel) -> UInt64? {
+        guard let source = sources[model], !source.parts.isEmpty else { return nil }
+        return source.totalBytes - splitProgress(source).present
+    }
+
     private func partialBytes(_ source: DownloadSource) -> UInt64 {
-        let main = partBelongs(to: source) ? Self.fileSize(partURL(source)) : 0
-        return main + partsBytes(source)
+        if source.parts.isEmpty {
+            return partBelongs(to: source) ? Self.fileSize(partURL(source)) : 0
+        }
+        let progress = splitProgress(source)
+        return progress.resumable ? progress.present : 0
+    }
+
+    private func runSplit(_ source: DownloadSource, quotedBytes: UInt64?) async throws -> URL {
+        let files = pinnedFiles(source)
+        let receipt = VerificationReceipt(Self.receiptURL(source, in: destination))
+        let manager = FileManager.default
+        let model = source.model
+        let total = source.totalBytes
+        var missing: [(PinnedFile, SplitStage, LocalModelFile?)] = []
+        var remaining: UInt64 = 0
+        // Existing names win. Never replace a failed digest with a download.
+        for file in files {
+            try Task.checkCancellation()
+            if manager.fileExists(atPath: file.destination.path) {
+                setState(.verifying, for: model)
+                checked[file.destination] = try await file.verifyExisting()
+                continue
+            }
+            if source.isIncluded {
+                throw DownloadError.file("Open “Install Mference” again to restore " + file.destination.lastPathComponent + ".")
+            }
+            let stages = SplitStage.candidates(file)
+            guard let stage = stages.first(where: { $0.owned != nil }) ?? stages.first(where: { $0.available })
+            else { throw DownloadError.existingFile(file.partURL.lastPathComponent) }
+            let prior = stage.owned
+            let count = prior?.size ?? 0
+            guard count <= file.size else { throw DownloadError.existingFile(stage.body.lastPathComponent) }
+            remaining += file.size - count
+            missing.append((file, stage, prior))
+        }
+        if let quotedBytes, remaining > quotedBytes { throw DownloadError.approvalMismatch }
+        if remaining > 0 { try checkDisk(needed: remaining + Self.diskMarginBytes) }
+        try manager.createDirectory(at: destination, withIntermediateDirectories: true)
+        var done = total - remaining
+        // The main file is first in the manifest and must be published last.
+        for (item, stage, prior) in missing.reversed() {
+            var file = item
+            try Task.checkCancellation()
+            guard stage.owned == prior else { throw DownloadError.approvalMismatch }
+            let partial = try stage.prepare()
+            guard (prior == nil ? partial.size == 0 : prior == partial) else { throw DownloadError.approvalMismatch }
+            let tag = LocalModelFile(stage.tag)
+            defer { stage.clearTagIfMovedOrRejected(tag) }
+            file.splitStage = stage
+            let base = done - partial.size
+            setState(.downloading(receivedBytes: base + partial.size, totalBytes: total), for: model)
+            try await Self.fetchPinned(file, allowedHosts: allowedHosts, configuration: sessionConfiguration) { received in
+                Task { await self.reportProgress(model: model, received: base + received, total: total) }
+            }
+            let stamp = try file.stamp()
+            guard stamp.device == partial.device, stamp.inode == partial.inode else {
+                throw DownloadError.existingFile(file.destination.lastPathComponent)
+            }
+            checked[file.destination] = stamp
+            if file.destination != finalURL(source) { pending(file, source).save([stamp]) }
+            done = base + file.size
+        }
+        try recordVerified(source, receipt: receipt)
+        for file in files.dropFirst() { pending(file, source).remove(for: [file.sha256]) }
+        return finalURL(source)
     }
 
     private func run(_ source: DownloadSource) async throws -> URL {
@@ -436,13 +624,6 @@ public actor DownloadManager {
         if hasMain {
             setState(.verifying, for: source.model)
             checked[final] = try await main.verifyExisting()
-        }
-        if !source.parts.isEmpty {
-            let have = hasMain ? source.sizeBytes + partsBytes(source) : partialBytes(source)
-            if have < source.totalBytes { try checkDisk(needed: source.totalBytes - have + Self.diskMarginBytes) }
-            try await fetchParts(source)
-        }
-        if hasMain {
             try recordVerified(source, receipt: receipt)
             return final
         }
@@ -472,8 +653,7 @@ public actor DownloadManager {
         }
         if existing < source.sizeBytes { try checkDisk(needed: source.sizeBytes - existing + Self.diskMarginBytes) }
 
-        let before = partsBytes(source)
-        setState(.downloading(receivedBytes: before + existing, totalBytes: source.totalBytes), for: source.model)
+        setState(.downloading(receivedBytes: existing, totalBytes: source.totalBytes), for: source.model)
         // Hash what is already on disk off the actor, so pause and status
         // stay responsive while a large partial file is read back.
         let resumeLength = existing
@@ -500,7 +680,7 @@ public actor DownloadManager {
                 url: source.url, file: part, offset: existing, hasher: hasher,
                 allowedHosts: allowedHosts, configuration: sessionConfiguration,
                 progress: { received in
-                    Task { await self.reportProgress(model: model, received: before + received, total: total) }
+                    Task { await self.reportProgress(model: model, received: received, total: total) }
                 })
         }
 
@@ -527,44 +707,6 @@ public actor DownloadManager {
     private func checkDisk(needed: UInt64) throws {
         if let available = availableBytes(destination), available < needed {
             throw DownloadError.insufficientDisk(neededBytes: needed, availableBytes: available)
-        }
-    }
-
-    /// Fetches the other parts of a split file, in order, each resumed from
-    /// its `.part` file and verified before it takes its name.
-    private func fetchParts(_ source: DownloadSource) async throws {
-        let model = source.model
-        let total = source.totalBytes
-        var done: UInt64 = 0
-        for part in source.parts {
-            let file = pinnedFile(part)
-            let base = done
-            let manager = FileManager.default
-            if manager.fileExists(atPath: file.destination.path) {
-                setState(.verifying, for: model)
-                checked[file.destination] = try await file.verifyExisting()
-                done += part.sizeBytes
-                continue
-            } else {
-                // Bytes of another pin of this part start over.
-                if manager.fileExists(atPath: file.partURL.path), !partIsOfThisPin(part) {
-                    try? manager.removeItem(at: file.partURL)
-                }
-                do {
-                    try manager.createDirectory(at: destination, withIntermediateDirectories: true)
-                    try Data(part.sha256.utf8).write(to: partTagURL(part), options: .atomic)
-                } catch {
-                    throw DownloadError.file(error.localizedDescription)
-                }
-            }
-            setState(.downloading(receivedBytes: base + partBytes(part), totalBytes: total), for: model)
-            try await Self.fetchPinned(file, allowedHosts: allowedHosts, configuration: sessionConfiguration,
-                                       progress: { received in
-                Task { await self.reportProgress(model: model, received: base + received, total: total) }
-            })
-            checked[file.destination] = try file.stamp()
-            try? manager.removeItem(at: partTagURL(part))
-            done += part.sizeBytes
         }
     }
 
