@@ -250,7 +250,7 @@ public struct SelectedReviewView: View {
                 if !flow.answer.isEmpty {
                     Divider()
                     Text("Model answer · No actions taken").font(MFFont.calloutEmphasis)
-                    Text(linkedAnswer)
+                    Text(SelectedAnswerText.render(flow.answer, sourceCount: flow.sources.count))
                         .textSelection(.enabled)
                         .environment(\.openURL, OpenURLAction { url in
                             guard let target = source(for: url) else { return .discarded }
@@ -272,25 +272,6 @@ public struct SelectedReviewView: View {
         return ForEach(warnings.indices, id: \.self) { index in
             Text(verbatim: warnings[index]).font(MFFont.callout).foregroundStyle(MFColor.preview)
         }
-    }
-
-    /// Links can only be constructed here from validated source ordinals.
-    /// Model output is never interpreted as Markdown or as an arbitrary URL.
-    private var linkedAnswer: AttributedString {
-        let answer = flow.answer
-        let count = flow.sources.count
-        var result = AttributedString()
-        var start = answer.startIndex
-        for match in answer.matches(of: /\[([1-9][0-9]*)\]/) {
-            guard let number = Int(match.1), number <= count else { continue }
-            result += AttributedString(String(answer[start..<match.range.lowerBound]))
-            var label = AttributedString(String(match.0))
-            label.link = URL(string: "mference-source:\(number)")
-            result += label
-            start = match.range.upperBound
-        }
-        result += AttributedString(String(answer[start...]))
-        return result
     }
 
     func source(for url: URL) -> SelectedSource? {

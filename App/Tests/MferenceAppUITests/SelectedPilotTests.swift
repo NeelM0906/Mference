@@ -147,8 +147,10 @@ import Testing
                                                 name: capture + "-draft", size: size, colorScheme: .dark)
             }
         }
+        let displayed = SelectedAnswerText.render(review.answer, sourceCount: review.sources.count)
         let receipt = ["terminal": final.kind, "requestSHA256": digest(bytes), "eligible": String(eligible),
-                       "streamSHA256": digest(stream), "displaySHA256": digest(Data(review.answer.utf8)),
+                       "streamSHA256": digest(stream), "rawAnswerSHA256": digest(Data(review.answer.utf8)),
+                       "displaySHA256": digest(Data(String(displayed.characters).utf8)),
                        "warningCount": String(review.warnings.count)]
         review.close()
         guard review.sources.isEmpty, review.answer.isEmpty, review.draft.isEmpty else { throw Invalid.replay }
