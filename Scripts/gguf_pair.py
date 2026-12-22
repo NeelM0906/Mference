@@ -288,6 +288,24 @@ def gguf_options(model, app_gguf):
     return ["--max-context", "8192"], 8192
 
 
+def stop_server(proc, info):
+    """Reap only the child this run started. Preserve any earlier error."""
+    if proc.poll() is None:
+        proc.send_signal(signal.SIGINT)
+    try:
+        info["exit"] = proc.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        info["shutdown_error"] = "Server did not stop on SIGINT"
+        info.setdefault("error", info["shutdown_error"])
+        proc.terminate()
+        try:
+            info["exit"] = proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            info["shutdown_error"] += " or SIGTERM"
+            proc.kill()
+            info["exit"] = proc.wait()
+
+
 def wait_ready(proc, port, model_id, advertised):
     deadline = time.monotonic() + 40
     while proc.poll() is None and time.monotonic() < deadline:
@@ -344,15 +362,10 @@ def run(side, output, args, builds):
             info["error"] = repr(e)
             raise
         finally:
-            if proc.poll() is None:
-                proc.send_signal(signal.SIGINT)
             try:
-                info["exit"] = proc.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
-                info["exit"] = proc.wait(timeout=20)
-                info["error"] = "Server did not stop on SIGINT"
-            write(output / "setup.json", info)
+                stop_server(proc, info)
+            finally:
+                write(output / "setup.json", info)
         if info["exit"] not in (0, -signal.SIGINT) or "error" in info:
             raise RuntimeError(f"Server failed. See {output / 'setup.json'}")
     return results

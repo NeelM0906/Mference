@@ -1,15 +1,49 @@
 import copy
 import os
 import pathlib
+import signal
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, call
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import gguf_pair as bench
 
 
 class EngineComparisonTests(unittest.TestCase):
+    def test_stops_only_the_owned_live_child(self):
+        for finished in (True, False):
+            child = Mock(spec=subprocess.Popen)
+            child.poll.return_value = 0 if finished else None
+            child.wait.return_value = 0
+            info = {}
+            bench.stop_server(child, info)
+            self.assertEqual(info, {"exit": 0})
+            if finished:
+                child.send_signal.assert_not_called()
+            else:
+                child.send_signal.assert_called_once_with(signal.SIGINT)
+            child.terminate.assert_not_called()
+            child.kill.assert_not_called()
+
+    def test_timeout_fails_the_run_and_reaps_its_child(self):
+        for attempts in (1, 2):
+            child = Mock(spec=subprocess.Popen)
+            child.poll.return_value = None
+            child.wait.side_effect = [subprocess.TimeoutExpired("owned", 20)] * attempts + [-15]
+            info = {"error": "previous failure"}
+            bench.stop_server(child, info)
+            self.assertEqual(info["error"], "previous failure")
+            self.assertEqual(info["exit"], -15)
+            self.assertIn("SIGINT", info["shutdown_error"])
+            child.send_signal.assert_called_once_with(signal.SIGINT)
+            child.terminate.assert_called_once_with()
+            self.assertEqual(child.kill.call_count, attempts - 1)
+            self.assertEqual(child.wait.call_args_list, [call(timeout=20)] * min(attempts + 1, 2)
+                             + ([call()] if attempts == 2 else []))
+
     def test_gguf_policy_is_shared_between_launch_and_discovery(self):
         for family in ("gemma", "mini"):
             self.assertEqual(bench.gguf_options(family, False), (["--max-context", "8192"], 8192))
