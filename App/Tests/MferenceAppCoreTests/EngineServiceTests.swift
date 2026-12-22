@@ -128,6 +128,28 @@ import Testing
         } catch is CancellationError {}
     }
 
+    @Test(arguments: [false, true])
+    func stopWhileOpeningTheSlotCannotReachGeneration(_ returnedSlot: Bool) async throws {
+        let original = EnginePreparedPrompt(
+            request: EngineRequest(messages: [], maximumCompletionTokens: 32),
+            promptTokens: Array(repeating: 7, count: LlamaBackend.logicalBatch + 1),
+            needsToolTemplate: false)
+        let inert = try #require(EnginePrefixFile(directory: FileManager.default.temporaryDirectory,
+            conversation: UUID(), key: .init(size: .bits256),
+            verifiedModelSHA256: Data(repeating: 9, count: 32), byteLimit: 4096))
+        let operation = Task {
+            try EngineService.admit(original, window: 4096, reserve: 1024) {
+                // Stop can arrive during synchronous key lookup or directory work.
+                withUnsafeCurrentTask { $0?.cancel() }
+                return returnedSlot ? inert : nil
+            }
+        }
+        do {
+            _ = try await operation.value
+            Issue.record("A request cancelled inside checkpoint() still reached the generation handoff.")
+        } catch is CancellationError {}
+    }
+
     @Test func answerReserveIsCheckedAfterPreparationBeforeAnyGeneration() async throws {
         let (service, journal) = Self.service()
         var options = GenerationOptions()

@@ -388,7 +388,10 @@ public actor EngineService: EngineServicing {
                 "The prompt uses \(count) tokens and the answer needs \(reserve) more.")
         }
         try Task.checkCancellation()
-        guard count > LlamaBackend.logicalBatch, let file = checkpoint() else { return prepared }
+        guard count > LlamaBackend.logicalBatch else { return prepared }
+        let file = checkpoint()
+        try Task.checkCancellation()
+        guard let file else { return prepared }
         var request = prepared.request
         request.prefixFile = file
         var admitted = EnginePreparedPrompt(request: request, promptTokens: prepared.promptTokens,
