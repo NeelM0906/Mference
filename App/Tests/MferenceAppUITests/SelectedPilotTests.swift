@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 @testable import MferenceAppCore
+@testable import MferenceAppUI
 
 /// Captures SelectedReview's actual post-render request. Only generated
 /// fixtures in the isolated verification directory enter the opt-in pilot.
@@ -98,7 +99,7 @@ import Testing
             revisions: sources.map(\.revision), ids: ids))
     }
 
-    private func exercise(_ folder: URL, mode: String) async throws {
+    private func exercise(_ folder: URL, mode: String, capture: String? = nil) async throws {
         let url = folder.appending(path: "request.json")
         let files = ["a.txt", "b.csv"].map { folder.appending(path: $0) }
         let question = try String(contentsOf: folder.appending(path: "question.txt"), encoding: .utf8)
@@ -118,8 +119,8 @@ import Testing
         let bytes = try Data(contentsOf: url)
         let request = try JSONDecoder().decode(Request.self, from: bytes)
         guard request.revisions == review.excerpts.map(\.revision) else { throw Invalid.source }
-        let response = try JSONDecoder().decode(Response.self,
-            from: Data(contentsOf: folder.appending(path: "first-stream.json")))
+        let stream = try Data(contentsOf: folder.appending(path: "first-stream.json"))
+        let response = try JSONDecoder().decode(Response.self, from: stream)
         engine.enqueue(try reply(response, request: bytes))
         await review.ask()
         // Re-add creates fresh window IDs. Match the original ordered
@@ -130,16 +131,30 @@ import Testing
         let eligible = final.kind == "completed" && final.finish == .stop && (final.toolCalls ?? []).isEmpty &&
             !response.events.contains(where: { $0.kind == "toolCall" }) &&
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let size = CGSize(width: 1060, height: 920)
+        if let capture {
+            try HarnessSnapshotTests.render(SelectedReviewView(flow: review, services: .preview()),
+                                            name: capture + "-answer", size: size)
+        }
         review.editAnswer()
         guard review.editing == eligible, !review.hasSavedDraft,
               review.answer.utf8.elementsEqual((eligible ? text : "").utf8),
               review.draft.utf8.elementsEqual(review.answer.utf8) else { throw Invalid.replay }
-        if eligible { review.draft += "\nReviewed" }
+        if eligible {
+            review.draft += "\nCould you confirm?"
+            if let capture {
+                try HarnessSnapshotTests.render(SelectedReviewView(flow: review, services: .preview()),
+                                                name: capture + "-draft", size: size, colorScheme: .dark)
+            }
+        }
         let receipt = ["terminal": final.kind, "requestSHA256": digest(bytes), "eligible": String(eligible),
+                       "streamSHA256": digest(stream), "displaySHA256": digest(Data(review.answer.utf8)),
                        "warningCount": String(review.warnings.count)]
         review.close()
         guard review.sources.isEmpty, review.answer.isEmpty, review.draft.isEmpty else { throw Invalid.replay }
-        try encode(receipt).write(to: folder.appending(path: "replay.json"), options: .withoutOverwriting)
+        let destination = capture.map { Snapshot.outputDirectory.appending(path: $0 + "-receipt.json") }
+            ?? folder.appending(path: "replay.json")
+        try encode(receipt).write(to: destination, options: .withoutOverwriting)
     }
 
     @Test func transportRoundTripAndOptionalIsolatedPilot() async throws {
@@ -170,6 +185,8 @@ import Testing
         guard ["freeze", "replay"].contains(mode) else { throw Invalid.mode }
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appending(path: "scratch/selected-pilot")
-        for number in 1...3 { try await exercise(root.appending(path: String(number)), mode: mode) }
+        for number in 1...3 {
+            try await exercise(root.appending(path: String(number)), mode: mode, capture: "Pilot-\(number)")
+        }
     }
 }
