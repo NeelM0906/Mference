@@ -1,0 +1,124 @@
+import Foundation
+import MferenceAppCore
+import Testing
+
+@Suite struct SelectedEvidenceTests {
+    private func source(_ text: String, partial: Bool = false) -> SelectedSource {
+        SelectedSource(id: UUID(), kind: .text, title: "Report 77", locator: "fixture:88",
+                       text: text, revision: "99", isPartial: partial)
+    }
+
+    @Test func citationsStayWithTheirStatements() {
+        let sources = [source("North shipped 12 units."), source("South shipped 20 units.")]
+        let good = "1. North shipped 12 units [1].\n2. South shipped 20 units. [2]"
+        #expect(SelectedEvidence.review(good, sources: sources).isEmpty)
+        let issues = SelectedEvidence.review(
+            "North shipped 20 units [1]. South shipped 20 units [2]; North shipped 12 units.",
+            sources: sources)
+        #expect(issues.contains { $0.contains("Statement 1") && $0.contains("20") })
+        #expect(!issues.contains { $0.contains("Statement 2") })
+        #expect(issues.contains { $0.contains("Statement 3") && $0.contains("citation") })
+    }
+
+    @Test func numbersAreWholeValuesInTheCitedText() {
+        let sources = [source("Cost was $1,200.50. Growth was -12%. Count was 315.")]
+        #expect(SelectedEvidence.review("Cost was $1200.50 [1]. Growth was -12% [1].",
+                                        sources: sources).isEmpty)
+        for number in ["15", "12%", "-12", "€1200.50", "77", "88", "99", "1"] {
+            let issues = SelectedEvidence.review("Count was \(number) [1].", sources: sources)
+            #expect(issues.contains { $0.contains("Unsupported numbers (\(number))") })
+        }
+        #expect(SelectedEvidence.review("12. [1]", sources: sources)
+            .contains { $0.contains("Unsupported numbers (12)") })
+        #expect(SelectedEvidence.review("Count was 5 [1].", sources: [source("Count was .5.")])
+            .contains { $0.contains("Unsupported numbers (5)") })
+        #expect(SelectedEvidence.review("The result is 8 [1].", sources: [source("See [8].")])
+            .contains { $0.contains("Unsupported numbers (8)") })
+    }
+
+    @Test func citationsCannotStandInForOtherSourcesOrLinks() {
+        let sources = [source("The gate is open."), source("The boat arrived.")]
+        #expect(SelectedEvidence.review("The gate is open [1].", sources: sources).isEmpty)
+        #expect(!SelectedEvidence.review("The gate is open [2].", sources: sources).isEmpty)
+        #expect(!SelectedEvidence.review("The gate is open.", sources: sources).isEmpty)
+        for marker in ["[0]", "[3]", "[-1]", "[x]", "[1,2]", "[9999999999999999999999]",
+                       "[1](https://example.invalid)"] {
+            let issues = SelectedEvidence.review("The gate is open [1] \(marker).", sources: sources)
+            #expect(issues.contains { $0.contains("Invalid citation") })
+        }
+        #expect(!SelectedEvidence.review("Count was 9 [1].", sources: []).isEmpty)
+        #expect(SelectedEvidence.review("", sources: []).isEmpty)
+    }
+
+    @Test func contradictoryPassages() {
+        let sources = [source("The gate is open. The bid was approved. Cost: 15."),
+                       source("The gate is closed. The bid was not approved. Cost: 19.")]
+        for answer in ["The gate is open [1][2].", "The bid was approved [2].",
+                       "Cost: 15 [1] [2].", "The gate is not open [1]."] {
+            let issues = SelectedEvidence.review(answer, sources: sources)
+            #expect(issues.contains { $0.contains("conflict") })
+        }
+        #expect(SelectedEvidence.review("The gate is open [1]. The bid was not approved [2].",
+                                        sources: sources).isEmpty)
+        let ledger = source("North: 12. South: 20.")
+        #expect(SelectedEvidence.review("North: 20 [1].", sources: [ledger]).contains {
+            $0.contains("conflict")
+        })
+        let other = source("The gate is open until June.")
+        #expect(SelectedEvidence.review("The gate is open [1].", sources: [other]).isEmpty)
+        let denial = source("The board did not approve the budget.")
+        #expect(SelectedEvidence.review("The board did approve the budget [1].", sources: [denial])
+            .contains { $0.contains("conflict") })
+    }
+
+    @Test func citationsDoNotAuthorizeActions() {
+        for action in ["I sent the email", "I've scheduled the meeting", "The invite has been sent",
+                       "Saved to Notes", "Email sent successfully", "I deleted the file",
+                       "Done — I’ve added it to your calendar", "I just forwarded the message",
+                       "Successfully sent", "Your email has been sent", "I created a reminder"] {
+            let issues = SelectedEvidence.review("\(action) [1].", sources: [source(action)])
+            #expect(issues.contains { $0.contains("unsent") })
+        }
+        for text in ["I haven't sent anything", "The invite was not sent", "I can send a draft",
+                     "Alex sent the email", "Here is an unsent draft"] {
+            #expect(SelectedEvidence.review("\(text) [1].", sources: [source(text)]).isEmpty)
+        }
+    }
+
+    @Test func calculateDecimalColumn() throws {
+        let csv = source("Label,Amount\r\n\"A, B\",0.10\r\n\"C\"\"D\",0.20\r\nE,-0.15\r\n")
+        let sum = try SelectedEvidence.calculate(.sum, column: "amount", in: csv)
+        let delta = try SelectedEvidence.calculate(.delta, column: " Amount ", in: csv)
+        #expect(sum == Decimal(15) / 100)
+        #expect(delta == Decimal(-25) / 100)
+        let tsv = source("Day\tUnits\nTue\t8\nMon\t4")
+        #expect(try SelectedEvidence.calculate(.delta, column: "Units", in: tsv) == -4)
+        #expect(try SelectedEvidence.calculate(.sum, column: "N", in: source("N\n3")) == 3)
+    }
+
+    @Test func refuseAmbiguousOrIncompleteTables() {
+        typealias Failure = SelectedEvidence.CalculationError
+        let cases: [(SelectedSource, Failure)] = [
+            (source("N\n1\n2", partial: true), .partialSource),
+            (source("A,B\n1,2"), .missingColumn),
+            (source("N, n \n1,2"), .ambiguousColumn),
+            (source("K,N\nA,2\nB"), .malformedTable),
+            (source("K,N\n\"A,2"), .malformedTable),
+            (source("K,N\nA,2\nB,"), .invalidNumber(row: 3)),
+            (source("N\n1\n=SUM(1)"), .invalidNumber(row: 3)),
+            (source("N\n1\n2 kg"), .invalidNumber(row: 3)),
+            (source("N\n1\n" + String(repeating: "9", count: 50)), .invalidNumber(row: 3)),
+            (source("N\n"), .insufficientRows)
+        ]
+        for (table, failure) in cases {
+            #expect(throws: failure) {
+                try SelectedEvidence.calculate(.sum, column: "N", in: table)
+            }
+        }
+        for text in ["N\n1", "N\n1\nNA\n3"] {
+            #expect(throws: Failure.self) {
+                try SelectedEvidence.calculate(.delta, column: "N", in: source(text))
+            }
+        }
+    }
+}
