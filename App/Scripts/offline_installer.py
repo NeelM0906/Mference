@@ -216,6 +216,18 @@ def compile_helper():
     return Path(run(*base, "--show-bin-path")) / "MferenceInstaller"
 
 
+def create_image(source, image, title):
+    # The deprecated folder creator can return with a writable image still
+    # attached, preventing verification. Probe before writing anything.
+    command = ["/usr/sbin/diskutil", "image", "create", "from"]
+    probe = subprocess.run([*command, "--help"], capture_output=True, text=True)
+    if probe.returncode == 0 and all(s in probe.stdout for s in ("--format", "--volumeName", "ULFO")):
+        run(*command, "--format", "ULFO", "--volumeName", title, source, image)
+    else:
+        run("/usr/bin/hdiutil", "create", "-volname", title,
+            "-srcfolder", source, "-fs", "APFS", "-format", "ULFO", image)
+
+
 def make_image(image, source, app, models, pins, version, number, signer):
     release = signer != "-"
     info = helper_identity(version, number, release)
@@ -232,8 +244,7 @@ def make_image(image, source, app, models, pins, version, number, signer):
     flags = ["--options", "runtime", "--timestamp"] if release else ["--timestamp=none"]
     run("/usr/bin/codesign", "--force", "--sign", signer, *flags, helper)
     verify_signature(helper, release, info["CFBundleIdentifier"])
-    run("/usr/bin/hdiutil", "create", "-volname", f"Install Mference {version}",
-        "-srcfolder", source, "-fs", "APFS", "-format", "ULFO", image)
+    create_image(source, image, f"Install Mference {version}")
     if release:
         run("/usr/bin/codesign", "--force", "--sign", signer, "--timestamp", image)
     return manifest

@@ -23,6 +23,43 @@ def pin(name, data):
 
 
 class InstallerScriptTests(unittest.TestCase):
+    def test_create_image_uses_supported_folder_creator_with_matching_format(self):
+        image = self.directory / "installer image.dmg"
+        title = "Install Mference 0.4"
+        reply = subprocess.CompletedProcess([], 0, stdout="from --volumeName <name> --format ULFO")
+        with mock.patch.object(builder.subprocess, "run", return_value=reply) as query, \
+             mock.patch.object(builder, "run") as create:
+            builder.create_image(self.payload, image, title)
+        self.assertEqual(query.call_args.args[0], ["/usr/sbin/diskutil", "image", "create", "from", "--help"])
+        create.assert_called_once_with("/usr/sbin/diskutil", "image", "create", "from", "--format", "ULFO",
+                                       "--volumeName", title, self.payload, image)
+
+    def test_create_image_uses_legacy_command_only_for_unsupported_tools(self):
+        image = self.directory / "old.dmg"
+        for code, output in [(1, "unsupported"), (0, "usage: diskutil image"), (0, "--volumeName --format UDZO")]:
+            reply = subprocess.CompletedProcess([], code, stdout=output)
+            with self.subTest(output=output), mock.patch.object(builder.subprocess, "run", return_value=reply), \
+                 mock.patch.object(builder, "run") as create:
+                builder.create_image(self.payload, image, "Install Mference")
+                create.assert_called_once_with("/usr/bin/hdiutil", "create", "-volname", "Install Mference",
+                                               "-srcfolder", self.payload, "-fs", "APFS", "-format", "ULFO", image)
+
+    def test_create_image_does_not_retry_an_incomplete_write(self):
+        reply = subprocess.CompletedProcess([], 0, stdout="--volumeName --format ULFO")
+        failure = subprocess.CalledProcessError(1, "diskutil")
+        with mock.patch.object(builder.subprocess, "run", return_value=reply), \
+             mock.patch.object(builder, "run", side_effect=failure) as create, \
+             self.assertRaises(subprocess.CalledProcessError):
+            builder.create_image(self.payload, self.directory / "failed.dmg", "Install Mference")
+        self.assertEqual(create.call_count, 1)
+
+    def test_verify_image_never_mounts_after_failed_checksum(self):
+        image = self.directory / "failed.dmg"
+        with mock.patch.object(builder, "run", side_effect=subprocess.CalledProcessError(1, "verify")) as run, \
+             self.assertRaises(subprocess.CalledProcessError):
+            builder.verify_image(image, False, {})
+        run.assert_called_once_with("/usr/bin/hdiutil", "verify", image)
+
     def setUp(self):
         self.workspace = tempfile.TemporaryDirectory(prefix="offline setup test ")
         self.addCleanup(self.workspace.cleanup)
