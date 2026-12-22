@@ -150,7 +150,7 @@ public final class ConversationStore {
     @discardableResult
     public func append(to conversation: Conversation, role: ChatTurn.Role, content: String,
                        reasoning: String? = nil, model: AppModel? = nil, now: Date = .now,
-                       configure: (StoredMessage) -> Void = { _ in }) throws -> StoredMessage {
+                       configure: (StoredMessage) throws -> Void = { _ in }) throws -> StoredMessage {
         guard conversation.modelContext != nil, !conversation.isDeleted else {
             throw ConversationStoreError.conversationDeleted
         }
@@ -158,7 +158,7 @@ public final class ConversationStore {
         let message = StoredMessage(index: next, role: role, content: content,
                                     reasoning: reasoning?.isEmpty == true ? nil : reasoning,
                                     modelRawValue: model?.rawValue, createdAt: now)
-        configure(message)
+        try configure(message)
         context.insert(message)
         message.conversation = conversation
         conversation.updatedAt = now

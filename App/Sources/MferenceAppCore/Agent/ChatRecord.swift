@@ -125,6 +125,10 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     /// relaunch (`ChatViewModel` writes them when an answer ends).
     public internal(set) var stats: ChatStats?
 
+    /// A review edited past its original question boundary. No part of
+    /// this one user message grants permission to open a page.
+    var editedReviewMessageID: UUID?
+
     struct Sent: Sendable, Hashable {
         var turns: [ChatTurn]
         var tools: [String]
@@ -137,7 +141,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case events, sections, notes, knownMemory, memoryDigest, knownDate, requestCount, summary, reminders, toolResults, thinking,
-             stats
+             stats, editedReviewMessageID
     }
 
     /// The last request and a pending reason are not saved: after a
@@ -156,6 +160,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         thinking = try container.decodeIfPresent(Bool.self, forKey: .thinking)
         // Saved numbers that no longer read are dropped, not the record.
         stats = try? container.decodeIfPresent(ChatStats.self, forKey: .stats)
+        editedReviewMessageID = try? container.decodeIfPresent(UUID.self, forKey: .editedReviewMessageID)
         // Older records copied the initial list into section snapshots and
         // appended corrections as notes. Even a compacted note survives in
         // the event log. Drop summaries too, as they may paraphrase a fact.
@@ -199,6 +204,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         if !toolResults.isEmpty { try container.encode(toolResults, forKey: .toolResults) }
         try container.encodeIfPresent(thinking, forKey: .thinking)
         try container.encodeIfPresent(stats, forKey: .stats)
+        try container.encodeIfPresent(editedReviewMessageID, forKey: .editedReviewMessageID)
     }
 
     /// The record saved as JSON, or nil if it cannot be.
