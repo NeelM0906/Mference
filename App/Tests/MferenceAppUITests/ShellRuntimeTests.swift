@@ -90,6 +90,63 @@ import Testing
         #expect(!runtime.chat.isGenerating)
     }
 
+    /// A previous install had Web and scheduled checks enabled, then went
+    /// offline. Its last optional model is no longer on this Mac.
+    @MainActor
+    @Test func offlineUpgradeCanContinueAnOldChatOnBundledGemma() async throws {
+        let saved = InMemorySettingsStore([
+            AppSettings.Key.offlineMode: true,
+            AppSettings.Key.webSearchEnabled: true,
+            AppSettings.Key.automaticUpdateChecks: true,
+            AppSettings.Key.automaticUpdateDownloads: true,
+            AppSettings.Key.defaultModel: AppModel.swiftQwen4.rawValue,
+            AppSettings.Key.lastChatModel: AppModel.swiftQwen4.rawValue,
+        ])
+        let settings = AppSettings(store: saved)
+        let driver = FakeUpdaterDriver()
+        let engine = ScriptedEngineService(options: [
+            ModelOption(model: .gemma4_12b, availability: .ready),
+            ModelOption(model: .swiftQwen4, availability: .notInstalled(reason: "Missing table.")),
+        ])
+        let container = try AppModelContainer.inMemory()
+        let store = ConversationStore(container: container)
+        let old = try store.createConversation(model: .swiftQwen4, webEnabled: true)
+        try store.append(to: old, role: .user, content: "What colour is the folder?")
+        try store.append(to: old, role: .assistant, content: "Blue.", model: .swiftQwen4)
+        let services = AppServices(engine: engine, settings: settings, permissions: FakePermissionBroker(),
+                                   modelContainer: container, updater: driver)
+        let web = WebAnswers(settings: settings, runtime: nil, legacyStore: InMemorySettingsStore())
+        let runtime = AppRuntime(services: services, web: web)
+        #expect(driver.startCount == 1 && driver.checkCount == 0)
+        #expect(driver.events?.updaterMayCheck(userInitiated: false) == false)
+        services.updates.checkNow()
+        #expect(driver.checkCount == 0)
+
+        let chat = runtime.chat
+        chat.start()
+        await waitUntil("the first offline catalog") { !chat.isReadingFirstModelList }
+        #expect(chat.model == .gemma4_12b && !chat.webEnabled)
+        chat.select(old.id)
+        chat.draft = "Repeat the colour."
+        chat.send()
+        #expect(!chat.canSend && chat.draft == "Repeat the colour.")
+        #expect(engine.requests.isEmpty)
+        #expect(chat.webEnabled && chat.webBlockedReason != nil)
+        let seat = LiveChatHarness(chat: chat)
+        seat.selectModel(.gemma4_12b)
+        #expect(chat.canSend && chat.draft == "Repeat the colour.")
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(engine.requests.last?.model == .gemma4_12b)
+        let names = engine.requests.flatMap { $0.options.tools.map(\.name) }
+        #expect(!names.contains("web_search") && !names.contains("open_page"))
+        #expect(chat.messages.first { $0.role == .assistant }?.model == .swiftQwen4)
+        #expect(chat.messages.last?.model == .gemma4_12b)
+        #expect(AppSettings(store: saved).lastChatModel == .gemma4_12b)
+        #expect(driver.checkCount == 0)
+        await runtime.shutdown()
+    }
+
     /// The app target builds its engine only through `AppServices.live()`.
     @Test func appSourcesCreateNoOtherEngine() throws {
         let macSources = URL(fileURLWithPath: #filePath)
