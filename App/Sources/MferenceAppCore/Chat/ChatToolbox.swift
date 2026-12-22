@@ -12,6 +12,8 @@ public struct ToolOutcome: Sendable, Hashable {
     /// help (web search is unavailable, or keeps finding nothing). Other
     /// tools stay; with none left, the model answers.
     public var withdrawnTools: Set<String>
+    /// Transient page excerpts for opt-in review. Never encoded in the transcript.
+    var webReads: [ReadablePage] = []
 
     public init(content: String, steps: [ChatStep] = [], citations: [ChatCitation] = [],
                 withdrawnTools: Set<String> = []) {

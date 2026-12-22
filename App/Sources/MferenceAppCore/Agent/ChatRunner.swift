@@ -276,6 +276,8 @@ public final class ChatRunner {
         let tools = self.tools
         var steps = carriedSteps
         var citations = carriedCitations
+        var evidence = AnswerEvidence.enabled && model.isCurrent && carried == nil && !answerNowRequested
+            ? AnswerEvidence() : nil
         var round = carried?.round ?? 0
         let startedAt = now()
         // How the thinking ended without an answer, while the answer request
@@ -583,6 +585,8 @@ public final class ChatRunner {
                         var stillRunning = false
                         let spec = tools.known[call.name]?.spec
                         let key = spec?.effect.isWrite == true ? ChatAction.Key(call) : nil
+                        // Even a refused write keeps the exact existing receipt path.
+                        if key != nil { evidence = nil }
                         if withdrawnToolNames.contains(call.name) || toolUseEnded {
                             outcome = ToolOutcome(content: Self.toolNoLongerAvailableNote)
                         } else if toolsWithdrawn(round: round) {
@@ -622,6 +626,7 @@ public final class ChatRunner {
                             let result = await runTool(call, in: tools, after: steps, receiptID: receipt?.id,
                                                        copyingReply: direct != nil, fileHold: fileHold, hasLookup: hasLookup,
                                                        additionalWrite: retryingMalformedCall || attemptedWrites.contains(call.name))
+                            evidence?.observe(result)
                             stillRunning = result.status == .stillRunning
                             if let key, result.status.ranTheTool || result.status == .declined {
                                 writes[key] = result.fullContent
@@ -713,6 +718,7 @@ public final class ChatRunner {
                     // Messages the person moved into this answer (Steer): the
                     // next step reads them, with the tools as they were.
                     if try takeSteered(memory: memory) {
+                        evidence = nil
                         writes.removeAll()
                         attemptedWrites.removeAll()
                         declinedWrites.removeAll()
@@ -771,7 +777,7 @@ public final class ChatRunner {
                                                       valid: Set(citations.map(\.number)).union(earlierNumbers))
                 // Cut at the token cap: it ends on its last complete line.
                 let prose = noAnswer ? "" : summary.finish == .length ? CutAnswerEnding.trimmed(written) : written
-                let content: String
+                var content: String
                 // A reply with no tools cannot confirm a change either.
                 // Custom plugins own their own write results.
                 if writes.isEmpty || !actionReceipts.isEmpty,
@@ -780,6 +786,16 @@ public final class ChatRunner {
                     content = ChatWriteIntent.answer(prose, to: user.content, receipts: receiptLines)
                 } else {
                     content = prose
+                }
+                // Append once to the same text the UI and transcript receive.
+                // Never resubmit a turn, alter a receipt or replace streamed prose.
+                if evidence != nil, summary.finish == .stop, summary.toolCalls.isEmpty, !noAnswer,
+                   !answerNowRequested, !waitingForReceipt, lastShortenedResults.isEmpty,
+                   actionReceipts.isEmpty, writes.isEmpty, content == prose {
+                    if let note = evidence?.clarification(for: content, earlier: earlierSources) {
+                        content += "\n\n" + note
+                    }
+                    try Task.checkCancellation()
                 }
                 // Both generation attempts can finish successfully without
                 // text. Keep an existing answer until there is a replacement.

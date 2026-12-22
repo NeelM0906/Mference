@@ -412,7 +412,9 @@ public final class WebToolbox: ChatToolbox {
                     + "excerpts above."
             }
         }
-        return ToolOutcome(content: content, steps: steps, citations: cited)
+        var result = ToolOutcome(content: content, steps: steps, citations: cited)
+        if AnswerEvidence.enabled { result.webReads = read.pages.map { $0.1 } }
+        return result
     }
 
     /// Reads up to `autoReadPages` of the best results in parallel, within
@@ -525,9 +527,10 @@ public final class WebToolbox: ChatToolbox {
             let citation = register(url, title: page.title, snippet: nil, read: true)
             let step = ChatStep.readPage(url, title: page.title)
             progress(.finished(step))
-            return ToolOutcome(content: Self.pageBlock(citation: citation, url: url, page: page,
-                                                       fallbackTitle: citation.title),
-                               steps: [step], citations: [citation])
+            let block = Self.pageBlock(citation: citation, url: url, page: page, fallbackTitle: citation.title)
+            var result = ToolOutcome(content: block, steps: [step], citations: [citation])
+            if AnswerEvidence.enabled { result.webReads = [page] }
+            return result
         } catch {
             state.withLock { state in
                 state.pagesRead -= 1

@@ -7,6 +7,16 @@ import Testing
 @MainActor
 @Suite struct ExcerptCitationTests {
     @Test func scopedRetryKeepsLiteralDataAndPastedTextStaysOrdinary() async throws {
+        try await exercise()
+    }
+
+    @Test func scopedRetryWithEvidenceEnabled() async throws {
+        try await AnswerEvidence.$enabled.withValue(true) {
+            try await exercise()
+        }
+    }
+
+    private func exercise() async throws {
         let container = try AppModelContainer.inMemory()
         let notes = NoteStore(container: container, attachments: .temporary(), speech: FakeSpeechService())
         try notes.createNote(title: "Boxes", body: [.paragraph(runs: [TextRun("Use bins [1, 2].")])])

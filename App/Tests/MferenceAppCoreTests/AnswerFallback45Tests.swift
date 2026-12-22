@@ -15,6 +15,13 @@ import Testing
         try await exercise(exit, claim: claim)
     }
 
+    @Test(arguments: Exit.allCases, [false, true])
+    func optInPath(_ exit: Exit, _ claim: Bool) async throws {
+        try await AnswerEvidence.$enabled.withValue(true) {
+            try await exercise(exit, claim: claim)
+        }
+    }
+
     func exercise(_ exit: Exit, claim: Bool) async throws {
         let services = AppServices.preview()
         let question = "Draft an email to Dana about the shipment."
