@@ -663,6 +663,14 @@ public final class ChatRunner {
                             }
                             outcome = result.outcome
                             mark = ToolResultMark(result)
+                            // A denied availability lookup cannot establish an empty window.
+                            if round == 0, summary.toolCalls.count == 1, mark == .failed,
+                               call.name == CalendarChangePlugin.findEvents.name,
+                               tools.known[call.name]?.plugin is CalendarChangePlugin,
+                               CalendarChangePlugin.window(call) != nil, AppleChangeTools.string(call, "text") == nil,
+                               result.fullContent == CalendarChangePlugin.noAccess(changing: false) {
+                                directReply = "I couldn’t check that time because I don’t have Calendar access."
+                            }
                             if key != nil, ChatWriteIntent.isBuiltIn(tools.known[call.name]?.plugin) {
                                 attemptedWrites.insert(call.name)
                                 if mark == .declined { declinedWrites.insert(call.name) }
