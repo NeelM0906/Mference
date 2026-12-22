@@ -172,7 +172,7 @@ public final class MeetingSummaries {
 
     private func applyKind(_ kind: RecordingKind, to noteID: UUID) {
         let prior = self.kind(for: noteID)
-        guard let record = fetchNote(noteID)?.recording, prior != kind else { return }
+        guard let record = liveRecord(noteID), prior != kind else { return }
         record.chosenKind = kind == detection(for: noteID)?.kind ? nil : kind
         try? context.save()
         kindRevision += 1
@@ -194,7 +194,14 @@ public final class MeetingSummaries {
     public func summarize(_ noteID: UUID) { enqueue(noteID, redo: false) }
 
     public func retry(_ noteID: UUID) {
-        guard let wanted = interrupted[noteID] else { enqueue(noteID, redo: false); return }
+        guard let wanted = interrupted[noteID] else {
+            if case .failed = status(for: noteID), writer.summaryText(in: noteID) != nil {
+                requestRedo(noteID)
+            } else {
+                enqueue(noteID, redo: false)
+            }
+            return
+        }
         if wanted == kind(for: noteID) { requestRedo(noteID) }
         else { setKind(wanted, for: noteID) }
     }
@@ -205,6 +212,7 @@ public final class MeetingSummaries {
     public func confirmRedo() {
         guard let noteID = redoConfirmation else { return }
         redoConfirmation = nil
+        guard liveRecord(noteID) != nil else { return }
         enqueue(noteID, redo: true)
     }
 
@@ -279,7 +287,7 @@ public final class MeetingSummaries {
 
     // Keep the old kind, checklist, digest and prior import receipt.
     // Retry lets this note's user confirm again, without a background dialog.
-    private func keepSummary(_ job: Job, record: NoteRecording, requested: RecordingKind) {
+    private func keepSummary(_ job: Job, record: NoteRecording, requested: RecordingKind?) {
         interrupted[job.noteID] = requested
         rerun[job.noteID] = nil
         record.chosenKind = record.detectedKind == job.priorKind ? nil : job.priorKind
@@ -302,7 +310,7 @@ public final class MeetingSummaries {
 
     private func run(_ job: Job) async {
         let noteID = job.noteID
-        guard let first = liveRecord(noteID) else {
+        guard let first = liveRecord(noteID, job: job) else {
             statuses[noteID] = nil
             return
         }
@@ -325,7 +333,7 @@ public final class MeetingSummaries {
             for await status in engine.statusUpdates() where !status.isGenerating { break }
         }
         // Every wait can outlast the note (Empty trash): look it up again.
-        guard let record = liveRecord(noteID) else {
+        guard let record = liveRecord(noteID, job: job) else {
             statuses[noteID] = nil
             return
         }
@@ -359,7 +367,7 @@ public final class MeetingSummaries {
         } catch {
             outcome = .failure(error)
         }
-        guard let record = liveRecord(noteID) else {
+        guard let record = liveRecord(noteID, job: job) else {
             statuses[noteID] = nil
             return
         }
@@ -404,11 +412,18 @@ public final class MeetingSummaries {
         }
     }
 
-    /// The note's recording if the note still exists (it can be deleted for
-    /// good while a summary waits or runs).
-    private func liveRecord(_ noteID: UUID) -> NoteRecording? {
+    /// A move to Recently Deleted keeps the recording alive. Discard a
+    /// pending replacement so Restore brings back its earlier summary.
+    private func liveRecord(_ noteID: UUID, job: Job? = nil) -> NoteRecording? {
         guard let note = fetchNote(noteID), !note.isDeleted, let record = note.recording, !record.isDeleted
         else { return nil }
+        guard note.deletedAt == nil else {
+            if let job, job.approved != nil {
+                keepSummary(job, record: record, requested: nil)
+                try? context.save()
+            }
+            return nil
+        }
         return record
     }
 
