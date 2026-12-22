@@ -610,8 +610,12 @@ actor LlamaModel: EngineColdContextModel {
                 let file = traits.reusesPromptPrefixes && drafter == nil
                     && (descriptor.product == .quick || descriptor.product == .minicpm5_15b || descriptor.product == .gemma4_12b)
                     ? request.prefixFile : nil
-                if live == 0, let restored = file?.restore(context, prompt: prompt, format: precision) {
-                    if let local = slidingState(context), !local.permits(prefix: restored, recorded: restored) {
+                if let restored = file?.restore(context, prompt: prompt, format: precision, replacing: live) {
+                    // A disk snapshot replaces the entire sequence. Even an earlier
+                    // recurrent checkpoint may belong to a different conversation.
+                    checkpoint = nil
+                    promptCache.invalidate()
+                    if restored == 0 || slidingState(context)?.permits(prefix: restored, recorded: restored) == false {
                         llama_memory_clear(memory, true)
                         reused = 0
                     } else {

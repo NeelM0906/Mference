@@ -104,7 +104,14 @@ reusing the saved state. This snapshot never goes to disk.
 
 Gemma 4 R4 and MiniCPM5 15B can optionally save one encrypted text prefix
 across restarts. Tokens, model, conversation, cache format and device key
-must match. The live context must still fit. See [context planning](../Sources/MferenceEngine/LlamaKVCapacity.swift)
+must match. The live context must still fit. After a detour into another
+chat, the engine can use a saved prefix when it covers at least twice as
+many tokens as the current one. It checks the first chunk before clearing
+the live sequence. A failure during transfer discards partial state and
+replays the prompt. The app excludes private chats and requires the user
+to enable document caching.
+
+See [context planning](../Sources/MferenceEngine/LlamaKVCapacity.swift)
 and the [model-free layout and cache tests](../Tests/MferenceEngine/GemmaMemoryTests.swift).
 
 ### Check the engine from a source archive

@@ -56,8 +56,17 @@ public struct EnginePrefixFile: Sendable {
         return position
     }
 
-    func restore(_ context: OpaquePointer, prompt: [Int32], format: EngineKVCacheType) -> Int? {
-        guard let boundary = Self.boundary(prompt.count), !Task.isCancelled,
+    /// A document checkpoint can displace the live sequence only when
+    /// it skips at least half the stored tokens in additional prefill.
+    static func worthRestoring(_ position: Int, replacing live: Int) -> Bool {
+        position > 0 && position.isMultiple(of: LlamaBackend.logicalBatch) && live <= position / 2
+    }
+
+    /// A miss leaves live memory intact. Zero means a transfer began but
+    /// could not be completed, so that state must be discarded.
+    func restore(_ context: OpaquePointer, prompt: [Int32], format: EngineKVCacheType,
+                 replacing live: Int) -> Int? {
+        guard let boundary = Self.boundary(prompt.count), live <= boundary / 2, !Task.isCancelled,
               LiveMemoryBudget.shared.pressure == .normal else { return nil }
         do {
             let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -69,17 +78,16 @@ public struct EnginePrefixFile: Sendable {
                   stat.st_size <= byteLimit, let header = try file.read(upToCount: 36),
                   header.count == 36 else { return nil }
             let position = Int(header.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.littleEndian)
-            guard position > 0, position <= boundary, position.isMultiple(of: LlamaBackend.logicalBatch)
-                else { return nil }
+            guard position <= boundary, Self.worthRestoring(position, replacing: live) else { return nil }
             let stream = PrefixChunks(file, key, binding(prompt.prefix(position), format: format, salt: header))
-            guard stream.transfer(context, restore: true), try file.offset() == UInt64(stat.st_size),
-                  llama_memory_seq_pos_max(llama_get_memory(context), 0) == position - 1 else {
-                llama_memory_clear(llama_get_memory(context), true)
-                return nil
-            }
+            let complete = stream.transfer(context, restore: true)
+            // The shim reads the first authenticated chunk before touching KV.
+            guard stream.index > 0 else { return nil }
+            guard complete, !Task.isCancelled, LiveMemoryBudget.shared.pressure == .normal,
+                  (try? file.offset()) == UInt64(stat.st_size),
+                  llama_memory_seq_pos_max(llama_get_memory(context), 0) == position - 1 else { return 0 }
             return position
         } catch {
-            llama_memory_clear(llama_get_memory(context), true)
             return nil
         }
     }
@@ -118,7 +126,7 @@ final class PrefixChunks {
     let file: FileHandle
     let key: SymmetricKey
     let binding: Data
-    var index: UInt64 = 0
+    private(set) var index: UInt64 = 0
     init(_ file: FileHandle, _ key: SymmetricKey, _ binding: Data) {
         self.file = file
         self.key = key
@@ -148,18 +156,20 @@ final class PrefixChunks {
         var aad = binding
         var offset = index.littleEndian
         withUnsafeBytes(of: &offset) { aad.append(contentsOf: $0) }
-        index += 1
         do {
             if restore {
                 guard let data = try file.read(upToCount: size + 28), data.count > 28 else { return 0 }
                 let box = try AES.GCM.SealedBox(combined: data)
                 let plain = try AES.GCM.open(box, using: key, authenticating: aad)
+                guard !Task.isCancelled, LiveMemoryBudget.shared.pressure == .normal else { return 0 }
                 plain.copyBytes(to: ptr, count: plain.count)
+                index += 1
                 return plain.count
             }
             guard let sealed = try AES.GCM.seal(Data(bytes: ptr, count: size), using: key,
                                                 authenticating: aad).combined else { return 0 }
             try file.write(contentsOf: sealed)
+            index += 1
             return size
         } catch { return 0 }
     }
