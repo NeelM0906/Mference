@@ -20,6 +20,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from urllib.parse import quote
 
 APP = Path(__file__).resolve().parents[1]
 ROOT = APP.parent
@@ -173,6 +174,27 @@ def verify_signature(path, release, identifier=None):
     run(*args, path)
 
 
+def check_build_paths(folder):
+    """Scan just the staged app or helper code, before any upload."""
+    if folder.is_symlink() or not folder.is_dir():
+        raise BuildError("Expected a local product directory for the build path check")
+    locations = {ROOT, Path.home(), Path(tempfile.gettempdir())}
+    prefixes = set()
+    for path in locations | {p.resolve() for p in locations}:
+        if str(path) not in ("/", "/tmp", "/private/tmp"):
+            prefixes.update((os.fsencode(path) + b"/", quote(str(path)).encode() + b"/"))
+    for item in folder.rglob("*"):
+        if item.is_symlink():
+            if os.path.isabs(os.readlink(item)) or not item.resolve().is_relative_to(folder.resolve()):
+                raise BuildError(f"Link outside the staged product at {item.relative_to(folder)}")
+        elif item.suffix.lower() == ".gguf":
+            raise BuildError("Unexpected weights in the app or helper code directory")
+        elif item.is_file():
+            data = item.read_bytes()
+            if any(prefix in data for prefix in prefixes):
+                raise BuildError(f"Local build path in {item.relative_to(folder)}. Rebuild before signing.")
+
+
 def verify_app(app, release, pins, *, require_staple=True):
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     version = validate_info(info, release)
@@ -185,6 +207,8 @@ def verify_app(app, release, pins, *, require_staple=True):
     for name in ("Gemma.txt", "LICENSE-APACHE"):
         if not (resources / "Licenses" / name).stat().st_size:
             raise BuildError(f"Missing or empty {name} in the app licenses")
+    if release:
+        check_build_paths(app)
     verify_signature(app, release, info["CFBundleIdentifier"])
     if release and require_staple:
         run("/usr/bin/xcrun", "stapler", "validate", app)
@@ -237,6 +261,8 @@ def make_image(image, source, app, models, pins, version, number, signer):
     executable.parent.mkdir(parents=True)
     payload.mkdir()
     shutil.copy(compile_helper(), executable)
+    run("/usr/bin/xcrun", "strip", "-S", executable)
+    check_build_paths(executable.parent)
     shutil.copyfile(APP / "Resources/AppIcon.icns", payload / "AppIcon.icns")
     info.update(CFBundleName="Install Mference", CFBundleIconFile="AppIcon.icns", NSPrincipalClass="NSApplication")
     (helper / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
@@ -262,6 +288,7 @@ def verify_image(image, release, manifest):
         try:
             helper = mount / HELPER
             verify_signature(helper, release, (APP_ID if release else DEV_ID) + ".installer")
+            check_build_paths(helper / "Contents/MacOS")
             validate_helper(plistlib.loads((helper / "Contents/Info.plist").read_bytes()), manifest, release)
             payload = helper / "Contents/Resources"
             actual = json.loads((payload / "Offline.json").read_bytes())
@@ -468,6 +495,8 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     application = commands.add_parser("prepare", help="Add pins and notices to a fresh app staging directory")
     application.add_argument("resources", type=Path)
+    inspect = commands.add_parser("check-paths", help="Reject a checkout path in a staged release app")
+    inspect.add_argument("bundle", type=Path)
     commands.add_parser("notarize-app", help="Submit only the signed App/build/Mference.app to Apple and staple it")
     package = commands.add_parser("build", help="Verify local inputs and build a DMG without submitting it")
     package.add_argument("--model-dir", type=Path, required=True)
@@ -482,6 +511,8 @@ def main():
     try:
         if args.action == "prepare":
             prepare(args.resources)
+        elif args.action == "check-paths":
+            check_build_paths(args.bundle)
         elif args.action == "notarize-app":
             notarize_app()
         elif args.action == "build":

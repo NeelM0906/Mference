@@ -14,7 +14,7 @@ from package_source_release import package
 
 
 BUNDLE_FILES = [
-    "App/Scripts/check-no-ui-harness.sh",
+    "App/Scripts/check-no-ui-harness.sh", "App/Scripts/searxng/stage_python.py",
     "THIRD_PARTY_NOTICES.md", "Vendor/swift-jinja/LICENSE",
     "Sources/LlamaCpp/vendoring/LICENSE-llama.cpp", "Sources/LlamaCpp/vendoring/LICENSE-nlohmann-json",
     "App/Resources/Info.plist", "App/Resources/AppIcon.icns", "App/Resources/Mference.entitlements",

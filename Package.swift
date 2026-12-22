@@ -20,19 +20,24 @@ let llamaCppDefines: [(String, String?)] = [
 let llamaCppHeaderPaths = [
     "ggml/src", "ggml/src/ggml-cpu", "ggml/src/ggml-metal", "src", "common", "vendor", "tools/mtmd",
 ]
+// Keep Clang's __FILE__ diagnostics useful without embedding the builder's
+// checkout in a distributed executable. Debuggers keep the original paths.
+let llamaCppSourceMap = "-fmacro-prefix-map=\(Context.packageDirectory)=."
 // ggml-metal's Objective-C uses manual retain/release, so ARC (which SwiftPM
 // enables for Objective-C) is off. Upstream's warnings are not ours to fix, so
 // they are silenced for this target only, as upstream's own builds do.
 let llamaCppCSettings: [CSetting] =
     llamaCppDefines.map { CSetting.define($0.0, to: $0.1) }
     + llamaCppHeaderPaths.map { CSetting.headerSearchPath($0) }
-    + [.define("NDEBUG", .when(configuration: .release)), .unsafeFlags(["-fno-objc-arc", "-w"])]
+    + [.define("NDEBUG", .when(configuration: .release)), .unsafeFlags(["-fno-objc-arc", "-w"]),
+       .unsafeFlags([llamaCppSourceMap], .when(configuration: .release))]
 let llamaCppCXXSettings: [CXXSetting] =
     llamaCppDefines.map { CXXSetting.define($0.0, to: $0.1) }
     + llamaCppHeaderPaths.map { CXXSetting.headerSearchPath($0) }
     // SwiftPM defines DEBUG=1 in debug builds; mtmd-audio.cpp has a
     // `constexpr bool DEBUG`, so the macro is taken back for this target.
-    + [.define("NDEBUG", .when(configuration: .release)), .unsafeFlags(["-w", "-UDEBUG"])]
+    + [.define("NDEBUG", .when(configuration: .release)), .unsafeFlags(["-w", "-UDEBUG"]),
+       .unsafeFlags([llamaCppSourceMap], .when(configuration: .release))]
 
 // macOS 26 / iOS 26 is the floor (maintainer decision, 2026-11-18); macOS 26
 // runs on every Apple Silicon Mac. Shaders always compile at MSL 4.0.

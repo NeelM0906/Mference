@@ -276,6 +276,46 @@ class InstallerScriptTests(unittest.TestCase):
         self.verify = stack.enter_context(mock.patch.object(builder, "verify_signature"))
 
     @unittest.skipUnless(sys.platform == "darwin", "Uses ditto and an ad hoc fixture")
+    def test_build_path_in_resources_or_code_stops_submission(self):
+        self.prepare_app_submission()
+        private = self.directory / "build temp"
+        for prefix, name in [(builder.ROOT, "kernel.metallib"), (Path.home(), "module.pyc"),
+                             (private, "direct_url.json")]:
+            with self.subTest(name=name):
+                path = self.app / "Contents/Resources" / name
+                path.write_bytes(b"\x00\xff" + os.fsencode(prefix / "build" / "source.cpp") + b"\x00")
+                with mock.patch.object(tempfile, "gettempdir", return_value=str(private)), \
+                     self.assertRaisesRegex(builder.BuildError, "build path"):
+                    builder.notarize_app()
+                self.assertFalse(self.actions)
+                path.unlink()
+
+    def test_rejects_escaped_checkout_and_external_link(self):
+        path = self.payload / "wheel.json"
+        nested = self.directory / "checkout with spaces"
+        path.write_text((nested / "cache" / "wheel").as_uri())
+        with mock.patch.object(builder, "ROOT", nested), self.assertRaisesRegex(builder.BuildError, "build path"):
+            builder.check_build_paths(self.payload)
+        path.unlink()
+        path.symlink_to(self.models)
+        with self.assertRaisesRegex(builder.BuildError, "outside"):
+            builder.check_build_paths(self.payload)
+
+    def test_missing_or_redirected_product_cannot_pass_a_path_check(self):
+        path = self.directory / "redirect"
+        with self.assertRaises(builder.BuildError):
+            builder.check_build_paths(path)
+        path.symlink_to(self.payload, target_is_directory=True)
+        with self.assertRaises(builder.BuildError):
+            builder.check_build_paths(path)
+
+    def test_allows_relocatable_paths_and_internal_links(self):
+        module = self.payload / "module.pyc"
+        module.write_bytes(b"\x00\xffMference/python/urllib/parse.py\x00")
+        (self.payload / "module").symlink_to(module.name)
+        builder.check_build_paths(self.payload)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Uses ditto and an ad hoc fixture")
     def test_notarize_app_only_submits_verified_app_and_records_acceptance(self):
         self.prepare_app_submission()
         record = builder.notarize_app()

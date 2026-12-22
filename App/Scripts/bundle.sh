@@ -67,8 +67,8 @@
 # into App/Resources/SearXNG/runtime from the already-verified download cache
 # only. bundle.sh never downloads: if the cache is missing it stops and says
 # to run `App/Scripts/searxng/prepare.sh --fetch` once (pinned, SHA-256-checked
-# downloads, decision P10). It copies App/Resources/SearXNG (runtime, licence
-# texts, notices) verbatim (ditto,
+# downloads, decision P10). It copies the runtime, settings, licence
+# texts and notices from App/Resources/SearXNG (ditto,
 # so symlinks and modes survive) to Contents/Resources/SearXNG and signs every
 # Mach-O file inside it with the same identity before sealing the app, so nothing else is
 # needed here. Keep large or downloaded payloads gitignored inside that
@@ -237,6 +237,9 @@ rm -rf "$STAGING"
 mkdir -p "$STAGING/Contents/MacOS" "$STAGING/Contents/Resources"
 
 cp "$EXECUTABLE" "$STAGING/Contents/MacOS/Mference"
+# Drop paths to local object files only from the shipping copy. The build
+# products and dSYM stay available for crash symbolication.
+/usr/bin/xcrun strip -S "$STAGING/Contents/MacOS/Mference"
 cp "$RESOURCES_SRC/Info.plist" "$STAGING/Contents/Info.plist"
 # Update checks belong to signed releases only (see the header).
 if [[ "$developer_id" != 1 ]]; then
@@ -278,12 +281,24 @@ python3 -B "$APP_DIR/Scripts/offline_installer.py" prepare "$STAGING/Contents/Re
 
 # SearXNG hook (U3), see the header.
 if [[ -d "$RESOURCES_SRC/SearXNG" ]]; then
-    ditto --norsrc --noextattr "$RESOURCES_SRC/SearXNG" "$STAGING/Contents/Resources/SearXNG"
+    mkdir -p "$STAGING/Contents/Resources/SearXNG"
+    for item in runtime licenses settings.yml SOURCES.md THIRD_PARTY_NOTICES.md; do
+        [[ -e "$RESOURCES_SRC/SearXNG/$item" ]] || continue
+        ditto --norsrc --noextattr "$RESOURCES_SRC/SearXNG/$item" "$STAGING/Contents/Resources/SearXNG/$item"
+    done
+    signed_modules=()
     while IFS= read -r -d '' candidate; do
         if [[ "$(file -b "$candidate")" == *Mach-O* ]]; then
             codesign --force --sign "$SIGN_IDENTITY" "${SIGN_FLAGS[@]}" "$candidate"
+            case "$candidate" in
+                */python/lib/python3.*/site-packages/*.so) signed_modules+=("$candidate") ;;
+            esac
         fi
     done < <(find "$STAGING/Contents/Resources/SearXNG" -type f -print0)
+    # A signature changes the bytes recorded by the wheel installer.
+    if (( ${#signed_modules[@]} )); then
+        python3 -B "$APP_DIR/Scripts/searxng/stage_python.py" --signed-records "$STAGING" "${signed_modules[@]}"
+    fi
 fi
 
 # Sparkle (App/docs/UPDATES.md section 1): copied with its symlinks, then
@@ -310,6 +325,9 @@ if ! otool -l "$STAGING/Contents/MacOS/Mference" | grep -A2 LC_RPATH | grep -q '
 fi
 
 # Extended attributes (quarantine, Finder info) break the seal.
+if [[ "$developer_id" == 1 ]]; then
+    python3 -B "$APP_DIR/Scripts/offline_installer.py" check-paths "$STAGING"
+fi
 xattr -cr "$STAGING"
 codesign --force --sign "$SIGN_IDENTITY" "${SIGN_FLAGS[@]}" \
     --entitlements "$RESOURCES_SRC/Mference.entitlements" \

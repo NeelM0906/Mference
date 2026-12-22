@@ -40,6 +40,7 @@ def validate_archive(archive):
                 "App/Scripts/OfflineInstaller/Sources/MferenceInstaller/Installer.swift",
                 "App/Scripts/OfflineInstaller/Sources/MferenceInstaller/InstallerApp.swift",
                 "App/Scripts/OfflineInstaller/ImageTests/OfflineImageInstallTests.swift",
+                "App/Scripts/searxng/stage_python.py",
                 "App/Scripts/offline_installer.py", "Tests/LlamaCpp/SwiftQwenProjectionTests.swift",
                 "App/Scripts/searxng/prepare.sh", "App/Scripts/searxng/pins.env", "App/Scripts/searxng/wheels.lock",
                 "Scripts/server_stream_bench.py", "Tests/LlamaCpp/MiniCPMProjectionTests.swift",

@@ -113,7 +113,7 @@ done < "$HERE/wheels.lock"
 EXPECTED_MANIFEST="python=$PYTHON_VERSION+$PYTHON_RELEASE sha256=$PYTHON_SHA256
 searxng=$SEARXNG_COMMIT sha256=$SEARXNG_SHA256
 wheels=$(grep -c '\.whl' "$HERE/wheels.lock") lock_sha256=$(sha256 "$HERE/wheels.lock")
-prepare_sha256=$(sha256 "$0") settings_sha256=$(sha256 "$APP_DIR/Resources/SearXNG/settings.yml")"
+prepare_sha256=$(sha256 "$0") stage_sha256=$(sha256 "$HERE/stage_python.py") settings_sha256=$(sha256 "$APP_DIR/Resources/SearXNG/settings.yml")"
 if [[ "$FORCE" != 1 && -f "$OUT/MANIFEST" && -x "$OUT/python/bin/python3" ]] \
     && [[ "$(cat "$OUT/MANIFEST")" == "$EXPECTED_MANIFEST" ]]; then
     echo "==> up to date: $OUT"
@@ -187,12 +187,12 @@ rm -rf "$SITE"/pip "$SITE"/pip-*.dist-info \
        "$OUT"/python/lib/libtcl* "$OUT"/python/lib/tcl* "$OUT"/python/lib/tk* \
        "$OUT"/python/lib/itcl* "$OUT"/python/lib/thread* \
        "$OUT/python/share"
-"$PY" -I -m compileall -q -j 0 -x 'lib2to3/tests' "$SITE" "$STDLIB" >/dev/null
+"$PY" -I -B "$HERE/stage_python.py" "$STDLIB"
 
-# Smoke: the package imports with the bundled interpreter, isolated.
+# Import settings and dependencies in isolation. Starting the web application
+# here would initialize search providers and refresh external data.
 SEARXNG_SETTINGS_PATH="$OUT/settings.yml" SEARXNG_SECRET=prepare-check \
-    "$PY" -I -B -c 'import searx.webapp' >/dev/null 2>&1 \
-    || { echo "searx.webapp does not import with the bundled Python" >&2; exit 1; }
+    "$PY" -I -B "$HERE/stage_python.py" --offline-check
 
 # Written last: a runtime with a MANIFEST is complete and passed the smoke.
 printf '%s\n' "$EXPECTED_MANIFEST" > "$OUT/MANIFEST"
