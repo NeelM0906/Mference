@@ -57,6 +57,7 @@ struct MferenceMacApp: App {
                             let chat = runtime.chat
                             FindPanelController.shared.install(
                                 find: find,
+                                isPrivate: { chat.isPrivate },
                                 askAbout: { url in
                                     chat.startChat(about: url)
                                     shell.show(.chat)

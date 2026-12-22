@@ -17,10 +17,13 @@ public final class FindPanelController {
     private var model: FindViewModel?
     private var askAbout: (URL) -> Void = { _ in }
     private var openFind: () -> Void = {}
+    private var isPrivate: () -> Bool = { true }
 
     /// Wires the panel to Find and registers ⌥Space. Call once at launch.
-    public func install(find: FindService, askAbout: @escaping (URL) -> Void, openFind: @escaping () -> Void) {
+    public func install(find: FindService, isPrivate: @escaping () -> Bool = { true },
+                        askAbout: @escaping (URL) -> Void, openFind: @escaping () -> Void) {
         self.find = find
+        self.isPrivate = isPrivate
         self.askAbout = askAbout
         self.openFind = openFind
         guard hotKey == nil else { return }
@@ -58,7 +61,10 @@ public final class FindPanelController {
         let model = FindViewModel(find: find)
         self.model = model
         let panel = FindFloatingPanel(contentRect: NSRect(origin: .zero, size: FindMetrics.panelSize))
-        let view = FindPanelView(model: model,
+        let session = PricingPanelSession()
+        panel.onHide = { session.leave() }
+        let view = FindPanelView(model: model, session: session,
+                                 isPrivate: { [weak self] in self?.isPrivate() ?? true },
                                  askAbout: { [weak self] url in
                                      self?.close()
                                      NSApp.activate()
@@ -95,6 +101,13 @@ final class FindFloatingPanel: NSPanel {
     }
 
     override var canBecomeKey: Bool { true }
+
+    var onHide: () -> Void = {}
+
+    override func orderOut(_ sender: Any?) {
+        onHide()
+        super.orderOut(sender)
+    }
 
     override func resignKey() {
         super.resignKey()
@@ -133,15 +146,54 @@ final class GlobalHotKey {
     }
 }
 
+/// The floating panel survives dismissal. Keep an ordinary work in progress
+/// while switching back to Find, but never resume it in a private session.
+@Observable final class PricingPanelSession {
+    private(set) var active: PricingFlow?
+    private var ordinary: PricingFlow?
+
+    func open(store: PricingDraftStore) {
+        if store.allowsSaving {
+            if ordinary == nil { ordinary = PricingFlow(store: store) }
+            active = ordinary
+        } else {
+            active = PricingFlow(store: .privateSession)
+        }
+    }
+
+    func leave() {
+        if active?.isPrivate == true { active?.cancel() }
+        active = nil
+    }
+}
+
 /// The panel's content.
 struct FindPanelView: View {
     @Bindable var model: FindViewModel
+    let session: PricingPanelSession
+    let isPrivate: () -> Bool
     let askAbout: (URL) -> Void
     let openFind: () -> Void
     let close: () -> Void
     @FocusState private var focused: Bool
 
+    func openExample() {
+        session.open(store: isPrivate() ? .privateSession : .standard)
+    }
+
     var body: some View {
+        Group {
+            if let flow = session.active {
+                PricingReviewView(model: flow, back: session.leave)
+            } else {
+                search
+            }
+        }
+        .background(MFColor.surface)
+        .clipShape(RoundedRectangle(cornerRadius: MFRadius.xl))
+    }
+
+    private var search: some View {
         VStack(spacing: 0) {
             searchBar
             Rectangle().fill(MFColor.chromeDivider).frame(height: MFLayout.hairline)
@@ -160,8 +212,6 @@ struct FindPanelView: View {
             Rectangle().fill(MFColor.chromeDivider).frame(height: MFLayout.hairline)
             footer
         }
-        .background(MFColor.surface)
-        .clipShape(RoundedRectangle(cornerRadius: MFRadius.xl))
         .onAppear { focused = true }
         .onKeyPress(.escape) {
             close()
@@ -182,6 +232,10 @@ struct FindPanelView: View {
                 .onKeyPress(.upArrow) { model.moveSelection(by: -1); return .handled }
                 .accessibilityLabel("Find files by what is in them")
             if model.isSearching { ProgressView().controlSize(.small) }
+            Button("Try pricing example", systemImage: "text.quote", action: openExample)
+                .buttonStyle(.mfSecondary)
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .accessibilityHint("Compare a fictional meeting and pricing sheet without a model.")
             MFChip("On this Mac", systemImage: "lock", tone: .success)
             MFKeycap("esc")
         }
