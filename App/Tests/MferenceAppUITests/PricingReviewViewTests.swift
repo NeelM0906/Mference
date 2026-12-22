@@ -65,7 +65,9 @@ import Testing
         #expect(!view.showingArchive)
         #expect(reopened.body == flow.body)
         try HarnessSnapshotTests.render(view, name: "Cedar-draft", size: FindMetrics.panelSize)
-        reopened.body += " Thank you."
+        reopened.body = reopened.body.replacingOccurrences(of: "$150", with: "$1500")
+        #expect(reopened.priceWarning != nil)
+        try HarnessSnapshotTests.render(view, name: "Cedar-wrong-price", size: FindMetrics.panelSize)
         #expect(view.requiresConfirmation(for: .save))
         #expect(view.requiresConfirmation(for: .revoke(row)))
         reopened.body = flow.body

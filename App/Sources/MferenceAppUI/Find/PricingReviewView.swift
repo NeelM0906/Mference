@@ -80,7 +80,8 @@ struct PricingReviewView: View {
 
     private var sources: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
-            Text("Choose both sources").font(MFFont.sectionTitle).accessibilityAddTraits(.isHeader)
+            Text(model.sources.count == 2 ? "Choose both sources" : "Available sources")
+                .font(MFFont.sectionTitle).accessibilityAddTraits(.isHeader)
             Text(model.isPrivate
                  ? "Private example. Your edits disappear when you leave this panel."
                  : "Fictional excerpts. Nothing leaves your Mac.")
@@ -131,7 +132,7 @@ struct PricingReviewView: View {
     }
 
     private var review: some View {
-        VStack(alignment: .leading, spacing: MFSpacing.m) {
+        VStack(alignment: .leading, spacing: MFSpacing.s) {
             Text("What changed since the meeting? Draft a reply for the team.")
                 .font(MFFont.title).accessibilityAddTraits(.isHeader)
             if let message = model.message {
