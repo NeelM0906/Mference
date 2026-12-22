@@ -71,6 +71,26 @@ extension SelectedEvidence {
         return String(visible).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
+    /// Keep CSV boundaries distinct from thousands separators when reviewing
+    /// numbers. Quoted commas and commas inside TSV cells remain literal.
+    static func separatingTableCells(in text: String) -> String {
+        guard text.contains(",") else { return text }
+        var table = Table(input: text[...])
+        guard let first = try? table.nextRow(), table.separator == "," else { return text }
+        var rows = [first.joined(separator: "\t")]
+        while !table.input.isEmpty {
+            guard let row = try? table.nextRow(), row.count == first.count else { return text }
+            rows.append(row.joined(separator: "\t"))
+        }
+        // A lone labeled record such as "North,1,234" is ambiguous.
+        // Keep the cells separate but preserve ordinary grouped prose.
+        if rows.count == 1 {
+            guard first.count >= 3, first[0].last?.isLetter == true,
+                  first.dropFirst().allSatisfy({ $0.wholeMatch(of: /[0-9]+/) != nil }) else { return text }
+        }
+        return rows.joined(separator: "\n")
+    }
+
     /// Infer a delimiter only outside quoted header fields. A Swift Character
     /// treats CRLF as one newline. Preserve empty fields, including trailing ones.
     private struct Table {
@@ -94,7 +114,7 @@ extension SelectedEvidence {
                     }
                 } else {
                     while let character = input.first, !character.isNewline,
-                          character != "\t", character != "," {
+                          character != "\t", character != "," || (!readingHeader && separator == "\t") {
                         guard character != "\"" else { throw .malformedTable }
                         field.append(input.removeFirst())
                     }

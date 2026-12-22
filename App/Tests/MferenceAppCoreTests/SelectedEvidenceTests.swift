@@ -85,6 +85,57 @@ import Testing
         }
     }
 
+    @Test func distinguishCompletedActionsFromProposalsAndDenials() {
+        let sources = [source("Please review the email.")]
+        for claim in ["I went ahead and sent the email", "We’ve gone ahead and sent the email",
+                      "I have just successfully sent the email"] {
+            #expect(SelectedEvidence.review("\(claim) [1].", sources: sources)
+                .contains { $0.contains("unsent") })
+        }
+        for claim in ["If I sent the email, would that help?", "What if we went ahead and sent the email?",
+                      "I could have sent the email", "I propose sending the email",
+                      "I haven't sent the email", "I never went ahead and sent the email",
+                      "The email has not been sent", "I went ahead and did not send the email"] {
+            #expect(!SelectedEvidence.review("\(claim) [1].", sources: sources)
+                .contains { $0.contains("unsent") })
+        }
+    }
+
+    @Test func preserveConditions() {
+        for condition in ["only if payment clears", "if payment clears", "unless payment fails",
+                          "provided that payment clears", "subject to review"] {
+            let text = "Approval is granted \(condition)"
+            let sources = [source(text)]
+            #expect(SelectedEvidence.review("Approval is granted [1].", sources: sources)
+                .contains { $0.contains("condition") })
+            #expect(SelectedEvidence.review("\(text) [1].", sources: sources).isEmpty)
+        }
+    }
+
+    @Test func keepNumbersInSeparateCells() {
+        for text in ["Region,A,B\nNorth,1,234", "North,1,234", "Region\tA\tB\nNorth\t1\t234"] {
+            let sources = [source(text)]
+            #expect(SelectedEvidence.review("North recorded 1234 [1].", sources: sources)
+                .contains { $0.contains("Unsupported numbers (1234)") })
+            #expect(SelectedEvidence.review("North recorded 1 and 234 [1].", sources: sources).isEmpty)
+        }
+        for text in ["Region,Amount\nNorth,\"1,234\"", "Region\tAmount\nNorth\t1,234"] {
+            #expect(SelectedEvidence.review("North recorded 1234 [1].", sources: [source(text)]).isEmpty)
+        }
+    }
+
+    @Test func delimitersFollowHeader() throws {
+        let tsv = source("City\tAmount\nPortland, OR\t5\nSeattle\t7")
+        #expect(try SelectedEvidence.calculate(.sum, column: "Amount", in: tsv) == 12)
+        #expect(try SelectedEvidence.calculate(.delta, column: "Amount", in: tsv) == 2)
+        for text in ["City\tAmount\nPortland,5", "City,Amount\nPortland\t5",
+                     "City,Amount\tCode\nPortland,5\tA", "City,Amount\nPortland\tOR,5"] {
+            #expect(throws: SelectedEvidence.CalculationError.malformedTable) {
+                try SelectedEvidence.calculate(.sum, column: "Amount", in: source(text))
+            }
+        }
+    }
+
     @Test func calculateDecimalColumn() throws {
         let csv = source("Label,Amount\r\n\"A, B\",0.10\r\n\"C\"\"D\",0.20\r\nE,-0.15\r\n")
         let sum = try SelectedEvidence.calculate(.sum, column: "amount", in: csv)

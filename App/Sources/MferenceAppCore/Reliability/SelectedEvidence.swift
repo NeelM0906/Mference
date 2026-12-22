@@ -35,8 +35,8 @@ public enum SelectedEvidence {
                 if index[number] == nil { index[number] = Excerpt(sources[number - 1].text) }
                 guard let excerpt = index[number] else { continue }
                 supported.formUnion(fact.numbers.intersection(excerpt.numbers))
-                if excerpt.conflicts(with: fact) {
-                    warnings.append(prefix + "The claim appears to conflict with [\(number)]. Check the value or report the disagreement.")
+                if let warning = excerpt.disagreement(with: fact, source: number) {
+                    warnings.append(prefix + warning)
                 } else if excerpt.words.isDisjoint(with: fact.words),
                           excerpt.numbers.isDisjoint(with: fact.numbers) {
                     warnings.append(prefix + "Check citation [\(number)]. No matching terms or numbers were found in that excerpt.")
@@ -69,10 +69,15 @@ public enum SelectedEvidence {
     private static func claimsAction(_ text: String) -> Bool {
         let lower = text.lowercased().replacing("’", with: "'")
         let verb = #/\b(?:sent|emailed|forwarded|replied|scheduled|booked|created|updated|added|saved|deleted|removed|cancelled|canceled|posted|shared|submitted|moved|changed|completed)\b/#
+        let firstPerson = #/\b(?:i|we)(?:'ve| have| had)? (?:just |already |successfully |went ahead and |gone ahead and )*$/#
         for match in lower.matches(of: verb) {
             let before = lower[..<match.range.lowerBound]
+            if let subject = before.firstMatch(of: firstPerson) {
+                let lead = before[..<subject.range.lowerBound]
+                if lead.contains(#/\b(?:if|whether|suppose|imagine|wish|unless) $/#) { continue }
+                return true
+            }
             if before.isEmpty || before == "successfully "
-                || before.contains(#/\b(?:i|we)(?:'ve| have| had)? (?:just |already |successfully )?$/#)
                 || before.contains(#/\b(?:was|were|is|are|has been|have been) (?:successfully )?$/#)
                 || before.contains(#/^(?:the |your )?(?:e-?mail|message|invite|invitation|reply|event|meeting|file|note|reminder|draft) $/#) {
                 return true
@@ -112,7 +117,7 @@ public enum SelectedEvidence {
         var values = [String: Set<String>]()
 
         init(_ text: String) {
-            for statement in statements(text) {
+            for statement in statements(separatingTableCells(in: text)) {
                 let fact = Fact(statement.replacing(#/\[[0-9]+\]/#, with: "")
                     .trimmingCharacters(in: .whitespaces))
                 words.formUnion(fact.words)
@@ -123,9 +128,16 @@ public enum SelectedEvidence {
             }
         }
 
-        func conflicts(with fact: Fact) -> Bool {
-            guard let field = fact.field, let value = fact.value, let entries = values[field] else { return false }
-            return entries.contains { $0 != value && !$0.hasPrefix(value + " ") }
+        func disagreement(with fact: Fact, source: Int) -> String? {
+            guard let field = fact.field, let value = fact.value, let entries = values[field] else { return nil }
+            for entry in entries where entry.hasPrefix(value + " ") {
+                let suffix = entry.dropFirst(value.count)
+                if suffix.contains(#/\b(?:if|unless|provided|providing|subject to|conditional on|contingent on|when|after)\b/#) {
+                    return "Check [\(source)] and include the missing condition."
+                }
+            }
+            guard entries.contains(where: { $0 != value && !$0.hasPrefix(value + " ") }) else { return nil }
+            return "The claim appears to conflict with [\(source)]. Check the value or report the disagreement."
         }
     }
 }
