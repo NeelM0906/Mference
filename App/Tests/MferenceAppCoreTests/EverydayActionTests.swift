@@ -202,6 +202,33 @@ import Testing
         #expect(try services.notes.notes(in: .all).count == 1)
     }
 
+    @Test(arguments: [
+        ("Draft a reply to team+text-only@north.invalid about samples.", "I sent the email.", "didn’t send"),
+        ("Compose an email to gifts+in-chat-only@north.invalid about packing.", "I prepared a draft in Mail.", "didn’t make"),
+        ("Draft a reply to team+text-only@north.invalid about samples.", "I sent the samples.", ""),
+        ("Draft a reply to team+text-only@north.invalid for me to copy.", "I sent the email yesterday.", ""),
+        ("Draft a reply to team+text-only@north.invalid. Text only in chat.", "I sent the message yesterday.", "")
+    ])
+    func addressTagsCannotTurnProseIntoAnActionReceipt(_ prompt: String, _ prose: String, _ correction: String) async throws {
+        let fixture = try AppleChangeToolsTests().fixture()
+        let engine = ScriptedEngineService(replies: [.init(content: prose)])
+        let (chat, container) = try ChatPipelineTests.viewModel(engine, plugins: fixture.plugins)
+        chat.setPermissionMode(.allowChanges)
+        await ChatPipelineTests.ask(chat, prompt)
+        let visible = try #require(chat.messages.last?.content)
+        if correction.isEmpty {
+            #expect(visible == prose)
+        } else {
+            #expect(visible.contains(correction) && !visible.contains(prose))
+        }
+        let id = try #require(chat.selectedID)
+        let history = try #require(try ConversationStore(container: container).conversation(id: id)).orderedMessages
+        #expect(history.last?.content == visible)
+        #expect(!history.contains { $0.role == .tool })
+        #expect(!fixture.composer.isOpen && chat.toolApprovals.pending.isEmpty)
+        #expect(await fixture.sender.sent.isEmpty)
+    }
+
     @Test func generatedConfirmationCannotInventAnUnattemptedSend() async throws {
         let services = AppServices.preview()
         let engine = ScriptedEngineService(replies: [.init(content: "I sent the email to Sam.")])

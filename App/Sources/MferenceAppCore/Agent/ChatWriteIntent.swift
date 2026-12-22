@@ -200,9 +200,12 @@ enum ChatWriteIntent: Equatable, Sendable {
             action = #"(?:remind me|(?:add|make|set|create) (?:a |a new )?reminder)"#
         case "draft_mail":
             // A later recipient edit can supersede even an exact typed To.
+            let target = #"(?:the\s+)?(?:recipient|addressee|to\s+field)\b"#
             let edit = #"(?:[.,;!?]|\b(?:and|then|also|actually|please)\b)\s*(?:please\s+)?"#
-                + #"(?:change|switch|replace|update|clear)\s+(?:the\s+)?(?:recipient|addressee|to\s+field)\b"#
-            if request.range(of: edit, options: [.caseInsensitive, .regularExpression]) != nil {
+                + #"(?:change|switch|replace|update|clear)\s+"# + target
+            let revised = #"[.,;!?:]\s*"# + target + #"\s*(?::|is\b|should\s+be\b)"#
+            if request.range(of: edit, options: [.caseInsensitive, .regularExpression]) != nil
+                || request.range(of: revised, options: [.caseInsensitive, .regularExpression]) != nil {
                 return .confirm
             }
             action = draftAction
@@ -296,7 +299,17 @@ extension ChatWriteIntent {
         let mail = prompt.contains(/\b(?:draft|compose|email|mail|send|reply)\b/)
         let sent = prose.lowercased().contains(/(?:^|\n|[.!?]\s+)(?:sent[!.]|i(?:[’']ve| have)? (?:just )?sent\b|(?:your|the) (?:email|reply|message) (?:was |is |has been )?sent\b)/)
         if receipts.isEmpty {
-            guard requestsChange(prompt) || !statusTargets(prompt).isEmpty else { return prose }
+            // With no tool call there is no proposed To to compare. Ignore a
+            // literal mailbox only when checking a direct draft command for
+            // a false confirmation. This cannot grant a write.
+            var command = prompt
+            if mail, textOnly(prompt), request.contains("@"),
+               let address = request.range(of: #"(?i)\bto[ \t]+[^\s@]+@[^\s@]+"#, options: .regularExpression),
+               words(String(request[..<address.lowerBound])).range(
+                of: "^" + draftAction + "$", options: .regularExpression) != nil {
+                command = words(request.replacingCharacters(in: address, with: "to recipient"))
+            }
+            guard requestsChange(command) || !statusTargets(prompt).isEmpty else { return prose }
             if mail {
                 // A draft can itself start in the first person ("I sent
                 // the parcel"). Require a claim about the app or message.

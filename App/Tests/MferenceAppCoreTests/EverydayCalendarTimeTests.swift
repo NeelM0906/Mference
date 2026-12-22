@@ -308,6 +308,10 @@ import Testing
     @Test(arguments: [
         ("Draft a reply thanking Noor for the drawings.", "clay+events@north.invalid", true),
         ("Compose a reply asking for the new drawings.", "desk@north.invalid", true),
+        ("Draft a reply to clay+events@north.invalid. Correction: the recipient is Noor.", "clay+events@north.invalid", true),
+        ("Draft an email to clay+events@north.invalid. Recipient: Noor instead.", "clay+events@north.invalid", true),
+        ("Draft a reply to clay+events@north.invalid. The addressee should be Noor.", "clay+events@north.invalid", true),
+        ("Write an email to clay+events@north.invalid asking who the recipient is.", "clay+events@north.invalid", false),
         ("Draft a reply to clay+events@north.invalid. Change the recipient to Noor.", "clay+events@north.invalid", true),
         ("Write an email to clay+events@north.invalid, then clear the To field.", "clay+events@north.invalid", true),
         ("Draft a reply to clay+events@north.invalid about the drawings.", "clay@north.invalid", true),
