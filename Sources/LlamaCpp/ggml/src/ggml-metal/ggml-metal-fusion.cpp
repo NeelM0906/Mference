@@ -606,7 +606,7 @@ static bool ggml_metal_fusion_check_topk_moe(
     return true;
 }
 
-#define GGML_METAL_MOE_REDUCE_MAX_EXPERTS 8
+#define GGML_METAL_MOE_REDUCE_MAX_EXPERTS 16
 
 struct ggml_metal_moe_reduce_match {
     const ggml_tensor * experts;
@@ -652,7 +652,7 @@ static bool ggml_metal_fusion_match_moe_reduce(
         }
     }
 
-    int raw_idxs[GGML_METAL_FUSION_MAX];
+    int raw_idxs[2*GGML_METAL_MOE_REDUCE_MAX_EXPERTS];
     for (int i = 0; i < raw_count; ++i) {
         raw_idxs[i] = node_idx + i;
         if (gf->nodes[node_idx + i]->op != ops_all[i]) {
@@ -678,12 +678,21 @@ static bool ggml_metal_fusion_match_moe_reduce(
         return false;
     }
 
+    if (n_expert_used == 16 && (n_embd != 2048 || !ggml_are_same_shape(mul, experts) ||
+                                !ggml_is_contiguous(mul))) {
+        return false;
+    }
+
     if (!ggml_is_contiguous(experts) || !ggml_is_contiguous(weights) || !ggml_is_contiguous(dst)) {
         return false;
     }
 
     for (int i = 1; i <= n_expert_used; ++i) {
         const ggml_tensor * view = gf->nodes[node_idx + i];
+        if (n_expert_used == 16 && (view->type != GGML_TYPE_F32 || view->nb[0] != sizeof(float) ||
+                                    view->ne[2] != 1 || view->ne[3] != 1)) {
+            return false;
+        }
         if (view->view_src != mul || view->src[0] != mul ||
             view->view_offs != (size_t) (i - 1) * mul->nb[1] ||
             view->ne[0] != n_embd || view->ne[1] != n_tokens ||
@@ -697,6 +706,10 @@ static bool ggml_metal_fusion_match_moe_reduce(
         const ggml_tensor * add = gf->nodes[node_idx + n_expert_used + j];
         const ggml_tensor * rhs = gf->nodes[node_idx + j + 1];
         const ggml_tensor * lhs = j == 1 ? gf->nodes[node_idx + 1] : prev_add;
+        if (n_expert_used == 16 && (add->type != GGML_TYPE_F32 || !ggml_is_contiguous(add) ||
+                                    !ggml_are_same_shape(add, dst))) {
+            return false;
+        }
         if (add->src[0] != lhs || add->src[1] != rhs) {
             return false;
         }
@@ -740,6 +753,14 @@ static bool ggml_metal_fusion_check_moe_reduce(
 
     if (mode == GGML_METAL_FUSION_FULL) {
         if (!match.experts->data || !match.weights->data || !match.dst->data) {
+            return false;
+        }
+
+        // For 16 routes only fuse when the allocator gave the product the
+        // exact expert storage. The final view keeps it live through the
+        // last ADD. The weights have their own allocation dependency.
+        if (match.experts->ne[1] == 16 &&
+                (nodes[0]->data != match.experts->data || !ggml_metal_fusion_same_buffer(nodes[0], match.experts, mode))) {
             return false;
         }
 
@@ -821,6 +842,106 @@ static bool ggml_metal_fusion_check_mul_mat_add(
         (add->data == res->data || !ggml_metal_fusion_overlap(add, res));
 }
 
+// A Gemma decode row after attention or after the FFN. Keep the residual as
+// a second output, since the next residual connection reads it independently.
+static bool ggml_metal_fusion_check_rms_residual(
+        const ggml_metal_fusion * fusion, const ggml_tensor * const * nodes,
+        const ggml_cgraph *, const int *, int, ggml_metal_fusion_mode mode) {
+    // Preserve existing optimizer and command-buffer boundaries. Only
+    // combine complete adjacent groups already in this encoder.
+    if (mode == GGML_METAL_FUSION_STRUCTURAL) {
+        return false;
+    }
+    const int n = (int) fusion->ops.size();
+    auto row = [](const ggml_tensor * t, int width = 3840) {
+        return t && t->data && (t->view_src ? t->view_src->buffer : t->buffer) &&
+               t->type == GGML_TYPE_F32 && t->ne[0] == width && ggml_nrows(t) == 1 &&
+               ggml_is_contiguous(t) && (width == 1 || (uintptr_t) t->data % 16 == 0);
+    };
+    if (!row(nodes[0]->src[0])) {
+        return false;
+    }
+    for (int i = 0; i < n; ++i) {
+        if (!row(nodes[i]) || (i && nodes[i]->src[0] != nodes[i-1])) {
+            return false;
+        }
+        if (nodes[i]->op == GGML_OP_RMS_NORM) {
+            continue;
+        }
+        // Only the independent row weights, skip connection and optional scalar.
+        const ggml_tensor * operand = nodes[i]->src[1];
+        if (!row(operand, n == 6 && i == 3 ? 1 : 3840)) {
+            return false;
+        }
+        for (int j = 0; j < i; ++j) {
+            if (operand == nodes[j]) {
+                return false;
+            }
+        }
+    }
+    const ggml_tensor * residual = nodes[n-3];
+    const ggml_tensor * output = nodes[n-1];
+    if (ggml_metal_fusion_overlap(residual, output)) {
+        return false;
+    }
+    // In-place activation or skip updates are elementwise. Exclude overlap
+    // with the weights even for leaves not examined by the general check.
+    for (const auto * dst : { residual, output }) {
+        for (const auto * src : { nodes[0]->src[0], nodes[2]->src[1] }) {
+            if (dst->data != src->data && ggml_metal_fusion_overlap(dst, src)) {
+                return false;
+            }
+        }
+        if (ggml_metal_fusion_overlap(dst, nodes[1]->src[1]) ||
+            ggml_metal_fusion_overlap(dst, nodes[n-1]->src[1]) ||
+            (n == 6 && ggml_metal_fusion_overlap(dst, nodes[3]->src[1]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Swift-Qwen4 HC down. Keep both the 260 scaled values (the last
+// four are used by the scatter) and the first 256 after activation.
+static bool ggml_metal_fusion_check_swift_hc(
+        const ggml_metal_fusion * fusion, const ggml_tensor * const * nodes,
+        const ggml_cgraph * gf, const int * idxs, int idx, ggml_metal_fusion_mode mode) {
+    if (mode != GGML_METAL_FUSION_FULL) {
+        return false;
+    }
+    const auto * mm = nodes[0];
+    const auto * scale = nodes[1];
+    const auto * act = nodes[2];
+    const auto * view = act->src[0];
+    const auto * w = mm->src[0];
+    const auto * x = mm->src[1];
+    auto available = [](const ggml_tensor * t) {
+        return t && t->data && (t->view_src ? t->view_src->buffer : t->buffer) && ggml_is_contiguous(t);
+    };
+    auto row = [&](const ggml_tensor * t, int width) {
+        return available(t) && t->type == GGML_TYPE_F32 && t->ne[0] == width && ggml_is_vector(t);
+    };
+    if (!available(w) || w->type != GGML_TYPE_Q8_0 || w->ne[0] != 8192 || w->ne[1] != 260 ||
+        !ggml_is_matrix(w) || !row(x, 8192) || !row(mm, 260) || !row(scale, 260) ||
+        ggml_get_src_scale(mm, 0) || ggml_get_src_scale(mm, 1) || scale->src[0] != mm ||
+        ggml_get_op_params_f32(scale, 0) != 0.25f || ggml_get_op_params_i32(scale, 1) != 0 ||
+        !row(act, 256) || ggml_get_unary_op(act) != GGML_UNARY_OP_SILU || !row(view, 256) ||
+        view->op != GGML_OP_VIEW || view->src[0] != scale || view->view_src != scale ||
+        view->view_offs != 0 || view->data != scale->data) {
+        return false;
+    }
+
+    // The view changes shape, so check uses explicitly. The raw projection
+    // may only be elided if the scale is its sole consumer.
+    const int outputs[] = { idxs[idx + 1], idxs[idx + 2] };
+    if (!ggml_can_fuse_subgraph_ext(gf, idxs + idx, 3, fusion->ops.data(), outputs, 2)) {
+        return false;
+    }
+    return !ggml_metal_fusion_overlap(scale, act) &&
+           !ggml_metal_fusion_overlap(scale, w) && !ggml_metal_fusion_overlap(scale, x) &&
+           !ggml_metal_fusion_overlap(act, w) && !ggml_metal_fusion_overlap(act, x);
+}
+
 // ---- patterns ------------------------------------------------------------
 
 static const std::vector<ggml_op> ops_norm_mul         = { GGML_OP_NORM, GGML_OP_MUL };
@@ -829,6 +950,13 @@ static const std::vector<ggml_op> ops_norm_scale       = { GGML_OP_NORM, GGML_OP
 static const std::vector<ggml_op> ops_rms_norm_mul     = { GGML_OP_RMS_NORM, GGML_OP_MUL };
 static const std::vector<ggml_op> ops_rms_norm_mul_add = { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD };
 static const std::vector<ggml_op> ops_rms_norm_scale   = { GGML_OP_RMS_NORM, GGML_OP_SCALE };
+
+static const std::vector<ggml_op> ops_swift_hc = {
+    GGML_OP_MUL_MAT, GGML_OP_SCALE, GGML_OP_VIEW, GGML_OP_UNARY };
+static const std::vector<ggml_op> ops_rms_residual = {
+    GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD, GGML_OP_RMS_NORM, GGML_OP_MUL };
+static const std::vector<ggml_op> ops_rms_residual_scale = {
+    GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD, GGML_OP_MUL, GGML_OP_RMS_NORM, GGML_OP_MUL };
 
 static const std::vector<ggml_op> ops_add_2 = { GGML_OP_ADD, GGML_OP_ADD };
 static const std::vector<ggml_op> ops_add_3 = { GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD };
@@ -870,6 +998,13 @@ static const std::vector<ggml_op> ops_moe_reduce_8 = {
     GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD
 };
 
+static const std::vector<ggml_op> ops_moe_reduce_16 = [] {
+    std::vector<ggml_op> ops = { GGML_OP_MUL };
+    ops.insert(ops.end(), 16, GGML_OP_VIEW);
+    ops.insert(ops.end(), 15, GGML_OP_ADD);
+    return ops;
+}();
+
 static const std::vector<ggml_op> ops_mul_mat_add = { GGML_OP_MUL_MAT, GGML_OP_ADD };
 
 static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
@@ -879,6 +1014,8 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
     { GGML_METAL_FUSION_NORM_MUL,     ops_rms_norm_mul,     {}, false, ggml_metal_fusion_check_norm },
     { GGML_METAL_FUSION_NORM_MUL_ADD, ops_rms_norm_mul_add, {}, false, ggml_metal_fusion_check_norm },
     { GGML_METAL_FUSION_NORM_SCALE,   ops_rms_norm_scale,   {}, false, ggml_metal_fusion_check_norm },
+    { GGML_METAL_FUSION_RMS_RESIDUAL, ops_rms_residual,       {2}, false, ggml_metal_fusion_check_rms_residual },
+    { GGML_METAL_FUSION_RMS_RESIDUAL, ops_rms_residual_scale, {3}, false, ggml_metal_fusion_check_rms_residual },
 
     { GGML_METAL_FUSION_ADD_CHAIN, ops_add_2, {}, false, ggml_metal_fusion_check_add_chain },
     { GGML_METAL_FUSION_ADD_CHAIN, ops_add_3, {}, false, ggml_metal_fusion_check_add_chain },
@@ -917,9 +1054,11 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
     { GGML_METAL_FUSION_MOE_REDUCE, ops_moe_reduce_6, {}, true, ggml_metal_fusion_check_moe_reduce },
     { GGML_METAL_FUSION_MOE_REDUCE, ops_moe_reduce_7, {}, true, ggml_metal_fusion_check_moe_reduce },
     { GGML_METAL_FUSION_MOE_REDUCE, ops_moe_reduce_8, {}, true, ggml_metal_fusion_check_moe_reduce },
+    { GGML_METAL_FUSION_MOE_REDUCE, ops_moe_reduce_16, {}, true, ggml_metal_fusion_check_moe_reduce },
 
     { GGML_METAL_FUSION_SSM_CONV_SILU, ops_ssm_conv_silu, {}, false, ggml_metal_fusion_check_ssm_conv_silu },
 
+    { GGML_METAL_FUSION_SWIFT_HC, ops_swift_hc, {1}, true, ggml_metal_fusion_check_swift_hc },
     { GGML_METAL_FUSION_MUL_MAT_ADD, ops_mul_mat_add, {}, false, ggml_metal_fusion_check_mul_mat_add },
 };
 
@@ -954,6 +1093,11 @@ static void ggml_metal_fusion_add_pattern_alloc_deps(
         ggml_tensor * node = gf->nodes[node_idx + j];
         for (int s = 0; s < GGML_MAX_SRC; ++s) {
             ggml_tensor * src = node->src[s];
+            // Preserve the ordinary in-place multiplication for the 64 MiB
+            // MiniCPM5 expert slab at 512 tokens. FULL requires exact reuse.
+            if (j == 0 && s == 0 && fusion->id == GGML_METAL_FUSION_MOE_REDUCE && fusion->ops.size() == 16) {
+                continue;
+            }
             if (src && seen.insert(src).second) {
                 add_alloc_dep(user_data, src, gf->nodes[last_node]);
             }
@@ -971,6 +1115,12 @@ void ggml_metal_fusion_add_alloc_deps(
         int best_raw = 0;
 
         for (const ggml_metal_fusion & fusion : ggml_metal_fusions) {
+            // Decode-only RMS and HC need no extra lifetimes. Preserve
+            // the ordinary two norm groups even when this raw sequence
+            // occurs in a large prefill or on an unsupported GPU.
+            if (fusion.id == GGML_METAL_FUSION_RMS_RESIDUAL || fusion.id == GGML_METAL_FUSION_SWIFT_HC) {
+                continue;
+            }
             if ((int) fusion.ops_all.size() <= best_raw) {
                 continue;
             }
@@ -1330,6 +1480,12 @@ int ggml_metal_fusion_max(const ggml_cgraph * gf, int idx) {
         const ggml_metal_fusion * fusion = ggml_metal_fusion_next(gf, idxs, n_idxs, i_f, GGML_METAL_FUSION_STRUCTURAL, &len);
         if (!fusion || total + len > GGML_METAL_FUSION_MAX) {
             break;
+        }
+
+        // All 16 compute slots are occupied. Include the validated 16
+        // intervening views when packing and splitting command buffers.
+        if (fusion->id == GGML_METAL_FUSION_MOE_REDUCE && len == 16) {
+            return (int) fusion->ops_all.size();
         }
 
         total += len;

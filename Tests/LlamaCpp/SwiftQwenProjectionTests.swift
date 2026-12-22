@@ -1,3 +1,4 @@
+import Foundation
 import LlamaCpp
 import Metal
 import Testing
@@ -6,7 +7,7 @@ import Testing
 /// projection has reduced dimensions but keeps the 256-way top-eight router.
 @Suite(.serialized)
 struct SwiftQwenProjectionTests {
-    // In both formats the first half is the scale. Every other bit pattern
+    // In these formats the first half is the scale. Every other bit pattern
     // encodes legal lookup indices, signs and sub-block scales. A power-of-two
     // scale makes a one-hot projection exact even through half arithmetic.
     private func fixture(_ type: ggml_type, count: Int) throws -> ([UInt8], [Float]) {
@@ -33,8 +34,8 @@ struct SwiftQwenProjectionTests {
         return (bytes, reference)
     }
 
-    @Test(arguments: [1, 257])
-    func iq2SelectedExpertsMatchReferenceColumns(_ tokens: Int) throws {
+    @Test(arguments: [GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_S, GGML_TYPE_IQ3_XXS], [1, 257])
+    func selectedExpertsMatchReferenceColumns(_ type: ggml_type, _ tokens: Int) throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
         guard device.supportsFamily(.apple7) else { return }
         llama_backend_init()
@@ -44,7 +45,7 @@ struct SwiftQwenProjectionTests {
                                               mem_buffer: nil, no_alloc: true)))
         defer { ggml_free(ctx) }
         let width = 256, rows = 64, experts = 256, selected = 8
-        let w = try #require(ggml_new_tensor_3d(ctx, GGML_TYPE_IQ2_S, Int64(width), Int64(rows), Int64(experts)))
+        let w = try #require(ggml_new_tensor_3d(ctx, type, Int64(width), Int64(rows), Int64(experts)))
         let x = try #require(ggml_new_tensor_3d(ctx, GGML_TYPE_F32, Int64(width), 1, Int64(tokens)))
         let ids = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_I32, Int64(selected), Int64(tokens)))
         let y = try #require(ggml_mul_mat_id(ctx, w, x, ids))
@@ -54,7 +55,7 @@ struct SwiftQwenProjectionTests {
         let buffer = try #require(ggml_backend_alloc_ctx_tensors(ctx, gpu))
         defer { ggml_backend_buffer_free(buffer) }
 
-        let (weights, reference) = try fixture(GGML_TYPE_IQ2_S, count: width * rows * experts)
+        let (weights, reference) = try fixture(type, count: width * rows * experts)
         func column(_ token: Int) -> Int { (17 * token + 5) % width }
         var inputs = [Float](repeating: 0, count: width * tokens)
         var routes = [Int32]()
@@ -68,13 +69,145 @@ struct SwiftQwenProjectionTests {
         try #require(ggml_backend_graph_compute(gpu, graph) == GGML_STATUS_SUCCESS)
         var result = [Float](repeating: .nan, count: rows * selected * tokens)
         result.withUnsafeMutableBytes { ggml_backend_tensor_get(y, $0.baseAddress, 0, $0.count) }
-        logMetalFixture("routed-iq2_s-\(tokens)", [result])
+        let typeName = String(cString: ggml_type_name(type)).lowercased()
+        logMetalFixture("routed-\(typeName)-\(tokens)", [result])
         let mismatch = result.indices.first { i in
             let route = i / rows
             let row = Int(routes[route]) * rows + i % rows
             return result[i] != reference[row * width + column(route / selected)]
         }
         #expect(mismatch == nil)
+    }
+
+    /// HC down uses the first 256 rows for SiLU and the final four for
+    /// scatter. Marking the raw projection as an output forces the reference.
+    @Test func hcDownPreservesBothOutputs() throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        guard device.supportsFamily(.apple7) else { return }
+        llama_backend_init()
+        let gpu = try #require(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nil))
+        defer { ggml_backend_free(gpu) }
+        let supported = (device.name == "Apple M1" || device.name.hasPrefix("Apple M1 ")) &&
+            ProcessInfo.processInfo.environment["GGML_METAL_FUSION_DISABLE"] == nil
+        let (weights, _) = try fixture(GGML_TYPE_Q8_0, count: 8_192 * 260)
+        var seed: UInt32 = 873
+        let input = (0..<8_192).map { _ -> Float in
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return (Float(seed >> 8) / 16_777_216 - 0.5) * 0.125
+        }
+
+        func run(_ reference: Bool) throws -> [[Float]] {
+            let ctx = try #require(ggml_init(.init(mem_size: 16 * ggml_tensor_overhead() + ggml_graph_overhead(),
+                                                  mem_buffer: nil, no_alloc: true)))
+            defer { ggml_free(ctx) }
+            let w = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, 8_192, 260))
+            let x = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 8_192, 1))
+            let mm = try #require(ggml_mul_mat(ctx, w, x))
+            if reference { ggml_set_output(mm) }
+            let scaled = try #require(ggml_scale(ctx, mm, 0.25))
+            let low = try #require(ggml_view_2d(ctx, scaled, 256, 1, 260 * 4, 0))
+            let active = try #require(ggml_silu(ctx, low))
+            let inject = try #require(ggml_view_2d(ctx, scaled, 4, 1, 260 * 4, 256 * 4))
+            let scatter = try #require(ggml_sigmoid(ctx, inject))
+            let graph = try #require(ggml_new_graph(ctx))
+            for node in [active, scatter] {
+                ggml_set_output(node)
+                ggml_build_forward_expand(graph, node)
+            }
+            let buffer = try #require(ggml_backend_alloc_ctx_tensors(ctx, gpu))
+            defer { ggml_backend_buffer_free(buffer) }
+            weights.withUnsafeBytes { ggml_backend_tensor_set(w, $0.baseAddress, 0, $0.count) }
+            input.withUnsafeBytes { ggml_backend_tensor_set(x, $0.baseAddress, 0, $0.count) }
+            var probe = Float.nan
+            ggml_backend_tensor_set(mm, &probe, 0, MemoryLayout<Float>.size)
+            try #require(ggml_backend_graph_compute(gpu, graph) == GGML_STATUS_SUCCESS)
+            // The three-output reference writes the raw matrix. The fusion
+            // can elide it only if no other consumer needs it.
+            probe = 0
+            ggml_backend_tensor_get(mm, &probe, 0, MemoryLayout<Float>.size)
+            #expect(probe.isNaN == (supported && !reference))
+            return [scaled, active, scatter].map { node in
+                var values = [Float](repeating: .nan, count: Int(ggml_nelements(node)))
+                values.withUnsafeMutableBytes { ggml_backend_tensor_get(node, $0.baseAddress, 0, $0.count) }
+                return values
+            }
+        }
+        let expected = try run(true)
+        let actual = try run(false)
+        for (a, b) in zip(actual, expected) {
+            let mismatch = a.indices.first { !a[$0].isFinite || a[$0].bitPattern != b[$0].bitPattern }
+            #expect(mismatch == nil)
+        }
+        logMetalFixture("swift-hc-down", actual)
+    }
+
+    /// The full Swift-Qwen4 head uses eight rows per SIMD group. Its two
+    /// halves force generic decode over exactly the same quantized bytes.
+    @Test func outputHeadMatchesGenericBitForBit() throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        guard device.supportsFamily(.apple7) else { return }
+        llama_backend_init()
+        let gpu = try #require(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nil))
+        defer { ggml_backend_free(gpu) }
+        let ctx = try #require(ggml_init(.init(mem_size: 12 * ggml_tensor_overhead() + ggml_graph_overhead(),
+                                              mem_buffer: nil, no_alloc: true)))
+        defer { ggml_free(ctx) }
+        let width = 2_048, rows = 248_320, tile = 256
+        let bytesPerRow = ggml_row_size(GGML_TYPE_Q5_K, Int64(width))
+        let weights = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_Q5_K, Int64(width), Int64(rows)))
+        let input = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_F32, Int64(width), 1))
+        let graph = try #require(ggml_new_graph(ctx))
+        let full = try #require(ggml_mul_mat(ctx, weights, input))
+        try #require(ggml_backend_supports_op(gpu, full))
+        ggml_build_forward_expand(graph, full)
+        let slices = try [0, rows / 2].map { start in
+            let view = try #require(ggml_view_2d(ctx, weights, Int64(width), Int64(rows / 2),
+                                                bytesPerRow, start * bytesPerRow))
+            let half = try #require(ggml_mul_mat(ctx, view, input))
+            ggml_build_forward_expand(graph, half)
+            return half
+        }
+        let buffer = try #require(ggml_backend_alloc_ctx_tensors(ctx, gpu))
+        defer { ggml_backend_buffer_free(buffer) }
+
+        // Generate one small tile, then vary the first block scale in every
+        // row across tiles. Only the backend holds a full 333 MiB allocation.
+        var seed: UInt32 = 709
+        func sample() -> Float {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return Float(seed >> 8) / 8_388_608 - 1
+        }
+        let values = (0..<(width * tile)).map { _ in sample() }
+        var bytes = [UInt8](repeating: 0, count: bytesPerRow * tile)
+        let written = bytes.withUnsafeMutableBytes {
+            ggml_quantize_chunk(GGML_TYPE_Q5_K, values, $0.baseAddress, 0, Int64(tile), Int64(width), nil)
+        }
+        try #require(written == bytes.count && rows.isMultiple(of: tile))
+        for start in stride(from: 0, to: rows, by: tile) {
+            let scale = Float16(0.0004 + Float(start / tile) * 0.0000004).bitPattern
+            for offset in stride(from: 0, to: bytes.count, by: bytesPerRow) {
+                bytes[offset] = UInt8(truncatingIfNeeded: scale)
+                bytes[offset + 1] = UInt8(scale >> 8)
+            }
+            bytes.withUnsafeBytes {
+                ggml_backend_tensor_set(weights, $0.baseAddress, start * bytesPerRow, $0.count)
+            }
+        }
+        let x = (0..<width).map { _ in sample() }
+        x.withUnsafeBytes { ggml_backend_tensor_set(input, $0.baseAddress, 0, $0.count) }
+        try #require(ggml_backend_graph_compute(gpu, graph) == GGML_STATUS_SUCCESS)
+        var y = [Float](repeating: .nan, count: rows)
+        y.withUnsafeMutableBytes { ggml_backend_tensor_get(full, $0.baseAddress, 0, $0.count) }
+        #expect(y[0] != y[rows / 2])
+        for (index, slice) in slices.enumerated() {
+            var ref = [Float](repeating: .nan, count: rows / 2)
+            ref.withUnsafeMutableBytes { ggml_backend_tensor_get(slice, $0.baseAddress, 0, $0.count) }
+            let mismatch = ref.indices.first {
+                !ref[$0].isFinite || y[index * (rows / 2) + $0].bitPattern != ref[$0].bitPattern
+            }
+            #expect(mismatch == nil)
+        }
+        logMetalFixture("decode-q5_k-248320-1", [y])
     }
 
     @Test func iq4TableGathersRepeatedAndBoundaryRowsOnCPU() throws {

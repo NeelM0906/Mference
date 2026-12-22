@@ -72,6 +72,18 @@ public struct LlamaBackend: EngineBackend {
 
     public init() {}
 
+    // More queries per expert at small contexts. Keep logical chunks unchanged.
+    // Above 32K the adaptive Q8 plan can use 1,024 within its ordinary
+    // graph budget. A wider batch requires a second live reservation.
+    static func miniBatch(physicalMemory: UInt64, workingSet: UInt64, context: Int,
+                          adaptiveText: Bool = false, precision: EngineKVCacheType = .f16) -> Int {
+        guard physicalMemory >= 32 << 30, workingSet >= 20 << 30, context >= logicalBatch else {
+            return physicalBatch
+        }
+        if context <= EngineModelDescriptor.defaultGGUFContext { return logicalBatch }
+        return adaptiveText && precision == .q8_0 && context <= 65_536 ? 1_024 : physicalBatch
+    }
+
     /// Whether the default Metal device can run llama.cpp's fast kernel
     /// paths — the same `supportsFamily(.apple7)` capability ggml-metal
     /// checks before enabling simdgroup matrix multiply. False when there
@@ -104,7 +116,9 @@ public struct LlamaBackend: EngineBackend {
         }
         let options = LlamaKVCapacity.resolved(descriptor, options: options, physical: physical)
         let checkpointLimit = LlamaRecurrentCheckpoint.limit(for: descriptor, options: options)
-        let slot = checkpointLimit > 0
+        // Swift-Qwen4 can reserve its optional state after prefill has
+        // touched the mapped weights. Keep it out of context admission.
+        let slot = descriptor.product == .quick && checkpointLimit > 0
             ? LlamaRecurrentCheckpoint.reserve(limit: checkpointLimit, loading: true) : nil
         LlamaRuntime.initialize()
         // MTP (Deep): load the nextn head too, then decode speculatively with
@@ -228,6 +242,15 @@ public struct LlamaBackend: EngineBackend {
         if quick && contextTokens <= 65_536 && ProcessInfo.processInfo.physicalMemory == 32 << 30 {
             batch = 1_024
         }
+        if descriptor.product == .minicpm5_15b, !useDraft,
+           ProcessInfo.processInfo.environment["MFERENCE_LLAMA_GPU_LAYERS"] == nil,
+           ProcessInfo.processInfo.environment["GGML_METAL_TENSOR_ENABLE"] == nil,
+           let device = MetalContext.makeSystemDefaultDevice(), device.supportsFamily(.apple7),
+           !device.supportsFamily(.apple10) {
+            batch = miniBatch(physicalMemory: ProcessInfo.processInfo.physicalMemory,
+                              workingSet: device.recommendedMaxWorkingSetSize, context: contextTokens,
+                              adaptiveText: adaptiveText, precision: precision)
+        }
         contextParams.n_ubatch = UInt32(rolling?.batch ?? batch)
         // The local cache needs only Gemma's attention window plus one
         // physical batch. The eight full-attention layers keep every token.
@@ -257,6 +280,32 @@ public struct LlamaBackend: EngineBackend {
         return (contextParams, draftParams)
     }
 
+    /// The caller holds the entire KV + 1 GiB graph reservation throughout.
+    /// Compete for another 512 MiB using ordinary RAM and GPU headroom only.
+    /// If this fails, keep the same admitted window, precision and logical batch.
+    static func makeAdaptiveMiniContext<Result>(
+        _ params: llama_context_params, budget: LiveMemoryBudget = .shared,
+        normalPressure: () -> Bool = LlamaKVCapacity.pressureIsNormal,
+        create: (llama_context_params) -> Result?
+    ) throws -> Result? {
+        guard params.n_ubatch == 1_024, params.n_batch == 2_048, params.n_outputs_max == 1,
+              params.n_ctx > 32_768, params.n_ctx <= 65_536,
+              params.type_k == GGML_TYPE_Q8_0, params.type_v == GGML_TYPE_Q8_0 else { return create(params) }
+        func checkPressure() throws {
+            guard normalPressure(), budget.pressure == .normal else { throw LlamaBackendError.memoryUnavailable }
+        }
+        try checkPressure()
+        if let extra = budget.reserve(512 << 20, for: .prefixCache, basis: .includingFileCache, gpuResident: true) {
+            defer { extra.release() }
+            try checkPressure()
+            var wide = params
+            wide.n_ubatch = wide.n_batch
+            if let context = create(wide) { return context }
+        }
+        try checkPressure()
+        return create(params)
+    }
+
     /// Either both contexts succeed or the caller keeps the original pair.
     static func makeContexts(_ modelPointer: OpaquePointer, descriptor: EngineModelDescriptor, tokens: Int,
                              useDraft: Bool, precision: EngineKVCacheType = .f16, adaptiveText: Bool = false,
@@ -265,9 +314,16 @@ public struct LlamaBackend: EngineBackend {
         let (contextParams, draftParams) = try contextParameters(
             descriptor, tokens: tokens, useDraft: useDraft, precision: precision,
             adaptiveText: adaptiveText, rolling: rolling)
-        guard let context = mference_qsa_init(modelPointer, contextParams, draftParams.compact_index, draftParams.rolling) else {
-            throw LlamaBackendError.contextCreationFailed(id)
+        func create(_ params: llama_context_params) -> OpaquePointer? {
+            mference_qsa_init(modelPointer, params, draftParams.compact_index, draftParams.rolling)
         }
+        let target: OpaquePointer?
+        if descriptor.product == .minicpm5_15b, adaptiveText, !useDraft, rolling == nil {
+            target = try makeAdaptiveMiniContext(contextParams, create: create)
+        } else {
+            target = create(contextParams)
+        }
+        guard let context = target else { throw LlamaBackendError.contextCreationFailed(id) }
         var mtp: OpaquePointer?
         if useDraft {
             mtp = mference_mtp_init(modelPointer, context, draftParams)

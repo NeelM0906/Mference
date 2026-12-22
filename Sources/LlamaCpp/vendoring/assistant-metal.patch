@@ -1,0 +1,3290 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 9f2ffe6e..db50dae5 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1076,7 +1076,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+     return res;
+ }
+ 
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_metal_library_t lib, const ggml_tensor * op) {
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_metal_library_t lib, const ggml_tensor * op, bool specialized) {
+     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
+     GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
+ 
+@@ -1092,7 +1092,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+     const ggml_type tsrc0 = op->src[0]->type;
+     const ggml_type tsrc1 = op->src[1]->type;
+ 
+-    const char * suffix = "";
++    const char * suffix = specialized ? (tsrc0 == GGML_TYPE_Q8_0 ? "_mini" : "_gemma") : "";
+ 
+     bool split = false;
+ 
+@@ -1148,8 +1148,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+         case GGML_TYPE_Q8_0:
+             {
+                 nsg = N_SG_Q8_0;
+-                nr0 = N_R0_Q8_0;
+-                smem = 32*sizeof(float)*N_R0_Q8_0;
++                nr0 = specialized ? 4 : N_R0_Q8_0;
++                smem = (specialized ? nsg : 32)*sizeof(float)*nr0;
+             } break;
+         case GGML_TYPE_MXFP4:
+             {
+@@ -1174,17 +1174,25 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+         case GGML_TYPE_Q4_K:
+             {
+                 nsg = N_SG_Q4_K;
+-                nr0 = N_R0_Q4_K;
++                nr0 = specialized ? 4 : N_R0_Q4_K;
+             } break;
+         case GGML_TYPE_Q5_K:
+             {
+                 nsg = N_SG_Q5_K;
+-                nr0 = N_R0_Q5_K;
++                const bool paired = specialized && ne00 == 512;
++                nr0 = paired ? 2 : specialized ? 8 : N_R0_Q5_K;
++                suffix = paired ? "_swift_down" : specialized ? "_swift" : "";
+             } break;
+         case GGML_TYPE_Q6_K:
+             {
+                 nsg = N_SG_Q6_K;
+                 nr0 = N_R0_Q6_K;
++                if (specialized && ne00 == 256 && ne01 == 8192 &&
++                    ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->gpu_family == 7) {
++                    suffix = "_swift_hc4";
++                    nsg = 4;
++                    nr0 = 4;
++                }
+             } break;
+         case GGML_TYPE_IQ2_XXS:
+             {
+@@ -1355,7 +1363,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_zero(g
+     return res;
+ }
+ 
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_metal_library_t lib, const ggml_tensor * op) {
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_metal_library_t lib, const ggml_tensor * op, bool short_tiles) {
+     char base[256];
+     char name[256];
+ 
+@@ -1381,7 +1389,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
+     const bool tile_major = !use_tensor && props_dev->device_id == GGML_METAL_DEVICE_M1_MAX;
+ 
+     const char * infix = use_tensor ? "_tensor" : "";
+-    const char * suffix = prec_f32 ? "_prec_f32" : (prec_bf16 ? "_prec_bf16" : "");
++    const char * suffix = short_tiles ? "_minicpm" : prec_f32 ? "_prec_f32" : (prec_bf16 ? "_prec_bf16" : "");
+     snprintf(base, 256, "kernel_mul_mm_id%s_%s_%s%s", infix, ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
+     snprintf(name, 256, "%s_bci=%d_tm=%d", base, bc_inp, tile_major);
+ 
+@@ -1405,7 +1413,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
+     return res;
+ }
+ 
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_metal_library_t lib, const ggml_tensor * op) {
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_metal_library_t lib, const ggml_tensor * op, bool minicpm) {
+     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
+     GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
+ 
+@@ -1421,7 +1429,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+     const ggml_type tsrc0 = op->src[0]->type;
+     const ggml_type tsrc1 = op->src[1]->type;
+ 
+-    const char * suffix = "";
++    const char * suffix = minicpm ? (ne00 == 512 ? "_minicpm_down" : "_minicpm_up") : "";
+ 
+     bool split = false;
+ 
+@@ -1469,9 +1477,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+             } break;
+         case GGML_TYPE_Q8_0:
+             {
+-                nsg = N_SG_Q8_0;
+-                nr0 = N_R0_Q8_0;
+-                smem = 32*sizeof(float)*N_R0_Q8_0;
++                nsg = minicpm && ne00 == 512 ? 2 : N_SG_Q8_0;
++                nr0 = minicpm ? (ne00 == 512 ? 8 : 4) : N_R0_Q8_0;
++                smem = (minicpm ? nsg : 32)*sizeof(float)*nr0;
+             } break;
+         case GGML_TYPE_MXFP4:
+             {
+@@ -1496,17 +1504,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+         case GGML_TYPE_Q4_K:
+             {
+                 nsg = N_SG_Q4_K;
+-                nr0 = N_R0_Q4_K;
++                nr0 = minicpm ? (ne00 == 512 ? 16 : 8) : N_R0_Q4_K;
+             } break;
+         case GGML_TYPE_Q5_K:
+             {
+                 nsg = N_SG_Q5_K;
+-                nr0 = N_R0_Q5_K;
++                nr0 = minicpm ? 16 : N_R0_Q5_K;
+             } break;
+         case GGML_TYPE_Q6_K:
+             {
+                 nsg = N_SG_Q6_K;
+-                nr0 = N_R0_Q6_K;
++                nr0 = minicpm ? (ne00 == 512 ? 8 : 2) : N_R0_Q6_K;
+             } break;
+         case GGML_TYPE_IQ2_XXS:
+             {
+@@ -2361,6 +2369,19 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_group_norm(ggml_
+ }
+ 
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm(ggml_metal_library_t lib, const ggml_tensor * op, int n_fuse) {
++    if (op->op == GGML_OP_RMS_NORM && (n_fuse == 5 || n_fuse == 6)) {
++        const bool scaled = n_fuse == 6;
++        const char * key = scaled ? "kernel_rms_residual_scaled" : "kernel_rms_residual";
++        auto result = ggml_metal_library_get_pipeline(lib, key);
++        if (!result.pipeline) {
++            auto cv = ggml_metal_cv_init();
++            ggml_metal_cv_set_bool(cv, scaled, FC_NORM);
++            result = ggml_metal_library_compile_pipeline(lib, "kernel_rms_residual", key, cv);
++            ggml_metal_cv_free(cv);
++        }
++        return result;
++    }
++
+     assert(op->op == GGML_OP_NORM || op->op == GGML_OP_RMS_NORM);
+ 
+     GGML_ASSERT(ggml_is_contiguous_rows(op->src[0]));
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index be840234..360926c4 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -140,11 +140,11 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_ex
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma        (ggml_metal_library_t lib, const struct ggml_tensor * op, int nsg, int nt, int rt, bool add);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_auto   (ggml_metal_library_t lib, const struct ggml_tensor * op, bool add);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm            (ggml_metal_library_t lib, const struct ggml_tensor * op, bool staged_f16);
+-struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv            (ggml_metal_library_t lib, const struct ggml_tensor * op);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv            (ggml_metal_library_t lib, const struct ggml_tensor * op, bool specialized);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0    (ggml_metal_library_t lib, int ne02, int ne20);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_zero    (ggml_metal_library_t lib);
+-struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id         (ggml_metal_library_t lib, const struct ggml_tensor * op);
+-struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id         (ggml_metal_library_t lib, const struct ggml_tensor * op);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id         (ggml_metal_library_t lib, const struct ggml_tensor * op, bool short_tiles);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id         (ggml_metal_library_t lib, const struct ggml_tensor * op, bool minicpm);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argmax            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argmax_part       (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argmax_final      (ggml_metal_library_t lib);
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index f5e18f25..ce350a18 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -606,7 +606,7 @@ static bool ggml_metal_fusion_check_topk_moe(
+     return true;
+ }
+ 
+-#define GGML_METAL_MOE_REDUCE_MAX_EXPERTS 8
++#define GGML_METAL_MOE_REDUCE_MAX_EXPERTS 16
+ 
+ struct ggml_metal_moe_reduce_match {
+     const ggml_tensor * experts;
+@@ -652,7 +652,7 @@ static bool ggml_metal_fusion_match_moe_reduce(
+         }
+     }
+ 
+-    int raw_idxs[GGML_METAL_FUSION_MAX];
++    int raw_idxs[2*GGML_METAL_MOE_REDUCE_MAX_EXPERTS];
+     for (int i = 0; i < raw_count; ++i) {
+         raw_idxs[i] = node_idx + i;
+         if (gf->nodes[node_idx + i]->op != ops_all[i]) {
+@@ -678,12 +678,21 @@ static bool ggml_metal_fusion_match_moe_reduce(
+         return false;
+     }
+ 
++    if (n_expert_used == 16 && (n_embd != 2048 || !ggml_are_same_shape(mul, experts) ||
++                                !ggml_is_contiguous(mul))) {
++        return false;
++    }
++
+     if (!ggml_is_contiguous(experts) || !ggml_is_contiguous(weights) || !ggml_is_contiguous(dst)) {
+         return false;
+     }
+ 
+     for (int i = 1; i <= n_expert_used; ++i) {
+         const ggml_tensor * view = gf->nodes[node_idx + i];
++        if (n_expert_used == 16 && (view->type != GGML_TYPE_F32 || view->nb[0] != sizeof(float) ||
++                                    view->ne[2] != 1 || view->ne[3] != 1)) {
++            return false;
++        }
+         if (view->view_src != mul || view->src[0] != mul ||
+             view->view_offs != (size_t) (i - 1) * mul->nb[1] ||
+             view->ne[0] != n_embd || view->ne[1] != n_tokens ||
+@@ -697,6 +706,10 @@ static bool ggml_metal_fusion_match_moe_reduce(
+         const ggml_tensor * add = gf->nodes[node_idx + n_expert_used + j];
+         const ggml_tensor * rhs = gf->nodes[node_idx + j + 1];
+         const ggml_tensor * lhs = j == 1 ? gf->nodes[node_idx + 1] : prev_add;
++        if (n_expert_used == 16 && (add->type != GGML_TYPE_F32 || !ggml_is_contiguous(add) ||
++                                    !ggml_are_same_shape(add, dst))) {
++            return false;
++        }
+         if (add->src[0] != lhs || add->src[1] != rhs) {
+             return false;
+         }
+@@ -743,6 +756,14 @@ static bool ggml_metal_fusion_check_moe_reduce(
+             return false;
+         }
+ 
++        // For 16 routes only fuse when the allocator gave the product the
++        // exact expert storage. The final view keeps it live through the
++        // last ADD. The weights have their own allocation dependency.
++        if (match.experts->ne[1] == 16 &&
++                (nodes[0]->data != match.experts->data || !ggml_metal_fusion_same_buffer(nodes[0], match.experts, mode))) {
++            return false;
++        }
++
+         // the fused kernel reads experts and weights while writing dst, so dst must not overlap either input
+         if (ggml_metal_fusion_overlap(match.dst, match.experts) || ggml_metal_fusion_overlap(match.dst, match.weights)) {
+             return false;
+@@ -821,6 +842,106 @@ static bool ggml_metal_fusion_check_mul_mat_add(
+         (add->data == res->data || !ggml_metal_fusion_overlap(add, res));
+ }
+ 
++// A Gemma decode row after attention or after the FFN. Keep the residual as
++// a second output, since the next residual connection reads it independently.
++static bool ggml_metal_fusion_check_rms_residual(
++        const ggml_metal_fusion * fusion, const ggml_tensor * const * nodes,
++        const ggml_cgraph *, const int *, int, ggml_metal_fusion_mode mode) {
++    // Preserve existing optimizer and command-buffer boundaries. Only
++    // combine complete adjacent groups already in this encoder.
++    if (mode == GGML_METAL_FUSION_STRUCTURAL) {
++        return false;
++    }
++    const int n = (int) fusion->ops.size();
++    auto row = [](const ggml_tensor * t, int width = 3840) {
++        return t && t->data && (t->view_src ? t->view_src->buffer : t->buffer) &&
++               t->type == GGML_TYPE_F32 && t->ne[0] == width && ggml_nrows(t) == 1 &&
++               ggml_is_contiguous(t) && (width == 1 || (uintptr_t) t->data % 16 == 0);
++    };
++    if (!row(nodes[0]->src[0])) {
++        return false;
++    }
++    for (int i = 0; i < n; ++i) {
++        if (!row(nodes[i]) || (i && nodes[i]->src[0] != nodes[i-1])) {
++            return false;
++        }
++        if (nodes[i]->op == GGML_OP_RMS_NORM) {
++            continue;
++        }
++        // Only the independent row weights, skip connection and optional scalar.
++        const ggml_tensor * operand = nodes[i]->src[1];
++        if (!row(operand, n == 6 && i == 3 ? 1 : 3840)) {
++            return false;
++        }
++        for (int j = 0; j < i; ++j) {
++            if (operand == nodes[j]) {
++                return false;
++            }
++        }
++    }
++    const ggml_tensor * residual = nodes[n-3];
++    const ggml_tensor * output = nodes[n-1];
++    if (ggml_metal_fusion_overlap(residual, output)) {
++        return false;
++    }
++    // In-place activation or skip updates are elementwise. Exclude overlap
++    // with the weights even for leaves not examined by the general check.
++    for (const auto * dst : { residual, output }) {
++        for (const auto * src : { nodes[0]->src[0], nodes[2]->src[1] }) {
++            if (dst->data != src->data && ggml_metal_fusion_overlap(dst, src)) {
++                return false;
++            }
++        }
++        if (ggml_metal_fusion_overlap(dst, nodes[1]->src[1]) ||
++            ggml_metal_fusion_overlap(dst, nodes[n-1]->src[1]) ||
++            (n == 6 && ggml_metal_fusion_overlap(dst, nodes[3]->src[1]))) {
++            return false;
++        }
++    }
++    return true;
++}
++
++// Swift-Qwen4 HC down. Keep both the 260 scaled values (the last
++// four are used by the scatter) and the first 256 after activation.
++static bool ggml_metal_fusion_check_swift_hc(
++        const ggml_metal_fusion * fusion, const ggml_tensor * const * nodes,
++        const ggml_cgraph * gf, const int * idxs, int idx, ggml_metal_fusion_mode mode) {
++    if (mode != GGML_METAL_FUSION_FULL) {
++        return false;
++    }
++    const auto * mm = nodes[0];
++    const auto * scale = nodes[1];
++    const auto * act = nodes[2];
++    const auto * view = act->src[0];
++    const auto * w = mm->src[0];
++    const auto * x = mm->src[1];
++    auto available = [](const ggml_tensor * t) {
++        return t && t->data && (t->view_src ? t->view_src->buffer : t->buffer) && ggml_is_contiguous(t);
++    };
++    auto row = [&](const ggml_tensor * t, int width) {
++        return available(t) && t->type == GGML_TYPE_F32 && t->ne[0] == width && ggml_is_vector(t);
++    };
++    if (!available(w) || w->type != GGML_TYPE_Q8_0 || w->ne[0] != 8192 || w->ne[1] != 260 ||
++        !ggml_is_matrix(w) || !row(x, 8192) || !row(mm, 260) || !row(scale, 260) ||
++        ggml_get_src_scale(mm, 0) || ggml_get_src_scale(mm, 1) || scale->src[0] != mm ||
++        ggml_get_op_params_f32(scale, 0) != 0.25f || ggml_get_op_params_i32(scale, 1) != 0 ||
++        !row(act, 256) || ggml_get_unary_op(act) != GGML_UNARY_OP_SILU || !row(view, 256) ||
++        view->op != GGML_OP_VIEW || view->src[0] != scale || view->view_src != scale ||
++        view->view_offs != 0 || view->data != scale->data) {
++        return false;
++    }
++
++    // The view changes shape, so check uses explicitly. The raw projection
++    // may only be elided if the scale is its sole consumer.
++    const int outputs[] = { idxs[idx + 1], idxs[idx + 2] };
++    if (!ggml_can_fuse_subgraph_ext(gf, idxs + idx, 3, fusion->ops.data(), outputs, 2)) {
++        return false;
++    }
++    return !ggml_metal_fusion_overlap(scale, act) &&
++           !ggml_metal_fusion_overlap(scale, w) && !ggml_metal_fusion_overlap(scale, x) &&
++           !ggml_metal_fusion_overlap(act, w) && !ggml_metal_fusion_overlap(act, x);
++}
++
+ // ---- patterns ------------------------------------------------------------
+ 
+ static const std::vector<ggml_op> ops_norm_mul         = { GGML_OP_NORM, GGML_OP_MUL };
+@@ -830,6 +951,13 @@ static const std::vector<ggml_op> ops_rms_norm_mul     = { GGML_OP_RMS_NORM, GGM
+ static const std::vector<ggml_op> ops_rms_norm_mul_add = { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD };
+ static const std::vector<ggml_op> ops_rms_norm_scale   = { GGML_OP_RMS_NORM, GGML_OP_SCALE };
+ 
++static const std::vector<ggml_op> ops_swift_hc = {
++    GGML_OP_MUL_MAT, GGML_OP_SCALE, GGML_OP_VIEW, GGML_OP_UNARY };
++static const std::vector<ggml_op> ops_rms_residual = {
++    GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD, GGML_OP_RMS_NORM, GGML_OP_MUL };
++static const std::vector<ggml_op> ops_rms_residual_scale = {
++    GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD, GGML_OP_MUL, GGML_OP_RMS_NORM, GGML_OP_MUL };
++
+ static const std::vector<ggml_op> ops_add_2 = { GGML_OP_ADD, GGML_OP_ADD };
+ static const std::vector<ggml_op> ops_add_3 = { GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD };
+ static const std::vector<ggml_op> ops_add_4 = { GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD };
+@@ -870,6 +998,13 @@ static const std::vector<ggml_op> ops_moe_reduce_8 = {
+     GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD
+ };
+ 
++static const std::vector<ggml_op> ops_moe_reduce_16 = [] {
++    std::vector<ggml_op> ops = { GGML_OP_MUL };
++    ops.insert(ops.end(), 16, GGML_OP_VIEW);
++    ops.insert(ops.end(), 15, GGML_OP_ADD);
++    return ops;
++}();
++
+ static const std::vector<ggml_op> ops_mul_mat_add = { GGML_OP_MUL_MAT, GGML_OP_ADD };
+ 
+ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+@@ -879,6 +1014,8 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+     { GGML_METAL_FUSION_NORM_MUL,     ops_rms_norm_mul,     {}, false, ggml_metal_fusion_check_norm },
+     { GGML_METAL_FUSION_NORM_MUL_ADD, ops_rms_norm_mul_add, {}, false, ggml_metal_fusion_check_norm },
+     { GGML_METAL_FUSION_NORM_SCALE,   ops_rms_norm_scale,   {}, false, ggml_metal_fusion_check_norm },
++    { GGML_METAL_FUSION_RMS_RESIDUAL, ops_rms_residual,       {2}, false, ggml_metal_fusion_check_rms_residual },
++    { GGML_METAL_FUSION_RMS_RESIDUAL, ops_rms_residual_scale, {3}, false, ggml_metal_fusion_check_rms_residual },
+ 
+     { GGML_METAL_FUSION_ADD_CHAIN, ops_add_2, {}, false, ggml_metal_fusion_check_add_chain },
+     { GGML_METAL_FUSION_ADD_CHAIN, ops_add_3, {}, false, ggml_metal_fusion_check_add_chain },
+@@ -917,9 +1054,11 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+     { GGML_METAL_FUSION_MOE_REDUCE, ops_moe_reduce_6, {}, true, ggml_metal_fusion_check_moe_reduce },
+     { GGML_METAL_FUSION_MOE_REDUCE, ops_moe_reduce_7, {}, true, ggml_metal_fusion_check_moe_reduce },
+     { GGML_METAL_FUSION_MOE_REDUCE, ops_moe_reduce_8, {}, true, ggml_metal_fusion_check_moe_reduce },
++    { GGML_METAL_FUSION_MOE_REDUCE, ops_moe_reduce_16, {}, true, ggml_metal_fusion_check_moe_reduce },
+ 
+     { GGML_METAL_FUSION_SSM_CONV_SILU, ops_ssm_conv_silu, {}, false, ggml_metal_fusion_check_ssm_conv_silu },
+ 
++    { GGML_METAL_FUSION_SWIFT_HC, ops_swift_hc, {1}, true, ggml_metal_fusion_check_swift_hc },
+     { GGML_METAL_FUSION_MUL_MAT_ADD, ops_mul_mat_add, {}, false, ggml_metal_fusion_check_mul_mat_add },
+ };
+ 
+@@ -954,6 +1093,11 @@ static void ggml_metal_fusion_add_pattern_alloc_deps(
+         ggml_tensor * node = gf->nodes[node_idx + j];
+         for (int s = 0; s < GGML_MAX_SRC; ++s) {
+             ggml_tensor * src = node->src[s];
++            // Preserve the ordinary in-place multiplication for the 64 MiB
++            // MiniCPM5 expert slab at 512 tokens. FULL requires exact reuse.
++            if (j == 0 && s == 0 && fusion->id == GGML_METAL_FUSION_MOE_REDUCE && fusion->ops.size() == 16) {
++                continue;
++            }
+             if (src && seen.insert(src).second) {
+                 add_alloc_dep(user_data, src, gf->nodes[last_node]);
+             }
+@@ -971,6 +1115,12 @@ void ggml_metal_fusion_add_alloc_deps(
+         int best_raw = 0;
+ 
+         for (const ggml_metal_fusion & fusion : ggml_metal_fusions) {
++            // Decode-only RMS and HC need no extra lifetimes. Preserve
++            // the ordinary two norm groups even when this raw sequence
++            // occurs in a large prefill or on an unsupported GPU.
++            if (fusion.id == GGML_METAL_FUSION_RMS_RESIDUAL || fusion.id == GGML_METAL_FUSION_SWIFT_HC) {
++                continue;
++            }
+             if ((int) fusion.ops_all.size() <= best_raw) {
+                 continue;
+             }
+@@ -1332,6 +1482,12 @@ int ggml_metal_fusion_max(const ggml_cgraph * gf, int idx) {
+             break;
+         }
+ 
++        // All 16 compute slots are occupied. Include the validated 16
++        // intervening views when packing and splitting command buffers.
++        if (fusion->id == GGML_METAL_FUSION_MOE_REDUCE && len == 16) {
++            return (int) fusion->ops_all.size();
++        }
++
+         total += len;
+         i_f += len;
+     }
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.h b/ggml/src/ggml-metal/ggml-metal-fusion.h
+index 5d994c24..b91063f1 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.h
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.h
+@@ -18,8 +18,8 @@ extern "C" {
+ 
+ struct ggml_metal_device_props;
+ 
+-// the maximum number of nodes that can be fused in a single kernel
+-// (also the maximum length of a packed fusion group during graph optimization)
++// The maximum number of compute nodes in one fused kernel. The 16-route
++// MoE pattern also packs its 16 non-compute views during optimization.
+ #define GGML_METAL_FUSION_MAX 16
+ 
+ typedef enum ggml_metal_fusion_mode {
+@@ -43,6 +43,8 @@ typedef enum ggml_metal_fusion_id {
+     GGML_METAL_FUSION_MOE_REDUCE,   // MUL + expert VIEWs + ADD chain (MoE output reduction)
+     GGML_METAL_FUSION_SSM_CONV_SILU, // SSM_CONV + UNARY (silu)
+     GGML_METAL_FUSION_MUL_MAT_ADD,  // MUL_MAT + ADD (residual added in the few-row MMA store)
++    GGML_METAL_FUSION_RMS_RESIDUAL, // weighted RMS + residual [+ scalar] + weighted RMS
++    GGML_METAL_FUSION_SWIFT_HC,     // HC down projection, scale and SiLU
+ } ggml_metal_fusion_id;
+ 
+ struct ggml_metal_fusion; // defined in ggml-metal-fusion.cpp
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 522576c6..c906a8f0 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -2710,7 +2710,43 @@ static int ggml_metal_op_mul_mat_mma(ggml_metal_op_t ctx, int idx) {
+     return n_fuse;
+ }
+ 
+-// the generic mat-vec kernel, or its 2-row Q4_0 variant if nc
++// Complete, dense single-token projections in Gemma, MiniCPM5 and Swift-Qwen4.
++// Check actual buffer offsets because a view may start between vectors.
++static bool ggml_metal_use_dense_mv(const ggml_tensor * op, const ggml_metal_device_props * props,
++                                    size_t weight_offs, size_t input_offs, size_t output_offs) {
++    const auto * w = op->src[0];
++    const auto * x = op->src[1];
++    if ((w->type != GGML_TYPE_Q4_K && w->type != GGML_TYPE_Q5_K &&
++         w->type != GGML_TYPE_Q6_K && w->type != GGML_TYPE_Q8_0) ||
++        x->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 ||
++        !ggml_is_vector(x) || !ggml_is_matrix(w) || !ggml_is_vector(op) ||
++        !ggml_is_contiguous(w) || !ggml_is_contiguous(x) || !ggml_is_contiguous(op) ||
++        weight_offs % 8 || input_offs % 16 || output_offs % 4 ||
++        !props->has_simdgroup_reduction || props->has_tensor ||
++        props->device_id < GGML_METAL_DEVICE_M1 || props->device_id > GGML_METAL_DEVICE_M4_MAX) {
++        return false;
++    }
++
++    const int64_t k = w->ne[0];
++    const int64_t rows = w->ne[1];
++    if (w->type == GGML_TYPE_Q5_K) {
++        return (k == 2048 && rows == 248320) ||
++               (props->gpu_family == 7 && k == 512 && rows == 2048);
++    }
++    if (w->type == GGML_TYPE_Q8_0) {
++        return (k == 2048 && (rows == 4096 || rows == 8192 || rows == 130560)) ||
++               (k == 512 && rows == 2048);
++    }
++    if (w->type == GGML_TYPE_Q6_K) {
++        return (k == 3840 && (rows == 2048 || rows == 262144)) ||
++               (k == 15360 && rows == 3840) ||
++               ((k == 256 || k == 2048) && rows == 8192) || (k == 4096 && rows == 2048);
++    }
++    return (k == 2048 && rows == 12288) ||
++           (k == 3840 && (rows == 2048 || rows == 4096 || rows == 8192 || rows == 15360)) ||
++           (rows == 3840 && (k == 4096 || k == 8192 || k == 15360));
++}
++
+ static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * op = ctx->node(idx);
+ 
+@@ -2726,7 +2762,46 @@ static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
+     const int16_t r2 = ne12/ne02;
+     const int16_t r3 = ne13/ne03;
+ 
+-    auto pipeline = ggml_metal_library_get_pipeline_mul_mv(lib, op);
++    const auto weights = ggml_metal_get_buffer_id(op->src[0]);
++    const auto input   = ggml_metal_get_buffer_id(op->src[1]);
++    const auto output  = ggml_metal_get_buffer_id(op);
++    if (ctx->use_fusion() && op->src[0]->type == GGML_TYPE_Q8_0 && ne00 == 8192 && ne01 == 260 &&
++        ne11 == 1 && !(weights.offs % 8) && !(input.offs % 16)) {
++        int n = 1;
++        const auto * fusion = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n);
++        const auto * device = ggml_metal_device_get_props(ctx->dev);
++        if (fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_SWIFT_HC &&
++            device->gpu_family == 7 && device->has_simdgroup_reduction && !device->has_tensor &&
++            device->max_theadgroup_memory_size >= 32 && device->device_id >= GGML_METAL_DEVICE_M1 &&
++            device->device_id <= GGML_METAL_DEVICE_M4_MAX) {
++            const auto scaled = ggml_metal_get_buffer_id(ctx->node(idx + 1));
++            const auto active = ggml_metal_get_buffer_id(ctx->node(idx + 2));
++            const char * name = "kernel_mul_mv_q8_0_f32_swift_hc";
++            auto p = ggml_metal_library_get_pipeline(lib, name);
++            if (!p.pipeline) {
++                p = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++            }
++            if (p.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(p) >= 128 &&
++                !(scaled.offs % 4) && !(active.offs % 4)) {
++                ggml_metal_encoder_set_pipeline(enc, p);
++                ggml_metal_encoder_set_buffer(enc, weights, 0);
++                ggml_metal_encoder_set_buffer(enc, input, 1);
++                ggml_metal_encoder_set_buffer(enc, scaled, 2);
++                ggml_metal_encoder_set_buffer(enc, active, 3);
++                ggml_metal_encoder_dispatch_threadgroups(enc, 130, 1, 1, 32, 4, 1);
++                ctx->count_fusions(fusion);
++                return n;
++            }
++        }
++    }
++
++    const bool specialized = ggml_metal_use_dense_mv(op, ggml_metal_device_get_props(ctx->dev),
++                                                     weights.offs, input.offs, output.offs);
++    auto pipeline = ggml_metal_library_get_pipeline_mul_mv(lib, op, specialized);
++    if (specialized && (!pipeline.pipeline || ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) < pipeline.nsg*32)) {
++        // A valid but older precompiled library can lack this entry point.
++        pipeline = ggml_metal_library_get_pipeline_mul_mv(lib, op, false);
++    }
+ 
+     const int nr0 = pipeline.nr0;
+     const int nr1 = pipeline.nr1;
+@@ -2758,9 +2833,9 @@ static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
+ 
+     ggml_metal_encoder_set_pipeline(enc, pipeline);
+     ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+-    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
+-    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
+-    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
++    ggml_metal_encoder_set_buffer  (enc, weights, 1);
++    ggml_metal_encoder_set_buffer  (enc, input,   2);
++    ggml_metal_encoder_set_buffer  (enc, output,  3);
+ 
+     ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
+ 
+@@ -2828,27 +2903,106 @@ static void ggml_metal_op_mul_mat_scale(ggml_metal_op_t ctx, const ggml_tensor *
+     ggml_metal_encoder_dispatch_threadgroups(enc, op->ne[1], op->ne[2]*op->ne[3], 1, nth, 1, 1);
+ }
+ 
+-// Keep planning and dispatch in lockstep. Only these three quantizations
++// Apply only after the activation staging checks below. Keep the
++// extra weight allocation limited to the validated projection shapes.
++struct ggml_metal_projection_plan {
++    size_t weight_bytes;
++    int direct_columns;
++};
++
++static ggml_metal_projection_plan ggml_metal_op_mul_mat_plan(const ggml_tensor * op, const ggml_metal_device_props * props) {
++    const ggml_tensor * w = op->src[0];
++    // The caller already requires a non-tensor M1 through M4 GPU. Small
++    // working sets keep the original path for the largest FFN matrices.
++    if (props->max_working_set_size < (size_t(8) << 30) ||
++        !ggml_is_contiguous(w) || w->view_offs % 16 != 0 ||
++        ggml_get_src_scale(op, 0) || ggml_get_src_scale(op, 1)) {
++        return {};
++    }
++    const int64_t k = w->ne[0], m = w->ne[1], t = op->ne[1];
++    const bool gemma_shape = (w->type == GGML_TYPE_Q4_K || w->type == GGML_TYPE_Q6_K) &&
++        ((k == 3840 && (m == 15360 || m == 8192 || m == 4096 || m == 2048)) ||
++         (m == 3840 && (k == 15360 || k == 8192 || k == 4096)));
++    // Keep the generic short path on 2,048 and 8,192 outputs, where
++    // the two-strip direct kernel can lose occupancy at 61 tokens.
++    const bool short_gemma = gemma_shape && t >= 33 && t < 256 && props->gpu_family >= 7 &&
++        (t > 64 || (m != 2048 && m != 8192)) &&
++        (w->type == GGML_TYPE_Q4_K || k == 15360 || m == 2048);
++    // Direct dequantization avoids up to 112.5 MiB of scratch when
++    // the weights serve just one or two strips of activations.
++    if (short_gemma && t <= 64) {
++        return {0, m == 15360 ? 64 : 32};
++    }
++    const bool gemma = short_gemma || (gemma_shape && t >= 256 && t <= 1024);
++    const bool q8 = w->type == GGML_TYPE_Q8_0 && t >= 512 && t <= 2048 &&
++        ((k == 2048 && (m == 4096 || m == 8192)) ||
++         (m == 2048 && ((k == 512 && t >= 768) || k == 4096 || k == 8192)));
++    const bool swift = t >= 256 && t <= 512 &&
++        ((w->type == GGML_TYPE_Q4_K && k == 2048 && m == 12288) ||
++         (w->type == GGML_TYPE_Q6_K &&
++          (((k == 256 || k == 2048) && m == 8192) || (k == 4096 && m == 2048))));
++    if (!gemma && !q8 && !swift) {
++        return {};
++    }
++    const size_t size = size_t(k*m)*sizeof(ggml_fp16_t);
++    const bool fits = props->max_working_set_size >= (size_t(20) << 30) || size <= (32u << 20);
++    return {fits ? size : 0, 0};
++}
++
++// Keep planning and dispatch in lockstep. Only these quantizations
+ // have a checked equivalent half-input simdgroup path. Tensor API hardware
+-// keeps its own path even if the API is disabled. At most 32 MiB of transient
+-// space lives in the destination allocation and has the same lifetime.
++// keeps its own path even if the API is disabled. Up to 32 MiB of activation
++// scratch and 112.5 MiB of weight scratch share the destination lifetime.
+ size_t ggml_metal_op_mul_mat_extra_src1_f16(const ggml_tensor * op, const ggml_metal_device_props * props) {
+     const auto * w = op->src[0];
+     const auto * x = op->src[1];
+     if (props->has_tensor || props->device_id < GGML_METAL_DEVICE_M1 || props->device_id > GGML_METAL_DEVICE_M4_MAX ||
+-        !w || !x || (w->type != GGML_TYPE_Q4_K && w->type != GGML_TYPE_Q5_K && w->type != GGML_TYPE_Q6_K) ||
++        !w || !x || (w->type != GGML_TYPE_Q4_K && w->type != GGML_TYPE_Q5_K &&
++                     w->type != GGML_TYPE_Q6_K && w->type != GGML_TYPE_Q8_0) ||
+         x->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 || op->view_src ||
+         !ggml_is_matrix(w) || !ggml_is_matrix(x) || !ggml_is_contiguous(x) || x->view_offs % 16 != 0 ||
+         !ggml_is_contiguous(op) || !ggml_metal_op_mul_mat_use_mm(op, props->has_simdgroup_mm) ||
+-        w->ne[1] < 1024 || x->ne[1] < 256 || x->ne[0] % 32 != 0 || x->ne[0] > (16 << 20) / x->ne[1]) {
++        w->ne[1] < 1024 || x->ne[1] < 33 || x->ne[0] % 32 != 0 || x->ne[0] > (16 << 20) / x->ne[1]) {
+         return 0;
+     }
+     const auto prec = ggml_prec_get_src(op, 1);
+     if (prec != GGML_PREC_UNDEFINED && prec != GGML_PREC_F16) {
+         return 0;
+     }
++    const auto plan = ggml_metal_op_mul_mat_plan(op, props);
++    const bool packed_x = plan.weight_bytes || plan.direct_columns;
++    if (!packed_x && (x->ne[1] < 256 || w->type == GGML_TYPE_Q8_0)) {
++        return 0;
++    }
+     const size_t size = ggml_nbytes(op);
+-    return GGML_PAD(size, 32) - size + ggml_nelements(x) * sizeof(ggml_fp16_t);
++    const size_t count = packed_x ? GGML_PAD(x->ne[1], 64)*x->ne[0] : ggml_nelements(x);
++    return GGML_PAD(size, 32) - size + count*sizeof(ggml_fp16_t) + plan.weight_bytes;
++}
++
++// A buffer type reports the requested allocation. Verify that the physical
++// backing also contains the whole tail. Larger mapped arenas can span
++// several MTLBuffers, while offs refers to just one of them.
++static constexpr bool ggml_metal_staging_range(size_t limit, size_t size, size_t offs, size_t used, size_t extra) {
++    return size <= limit && offs <= size && used <= size - offs && extra <= size - offs - used;
++}
++
++
++// Exact fit is legal. An offset, used region or tail exceeding the
++// backing (including size_t overflow) must not reach either cast.
++static_assert( ggml_metal_staging_range(128, 128, 32, 64, 32));
++static_assert(!ggml_metal_staging_range(128, 127, 32, 64, 32));
++static_assert(!ggml_metal_staging_range(128, 129, 32, 64, 32));
++static_assert(!ggml_metal_staging_range(128, 128, 129,  0,  1));
++static_assert(!ggml_metal_staging_range(128, 128, 32, 97,  1));
++static_assert(!ggml_metal_staging_range(128, 128, 32, 64, size_t(-1)));
++static_assert(!ggml_metal_staging_range(128, 128, size_t(-1), 64, 32));
++static_assert(!ggml_metal_staging_range(128, 128, 32, size_t(-1), 32));
++
++static bool ggml_metal_staging_fits(const ggml_tensor * op, const ggml_metal_device_props * props,
++                                    size_t offs, size_t used, size_t extra) {
++    return op->buffer && !op->view_src &&
++        ggml_metal_staging_range(props->max_buffer_size, ggml_backend_buffer_get_size(op->buffer), offs, used, extra) &&
++        ggml_backend_buffer_get_alloc_size(op->buffer, op) >= used + extra;
+ }
+ 
+ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
+@@ -2999,18 +3153,86 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_buffer_id input = ggml_metal_get_buffer_id(op->src[1]);
+         const auto output = ggml_metal_get_buffer_id(op);
+         const size_t extra = ggml_metal_op_mul_mat_extra_src1_f16(op, props_dev);
+-        const bool staged = extra && input.offs % 16 == 0 && output.offs % 32 == 0 &&
+-            ggml_backend_buffer_get_alloc_size(op->buffer, op) >= ggml_nbytes(op) + extra;
++        const bool can_stage = extra && input.offs % 16 == 0 && output.offs % 32 == 0 &&
++            ggml_metal_staging_fits(op, props_dev, output.offs, ggml_nbytes(op), extra);
++        const auto plan = can_stage ? ggml_metal_op_mul_mat_plan(op, props_dev) : ggml_metal_projection_plan{};
++        const bool direct = plan.direct_columns != 0;
++        if ((direct || plan.weight_bytes) && ne01 > 0 && ne01 % 64 == 0) {
++            const auto weights = ggml_metal_get_buffer_id(op->src[0]);
++            auto get = [lib](const char * name) {
++                auto p = ggml_metal_library_get_pipeline(lib, name);
++                return p.pipeline ? p : ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++            };
++            const auto pack_w = direct ? ggml_metal_pipeline_with_params{} : get(op->src[0]->type == GGML_TYPE_Q8_0 ? "kernel_mul_mm_pack_q8_0" :
++                op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_pack_q4_K" : "kernel_mul_mm_pack_q6_K");
++            const auto pack_x = get("kernel_mul_mm_pack_f32_rows");
++            const auto mm = get(!direct ? "kernel_mul_mm_packed_f16_rows" :
++                plan.direct_columns == 64 ? "kernel_mul_mm_short_q4_K" :
++                op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_short_down_q4_K" : "kernel_mul_mm_short_down_q6_K");
++            const int nsg = ne11 < 256 ? 1 : 4;
++            if (weights.offs % 16 == 0 && pack_x.pipeline && mm.pipeline &&
++                (direct || (pack_w.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(pack_w) >= 128)) &&
++                ggml_metal_pipeline_max_theads_per_threadgroup(pack_x) >= 128 &&
++                ggml_metal_pipeline_max_theads_per_threadgroup(mm) >= 32*nsg) {
++                // Use only the allocator-owned tail past all output rows.
++                // W and X packing can overlap, MM must see both writes.
++                auto packed_x = output;
++                packed_x.offs += GGML_PAD(ggml_nbytes(op), 32);
++                auto matrix = weights;
++                const int tokens = GGML_PAD(ne11, 64);
++                uint32_t shape[] = { uint32_t(ne00), uint32_t(ne11) };
++                if (!direct) {
++                    matrix = packed_x;
++                    matrix.offs += size_t(tokens)*ne00*sizeof(ggml_fp16_t);
++                    ggml_metal_encoder_set_pipeline(enc, pack_w);
++                    ggml_metal_encoder_set_bytes(enc, shape, sizeof(shape), 0);
++                    ggml_metal_encoder_set_buffer(enc, weights, 1);
++                    ggml_metal_encoder_set_buffer(enc, matrix, 2);
++                    ggml_metal_encoder_dispatch_threadgroups(enc, (ne01*ne00)/2048, 1, 1, 128, 1, 1);
++                }
++
++                ggml_metal_encoder_set_pipeline(enc, pack_x);
++                ggml_metal_encoder_set_bytes(enc, shape, sizeof(shape), 0);
++                ggml_metal_encoder_set_buffer(enc, input, 1);
++                ggml_metal_encoder_set_buffer(enc, packed_x, 2);
++                ggml_metal_encoder_dispatch_threadgroups(enc, (tokens*ne00)/2048, 1, 1, 128, 1, 1);
++                ggml_metal_op_concurrency_reset(ctx);
++
++                ggml_metal_kargs_mul_mm args = {};
++                args.ne00 = ne00;
++                args.ne0 = ne0;
++                args.ne1 = ne11;
++                ggml_metal_encoder_set_pipeline(enc, mm);
++                ggml_metal_encoder_set_bytes(enc, &args, sizeof(args), 0);
++                ggml_metal_encoder_set_buffer(enc, matrix, 1);
++                ggml_metal_encoder_set_buffer(enc, packed_x, 2);
++                ggml_metal_encoder_set_buffer(enc, output, 3);
++                const int rows = direct ? 16 : nsg == 1 ? 32 : 64;
++                const int cols = direct ? plan.direct_columns : rows;
++                ggml_metal_encoder_dispatch_threadgroups(enc, (ne11 + cols - 1)/cols, ne01/rows, 1, 32, nsg, 1);
++                return 1;
++            }
++        }
++        // Only bind a converted input if both passes can run.
++        bool staged = can_stage && ne11 >= 256 && op->src[0]->type != GGML_TYPE_Q8_0;
++        ggml_metal_pipeline_with_params cast = {};
+         if (staged) {
+-            // The concurrent encoder tracks the full allocation, including
+-            // scratch. Do not cache a pointer across operations or graphs.
+-            auto scratch = output;
+-            scratch.offs += GGML_PAD(ggml_nbytes(op), 32);
+             const char * name = "kernel_mul_mm_cast_f32_f16";
+-            auto cast = ggml_metal_library_get_pipeline(lib, name);
++            cast = ggml_metal_library_get_pipeline(lib, name);
+             if (!cast.pipeline) {
+                 cast = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+             }
++            staged = cast.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(cast) >= 256;
++        }
++        auto pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op, staged);
++        if (staged && (!pipeline.pipeline || pipeline.smem > props_dev->max_theadgroup_memory_size ||
++            ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) < 32*pipeline.nsg)) {
++            staged = false;
++            pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op, false);
++        }
++        if (staged) {
++            auto scratch = output;
++            scratch.offs += GGML_PAD(ggml_nbytes(op), 32);
+             uint32_t n16 = ggml_nelements(op->src[1]) / 16;
+             ggml_metal_encoder_set_pipeline(enc, cast);
+             ggml_metal_encoder_set_bytes(enc, &n16, sizeof(n16), 0);
+@@ -3020,7 +3242,6 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
+             ggml_metal_op_concurrency_reset(ctx);
+             input = scratch;
+         }
+-        auto pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op, staged);
+ 
+         ggml_metal_kargs_mul_mm args = {
+             /*.ne00 =*/ ne00,
+@@ -3108,6 +3329,91 @@ size_t ggml_metal_op_mul_mat_id_extra_ids(const ggml_tensor * op) {
+     return ggml_type_size(GGML_TYPE_I32)*(ne20*ne21 + ne02);
+ }
+ 
++// MiniCPM5 routes 16 of 160 experts, Swift-Qwen4 routes 8 of 256.
++// Only the exact projected dimensions and strides admit direct scatter.
++// The Swift projection is used for prefill only.
++static bool ggml_metal_has_routed_layout(const ggml_tensor * op, const ggml_metal_device_props * props,
++                                         size_t w_offs, size_t x_offs, size_t ids_offs, size_t out_offs, int max_tokens, bool swift) {
++    const auto * w   = op->src[0];
++    const auto * x   = op->src[1];
++    const auto * ids = op->src[2];
++    const int top = swift ? 8 : 16;
++    const bool supported = swift ?
++        (w->type == GGML_TYPE_IQ3_XXS || (w->type == GGML_TYPE_IQ3_S && w->ne[0] == 512) ||
++         (w->type == GGML_TYPE_IQ2_S && w->ne[0] == 2048)) :
++        (w->type == GGML_TYPE_Q4_K || w->type == GGML_TYPE_Q6_K || w->type == GGML_TYPE_Q8_0 ||
++         (w->type == GGML_TYPE_Q5_K && w->ne[0] == 512));
++    if (!props->has_simdgroup_reduction || props->has_tensor ||
++        props->device_id < GGML_METAL_DEVICE_M1 || props->device_id > GGML_METAL_DEVICE_M4_MAX ||
++        !supported || x->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 ||
++        ids->type != GGML_TYPE_I32 || w->ne[2] != (swift ? 256 : 160) || ids->ne[0] != top ||
++        ids->ne[1] < 1 || ids->ne[1] > max_tokens || x->ne[2] != ids->ne[1] ||
++        !ggml_is_contiguous(w) || !ggml_is_contiguous(x) || !ggml_is_contiguous(op) ||
++        w_offs % 8 || x_offs % 16 || ids_offs % 4 || out_offs % 4 ||
++        ids->nb[0] != sizeof(int32_t) || ids->nb[1] < size_t(top)*sizeof(int32_t) || ids->nb[1] % sizeof(int32_t)) {
++        return false;
++    }
++
++    // argsort_top_k may use a strided view of the full expert ranking.
++    return (w->ne[0] == 512 && w->ne[1] == 2048 && x->ne[1] == top) ||
++           (w->ne[0] == 2048 && w->ne[1] == 512 && x->ne[1] == 1);
++}
++
++// Round once into the destination's transient Metal allocation. The retained
++// route map and histogram precede it. The largest down projection needs
++// 2048 tokens * 16 routes * 512 inputs * 2 bytes = 32 MiB.
++size_t ggml_metal_op_mul_mat_id_extra_src1_f16(const ggml_tensor * op, const ggml_metal_device_props * props) {
++    const auto * w   = op->src[0];
++    const auto * x   = op->src[1];
++    const auto * ids = op->src[2];
++    if (!w || !x || !ids) {
++        return 0;
++    }
++    const bool swift = w->ne[2] == 256;
++    if ((!swift && w->type != GGML_TYPE_Q4_K) || ids->ne[1] < (swift ? 128 : 512) ||
++        !props->has_simdgroup_mm || props->max_theadgroup_memory_size < 8192 || op->view_src ||
++        !ggml_metal_has_routed_layout(op, props, 0, 0, 0, 0, swift ? 512 : 2048, swift) ||
++        w->ne[3] != 1 || x->ne[3] != 1 || x->ne[0] != w->ne[0] || ids->ne[2] != 1 || ids->ne[3] != 1 ||
++        op->ne[0] != w->ne[1] || op->ne[1] != ids->ne[0] || op->ne[2] != ids->ne[1] || op->ne[3] != 1) {
++        return 0;
++    }
++    const auto prec = ggml_prec_get_src(op, 1);
++    if (prec != GGML_PREC_UNDEFINED && prec != GGML_PREC_F16) {
++        return 0;
++    }
++    const size_t used = ggml_nbytes(op) + ggml_metal_op_mul_mat_id_extra_tpe(op) + ggml_metal_op_mul_mat_id_extra_ids(op);
++    return GGML_PAD(used, 16) - used + ggml_nelements(x) * sizeof(ggml_fp16_t);
++}
++
++// Only the MiniCPM5 and Swift-Qwen4 expert layouts measured with the
++// simdgroup Metal path. The existing buffers cover the compact list.
++static ggml_metal_pipeline_with_params ggml_metal_map_experts(
++        ggml_metal_library_t lib, const ggml_tensor * op, const ggml_metal_device_props * props, size_t ids_offs) {
++    const auto * w   = op->src[0];
++    const auto * ids = op->src[2];
++    const int experts = (int) w->ne[2];
++    const int top = (int) ids->ne[0];
++    const bool mini  = experts == 160 && top == 16 && (w->type == GGML_TYPE_Q4_K || w->type == GGML_TYPE_Q6_K);
++    const bool swift = experts == 256 && top == 8 &&
++        (w->type == GGML_TYPE_IQ2_S || w->type == GGML_TYPE_IQ3_XXS || w->type == GGML_TYPE_IQ3_S);
++    if ((!mini && !swift) || ids->ne[1] < 128 || ids->ne[1] > (mini ? 2048 : 512) || props->has_tensor ||
++        ids->type != GGML_TYPE_I32 || ids_offs % sizeof(int32_t) || ids->nb[0] != sizeof(int32_t) ||
++        ids->nb[1] < size_t(top)*sizeof(int32_t) || ids->nb[1] % sizeof(int32_t) ||
++        props->device_id < GGML_METAL_DEVICE_M1 || props->device_id > GGML_METAL_DEVICE_M4_MAX) {
++        return ggml_metal_library_get_pipeline_mul_mm_id_map0(lib, experts, top);
++    }
++    const char * name = "kernel_mul_mm_id_histogram";
++    auto pipeline = ggml_metal_library_get_pipeline(lib, name);
++    if (!pipeline.pipeline) {
++        pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++    }
++    if (!pipeline.pipeline || ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) < experts) {
++        return ggml_metal_library_get_pipeline_mul_mm_id_map0(lib, experts, top);
++    }
++    pipeline.smem = experts*sizeof(uint32_t);
++    return pipeline;
++}
++
+ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * op = ctx->node(idx);
+ 
+@@ -3142,6 +3448,8 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
+     const uint32_t r2 = 1;
+     const uint32_t r3 = 1;
+ 
++    const bool mini_layout = ggml_metal_has_routed_layout(op, props_dev, bid_src0.offs, bid_src1.offs,
++                                                            bid_src2.offs, bid_dst.offs, 64, false);
+     if (ggml_metal_op_mul_mat_id_use_mm(op, props_dev->has_simdgroup_mm)) {
+         // some Metal matrix data types require aligned pointers
+         // ref: https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf (Table 2.5)
+@@ -3159,6 +3467,54 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_buffer_id bid_ids = bid_tpe;
+         bid_ids.offs += ggml_metal_op_mul_mat_id_extra_tpe(op);
+ 
++        // Switch the histogram, input and projection together. Falling back
++        // must never feed 64-entry descriptors to a 32-entry kernel.
++        ggml_metal_pipeline_with_params staged = {};
++        auto map = ggml_metal_map_experts(lib, op, props_dev, bid_src2.offs);
++        const size_t extra = ggml_metal_op_mul_mat_id_extra_src1_f16(op, props_dev);
++        const size_t used = ggml_nbytes(op) + ggml_metal_op_mul_mat_id_extra_tpe(op) + ggml_metal_op_mul_mat_id_extra_ids(op);
++        if (extra && bid_src0.offs % 8 == 0 && bid_src1.offs % 16 == 0 &&
++            bid_src2.offs % 4 == 0 && bid_dst.offs % 16 == 0 &&
++            ggml_metal_staging_fits(op, props_dev, bid_dst.offs, used, extra)) {
++            auto get = [lib](const char * name) {
++                auto p = ggml_metal_library_get_pipeline(lib, name);
++                return p.pipeline ? p : ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++            };
++            const auto cast = get("kernel_mul_mm_cast_f32_f16");
++            const bool mini = ne02 == 160;
++            const auto route = get(mini ? "kernel_mul_mm_id_histogram_minicpm" : "kernel_mul_mm_id_histogram");
++            const char * projection;
++            if (mini) {
++                projection = ne00 == 512 ? "kernel_mul_mm_id_q4_K_minicpm_down" : "kernel_mul_mm_id_q4_K_minicpm_up";
++            } else if (op->src[0]->type == GGML_TYPE_IQ3_XXS) {
++                projection = ne00 == 512 ? "kernel_mul_mm_id_iq3_xxs_swift_down" : "kernel_mul_mm_id_iq3_xxs_swift_up";
++            } else {
++                projection = ne00 == 512 ? "kernel_mul_mm_id_iq3_s_swift_down" : "kernel_mul_mm_id_iq2_s_swift_up";
++            }
++            const auto mm = get(projection);
++            if (cast.pipeline && route.pipeline && mm.pipeline &&
++                ggml_metal_pipeline_max_theads_per_threadgroup(cast) >= 256 &&
++                ggml_metal_pipeline_max_theads_per_threadgroup(route) >= ne02 &&
++                ggml_metal_pipeline_max_theads_per_threadgroup(mm) >= 128) {
++                auto scratch = bid_dst;
++                scratch.offs += GGML_PAD(used, 16);
++                uint32_t n16 = ggml_nelements(op->src[1]) / 16;
++                ggml_metal_encoder_set_pipeline(enc, cast);
++                ggml_metal_encoder_set_bytes(enc, &n16, sizeof(n16), 0);
++                ggml_metal_encoder_set_buffer(enc, bid_src1, 1);
++                ggml_metal_encoder_set_buffer(enc, scratch, 2);
++                ggml_metal_encoder_dispatch_threadgroups(enc, (n16 + 255)/256, 1, 1, 256, 1, 1);
++                // The cast, map and zero pass have disjoint destinations.
++                // The barrier immediately before MM covers all three.
++                bid_src1 = scratch;
++                map = route;
++                map.smem = ne02 * sizeof(uint32_t);
++                staged = mm;
++                staged.smem = mini ? 8192 : 6144;
++                staged.nr1 = 1;
++            }
++        }
++
+         {
+             ggml_metal_kargs_mul_mm_id_map0 args = {
+                 ne10,
+@@ -3170,7 +3526,7 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
+                 nb21,
+             };
+ 
+-            auto pipeline = ggml_metal_library_get_pipeline_mul_mm_id_map0(lib, ne02, ne20);
++            auto pipeline = map;
+ 
+             const size_t smem = pipeline.smem;
+ 
+@@ -3212,7 +3568,13 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_op_concurrency_reset(ctx);
+ 
+         {
+-            auto pipeline = ggml_metal_library_get_pipeline_mul_mm_id(lib, op);
++            const auto precision = ggml_prec_get_src(op, 1);
++            const bool short_tiles = mini_layout && op->src[0]->type == GGML_TYPE_Q4_K && ne21 >= 32 &&
++                                     precision != GGML_PREC_F32 && precision != GGML_PREC_BF16;
++            auto pipeline = staged.pipeline ? staged : ggml_metal_library_get_pipeline_mul_mm_id(lib, op, short_tiles);
++            if (short_tiles && (!pipeline.pipeline || ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) < 128)) {
++                pipeline = ggml_metal_library_get_pipeline_mul_mm_id(lib, op, false);
++            }
+ 
+             ggml_metal_kargs_mul_mm_id args = {
+                 /*.ne00  =*/ ne00,
+@@ -3246,7 +3608,8 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
+ 
+             ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
+ 
+-            const int max_tiles = (int) ggml_metal_op_mul_mat_id_max_tiles(op);
++            const int max_tiles = staged.pipeline && ne02 == 160 ? (ne20*ne21 + 63)/64 + ne02 - 1
++                                                : (int) ggml_metal_op_mul_mat_id_max_tiles(op);
+ 
+             if (pipeline.nr1 == 1) {
+                 // tile-major (FC_MUL_MM + 9): row blocks fastest
+@@ -3256,7 +3619,11 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
+             }
+         }
+     } else {
+-        auto pipeline = ggml_metal_library_get_pipeline_mul_mv_id(lib, op);
++        const bool minicpm = mini_layout && ne21 < 32;
++        auto pipeline = ggml_metal_library_get_pipeline_mul_mv_id(lib, op, minicpm);
++        if (minicpm && (!pipeline.pipeline || ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) < pipeline.nsg*32)) {
++            pipeline = ggml_metal_library_get_pipeline_mul_mv_id(lib, op, false);
++        }
+ 
+         const int nr0 = pipeline.nr0;
+         const int nr1 = pipeline.nr1;
+@@ -3736,6 +4103,188 @@ size_t ggml_metal_op_flash_attn_ext_extra_rows(const ggml_tensor * op) {
+     return k_size + v_size;
+ }
+ 
++// Only select grouped attention on the profiled single-stream layouts.
++// Both kernels consume the same row strides and shared prefix mask.
++template <typename Args>
++static const char * ggml_metal_attention_kernel(
++        const ggml_tensor * op, const ggml_metal_device_props * dev,
++        const Args & a, bool staged, bool decode,
++        ggml_metal_buffer_id qid, ggml_metal_buffer_id kid, ggml_metal_buffer_id vid,
++        ggml_metal_buffer_id mid, ggml_metal_buffer_id oid) {
++    const ggml_tensor * q = op->src[0];
++    const ggml_tensor * k = op->src[1];
++    const ggml_tensor * v = op->src[2];
++    const ggml_tensor * m = op->src[3];
++
++    if (!dev->has_simdgroup_mm || !dev->has_simdgroup_reduction || dev->has_tensor ||
++        dev->device_id < GGML_METAL_DEVICE_M1 || dev->device_id > GGML_METAL_DEVICE_M4_MAX ||
++        !m || op->src[4] || op->src[5] || a.logit_softcap != 0.0f || a.max_bias != 0.0f ||
++        (decode ? a.ne01 != 1 : a.ne01 < 32 || a.ne01 > (q->ne[0] == 128 ? 2048 : 512)) || a.ne03 != 1 ||
++        a.ne11 < 64 || a.ne11 > 262144 || a.ne11 % 64 != 0 || a.ne_12_3 != 1 ||
++        v->ne[1] != a.ne11 || v->ne[2] != a.ne_12_2 || v->ne[3] != 1 ||
++        m->type != GGML_TYPE_F16 || m->ne[0] != a.ne11 || m->nb[0] != 2 ||
++        a.ne31 < a.ne01 || a.ne32 != 1 || a.ne33 != 1 || a.nb31 < 2*(uint64_t) a.ne11 || a.nb31 % 4 ||
++        qid.offs % 16 || kid.offs % 16 || vid.offs % 16 || mid.offs % 4 || oid.offs % 8) {
++        return nullptr;
++    }
++
++    const uint64_t d = q->ne[0];
++    const bool mini = d == 128;
++    const int heads = mini ? 32 : 16;
++    const int kv_heads = mini ? 2 : d == 256 ? 8 : 1;
++    const float scale = mini ? 1.0f/sqrtf(128.0f) : 1.0f;
++    if ((d != 512 && d != 256 && !mini) || a.scale != scale ||
++        q->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 ||
++        k->ne[0] != q->ne[0] || v->ne[0] != q->ne[0] || op->ne[0] != q->ne[0] ||
++        a.ne02 != heads || a.ne_12_2 != kv_heads || a.ne1 != heads || a.ne2 != a.ne01 || a.ne3 != 1 ||
++        q->nb[0] != 4 || a.nb01 != 4*d*heads || a.nb02 != 4*d ||
++        op->nb[0] != 4 || op->nb[1] != 4*d || op->nb[2] != 4*d*heads) {
++        return nullptr;
++    }
++
++    // MiniCPM's app cache interleaves two Q8_0 heads, each four 34-byte blocks.
++    // Decode consumes the quantized rows directly. Require the NE=4 grouping
++    // selected at the call site to preserve the generic dot-product order.
++    if (decode && !staged && mini && k->type == GGML_TYPE_Q8_0) {
++        if (dev->gpu_family != 7 || a.ne11 < 1024 || oid.offs % 16 || v->type != GGML_TYPE_Q8_0 ||
++            k->nb[0] != 34 || v->nb[0] != 34 || a.nb11 != 272 || a.nb21 != 272 ||
++            a.nb12 != 136 || a.nb22 != 136) {
++            return nullptr;
++        }
++        return "kernel_flash_attn_ext_vec_q8_0_minicpm_h2";
++    }
++
++    // Native F16 interleaves heads per token. The existing Q8_0 prepass
++    // writes contiguous F16 rows per head for MiniCPM. No new KV scratch.
++    const ggml_type type = staged ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
++    const uint64_t token_stride = 2*d*(staged ? 1 : kv_heads);
++    const uint64_t head_stride = 2*d*(staged ? a.ne11 : 1);
++    if ((staged && !mini) || k->type != type || v->type != type ||
++        (!staged && (k->nb[0] != 2 || v->nb[0] != 2)) ||
++        a.nb11 != token_stride || a.nb21 != token_stride ||
++        (kv_heads > 1 && (a.nb12 != head_stride || a.nb22 != head_stride))) {
++        return nullptr;
++    }
++
++    // F16 decode shares K/V across two heads on M1 for longer histories.
++    if (decode) {
++        if (dev->gpu_family != 7 || staged || a.ne11 < 512 || oid.offs % 16) {
++            return nullptr;
++        }
++        if (mini) {
++            return "kernel_flash_attn_ext_vec_f16_minicpm_h2";
++        }
++        return d == 512 ? "kernel_flash_attn_ext_vec_f16_gemma_global_h2" : "kernel_flash_attn_ext_vec_f16_gemma_local_h2";
++    }
++
++    // Eight queries per head. Static storage holds Q, 64 scores and a
++    // rescale factor per row. All variants use exactly 8 SIMD groups.
++    const size_t rows = 8*(heads/8);
++    if (dev->max_theadgroup_memory_size < rows*(2*d + 64*4 + 4)) {
++        return nullptr;
++    }
++    if (mini) {
++        return staged ? "kernel_flash_attn_ext_f16_minicpm_packed_h4" : "kernel_flash_attn_ext_f16_minicpm_h4";
++    }
++    return d == 512 ? "kernel_flash_attn_ext_f16_gemma_global_h2" : "kernel_flash_attn_ext_f16_gemma_local_h2";
++}
++
++static ggml_metal_pipeline_with_params ggml_metal_try_attention(
++        ggml_metal_library_t lib, const char * base, int threads, int nsg = 0) {
++    if (!base) {
++        return {};
++    }
++    char key[128];
++    const char * name = base;
++    if (nsg) {
++        snprintf(key, sizeof(key), "%s_nsg=%d", base, nsg);
++        name = key;
++    }
++    auto pipeline = ggml_metal_library_get_pipeline(lib, name);
++    if (!pipeline.pipeline) {
++        ggml_metal_cv_t cv = nullptr;
++        if (nsg) {
++            cv = ggml_metal_cv_init();
++            ggml_metal_cv_set_int32(cv, nsg, FC_FLASH_ATTN_EXT_VEC + 22);
++        }
++        pipeline = ggml_metal_library_compile_pipeline(lib, base, name, cv);
++        if (cv) {
++            ggml_metal_cv_free(cv);
++        }
++    }
++    if (!pipeline.pipeline || ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) < threads) {
++        return {};
++    }
++    return pipeline;
++}
++
++// Both prefill passes may reuse the vector partials. The entire pair of
++// K/V arrays must fit in this op's allocation and physical buffer.
++static bool ggml_metal_attention_scratch_fits(
++        const ggml_tensor * op, const ggml_metal_device_props * dev,
++        ggml_metal_buffer_id dst, ggml_metal_buffer_id tmp, size_t bytes) {
++    if (!op->buffer || op->view_src || tmp.offs < dst.offs || tmp.offs % 16) {
++        return false;
++    }
++    const size_t size = ggml_backend_buffer_get_size(op->buffer);
++    return size <= dev->max_buffer_size && size >= tmp.offs && size - tmp.offs >= 2*bytes &&
++        ggml_metal_op_flash_attn_ext_extra_tmp(op) >= 2*bytes &&
++        ggml_backend_buffer_get_alloc_size(op->buffer, op) >= tmp.offs - dst.offs + 2*bytes;
++}
++
++// Swift-Qwen4 QSA consumes the existing sorted finite mask indices.
++// This path preserves the vector kernel's four-SIMD-group reduction.
++static bool ggml_metal_qsa_prefill_layout(
++        const ggml_tensor * op, const ggml_metal_device_props * dev,
++        const ggml_metal_kargs_flash_attn_ext_vec & a,
++        ggml_metal_buffer_id qid, ggml_metal_buffer_id kid, ggml_metal_buffer_id vid,
++        ggml_metal_buffer_id mid, ggml_metal_buffer_id iid, ggml_metal_buffer_id oid) {
++    const auto * q = op->src[0];
++    const auto * k = op->src[1];
++    const auto * v = op->src[2];
++    const auto * m = op->src[3];
++    if (dev->gpu_family != 7 || !dev->has_simdgroup_reduction || dev->has_tensor ||
++        dev->max_theadgroup_memory_size < 3*4*258*sizeof(float) ||
++        dev->device_id < GGML_METAL_DEVICE_M1 || dev->device_id > GGML_METAL_DEVICE_M4_MAX ||
++        !m || op->src[4] || op->src[5] || a.logit_softcap != 0.0f || a.max_bias != 0.0f ||
++        a.scale != 1.0f/16.0f || a.ne01 < 128 || a.ne01 > 512 || a.ne02 != 16 || a.ne03 != 1 ||
++        q->type != GGML_TYPE_F32 || q->ne[0] != 256 || q->nb[0] != 4 || a.nb01 != 16384 || a.nb02 != 1024 ||
++        op->type != GGML_TYPE_F32 || op->ne[0] != 256 || a.ne1 != 16 || a.ne2 != a.ne01 || a.ne3 != 1 ||
++        op->nb[0] != 4 || op->nb[1] != 1024 || op->nb[2] != 16384 ||
++        a.n_kv_max_padded < 160 || a.n_kv_max_padded > 2080 || a.n_kv_max_padded % 32 ||
++        a.ne11 != a.n_kv_max_padded || a.ne_12_2 != 2 || a.ne_12_3 != 1 ||
++        k->ne[0] != 256 || k->ne[1] < 512 || k->ne[1] > 65536 || k->ne[1] % 64 ||
++        v->ne[0] != 256 || v->ne[1] != k->ne[1] || v->ne[2] != 2 || v->ne[3] != 1 ||
++        m->type != GGML_TYPE_F16 || m->ne[0] != k->ne[1] || m->nb[0] != 2 ||
++        a.ne31 != a.ne01 || a.ne32 != 1 || a.ne33 != 1 || a.nb31 != 2*uint64_t(k->ne[1]) ||
++        qid.offs % 16 || kid.offs % 8 || vid.offs % 8 || mid.offs % 2 || iid.offs % 4 || oid.offs % 16) {
++        return false;
++    }
++    const bool q8 = k->type == GGML_TYPE_Q8_0;
++    const uint64_t block = q8 ? 34 : 2;
++    const uint64_t head = q8 ? 272 : 512;
++    return (q8 || k->type == GGML_TYPE_F16) && v->type == k->type &&
++        k->nb[0] == block && v->nb[0] == block &&
++        a.nb11 == 2*head && a.nb21 == 2*head && a.nb12 == head && a.nb22 == head;
++}
++
++// Called only on an eligible grouped prefill. The vector kernel's partial
++// sums occupy bid_tmp only during decode. Reuse that allocation for K and V
++// from this one op, after the classifier bytes and before any KV staging.
++static size_t ggml_metal_attention_lane_bytes(
++        const ggml_tensor * op, const ggml_metal_device_props * dev, const ggml_metal_kargs_flash_attn_ext & a,
++        ggml_metal_buffer_id dst, ggml_metal_buffer_id tmp) {
++    const int64_t d = op->src[0]->ne[0];
++    const bool mini = d == 128;
++    if (dev->gpu_family != 7 || (d != 512 && d != 256 && !mini) ||
++        a.ne01 < 256 || a.ne01 > (mini ? 2048 : 512) ||
++        a.ne11 < 512 || a.ne11 > (mini ? 16384 : d == 512 ? 8192 : 2048)) {
++        return 0;
++    }
++    const size_t bytes = sizeof(ggml_fp16_t)*d*a.ne11*a.ne_12_2;
++    return ggml_metal_attention_scratch_fits(op, dev, dst, tmp, bytes) ? bytes : 0;
++}
++
+ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * op = ctx->node(idx);
+ 
+@@ -4252,7 +4801,48 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+             /*.logit_softcap =*/ logit_softcap,
+         };
+ 
+-        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, nsg, use_kv_f16, ns10, ns20);
++        const char * kernel = !has_kvpad && nqptg == 8 && ncpsg == 64
++            ? ggml_metal_attention_kernel(op, props_dev, args, use_kv_f16, false, bid_src0, bid_k, bid_v, bid_src3, bid_dst)
++            : nullptr;
++        ggml_metal_pipeline_with_params pipeline = {};
++        int heads_per_group = ne00 == 128 ? 4 : 2;
++        const size_t lane_bytes = kernel ? ggml_metal_attention_lane_bytes(op, props_dev, args, bid_dst, bid_tmp) : 0;
++        if (lane_bytes) {
++            // Acquire both passes before modifying any buffer bindings.
++            const char * pack = ne00 == 128 ?
++                (use_kv_f16 ? "kernel_flash_attn_ext_f16_minicpm_pack_q8" : "kernel_flash_attn_ext_f16_minicpm_pack_f16") :
++                ne00 == 512 ? "kernel_flash_attn_ext_f16_gemma_pack_d512" : "kernel_flash_attn_ext_f16_gemma_pack_d256";
++            const char * main = ne00 == 128 ? "kernel_flash_attn_ext_f16_minicpm_lanes_h2" :
++                ne00 == 512 ? "kernel_flash_attn_ext_f16_gemma_lanes_d512" : "kernel_flash_attn_ext_f16_gemma_lanes_d256";
++            auto prep = ggml_metal_try_attention(lib, pack, 256);
++            if (prep.pipeline) {
++                pipeline = ggml_metal_try_attention(lib, main, 256);
++            }
++            if (pipeline.pipeline) {
++                auto pk = bid_tmp;
++                auto pv = bid_tmp;
++                pv.offs += lane_bytes;
++                ggml_metal_encoder_set_pipeline(enc, prep);
++                ggml_metal_encoder_set_buffer(enc, bid_k, 0);
++                ggml_metal_encoder_set_buffer(enc, bid_v, 1);
++                ggml_metal_encoder_set_buffer(enc, pk,    2);
++                ggml_metal_encoder_set_buffer(enc, pv,    3);
++                ggml_metal_encoder_dispatch_threadgroups(enc, ne00/64, ne11/8, ne12, 32, 8, 1);
++                ggml_metal_op_concurrency_reset(ctx);
++                bid_k = pk;
++                bid_v = pv;
++                heads_per_group = 2;
++            }
++        }
++        if (!pipeline.pipeline) {
++            pipeline = ggml_metal_try_attention(lib, kernel, 256);
++        }
++        const bool grouped = pipeline.pipeline != nullptr;
++        if (grouped) {
++            nsg = 8;
++        } else {
++            pipeline = ggml_metal_library_get_pipeline_flash_attn_ext(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, nsg, use_kv_f16, ns10, ns20);
++        }
+ 
+         ggml_metal_encoder_set_pipeline(enc, pipeline);
+         ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+@@ -4265,11 +4855,12 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer  (enc, bid_blk,  7);
+         ggml_metal_encoder_set_buffer  (enc, bid_dst,  8);
+ 
+-        GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
+-
+-        ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
++        if (!grouped) { // the specialized kernel uses static threadgroup storage
++            GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
++            ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
++        }
+ 
+-        ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, ne02, ne03, 32, nsg, 1);
++        ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, grouped ? ne02/heads_per_group : ne02, ne03, 32, nsg, 1);
+     } else {
+         // half4x4 kernel
+         // sparse: the index lists are per query row, so a threadgroup can share KV with Q == 1 only
+@@ -4284,7 +4875,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         int nqptg = cfg.Q; // queries per threadgroup
+ 
+         const int ncpsg = OP_FLASH_ATTN_EXT_VEC_NCPSG; // cache values per simdgroup !! sync with kernel template arguments !!
+-        const int nhptg = 1;                           // heads per threadgroup
++        int nhptg = 1;                                 // heads per threadgroup
+ 
+         GGML_ASSERT(nqptg <= 32);
+         GGML_ASSERT(nqptg == 1 || nqptg == 2 || nqptg == 4);  // only instantiated Q values
+@@ -4462,7 +5053,68 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+             /*.n_kv_max_padded =*/ n_kv_max_padded,
+         };
+ 
+-        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_vec(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, use_sparse, has_rows, nqptg, cfg.NE, nsg, nwg, use_kv_f16, ns10, ns20);
++        ggml_metal_pipeline_with_params pipeline = {}, reduction = {};
++        size_t smem = fa_vec_smem(nsg, nqptg);
++        if (!has_kvpad && !use_sparse && !has_rows && !use_kv_f16 &&
++            nqptg == 1 && cfg.NE == (op->src[1]->type == GGML_TYPE_Q8_0 ? 4 : 1) && ncpsg == 32 && nwg == 32 &&
++            (nsg == 1 || nsg == 2 || nsg == 4) && bid_tmp.offs % 16 == 0) {
++            const char * kernel = ggml_metal_attention_kernel(op, props_dev, args, false, true, bid_src0, bid_k, bid_v, bid_src3, bid_dst);
++            const size_t grouped_smem = nsg == 1 ? 16 : 2*nsg*(ne00 + 2)*sizeof(float);
++            if (kernel && grouped_smem <= props_dev->max_theadgroup_memory_size) {
++                // Both passes must be available. Their partials have a different layout.
++                const char * reduce = ne00 == 512 ? "kernel_flash_attn_ext_vec_f16_reduce_d512" :
++                                      ne00 == 256 ? "kernel_flash_attn_ext_vec_f16_reduce_d256" :
++                                                    "kernel_flash_attn_ext_vec_f16_reduce_d128";
++                reduction = ggml_metal_try_attention(lib, reduce, 128);
++                if (reduction.pipeline) {
++                    pipeline = ggml_metal_try_attention(lib, kernel, 32*nsg, nsg);
++                }
++                if (pipeline.pipeline) {
++                    smem = grouped_smem;
++                }
++            }
++        }
++        if (use_sparse && !has_rows && !use_kv_f16 && nqptg == 1 && cfg.NE == 1 &&
++            ncpsg == 32 && nsg == 4 && nwg == 1 &&
++            ggml_metal_qsa_prefill_layout(op, props_dev, args, bid_src0, bid_k, bid_v, bid_src3, bid_idx, bid_dst)) {
++            const bool q8 = op->src[1]->type == GGML_TYPE_Q8_0;
++            const char * f16 = "kernel_flash_attn_ext_vec_f16_swift_h4";
++            // Size staging by the physical cache, never by the padded
++            // selection length in args.ne11. Keep sparse indices intact.
++            const size_t bytes = size_t(ne11)*ne12*ne00*sizeof(ggml_fp16_t);
++            if (q8 && ne11 <= 8192 && bid_idx.offs >= bid_tmp.offs && bid_idx.offs - bid_tmp.offs >= 2*bytes &&
++                ggml_metal_attention_scratch_fits(op, props_dev, bid_dst, bid_tmp, bytes)) {
++                auto stage = ggml_metal_try_attention(lib, "kernel_flash_attn_ext_vec_q8_0_swift_stage", 256);
++                if (stage.pipeline) {
++                    pipeline = ggml_metal_try_attention(lib, f16, 128);
++                }
++                if (pipeline.pipeline) {
++                    auto pk = bid_tmp;
++                    auto pv = bid_tmp;
++                    pv.offs += bytes;
++                    ggml_metal_encoder_set_pipeline(enc, stage);
++                    ggml_metal_encoder_set_buffer(enc, bid_k, 0);
++                    ggml_metal_encoder_set_buffer(enc, bid_v, 1);
++                    ggml_metal_encoder_set_buffer(enc, pk, 2);
++                    ggml_metal_encoder_set_buffer(enc, pv, 3);
++                    ggml_metal_encoder_dispatch_threadgroups(enc, ne11/2, 1, 1, 256, 1, 1);
++                    ggml_metal_op_concurrency_reset(ctx);
++                    bid_k = pk;
++                    bid_v = pv;
++                }
++            }
++            if (!pipeline.pipeline) {
++                pipeline = ggml_metal_try_attention(lib, q8 ? "kernel_flash_attn_ext_vec_q8_0_swift_h4" : f16, 128);
++            }
++            if (pipeline.pipeline) {
++                nhptg = 4;
++                smem = 0;
++            }
++        }
++        const bool grouped = pipeline.pipeline != nullptr;
++        if (!grouped) {
++            pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_vec(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, use_sparse, has_rows, nqptg, cfg.NE, nsg, nwg, use_kv_f16, ns10, ns20);
++        }
+ 
+         GGML_ASSERT(nsg*32 <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
+ 
+@@ -4475,8 +5127,6 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer  (enc, bid_src4, 5);
+         ggml_metal_encoder_set_buffer  (enc, use_sparse ? bid_idx : (has_rows ? ggml_metal_get_buffer_id(kv_rows) : bid_src0), 8);
+ 
+-        const size_t smem = fa_vec_smem(nsg, nqptg);
+-
+         GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
+ 
+         if (nwg == 1) {
+@@ -4484,7 +5134,9 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+             ggml_metal_encoder_set_buffer(enc, bid_pad, 6);
+             ggml_metal_encoder_set_buffer(enc, bid_dst, 7);
+ 
+-            ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
++            if (smem > 0) {
++                ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
++            }
+ 
+             ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, (ne02 + nhptg - 1)/nhptg, ne03*nwg, 32, nsg, 1);
+         } else {
+@@ -4499,7 +5151,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+             ggml_metal_encoder_set_buffer(enc, bid_tmp, 7);
+ 
+             ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
+-            ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, (ne02 + nhptg - 1)/nhptg, ne03*nwg, 32, nsg, 1);
++            ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, grouped ? ne02/2 : (ne02 + nhptg - 1)/nhptg, ne03*nwg, 32, nsg, 1);
+ 
+             // sync the 2 kernels
+             ggml_metal_op_concurrency_reset(ctx);
+@@ -4512,14 +5164,19 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+                     nrows,
+                 };
+ 
+-                auto pipeline0 = ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(lib, op, ne20, nwg);
++                auto pipeline0 = grouped ? reduction : ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(lib, op, ne20, nwg);
+ 
+                 ggml_metal_encoder_set_pipeline(enc, pipeline0);
+                 ggml_metal_encoder_set_bytes   (enc, &args0, sizeof(args0), 0);
+                 ggml_metal_encoder_set_buffer  (enc, bid_tmp, 1);
+                 ggml_metal_encoder_set_buffer  (enc, bid_dst, 2);
+ 
+-                ggml_metal_encoder_dispatch_threadgroups(enc, nrows, 1, 1, 32*nwg, 1, 1);
++                if (grouped) {
++                    // Each of the four SIMD groups reduces one float4 across 32 partials.
++                    ggml_metal_encoder_dispatch_threadgroups(enc, nrows*ne20/16, 1, 1, 32, 4, 1);
++                } else {
++                    ggml_metal_encoder_dispatch_threadgroups(enc, nrows, 1, 1, 32*nwg, 1, 1);
++                }
+             }
+         }
+     }
+@@ -4546,8 +5203,21 @@ int ggml_metal_op_bin(ggml_metal_op_t ctx, int idx) {
+ 
+         // MoE output reduction: experts * weights -> weighted sum
+         if (fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_MOE_REDUCE) {
+-            ctx->count_fusions(fusion);
+-            return ggml_metal_op_moe_reduce(ctx, idx);
++            if (n_fuse != 16) {
++                ctx->count_fusions(fusion);
++                return ggml_metal_op_moe_reduce(ctx, idx);
++            }
++            const auto * props = ggml_metal_device_get_props(ctx->dev);
++            if (!props->has_tensor && props->device_id >= GGML_METAL_DEVICE_M1 &&
++                    props->device_id <= GGML_METAL_DEVICE_M4_MAX) {
++                const auto pipeline = ggml_metal_library_get_pipeline_moe_reduce(ctx->lib, 16);
++                if (pipeline.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) >= 64) {
++                    return ggml_metal_op_moe_reduce(ctx, idx);
++                }
++            }
++            // Continue with the ordinary MUL, then the existing ADD chains.
++            n_fuse = 1;
++            fusion = nullptr;
+         }
+     }
+ 
+@@ -4870,10 +5540,40 @@ int ggml_metal_op_norm(ggml_metal_op_t ctx, int idx) {
+         int n = 1;
+         const ggml_metal_fusion * fusion = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n);
+ 
+-        if (fusion && (ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_NORM_MUL || ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_NORM_MUL_ADD)) {
++        const bool residual = fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_RMS_RESIDUAL;
++        if (residual) {
++            const auto * props = ggml_metal_device_get_props(ctx->dev);
++            if (!props->has_tensor && props->device_id >= GGML_METAL_DEVICE_M1 &&
++                    props->device_id <= GGML_METAL_DEVICE_M4_MAX) {
++                const auto p = ggml_metal_library_get_pipeline_norm(lib, op, n);
++                if (p.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(p) >= args.ne00_t) {
++                    // FC_NORM enables the per-layer scalar. Use the spare scale
++                    // argument to pass the second norm's independent epsilon.
++                    memcpy(&args.scale, ctx->node(idx + n - 2)->op_params, sizeof(float));
++                    ggml_metal_encoder_set_pipeline(enc, p);
++                    ggml_metal_encoder_set_bytes(enc, &args, sizeof(args), 0);
++                    ggml_metal_encoder_set_buffer(enc, bid_src0, 1);
++                    ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(ctx->node(idx + 1)->src[1]), 2);
++                    ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(ctx->node(idx + 2)->src[1]), 3);
++                    ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(ctx->node(idx + n - 1)->src[1]), 4);
++                    ggml_metal_encoder_set_buffer(enc, n == 6 ? ggml_metal_get_buffer_id(ctx->node(idx + 3)->src[1]) : bid_src0, 5);
++                    ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(ctx->node(idx + n - 3)), 6);
++                    ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(ctx->node(idx + n - 1)), 7);
++                    ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, args.ne00_t, 1, 1);
++                    ctx->count_fusions(fusion);
++                    return n;
++                }
++            }
++            // Preserve the original weighted norm + skip and leave the
++            // remaining nodes for their ordinary independent dispatches.
++            n = 3;
++        }
++        if (residual || (fusion && (ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_NORM_MUL || ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_NORM_MUL_ADD))) {
+             n_fuse = n;
+ 
+-            ctx->count_fusions(fusion);
++            if (!residual) {
++                ctx->count_fusions(fusion);
++            }
+ 
+             for (int i = 1; i < n_fuse; i++) {
+                 const ggml_tensor * fn = ctx->node(idx + i);
+@@ -6403,7 +7103,7 @@ int ggml_metal_op_moe_reduce(ggml_metal_op_t ctx, int idx) {
+ 
+     auto pipeline = ggml_metal_library_get_pipeline_moe_reduce(lib, (int32_t) experts->ne[1]);
+ 
+-    const int nth = std::min(256, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
++    const int nth = std::min(experts->ne[1] == 16 ? 64 : 256, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
+     const int n_col_tiles = (args.ne00 + nth - 1) / nth;
+ 
+     ggml_metal_encoder_set_pipeline(enc, pipeline);
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.h b/ggml/src/ggml-metal/ggml-metal-ops.h
+index 68c93b78..8b305c6d 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.h
++++ b/ggml/src/ggml-metal/ggml-metal-ops.h
+@@ -39,6 +39,8 @@ size_t ggml_metal_op_mul_mat_id_extra_tpe(const struct ggml_tensor * op);
+ // id map [n_tokens, n_expert]
+ size_t ggml_metal_op_mul_mat_id_extra_ids(const struct ggml_tensor * op);
+ 
++size_t ggml_metal_op_mul_mat_id_extra_src1_f16(const struct ggml_tensor * op, const struct ggml_metal_device_props * props);
++
+ // return true if we should use the FA vector kernel for this op
+ bool ggml_metal_op_flash_attn_ext_use_vec(const struct ggml_tensor * op);
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
+index 375b5463..6b7c2e7e 100644
+--- a/ggml/src/ggml-metal/ggml-metal.cpp
++++ b/ggml/src/ggml-metal/ggml-metal.cpp
+@@ -297,6 +297,8 @@ static size_t ggml_backend_metal_buffer_type_get_alloc_size(ggml_backend_buffer_
+             {
+                 res += ggml_metal_op_mul_mat_id_extra_tpe(tensor);
+                 res += ggml_metal_op_mul_mat_id_extra_ids(tensor);
++                auto dev = (ggml_metal_device_t) buft->device->context;
++                res += ggml_metal_op_mul_mat_id_extra_src1_f16(tensor, ggml_metal_device_get_props(dev));
+             } break;
+         case GGML_OP_FLASH_ATTN_EXT:
+             {
+diff --git a/ggml/src/ggml-metal/kernels/argsort.metal b/ggml/src/ggml-metal/kernels/argsort.metal
+index 6c6fcb53..b13aadd3 100644
+--- a/ggml/src/ggml-metal/kernels/argsort.metal
++++ b/ggml/src/ggml-metal/kernels/argsort.metal
+@@ -586,6 +586,18 @@ kernel void kernel_moe_reduce_f32(
+     const int n_expert_used = FC_moe_reduce_n_expert_used;
+ 
+     const int64_t base = token * (int64_t) n_expert_used * args.ne00 + col;
++    if (n_expert_used == 16) {
++        // MiniCPM5. Preserve the separate F32 weighting, then add in
++        // route order starting at slot zero, including signed zeros.
++#pragma clang fp contract(off) reassociate(off)
++        float weighted = experts[base] * weights[token * 16];
++        FOR_UNROLL (int e = 1; e < 16; ++e) {
++            weighted += experts[base + e * args.ne00] * weights[token * 16 + e];
++        }
++        dst[token * args.ne00 + col] = weighted;
++        return;
++    }
++
+     float sum = 0.0f;
+     FOR_UNROLL (int e = 0; e < n_expert_used; ++e) {
+         sum += experts[base + e * args.ne00] * weights[token * n_expert_used + e];
+diff --git a/ggml/src/ggml-metal/kernels/fa_f16.metal b/ggml/src/ggml-metal/kernels/fa_f16.metal
+index 616b9377..af7e4a23 100644
+--- a/ggml/src/ggml-metal/kernels/fa_f16.metal
++++ b/ggml/src/ggml-metal/kernels/fa_f16.metal
+@@ -72,3 +72,234 @@ template [[host_name("kernel_flash_attn_ext_bf16_dk576_dv512")]] kernel flash_at
+ #undef FA_TYPES
+ #undef FA_TYPES_BF
+ #undef FA_TYPES_F32
++
++// Each 8x8 fragment contributes a half2 to every SIMD lane. Interleave
++// four consecutive fragments so a lane can fetch them together.
++static inline uint mference_attn_lane(uint index, ushort lane) {
++    return (index/4*32 + lane)*4 + index%4;
++}
++
++// One SIMD group per 8x8 fragment. K is transposed into dot-product
++// order. V follows the output group's 64-key accumulation order.
++template<ushort D, ushort S>
++kernel void kernel_mference_attn_pack(
++        device const half * k [[buffer(0)]],
++        device const half * v [[buffer(1)]],
++        device half2 * pk     [[buffer(2)]],
++        device half2 * pv     [[buffer(3)]],
++        uint3 tg    [[threadgroup_position_in_grid]],
++        uint3 grid  [[threadgroups_per_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg   [[simdgroup_index_in_threadgroup]]) {
++    constexpr ushort D8 = D/8, OUT = D8/8;
++    const ushort fm = (lane/16)*4 + (lane/2)%4;
++    const ushort fn = ((lane/8)%2)*4 + (lane%2)*2;
++    const uint d = tg.x*8 + sg, c = tg.y;
++    const uint base = tg.z*grid.y*D8;
++    // MiniCPM5's Q8_0 prepass places complete heads consecutively.
++    const uint head_stride = D == 128 && S == D ? grid.y*8*D : D;
++    const uint offset = tg.z*head_stride + c*8*S + d*8;
++
++    const uint ki = base + c*D8 + d;
++    pk[mference_attn_lane(ki, lane)] = half2(k[offset + fn*S + fm], k[offset + (fn+1)*S + fm]);
++    const uint vi = base + (c/8)*8*D8 + (d/OUT)*D8 + (c%8)*OUT + d%OUT;
++    pv[mference_attn_lane(vi, lane)] = ((device const half2 *)(v + offset + fm*S))[fn/2];
++}
++
++typedef decltype(kernel_mference_attn_pack<512, 512>) mference_attn_pack_t;
++template [[host_name("kernel_flash_attn_ext_f16_gemma_pack_d512")]] kernel mference_attn_pack_t kernel_mference_attn_pack<512, 512>;
++template [[host_name("kernel_flash_attn_ext_f16_gemma_pack_d256")]] kernel mference_attn_pack_t kernel_mference_attn_pack<256, 2048>;
++template [[host_name("kernel_flash_attn_ext_f16_minicpm_pack_f16")]] kernel mference_attn_pack_t kernel_mference_attn_pack<128, 256>;
++template [[host_name("kernel_flash_attn_ext_f16_minicpm_pack_q8")]] kernel mference_attn_pack_t kernel_mference_attn_pack<128, 128>;
++
++// Eight query rows per head. Share each K/V tile across NH heads, using
++// eight SIMD groups to cover all 64 keys. Keep FP32 output fragments live
++// across blocks and preserve the generic kernel's softmax reduction order.
++// D is the head width, S the token stride in halves, GQA the number of
++// query heads per KV head (zero for the single KV head).
++#define MF_FA_UNROLL _Pragma("clang loop unroll(full)")
++template<ushort D, ushort S, ushort NH, ushort GQA, bool LANES = false>
++kernel void kernel_mference_attn(
++        constant ggml_metal_kargs_flash_attn_ext & a [[buffer(0)]],
++        device const char * q    [[buffer(1)]],
++        device const half * k    [[buffer(2)]],
++        device const half * v    [[buffer(3)]],
++        device const char * mask [[buffer(4)]],
++        device const char * blk  [[buffer(7)]],
++        device float2 * dst      [[buffer(8)]],
++        uint3 tg    [[threadgroup_position_in_grid]],
++        ushort tid  [[thread_index_in_threadgroup]],
++        ushort sg   [[simdgroup_index_in_threadgroup]],
++        ushort lane [[thread_index_in_simdgroup]]) {
++    constexpr ushort SG = 8, C = 64, Q = 8;
++    constexpr ushort ROWS = Q*NH, OUT = D/8/SG, NR = ROWS/SG;
++    const uint start = tg.x*Q;
++    const uint head = tg.y*NH;
++    // Each SIMD matrix lane owns two adjacent columns in one row.
++    const ushort fm = (lane/16)*4 + (lane/2)%4;
++    const ushort fn = ((lane/8)%2)*4 + (lane%2)*2;
++    threadgroup half4 tile[ROWS*D/4];
++    threadgroup float scores[ROWS*C];
++    threadgroup float scales[ROWS];
++
++    if (LANES) {
++        // Q, K and V use the same four-fragment lane order.
++        MF_FA_UNROLL for (ushort i = 0; i < NH*(D/8)/SG; ++i) {
++            const ushort z = i*SG + sg;
++            const ushort h = z/(D/8), d = z%(D/8);
++            half2 value = 0;
++            if (start + fm < uint(a.ne01)) {
++                const auto ptr = (device const float2 *)(q + (start+fm)*a.nb01 + (head+h)*a.nb02);
++                value = half2(ptr[d*4 + fn/2]);
++            }
++            ((threadgroup half2 *)tile)[mference_attn_lane(z, lane)] = value;
++        }
++    } else {
++        // Stage Q as a sequence of 8x8 tiles, avoiding a full head stride.
++        MF_FA_UNROLL for (ushort i = 0; i < ROWS*D/4/(SG*32); ++i) {
++            const ushort index = tid + i*(SG*32);
++            const ushort h = index/(Q*D/4), r = (index/(D/4))%Q, d = index%(D/4);
++            const uint token = start + r;
++            half4 value = 0;
++            if (token < uint(a.ne01)) {
++                value = half4(((device const float4 *)(q + token*a.nb01 + (head+h)*a.nb02))[d]);
++            }
++            tile[h*(Q*D/4) + (d/2)*16 + r*2 + d%2] = value;
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    simdgroup_float8x8 out[NH][OUT];
++    MF_FA_UNROLL for (ushort h = 0; h < NH; ++h) {
++        MF_FA_UNROLL for (ushort j = 0; j < OUT; ++j) {
++            out[h][j] = make_filled_simdgroup_matrix<float, 8>(0.0f);
++        }
++    }
++    float maxes[NR], sums[NR];
++    MF_FA_UNROLL for (ushort p = 0; p < NR; ++p) {
++        maxes[p] = -FLT_MAX/2;
++        sums[p] = 0.0f;
++    }
++
++    const uint kv_head = GQA == 0 ? 0 : head/max(GQA, ushort(1));
++    const uint offset = kv_head*D*(S == D ? uint(a.ne11) : 1u);
++    const uint blocks = uint(a.ne11)/C;
++    blk += tg.x*blocks;
++    for (uint b = 0; b < blocks; ++b) {
++        const char kind = blk[b];
++        if (kind == 0) {
++            continue; // entire tile masked
++        }
++        simdgroup_float8x8 dots[NH];
++        MF_FA_UNROLL for (ushort h = 0; h < NH; ++h) {
++            dots[h] = make_filled_simdgroup_matrix<float, 8>(0.0f);
++        }
++        const uint group = (kv_head*uint(a.ne11) + b*C + sg*8)*(D/2);
++        device const half * pk = k + offset + (b*C + sg*8)*S;
++        MF_FA_UNROLL for (ushort d = 0; d < D/8; ++d) {
++            simdgroup_half8x8 qm[NH], km;
++            if (LANES) {
++                const half2 key = ((device const half2 *)k)[group + mference_attn_lane(d, lane)];
++                km.thread_elements()[0] = key.x;
++                km.thread_elements()[1] = key.y;
++                MF_FA_UNROLL for (ushort h = 0; h < NH; ++h) {
++                    const half2 query = ((threadgroup const half2 *)tile)[mference_attn_lane(h*(D/8) + d, lane)];
++                    qm[h].thread_elements()[0] = query.x;
++                    qm[h].thread_elements()[1] = query.y;
++                }
++            } else {
++                simdgroup_load(km, pk + d*8, S, 0, true);
++                MF_FA_UNROLL for (ushort h = 0; h < NH; ++h) {
++                    simdgroup_load(qm[h], (threadgroup const half *)tile + h*Q*D + d*64, 8);
++                }
++            }
++            MF_FA_UNROLL for (ushort h = 0; h < NH; ++h) {
++                simdgroup_multiply_accumulate(dots[h], qm[h], km, dots[h]);
++            }
++        }
++
++        // Wait for all groups to consume the previous block's probabilities.
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        MF_FA_UNROLL for (ushort h = 0; h < NH; ++h) {
++            simdgroup_store(dots[h], scores + h*Q*C + sg*8, C);
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++
++        MF_FA_UNROLL for (ushort p = 0; p < NR; ++p) {
++            const ushort r = sg + p*SG;
++            threadgroup float2 * row = (threadgroup float2 *)(scores + r*C);
++            float2 pair = row[lane]*a.scale;
++            if (kind != 2) { // mixed tile, including arbitrary cached-prefix masks
++                const uint token = start + r%Q;
++                pair += token < uint(a.ne31)
++                      ? float2(((device const half2 *)(mask + token*a.nb31))[b*32 + lane])
++                      : float2(-65504.0f);
++            }
++            const float m = maxes[p];
++            maxes[p] = simd_max(max(m, max(pair.x, pair.y)));
++            const float ms = exp(m - maxes[p]);
++            const float2 vs = exp(pair - maxes[p]);
++            sums[p] = sums[p]*ms + simd_sum(vs.x + vs.y);
++            row[lane] = vs;
++            if (lane == 0) {
++                scales[r] = ms;
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++
++        MF_FA_UNROLL for (ushort h = 0; h < NH; ++h) {
++            const float m = scales[h*Q + fm];
++            MF_FA_UNROLL for (ushort j = 0; j < OUT; ++j) {
++                out[h][j].thread_elements()[0] *= m;
++                out[h][j].thread_elements()[1] *= m;
++            }
++        }
++        device const half * pv = v + offset + b*C*S + sg*OUT*8;
++        MF_FA_UNROLL for (ushort c = 0; c < C/8; ++c) {
++            simdgroup_float8x8 probability[NH];
++            MF_FA_UNROLL for (ushort h = 0; h < NH; ++h) {
++                simdgroup_load(probability[h], scores + h*Q*C + c*8, C);
++            }
++            MF_FA_UNROLL for (ushort j = 0; j < OUT; ++j) {
++                simdgroup_half8x8 mv;
++                if (LANES) {
++                    const half2 value = ((device const half2 *)v)[group + mference_attn_lane(c*OUT + j, lane)];
++                    mv.thread_elements()[0] = value.x;
++                    mv.thread_elements()[1] = value.y;
++                } else {
++                    simdgroup_load(mv, pv + c*8*S + j*8, S);
++                }
++                MF_FA_UNROLL for (ushort h = 0; h < NH; ++h) {
++                    simdgroup_multiply_accumulate(out[h][j], probability[h], mv, out[h][j]);
++                }
++            }
++        }
++    }
++
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (lane == 0) {
++        MF_FA_UNROLL for (ushort p = 0; p < NR; ++p) {
++            scales[sg + p*SG] = sums[p] == 0.0f ? 0.0f : 1.0f/sums[p];
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (start + fm < uint(a.ne01)) {
++        MF_FA_UNROLL for (ushort h = 0; h < NH; ++h) {
++            const float norm = scales[h*Q + fm];
++            device float2 * o = dst + ((start + fm)*uint(a.ne1) + head+h)*(D/2) + sg*OUT*4 + fn/2;
++            MF_FA_UNROLL for (ushort j = 0; j < OUT; ++j) {
++                o[j*4] = float2(out[h][j].thread_elements()[0], out[h][j].thread_elements()[1])*norm;
++            }
++        }
++    }
++}
++#undef MF_FA_UNROLL
++
++typedef decltype(kernel_mference_attn<512, 512, 2, 0>) mference_attn_t;
++template [[host_name("kernel_flash_attn_ext_f16_gemma_global_h2")]]    kernel mference_attn_t kernel_mference_attn<512,  512, 2,  0>;
++template [[host_name("kernel_flash_attn_ext_f16_gemma_local_h2")]]     kernel mference_attn_t kernel_mference_attn<256, 2048, 2,  2>;
++template [[host_name("kernel_flash_attn_ext_f16_minicpm_h4")]]         kernel mference_attn_t kernel_mference_attn<128,  256, 4, 16>;
++template [[host_name("kernel_flash_attn_ext_f16_minicpm_packed_h4")]]  kernel mference_attn_t kernel_mference_attn<128,  128, 4, 16>;
++template [[host_name("kernel_flash_attn_ext_f16_minicpm_lanes_h2")]] kernel mference_attn_t kernel_mference_attn<128, 256, 2, 16, true>;
++template [[host_name("kernel_flash_attn_ext_f16_gemma_lanes_d512")]] kernel mference_attn_t kernel_mference_attn<512, 512, 2, 0, true>;
++template [[host_name("kernel_flash_attn_ext_f16_gemma_lanes_d256")]] kernel mference_attn_t kernel_mference_attn<256, 2048, 2, 2, true>;
+diff --git a/ggml/src/ggml-metal/kernels/fa_vec_f16.metal b/ggml/src/ggml-metal/kernels/fa_vec_f16.metal
+index 94377e39..b9068c15 100644
+--- a/ggml/src/ggml-metal/kernels/fa_vec_f16.metal
++++ b/ggml/src/ggml-metal/kernels/fa_vec_f16.metal
+@@ -127,3 +127,176 @@ template [[host_name("kernel_flash_attn_ext_vec_bf16_dk576_dv512")]] kernel flas
+ #undef FA_TYPES
+ #undef FA_TYPES_F32
+ 
++// Single-token F16 attention. Two query heads share each K/V load. Retain
++// the baseline NE=1 dot products, 32-key online updates, and the same 32
++// workgroup reductions. The two passes agree on a contiguous partial per
++// workgroup, in the existing temporary allocation.
++template<ushort D, ushort H, ushort HK, ushort UNROLL_K>
++kernel void kernel_mference_attn_vec(
++        constant ggml_metal_kargs_flash_attn_ext_vec & a [[buffer(0)]],
++        device const float4 * q   [[buffer(1)]],
++        device const half4 * k    [[buffer(2)]],
++        device const half4 * v    [[buffer(3)]],
++        device const half * mask  [[buffer(4)]],
++        device float4 * dst       [[buffer(7)]],
++        threadgroup float4 * tmp  [[threadgroup(0)]],
++        uint3 tg    [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg   [[simdgroup_index_in_threadgroup]]) {
++    constexpr ushort NH = 2, T = 32, L = D/128, D4 = D/4, S4 = HK*D4;
++    const int nsg = FC_flash_attn_ext_vec_nsg;
++    const uint head = tg.y*NH, offset = (head/(H/HK))*D4, group = tg.z;
++    device float2 * meta = (device float2 *)(dst + H*D4*32);
++    half4 query[NH][L];
++    float4 out[NH][L];
++    float m[NH], s[NH];
++    FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++        m[h] = -FLT_MAX/2;
++        s[h] = 0.0f;
++        FOR_UNROLL (ushort l = 0; l < L; ++l) {
++            query[h][l] = half4(q[(head+h)*D4 + l*T + lane]);
++            out[h][l] = 0.0f;
++        }
++    }
++
++    for (uint start = (group*nsg + sg)*T; start < uint(a.ne11); start += nsg*1024u) {
++        const half bias = mask[start + lane];
++        if (simd_max(bias) <= -MAXHALF) {
++            continue;
++        }
++        device const half4 * pk = k + offset + start*S4 + lane;
++        device const half4 * pv = v + offset + start*S4 + lane;
++        float score[NH];
++        FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++            score[h] = 0.0f;
++        }
++        #pragma clang loop unroll_count(UNROLL_K)
++        for (ushort c = 0; c < T; ++c) {
++            float dots[NH];
++            FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                dots[h] = 0.0f;
++            }
++            FOR_UNROLL (ushort l = 0; l < L; ++l) {
++                const half4 val = pk[c*S4 + l*T];
++                FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                    dots[h] += dot(float4(val), float4(query[h][l]));
++                }
++            }
++            FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                const float x = simd_sum(dots[h]);
++                score[h] = select(score[h], x, lane == c);
++            }
++        }
++
++        float p[NH];
++        float4 lo[NH][L];
++        FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++            const float x = fma(score[h], a.scale, float(bias));
++            const float old = m[h];
++            m[h] = simd_max(max(m[h], x));
++            const float ms = exp(old - m[h]);
++            p[h] = exp(x - m[h]);
++            s[h] = s[h]*ms + simd_sum(p[h]);
++            FOR_UNROLL (ushort l = 0; l < L; ++l) {
++                out[h][l] *= ms;
++                lo[h][l] = 0.0f;
++            }
++        }
++        // A separate 32-element accumulation preserves the rounding of
++        // the stock probability × V sum before adding the previous block.
++        FOR_UNROLL (ushort c = 0; c < T; ++c) {
++            float weight[NH];
++            FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                weight[h] = simd_shuffle(p[h], c);
++            }
++            FOR_UNROLL (ushort l = 0; l < L; ++l) {
++                const half4 val = pv[c*S4 + l*T];
++                FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                    lo[h][l] += float4(val)*weight[h];
++                }
++            }
++        }
++        FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++            FOR_UNROLL (ushort l = 0; l < L; ++l) {
++                out[h][l] += lo[h][l];
++            }
++        }
++    }
++
++    // Merge one, two or four SIMD groups per partial. Each donor has its
++    // own slot and contributes once. Preserve the original FMA order.
++    if (nsg > 1) {
++        threadgroup float2 * sm = (threadgroup float2 *)(tmp + nsg*NH*D4);
++        for (ushort r = nsg/2; r > 0; r /= 2) {
++            if (sg >= r && sg < 2*r) {
++                FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                    if (lane == 0) {
++                        sm[sg*NH + h] = float2(s[h], m[h]);
++                    }
++                    FOR_UNROLL (ushort l = 0; l < L; ++l) {
++                        tmp[(sg*NH + h)*D4 + l*T + lane] = out[h][l];
++                    }
++                }
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            if (sg < r) {
++                FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                    const float2 b = sm[(sg+r)*NH + h];
++                    const float mx = max(m[h], b.y);
++                    const float a0 = exp(m[h] - mx), a1 = exp(b.y - mx);
++                    s[h] = fma(b.x, a1, s[h]*a0);
++                    m[h] = mx;
++                    FOR_UNROLL (ushort l = 0; l < L; ++l) {
++                        const float4 other = tmp[((sg+r)*NH + h)*D4 + l*T + lane];
++                        out[h][l] = fma(other, float4(a1), out[h][l]*a0);
++                    }
++                }
++            }
++        }
++    }
++    if (sg == 0) {
++        FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++            if (lane == 0) {
++                meta[(head+h)*32 + group] = float2(s[h], m[h]);
++            }
++            FOR_UNROLL (ushort l = 0; l < L; ++l) {
++                dst[((head+h)*32 + group)*D4 + l*T + lane] = out[h][l];
++            }
++        }
++    }
++}
++
++template<ushort D, ushort H>
++kernel void kernel_mference_attn_vec_reduce(
++        constant ggml_metal_kargs_flash_attn_ext_vec_reduce & a [[buffer(0)]],
++        device const float4 * src [[buffer(1)]],
++        device float4 * dst       [[buffer(2)]],
++        uint tg     [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg   [[simdgroup_index_in_threadgroup]]) {
++    constexpr ushort D4 = D/4;
++    const uint index = tg*4 + sg;
++    const uint head = index/D4;
++    if (head >= uint(a.nrows)) {
++        return;
++    }
++    device const float2 * sm = (device const float2 *)(src + H*D4*32);
++    const float2 state = sm[head*32 + lane];
++    const float ms = exp(state.y - simd_max(state.y));
++    const float sum = simd_sum(state.x*ms);
++    const float inv = sum == 0.0f ? 0.0f : 1.0f/sum;
++    const float4 value = simd_sum(src[(head*32 + lane)*D4 + index%D4]*ms);
++    if (lane == 0) {
++        dst[index] = value*inv;
++    }
++}
++
++typedef decltype(kernel_mference_attn_vec<512, 16, 1, 2>) mference_attn_vec_t;
++template [[host_name("kernel_flash_attn_ext_vec_f16_gemma_global_h2")]] kernel mference_attn_vec_t kernel_mference_attn_vec<512, 16, 1,  2>;
++template [[host_name("kernel_flash_attn_ext_vec_f16_gemma_local_h2")]]  kernel mference_attn_vec_t kernel_mference_attn_vec<256, 16, 8,  8>;
++template [[host_name("kernel_flash_attn_ext_vec_f16_minicpm_h2")]]      kernel mference_attn_vec_t kernel_mference_attn_vec<128, 32, 2, 32>;
++
++typedef decltype(kernel_mference_attn_vec_reduce<512, 16>) mference_attn_vec_reduce_t;
++template [[host_name("kernel_flash_attn_ext_vec_f16_reduce_d512")]] kernel mference_attn_vec_reduce_t kernel_mference_attn_vec_reduce<512, 16>;
++template [[host_name("kernel_flash_attn_ext_vec_f16_reduce_d256")]] kernel mference_attn_vec_reduce_t kernel_mference_attn_vec_reduce<256, 16>;
++template [[host_name("kernel_flash_attn_ext_vec_f16_reduce_d128")]] kernel mference_attn_vec_reduce_t kernel_mference_attn_vec_reduce<128, 32>;
+diff --git a/ggml/src/ggml-metal/kernels/fa_vec_q8_0.metal b/ggml/src/ggml-metal/kernels/fa_vec_q8_0.metal
+index dd789c89..c26b97a7 100644
+--- a/ggml/src/ggml-metal/kernels/fa_vec_q8_0.metal
++++ b/ggml/src/ggml-metal/kernels/fa_vec_q8_0.metal
+@@ -93,3 +93,306 @@ template [[host_name("kernel_flash_attn_ext_vec_q8_0_dk576_dv512_q4_ne4")]] kern
+ #undef FA_TYPES
+ #undef FA_TYPES_F32
+ 
++// MiniCPM5 single-token Q8_0 attention. Load each 32-key tile for 2
++// adjacent query heads. The generic NE=4 path uses four groups of eight
++// lanes, half4 dequantization and four independent weighted value sums.
++[[host_name("kernel_flash_attn_ext_vec_q8_0_minicpm_h2")]]
++kernel void kernel_mference_attn_vec_q8(
++        constant ggml_metal_kargs_flash_attn_ext_vec & a [[buffer(0)]],
++        device const float4 * q      [[buffer(1)]],
++        device const block_q8_0 * k  [[buffer(2)]],
++        device const block_q8_0 * v  [[buffer(3)]],
++        device const half * mask     [[buffer(4)]],
++        device float4 * dst          [[buffer(7)]],
++        threadgroup float4 * tmp     [[threadgroup(0)]],
++        uint3 tg    [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg   [[simdgroup_index_in_threadgroup]]) {
++    constexpr ushort NH = 2, T = 32;
++    const int nsg = FC_flash_attn_ext_vec_nsg;
++    const uint head = tg.y*NH, group = tg.z;
++    const ushort tx = lane%8, ty = lane/8;
++    const uint offset = (head/16)*4; // 16 query heads per KV head, four blocks per head
++    device float2 * meta = (device float2 *)(dst + 32*32*T);
++    half4 query[NH][4];
++    float4 out[NH];
++    float m[NH], s[NH];
++    FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++        m[h] = -FLT_MAX/2;
++        s[h] = 0.0f;
++        FOR_UNROLL (ushort i = 0; i < 4; ++i) {
++            query[h][i] = half4(q[(head+h)*T + i*8 + tx]);
++        }
++        out[h] = 0.0f;
++    }
++    for (uint start = (group*nsg + sg)*T; start < uint(a.ne11); start += nsg*1024u) {
++        const half bias = mask[start + lane];
++        if (simd_max(bias) <= -MAXHALF) {
++            continue;
++        }
++        device const block_q8_0 * pk = k + offset + start*8;
++        device const block_q8_0 * pv = v + offset + start*8;
++        float score[NH];
++        FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++            score[h] = 0.0f;
++        }
++        #pragma clang loop unroll_count(2)
++        for (ushort c = 0; c < 8; ++c) {
++            float sums[NH];
++            FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                sums[h] = 0.0f;
++            }
++            FOR_UNROLL (ushort i = 0; i < 4; ++i) {
++                half4 key;
++                dequantize_q8_0_t4(pk + (4*c+ty)*8 + i, tx, key);
++                FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                    sums[h] += dot(float4(key), float4(query[h][i]));
++                }
++            }
++            FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                float x = sums[h];
++                x += simd_shuffle_down(x, 4);
++                x += simd_shuffle_down(x, 2);
++                x += simd_shuffle_down(x, 1);
++                const float y = simd_shuffle(x, (lane%4)*8);
++                score[h] = select(score[h], y, lane/4 == c);
++            }
++        }
++        float p[NH];
++        float4 lo[NH][4];
++        FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++            const float x = fma(score[h], a.scale, float(bias));
++            const float old = m[h];
++            m[h] = simd_max(max(old, x));
++            const float ms = exp(old - m[h]);
++            p[h] = exp(x - m[h]);
++            s[h] = s[h]*ms + simd_sum(p[h]);
++            // The original threadgroup store rounds before the addition.
++            // Keep that FP32 boundary when the partial stays in registers.
++            out[h] = simd_shuffle(out[h]*ms, lane);
++            FOR_UNROLL (ushort i = 0; i < 4; ++i) {
++                lo[h][i] = 0.0f;
++            }
++        }
++        #pragma clang loop unroll_count(8)
++        for (ushort c = 0; c < 8; ++c) {
++            FOR_UNROLL (ushort i = 0; i < 4; ++i) {
++                half4 value;
++                dequantize_q8_0_t4(pv + (4*c+i)*8 + ty, tx, value);
++                FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                    const float4 weight = float4(simd_shuffle(p[h], 4*c+i));
++                    lo[h][i] = fma(float4(value), weight, lo[h][i]);
++                }
++            }
++        }
++        // NE=4 reduces lanes with shuffle offsets 16 then 8.
++        FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++            const float4 even = lo[h][0] + simd_shuffle(lo[h][2], lane);
++            const float4 odd  = lo[h][1] + simd_shuffle(lo[h][3], lane);
++            out[h] += simd_shuffle(even + simd_shuffle(odd, lane), lane);
++        }
++    }
++
++    // Same ordered partials and merge tree as the paired F16 reducer.
++    if (nsg > 1) {
++        threadgroup float2 * sm = (threadgroup float2 *)(tmp + nsg*NH*T);
++        for (ushort r = nsg/2; r > 0; r /= 2) {
++            if (sg >= r && sg < 2*r) {
++                FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                    if (lane == 0) {
++                        sm[sg*NH + h] = float2(s[h], m[h]);
++                    }
++                    tmp[(sg*NH + h)*T + lane] = out[h];
++                }
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            if (sg < r) {
++                FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                    const float2 b = sm[(sg+r)*NH + h];
++                    const float mx = max(m[h], b.y);
++                    const float a0 = exp(m[h] - mx), a1 = exp(b.y - mx);
++                    s[h] = fma(b.x, a1, s[h]*a0);
++                    m[h] = mx;
++                    const float4 other = tmp[((sg+r)*NH + h)*T + lane];
++                    out[h] = fma(other, float4(a1), out[h]*a0);
++                }
++            }
++        }
++    }
++    if (sg == 0) {
++        FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++            if (lane == 0) {
++                meta[(head+h)*32 + group] = float2(s[h], m[h]);
++            }
++            dst[((head+h)*32 + group)*T + lane] = out[h];
++        }
++    }
++}
++
++// Swift-Qwen4 sparse prefill. Four queries share each pair of K/V loads.
++// Keep the vector kernel's two dot products, SIMD sum and ascending
++// 32-key softmax updates for every head. No change to QSA selection.
++template<bool Q8>
++static inline float4 mference_qsa_value(device const char * data, uint row, ushort lane, ushort i) {
++    if (Q8) {
++        half4 x;
++        dequantize_q8_0_t4((device const block_q8_0 *)data + row*8 + 4*i + lane/8, lane%8, x);
++        return float4(x);
++    }
++    return float4(((device const half4 *)data)[row*64 + 32*i + lane]);
++}
++
++template<bool Q8, ushort UK, ushort UV>
++kernel void kernel_mference_attn_qsa(
++        constant ggml_metal_kargs_flash_attn_ext_vec & a [[buffer(0)]],
++        device const float4 * q [[buffer(1)]],
++        device const char * k [[buffer(2)]],
++        device const char * v [[buffer(3)]],
++        device const half * mask [[buffer(4)]],
++        device float4 * dst [[buffer(7)]],
++        device const int * ids [[buffer(8)]],
++        uint3 tg [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]]) {
++    constexpr ushort NH = 4;
++    const uint token = tg.x;
++    const uint head = tg.y*NH;
++    const uint kv_head = head/8;
++    const uint row = token*16 + head;
++    mask += token*uint(a.nb31/2);
++    ids += token*uint(a.n_kv_max_padded);
++    half4 query[NH][2];
++    float4 out[NH][2];
++    float m[NH], s[NH];
++    FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++        m[h] = -FLT_MAX/2;
++        s[h] = 0.0f;
++        FOR_UNROLL (ushort i = 0; i < 2; ++i) {
++            query[h][i] = half4(q[(row+h)*64 + 32*i + lane]);
++            out[h][i] = 0.0f;
++        }
++    }
++    for (uint b = sg*32; b < uint(a.n_kv_max_padded); b += 128) {
++        const int index = ids[b + lane];
++        // The indexer pads a sorted row with -1. No later block can be
++        // populated once its first index is padding.
++        const int first = simd_shuffle(index, 0);
++        if (first < 0) {
++            break;
++        }
++        const half bias = index < 0 ? -MAXHALF : mask[index];
++        if (simd_max(bias) <= -MAXHALF) {
++            continue;
++        }
++        // Feed inactive lanes an existing row, then give them zero
++        // weight. Never gather an unselected or negative cache offset.
++        const uint source = uint(index < 0 ? first : index)*2 + kv_head;
++        float score[NH];
++        FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++            score[h] = 0.0f;
++        }
++        #pragma clang loop unroll_count(UK)
++        for (ushort c = 0; c < 32; ++c) {
++            const uint pos = simd_shuffle(source, c);
++            const float4 k0 = mference_qsa_value<Q8>(k, pos, lane, 0);
++            const float4 k1 = mference_qsa_value<Q8>(k, pos, lane, 1);
++            FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                const float x = simd_sum(dot(k0, float4(query[h][0])) + dot(k1, float4(query[h][1])));
++                score[h] = select(score[h], x, lane == c);
++            }
++        }
++        float p[NH];
++        float4 lo[NH][2];
++        FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++            const float x = fma(index < 0 ? 0.0f : score[h], a.scale, float(bias));
++            const float old = m[h];
++            m[h] = simd_max(max(old, x));
++            const float ms = exp(old - m[h]);
++            p[h] = exp(x - m[h]);
++            s[h] = s[h]*ms + simd_sum(p[h]);
++            // Round each rescale before the next value addition.
++            FOR_UNROLL (ushort i = 0; i < 2; ++i) {
++                out[h][i] = simd_shuffle(out[h][i]*ms, lane);
++                lo[h][i] = 0.0f;
++            }
++            if (index < 0) {
++                p[h] = 0.0f;
++            }
++        }
++        #pragma clang loop unroll_count(UV)
++        for (ushort c = 0; c < 32; ++c) {
++            const uint pos = simd_shuffle(source, c);
++            const float4 v0 = mference_qsa_value<Q8>(v, pos, lane, 0);
++            const float4 v1 = mference_qsa_value<Q8>(v, pos, lane, 1);
++            FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                const float weight = simd_shuffle(p[h], c);
++                lo[h][0] += v0*weight;
++                lo[h][1] += v1*weight;
++            }
++        }
++        FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++            out[h][0] += lo[h][0];
++            out[h][1] += lo[h][1];
++        }
++    }
++    // Each of the three donor SIMD groups owns disjoint slots. Groups
++    // 0 and 1 merge 2 and 3 before group 0 merges the updated group 1.
++    threadgroup float2 state[3*NH];
++    threadgroup float4 parts[3*NH*64];
++    for (ushort r = 2; r > 0; r /= 2) {
++        if (sg >= r && sg < 2*r) {
++            FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                const ushort pos = (sg-1)*NH + h;
++                if (lane == 0) {
++                    state[pos] = float2(s[h], m[h]);
++                }
++                FOR_UNROLL (ushort i = 0; i < 2; ++i) {
++                    parts[pos*64 + i*32 + lane] = out[h][i];
++                }
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (sg < r) {
++            FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++                const ushort pos = (sg+r-1)*NH + h;
++                const float2 other = state[pos];
++                const float mx = max(m[h], other.y);
++                const float a0 = exp(m[h] - mx), a1 = exp(other.y - mx);
++                s[h] = fma(other.x, a1, s[h]*a0);
++                m[h] = mx;
++                FOR_UNROLL (ushort i = 0; i < 2; ++i) {
++                    const float4 value = parts[pos*64 + i*32 + lane];
++                    out[h][i] = fma(value, float4(a1), out[h][i]*a0);
++                }
++            }
++        }
++    }
++    if (sg == 0) {
++        FOR_UNROLL (ushort h = 0; h < NH; ++h) {
++            const float norm = s[h] == 0.0f ? 0.0f : 1.0f/s[h];
++            FOR_UNROLL (ushort i = 0; i < 2; ++i) {
++                dst[(row+h)*64 + i*32 + lane] = out[h][i]*norm;
++            }
++        }
++    }
++}
++
++typedef decltype(kernel_mference_attn_qsa<false, 2, 4>) mference_attn_qsa_t;
++template [[host_name("kernel_flash_attn_ext_vec_f16_swift_h4")]]  kernel mference_attn_qsa_t kernel_mference_attn_qsa<false, 2, 4>;
++template [[host_name("kernel_flash_attn_ext_vec_q8_0_swift_h4")]] kernel mference_attn_qsa_t kernel_mference_attn_qsa<true,  1, 2>;
++
++// Expand each Q8_0 block once into interleaved F16 rows. The host only
++// dispatches complete threadgroups in already allocated vector scratch.
++[[host_name("kernel_flash_attn_ext_vec_q8_0_swift_stage")]]
++kernel void kernel_mference_attn_qsa_stage(
++        device const block_q8_0 * k [[buffer(0)]],
++        device const block_q8_0 * v [[buffer(1)]],
++        device half4 * dk [[buffer(2)]],
++        device half4 * dv [[buffer(3)]],
++        uint tid [[thread_position_in_grid]]) {
++    half4 key, value;
++    dequantize_q8_0_t4(k + tid/8, tid%8, key);
++    dequantize_q8_0_t4(v + tid/8, tid%8, value);
++    dk[tid] = key;
++    dv[tid] = value;
++}
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm.metal b/ggml/src/ggml-metal/kernels/mul_mm.metal
+index 0d573050..d1de14f3 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm.metal
+@@ -16,6 +16,239 @@ kernel void kernel_mul_mm_cast_f32_f16(
+     }
+ }
+ 
++// Pack a 32x64 tile into eight 32x8 blocks, contiguous along K for
++// each 32-row strip. Each lane gets four half pairs per block. Store W
++// transposed and X as-is, keeping the original dequantization and casts.
++template<bool weights, typename Q, void (*unpack)(device const Q *, short, thread half4x4 &)>
++kernel void kernel_mul_mm_pack(
++        constant uint2     & shape,
++        device const uchar * src,
++        device half2x4     * dst,
++        uint group [[threadgroup_position_in_grid]],
++        ushort tid [[thread_index_in_threadgroup]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]]) {
++    const uint K = shape.x;
++    threadgroup half4x4 storage[128];
++    threadgroup half * tile = (threadgroup half *) storage;
++    const uint row = (group/(K/64))*32 + tid/4;
++    const uint k = (group%(K/64))*64 + (tid%4)*16;
++
++    half4x4 v;
++    if (weights) {
++        constexpr ushort count = is_same<Q, block_q8_0>::value ? 32 : 256;
++        unpack((device const Q *) src + row*(K/count) + k/count, (k/16)%(count/16), v);
++    } else {
++        v = half4x4(*(device const float4x4 *)((device const float *) src + min(row, shape.y - 1)*K + k));
++    }
++
++    storage[tid] = v;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    // Let Metal select the lane map for both staging and multiplication.
++    FOR_UNROLL (short p = 0; p < 2; ++p) {
++        const ushort j = 2*sg + p;
++        half2x4 data;
++        FOR_UNROLL (short i = 0; i < 4; ++i) {
++            simdgroup_half8x8 block8;
++            simdgroup_load(block8, tile + 8*i*64 + j*8, 64, 0, weights);
++            data[i/2][(i%2)*2 + 0] = block8.thread_elements()[0];
++            data[i/2][(i%2)*2 + 1] = block8.thread_elements()[1];
++        }
++        dst[(group*8 + j)*32 + lane] = data;
++    }
++}
++
++typedef decltype(kernel_mul_mm_pack<true, block_q4_K, dequantize_q4_K>) kernel_mul_mm_pack_t;
++template [[host_name("kernel_mul_mm_pack_q4_K")]] kernel kernel_mul_mm_pack_t kernel_mul_mm_pack<true,  block_q4_K, dequantize_q4_K>;
++template [[host_name("kernel_mul_mm_pack_q6_K")]] kernel kernel_mul_mm_pack_t kernel_mul_mm_pack<true,  block_q6_K, dequantize_q6_K>;
++template [[host_name("kernel_mul_mm_pack_q8_0")]] kernel kernel_mul_mm_pack_t kernel_mul_mm_pack<true,  block_q8_0, dequantize_q8_0>;
++template [[host_name("kernel_mul_mm_pack_f32_rows")]]  kernel kernel_mul_mm_pack_t kernel_mul_mm_pack<false, block_q4_K, dequantize_q4_K>;
++
++// Each SIMD group computes 32 rows by 8*N tokens. A partial token strip
++// needs only its populated 8-token fragments. K order and float accumulation
++// are the same for every width.
++template<ushort N>
++inline void mul_mm_packed_strip(
++        uint K, uint M, uint tokens, uint row, uint col, ushort lane,
++        device const half2x4 * a, device const half2x4 * b,
++        device float * output, threadgroup float * tail) {
++    simdgroup_float8x8 acc[4*N];
++    FOR_UNROLL (short i = 0; i < 4*N; ++i) {
++        acc[i] = make_filled_simdgroup_matrix<float, 8>(0.f);
++    }
++
++    for (uint k = 0; k < K/8; k += 4) {
++        FOR_UNROLL (short j = 0; j < 4; ++j) {
++            const half2x4 wa = a[(k + j)*32];
++            const half2x4 xb = b[(k + j)*32];
++            simdgroup_half8x8 ma[4], mb[N];
++            FOR_UNROLL (short i = 0; i < 4; ++i) {
++                ma[i].thread_elements()[0] = wa[i/2][2*(i%2) + 0];
++                ma[i].thread_elements()[1] = wa[i/2][2*(i%2) + 1];
++            }
++            FOR_UNROLL (short i = 0; i < N; ++i) {
++                mb[i].thread_elements()[0] = xb[i/2][2*(i%2) + 0];
++                mb[i].thread_elements()[1] = xb[i/2][2*(i%2) + 1];
++            }
++            FOR_UNROLL (short i = 0; i < 4*N; ++i) {
++                simdgroup_multiply_accumulate(acc[i], mb[i/4], ma[i%4], acc[i]);
++            }
++        }
++    }
++
++    FOR_UNROLL (short i = 0; i < 4*N; ++i) {
++        const uint t = col + 8*(i/4);
++        const uint m = row + 8*(i%4);
++        if (t + 8 <= tokens) {
++            simdgroup_store(acc[i], output + m + t*M, M, 0, false);
++        } else {
++            simdgroup_store(acc[i], tail, 8, 0, false);
++            simdgroup_barrier(mem_flags::mem_threadgroup);
++            FOR_UNROLL (short z = 0; z < 2; ++z) {
++                const ushort id = lane + z*32;
++                if (t + id/8 < tokens) {
++                    output[(t + id/8)*M + m + id%8] = tail[id];
++                }
++            }
++            simdgroup_barrier(mem_flags::mem_threadgroup);
++        }
++    }
++}
++
++kernel void kernel_mul_mm_packed_f16_rows(
++        constant ggml_metal_kargs_mul_mm & args,
++        device const half2x4 * weights,
++        device const half2x4 * input,
++        device float         * output,
++        uint2 group [[threadgroup_position_in_grid]],
++        uint2 grid [[threadgroups_per_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]],
++        ushort groups [[simdgroups_per_threadgroup]]) {
++    // Two rows of the existing 64x64 grid cover 128 rows. Give all four
++    // SIMD groups the same 32-token strip to keep their workloads balanced.
++    // A final unpaired row retains the two-by-two mapping.
++    const uint K = args.ne00;
++    const uint M = args.ne0;
++    const uint tokens = args.ne1;
++    uint row, col;
++    if (groups == 1) {
++        // Distribute short prompts in independent 32-row strips.
++        row = group.y*32;
++        col = group.x*32;
++    } else if ((group.y/2)*2 + 1 < grid.y) {
++        // Lay out active groups consecutively. When the last 64-token
++        // tile has at most 32 tokens, all unused groups land at the end.
++        const uint strips = (tokens + 31)/32;
++        const uint block = group.y*grid.x + group.x;
++        if (block >= (grid.y/2)*strips) {
++            return;
++        }
++        row = (block/strips)*128 + sg*32;
++        col = (block%strips)*32;
++    } else {
++        row = group.y*64 + (sg%2)*32;
++        col = group.x*64 + (sg/2)*32;
++        if (col >= tokens) {
++            return;
++        }
++    }
++
++    device const half2x4 * a = weights + row*(K/8) + lane;
++    device const half2x4 * b = input   + col*(K/8) + lane;
++    threadgroup float storage[4*64];
++    threadgroup float * tail = storage + sg*64;
++    switch ((tokens - col + 7)/8) {
++        case 1:  mul_mm_packed_strip<1>(K, M, tokens, row, col, lane, a, b, output, tail); break;
++        case 2:  mul_mm_packed_strip<2>(K, M, tokens, row, col, lane, a, b, output, tail); break;
++        case 3:  mul_mm_packed_strip<3>(K, M, tokens, row, col, lane, a, b, output, tail); break;
++        default: mul_mm_packed_strip<4>(K, M, tokens, row, col, lane, a, b, output, tail); break;
++    }
++}
++
++// One SIMD group dequantizes 16 rows and reuses the packed activations.
++// The output has the same per-element K order and FP32 sums as the MM path.
++template<typename Q, void (*decode)(device const Q *, short, thread half4x4 &), ushort N>
++inline void mul_mm_short_strip(
++    uint K, uint M, uint T, uint m, uint t, ushort lane,
++    device const Q *qw, device const half2x4 *x, device float *output,
++    threadgroup half4x4 *stage, threadgroup float *tmp) {
++    simdgroup_float8x8 acc[2*N];
++    FOR_UNROLL (short i = 0; i < 2*N; ++i) {
++        acc[i] = make_filled_simdgroup_matrix<float, 8>(0.f);
++    }
++    for (uint k = 0; k < K; k += 32) {
++        half4x4 v;
++        decode(qw + (k/256), (k/16)%16 + (lane%2), v);
++        simdgroup_barrier(mem_flags::mem_threadgroup);
++        stage[lane] = v;
++        simdgroup_barrier(mem_flags::mem_threadgroup);
++        FOR_UNROLL (short h = 0; h < 4; ++h) {
++            simdgroup_half8x8 a[2], b[N];
++            FOR_UNROLL (short i = 0; i < 2; ++i) {
++                simdgroup_load(a[i], (threadgroup half *)stage + i*8*32 + h*8, 32, 0, true);
++            }
++            FOR_UNROLL (short z = 0; z < (N+3)/4; ++z) {
++                const half2x4 data = x[((t/32+z)*(K/8)+(k/8+h))*32+lane];
++                FOR_UNROLL (short i = 0; i < 4; ++i) {
++                    if (z*4+i < N) {
++                        b[z*4+i].thread_elements()[0] = data[i/2][2*(i%2)];
++                        b[z*4+i].thread_elements()[1] = data[i/2][2*(i%2)+1];
++                    }
++                }
++            }
++            FOR_UNROLL (short i = 0; i < 2*N; ++i) {
++                simdgroup_multiply_accumulate(acc[i], b[i/2], a[i%2], acc[i]);
++            }
++        }
++    }
++    FOR_UNROLL (short i = 0; i < 2*N; ++i) {
++        const uint cy = t+8*(i/2), cx = m+8*(i%2);
++        if (cy+8 <= T) {
++            simdgroup_store(acc[i], output+cy*M+cx, M, 0, false);
++        } else if (cy < T) {
++            simdgroup_store(acc[i], tmp, 8, 0, false);
++            simdgroup_barrier(mem_flags::mem_threadgroup);
++            FOR_UNROLL (short z = 0; z < 2; ++z) {
++                const uint id = lane+z*32;
++                if (cy + id/8 < T) {
++                    output[(cy + id/8)*M + cx + id%8] = tmp[id];
++                }
++            }
++            simdgroup_barrier(mem_flags::mem_threadgroup);
++        }
++    }
++}
++
++template<typename Q, void (*decode)(device const Q *, short, thread half4x4 &), ushort C>
++kernel void kernel_mul_mm_short(
++    constant ggml_metal_kargs_mul_mm &args, device const uchar *weight,
++    device const half2x4 *x, device float *output,
++    uint2 gp [[threadgroup_position_in_grid]],
++    ushort lane [[thread_index_in_simdgroup]]) {
++    const uint K = args.ne00, M = args.ne0, T = args.ne1;
++    const uint m = gp.y*16, t = gp.x*C;
++    threadgroup half4x4 stage[32];
++    threadgroup float tmp[64];
++    device const Q *qw = (device const Q *)weight + (m+lane/2)*(K/256);
++    switch (min(uint(C/8), (T-t+7)/8)) {
++        case 1: mul_mm_short_strip<Q, decode, 1>(K, M, T, m, t, lane, qw, x, output, stage, tmp); break;
++        case 2: mul_mm_short_strip<Q, decode, 2>(K, M, T, m, t, lane, qw, x, output, stage, tmp); break;
++        case 3: mul_mm_short_strip<Q, decode, 3>(K, M, T, m, t, lane, qw, x, output, stage, tmp); break;
++        case 4: mul_mm_short_strip<Q, decode, 4>(K, M, T, m, t, lane, qw, x, output, stage, tmp); break;
++        case 5: mul_mm_short_strip<Q, decode, 5>(K, M, T, m, t, lane, qw, x, output, stage, tmp); break;
++        case 6: mul_mm_short_strip<Q, decode, 6>(K, M, T, m, t, lane, qw, x, output, stage, tmp); break;
++        case 7: mul_mm_short_strip<Q, decode, 7>(K, M, T, m, t, lane, qw, x, output, stage, tmp); break;
++        case 8: mul_mm_short_strip<Q, decode, 8>(K, M, T, m, t, lane, qw, x, output, stage, tmp); break;
++    }
++}
++
++typedef decltype(kernel_mul_mm_short<block_q4_K, dequantize_q4_K, 32>) mul_mm_short_t;
++template [[host_name("kernel_mul_mm_short_q4_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q4_K, dequantize_q4_K, 64>;
++template [[host_name("kernel_mul_mm_short_down_q4_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q4_K, dequantize_q4_K, 32>;
++template [[host_name("kernel_mul_mm_short_down_q6_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q6_K, dequantize_q6_K, 32>;
++
+ constant bool    FC_mul_mm_bc_inp       [[function_constant(FC_MUL_MM + 0)]];
+ constant bool    FC_mul_mm_bc_out       [[function_constant(FC_MUL_MM + 1)]];
+ constant short   FC_mul_mm_ne12         [[function_constant(FC_MUL_MM + 2)]];
+@@ -256,6 +489,185 @@ kernel void kernel_mul_mm(
+     }
+ }
+ 
++// One thread per expert, striding over route slots instead of scanning
++// every slot once per expert. Temporary order within one expert may vary.
++// The original route position determines both the activation and the
++// destination, including for duplicate IDs. Skipped IDs stay on the
++// existing zeroing path. A single threadgroup owns the whole histogram.
++template<uint width>
++kernel void kernel_mul_mm_id_histogram_impl(
++        constant ggml_metal_kargs_mul_mm_id_map0 & args,
++        device const char * ids,
++        device uint * tiles,
++        device int * routes,
++        threadgroup atomic_uint * counts [[threadgroup(0)]],
++        ushort tid [[thread_index_in_threadgroup]],
++        ushort nt [[threads_per_threadgroup]]) {
++    const uint total = uint(args.ne21)*args.ne20;
++    atomic_store_explicit(counts + tid, 0u, memory_order_relaxed);
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    for (uint i = tid; i < total; i += nt) {
++        const int expert = ((device const int *)(ids + args.nb21*(i/args.ne20)))[i%args.ne20];
++        if (uint(expert) < nt) {
++            atomic_fetch_add_explicit(counts + expert, 1u, memory_order_relaxed);
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    if (tid == 0) {
++        uint base = 0, tile = 0;
++        for (uint e = 0; e < nt; ++e) {
++            const uint n = atomic_load_explicit(counts + e, memory_order_relaxed);
++            atomic_store_explicit(counts + e, base, memory_order_relaxed);
++            for (uint j = 0; j < n; j += width) {
++                tiles[1 + 3*tile    ] = e;
++                tiles[1 + 3*tile + 1] = base + j;
++                tiles[1 + 3*tile + 2] = min(n - j, width);
++                ++tile;
++            }
++            base += n;
++        }
++        tiles[0] = tile;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    for (uint i = tid; i < total; i += nt) {
++        const int expert = ((device const int *)(ids + args.nb21*(i/args.ne20)))[i%args.ne20];
++        if (uint(expert) < nt) {
++            const uint slot = atomic_fetch_add_explicit(counts + expert, 1u, memory_order_relaxed);
++            routes[slot] = int(i);
++        }
++    }
++}
++
++typedef decltype(kernel_mul_mm_id_histogram_impl<32>) mul_mm_id_histogram_t;
++template [[host_name("kernel_mul_mm_id_histogram")]]          kernel mul_mm_id_histogram_t kernel_mul_mm_id_histogram_impl<32>;
++template [[host_name("kernel_mul_mm_id_histogram_minicpm")]] kernel mul_mm_id_histogram_t kernel_mul_mm_id_histogram_impl<64>;
++
++// One SIMD group covers 16 or 32 output rows. MiniCPM5's 16-of-160
++// routing fills 64-entry tiles. Swift-Qwen4 uses 8 of 256 experts and
++// often has only a few tokens per expert. Avoid empty matrix products
++// by selecting the smallest 8/16/32-entry strip that fits. All widths
++// preserve the original dequantizer, half conversion and FP32 K order.
++template<ushort K, ushort N, typename Q, void (*unpack)(device const Q *, short, thread half4x4 &)>
++inline void mul_mm_id_routed_prefill(
++        device const Q * weights,
++        device const half * inputs,
++        device const uint * tile,
++        device const int * routes,
++        device float * outputs,
++        threadgroup half * scratch,
++        uint column, ushort tid, ushort lane, ushort sg) {
++    constexpr ushort M = K == 512 ? 2048 : 512;
++    constexpr ushort top = is_same<Q, block_q4_K>::value ? 16 : 8;
++    constexpr ushort R = N <= 16 ? N / 8 : N / 16;
++    constexpr ushort C = N <= 16 ? 2 : 4;
++    constexpr ushort step = N / 4;
++    constexpr ushort parts = N < 32 ? 1 : N/32;
++    using X = typename conditional<step == 2, half2, typename conditional<step == 4, half4, half2x4>::type>::type;
++    const ushort count = tile[2];
++    routes += tile[1];
++    const ushort wl = tid/2, ws = 16*(tid%2);
++    const ushort xl = tid/(128/N), xs = (tid%(128/N))*(N/4);
++    const int route = routes[min(xl, ushort(count - 1))];
++    device const half * x = inputs + (K == 512 ? route : route/top)*K + xs;
++    device const Q * w = weights + (tile[0]*M + column + wl)*(K/256);
++    const ushort gx = N <= 16 ? 0 : (sg/2)*(N/2), gw = (sg%(8/C))*8*C;
++    threadgroup half * left = scratch;
++    threadgroup half * right = scratch + 2048;
++    simdgroup_float8x8 acc[C*R];
++    FOR_UNROLL (ushort i = 0; i < C*R; i++) {
++        acc[i] = make_filled_simdgroup_matrix<float, 8>(0.f);
++    }
++
++    for (ushort k = 0; k < K; k += 32) {
++        half4x4 f;
++        unpack(w + k/256, (k%256 + ws)/16, f);
++        X b[parts];
++        FOR_UNROLL (ushort j = 0; j < parts; j++) {
++            b[j] = *(device const X *)(x + k + 8*j);
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        FOR_UNROLL (ushort i = 0; i < 16; i++) {
++            // Keep lane address arithmetic in 16 bits. The weight tile has 2048 elements.
++            const ushort offset = ((ws+i)/8)*512 + (wl/8)*64 + 8*(i%8) + wl%8;
++            left[offset] = f[i/4][i%4];
++        }
++        FOR_UNROLL (ushort j = 0; j < parts; j++) {
++            *(threadgroup X *)(right + (xs/8 + j)*N*8 + xl*8 + xs%8) = b[j];
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (gx < count) {
++            FOR_UNROLL (ushort j = 0; j < 4; j++) {
++                simdgroup_half8x8 a[C], d[R];
++                FOR_UNROLL (ushort i = 0; i < C; i++) {
++                    simdgroup_load(a[i], left + j*512 + gw*8 + i*64, 8, 0, false);
++                }
++                FOR_UNROLL (ushort i = 0; i < R; i++) {
++                    simdgroup_load(d[i], right + j*N*8 + gx*8 + i*64, 8, 0, false);
++                }
++                FOR_UNROLL (ushort i = 0; i < C*R; i++) {
++                    simdgroup_multiply_accumulate(acc[i], d[i/C], a[i%C], acc[i]);
++                }
++            }
++        }
++    }
++
++    const ushort u = 4*(lane/16) + (lane/2)%4;
++    const ushort v = 4*((lane/8)%2) + 2*(lane%2);
++    FOR_UNROLL (ushort j = 0; j < R; j++) {
++        const ushort t = gx + 8*j + u;
++        if (t < count) {
++            device float * dest = outputs + routes[t]*M + column + gw + v;
++            FOR_UNROLL (ushort i = 0; i < C; i++) {
++                *(device float2 *)(dest + 8*i) = float2(acc[j*C+i].thread_elements()[0], acc[j*C+i].thread_elements()[1]);
++            }
++        }
++    }
++}
++
++
++template<ushort K, typename Q, void (*unpack)(device const Q *, short, thread half4x4 &)>
++kernel void kernel_mul_mm_id_routed_prefill(
++        constant ggml_metal_kargs_mul_mm_id & args,
++        device const Q * weights,
++        device const half * inputs,
++        device const uint * tiles,
++        device const int * routes,
++        device float * outputs,
++        threadgroup half * scratch [[threadgroup(0)]],
++        uint2 group [[threadgroup_position_in_grid]],
++        ushort tid [[thread_index_in_threadgroup]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]]) {
++    if (group.y >= tiles[0]) {
++        return;
++    }
++    device const uint * tile = tiles + 1 + 3*group.y;
++    const bool mini = is_same<Q, block_q4_K>::value;
++    if (!mini && tile[2] <= 8) {
++        mul_mm_id_routed_prefill<K, 8, Q, unpack>(weights, inputs, tile, routes, outputs, scratch, group.x*64, tid, lane, sg);
++    } else if (!mini && tile[2] <= 16) {
++        mul_mm_id_routed_prefill<K, 16, Q, unpack>(weights, inputs, tile, routes, outputs, scratch, group.x*64, tid, lane, sg);
++    } else if (!mini || tile[2] <= 32) {
++        mul_mm_id_routed_prefill<K, 32, Q, unpack>(weights, inputs, tile, routes, outputs, scratch, group.x*64, tid, lane, sg);
++    } else {
++        mul_mm_id_routed_prefill<K, 64, Q, unpack>(weights, inputs, tile, routes, outputs, scratch, group.x*64, tid, lane, sg);
++    }
++}
++
++typedef decltype(kernel_mul_mm_id_routed_prefill<2048, block_q4_K, dequantize_q4_K>) mul_mm_id_routed_q4_K_t;
++template [[host_name("kernel_mul_mm_id_q4_K_minicpm_up")]] kernel mul_mm_id_routed_q4_K_t kernel_mul_mm_id_routed_prefill<2048, block_q4_K, dequantize_q4_K>;
++template [[host_name("kernel_mul_mm_id_q4_K_minicpm_down")]] kernel mul_mm_id_routed_q4_K_t kernel_mul_mm_id_routed_prefill<512, block_q4_K, dequantize_q4_K>;
++typedef decltype(kernel_mul_mm_id_routed_prefill<2048, block_iq2_s, dequantize_iq2_s>) mul_mm_id_routed_iq2_s_t;
++template [[host_name("kernel_mul_mm_id_iq2_s_swift_up")]] kernel mul_mm_id_routed_iq2_s_t kernel_mul_mm_id_routed_prefill<2048, block_iq2_s, dequantize_iq2_s>;
++typedef decltype(kernel_mul_mm_id_routed_prefill<512, block_iq3_s, dequantize_iq3_s>) mul_mm_id_routed_iq3_s_t;
++template [[host_name("kernel_mul_mm_id_iq3_s_swift_down")]] kernel mul_mm_id_routed_iq3_s_t kernel_mul_mm_id_routed_prefill<512, block_iq3_s, dequantize_iq3_s>;
++typedef decltype(kernel_mul_mm_id_routed_prefill<2048, block_iq3_xxs, dequantize_iq3_xxs>) mul_mm_id_routed_iq3_xxs_t;
++template [[host_name("kernel_mul_mm_id_iq3_xxs_swift_up")]] kernel mul_mm_id_routed_iq3_xxs_t kernel_mul_mm_id_routed_prefill<2048, block_iq3_xxs, dequantize_iq3_xxs>;
++template [[host_name("kernel_mul_mm_id_iq3_xxs_swift_down")]] kernel mul_mm_id_routed_iq3_xxs_t kernel_mul_mm_id_routed_prefill<512, block_iq3_xxs, dequantize_iq3_xxs>;
++
+ template<short ne20> // n_expert_used
+ kernel void kernel_mul_mm_id_map0(
+         constant ggml_metal_kargs_mul_mm_id_map0 & args,
+@@ -436,7 +848,71 @@ template [[host_name("kernel_mul_mm_id_map0_ne20_10")]] kernel kernel_mul_mm_id_
+ template [[host_name("kernel_mul_mm_id_map0_ne20_16")]] kernel kernel_mul_mm_id_map0_t kernel_mul_mm_id_map0<16>;
+ template [[host_name("kernel_mul_mm_id_map0_ne20_22")]] kernel kernel_mul_mm_id_map0_t kernel_mul_mm_id_map0<22>;
+ 
+-template<typename S0, typename S1, typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread typename value_type_4x4<S0>::type &), typename T0, typename T1>
++// A partial expert tile with at most eight entries fits in one 8-wide
++// activation fragment. Each SIMD group owns sixteen output columns.
++// Keep K in the same ordered groups of eight as kernel_mul_mm_id.
++inline void mul_mm_id_q4_short(
++        constant ggml_metal_kargs_mul_mm_id & args,
++        device const char * src0,
++        device const char * src1,
++        device const int * ids,
++        device float * dst,
++        uint expert, uint r0, short count, ushort lane, ushort sg) {
++    // Same 8x8 fragment ownership as mul_mv_mma.metal.
++    const short fm = ((lane/4) & 4) + ((lane/2) % 4);
++    const short fn = ((lane/4) & 2)*2 + (lane % 2)*2;
++    const uint row = r0 + 16*sg + fm;
++    device const block_q4_K * weights[2];
++    device const float * inputs[2];
++    uint offsets[2];
++    simdgroup_float8x8 acc[2];
++    FOR_UNROLL (short i = 0; i < 2; ++i) {
++        weights[i] = (device const block_q4_K *)(src0 + expert*args.nb02 + (row + 8*i)*args.nb01);
++        const uint id = ids[min(short(count - 1), short(fn + i))];
++        offsets[i] = id*args.ne0 + row;
++        inputs[i] = (device const float *)(src1 + (id/args.ne20)*args.nb12
++                                               + ((id%args.ne20)%args.ne11)*args.nb11) + fm;
++        acc[i] = make_filled_simdgroup_matrix<float, 8>(0.f);
++    }
++
++    for (int k = 0; k < args.ne00; k += 64) {
++        simdgroup_half8x8 x[8];
++        FOR_UNROLL (short step = 0; step < 8; ++step) {
++            x[step].thread_elements()[0] = half(inputs[0][k + 8*step]);
++            x[step].thread_elements()[1] = half(inputs[1][k + 8*step]);
++        }
++
++        FOR_UNROLL (short i = 0; i < 2; ++i) {
++            device const block_q4_K * b = weights[i] + k/QK_K;
++            const short g = (k/64)%4;
++            const uchar2 lo = get_scale_min_k4_just2(2*g, 0, b->scales);
++            const uchar2 hi = get_scale_min_k4_just2(2*g, 1, b->scales);
++            const float dl = float(b->d)*lo.x,      ml = float(b->dmin)*lo.y;
++            const float dh = float(b->d/16.h)*hi.x, mh = float(b->dmin)*hi.y;
++
++            half2 v[8];
++            FOR_UNROLL (short j = 0; j < 4; ++j) {
++                const uchar2 q = *(device const uchar2 *)(b->qs + 32*g + fn + 8*j);
++                v[j]     = half2(dl*float2(q & uchar2(0x0f)) - ml);
++                v[4 + j] = half2(dh*float2(q & uchar2(0xf0)) - mh);
++            }
++            FOR_UNROLL (short j = 0; j < 8; ++j) {
++                simdgroup_half8x8 w;
++                w.thread_elements()[0] = v[j].x;
++                w.thread_elements()[1] = v[j].y;
++                simdgroup_multiply_accumulate(acc[i], w, x[j], acc[i]);
++            }
++        }
++    }
++    FOR_UNROLL (short i = 0; i < 2; ++i) {
++        if (fn + i < count) {
++            dst[offsets[i]    ] = acc[0].thread_elements()[i];
++            dst[offsets[i] + 8] = acc[1].thread_elements()[i];
++        }
++    }
++}
++
++template<typename S0, typename S1, typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread typename value_type_4x4<S0>::type &), typename T0, typename T1, bool short_tiles = false>
+ kernel void kernel_mul_mm_id(
+         constant ggml_metal_kargs_mul_mm_id & args,
+         device const char * src0,
+@@ -485,6 +961,11 @@ kernel void kernel_mul_mm_id(
+     // number of entries in this tile, always <= NR1
+     const short nr1 = (short) ((tpe_u32[1 + 3*tile + 2] < NR1) ? tpe_u32[1 + 3*tile + 2] : NR1);
+ 
++    if (short_tiles && nr1 <= 8) {
++        mul_mm_id_q4_short(args, src0, src1, ids_i32 + idb, (device float *)dst, im, r0, nr1, tiisg, sgitg);
++        return;
++    }
++
+     // if this block is of 64x32 shape or smaller
+     const short nr0 = (args.ne0 - r0 < NR0) ? (args.ne0 - r0) : NR0;
+ 
+@@ -829,6 +1310,7 @@ template [[host_name("kernel_mul_mm_id_nvfp4_f32")]]   kernel mul_mm_id kernel_m
+ template [[host_name("kernel_mul_mm_id_q2_K_f32")]]    kernel mul_mm_id kernel_mul_mm_id<half, half, block_q2_K,    QK_NL, dequantize_q2_K,    float, float>;
+ template [[host_name("kernel_mul_mm_id_q3_K_f32")]]    kernel mul_mm_id kernel_mul_mm_id<half, half, block_q3_K,    QK_NL, dequantize_q3_K,    float, float>;
+ template [[host_name("kernel_mul_mm_id_q4_K_f32")]]    kernel mul_mm_id kernel_mul_mm_id<half, half, block_q4_K,    QK_NL, dequantize_q4_K,    float, float>;
++template [[host_name("kernel_mul_mm_id_q4_K_f32_minicpm")]]    kernel mul_mm_id kernel_mul_mm_id<half, half, block_q4_K,    QK_NL, dequantize_q4_K,    float, float, true>;
+ template [[host_name("kernel_mul_mm_id_q5_K_f32")]]    kernel mul_mm_id kernel_mul_mm_id<half, half, block_q5_K,    QK_NL, dequantize_q5_K,    float, float>;
+ template [[host_name("kernel_mul_mm_id_q6_K_f32")]]    kernel mul_mm_id kernel_mul_mm_id<half, half, block_q6_K,    QK_NL, dequantize_q6_K,    float, float>;
+ template [[host_name("kernel_mul_mm_id_iq2_xxs_f32")]] kernel mul_mm_id kernel_mul_mm_id<half, half, block_iq2_xxs, QK_NL, dequantize_iq2_xxs, float, float>;
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
+index 08873502..15d386f9 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
+@@ -584,6 +584,130 @@ void kernel_mul_mv_q8_0_f32_impl(
+     helper_mv_reduce_and_write<NR0>(dst_f32, sumf, r0, args.ne01, tiisg, sgitg, shmem);
+ }
+ 
++// MiniCPM5 dense and routed projections. Preserve the original dot
++// and reduction order. For routed K=512 the last two SIMD groups have
++// no work, so the final full-width sum supplies their zeros directly.
++template<int nr0, typename args_t>
++void kernel_mul_mv_q8_0_f32_mini_impl(
++        args_t args,
++        device const char * src0_raw,
++        device const char * src1_raw,
++        device       char * dst_raw,
++        threadgroup  char * shmem,
++        uint3  tgpig,
++        ushort tiisg,
++        ushort sgitg) {
++    device const block_q8_0 * src0 = (device const block_q8_0 *) src0_raw;
++    device const float * src1 = (device const float *) src1_raw;
++    device float * dst = (device float *) dst_raw;
++    threadgroup float * partial = (threadgroup float *) shmem;
++    const ushort nsg = FC_mul_mv_nsg;
++    const uint nb = uint(args.ne00) / QK8_0;
++    const uint first_row = tgpig.x * nr0;
++    const uint offset = 8 * (tiisg & 3);
++    float sumf[nr0] = {0.f};
++
++    for (uint ib = sgitg*8 + (tiisg >> 2); ib < nb; ib += nsg*8) {
++        float y[8];
++        FOR_UNROLL (short i = 0; i < 8; ++i) {
++            y[i] = src1[QK8_0*ib + offset + i];
++        }
++        FOR_UNROLL (short row = 0; row < nr0; ++row) {
++            device const block_q8_0 & block = src0[(first_row + row)*nb + ib];
++            float sumq = 0.f;
++            FOR_UNROLL (short i = 0; i < 8; ++i) {
++                sumq += y[i] * block.qs[offset + i];
++            }
++            sumf[row] += sumq * block.d;
++        }
++    }
++
++    FOR_UNROLL (short row = 0; row < nr0; ++row) {
++        const float sum = simd_sum(sumf[row]);
++        if (tiisg == 0) {
++            partial[sgitg*nr0 + row] = sum;
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    if (sgitg == 0) {
++        FOR_UNROLL (short row = 0; row < nr0; ++row) {
++            const float value = tiisg < nsg ? partial[tiisg*nr0 + row] : 0.f;
++            const float result = simd_sum(value);
++            if (tiisg == 0) {
++                dst[first_row + row] = result;
++            }
++        }
++    }
++}
++
++// Swift-Qwen4 HC down and injection. Preserve all 260 scaled rows for
++// the later scatter and apply SiLU only to the 256-row low-rank input.
++// The block traversal and both SIMD sums match kernel_mul_mv_q8_0_f32.
++[[host_name("kernel_mul_mv_q8_0_f32_swift_hc")]]
++kernel void kernel_mul_mv_q8_0_f32_swift_hc(
++        device const block_q8_0 * weights,
++        device const float * input,
++        device float * scaled,
++        device float * activated,
++        uint3 group [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]]) {
++    constexpr ushort rows = 2;
++    const uint first = group.x*rows;
++    const uint offset = (lane % 4)*8;
++    float sum[rows] = {0.0f};
++    for (uint ib = sg*8 + lane/4; ib < 256; ib += 32) {
++        float y[8];
++        FOR_UNROLL (ushort i = 0; i < 8; ++i) {
++            y[i] = input[ib*32 + offset + i];
++        }
++        FOR_UNROLL (ushort r = 0; r < rows; ++r) {
++            device const block_q8_0 & w = weights[(first + r)*256 + ib];
++            float v = 0.0f;
++            FOR_UNROLL (ushort i = 0; i < 8; ++i) {
++                v += y[i]*w.qs[offset + i];
++            }
++            sum[r] += v*w.d;
++        }
++    }
++
++    threadgroup float partial[4][rows];
++    FOR_UNROLL (ushort r = 0; r < rows; ++r) {
++        const float value = simd_sum(sum[r]);
++        if (lane == 0) {
++            partial[sg][r] = value;
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (sg == 0) {
++        FOR_UNROLL (ushort r = 0; r < rows; ++r) {
++            const float result = simd_sum(lane < 4 ? partial[lane][r] : 0.0f);
++            if (lane == 0) {
++                const float x = result*0.25f;
++                const uint row = first + r;
++                scaled[row] = x;
++                if (row < 256) {
++                    activated[row] = x / (1 + exp(-x));
++                }
++            }
++        }
++    }
++}
++
++[[host_name("kernel_mul_mv_q8_0_f32_mini")]]
++kernel void kernel_mul_mv_q8_0_f32_mini(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        threadgroup  char * shmem [[threadgroup(0)]],
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++    kernel_mul_mv_q8_0_f32_mini_impl<4, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
++}
++
+ [[host_name("kernel_mul_mv_q8_0_f32")]]
+ kernel void kernel_mul_mv_q8_0_f32(
+         constant ggml_metal_kargs_mul_mv & args,
+@@ -1518,7 +1642,7 @@ kernel void kernel_mul_mv_q3_K_f32(
+     kernel_mul_mv_q3_K_f32_impl<N_R0_Q3_K, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
+ }
+ 
+-template<int nr0, typename args_t>
++template<int nr0, typename args_t, bool pack = false>
+ void kernel_mul_mv_q4_K_f32_impl(
+         args_t args,
+         device const char * src0,
+@@ -1534,18 +1658,21 @@ void kernel_mul_mv_q4_K_f32_impl(
+     constexpr uint16_t kmask2 = 0x0f0f;
+     constexpr uint16_t kmask3 = 0xc0c0;
+ 
+-    const short ix = tiisg/8;  // 0...3
++    // K=512 has only two 256-weight blocks. Let the upper 16 lanes
++    // process the next nr0 outputs, reusing the same two blocks of x.
++    const short ix = pack ? (tiisg%16)/8 : tiisg/8;
+     const short it = tiisg%8;  // 0...7
+     const short iq = it/4;     // 0 or 1
+     const short ir = it%4;     // 0...3
+ 
+-    const int nb = args.ne00/QK_K;
++    const int nb = pack ? 2 : args.ne00/QK_K;
+ 
+     const int r0 = tgpig.x;
+     const int r1 = tgpig.y;
+     const int im = tgpig.z;
+ 
+-    const int first_row = (r0 * NSG + sgitg) * nr0;
++    const int first_row = pack ? (r0 * NSG + sgitg) * (2*nr0) + (tiisg/16)*nr0
++                               : (r0 * NSG + sgitg) * nr0;
+ 
+     const uint i12 = im%FC_mul_mv_ne12;
+     const uint i13 = im/FC_mul_mv_ne12;
+@@ -1618,6 +1745,18 @@ void kernel_mul_mv_q4_K_f32_impl(
+ 
+     device float * dst_f32 = (device float *) dst + (int64_t)im*args.ne0*args.ne1 + (int64_t)r1*args.ne0;
+ 
++    if (pack) {
++        // Use the original full-width reduction with zeros in the other
++        // half. The host dispatches only complete groups of 2*nr0 rows.
++        FOR_UNROLL (short row = 0; row < nr0; ++row) {
++            const float lo = simd_sum(tiisg <  16 ? sumf[row] : 0.f);
++            const float hi = simd_sum(tiisg >= 16 ? sumf[row] : 0.f);
++            if (tiisg == 0)  { dst_f32[first_row + row] = lo; }
++            if (tiisg == 16) { dst_f32[first_row + row] = hi; }
++        }
++        return;
++    }
++
+     for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
+         float sum_all = simd_sum(sumf[row]);
+         if (tiisg == 0) {
+@@ -1639,7 +1778,84 @@ kernel void kernel_mul_mv_q4_K_f32(
+     kernel_mul_mv_q4_K_f32_impl<N_R0_Q4_K, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
+ }
+ 
+-template<int nr0, typename args_t>
++// Dense single-vector Gemma projections. The host checks packed rows,
++// vector alignment and complete groups of 4*NSG output rows. Preserve the
++// original lane assignment, FP32 dot order and reduction while reusing a
++// single vector load and the activation sums across four rows.
++[[host_name("kernel_mul_mv_q4_K_f32_gemma")]]
++kernel void kernel_mul_mv_q4_K_f32_gemma(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char   * src0,
++        device const float4 * src1,
++        device       float  * dst,
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++    constexpr ushort nr0 = 4;
++    const uint first_row = (tgpig.x * FC_mul_mv_nsg + sgitg) * nr0;
++    const uint nb = uint(args.ne00) / QK_K;
++    const ushort iq = (tiisg >> 2) & 1;
++    const ushort ir = tiisg & 3;
++
++    device const block_q4_K * x = (device const block_q4_K *) src0 + first_row * nb;
++    float sumf[nr0] = {0.f};
++
++    for (uint ib = tiisg >> 3; ib < nb; ib += 4) {
++        device const float4 * y = src1 + ib*64 + 16*iq + 2*ir;
++        const float4 a0 = y[ 0], a1 = y[ 1], b0 = y[ 8], b1 = y[ 9];
++        const float4 c0 = y[32], c1 = y[33], d0 = y[40], d1 = y[41];
++        float4 sumy = 0.f;
++        FOR_UNROLL (short j = 0; j < 4; ++j) {
++            sumy += float4(a0[j], b0[j], c0[j], d0[j]);
++        }
++        FOR_UNROLL (short j = 0; j < 4; ++j) {
++            sumy += float4(a1[j], b1[j], c1[j], d1[j]);
++        }
++
++        FOR_UNROLL (ushort row = 0; row < nr0; ++row) {
++            device const block_q4_K & bl = x[ib + row*nb];
++            device const ushort * sc = (device const ushort *) bl.scales + iq;
++            const ushort s0 = sc[0], s2 = sc[2], s4 = sc[4];
++            const uchar2 scale1 = as_type<uchar2>(ushort(s0 & 0x3f3f));
++            const uchar2 min1   = as_type<uchar2>(ushort(s2 & 0x3f3f));
++            const uchar2 scale2 = as_type<uchar2>(ushort(( s4       & 0x0f0f) | ((s0 & 0xc0c0) >> 2)));
++            const uchar2 min2   = as_type<uchar2>(ushort(((s4 >> 4) & 0x0f0f) | ((s2 & 0xc0c0) >> 2)));
++
++            // Combine the element offsets before scaling to bytes.
++            device const ushort4 * q = (device const ushort4 *) bl.qs + (4*iq + ir);
++            const ushort4 q1 = q[0], q2 = q[8];
++            float4 acc1 = 0.f, acc2 = 0.f;
++            FOR_UNROLL (ushort j = 0; j < 4; ++j) {
++                const float4 low  = j < 2 ? float4(a0.xy, b0.xy) : float4(a1.xy, b1.xy);
++                const float4 high = j < 2 ? float4(c0.xy, d0.xy) : float4(c1.xy, d1.xy);
++                const float4 yl = (j & 1) ? (j < 2 ? float4(a0.zw, b0.zw) : float4(a1.zw, b1.zw)) : low;
++                const float4 yh = (j & 1) ? (j < 2 ? float4(c0.zw, d0.zw) : float4(c1.zw, d1.zw)) : high;
++                const ushort4 mask = ushort4(0x000f, 0x0f00, 0x00f0, 0xf000);
++                const ushort4 vec1 = q1[j] & mask;
++                const ushort4 vec2 = q2[j] & mask;
++                // At 2^23 the spacing between adjacent floats is one.
++                // Set the low mantissa bits and subtract the bias exactly.
++                acc1 += yl * (as_type<float4>(uint4(vec1) | 0x4b000000u) - 8388608.f);
++                acc2 += yh * (as_type<float4>(uint4(vec2) | 0x4b000000u) - 8388608.f);
++            }
++
++            sumf[row] += bl.d * ((acc1[0] + 1.f/256.f * acc1[1]) * scale1.x +
++                                 (acc1[2] + 1.f/256.f * acc1[3]) * scale1.y * 1.f/16.f +
++                                 (acc2[0] + 1.f/256.f * acc2[1]) * scale2.x +
++                                 (acc2[2] + 1.f/256.f * acc2[3]) * scale2.y * 1.f/16.f) -
++                      bl.dmin * (sumy[0] * min1.x + sumy[1] * min1.y + sumy[2] * min2.x + sumy[3] * min2.y);
++        }
++    }
++
++    FOR_UNROLL (ushort row = 0; row < nr0; ++row) {
++        const float total = simd_sum(sumf[row]);
++        if (tiisg == 0) {
++            dst[first_row + row] = total;
++        }
++    }
++}
++
++template<int nr0, typename args_t, bool pack = false>
+ void kernel_mul_mv_q5_K_f32_impl(
+         args_t args,
+         device const char * src0,
+@@ -1651,13 +1867,16 @@ void kernel_mul_mv_q5_K_f32_impl(
+         ushort sgitg) {
+     const short NSG = FC_mul_mv_nsg;
+ 
+-    const int nb = args.ne00/QK_K;
++    const int nb = pack ? 2 : args.ne00/QK_K;
+ 
+     const int r0 = tgpig.x;
+     const int r1 = tgpig.y;
+     const int im = tgpig.z;
+ 
+-    const int first_row = (r0 * NSG + sgitg) * nr0;
++    // At K=512, each group of four lanes only consumes two blocks.
++    // Use the spare pair for the next nr0 output rows.
++    const int first_row = pack ? (r0 * NSG + sgitg) * (2*nr0) + ((tiisg >> 1) & 1)*nr0
++                               : (r0 * NSG + sgitg) * nr0;
+ 
+     const uint i12 = im%FC_mul_mv_ne12;
+     const uint i13 = im/FC_mul_mv_ne12;
+@@ -1677,7 +1896,7 @@ void kernel_mul_mv_q5_K_f32_impl(
+     constexpr uint16_t kmask3 = 0xc0c0;
+ 
+     const short tid = tiisg/4;
+-    const short ix  = tiisg%4;
++    const short ix  = pack ? (tiisg & 1) : tiisg%4;
+     const short iq  = tid/4;
+     const short ir  = tid%4;
+ 
+@@ -1749,6 +1968,19 @@ void kernel_mul_mv_q5_K_f32_impl(
+ 
+     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
+ 
++    if (pack) {
++        // Restore the original lane positions before each full-width sum.
++        // The host dispatches only complete groups of 2*nr0 rows.
++        FOR_UNROLL (short row = 0; row < nr0; ++row) {
++            const float other = simd_shuffle_xor(sumf[row], ushort(2));
++            const float lo = simd_sum((tiisg & 2) ? 0.f : sumf[row]);
++            const float hi = simd_sum((tiisg & 2) ? 0.f : other);
++            if (tiisg == 0) { dst_f32[first_row + row] = lo; }
++            if (tiisg == 2) { dst_f32[first_row + row] = hi; }
++        }
++        return;
++    }
++
+     for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
+         const float tot = simd_sum(sumf[row]);
+         if (tiisg == 0) {
+@@ -1770,7 +2002,41 @@ kernel void kernel_mul_mv_q5_K_f32(
+     kernel_mul_mv_q5_K_f32_impl<N_R0_Q5_K, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
+ }
+ 
+-template<int nr0, typename args_t>
++// Swift-Qwen4 output. Reuse each activation across eight complete rows.
++[[host_name("kernel_mul_mv_q5_K_f32_swift")]]
++kernel void kernel_mul_mv_q5_K_f32_swift(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++
++    kernel_mul_mv_q5_K_f32_impl<8, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
++}
++
++// Swift-Qwen4 shared expert down. At K=512 each SIMD group can
++// evaluate two complete rows with the existing paired reduction.
++[[host_name("kernel_mul_mv_q5_K_f32_swift_down")]]
++kernel void kernel_mul_mv_q5_K_f32_swift_down(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++
++    kernel_mul_mv_q5_K_f32_impl<1, constant ggml_metal_kargs_mul_mv &, true>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
++}
++
++// The same exact conversion as Q4_K, including the Q6_K zero point of 32.
++inline float gemma_q6_K_level(uint code) {
++    return as_type<float>(0x4b000000u | code) - 8388640.f;
++}
++
++template<int nr0, typename args_t, bool gemma = false>
+ void kernel_mul_mv_q6_K_f32_impl(
+         args_t args,
+         device const char * src0,
+@@ -1839,10 +2105,17 @@ void kernel_mul_mv_q6_K_f32_impl(
+             float4 sums = {0.f, 0.f, 0.f, 0.f};
+ 
+             FOR_UNROLL (short l = 0; l < 4; ++l) {
+-                sums[0] += yl[4*l + 0] * ((int8_t)((q1[l] & 0xF) | ((qh[l] & kmask1) << 4)) - 32);
+-                sums[1] += yl[4*l + 1] * ((int8_t)((q2[l] & 0xF) | ((qh[l] & kmask2) << 2)) - 32);
+-                sums[2] += yl[4*l + 2] * ((int8_t)((q1[l]  >> 4) | ((qh[l] & kmask3) << 0)) - 32);
+-                sums[3] += yl[4*l + 3] * ((int8_t)((q2[l]  >> 4) | ((qh[l] & kmask4) >> 2)) - 32);
++                if (gemma) {
++                    sums[0] += yl[4*l + 0] * gemma_q6_K_level((q1[l] & 0xF) | ((qh[l] & kmask1) << 4));
++                    sums[1] += yl[4*l + 1] * gemma_q6_K_level((q2[l] & 0xF) | ((qh[l] & kmask2) << 2));
++                    sums[2] += yl[4*l + 2] * gemma_q6_K_level((q1[l]  >> 4) | ((qh[l] & kmask3) << 0));
++                    sums[3] += yl[4*l + 3] * gemma_q6_K_level((q2[l]  >> 4) | ((qh[l] & kmask4) >> 2));
++                } else {
++                    sums[0] += yl[4*l + 0] * ((int8_t)((q1[l] & 0xF) | ((qh[l] & kmask1) << 4)) - 32);
++                    sums[1] += yl[4*l + 1] * ((int8_t)((q2[l] & 0xF) | ((qh[l] & kmask2) << 2)) - 32);
++                    sums[2] += yl[4*l + 2] * ((int8_t)((q1[l]  >> 4) | ((qh[l] & kmask3) << 0)) - 32);
++                    sums[3] += yl[4*l + 3] * ((int8_t)((q2[l]  >> 4) | ((qh[l] & kmask4) >> 2)) - 32);
++                }
+             }
+ 
+             sumf[row] += dh[0] * (sums[0] * sc[0] + sums[1] * sc[2] + sums[2] * sc[4] + sums[3] * sc[6]);
+@@ -1878,6 +2151,66 @@ kernel void kernel_mul_mv_q6_K_f32(
+     kernel_mul_mv_q6_K_f32_impl<N_R0_Q6_K, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
+ }
+ 
++[[host_name("kernel_mul_mv_q6_K_f32_gemma")]]
++kernel void kernel_mul_mv_q6_K_f32_gemma(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++
++    kernel_mul_mv_q6_K_f32_impl<N_R0_Q6_K, constant ggml_metal_kargs_mul_mv &, true>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
++}
++
++// Swift-Qwen4 HC up uses a single 256-element block per row. The
++// regular Q6_K kernel only has a block for even lanes in that case.
++// Compute two rows at once and restore its lane order for each sum.
++[[host_name("kernel_mul_mv_q6_K_f32_swift_hc4")]]
++kernel void kernel_mul_mv_q6_K_f32_swift_hc4(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const block_q6_K * weights,
++        device const float * input,
++        device float * out,
++        uint3 group [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]]) {
++    const uint base = (group.x*FC_mul_mv_nsg + sg)*4;
++    const ushort ip = (lane%16)/8;
++    const ushort off = (lane%8)*4;
++    const ushort lo = 64*ip + off;
++    const ushort hi = 32*ip + off;
++    const ushort is = 8*ip + off/16;
++    float4 y[4];
++    FOR_UNROLL (ushort l = 0; l < 4; ++l) {
++        device const float * v = input + 128*ip + off + l;
++        y[l] = float4(v[0], v[32], v[64], v[96]);
++    }
++    FOR_UNROLL (ushort i = 0; i < 2; ++i) {
++        device const block_q6_K & w = weights[base + 2*i + lane/16];
++        float4 sums = 0.0f;
++        FOR_UNROLL (ushort l = 0; l < 4; ++l) {
++            const uint a = w.ql[lo + l];
++            const uint b = w.ql[lo + 32 + l];
++            const uint c = w.qh[hi + l];
++            sums[0] += y[l][0]*gemma_q6_K_level((a & 15) | ((c & 3) << 4));
++            sums[1] += y[l][1]*gemma_q6_K_level((b & 15) | ((c & 12) << 2));
++            sums[2] += y[l][2]*gemma_q6_K_level((a >> 4) | (c & 48));
++            sums[3] += y[l][3]*gemma_q6_K_level((b >> 4) | ((c & 192) >> 2));
++        }
++        device const int8_t * sc = w.scales + is;
++        const float val = w.d*(sums[0]*sc[0] + sums[1]*sc[2] + sums[2]*sc[4] + sums[3]*sc[6]);
++        FOR_UNROLL (ushort h = 0; h < 2; ++h) {
++            const float parity = simd_shuffle(val, lane/2 + h*16);
++            const float total = simd_sum(lane%2 == 0 ? parity : 0.0f);
++            if (lane == 0) {
++                out[base + 2*i + h] = total;
++            }
++        }
++    }
++}
++
+ // ======================= "True" 2-bit
+ 
+ template<int nr0, typename args_t>
+@@ -3463,6 +3796,11 @@ kernel void kernel_mul_mv_id(
+     device char * dst_cur = dst + (i1*args.ne0 + i2*args.ne1*args.ne0)*sizeof(float);
+ 
+     if (i02 == -1) {
++        // One group clears the entire skipped route. The remaining
++        // groups for this token and expert slot must not write it again.
++        if (tgpig.x != 0 || tgpig.y != 0) {
++            return;
++        }
+         device float * dst_f32 = (device float *) dst_cur;
+         const ushort nth = ntg.x*ntg.y*ntg.z;
+         for (int i0 = tiitg; i0 < args.ne0; i0 += nth) {
+@@ -3524,6 +3862,8 @@ template [[host_name("kernel_mul_mv_id_bf16_f32_4")]]  kernel kernel_mul_mv_id_4
+ #endif
+ 
+ template [[host_name("kernel_mul_mv_id_q8_0_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0>>>;
++template [[host_name("kernel_mul_mv_id_q8_0_f32_minicpm_up")]] kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q8_0_f32_mini_impl<4, ggml_metal_kargs_mul_mv>>>;
++template [[host_name("kernel_mul_mv_id_q8_0_f32_minicpm_down")]] kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q8_0_f32_mini_impl<8, ggml_metal_kargs_mul_mv>>>;
+ 
+ template [[host_name("kernel_mul_mv_id_q1_0_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q1_0_f32_impl<N_R0_Q1_0>>>;
+ template [[host_name("kernel_mul_mv_id_q2_0_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q2_0_f32_impl<N_R0_Q2_0>>>;
+@@ -3538,8 +3878,13 @@ template [[host_name("kernel_mul_mv_id_nvfp4_f32")]]   kernel kernel_mul_mv_id_t
+ template [[host_name("kernel_mul_mv_id_q2_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q2_K_f32_impl   <N_R0_Q2_K>>>;
+ template [[host_name("kernel_mul_mv_id_q3_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q3_K_f32_impl   <N_R0_Q3_K>>>;
+ template [[host_name("kernel_mul_mv_id_q4_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q4_K_f32_impl   <N_R0_Q4_K>>>;
++template [[host_name("kernel_mul_mv_id_q4_K_f32_minicpm_up")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q4_K_f32_impl<8>>>;
++template [[host_name("kernel_mul_mv_id_q4_K_f32_minicpm_down")]] kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q4_K_f32_impl<8, ggml_metal_kargs_mul_mv, true>>>;
+ template [[host_name("kernel_mul_mv_id_q5_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q5_K_f32_impl   <N_R0_Q5_K>>>;
++template [[host_name("kernel_mul_mv_id_q5_K_f32_minicpm_down")]] kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q5_K_f32_impl<8, ggml_metal_kargs_mul_mv, true>>>;
+ template [[host_name("kernel_mul_mv_id_q6_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q6_K_f32_impl   <N_R0_Q6_K>>>;
++template [[host_name("kernel_mul_mv_id_q6_K_f32_minicpm_up")]] kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q6_K_f32_impl<2, ggml_metal_kargs_mul_mv, true>>>;
++template [[host_name("kernel_mul_mv_id_q6_K_f32_minicpm_down")]] kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q6_K_f32_impl<8, ggml_metal_kargs_mul_mv, true>>>;
+ template [[host_name("kernel_mul_mv_id_iq1_s_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq1_s_f32_disp<ggml_metal_kargs_mul_mv>>>;
+ template [[host_name("kernel_mul_mv_id_iq1_m_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq1_m_f32_disp<ggml_metal_kargs_mul_mv>>>;
+ template [[host_name("kernel_mul_mv_id_iq2_xxs_f32")]] kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq2_xxs_f32_disp<ggml_metal_kargs_mul_mv>>>;
+diff --git a/ggml/src/ggml-metal/kernels/norm.metal b/ggml/src/ggml-metal/kernels/norm.metal
+index 983d9b5c..04a5d5ca 100644
+--- a/ggml/src/ggml-metal/kernels/norm.metal
++++ b/ggml/src/ggml-metal/kernels/norm.metal
+@@ -2,6 +2,45 @@
+ 
+ constant bool FC_norm_use_scale [[function_constant(FC_NORM + 0)]];
+ 
++// One simdgroup result per slot. The last two unused lanes at d=3840
++// explicitly contribute zero to the 32-way reduction as in the stock shader.
++inline float residual_factor(float4 x, threadgroup float * partial, ushort sg, ushort lane, ushort width, int n, float eps) {
++    float s = simd_sum(dot(x,x));
++    if (lane == 0) partial[sg] = s;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    s = simd_sum(lane < width / 32 ? partial[lane] : 0.0f);
++    return 1.0f / sqrt(s/n + eps);
++}
++
++// Maintain both externally consumed rows. The first output is the residual
++// for the next block. The second is its weighted RMS-normalized projection input.
++kernel void kernel_rms_residual(
++        constant ggml_metal_kargs_norm & args,
++        device const float4 * x,
++        device const float4 * w,
++        device const float4 * skip,
++        device const float4 * post,
++        device const float * layer_scale,
++        device float4 * residual,
++        device float4 * output,
++        ushort tid [[thread_index_in_threadgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort3 ntg [[threads_per_threadgroup]]) {
++    threadgroup float partial[64];
++    const bool valid = tid < args.ne00_t;
++    const float4 a = valid ? x[tid] : 0.0f;
++    const float scale = residual_factor(a, partial, sg, lane, ntg.x, args.ne00, args.eps);
++    float4 r = valid ? (a*scale)*w[tid] + skip[tid] : 0.0f;
++    if (FC_norm_use_scale) r *= layer_scale[0];
++    const float scale2 = residual_factor(r, partial + 32, sg, lane, ntg.x, args.ne00, args.scale);
++    if (valid) {
++        residual[tid] = r;
++        output[tid] = (r*scale2)*post[tid];
++    }
++}
++
++
+ // F == 1 : norm (no fuse)
+ // F == 2 : norm + mul
+ // F == 3 : norm + mul + add

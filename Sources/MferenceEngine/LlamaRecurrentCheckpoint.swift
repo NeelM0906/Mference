@@ -2,9 +2,9 @@ import Foundation
 import LlamaCpp
 import Mference
 
-/// The Quick template removes its thinking header on replay. Its recurrent
-/// layers cannot trim that suffix. Retain one state just before the header,
-/// sharing attention KV with the live sequence. Never restore after a reset.
+/// Keep one recurrent state to recover a common text prefix when formatting
+/// a prior answer changes its tokens. Attention KV stays in the live sequence.
+/// Never restore after a reset.
 struct LlamaRecurrentCheckpoint {
     private(set) var position: Int = 0
     private var bytes: [UInt8] = []
@@ -12,9 +12,20 @@ struct LlamaRecurrentCheckpoint {
     private static let flags = UInt32(LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)
 
     static func limit(for descriptor: EngineModelDescriptor, options: EngineLoadOptions) -> Int {
-        guard descriptor.product == .quick, case .gguf(let meta) = descriptor.format,
-              meta.architecture == "qwen35", !meta.hasMTP, options.promptCacheMode != .off else { return 0 }
-        return min(52 << 20, options.promptCacheBytes.resolved())
+        guard case .gguf(let meta) = descriptor.format, options.promptCacheMode != .off else { return 0 }
+        let budget = options.promptCacheBytes.resolved()
+        if descriptor.product == .swiftQwen4 {
+            // 30 GDN and convolution states plus the n-gram convolution take
+            // just over 63 MiB in F32. Capture also checks the actual size.
+            // A live draft keeps its own synchronized checkpoint.
+            let cap = 64 << 20
+            guard meta.architecture == "qwen4exp", meta.hasMTP, options.draftDecoding == .off,
+                  LlamaKVCapacity.residentBase(.swiftQwen4, installBytes: descriptor.sizeBytes) != nil,
+                  budget >= cap else { return 0 }
+            return cap
+        }
+        guard descriptor.product == .quick, meta.architecture == "qwen35", !meta.hasMTP else { return 0 }
+        return min(52 << 20, budget)
     }
 
     /// Budget one slot alongside the model. A pending reservation charges
@@ -49,6 +60,16 @@ struct LlamaRecurrentCheckpoint {
               let end = prompt.suffix(16).lastIndex(of: think),
               end - after >= 256 else { return nil }
         return end
+    }
+
+    /// An existing logical batch end keeps cold and replay prefill shapes
+    /// identical. An exact append may include single-token decode states, so
+    /// only advance the checkpoint after a cold start or a matching rewind.
+    static func swiftBoundary(count: Int, reused: Int, previous: Int?, rolling: Bool) -> Int? {
+        let batch = LlamaBackend.logicalBatch
+        guard !rolling, count > batch, reused == 0 || reused == previous else { return nil }
+        let cut = (count - 1) / batch * batch
+        return cut > reused ? cut : nil
     }
 
     mutating func capture(context: OpaquePointer, position: Int) -> Bool {

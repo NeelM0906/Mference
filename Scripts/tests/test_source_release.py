@@ -22,15 +22,40 @@ class SourceReleaseTests(unittest.TestCase):
         self.git("init", "-q")
         self.git("config", "user.email", "release-test@example.invalid")
         self.git("config", "user.name", "Source Release Test")
+        vendor = "Sources/LlamaCpp/vendoring/"
+        kernel = "ggml/src/ggml-metal/kernels/add.metal"
         for name in ["Package.swift", "Package.resolved", "LICENSE", "LICENSE-APACHE", "LICENSE-MLX", "LICENSE-GGML",
-                     "README.md", "Scripts/test.sh",
+                     "README.md", "Scripts/test.sh", "Scripts/check_engine_source.py", "Scripts/verify_precompiled_metal.py",
+                     "Vendor/swift-jinja/Package.swift", "Vendor/swift-jinja/Sources/Jinja/probe.swift",
+                     "Scripts/gguf_pair.py", "Scripts/tests/test_gguf_pair.py",
+                     "Scripts/stage_gguf.py", "Scripts/tests/test_stage_gguf.py",
+                     "Scripts/server_stream_bench.py", "Tests/LlamaCpp/MiniCPMProjectionTests.swift",
+                     "Tests/LlamaCpp/GemmaResidualTests.swift", "Tests/LlamaCpp/MiniCPMReductionTests.swift",
+                     "Sources/MferenceEngine/LlamaSampler.swift", "Tests/MferenceEngine/LlamaSelectionTests.swift",
+                     "Tests/LlamaCpp/GemmaAttentionTests.swift", "docs/GGUF_BENCHMARKS.md",
+                     "docs/benchmark-prompts/everyday-v1/mail.json",
+                     "docs/benchmark-prompts/everyday-v1/meeting.json", "docs/benchmark-prompts/everyday-v1/files.json",
+                     "docs/benchmark-prompts/real-generation-v1/short-explanation.json", "docs/benchmark-prompts/real-generation-v1/long-synthesis.json",
+                     "App/Package.swift", "App/Package.resolved", "App/Sources/MferenceMac/main.swift",
+                     "App/Scripts/bundle.sh", "Sources/MferenceEngine/ProductWeights.swift",
+                     "Sources/MferenceEngine/LlamaBackend.swift", "Tests/LlamaCpp/PrefillTileTests.swift",
+                     vendor + "vendor.sh", vendor + "UPSTREAM.sha256", vendor + "patches.txt", vendor + "probe.patch",
+                     "Sources/LlamaCpp/ggml/src/ggml-common.h",
+                     "Sources/LlamaCpp/ggml/src/ggml-metal/ggml-metal-impl.h",
+                     "Sources/LlamaCpp/ggml/src/ggml-metal/kernels/mul_mm.metal",
+                     "Sources/LlamaCpp/" + kernel, "Sources/LlamaCpp/include/module.modulemap",
+                     "Sources/LlamaCpp/include/mference_mtp.h", "Sources/LlamaCpp/shim/mference_mtp.cpp",
+                     "Sources/LlamaCpp/shim/mference_prefix.cpp", "Sources/LlamaCpp/shim/mference_qsa.h",
+                     "Sources/LlamaCpp/shim/mference_pager.h",
                      "Sources/Mference/Metal/probe.metal", "Sources/MferenceCLI/probe.swift",
                      "Sources/MferenceServer/probe.swift", "Sources/MferenceRepack/probe.swift", "Tests/probe.swift"]:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("test fixture\n")
+            path.write_text("probe.patch\n" if name == vendor + "patches.txt" else "test fixture\n")
             if name.endswith(".sh"):
                 path.chmod(0o755)
+        (self.root / vendor / "UPSTREAM.sha256").write_text(
+            f"# llama.cpp {'f' * 40}, vendored by vendoring/vendor.sh.\n{'a' * 64}  {kernel}  {kernel}\n")
         self.git("add", ".")
         self.git("commit", "-qm", "source fixture")
 
@@ -95,6 +120,8 @@ class SourceReleaseTests(unittest.TestCase):
         raw = self.git("archive", "--format=tar", "HEAD")
         for name, kind in [("../escape", tarfile.REGTYPE), (".env.production", tarfile.REGTYPE),
                            ("scratch/model.gturbo/manifest.json", tarfile.REGTYPE),
+                           ("extra/model.gguf", tarfile.REGTYPE), ("App/build/Mference.app/Contents/Info.plist", tarfile.REGTYPE),
+                           ("dirty/default.metallib", tarfile.REGTYPE),
                            ("link", tarfile.SYMTYPE), ("fifo", tarfile.FIFOTYPE),
                            ("README.md", tarfile.REGTYPE)]:
             output = io.BytesIO()
@@ -106,6 +133,26 @@ class SourceReleaseTests(unittest.TestCase):
                 member.linkname = "../../outside" if kind == tarfile.SYMTYPE else ""
                 dest.addfile(member)
             with self.subTest(name=name), self.assertRaises(ValueError):
+                validate_archive(output.getvalue())
+
+    def test_shared_engine_and_app_are_required_in_the_distributed_archive(self):
+        raw = self.git("archive", "--format=tar", "HEAD")
+        for name in ["App/Package.resolved", "App/Sources/MferenceMac/main.swift", "Scripts/check_engine_source.py",
+                     "Scripts/gguf_pair.py", "docs/GGUF_BENCHMARKS.md",
+                     "docs/benchmark-prompts/everyday-v1/meeting.json",
+                     "Scripts/stage_gguf.py", "Scripts/tests/test_stage_gguf.py",
+                     "Vendor/swift-jinja/Sources/Jinja/probe.swift", "Sources/MferenceEngine/LlamaBackend.swift",
+                     "Sources/LlamaCpp/ggml/src/ggml-metal/kernels/mul_mm.metal",
+                     "Sources/LlamaCpp/ggml/src/ggml-metal/kernels/add.metal", "Sources/LlamaCpp/shim/mference_qsa.h",
+                     "Tests/LlamaCpp/GemmaResidualTests.swift", "Tests/LlamaCpp/MiniCPMReductionTests.swift",
+                     "Sources/MferenceEngine/LlamaSampler.swift", "Tests/MferenceEngine/LlamaSelectionTests.swift",
+                     "Sources/LlamaCpp/vendoring/probe.patch", "Tests/LlamaCpp/PrefillTileTests.swift"]:
+            output = io.BytesIO()
+            with tarfile.open(fileobj=io.BytesIO(raw)) as source, tarfile.open(fileobj=output, mode="w") as dest:
+                for member in source.getmembers():
+                    if member.name != name:
+                        dest.addfile(member, source.extractfile(member) if member.isfile() else None)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "missing"):
                 validate_archive(output.getvalue())
 
 

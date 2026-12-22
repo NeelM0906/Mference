@@ -16,12 +16,44 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FILTER = "PrefillTileTests|SwiftQwenProjectionTests|SparseScratchTests|LlamaCppSmokeTests"
+FILTER = ("PrefillTileTests|SwiftQwenProjectionTests|SparseScratchTests|LlamaCppSmokeTests|"
+          "GemmaAttentionTests|GemmaResidualTests|MiniCPMProjectionTests|MiniCPMReductionTests")
 LIBRARIES = ("default.metallib", "ggml-tensor.metallib")
 CASES = {f"prefill-{q}-{shape}" for q in ("q4_k", "q5_k", "q6_k")
          for shape in ("1024-256", "2051-303")} | {
+    "prefill-q4_k-4096-61", "prefill-q4_k-3840-110", "prefill-q6_k-2048-127",
+    "prefill-q4_k-15360-61", "prefill-q4_k-3840-33", "prefill-q4_k-15360-65",
+    "prefill-q6_k-3840-61", "prefill-q6_k-3840-145",
+    "prefill-q4_k-2048-512", "prefill-q6_k-2048-451",
+    "prefill-q4_k-2048-327", "prefill-q4_k-2048-276",
+    "prefill-q6_k-2048-513", "prefill-q6_k-2048-315",
+    "prefill-q4_k-2048-259", "prefill-q6_k-2048-259",
+    "prefill-q8_0-2048-769", "prefill-q8_0-4096-879", "prefill-q8_0-4096-513",
+    "decode-q4_k-2048-1", "decode-q6_k-2048-1", "decode-q5_k-248320-1",
+    "decode-q6_k-8192-1", "decode-q8_0-4096-1", "decode-q8_0-2048-1",
+    "gemma-global-259", "gemma-local-259",
+    "gemma-residual-3836", "gemma-residual-3840", "gemma-residual-3844",
+    "gemma-global-1", "gemma-local-1", "minicpm-1",
+    "gemma-global-64", "gemma-global-67", "gemma-local-64", "gemma-local-67",
+    "minicpm-64", "minicpm-67", "minicpm-packed-64", "minicpm-packed-67",
+    "minicpm-259", "minicpm-packed-259",
+    "swift-f16-129", "swift-q8-259", "swift-q8-direct-129",
+    "minicpm-q8-1024-1", "minicpm-q8-3072-1", "minicpm-q8-4160-1",
+    *(f"routed-mini-{name}-{n}" for name in ("up", "down", "q5-down", "q6-up", "q6-down", "q8-up", "q8-down")
+      for n in (1, 31)),
+    "routed-mini-up-59", "routed-mini-down-59", "routed-mini-up-129", "routed-mini-down-129",
+    "routed-mini-q6-up-129", "routed-mini-q6-down-129",
+    "routed-mini-up-512", "routed-mini-down-512",
+    *(f"routed-swift-{name}-{n}" for name in ("iq2-s-up", "iq3-xxs-up", "iq3-s-down", "iq3-xxs-down")
+      for n in (257, 512)),
+    "routed-mini-reduce-1", "routed-mini-reduce-59", "routed-mini-reduce-129",
     "attention-f16", "attention-q8_0", "attention-q4_0",
-    "routed-iq2_s-1", "routed-iq2_s-257", "table-iq4_nl",
+    *(f"routed-{q}-{n}" for q in ("iq2_s", "iq3_s", "iq3_xxs") for n in (1, 257)),
+    "swift-512-decode-q5_k-2048-1",
+    *(f"swift-{k}-{phase}-{q}-{m}-{n}" for k, q, m in (
+        (2048, "q4_k", 12288), (2048, "q6_k", 8192), (4096, "q6_k", 2048), (256, "q6_k", 8192)
+    ) for phase, n in (("decode", 1), ("prefill", 257))),
+    "swift-hc-down", "table-iq4_nl",
 }
 
 

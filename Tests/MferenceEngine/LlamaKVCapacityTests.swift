@@ -6,6 +6,141 @@ import Testing
 
 @Suite("Adaptive GGUF context")
 struct LlamaKVCapacityTests {
+    @Test func miniAppPreservesTheFirstAdmittedWindowAndRollsBackUnderPressure() throws {
+        let mini = model(.minicpm5_15b)
+        let plan = try #require(LlamaKVCapacity.automatic(mini, options: .standardApp))
+        let full = budget(32, free: 8, metal: 24)
+        let ceiling = plan.ceiling(physical: 32 << 30)
+        #expect(ceiling == 65_536)
+        let start = try #require(plan.reserve(ceiling, minimum: 32_769, cold: true,
+                                              budget: full, normalPressure: { true }))
+        #expect(start.positions == ceiling)
+        #expect(start.reservation.bytes == 1_976 << 20)
+        #expect(plan.growth(prompt: 32_769, completion: 4_096, current: start.positions, ceiling: ceiling) == nil)
+        start.reservation.release()
+        #expect(full.reservedBytes(for: .prefixCache) == 0)
+
+        // The mapped cold allowance can fund a 32K fallback, never the 64K plan
+        // or a simultaneous replacement on this constrained snapshot.
+        let tight = LiveMemoryBudget(snapshot: {
+            LiveMemorySnapshot(physical: 32 << 30, free: 96 << 20, inactive: 0, purgeable: 0, speculative: 0,
+                               active: 7 << 30, external: 6 << 30, wired: 12 << 30, compressed: 3 << 30,
+                               gpuRecommendedMaxWorkingSet: 24 << 30, gpuCurrentAllocated: 12 << 30)
+        })
+        #expect(plan.reserve(ceiling, minimum: 32_769, cold: true, budget: tight, normalPressure: { true }) == nil)
+        let initial = try #require(LlamaKVCapacity.reserveBaseline(
+            mini, positions: 32_768, prompt: 512, completion: 4_096, precision: .q8_0, useDraft: false,
+            budget: tight, normalPressure: { true }))
+        #expect(initial.positions == 32_768)
+        #expect(initial.reservation.bytes == 1_500 << 20)
+        initial.reservation.release()
+        #expect(plan.reserve(ceiling, replacing: initial.positions, budget: tight, normalPressure: { true }) == nil)
+        #expect(tight.reservedBytes(for: .prefixCache) == 0)
+    }
+
+    @Test func miniAppBatchPreservesPrecisionAndHardwareGuards() {
+        func batch(_ context: Int, ram: UInt64 = 32, metal: UInt64 = 20, adaptive: Bool = true,
+                   precision: EngineKVCacheType = .q8_0) -> Int {
+            LlamaBackend.miniBatch(physicalMemory: ram << 30, workingSet: metal << 30,
+                                   context: context, adaptiveText: adaptive, precision: precision)
+        }
+        #expect(batch(32_768) == 2_048)
+        #expect(batch(32_769) == 1_024)
+        #expect(batch(45_056) == 1_024)
+        #expect(batch(65_536) == 1_024)
+        #expect(batch(65_537) == 512)
+        #expect(batch(65_536, ram: 24) == 512)
+        #expect(batch(65_536, metal: 19) == 512)
+        #expect(batch(65_536, adaptive: false) == 512)
+        #expect(batch(65_536, precision: .f16) == 512)
+        #expect(batch(65_536, precision: .q4_0) == 512)
+    }
+
+    @Test func aWiderMiniGraphMustFitAlongsideTheOrdinaryContext() throws {
+        let plan = try #require(LlamaKVCapacity.automatic(model(.minicpm5_15b), options: .standardApp))
+        var params = llama_context_default_params()
+        params.n_ctx = 65_536
+        params.n_batch = 2_048
+        params.n_ubatch = 1_024
+        params.n_outputs_max = 1
+        params.type_k = GGML_TYPE_Q8_0
+        params.type_v = GGML_TYPE_Q8_0
+        let metalTight = LiveMemoryBudget(snapshot: {
+            LiveMemorySnapshot(physical: 32 << 30, free: 8 << 30, inactive: 0, purgeable: 0, speculative: 0,
+                               gpuRecommendedMaxWorkingSet: 24 << 30,
+                               gpuCurrentAllocated: (24 << 30) - (2_712 << 20))
+        })
+        for (host, expected) in [(budget(32, free: 8, metal: 24), UInt32(2_048)),
+                                 (budget(32, free: 6, metal: 24), 1_024),
+                                 (metalTight, 1_024)] {
+            let hold = try #require(plan.reserve(65_536, cold: true, budget: host, normalPressure: { true }))
+            let created = try LlamaBackend.makeAdaptiveMiniContext(params, budget: host, normalPressure: { true }) { p in
+                #expect(p.n_ctx == 65_536 && p.n_batch == 2_048 && p.n_ubatch == expected)
+                #expect(p.type_k == GGML_TYPE_Q8_0 && p.type_v == GGML_TYPE_Q8_0)
+                let mib: UInt64 = expected == 2_048 ? 2_488 : 1_976
+                #expect(host.reservedBytes(for: .prefixCache) == mib << 20)
+                return p.n_ubatch
+            }
+            #expect(created == expected)
+            #expect(host.reservedBytes(for: .prefixCache) == 1_976 << 20)
+            hold.reservation.release()
+            #expect(host.reservedBytes(for: .prefixCache) == 0)
+        }
+    }
+
+    @Test func miniRetryReleasesExtraBytesBeforeAConservativeRetry() throws {
+        let plan = try #require(LlamaKVCapacity.automatic(model(.minicpm5_15b), options: .standardApp))
+        let host = budget(32, free: 8, metal: 24)
+        let hold = try #require(plan.reserve(65_536, replacing: 32_768, budget: host, normalPressure: { true }))
+        defer { hold.reservation.release() }
+        var params = llama_context_default_params()
+        params.n_ctx = 65_536
+        params.n_batch = 2_048
+        params.n_ubatch = 1_024
+        params.n_outputs_max = 1
+        params.type_k = GGML_TYPE_Q8_0
+        params.type_v = GGML_TYPE_Q8_0
+        var widths = [UInt32]()
+        var mibHeld = [UInt64]()
+        let result = try LlamaBackend.makeAdaptiveMiniContext(params, budget: host, normalPressure: { true }) { p -> UInt32? in
+            widths.append(p.n_ubatch)
+            mibHeld.append(host.reservedBytes(for: .prefixCache) >> 20)
+            return p.n_ubatch == 1_024 ? p.n_ctx : nil
+        }
+        #expect(widths == [2_048, 1_024])
+        #expect(mibHeld == [2_488, 1_976])
+        #expect(result == 65_536)
+
+        // A change in pressure during the failed allocation must not be
+        // treated as permission to retry.
+        var calls = 0
+        #expect(throws: LlamaBackendError.memoryUnavailable) {
+            _ = try LlamaBackend.makeAdaptiveMiniContext(params, budget: host, normalPressure: { true }) { _ -> Int? in
+                calls += 1
+                host.deliverPressure(.warning)
+                return nil
+            }
+        }
+        #expect(calls == 1)
+        #expect(host.reservedBytes(for: .prefixCache) == 1_976 << 20)
+    }
+
+    @Test func theLargeMiniBatchRequiresMetalHeadroom() {
+        let standard = LlamaBackend.physicalBatch
+        func batch(_ ram: Int, _ workingSet: Int, _ tokens: Int = 8_192) -> Int {
+            LlamaBackend.miniBatch(physicalMemory: UInt64(ram) << 30,
+                                   workingSet: UInt64(workingSet) << 30, context: tokens)
+        }
+        #expect(batch(16, 12) == standard)
+        #expect(batch(24, 20) == standard)
+        #expect(batch(32, 0) == standard)
+        #expect(batch(32, 19) == standard)
+        #expect(batch(32, 20, 1_024) == standard)
+        #expect(batch(32, 20, 2_048) == 2_048)
+        #expect(batch(32, 21, 32_768) == 2_048)
+        #expect(batch(64, 48, 32_769) == standard)
+        #expect(batch(32, 21, 65_536) == standard)
+    }
 
     private func model(_ slot: EngineProductSlot, native: Int = 1_048_576,
                        size: UInt64? = nil) -> EngineModelDescriptor {
@@ -29,6 +164,28 @@ struct LlamaKVCapacityTests {
                                gpuRecommendedMaxWorkingSet: device ? ((metal ?? gib) << 30) : nil,
                                gpuCurrentAllocated: 0)
         })
+    }
+
+    @Test func swiftStartsWithHeadroomForColdEmbeddingPages() throws {
+        let swift = model(.swiftQwen4, size: ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes)
+        let resolved = LlamaKVCapacity.resolved(swift, options: .standardApp, physical: 32 << 30)
+        let layout = try #require(LlamaKVCapacity.automatic(swift, options: resolved))
+        let ceiling = layout.ceiling(physical: 32 << 30)
+        #expect(ceiling == 65_536)
+        func initial(_ prompt: Int, _ completion: Int) -> Int? {
+            layout.swiftStart(prompt: prompt, completion: completion, ceiling: ceiling, physical: 32 << 30)
+        }
+        #expect(initial(41, 8) == 8_192)
+        #expect(initial(3_584, 512) == 8_192)
+        #expect(initial(8_190, 8) == 12_288)
+        #expect(initial(34_000, 4_096) == 40_960)
+        #expect(initial(65_535, Int.max) == 65_536)
+        #expect(initial(0, 12) == nil)
+        #expect(initial(65_536, 1) == nil)
+        #expect(layout.swiftStart(prompt: 50, completion: 80, ceiling: ceiling, physical: 64 << 30) == nil)
+        let mini = try #require(LlamaKVCapacity.automatic(model(.minicpm5_15b), options: .standardApp))
+        #expect(mini.swiftStart(prompt: 50, completion: 80, ceiling: ceiling, physical: 32 << 30) == nil)
+        #expect(layout.growth(prompt: 8_189, completion: 10, current: 8_192, ceiling: ceiling) == 16_384)
     }
 
     @Test func gemmaMediaGrowthLeavesOtherModelsAlone() throws {

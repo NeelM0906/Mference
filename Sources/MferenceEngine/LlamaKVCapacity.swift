@@ -436,6 +436,16 @@ struct LlamaKVCapacity: Sendable {
         return nil
     }
 
+    /// On the smallest supported Swift-Qwen4 Mac leave room for demand-paged
+    /// embeddings. Keep the 64K chat ceiling and grow between turns.
+    func swiftStart(prompt: Int, completion: Int, ceiling: Int, physical: UInt64) -> Int? {
+        guard product == .swiftQwen4, adaptive, preferredTextWindow != nil,
+              physical == 32 << 30, visits == 10, precision == .q8_0,
+              prompt > 0, prompt < ceiling else { return nil }
+        let minimum = prompt + min(max(1, completion), ceiling - prompt)
+        return initialSize(minimum: max(8_192, minimum), preferred: ceiling)
+    }
+
     /// Reserve just the requested window on the first turn. Later growth
     /// keeps slack to avoid repeatedly replaying the same long prefix.
     func initialSize(minimum: Int, preferred: Int) -> Int {

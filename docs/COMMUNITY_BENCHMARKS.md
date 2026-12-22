@@ -1,5 +1,9 @@
 # Contribute a benchmark result
 
+For the assistant’s Gemma 4 R4, MiniCPM5 15B or Swift-Qwen4 GGUFs, use the
+[paired server protocol](GGUF_BENCHMARKS.md). Keep results from those builds
+separate from this native CLI series.
+
 Mference's community benchmark uses three chat-framed generation cases:
 a short explanation, a medium design review, and a long document synthesis.
 They exercise different prompt lengths and require coherent text that reaches

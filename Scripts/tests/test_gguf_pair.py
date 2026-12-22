@@ -1,0 +1,172 @@
+import copy
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import gguf_pair as bench
+
+
+class EngineComparisonTests(unittest.TestCase):
+    def test_inputs_frozen_in_both_orders(self):
+        plan = list(bench.schedule(4))
+        self.assertEqual(plan, [(1, "control"), (1, "candidate"),
+                                (2, "candidate"), (2, "control"),
+                                (3, "control"), (3, "candidate"),
+                                (4, "candidate"), (4, "control")])
+        for name in ("mail", "meeting", "files", "document", "chat"):
+            messages = bench.workload(name)
+            self.assertEqual(messages, bench.workload(name))
+            self.assertEqual(messages[0]["role"], "user")
+            self.assertGreater(len(messages[0]["content"]), 160)
+        self.assertGreater(len(bench.workload("files")[0]["content"]), 10000)
+
+    def test_seeded_preset_uses_full_default_sampler(self):
+        self.assertEqual(bench.sampling("greedy"), {"temperature": 0})
+        self.assertEqual(bench.sampling("default"), {
+            "temperature": 0.8, "seed": 2847, "top_k": 40, "top_p": 0.95, "min_p": 0.05,
+        })
+        with self.assertRaises(ValueError):
+            bench.sampling("custom")
+
+    def test_product_pins_and_unsupported_model(self):
+        for model, count in [("gemma", 1), ("mini", 1), ("swift", 2)]:
+            parts = bench.pins(model)
+            self.assertEqual(len(parts), count)
+            self.assertTrue(all(len(sha) == 64 and size > 1 << 30 for _, size, sha in parts))
+        with self.assertRaises(KeyError):
+            bench.pins("old-small-model")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS memory accounting")
+    def test_server_footprint_reports_a_lifetime_peak(self):
+        usage = bench.footprint(os.getpid())
+        self.assertGreater(usage["physical_bytes"], 0)
+        self.assertGreaterEqual(usage["disk_read_bytes"], 0)
+        self.assertGreaterEqual(usage["peak_physical_bytes"], usage["physical_bytes"])
+
+    def test_external_cpu_load_excludes_only_the_server(self):
+        sample = "  11    0.0\n 12 120.7\n  125 82.1\n"
+        self.assertAlmostEqual(bench.external_cpu(sample, 12), 82.1)
+        self.assertAlmostEqual(bench.external_cpu(sample, None), 202.8)
+        for bad in ("", "not two numbers", "81 nan", "1 -2"):
+            with self.assertRaises(ValueError):
+                bench.external_cpu(bad, 12)
+
+    def test_cannot_launch_over_existing_server(self):
+        bench.check_pids([], None)
+        bench.check_pids([4829], 4829)
+        for pids, ours in [([11], None), ([], 143), ([99], 123), ([12, 9], 9)]:
+            with self.assertRaises(RuntimeError):
+                bench.check_pids(pids, ours)
+
+    def test_fail_closed_for_missing_or_expanded_inputs(self):
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaises((RuntimeError, FileNotFoundError)):
+                bench.check_weights(pathlib.Path(root), "gemma")
+            (pathlib.Path(root) / bench.pins("gemma")[0][0]).write_bytes(b"not the model")
+            with self.assertRaises(RuntimeError):
+                bench.check_weights(pathlib.Path(root), "gemma")
+
+    @staticmethod
+    def result():
+        return {
+            "content": "Synthetic reply", "reasoning_chars": 0, "finish_reason": "stop",
+            "cached_tokens": 0, "prompt_tokens": 123, "completion_tokens": 83,
+            "ttft_s": 2.2, "total_s": 5.5,
+            "server_timings": {"prompt_n": 123, "cache_n": 0, "predicted_n": 83,
+                               "prompt_ms": 2000, "predicted_ms": 3000},
+        }
+
+    def test_no_cached_prefix_or_invalid_timers(self):
+        bench.check_sample(self.result())
+        for key, value in [("cache_n", 1), ("prompt_n", 122), ("predicted_n", 3),
+                           ("prompt_ms", 0), ("predicted_ms", float("nan"))]:
+            row = self.result()
+            row["server_timings"][key] = value
+            with self.assertRaises(ValueError):
+                bench.check_sample(row)
+
+    def test_complete_run_rejects_matching_truncation_and_keeps_warmup_short(self):
+        sample = dict(self.result(), finish_reason="length")
+        bench.check_sample(sample)
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            bench.check_sample(sample, complete=True)
+        bench.check_sample(dict(sample, finish_reason="stop"), complete=True)
+        cases = ["chat", "meeting", "document"]
+        full = bench.requests_for("gemma", cases, "default", complete=True)
+        short = bench.requests_for("gemma", cases, "default", complete=False)
+        self.assertEqual(list(full), ["warmup", *cases])
+        self.assertEqual(full["warmup"]["max_tokens"], 16)
+        for case in cases:
+            self.assertEqual(full[case]["max_tokens"], 2048)
+            self.assertEqual(short[case]["max_tokens"], bench.CASES[case])
+            self.assertEqual(full[case], dict(short[case], max_tokens=2048))
+            self.assertEqual(full[case]["messages"], bench.workload(case))
+            self.assertEqual(full[case]["seed"], 2847)
+        self.assertEqual(full["warmup"], short["warmup"])
+
+    def test_different_answers_counts_and_early_stops_are_reported(self):
+        for change in ({"content": "Other"}, {"finish_reason": "length"},
+                       {"reasoning_chars": 1}, {"completion_tokens": 82}):
+            a = self.result()
+            b = dict(a, **change)
+            self.assertFalse(bench.same_work(a, b), change)
+
+    def test_mixed_releases_and_changed_answers_cannot_be_pooled(self):
+        info = {"server": "a", "kernels": {"default.metallib": "aaa"},
+                "weights": ["pinned"], "chip": "Apple M1 Max", "macOS": "27", "ram": 32, "gpu": ["24"]}
+        state = {}
+        bench.check_build(state, "candidate", info)
+        with self.assertRaises(ValueError):
+            bench.check_build(state, "control", info)
+        control = dict(info, kernels={"default.metallib": "bbb"})
+        bench.check_build(state, "control", control)
+        bench.check_build(state, "candidate", info)
+        for bad in [dict(info, server="c"), dict(info, weights=["other"]), dict(info, chip="Apple M4")]:
+            with self.assertRaises(ValueError):
+                bench.check_build(state, "candidate", bad)
+        row = self.result()
+        good = bench.compare({"control": {"mail": row}, "candidate": {"mail": row}})
+        other = dict(row, content="Different in round 2")
+        different = bench.compare({"control": {"mail": other}, "candidate": {"mail": other}})
+        with self.assertRaises(ValueError):
+            bench.summarize([good, different])
+        with self.assertRaises(ValueError):
+            bench.summarize([good, dict(good, exact=False)])
+
+    def test_summary_uses_paired_speedups_and_flags_truncated_cases(self):
+        def paired(speed):
+            row = dict(self.result(), finish_reason="length")
+            candidate = copy.deepcopy(row)
+            candidate["server_timings"]["prompt_ms"] /= speed
+            return bench.compare({"control": {"document": row}, "candidate": {"document": candidate}})
+        stats = bench.summarize([paired(1.5), paired(1.0), paired(1.3), paired(1.4)])
+        self.assertAlmostEqual(stats["prefill"]["median_ratio"], 1.35)
+        self.assertEqual(stats["prefill"]["min_ratio"], 1.0)
+        self.assertEqual(stats["prefill"]["max_ratio"], 1.5)
+        self.assertEqual(stats["prefill"]["control"], 61.5)
+        self.assertAlmostEqual(stats["by_case"]["document"]["prefill"]["candidate"], 61.5 * 1.35)
+        self.assertEqual(stats["by_case"]["document"]["finish_reason"], "length")
+        self.assertEqual(stats["by_case"]["document"]["completion_tokens"], 83)
+
+    def test_ratio_from_matched_times_shows_both_phases(self):
+        control = self.result()
+        candidate = copy.deepcopy(control)
+        candidate["server_timings"].update(prompt_ms=1500, predicted_ms=2500)
+        measured = bench.compare({"control": {"mail": control}, "candidate": {"mail": candidate}})
+        self.assertTrue(measured["exact"])
+        self.assertAlmostEqual(measured["prefill"], 4 / 3)
+        self.assertAlmostEqual(measured["decode"], 1.2)
+        self.assertEqual(measured["by_case"]["mail"]["wall"], 1.0)
+        candidate["content"] = "Other"
+        mismatched = bench.compare({"control": {"mail": control}, "candidate": {"mail": candidate}})
+        self.assertFalse(mismatched["exact"])
+        self.assertIsNone(mismatched["decode"])
+        with self.assertRaises(ValueError):
+            bench.compare({"control": {"mail": control}, "candidate": {}})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,11 +2,13 @@
 # Serial test runner. Shared Metal state makes in-process parallel tests
 # unreliable. Pass any extra arguments through, for example --filter.
 
-if [[ "${1:-}" == "--package-path" ]]; then
+script_directory="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# Preserve callers that supplied the repository itself relative to their
+# working directory. A nested package such as App must reach SwiftPM.
+if [[ "${1:-}" == "--package-path" && "${2:-}" -ef "$script_directory/.." ]]; then
   shift 2
 fi
 
-script_directory="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$script_directory/.."
 
 developer_directory="${DEVELOPER_DIR:-$(xcode-select -p)}"

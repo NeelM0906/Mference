@@ -184,11 +184,14 @@ actor LlamaModel: EngineModel {
             try installContexts(pointer, tokens: size, precision: growth.precision)
             return
         }
-        // Request the full chat window once on a cold text load so a
-        // growing conversation need not replay its first 32K tokens.
+        // On a cold text load, keep the full conversation window when
+        // possible. The 32 GiB Swift-Qwen4 profile needs room for pages
+        // from the embedding table before its first decode.
         let coldText = context == nil && prompt > 0 && growth.preferredTextWindow != nil
-        let target = coldText && limit > physicalContext ? limit
-            : growth.growth(prompt: prompt, completion: completion, current: physicalContext, ceiling: limit)
+        let start = coldText ? growth.swiftStart(prompt: prompt, completion: completion, ceiling: limit,
+                                                  physical: ProcessInfo.processInfo.physicalMemory) : nil
+        let target = start ?? (coldText && limit > physicalContext ? limit
+            : growth.growth(prompt: prompt, completion: completion, current: physicalContext, ceiling: limit))
         if let preferred = target {
             let minimum = prompt + min(completion, preferred - prompt)
             let size = context == nil && !coldText
@@ -202,7 +205,7 @@ actor LlamaModel: EngineModel {
                     guard handle.pointer == pointer else { throw EngineError.modelUnloaded(descriptor.id) }
                 }
             }
-            let required = coldText ? max(minimum, physicalContext + 1) : minimum
+            let required = coldText && start == nil ? max(minimum, physicalContext + 1) : minimum
             if !force, let (next, reservation) = growth.reserve(
                 size, minimum: required, cold: context == nil, replacing: context == nil ? nil : physicalContext,
                 declined: { message in
@@ -586,10 +589,15 @@ actor LlamaModel: EngineModel {
                 // A short opening turn may have been entirely in RAM. The first
                 // large paste should still establish a reusable document.
                 let saveAt = file?.saveBoundary(count: prompt.count, reused: reused)
-                var boundary = checkpointLimit > 0
-                    ? LlamaRecurrentCheckpoint.boundary(in: prompt, think: tokenizer.thinkStartID, after: reused)
-                    : nil
-                if boundary != nil {
+                let swift = descriptor.product == .swiftQwen4
+                var boundary: Int?
+                if checkpointLimit > 0 {
+                    boundary = swift ? LlamaRecurrentCheckpoint.swiftBoundary(
+                        count: prompt.count, reused: reused, previous: checkpoint?.position,
+                        rolling: contextOwner?.rolling != nil)
+                        : LlamaRecurrentCheckpoint.boundary(in: prompt, think: tokenizer.thinkStartID, after: reused)
+                }
+                if !swift, boundary != nil {
                     if checkpoint == nil {
                         checkpoint = LlamaRecurrentCheckpoint.reserve(limit: checkpointLimit)
                     }
@@ -611,8 +619,12 @@ actor LlamaModel: EngineModel {
                     if position == saveAt {
                         file?.save(context, prefix: prompt.prefix(position), format: precision)
                     }
-                    if position == boundary, checkpoint?.capture(context: context, position: position) != true {
-                        checkpoint = nil
+                    if position == boundary {
+                        try Task.checkCancellation()
+                        if swift, checkpoint == nil {
+                            checkpoint = LlamaRecurrentCheckpoint.reserve(limit: checkpointLimit)
+                        }
+                        if checkpoint?.capture(context: context, position: position) != true { checkpoint = nil }
                     }
                 }
             }

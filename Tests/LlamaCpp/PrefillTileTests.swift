@@ -13,9 +13,9 @@ func logMetalFixture(_ name: String, _ matrices: [[Float]]) {
     print("MF_METAL_RESULT \(name) \(digest)")
 }
 
-@Suite("Metal prefill projections", .serialized)
+@Suite("Metal dense projections", .serialized)
 struct PrefillTileTests {
-    @Test func onlyEligibleProjectionsReserveOneBoundedHalfBuffer() throws {
+    @Test func onlyEligibleProjectionsReserveBoundedHalfScratch() throws {
         llama_backend_init()
         let gpu = try #require(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nil))
         defer { ggml_backend_free(gpu) }
@@ -24,17 +24,23 @@ struct PrefillTileTests {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let eligible = device.supportsFamily(.apple7) &&
             ["Apple M1", "Apple M2", "Apple M3", "Apple M4"].contains { device.name == $0 || device.name.hasPrefix($0 + " ") }
-        let ctx = try #require(ggml_init(.init(mem_size: 128 * ggml_tensor_overhead(), mem_buffer: nil, no_alloc: true)))
+        let ctx = try #require(ggml_init(.init(mem_size: 192 * ggml_tensor_overhead(), mem_buffer: nil, no_alloc: true)))
         defer { ggml_free(ctx) }
         func check(_ type: ggml_type = GGML_TYPE_Q4_K, k: Int64 = 256, rows: Int64 = 1_024,
                    tokens: Int64 = 256, batches: Int64 = 1, precision: ggml_prec? = nil,
-                   staged: Bool) throws {
+                   staged: Bool, expanded: Bool = false) throws {
             let a = try #require(ggml_new_tensor_3d(ctx, type, k, rows, batches))
             let b = try #require(ggml_new_tensor_3d(ctx, GGML_TYPE_F32, k, tokens, batches))
             let op = try #require(ggml_mul_mat(ctx, a, b))
             if let precision { try #require(ggml_prec_set_src(op, precision, 1)) }
             let bytes = ggml_nbytes(op)
-            let expected = eligible && staged ? (bytes + 31) / 32 * 32 + 2 * Int(k * tokens) : bytes
+            let workingSet = device.recommendedMaxWorkingSetSize
+            let canExpand = eligible && expanded && workingSet >= 8 << 30 &&
+                (workingSet >= 20 << 30 || k * rows * 2 <= 32 << 20)
+            let columns = (canExpand || (tokens < 256 && staged)) ? (tokens + 63) / 64 * 64 : tokens
+            let scratch = Int(k * (columns + (canExpand ? rows : 0))) * 2
+            let hasScratch = eligible && staged && (type != GGML_TYPE_Q8_0 || canExpand)
+            let expected = hasScratch ? (bytes + 31) / 32 * 32 + scratch : bytes
             #expect(ggml_backend_buft_get_alloc_size(metal, op) == expected)
             #expect(ggml_backend_buft_get_alloc_size(cpu, op) == bytes)
         }
@@ -42,6 +48,57 @@ struct PrefillTileTests {
         try check(GGML_TYPE_Q5_K, rows: 2_051, tokens: 303, staged: true)
         try check(GGML_TYPE_Q6_K, k: 16_384, tokens: 1_024, staged: true)
         try check(GGML_TYPE_Q8_0, staged: false)
+        // Short Gemma projections need only packed activation rows through
+        // 64 tokens. Longer prompts may expand the weights within the same cap.
+        let shortGemma = eligible && device.recommendedMaxWorkingSetSize >= 8 << 30
+        let shortPacked = shortGemma && device.recommendedMaxWorkingSetSize >= 20 << 30
+        try check(k: 3_840, rows: 15_360, tokens: 32, staged: false)
+        try check(k: 3_840, rows: 15_360, tokens: 33, staged: shortGemma)
+        try check(k: 3_840, rows: 15_360, tokens: 61, staged: shortGemma)
+        try check(k: 3_840, rows: 4_096, tokens: 61, staged: shortGemma)
+        try check(k: 3_840, rows: 2_048, tokens: 61, staged: false)
+        try check(k: 3_840, rows: 8_192, tokens: 61, staged: false)
+        try check(k: 3_840, rows: 2_048, tokens: 65, staged: shortGemma, expanded: true)
+        try check(k: 8_192, rows: 3_840, tokens: 255, staged: shortPacked, expanded: true)
+        try check(k: 4_096, rows: 3_840, tokens: 128, staged: shortGemma, expanded: true)
+        try check(GGML_TYPE_Q6_K, k: 3_840, rows: 4_096, tokens: 65, staged: false)
+        try check(GGML_TYPE_Q6_K, k: 3_840, rows: 2_048, tokens: 110, staged: shortGemma, expanded: true)
+
+        try check(k: 15_360, rows: 3_840, tokens: 64, staged: shortGemma)
+        try check(GGML_TYPE_Q6_K, k: 15_360, rows: 3_840, tokens: 61, staged: shortGemma)
+        try check(k: 3_840, rows: 15_360, tokens: 65, staged: shortPacked, expanded: true)
+        try check(GGML_TYPE_Q6_K, k: 15_360, rows: 3_840, tokens: 255, staged: shortPacked, expanded: true)
+        try check(k: 3_840, rows: 15_360, tokens: 61, precision: GGML_PREC_F32, staged: false)
+        try check(k: 3_840, rows: 15_360, tokens: 61, batches: 2, staged: false)
+        try check(GGML_TYPE_Q6_K, k: 3_840, rows: 15_360, tokens: 61, staged: false)
+        try check(GGML_TYPE_Q5_K, k: 15_360, rows: 3_840, tokens: 61, staged: false)
+        try check(k: 3_840, rows: 15_296, tokens: 61, staged: false)
+        try check(k: 3_840, rows: 15_360, tokens: 512, staged: true, expanded: true)
+        try check(GGML_TYPE_Q6_K, k: 15_360, rows: 3_840, tokens: 512, staged: true, expanded: true)
+        try check(GGML_TYPE_Q5_K, k: 3_840, rows: 2_048, tokens: 512, staged: true)
+        try check(k: 2_048, rows: 12_288, tokens: 512, staged: true, expanded: true)
+        try check(k: 2_048, rows: 12_288, tokens: 513, staged: true)
+        try check(GGML_TYPE_Q6_K, k: 2_048, rows: 8_192, tokens: 451, staged: true, expanded: true)
+        try check(GGML_TYPE_Q6_K, k: 256, rows: 8_192, tokens: 257, staged: true, expanded: true)
+        try check(GGML_TYPE_Q6_K, k: 4_096, rows: 2_048, tokens: 512, staged: true, expanded: true)
+        try check(GGML_TYPE_Q6_K, k: 2_048, rows: 12_288, tokens: 512, staged: true)
+        try check(k: 3_840, rows: 15_360, tokens: 511, staged: true, expanded: true)
+        try check(k: 3_840, rows: 4_096, tokens: 320, staged: true, expanded: true)
+        try check(k: 3_840, rows: 4_096, tokens: 256, staged: true, expanded: true)
+        try check(k: 3_840, rows: 4_096, tokens: 319, staged: true, expanded: true)
+        try check(k: 3_840, rows: 4_096, tokens: 513, staged: true, expanded: true)
+        try check(k: 15_360, rows: 3_840, tokens: 1_024, staged: true, expanded: true)
+        try check(k: 3_840, rows: 4_096, tokens: 1_025, staged: true)
+        try check(GGML_TYPE_Q8_0, k: 2_048, rows: 4_096, tokens: 511, staged: false)
+        try check(GGML_TYPE_Q8_0, k: 2_048, rows: 4_096, tokens: 513, staged: true, expanded: true)
+        try check(GGML_TYPE_Q8_0, k: 4_096, rows: 2_048, tokens: 2_048, staged: true, expanded: true)
+        try check(GGML_TYPE_Q8_0, k: 8_192, rows: 2_048, tokens: 2_047, staged: true, expanded: true)
+        try check(GGML_TYPE_Q8_0, k: 512, rows: 2_048, tokens: 767, staged: false)
+        try check(GGML_TYPE_Q8_0, k: 512, rows: 2_048, tokens: 768, staged: true, expanded: true)
+        try check(GGML_TYPE_Q8_0, k: 512, rows: 2_048, tokens: 2_049, staged: false)
+        try check(GGML_TYPE_Q8_0, k: 2_048, rows: 512, tokens: 1_024, staged: false)
+        try check(k: 3_840, rows: 15_360, tokens: 512, batches: 2, staged: false)
+        try check(k: 3_840, rows: 15_360, tokens: 512, precision: GGML_PREC_F32, staged: false)
         try check(tokens: 1, staged: false)
         try check(tokens: 255, staged: false)
         try check(rows: 1_023, staged: false)
@@ -100,6 +157,67 @@ struct PrefillTileTests {
     /// all dot products operate on the same quantized blocks in the same order.
     @Test(arguments: [GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K])
     func stagedPairsMatchNarrowProjectionsBitForBit(_ type: ggml_type) throws {
+        try compareProjections(type, shapes: [(512, 1_024, 256), (256, 2_051, 303)])
+    }
+
+    @Test(arguments: [GGML_TYPE_Q4_K, GGML_TYPE_Q6_K])
+    func expandedWeightsMatchDirectProjections(_ type: ggml_type) throws {
+        let tokens = type == GGML_TYPE_Q4_K ? 512 : 451
+        try compareProjections(type, shapes: [(3_840, 2_048, tokens)])
+    }
+
+    /// Force final strips with one, two, three and four populated SIMD fragments.
+    @Test func partialStripsWriteOnlyLogicalRows() throws {
+        try compareProjections(GGML_TYPE_Q4_K, shapes: [(3_840, 2_048, 327), (3_840, 2_048, 276)])
+        try compareProjections(GGML_TYPE_Q6_K, shapes: [(3_840, 2_048, 513), (3_840, 2_048, 315)])
+        try compareProjections(GGML_TYPE_Q8_0, shapes: [
+            (512, 2_048, 769), (2_048, 4_096, 879), (2_048, 4_096, 513),
+        ])
+    }
+
+    @Test func gemmaShortPrefillMatchesGenericSlices() throws {
+        try compareProjections(GGML_TYPE_Q4_K, shapes: [
+            (3_840, 15_360, 61), (15_360, 3_840, 33), (3_840, 15_360, 65),
+            (3_840, 4_096, 61), (4_096, 3_840, 110),
+        ])
+        try compareProjections(GGML_TYPE_Q6_K, shapes: [
+            (15_360, 3_840, 61), (15_360, 3_840, 145), (3_840, 2_048, 127),
+        ])
+    }
+
+    /// A Q6_K row at K=3,840 has 3,150 bytes. Moving by one row is a
+    /// valid tensor view but breaks the packed path's 16-byte alignment.
+    @Test func offsetViewsUseCompatibleLoads() throws {
+        // A Swift-Qwen4 HC row is 210 bytes. A one-row offset must
+        // still agree with independent generic decode slices.
+        try compareProjections(GGML_TYPE_Q6_K, shapes: [(256, 8_192, 1)], offsetWeight: true)
+        try compareProjections(GGML_TYPE_Q6_K, shapes: [(3_840, 2_048, 259)], offsetWeight: true)
+        try compareProjections(GGML_TYPE_Q4_K, shapes: [(3_840, 2_048, 259)], offsetInput: true)
+    }
+
+    /// Single-token Gemma projections use vector loads. The row slices go
+    /// through the generic kernel, including a final 512-row slice.
+    @Test(arguments: [GGML_TYPE_Q4_K, GGML_TYPE_Q6_K])
+    func gemmaDecodeMatchesGenericBitForBit(_ type: ggml_type) throws {
+        try compareProjections(type, shapes: [(3_840, 2_048, 1)])
+    }
+
+    @Test func miniCPMDecodeMatchesGenericBitForBit() throws {
+        try compareProjections(GGML_TYPE_Q8_0, shapes: [(2_048, 4_096, 1), (512, 2_048, 1)])
+    }
+
+    @Test func swiftQwenProjectionsMatchGenericSlices() throws {
+        try compareProjections(GGML_TYPE_Q5_K, shapes: [(512, 2_048, 1)], identifyWidth: true)
+        for tokens in [1, 257] {
+            try compareProjections(GGML_TYPE_Q4_K, shapes: [(2_048, 12_288, tokens)], identifyWidth: true)
+            try compareProjections(GGML_TYPE_Q6_K, shapes: [
+                (2_048, 8_192, tokens), (4_096, 2_048, tokens), (256, 8_192, tokens),
+            ], identifyWidth: true)
+        }
+    }
+
+    private func compareProjections(_ type: ggml_type, shapes: [(Int, Int, Int)],
+                                    offsetWeight: Bool = false, offsetInput: Bool = false, identifyWidth: Bool = false) throws {
         llama_backend_init()
         let gpu = try #require(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nil))
         defer { ggml_backend_free(gpu) }
@@ -110,14 +228,36 @@ struct PrefillTileTests {
             seed = seed &* 1_664_525 &+ 1_013_904_223
             return Float(seed >> 8) / 8_388_608 - 1
         }
-        for (width, rows, tokens) in [(512, 1_024, 256), (256, 2_051, 303)] {
+        for (width, rows, tokens) in shapes {
             let rowBytes = ggml_row_size(type, Int64(width))
             var weights = [UInt8](repeating: 0, count: rowBytes * rows * 2)
-            let values = (0..<(width * rows * 2)).map { _ in sample() }
+            // Quantize a bank of real blocks, then vary each row's packed
+            // payload. Avoid constructing a second full-size FP32 model
+            // for every shape. The scales and zero points remain intact.
+            let bank = min(128, rows * 2)
+            let values = (0..<(width * bank)).map { _ in sample() }
             let written = weights.withUnsafeMutableBytes {
-                ggml_quantize_chunk(type, values, $0.baseAddress, 0, Int64(rows * 2), Int64(width), nil)
+                ggml_quantize_chunk(type, values, $0.baseAddress, 0, Int64(bank), Int64(width), nil)
             }
-            try #require(written == weights.count)
+            try #require(written == rowBytes * bank)
+            let blockBytes = try #require(ggml_get_type_traits(type)).pointee.type_size
+            try #require(blockBytes > 24)
+            weights.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                for row in bank..<(rows * 2) {
+                    let dst = base.advanced(by: row * rowBytes)
+                    dst.copyMemory(from: base.advanced(by: (row % bank) * rowBytes), byteCount: rowBytes)
+                    for offset in stride(from: 0, to: rowBytes, by: blockBytes) {
+                        seed = seed &* 1_664_525 &+ 1_013_904_223
+                        // Byte offsets 20...23 contain quantized values
+                        // in Q4_K, Q5_K, Q6_K and Q8_0.
+                        var bits = seed
+                        withUnsafeBytes(of: &bits) { source in
+                            dst.advanced(by: offset + 20).copyMemory(from: source.baseAddress!, byteCount: 4)
+                        }
+                    }
+                }
+            }
             let inputs = (0..<2).map { _ in (0..<(width * tokens)).map { _ in sample() } }
 
             // Two projections share a source. Reuse the graph with changed
@@ -126,10 +266,22 @@ struct PrefillTileTests {
                 let ctx = try #require(ggml_init(.init(mem_size: 12 * ggml_tensor_overhead() + ggml_graph_overhead(),
                                                        mem_buffer: nil, no_alloc: true)))
                 defer { ggml_free(ctx) }
-                let input = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_F32, Int64(width), Int64(tokens)))
+                let input: UnsafeMutablePointer<ggml_tensor>
+                if offsetInput && slice.count == rows {
+                    let base = try #require(ggml_new_tensor_1d(ctx, GGML_TYPE_F32, Int64(width * tokens + 1)))
+                    input = try #require(ggml_view_2d(ctx, base, Int64(width), Int64(tokens), width * 4, 4))
+                } else {
+                    input = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_F32, Int64(width), Int64(tokens)))
+                }
                 let graph = try #require(ggml_new_graph(ctx))
                 let pairs = try (0..<2).map { _ in
-                    let weight = try #require(ggml_new_tensor_2d(ctx, type, Int64(width), Int64(slice.count)))
+                    let weight: UnsafeMutablePointer<ggml_tensor>
+                    if offsetWeight && slice.count == rows {
+                        let base = try #require(ggml_new_tensor_2d(ctx, type, Int64(width), Int64(rows + 1)))
+                        weight = try #require(ggml_view_2d(ctx, base, Int64(width), Int64(rows), rowBytes, rowBytes))
+                    } else {
+                        weight = try #require(ggml_new_tensor_2d(ctx, type, Int64(width), Int64(slice.count)))
+                    }
                     let projection = try #require(ggml_mul_mat(ctx, weight, input))
                     try #require(ggml_backend_supports_op(gpu, projection))
                     ggml_build_forward_expand(graph, projection)
@@ -159,7 +311,9 @@ struct PrefillTileTests {
             try #require(full.count == 4)
             #expect(full[0] != full[1] && full[0] != full[2])
             let quant = String(cString: ggml_type_name(type)).lowercased()
-            logMetalFixture("prefill-\(quant)-\(rows)-\(tokens)", full)
+            let phase = tokens == 1 ? "decode" : "prefill"
+            let prefix = identifyWidth ? "swift-\(width)-" : ""
+            logMetalFixture("\(prefix)\(phase)-\(quant)-\(rows)-\(tokens)", full)
             for start in stride(from: 0, to: rows, by: 768) {
                 let slice = start..<min(start + 768, rows)
                 let narrow = try project(slice)

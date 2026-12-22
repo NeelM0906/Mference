@@ -101,7 +101,23 @@ The vendor script also applies these patches to the pinned upstream tree.
   keep their original scratch allocation. See
   [sparse tests](../../../Tests/LlamaCpp/SparseScratchTests.swift).
 
+- [assistant-metal.patch](assistant-metal.patch) contains the GGUF
+  assistant kernels and their dispatch, graph sizing, ordering and
+  fallback checks. Gemma R4 uses packed matrix tiles, vector projections,
+  grouped attention and a residual RMS fusion. MiniCPM5 uses its own
+  expert projections and reduction, plus dense Q8_0 tiles and attention.
+  The expert histogram also serves Swift-Qwen4. Keep the matching
+  [entry point inventory](../../../App/Scripts/VerifyMetalLibrary.swift)
+  and [GPU parity fixtures](../../../Scripts/verify_precompiled_metal.py)
+  with any changes to this patch.
+
 ## Re-vendoring and checking
+
+[patches.txt](patches.txt) is the ordered list used by the vendor script.
+Run `python3 -B Scripts/check_engine_source.py` to verify the local engine
+without an upstream checkout. It checks the patch chain against the pinned
+source digests. The [GGUF guide](../../../docs/GGUF_BENCHMARKS.md) covers
+comparing release binaries.
 
 From the repository root, with a llama.cpp checkout at the pin:
 
@@ -110,6 +126,6 @@ Sources/LlamaCpp/vendoring/vendor.sh /path/to/llama.cpp --check
 ```
 
 prints `vendored llama.cpp matches …` and exits 0 when every vendored file
-equals the pin plus the declared patch. Without `--check` it rewrites the vendored files and the
+equals the pin plus the declared patches. Without `--check` it rewrites the vendored files and the
 manifest (and leaves our own files alone). The script refuses a checkout at any
 other commit.

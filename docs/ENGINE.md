@@ -54,6 +54,11 @@ RAM, memory pressure and the Metal working set. It keeps the old context
 until the replacement succeeds. The next prompt must then be prefilled
 again. A fixed context never grows.
 
+On a 32 GiB Mac the Swift-Qwen4 app profile starts at 8,192 positions
+for a short request. It rounds longer first requests up to the next
+multiple of 4,096 and leaves room for embedding pages read on demand.
+The 65,536-token ceiling and subsequent growth checks still apply.
+
 Gemma 4 R4 keeps keys and values in FP16. The first text request usually
 starts with 8,192 positions. For longer requests the engine adds 1,024
 positions to the prompt and planned reply, then rounds up in blocks of
@@ -87,29 +92,97 @@ across restarts. Tokens, model, conversation, cache format and device key
 must match. The live context must still fit. See [context planning](../Sources/MferenceEngine/LlamaKVCapacity.swift)
 and the [model-free layout and cache tests](../Tests/MferenceEngine/GemmaMemoryTests.swift).
 
+### Check the engine from a source archive
+
+From the extracted directory, run this with Git and Python 3.9 or later.
+It needs no network, Git checkout, Apple account, GPU or model files.
+
+```sh
+python3 -B Scripts/check_engine_source.py
+```
+
+The checker reverses the [ordered patches](../Sources/LlamaCpp/vendoring/patches.txt)
+in a temporary directory, compares every input with the
+[upstream manifest](../Sources/LlamaCpp/vendoring/UPSTREAM.sha256), then
+reapplies the patches and compares the bytes with the shipped sources.
+The JSON result includes the upstream commit, patch hashes and the
+`source_manifest` to compare with the packaged Metal check below. For
+independent verification of the manifest, use the
+[upstream checkout procedure](../Sources/LlamaCpp/vendoring/VENDORING.md).
+
 ### Metal prefill and memory checks
 
-The app and the library server link the same `LlamaCpp` target. On M1
-through M4, an eligible matrix multiplication converts a block of FP32
-activations to FP16 once before processing the output rows. The old
-simdgroup kernel performed this conversion in every output tile.
-Weights, accumulator precision and the token order stay the same.
+The app and the library server link the same `LlamaCpp` target. The
+[Metal patch](../Sources/LlamaCpp/vendoring/assistant-metal.patch)
+specializes operations on the GGUF blocks already present in the model.
+It requires no converted checkpoint. The [paired measurement
+guide](GGUF_BENCHMARKS.md) explains how to separate fresh prefill, decode,
+time to first visible text and total time.
 
-This path requires a two-dimensional Q4_K, Q5_K or Q6_K weight matrix,
-at least 1,024 output rows, a contiguous FP32 input of at least 256 tokens,
-and compatible alignment and precision. Conversion uses at most 32 MiB
-plus alignment in the operation's own Metal allocation. At the default
-512-token batch size the R4 feed-forward projections have 3,840 or 15,360
-input values per token. Their temporary space is 3.75 or 15 MiB respectively.
-The encoder orders each conversion before the multiplication, then the graph
-allocator can reuse the space. No pointer is retained for another projection.
-Decode, short batches, CPU, M5 and the tensor API retain their existing paths.
+**Dense prefill.** On supported M1 through M4 GPUs, eligible projections
+convert FP32 activations to FP16 once per operation. The staging path
+requires contiguous inputs, compatible precision and alignment, and at
+least 1,024 output rows. Most paths start at 256 tokens. For selected
+Gemma projections with 33–64 tokens, one SIMD group reads packed
+activations and dequantizes 16 weight rows at a time. The 2,048- and
+8,192-output attention shapes retain the original path at these lengths.
+Activation staging is bounded at 32 MiB plus alignment.
+
+For selected Gemma Q4_K and Q6_K shapes at 65–1,024 tokens, Swift-Qwen4
+Q4_K and Q6_K shapes at 256–512 tokens, and MiniCPM5 Q8_0 shapes at
+512–2,048 tokens, the encoder can also stage the weights
+as FP16. Gemma uses independent 32-row strips below 256 tokens. A 32-row strip stores K in the order consumed by Metal SIMD
+matrix multiplication. Short tails skip empty groups and compute only
+the required eight-token fragments. The largest Gemma weight tile costs
+112.5 MiB. Devices with a recommended working set below 20 GiB cap weight
+staging at 32 MiB and those below 8 GiB skip it. Both conversions share
+the lifetime of the operation's output. The allocator accounts for the
+padded tail, the encoder orders every conversion before use and no
+pointer crosses projections.
+
+**Attention.** Grouped queries share keys and values. On Apple GPU
+family 7 the prefill path can reuse space set aside for partial decode
+sums to lay out K and V for SIMD loads. The limits are 8,192 global and
+2,048 local keys for Gemma, and 16,384 keys for MiniCPM5. Interleaved
+FP16 and dequantized head-major MiniCPM5 data use different strides.
+The dispatch checks the mask layout, dimensions, alignment, available
+space and both pipelines before choosing the packed route.
+
+**Routed experts.** The route histogram groups indices by expert.
+Each result goes back to its original token and slot. Swift-Qwen4 selects
+8 of 256 experts. At 128–512 tokens, its IQ2_S, IQ3_XXS and IQ3_S
+projections stage at most 4 MiB of activations. Experts with few routes
+use 8- or 16-entry strips inside the existing 32-entry tile. MiniCPM5
+selects 16 of 160 experts. Its Q4_K projections use 32- and 64-entry
+tiles from 512 tokens. All four formats use their original dequantizers
+and FP32 accumulation order.
+
+MiniCPM5 reductions keep the 16 products in their original FP32 order.
+The larger 2,048-token physical batch at up to 32K requires
+at least 32 GiB RAM and a 20 GiB recommended working set. The engine
+retains the 512-token batch on smaller machines. Above 32K the app's
+MiniCPM5 Q8_0 context on eligible devices uses 1,024 tokens per batch
+unless it can reserve an additional 512 MiB of RAM and Metal headroom
+for 2,048. The original context reservation stays in place during the
+attempt. Gemma retains its
+512-token batch so wrapping the sliding cache preserves the original
+order of attention inputs.
+
+**Decode.** Single-token projections specialize the actual dense Gemma
+Q4_K and Q6_K shapes, Swift-Qwen4's Q4_K, Q6_K and Q5_K projections,
+and MiniCPM5's dense Q8_0 and routed weights.
+The Gemma RMS and residual fusion writes both the skip row and the
+next normalized row while they are live. Metal tensor dispatch and CPU
+execution retain their original paths. The shared Swift sampler handles
+eligible greedy and bounded top-k requests without constructing a full
+vocabulary of candidate records for each token. Sampling tests compare
+fixed-seed sequences against the original chain.
 
 With no model test gates set, run these checks from the repository root.
 They require no model download or personal data.
 
 ```sh
-Scripts/test.sh -j 4 --filter 'PrefillTileTests|SparseScratchTests|SwiftQwenProjectionTests|LlamaCppSmokeTests|GemmaMemoryTests|LlamaKVCapacityTests'
+Scripts/test.sh -j 4 --filter 'LlamaCppTests|LlamaSelectionTests|GemmaMemoryTests|LlamaKVCapacityTests'
 python3 -B -m unittest discover -s Scripts/tests -p 'test_simulate_mac_memory.py' -v
 python3 -B Scripts/simulate_mac_memory.py --output scratch/three-model-release/simulation
 ```
@@ -117,9 +190,10 @@ python3 -B Scripts/simulate_mac_memory.py --output scratch/three-model-release/s
 On a supported Metal device, [PrefillTileTests](../Tests/LlamaCpp/PrefillTileTests.swift)
 compares wide projections against unstaged slices on identical quantized
 blocks. It covers shared inputs, a second graph execution with new data,
-partial tiles and allocation limits. Check both 32- and 64-token tiles on
-M1 Max. [Vendoring instructions](../Sources/LlamaCpp/vendoring/VENDORING.md)
-describe how to reproduce the local patches against the upstream pin.
+partial tiles, offset views and allocation limits. The [attention
+tests](../Tests/LlamaCpp/GemmaAttentionTests.swift) compare grouped paths
+with generic attention. See [vendoring](../Sources/LlamaCpp/vendoring/VENDORING.md)
+to reproduce the local patches against the upstream pin.
 
 [SwiftQwenProjectionTests](../Tests/LlamaCpp/SwiftQwenProjectionTests.swift)
 compares synthetic IQ2_S expert projections with reference columns during
@@ -150,8 +224,8 @@ GPU exercises the separate tensor library.
 
 The [simulator](../Scripts/simulate_mac_memory.py) checks file sizes and digests from
 [`ProductWeights.swift`](../Sources/MferenceEngine/ProductWeights.swift)
-against the audited pins. The main Swift-Qwen4 shard has no archived
-tensor directory, so its active expert traffic remains unknown.
+against the audited pins. It accounts for the tensor types in both
+Swift-Qwen4 shards, including the 16 independently indexed head ranges.
 The script writes `inputs.json`, `scenarios.csv`,
 `routing.csv` and `summary.md`. The grid covers 8, 16, 24 and 32 GiB,
 three pressure levels, three assumed SSD rates and seven prompt/reply sizes
@@ -166,13 +240,18 @@ the image encoder and Swift's on-demand table pages.
 | --- | ---: | ---: | ---: |
 | Gemma 4 R4 | 8.91 GiB | 8,192 | 8.97 GiB |
 | MiniCPM5 15B | 10.66 GiB | 65,536 | 11.53 GiB |
-| Swift-Qwen4 | 15.62 GiB | 65,536 | 16.28 GiB |
+| Swift-Qwen4 on a 32 GiB Mac | 15.62 GiB | 8,192 | 15.68 GiB |
 
 **8 GiB remains unsupported.** Gemma alone needs 7.41 GiB for weights
 and 4K KV before the 1.5 GiB graph allowance. With 4 GiB available to
 the engine, the dense-matrix lower bound is 5.25 GB of SSD reads per
 serial decode step. Even allowing 6 GiB for the engine leaves 3.10 GB
-per step. MiniCPM5 routing scenarios use synthetic expert choices.
+per step. Both sparse models use synthetic expert choices. Swift-Qwen4's
+40 target layers select 358.1 MB of expert weights per step. Even with
+ideal reuse it needs at least 561.0 MB of main-shard reads per serial
+step under the 4 GiB budget, before embedding pages. Uniform independent
+requests would touch about 0.96 GiB of table pages at 4K and 5.65 GiB
+at 32K. Repeated rows and real prompts can change those figures.
 The SSD figures omit computation and contention. They cannot establish
 speed, accuracy or hardware qualification.
 

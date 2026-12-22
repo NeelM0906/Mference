@@ -41,6 +41,40 @@ func verify(_ root: URL) throws {
         throw VerificationFailure("Incomplete Metal resource set")
     }
 
+    let required: Set<String> = [
+        "kernel_mul_mv_q5_K_f32_swift_down",
+        "kernel_mul_mm_cast_f32_f16", "kernel_mul_mm_pack_q4_K", "kernel_mul_mm_pack_q6_K", "kernel_mul_mm_pack_q8_0",
+        "kernel_mul_mm_short_q4_K", "kernel_mul_mm_short_down_q4_K", "kernel_mul_mm_short_down_q6_K",
+        "kernel_mul_mm_pack_f32_rows", "kernel_mul_mm_packed_f16_rows", "kernel_rms_residual",
+        "kernel_mul_mv_q4_K_f32_gemma", "kernel_mul_mv_q6_K_f32_gemma",
+        "kernel_mul_mv_q6_K_f32_swift_hc4",
+        "kernel_mul_mv_q8_0_f32_swift_hc",
+        "kernel_mul_mv_q8_0_f32_mini", "kernel_mul_mv_q5_K_f32_swift",
+        "kernel_flash_attn_ext_f16_gemma_global_h2", "kernel_flash_attn_ext_f16_gemma_local_h2",
+        "kernel_flash_attn_ext_f16_minicpm_h4", "kernel_flash_attn_ext_f16_minicpm_packed_h4",
+        "kernel_flash_attn_ext_f16_minicpm_pack_f16", "kernel_flash_attn_ext_f16_minicpm_pack_q8",
+        "kernel_flash_attn_ext_f16_minicpm_lanes_h2",
+        "kernel_flash_attn_ext_f16_gemma_pack_d512", "kernel_flash_attn_ext_f16_gemma_pack_d256",
+        "kernel_flash_attn_ext_f16_gemma_lanes_d512", "kernel_flash_attn_ext_f16_gemma_lanes_d256",
+        "kernel_flash_attn_ext_vec_f16_gemma_global_h2", "kernel_flash_attn_ext_vec_f16_gemma_local_h2",
+        "kernel_flash_attn_ext_vec_f16_swift_h4", "kernel_flash_attn_ext_vec_q8_0_swift_h4",
+        "kernel_flash_attn_ext_vec_q8_0_swift_stage",
+        "kernel_flash_attn_ext_vec_q8_0_minicpm_h2",
+        "kernel_flash_attn_ext_vec_f16_minicpm_h2", "kernel_flash_attn_ext_vec_f16_reduce_d512",
+        "kernel_flash_attn_ext_vec_f16_reduce_d256", "kernel_flash_attn_ext_vec_f16_reduce_d128",
+        "kernel_mul_mv_id_q4_K_f32_minicpm_down", "kernel_mul_mv_id_q4_K_f32_minicpm_up",
+        "kernel_mul_mv_id_q5_K_f32_minicpm_down",
+        "kernel_mul_mv_id_q6_K_f32_minicpm_down", "kernel_mul_mv_id_q6_K_f32_minicpm_up",
+        "kernel_mul_mv_id_q8_0_f32_minicpm_down", "kernel_mul_mv_id_q8_0_f32_minicpm_up",
+        "kernel_mul_mm_id_histogram", "kernel_mul_mm_id_q4_K_f32_minicpm",
+        "kernel_mul_mm_id_histogram_minicpm", "kernel_mul_mm_id_q4_K_minicpm_up", "kernel_mul_mm_id_q4_K_minicpm_down",
+        "kernel_mul_mm_id_iq2_s_swift_up", "kernel_mul_mm_id_iq3_s_swift_down",
+        "kernel_mul_mm_id_iq3_xxs_swift_up", "kernel_mul_mm_id_iq3_xxs_swift_down"
+    ]
+    guard required.isSubset(of: baseNames) else {
+        throw VerificationFailure("Missing Mference kernels \(required.subtracting(baseNames).sorted())")
+    }
+
     // Use the same source layout and include order as ggml-metal-device.m.
     // Verify the tensor entry points on a GPU which can actually use them.
     let modes = device.supportsFamily(.apple10) ? [false, true] : [false]

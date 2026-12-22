@@ -2,6 +2,45 @@
 
 constant bool FC_norm_use_scale [[function_constant(FC_NORM + 0)]];
 
+// One simdgroup result per slot. The last two unused lanes at d=3840
+// explicitly contribute zero to the 32-way reduction as in the stock shader.
+inline float residual_factor(float4 x, threadgroup float * partial, ushort sg, ushort lane, ushort width, int n, float eps) {
+    float s = simd_sum(dot(x,x));
+    if (lane == 0) partial[sg] = s;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    s = simd_sum(lane < width / 32 ? partial[lane] : 0.0f);
+    return 1.0f / sqrt(s/n + eps);
+}
+
+// Maintain both externally consumed rows. The first output is the residual
+// for the next block. The second is its weighted RMS-normalized projection input.
+kernel void kernel_rms_residual(
+        constant ggml_metal_kargs_norm & args,
+        device const float4 * x,
+        device const float4 * w,
+        device const float4 * skip,
+        device const float4 * post,
+        device const float * layer_scale,
+        device float4 * residual,
+        device float4 * output,
+        ushort tid [[thread_index_in_threadgroup]],
+        ushort sg [[simdgroup_index_in_threadgroup]],
+        ushort lane [[thread_index_in_simdgroup]],
+        ushort3 ntg [[threads_per_threadgroup]]) {
+    threadgroup float partial[64];
+    const bool valid = tid < args.ne00_t;
+    const float4 a = valid ? x[tid] : 0.0f;
+    const float scale = residual_factor(a, partial, sg, lane, ntg.x, args.ne00, args.eps);
+    float4 r = valid ? (a*scale)*w[tid] + skip[tid] : 0.0f;
+    if (FC_norm_use_scale) r *= layer_scale[0];
+    const float scale2 = residual_factor(r, partial + 32, sg, lane, ntg.x, args.ne00, args.scale);
+    if (valid) {
+        residual[tid] = r;
+        output[tid] = (r*scale2)*post[tid];
+    }
+}
+
+
 // F == 1 : norm (no fuse)
 // F == 2 : norm + mul
 // F == 3 : norm + mul + add

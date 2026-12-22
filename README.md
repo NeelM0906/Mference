@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://neelm0906.github.io/Mference/"><img src="site/assets/icon.png" alt="Mference logo" width="120"></a>
+  <a href="https://mference.app/"><img src="site/assets/icon.png" alt="Mference logo" width="120"></a>
 </p>
 
 <h1 align="center">Mference</h1>
@@ -124,7 +124,8 @@ existing, verified R4 files, follow the [build guide](App/docs/OFFLINE_INSTALLER
 - [Engine API](docs/ENGINE.md)
 - [Local OpenAI-compatible server](docs/OPENAI_SERVER.md) and
   [runtime controls](docs/RUNTIME_CONTROLS.md)
-- [Benchmarking your Mac](docs/COMMUNITY_BENCHMARKS.md)
+- [Compare GGUF engine builds](docs/GGUF_BENCHMARKS.md) or
+  [benchmark the native CLI](docs/COMMUNITY_BENCHMARKS.md)
 - [CLAUDE.md](CLAUDE.md) for architecture, commands and invariants,
   [CONTRIBUTING.md](CONTRIBUTING.md) before a pull request, and
   [SECURITY.md](SECURITY.md) to report a security issue
