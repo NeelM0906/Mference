@@ -111,6 +111,9 @@ extension ChatAttachment {
         }
         let typed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         let request = typed.isEmpty ? defaultRequest(for: attachments) : typed
+        if attachments.count == 1, let note = attachments[0].identifierNote(in: typed, budget: budget) {
+            blocks.append(note)
+        }
         return (blocks + [request]).joined(separator: "\n\n")
     }
 

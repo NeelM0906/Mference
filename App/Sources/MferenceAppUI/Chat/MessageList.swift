@@ -226,6 +226,30 @@ private struct LayoutKey: Equatable {
     var summarizing: Bool
 }
 
+/// Parsing a large export belongs to the sent message, never a streaming
+/// answer. Skip it on redraw if the question and attachment are unchanged.
+private struct TableLookupNotice: View, Equatable {
+    let file: ChatAttachment
+    let question: String
+
+    var body: some View {
+        let checks = file.identifierChecks(in: question)
+        ForEach(checks, id: \.code) { check in
+            Label {
+                Text(verbatim: check.summary)
+            } icon: {
+                Image(systemName: "tablecells")
+            }
+            .font(MFFont.caption)
+            .foregroundStyle(MFColor.secondary)
+            .multilineTextAlignment(.trailing)
+            .frame(maxWidth: ChatMetrics.bubbleWidth, alignment: .trailing)
+            .accessibilityElement(children: .combine)
+            .help("Mference compared the full first-column codes in this file on your Mac.")
+        }
+    }
+}
+
 struct MessageView: View {
     let message: ChatMessageItem
     let isLastAnswer: Bool
@@ -256,6 +280,9 @@ struct MessageView: View {
                 }
             }
             if !message.content.isEmpty { userText }
+            if message.attachments.count == 1 {
+                TableLookupNotice(file: message.attachments[0], question: message.content).equatable()
+            }
         }
     }
 

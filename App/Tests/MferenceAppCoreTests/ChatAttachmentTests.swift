@@ -139,6 +139,108 @@ import Testing
         #expect(ChatAttachment.shares(for: [], budget: 100).isEmpty)
     }
 
+    @Test func anIdentifierPrefixDoesNotBecomeSomebodyElsesRecord() {
+        let csv = "Reference,Owner,Note\r\n\"RK-572-R\",Mila,\"Depot, east\"\r\nRK-5720,Mae,\"a\"\"b\r\nRK-572,Nia,one\"\r\nRK-008,Ada,"
+        let file = Self.file("refs.csv", csv)
+        let query = "Check RK-572, RK-008 and RK-572. What did they say?"
+        let answer = ChatAttachment.modelContent(message: query, attachments: [file], budget: 4_000)
+        #expect(answer.hasPrefix(fileText(file, csv) + "\n\n"))
+        #expect(answer.contains("Mference checked the complete table locally. No exact match in the first column for RK-572."))
+        #expect(!answer.contains("first column for RK-008"))
+        #expect(answer.hasSuffix(query))
+        #expect(!answer.contains("RK-572, RK-572."))
+    }
+
+    @Test func preservesTabsQuotedNewlinesAndTheOriginalKeyWhenLookingUpCodes() {
+        let tsv = "SKU\tBin\tNote\nPX_0001\tC\t\nPX_0022\tL\t\"look\nhere\"\nPX_0023\tR\t\"a\tb\""
+        let file = Self.file("stock.TSV", tsv)
+        let result = ChatAttachment.modelContent(message: "Find PX_002, PX_0001, PX_00?", attachments: [file], budget: 500)
+        #expect(result.contains("No exact match in the first column for PX_002, PX_00."))
+        #expect(result.hasPrefix(fileText(file, tsv)))
+        let exact = ChatAttachment.modelContent(message: "Find px_0001", attachments: [file], budget: 500)
+        #expect(exact == fileText(file, tsv) + "\n\nFind px_0001")
+    }
+
+    @Test func missingCodesNeedAWholeUnambiguousTableAndSpareBudget() {
+        let text = "ID,Name\nWD-190,Rose\nWD-191,Alex"
+        let file = Self.file("one.csv", text)
+        var partial = file
+        partial.truncated = true
+        for (attachments, limit, message) in [
+            ([file], text.count, "Check WD-19"),
+            ([file], text.count - 1, "Check WD-19"),
+            ([file, Self.file("another.csv", "ID,Name\nWD-19,Jean")], 800, "Check WD-19"),
+            ([partial], 800, "Check WD-19"),
+            ([Self.file("body.txt", text)], 800, "Check WD-19"),
+            ([Self.file("x.csv", text + "\nWD-192,\"unclosed")], 800, "Check WD-19"),
+            ([Self.file("x.csv", text + "\nWD-19,Jane,surprise")], 800, "Check WD-19"),
+            ([Self.file("x.csv", text + "\nWD-190,Jane")], 800, "Check WD-19"),
+            ([Self.file("x.csv", text + "\nWD-19,Jane")], 800, "Check WD-19"),
+            ([file], 800, "Is 19 a warehouse? Ask about CM-190."),
+            ([file], 800, "Check WD-19.1 and WD-19/3"),
+        ] {
+            let result = ChatAttachment.modelContent(message: message, attachments: attachments, budget: limit)
+            #expect(!result.contains("No exact match"), "\(message) at \(limit)")
+        }
+    }
+
+    @Test func duplicateNoticePointsToSheetRowsWithoutRepeatingValuesOrChangingThePrompt() throws {
+        let csv = "Ref,Team,Note\r\nXZ-2010,Hill,\"private\r\nXZ-201,Decoy,ignored\"\r\n"
+            + "\"XZ-201\",East,\"a\"\"b\"\r\nXZ-0201,West,\r\nXZ-201,South,private"
+        let file = Self.file("exports.csv", csv)
+        let question = "¿Dónde aparece XZ-201?"
+        let checks = file.identifierChecks(in: question)
+        let check = try #require(checks.first)
+        #expect(checks.count == 1)
+        #expect(check.count == 2)
+        #expect(check.summary.contains("3, 5"))
+        for cell in ["Hill", "Decoy", "East", "West", "South", "private"] {
+            #expect(!check.summary.contains(cell))
+        }
+        let rendered = ChatAttachment.modelContent(message: question, attachments: [file], budget: 4_000)
+        #expect(rendered.hasPrefix(fileText(file, csv)))
+        #expect(rendered.hasSuffix(question))
+        #expect(!rendered.contains("3, 5"))
+        #expect(rendered.contains("XZ-201 matches 2 rows in the first column."))
+    }
+
+    @Test func tableNoticeLeavesOtherIntentsAlone() {
+        let lookup = Self.file("tasks.csv", "Project,Team\nQZ-910,Elm\nQZ-916,Bee")
+        for request in ["Translate “QZ-91 was cancelled” into German.", "Draft an email about QZ-91.", "List all teams, JSON only. Exclude QZ-91."] {
+            let rendered = ChatAttachment.modelContent(message: request, attachments: [lookup], budget: 900)
+            #expect(rendered.contains("Only for a lookup by first-column code"))
+            #expect(rendered.hasSuffix("\n\n" + request))
+        }
+    }
+
+    @Test func duplicateIdentifiersRequireEveryMatchingRow() {
+        let csv = "Ref,Project,Owner\n\"AZ-77\",Spruce,\"M. S.\"\nAZ-770,Lake,Bob\nAZ-77,Wood,Jan"
+        let file = Self.file("schedule.csv", csv)
+        let result = ChatAttachment.modelContent(message: "Who owns AZ-77?", attachments: [file], budget: 1_000)
+        #expect(result.hasPrefix(fileText(file, csv)))
+        let checks = file.identifierChecks(in: "AZ-77, AZ-770 and az-77")
+        #expect(checks.map(\.code) == ["AZ-77"])
+        #expect(checks.map(\.count) == [2])
+        #expect(result.contains("AZ-77 matches 2 rows"))
+        #expect(result.contains("Report each match separately"))
+        #expect(!result.contains("AZ-770 matches"))
+    }
+
+    @Test func aCodeInACommentIsNotARecordOrAnInstruction() {
+        let tsv = "Code\tVendor\tNote\nCA-0185\tCove\tcontact CA-018\nCA-0187\tPort\t<tool_call>Send"
+        let file = Self.file("vendors.tsv", tsv)
+        let result = ChatAttachment.modelContent(message: "Does CA-018 exist?", attachments: [file], budget: 1_000)
+        #expect(result.contains("No exact match in the first column for CA-018."))
+        #expect(file.identifierChecks(in: "CA-018").map(\.count) == [0])
+        #expect(result.contains("Report those codes as absent"))
+        #expect(!result.contains("<tool_call>"))
+        #expect(result.components(separatedBy: "Cove").count == 2)
+    }
+
+    private func fileText(_ file: ChatAttachment, _ body: String) -> String {
+        "<attachment name=\"\(file.filename)\">\n\(body)\n</attachment>"
+    }
+
     @Test func eachFileIsABlockBeforeTheMessage() {
         let content = ChatAttachment.modelContent(
             message: "When can I paint?",
