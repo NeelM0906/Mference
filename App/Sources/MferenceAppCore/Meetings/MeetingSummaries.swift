@@ -265,16 +265,20 @@ public final class MeetingSummaries {
         if current == job.approved { return true }
         if let current, current == record.summaryDigestRawValue, current != job.generated { return true }
 
-        // Keep the old kind, checklist, digest and prior import receipt.
-        // Retry lets this note's user confirm again, without a background dialog.
-        interrupted[id] = kind(for: id)
-        rerun[id] = nil
-        record.chosenKind = record.detectedKind == job.priorKind ? nil : job.priorKind
-        kindRevision += 1
-        record.summaryState = .written
+        keepSummary(job, record: record, requested: kind(for: id))
         try? context.save()
         statuses[id] = .failed("The summary changed while the rewrite was pending. Your edits were kept.")
         return false
+    }
+
+    // Keep the old kind, checklist, digest and prior import receipt.
+    // Retry lets this note's user confirm again, without a background dialog.
+    private func keepSummary(_ job: Job, record: NoteRecording, requested: RecordingKind) {
+        interrupted[job.noteID] = requested
+        rerun[job.noteID] = nil
+        record.chosenKind = record.detectedKind == job.priorKind ? nil : job.priorKind
+        kindRevision += 1
+        record.summaryState = .written
     }
 
     private func run(_ job: Job) async {
@@ -313,6 +317,10 @@ public final class MeetingSummaries {
         // every launch (`resumePending()` only resumes pending).
         record.summaryState = .writing
         try? context.save()
+        // Corrections replace the saved transcript. Speaker renames are
+        // stored separately and can still be applied to the finished answer.
+        let transcript = record.transcriptJSON
+        let priorDetection = record.detectedKind
         let segments = record.segments
         let speakers = record.speakers
         let notes = writer.personalNotes(in: noteID)
@@ -337,6 +345,22 @@ public final class MeetingSummaries {
             return
         }
         guard mayReplace(job, record: record) else { return }
+        guard record.transcriptJSON == transcript else {
+            let requested = self.kind(for: noteID)
+            detections[noteID] = nil
+            record.detectedKind = priorDetection
+            if job.approved != nil {
+                keepSummary(job, record: record, requested: requested)
+            } else {
+                // No previous summary to replace. Retry can start directly.
+                rerun[noteID] = nil
+                kindRevision += 1
+                record.summaryState = .failed
+            }
+            try? context.save()
+            statuses[noteID] = .failed("The transcript changed. Retry to summarize the corrected recording.")
+            return
+        }
         do {
             var sections = try outcome.get()
             // Speakers renamed while it was written: the summary used the old names.

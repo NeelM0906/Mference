@@ -280,6 +280,108 @@ import Testing
         #expect(sections.actionItems.map(\.due) == [nil, "mañana", "明天"])
     }
 
+    @Test(arguments: ["first", "multiPart", "redo", "switchWhileWriting", "undoCorrection"])
+    func aTranscriptCorrectionDuringGenerationCannotPublishStaleTasks(_ stage: String) async throws {
+        let container = try AppModelContainer.inMemory()
+        let notes = NoteStore(container: container, attachments: .temporary(), speech: FakeSpeechService())
+        let id = UUID()
+        try notes.createNote(id: id, kind: .meeting, title: "Print review", createdAt: Self.start)
+        let note = try #require(try notes.note(id: id))
+        let record = NoteRecording(startedAt: Self.start)
+        record.endedAt = Self.start.addingTimeInterval(60)
+        record.transcriptionState = .done
+        record.speakers = [.you]
+        let original = "I will print the posters on Friday."
+        let correction = "I will proofread the posters on Tuesday."
+        // A small context forces two map requests and a final merge.
+        let multiPart = stage == "multiPart"
+        let lines = multiPart ? [original, String(repeating: "We covered costs. ", count: 9)] : [original]
+        record.segments = RecordingKindTests.transcript(lines, speakers: ["you"], duration: 60, track: .microphone)
+        notes.context.insert(record)
+        note.recording = record
+        try notes.context.save()
+        let transcript = TranscriptModel(recording: record)
+        let line = try #require(transcript.finalSegments.first)
+
+        let stale = """
+        {"whatHappened":"Print review.","decisions":[],"actionItems":[
+          {"owner":"You","text":"Print the posters","due":"Friday"}]}
+        """
+        let fresh = """
+        {"whatHappened":"Proof review.","decisions":[],"actionItems":[
+          {"owner":"You","text":"Proofread the posters","due":"Tuesday"}]}
+        """
+        let gate = ScanTestLatch()
+        let costs = #"{"whatHappened":"Costs.","decisions":[],"actionItems":[]}"#
+        let replies = multiPart ? [stale, costs, stale, fresh, costs, fresh] : [stale, fresh]
+        let engine = ScriptedComposeEngine(answers: replies, gate: gate)
+        let perPass = multiPart ? 3 : 1
+        let sink = TodoSink()
+        let summarizer = MeetingSummarizer(engine: engine, prompt: try MeetingSummaryPrompt.load(),
+                                           chunkCharacters: multiPart ? 200 : nil)
+        let summaries = MeetingSummaries(engine: engine, summarizer: summarizer, assistant: nil, writer: notes, todos: sink)
+        let replacing = stage == "redo" || stage == "switchWhileWriting"
+        if replacing {
+            let saved = MeetingSections(overview: "Design review.", actionItems: [MeetingActionItem(text: "Check ink")])
+            try notes.replaceMeetingSections(saved, in: id)
+            record.summaryDigestRawValue = MeetingSummaryDigest.current(in: id, writer: notes)
+            record.summaryState = .written
+            #expect(summaries.addActionItemsToTodos(for: id) == 1)
+            summaries.requestRedo(id)
+            summaries.confirmRedo()
+        } else {
+            summaries.summarize(id)
+        }
+        let before = note.bodyJSON
+        let receipt = record.todosAddedAt
+        let digest = record.summaryDigestRawValue
+        defer { Task { await gate.open() } }
+        try await ChatPipelineTests.waitUntil { !engine.prompts.isEmpty }
+        #expect(engine.prompts.first?.contains(original) == true)
+        if stage == "switchWhileWriting" { summaries.setKind(.talk, for: id) }
+        try notes.correct(line, text: correction, in: id, transcript: transcript)
+        if stage == "undoCorrection" {
+            let corrected = try #require(transcript.finalSegments.first)
+            try notes.correct(corrected, text: original, in: id, transcript: transcript)
+        }
+        await gate.open()
+        await summaries.waitUntilIdle()
+
+        if stage == "undoCorrection" {
+            #expect(summaries.status(for: id) == .written)
+            #expect(summaries.actionItems(for: id).map(\.item.due) == ["Friday"])
+            return
+        }
+        #expect(record.segments.first?.text == correction)
+        #expect(note.bodyJSON == before)
+        #expect(record.summaryDigestRawValue == digest)
+        #expect(record.todosAddedAt == receipt)
+        #expect(record.summaryState == (replacing ? .written : .failed))
+        #expect(summaries.kind(for: id) == .meeting)
+        #expect(engine.prompts.count == perPass)
+        #expect(summaries.addActionItemsToTodos(for: id) == 0)
+        #expect(sink.added.map(\.title) == (replacing ? ["Check ink"] : []))
+        guard case .failed(let message) = summaries.status(for: id) else {
+            Issue.record("Retry must explain why the stale summary was discarded")
+            return
+        }
+        #expect(message.localizedCaseInsensitiveContains("transcript"))
+        if stage == "switchWhileWriting" { return }
+        summaries.retry(id)
+        if replacing {
+            #expect(summaries.redoConfirmation == id)
+            summaries.confirmRedo()
+        }
+        await summaries.waitUntilIdle()
+        let retry = engine.prompts.dropFirst(perPass)
+        #expect(retry.count == perPass)
+        #expect(retry.first?.contains(correction) == true)
+        #expect(!retry.contains { $0.contains(original) })
+        #expect(summaries.status(for: id) == .written)
+        #expect(summaries.addActionItemsToTodos(for: id) == 1)
+        #expect(sink.added.last?.title == "Proofread the posters (due Tuesday)")
+    }
+
     @Test func aSummaryIsWrittenIntoTheNoteAndNamesIt() async throws {
         let h = try harness()
         let id = try meeting(h)
