@@ -31,14 +31,11 @@ public enum SelectedEvidence {
             var missing = fact.numbers
             var missingCodes = fact.codes
             var quotedValue = false
-            if cited.isEmpty {
-                if missing.isEmpty, missingCodes.isEmpty, nonassertion(claim, plain: plain) { continue }
-                warnings.append(prefix + "Add a citation to the selected source that supports this statement or remove the claim.")
-                if missing.isEmpty && missingCodes.isEmpty { continue }
-            }
+            if cited.isEmpty, missing.isEmpty, missingCodes.isEmpty, nonassertion(claim, plain: plain) { continue }
             // Without a citation check only whether literals appear anywhere.
             // This never resolves the missing attribution or verifies a claim.
-            let candidates = cited.isEmpty ? sources.indices.map { $0 + 1 } : cited
+            let candidates = cited.isEmpty && (!missing.isEmpty || !missingCodes.isEmpty)
+                ? sources.indices.map { $0 + 1 } : cited
             for number in candidates {
                 if index[number] == nil { index[number] = Excerpt(sources[number - 1].text) }
                 guard let excerpt = index[number] else { continue }
@@ -48,7 +45,11 @@ public enum SelectedEvidence {
                 if let field = fact.field, let value = fact.value, excerpt.values[field]?.contains(value) == true {
                     quotedValue = true
                 }
-                if let warning = excerpt.disagreement(with: fact, source: number) {
+                if cited.count == 1, fact.codes.count == 1, let code = fact.codes.first,
+                   let rows = excerpt.rowNumbers[code], !fact.numbers.isEmpty,
+                   !fact.numbers.isSubset(of: rows), fact.numbers.isSubset(of: excerpt.numbers) {
+                    warnings.append(prefix + "Check the row for \(code) in [\(number)]. A figure appears only on another row.")
+                } else if let warning = excerpt.disagreement(with: fact, source: number) {
                     warnings.append(prefix + warning)
                 } else if excerpt.words.isDisjoint(with: fact.words),
                           excerpt.codes.isDisjoint(with: fact.codes),
@@ -56,14 +57,36 @@ public enum SelectedEvidence {
                     warnings.append(prefix + "Check citation [\(number)]. No matching terms, codes or numbers were found in that excerpt.")
                 }
             }
+            if cited.isEmpty {
+                if fact.numbers.isEmpty, missingCodes.isEmpty, plain.lowercased().hasPrefix("subject:"),
+                   nonassertion(claim, plain: plain) { continue }
+                warnings.append(prefix + "Add a citation to the selected source that supports this statement or remove the claim.")
+            } else if cited.count > 1 {
+                // An amount immediately followed by a source number must be
+                // present there, even if another cited source has the amount.
+                for pair in statement.matches(of: #/(?:^|\s|["“])([0-9]+(?:\.[0-9]+)?)["”]?\s+\[([1-9][0-9]*)\]/#) {
+                    guard let number = Int(pair.2), let excerpt = index[number],
+                          !excerpt.numbers.contains(String(pair.1)) else { continue }
+                    warnings.append(prefix + "Possible citation conflict. Check \(pair.1) against [\(number)].")
+                }
+            }
             if !missingCodes.isEmpty {
                 let codes = missingCodes.sorted().joined(separator: ", ")
                 warnings.append(prefix + "Unsupported codes (\(codes)). Check the full identifiers against the selected text.")
             }
+            let equation = checkEquation(plain)
+            if let equation {
+                // A result is derived, not quoted. Only this equation may
+                // account for the result. Both operands still need support.
+                if !equation.operands.contains(equation.result) { missing.remove(equation.result) }
+                warnings.append(prefix + (equation.correct
+                    ? "The calculation adds up. Check which rows and units belong in it."
+                    : "The calculation doesn’t equal the stated result. Check the figures."))
+            }
             if !missing.isEmpty {
                 let values = missing.sorted().joined(separator: ", ")
                 warnings.append(prefix + "Unsupported numbers (\(values)). Cite the matching values or show a verified calculation.")
-            } else if !fact.numbers.isEmpty,
+            } else if equation == nil, !fact.numbers.isEmpty,
                       plain.contains(#/[0-9]\s*[+×÷=*]\s*[$€£¥0-9]|\s[-/]\s/#)
                         || (!quotedValue && plain.lowercased().contains(#/\b(?:sum|total|difference|delta|average|combined)\b/#)) {
                 warnings.append(prefix + "Check the calculation against the source values. Matching numbers alone do not verify the result.")
@@ -171,10 +194,19 @@ public enum SelectedEvidence {
         var words = Set<String>()
         var numbers = Set<String>()
         var codes = Set<String>()
+        var rowNumbers = [String: Set<String>]()
         var values = [String: Set<String>]()
 
         init(_ text: String) {
-            for statement in statements(separatingTableCells(in: text)) {
+            let rows = tableRows(in: text)
+            for row in rows.dropFirst() {
+                let record = Fact(row.joined(separator: "\t"))
+                for code in record.codes where row.contains(code) {
+                    rowNumbers[code, default: []].formUnion(record.numbers)
+                }
+            }
+            let separated = rows.isEmpty ? text : rows.map { $0.joined(separator: "\t") }.joined(separator: "\n")
+            for statement in statements(separated) {
                 let fact = Fact(statement.replacing(#/\[[0-9]+\]/#, with: "")
                     .trimmingCharacters(in: .whitespaces))
                 words.formUnion(fact.words)

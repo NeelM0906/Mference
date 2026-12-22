@@ -164,6 +164,47 @@ import Testing
         #expect(SelectedEvidence.review("Total: 49 [1].", sources: [source("Total: 49.")]).isEmpty)
     }
 
+    @Test func arithmeticIsCheckedSeparatelyFromItsInputsAndSelection() {
+        let sources = [source("Part,Quantity\ncap,12.25\nseal,3.15\nspare,40")]
+        let good = SelectedEvidence.review("12.25 (cap) + 3.15 (seal) = 15.40 [1].", sources: sources)
+        #expect(good.contains { $0.contains("calculation") && $0.contains("rows") })
+        #expect(!good.contains { $0.contains("Unsupported numbers") })
+        let wrong = SelectedEvidence.review("12.25 + 3.15 = 40 [1].", sources: sources)
+        #expect(wrong.contains { $0.contains("doesn’t equal") })
+        let fabricated = SelectedEvidence.review("12.25 - 2 = 10.25 [1].", sources: sources)
+        #expect(fabricated.contains { $0.contains("Unsupported numbers (2)") })
+        let bare = SelectedEvidence.review("Total: 15.40 [1].", sources: sources)
+        #expect(bare.contains { $0.contains("Unsupported numbers") })
+        let unrelated = SelectedEvidence.review("12.25 + 3.15 = 15.40 [1]. Paid 15.40 [1].", sources: sources)
+        #expect(unrelated.contains { $0.contains("Statement 2") && $0.contains("Unsupported numbers") })
+        #expect(!SelectedEvidence.review("12.25 + 3.15 = 15.40", sources: sources).isEmpty)
+        #expect(!SelectedEvidence.review("5 + 5 = 10 [1].", sources: [source("Apples")]).isEmpty)
+    }
+
+    @Test func tableValuesAndCitationOrderCannotBeExchanged() {
+        let id = "J" + String(Int.random(in: 1100...9900))
+        for separator in [",", "\t"] {
+            let rows = ["Code,Area,Units", "\(id),North,14", "K317,West,31", "\(id),East,29"]
+            let table = source(rows.joined(separator: "\n").replacing(",", with: separator))
+            #expect(SelectedEvidence.review("\(id) has 31 units [1].", sources: [table])
+                .contains { $0.contains("row") })
+            #expect(SelectedEvidence.review("\(id) has 14 units [1].", sources: [table]).isEmpty)
+            #expect(SelectedEvidence.review("\(id) has 29 units [1].", sources: [table]).isEmpty)
+        }
+        let inputs = [source("The brief lists 13."), source("The source lists 29.")]
+        #expect(SelectedEvidence.review("The brief says 29 [1] and the source says 13 [2].", sources: inputs)
+            .contains { $0.contains("conflict") })
+        #expect(SelectedEvidence.review("The brief says 13 [1] and the source says 29 [2].", sources: inputs).isEmpty)
+    }
+
+    @Test func aSubjectWithAKnownCodeIsDifferentFromAClaimOrAnInventedCode() {
+        let sources = [source("Parcel KD-104")]
+        #expect(SelectedEvidence.review("Subject: Question about KD-104", sources: sources).isEmpty)
+        #expect(!SelectedEvidence.review("Subject: Question about KD-105", sources: sources).isEmpty)
+        #expect(!SelectedEvidence.review("Subject: KD-104 was delivered", sources: sources).isEmpty)
+        #expect(!SelectedEvidence.review("Subject: KD-104 costs 10", sources: sources).isEmpty)
+    }
+
     @Test func nonassertionsWithNoAmountsNeedNoCitation() {
         let sources = [source("Workshop planning")]
         for line in ["## Open questions", "**Draft reply**", "### Proposed response", "**Subject:** Workshop logistics",

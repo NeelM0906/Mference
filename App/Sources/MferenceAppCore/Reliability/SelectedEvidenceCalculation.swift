@@ -97,6 +97,27 @@ extension SelectedEvidence {
         return Calculation(value: delta, rows: [rows[0], rows[rows.count - 1]])
     }
 
+    /// Only a complete binary decimal expression is eligible. Parenthetical
+    /// unit labels are inert. Other expressions keep the usual evidence checks.
+    static func checkEquation(_ text: String) -> (operands: [String], result: String, correct: Bool)? {
+        guard text.contains("="), let match = text.wholeMatch(of:
+            #/([0-9]+(?:\.[0-9]+)?)(?:\s*\([\p{L} ]+\))?\s+([+-])\s+([0-9]+(?:\.[0-9]+)?)(?:\s*\([\p{L} ]+\))?\s*=\s*([0-9]+(?:\.[0-9]+)?)/#)
+        else { return nil }
+        func decimal(_ literal: Substring) -> Decimal? {
+            guard literal.utf8.count <= 38 else { return nil }
+            return Decimal(string: String(literal), locale: Locale(identifier: "en_US_POSIX"))
+        }
+        guard var left = decimal(match.1), var right = decimal(match.3), let stated = decimal(match.4) else {
+            return nil
+        }
+        var result = Decimal.zero
+        let status = match.2 == "+"
+            ? NSDecimalAdd(&result, &left, &right, .plain)
+            : NSDecimalSubtract(&result, &left, &right, .plain)
+        guard status == .noError else { return nil }
+        return ([String(match.1), String(match.3)], String(match.4), result == stated)
+    }
+
     private static func columnName(_ string: String) -> String {
         let visible = string.unicodeScalars.filter { !$0.properties.isDefaultIgnorableCodePoint }
         return String(visible).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -104,22 +125,22 @@ extension SelectedEvidence {
 
     /// Keep CSV boundaries distinct from thousands separators when reviewing
     /// numbers. Quoted commas and commas inside TSV cells remain literal.
-    static func separatingTableCells(in text: String) -> String {
-        guard text.contains(",") else { return text }
+    static func tableRows(in text: String) -> [[String]] {
+        guard text.contains(",") || text.contains("\t") else { return [] }
         var table = Table(input: text[...])
-        guard let first = try? table.nextRow(), table.separator == "," else { return text }
-        var rows = [first.joined(separator: "\t")]
+        guard let first = try? table.nextRow(), table.separator != nil else { return [] }
+        var rows = [first]
         while !table.input.isEmpty {
-            guard let row = try? table.nextRow(), row.count == first.count else { return text }
-            rows.append(row.joined(separator: "\t"))
+            guard let row = try? table.nextRow(), row.count == first.count else { return [] }
+            rows.append(row)
         }
         // A lone labeled record such as "North,1,234" is ambiguous.
         // Keep the cells separate but preserve ordinary grouped prose.
         if rows.count == 1 {
             guard first.count >= 3, first[0].last?.isLetter == true,
-                  first.dropFirst().allSatisfy({ $0.wholeMatch(of: /[0-9]+/) != nil }) else { return text }
+                  first.dropFirst().allSatisfy({ $0.wholeMatch(of: /[0-9]+/) != nil }) else { return [] }
         }
-        return rows.joined(separator: "\n")
+        return rows
     }
 
     /// Infer a delimiter only outside quoted header fields. A Swift Character
