@@ -153,12 +153,12 @@ private struct MenuBarContent: View {
                     actions: MenuBarActions(
                         openWindow: showWindow,
                         newChat: {
-                            runtime.chat.newChat()
+                            if !runtime.chat.keepUnsentReview() { runtime.chat.newChat() }
                             shell.show(.chat)
                             showWindow()
                         },
                         newPrivateChat: {
-                            runtime.chat.newChat(isPrivate: true)
+                            if !runtime.chat.keepUnsentReview() { runtime.chat.newChat(isPrivate: true) }
                             shell.show(.chat)
                             showWindow()
                         },

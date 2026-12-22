@@ -47,9 +47,8 @@ struct NoteRecordingHeader: View {
                         .foregroundStyle(MFColor.accent)
                         .sheet(isPresented: $reviewing) {
                             SourceReview(title: model.title(of: note),
-                                         content: transcript.finalSegments.map {
-                                             "\(VoiceFormat.clock($0.start)) \(transcript.speaker(for: $0).name) — \($0.text)"
-                                         }.joined(separator: "\n"),
+                                         content: SourceReview.transcriptText(transcript),
+                                         recordingNoteID: note.id,
                                          instruction: "Lead with decisions and commitments. Include speakers and timestamps. Keep unstated dates and owners open.")
                         }
                 }

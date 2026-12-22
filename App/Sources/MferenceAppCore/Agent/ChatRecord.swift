@@ -401,6 +401,12 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         events.append(.request(requestCount))
     }
 
+    /// Do not revive a pre-private render if privacy is toggled twice
+    /// without a request in between. Keep the existing rewrite audit.
+    mutating func forgetAttachmentRender() {
+        lastRequest?.document = nil
+    }
+
     /// A request beside the chat's own was sent (a summary): `turns` are
     /// the last request's, or its start, plus an instruction. The engine
     /// keeps what they share, so the next request is compared with the

@@ -1,0 +1,90 @@
+import Foundation
+import MferenceAppCore
+
+/// A selectable passage, not a note-wide search preview. Two lines in
+/// the same note can be chosen and cited independently.
+struct ReviewExcerpt: Identifiable {
+    let hit: NoteSearchHit
+    let line: Int?
+
+    var id: String { line.map { "\(hit.noteID)-line-\($0)" } ?? hit.id }
+
+    // displayTitle(of:) can fall back to an entirely different body line.
+    static func title(of note: Note) -> String {
+        note.title.isEmpty ? "Untitled note" : note.title
+    }
+
+    var label: String {
+        if let line { return "\(hit.title) · line \(line)" }
+        if case .transcript(_, let time) = hit.match {
+            return hit.title + " · " + VoiceFormat.clock(time)
+        }
+        return hit.title
+    }
+
+    /// Re-read just the selected note. Transcript edits need not advance updatedAt.
+    func isCurrent(in store: NoteStore) -> Bool {
+        guard let note = try? store.note(id: hit.noteID), note.deletedAt == nil,
+              !store.isBeingDeleted(note), note.kind == hit.kind,
+              Self.title(of: note).utf8.elementsEqual(hit.title.utf8) else { return false }
+        if let line {
+            let lines = store.document(of: note).plainText.split(omittingEmptySubsequences: false,
+                                                               whereSeparator: \.isNewline)
+            return lines.indices.contains(line - 1) && lines[line - 1].utf8.elementsEqual(hit.snippet.utf8)
+        }
+        guard case .transcript(let id, let time) = hit.match else { return false }
+        return NoteSearch.transcript(note.recording?.transcriptJSON).contains {
+            $0.isFinal && $0.id == id && $0.start == time && $0.text.utf8.elementsEqual(hit.snippet.utf8)
+        }
+    }
+}
+
+extension NoteStore {
+    /// Use the existing folded index to narrow candidates. Only a single
+    /// line or final segment can support a quote. Keep ⌘K's broader semantics.
+    func reviewExcerpts(_ query: String, limit: Int = 8) async throws -> [ReviewExcerpt] {
+        try Task.checkCancellation()
+        let input = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let quoted = input.count >= 2 && ((input.first == "\"" && input.last == "\"")
+                                         || (input.first == "“" && input.last == "”"))
+        let phrase = quoted ? String(input.dropFirst().dropLast()) : input
+        let terms = NoteSearch.terms(phrase)
+        guard !terms.isEmpty, limit > 0 else { return [] }
+        func matches(_ text: String) -> Bool {
+            quoted ? text.range(of: phrase, options: .literal) != nil
+                   : NoteSearch.matches(unfolded: text, terms: terms)
+        }
+
+        let start = revision
+        @MainActor func checkSearch() async throws {
+            await Task.yield()
+            try Task.checkCancellation()
+            guard start == self.revision else { throw CancellationError() }
+        }
+        var hits: [ReviewExcerpt] = []
+        for note in try notes(in: .all, matching: phrase) {
+            try await checkSearch()
+            let title = ReviewExcerpt.title(of: note)
+            let lines = document(of: note).plainText.split(omittingEmptySubsequences: false,
+                                                           whereSeparator: \.isNewline)
+            for (index, line) in lines.enumerated() {
+                if index > 0, index.isMultiple(of: 128) { try await checkSearch() }
+                let text = String(line)
+                guard matches(text) else { continue }
+                let hit = NoteSearchHit(noteID: note.id, title: title, kind: note.kind, match: .body, snippet: text)
+                hits.append(ReviewExcerpt(hit: hit, line: index + 1))
+                if hits.count == limit { return hits }
+            }
+            for (index, segment) in NoteSearch.transcript(note.recording?.transcriptJSON).enumerated() {
+                if index > 0, index.isMultiple(of: 128) { try await checkSearch() }
+                guard segment.isFinal, matches(segment.text) else { continue }
+                let hit = NoteSearchHit(noteID: note.id, title: title, kind: note.kind,
+                                        match: .transcript(segmentID: segment.id, time: segment.start),
+                                        snippet: segment.text)
+                hits.append(ReviewExcerpt(hit: hit, line: nil))
+                if hits.count == limit { return hits }
+            }
+        }
+        return hits
+    }
+}

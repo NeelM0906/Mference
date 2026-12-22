@@ -420,6 +420,24 @@ private final class FileRenderCount: Sendable {
     }
 
     #if DEBUG
+    @Test func returningToPublicAfterPrivateRequiresOneNewRender() async throws {
+        let (chat, service, thread, _) = try await makeChat(size: 16_000)
+        await ChatRecordTests.ask(chat, "Read the file.")
+        let first = try #require(service.requests.first?.turns.first { $0.role == .user }?.content)
+        #expect(chat.chatRecords[thread.id]?.lastRequest?.document != nil)
+        chat.setPrivate(true)
+        #expect(chat.chatRecords[thread.id]?.lastRequest?.document == nil)
+        chat.setPrivate(false)
+        let count = FileRenderCount()
+        await ChatRequestBuilder.$didRenderAttachment.withValue({ count.tick() }) {
+            await ChatRecordTests.ask(chat, "Continue.")
+            await ChatRecordTests.ask(chat, "One more question.")
+        }
+        #expect(count.total == 1)
+        let current = try #require(service.requests.last?.turns.first { $0.role == .user }?.content)
+        #expect(current.utf8.elementsEqual(first.utf8))
+    }
+
     @Test func unchangedFileRendersOnceAcrossRealRunnerRequests() async throws {
         let (chat, service, thread, file) = try await makeChat(size: 20_000)
         let count = FileRenderCount()
