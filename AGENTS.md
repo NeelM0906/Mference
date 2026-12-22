@@ -1,24 +1,18 @@
 # Mference
 
-A private on-device assistant for the Mac (the SwiftUI app in `App/`) on its own
-Swift and Metal inference engine. Native pinned checkpoints: Qwen 3.6
-35B-A3B, Maple Preview, Qwen 3.8 27B, MiniCPM5-2B, MiniCPM5-1B (the vendor's
-MLX 4-bit conversion), and Inkling 2 Mini (the Unsloth UD-Q4_K_XL GGUF, every
-tensor copied unchanged). The shared core and KV
-cache stay resident; routed experts stream from SSD per token. Qwen 3.8 27B
-and both MiniCPM5 sizes are dense and fully resident. Inkling 2 Mini keeps its looped
-core's experts resident and stages the rest on 32 to 47 GB Macs, and holds
-every layer from 48 GB; it is offered on Macs with 32 GB or more. Through the `MferenceEngine` library, the app and `MferenceServer --library`
-run GGUF models with llama.cpp linked in-process: Qwen3.5-4B (Unsloth
-UD-Q4_K_XL, the product's Quick model), Qwen3.8-27B (ISTA-DASLab
-GSQ-RCO IQ3_S, Deep), Ternary Bonsai 2.5 27B (PrismML, stock `Q2_0`) and
-Qwen4-35B-A3B (Unsloth UD-IQ3_S, two files), the last three with MTP draft
-decoding, and MiniCPM5 15B-A2.5B (bartowski Q4_K_M, llama.cpp's
-`minicpm5_moe`, fully resident). The app offers nine models: Quick, Deep,
-Bonsai, MiniCPM5 15B, Qwen 4 (32 GB and up, in Qwen 3.6's place), MiniCPM5 2B,
-MiniCPM5 1B, Maple and Inkling 2 Mini (32 GB and up). The engine's product
-catalog, and so `MferenceServer --library`, also keeps Qwen 3.6; see
-[the engine](docs/ENGINE.md).
+A private on-device assistant for Apple silicon Macs. The SwiftUI app
+in `App/` and `MferenceServer --library` share three product models via
+`MferenceEngine`. Gemma 4 12B Mference R4 Q4_K_M is the default, with
+its F16 image encoder. MiniCPM5 15B-A2.5B Q4_K_M is optional. Both
+need at least 16 GiB. Swift-Qwen4 35B-A3B IQ2_S with its companion
+table is available from 32 GiB. The table is demand-paged separately
+from the routed experts. All three run the in-process llama.cpp backend
+with Mference's Metal kernels. See [the engine](docs/ENGINE.md).
+
+The native Swift and Metal engine, repacker and `MferenceCLI` remain
+available for developer work with Qwen 3.6, Qwen 3.8, Maple, MiniCPM5
+1B and 2B, and Inkling 2 Mini. The native CLI requires its own install
+format. For GGUF measurements see [the paired protocol](docs/GGUF_BENCHMARKS.md).
 
 ## Scope
 
@@ -59,7 +53,7 @@ copy of that file after checking its size and SHA-256.
 Set `HF_TOKEN` only if requested. Source reads range from ~0.6 GB (MiniCPM5-1B) up
 to the vendor BF16 repo that the `qwen36original` control install reads,
 producing installs from ~0.6 GB to ~20 GB; check disk before installing.
-Retired families (Gemma 4 and its QAT install, DeepSeek-V4-Flash,
+Retired native families (the older Gemma 4 and QAT installs, DeepSeek-V4-Flash,
 Inkling-Small, GLM-5.3-Flash, Flint, Qwen3.8-Flash-Next and its Unsloth GGUF,
 Swift-Qwen3.8) live only in git history at `mference-app` `8ff588c`; this
 runtime no longer loads their installs.

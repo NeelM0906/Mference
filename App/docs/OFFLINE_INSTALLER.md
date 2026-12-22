@@ -6,7 +6,9 @@ The current memory floor leaves room for the system, runtime and cache. The inst
 
 ## Building locally
 
-Build the app using the checkout and its verified SearXNG cache. The standalone app stays small enough for independent [Sparkle updates](UPDATES.md). The bundle script adds the engine pins and redistribution notices before signing. It never embeds the GGUFs in the app.
+Use a Git checkout for both development and signed images. The builder records the commit and working-tree status in the receipt. A source archive can still build the standalone app and run the [model-free engine checks](../../docs/ENGINE.md#metal-prefill-and-memory-checks).
+
+Prepare the verified SearXNG cache as shown in the [developer instructions](../../README.md#for-developers). The standalone app supports independent [Sparkle updates](UPDATES.md). The bundle script includes the pins and redistribution notices before signing. Only the installer carries the GGUF files.
 
 ```sh
 MFERENCE_SIGN_IDENTITY=- App/Scripts/bundle.sh

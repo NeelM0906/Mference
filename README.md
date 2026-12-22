@@ -108,18 +108,28 @@ Optional models need your approval in **Settings › Models** and use
 
 ## For developers
 
-Use full Xcode for the SwiftData macros. The app and the library server run
-GGUF files through `MferenceEngine` and llama.cpp in the same process. The
-separate native CLI and repacker remain available for developer experiments.
+For an offline [engine source check](docs/ENGINE.md#check-the-engine-from-a-source-archive),
+use Git and Python 3.9 or later. The [model-free Metal checks](docs/ENGINE.md#metal-prefill-and-memory-checks)
+exercise the GGUF engine the app and server share through `MferenceEngine`
+and llama.cpp. The native CLI and repacker are separate developer tools.
+
+Build on an Apple silicon Mac with macOS 26 or later, full Xcode and
+Swift 6.2 or later. SwiftPM fetches pinned dependencies on the first
+build. The app also needs a verified SearXNG runtime. The following
+commands prepare a development app with runtime shader compilation.
+Set `MFERENCE_METAL_TOOLS` as described in the Metal checks to include
+precompiled libraries.
 
 ```sh
 App/Scripts/searxng/prepare.sh --fetch
-swift build -j 4 -c release --package-path App --product MferenceMac
+swift build -j 4 -c release --package-path App --force-resolved-versions --product MferenceMac
 App/Scripts/bundle.sh --no-build
 ```
 
-The checkout contains no weights. To create an offline installer with
-existing, verified R4 files, follow the [build guide](App/docs/OFFLINE_INSTALLER.md).
+The checkout contains no weights. The Google link above identifies the
+base model. The [offline installer](App/docs/OFFLINE_INSTALLER.md)
+requires Mference R4 and its matching projector from an existing verified
+installation or the corresponding beta distribution.
 
 - [Engine API](docs/ENGINE.md)
 - [Local OpenAI-compatible server](docs/OPENAI_SERVER.md) and

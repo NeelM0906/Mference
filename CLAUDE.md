@@ -72,7 +72,7 @@ families are listed in [AGENTS.md](AGENTS.md).
 | `MferenceCLICore` → `MferenceCLI` | `Sources/MferenceCLI` | `Args.parse` → `run(args:)`. |
 | `MferenceServerCore` → `MferenceServer` | `Sources/MferenceServer/{Core,Command}` | swift-nio HTTP, pinned to an exact version. |
 | `MferenceEngine` | `Sources/MferenceEngine` | Embeddable engine: `EngineCatalog`, `EngineHost` (one resident model), `NativeBackend`, `LlamaBackend`, `FakeEngineBackend` for tests. See [docs/ENGINE.md](docs/ENGINE.md). |
-| `LlamaCpp` | `Sources/LlamaCpp` | Vendored llama.cpp built in-process for the GGUF models (Quick, Deep with MTP). |
+| `LlamaCpp` | `Sources/LlamaCpp` | In-process GGUF backend with Mference Metal kernels for Gemma R4, MiniCPM5 15B and Swift-Qwen4. |
 | `MferenceValidationSupport` | `Sources/MferenceValidation/Support` | Test-only: CPU references, `Tolerance`, seeded PRNG. |
 | `Vendor/swift-jinja` | local package | Patched so canonical chat templates render byte-exact; its upstream tests run as `JinjaCompatibilityTests`. |
 

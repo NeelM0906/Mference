@@ -177,13 +177,19 @@ order of attention inputs.
 Q4_K and Q6_K shapes, Swift-Qwen4's Q4_K, Q6_K and Q5_K projections,
 and MiniCPM5's dense Q8_0 and routed weights.
 The Gemma RMS and residual fusion writes both the skip row and the
-next normalized row while they are live. Metal tensor dispatch and CPU
-execution retain their original paths. The shared Swift sampler handles
+next normalized row while they are live. On M1, the single-token
+Swift-Qwen4 graph can combine the four-tap convolution, history update
+and query and key normalization. The kernel preserves the value vector
+and updated state. Unsupported layouts, overlapping live buffers and
+extra graph consumers use the original operations. Metal tensor dispatch
+and CPU execution retain their original paths. The shared Swift sampler handles
 eligible greedy and bounded top-k requests without constructing a full
 vocabulary of candidate records for each token. Sampling tests compare
 fixed-seed sequences against the original chain.
 
-With no model test gates set, run these checks from the repository root.
+Use an Apple silicon Mac with macOS 26 or later, full Xcode and Swift 6.2
+or later. SwiftPM needs access to the pinned packages on first use.
+Run these checks from the repository root with no model test gates set.
 They require no model download or personal data.
 
 ```sh
@@ -206,15 +212,29 @@ single-token and batched execution. It also checks CPU gathers of 16
 IQ4_NL table rows. These operator checks cannot establish the performance
 or accuracy of an entire checkpoint.
 
-After the filtered package tests above, verify the packaged Metal resources
-on a Mac with a physical Apple GPU. Point the script at the directory
-containing `default.metallib` and `ggml-tensor.metallib` inside the app.
+After the filtered tests, verify packaged Metal on a physical Apple GPU.
+Install Apple's Metal Toolchain component for the active Xcode.
+`MFERENCE_METAL_TOOLS` should name the directory containing both
+`metal` and `metallib`. The example discovers it through Xcode and
+stages a new release server directory without launching the server.
 
 ```bash
+metal=$(xcrun --sdk macosx --find metal)
+export MFERENCE_METAL_TOOLS="$(dirname "$metal")"
+test -x "$MFERENCE_METAL_TOOLS/metal" && test -x "$MFERENCE_METAL_TOOLS/metallib"
+swift build -j 4 -c release --force-resolved-versions --product MferenceServer
+python3 -B Scripts/stage_gguf.py --metal-tools "$MFERENCE_METAL_TOOLS" \
+  --out scratch/contributor-metal
 python3 -B Scripts/verify_precompiled_metal.py \
-  "/path/to/Mference.app/Contents/Resources/Mference_LlamaCpp.bundle/Contents/Resources" \
+  scratch/contributor-metal/Mference_LlamaCpp.bundle/Contents/Resources \
   scratch/metal-equivalence
 ```
+
+To test the packaged app instead, pass its
+`Contents/Resources/Mference_LlamaCpp.bundle/Contents/Resources` directory
+as the first argument. The app bundle must contain `default.metallib` and
+`ggml-tensor.metallib`. With `MFERENCE_METAL_TOOLS` unset, `bundle.sh`
+keeps only the shader sources.
 
 The script copies the built test fixture to a temporary directory and
 checks three launches. The first compiles from source. The second must
@@ -224,8 +244,8 @@ that the loader recovers using source. `parity.json` records the two input
 library hashes, tensor API status and digests of the synthetic outputs.
 Add `--previous-library /path/to/beta.1/default.metallib` for a fourth
 test. A previously valid library can load with incompatible kernels.
-The loader checks for the ordered expert reduction and recompiles from
-source when it is missing. The test requires identical bytes in every
+The loader checks for the ordered expert reduction and recurrent
+preparation kernels and recompiles from source if either is missing. The test requires identical bytes in every
 run. Only a tensor-capable GPU exercises the separate tensor library.
 
 ### Memory simulation and live admission

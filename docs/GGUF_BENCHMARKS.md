@@ -12,12 +12,13 @@ Start with two trusted source revisions on the same Mac. Record their full
 commit IDs, any changes and the commands used. Build once in each source
 directory. Use the same Swift, SDK, Metal compiler and release flags for
 both sides. Run the following in the candidate checkout with the control
-path set to a previously built checkout.
+path set to a previously built checkout. For precompiled comparisons,
+set `MFERENCE_METAL_TOOLS` using the [Metal checks](ENGINE.md#metal-prefill-and-memory-checks).
 
 ```sh
 swift build -c release --product MferenceServer
 control=/path/to/control
-tools=/path/to/Metal.xctoolchain/usr/bin
+tools="$MFERENCE_METAL_TOOLS"
 python3 -B Scripts/stage_gguf.py --products "$control/.build/release" \
   --verifier "$control/App/Scripts/VerifyMetalLibrary.swift" \
   --metal-tools "$tools" --out scratch/paired/control

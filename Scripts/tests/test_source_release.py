@@ -29,6 +29,9 @@ class SourceReleaseTests(unittest.TestCase):
                      "Vendor/swift-jinja/Package.swift", "Vendor/swift-jinja/Sources/Jinja/probe.swift",
                      "Scripts/gguf_pair.py", "Scripts/tests/test_gguf_pair.py",
                      "Scripts/stage_gguf.py", "Scripts/tests/test_stage_gguf.py",
+                     "App/Scripts/compile_metal.py", "App/Scripts/VerifyMetalLibrary.swift",
+                     "App/Scripts/offline_installer.py", "Tests/LlamaCpp/SwiftQwenProjectionTests.swift",
+                     "App/Scripts/searxng/prepare.sh", "App/Scripts/searxng/pins.env", "App/Scripts/searxng/wheels.lock",
                      "Scripts/server_stream_bench.py", "Tests/LlamaCpp/MiniCPMProjectionTests.swift",
                      "Tests/LlamaCpp/GemmaResidualTests.swift", "Tests/LlamaCpp/MiniCPMReductionTests.swift",
                      "Sources/MferenceEngine/LlamaSampler.swift", "Tests/MferenceEngine/LlamaSelectionTests.swift",
@@ -90,7 +93,9 @@ class SourceReleaseTests(unittest.TestCase):
         (self.root / "scratch/model.gturbo").write_text("not weights\n")
         result = package(self.root, self.output(), "0.1.0")
         with tarfile.open(result["files"][0]) as tar:
-            self.assertFalse(any(".env" in m.name or "scratch" in m.name for m in tar.getmembers()))
+            self.assertIn("mference-0.1.0/App/Scripts/searxng/pins.env", tar.getnames())
+            self.assertFalse(any(part == "scratch" or part == ".env" or part.startswith(".env.")
+                                 for name in tar.getnames() for part in Path(name).parts))
 
     def test_dirty_tracked_and_overwrite_rejected(self):
         package(self.root, self.output(), "0.1.0")
@@ -141,6 +146,9 @@ class SourceReleaseTests(unittest.TestCase):
                      "Scripts/gguf_pair.py", "docs/GGUF_BENCHMARKS.md",
                      "docs/benchmark-prompts/everyday-v1/meeting.json",
                      "Scripts/stage_gguf.py", "Scripts/tests/test_stage_gguf.py",
+                     "App/Scripts/compile_metal.py", "App/Scripts/VerifyMetalLibrary.swift",
+                     "App/Scripts/offline_installer.py", "Tests/LlamaCpp/SwiftQwenProjectionTests.swift",
+                     "App/Scripts/searxng/prepare.sh", "App/Scripts/searxng/pins.env", "App/Scripts/searxng/wheels.lock",
                      "Vendor/swift-jinja/Sources/Jinja/probe.swift", "Sources/MferenceEngine/LlamaBackend.swift",
                      "Sources/LlamaCpp/ggml/src/ggml-metal/kernels/mul_mm.metal",
                      "Sources/LlamaCpp/ggml/src/ggml-metal/kernels/add.metal", "Sources/LlamaCpp/shim/mference_qsa.h",

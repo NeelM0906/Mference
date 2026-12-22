@@ -24,11 +24,15 @@ def validate_archive(archive):
 
         patches = patch_series(read_record("patches.txt"))
         _, upstream = sources(read_record("UPSTREAM.sha256"))
-    executables = ["Scripts/test.sh", "App/Scripts/bundle.sh", "Sources/LlamaCpp/vendoring/vendor.sh"]
+    executables = ["Scripts/test.sh", "App/Scripts/bundle.sh", "App/Scripts/searxng/prepare.sh",
+                   "Sources/LlamaCpp/vendoring/vendor.sh"]
     required = ["Package.swift", "Package.resolved", "LICENSE", "LICENSE-APACHE", "LICENSE-MLX",
                 "LICENSE-GGML", "README.md", "Scripts/check_engine_source.py", "Scripts/verify_precompiled_metal.py",
                 "Scripts/gguf_pair.py", "Scripts/tests/test_gguf_pair.py",
                 "Scripts/stage_gguf.py", "Scripts/tests/test_stage_gguf.py",
+                "App/Scripts/compile_metal.py", "App/Scripts/VerifyMetalLibrary.swift",
+                "App/Scripts/offline_installer.py", "Tests/LlamaCpp/SwiftQwenProjectionTests.swift",
+                "App/Scripts/searxng/prepare.sh", "App/Scripts/searxng/pins.env", "App/Scripts/searxng/wheels.lock",
                 "Scripts/server_stream_bench.py", "Tests/LlamaCpp/MiniCPMProjectionTests.swift",
                 "Tests/LlamaCpp/GemmaResidualTests.swift", "Tests/LlamaCpp/MiniCPMReductionTests.swift",
                 "Sources/MferenceEngine/LlamaSampler.swift", "Tests/MferenceEngine/LlamaSelectionTests.swift",
