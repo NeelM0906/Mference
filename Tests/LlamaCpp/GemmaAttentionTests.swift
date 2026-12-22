@@ -120,7 +120,7 @@ struct GemmaAttentionTests {
         // tensor inside each op's actual Metal allocation and access it only
         // through ggml. Neither logical output nor its neighbor is extended.
         var probes: [(tensor: UnsafeMutablePointer<ggml_tensor>, packed: Bool)] = []
-        if (tokens == 1 || tokens >= 32) && (device.name == "Apple M1" || device.name.hasPrefix("Apple M1 ")) {
+        if (tokens == 1 || tokens >= 32) && MetalTestDevice.isM1(device.name) {
             // Partial buffer for up to 32 queries × 32 workgroups. In these graphs
             // only dense half K/V or 2,051 sparse indices rounded to 32 follow.
             let partials = min(tokens, 32) * heads * 32 * (width + 2) * MemoryLayout<Float>.stride

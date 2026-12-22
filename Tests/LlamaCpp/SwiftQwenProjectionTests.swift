@@ -87,7 +87,7 @@ struct SwiftQwenProjectionTests {
         llama_backend_init()
         let gpu = try #require(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nil))
         defer { ggml_backend_free(gpu) }
-        let supported = (device.name == "Apple M1" || device.name.hasPrefix("Apple M1 ")) &&
+        let supported = MetalTestDevice.isM1(device.name) &&
             ProcessInfo.processInfo.environment["GGML_METAL_FUSION_DISABLE"] == nil
         let (weights, _) = try fixture(GGML_TYPE_Q8_0, count: 8_192 * 260)
         var seed: UInt32 = 873
@@ -149,7 +149,7 @@ struct SwiftQwenProjectionTests {
         llama_backend_init()
         let gpu = try #require(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nil))
         defer { ggml_backend_free(gpu) }
-        let supported = (device.name == "Apple M1" || device.name.hasPrefix("Apple M1 ")) &&
+        let supported = MetalTestDevice.isM1(device.name) &&
             ProcessInfo.processInfo.environment["GGML_METAL_FUSION_DISABLE"] == nil
 
         enum Layout: CaseIterable {

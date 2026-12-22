@@ -11,8 +11,7 @@ struct MiniCPMProjectionTests {
         let metal = try #require(ggml_backend_get_default_buffer_type(gpu))
         let cpu = try #require(ggml_backend_cpu_buffer_type())
         let device = try #require(MTLCreateSystemDefaultDevice())
-        let eligible = device.supportsFamily(.apple7) &&
-            ["Apple M1", "Apple M2", "Apple M3", "Apple M4"].contains { device.name == $0 || device.name.hasPrefix($0 + " ") }
+        let eligible = device.supportsFamily(.apple7) && MetalTestDevice.isM1ThroughM4Max(device.name)
         let ctx = try #require(ggml_init(.init(mem_size: 192 * ggml_tensor_overhead(), mem_buffer: nil, no_alloc: true)))
         defer { ggml_free(ctx) }
         func check(_ tokens: Int, down: Bool, type: ggml_type = GGML_TYPE_Q4_K,

@@ -14,9 +14,8 @@ struct MiniCPMReductionTests {
         let gpu = try #require(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nil))
         defer { ggml_backend_free(gpu) }
         let metal = try #require(ggml_backend_get_default_buffer_type(gpu))
-        let eligible = ["Apple M1", "Apple M2", "Apple M3", "Apple M4"].contains {
-            device.name == $0 || device.name.hasPrefix($0 + " ")
-        } && ProcessInfo.processInfo.environment["GGML_METAL_FUSION_DISABLE"] == nil
+        let eligible = MetalTestDevice.isM1ThroughM4Max(device.name) &&
+            ProcessInfo.processInfo.environment["GGML_METAL_FUSION_DISABLE"] == nil
         let width = 2048, routes = 16
         var seed: UInt32 = 197
         func next() -> Float {

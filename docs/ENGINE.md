@@ -217,8 +217,11 @@ Q4_K and Q6_K shapes, Swift-Qwen4's Q4_K, Q6_K and Q5_K projections,
 and MiniCPM5's dense Q8_0 and routed weights. On M1 GPUs, four SIMD
 groups can share the 8 KiB IQ2_S lookup table for a Swift-Qwen4 routed
 gate or up projection. This requires 2,048 inputs, 512 outputs, aligned
-buffers and the full eight selected experts. Stale compiled libraries
-missing any of the new entry points fall back to the bundled sources.
+buffers and the full eight selected experts. The loader rebuilds from
+bundled sources if the default Metal library fails to load or lacks any
+of six compatibility markers. The app build separately checks the full
+set of required functions. A library can pass the marker check and still
+be missing another function, so run both checks when replacing kernels.
 
 The Gemma RMS and residual fusion writes both the skip row and the
 next normalized row while they are live. On M1, the single-token

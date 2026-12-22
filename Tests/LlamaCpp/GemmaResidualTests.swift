@@ -11,9 +11,8 @@ struct GemmaResidualTests {
         llama_backend_init()
         let gpu = try #require(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nil))
         defer { ggml_backend_free(gpu) }
-        let supported = ["Apple M1", "Apple M2", "Apple M3", "Apple M4"].contains {
-            device.name == $0 || device.name.hasPrefix($0 + " ")
-        } && ProcessInfo.processInfo.environment["GGML_METAL_FUSION_DISABLE"] == nil
+        let supported = MetalTestDevice.isM1ThroughM4Max(device.name) &&
+            ProcessInfo.processInfo.environment["GGML_METAL_FUSION_DISABLE"] == nil
         var seed: UInt32 = 391
         func randomRow(_ factor: Float) -> [Float] {
             (0..<width).map { _ in
