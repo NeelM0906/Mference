@@ -11,11 +11,53 @@ struct ChatSidebar: View {
 
     @Environment(ShellModel.self) private var shell: ShellModel?
     @Environment(MailInboxModel.self) private var inbox: MailInboxModel?
-    private enum Destination {
+    enum Destination {
         case new(isPrivate: Bool)
         case conversation(UUID)
+
+        @MainActor func open(_ model: ChatViewModel) {
+            switch self {
+            case .new(let isPrivate): model.newChat(isPrivate: isPrivate)
+            case .conversation(let id): model.select(id)
+            }
+        }
     }
-    @State private var pendingDestination: Destination?
+
+    @MainActor struct PendingDestination {
+        private let destination: Destination
+        private weak var source: ChatViewModel?
+        private let owner: UUID?
+        private let product: AppModel
+        private let isPrivate: Bool
+        private let revision: UInt64
+        private let files: [UUID]
+
+        init(_ destination: Destination, from model: ChatViewModel) {
+            self.destination = destination
+            source = model
+            owner = model.selectedID
+            product = model.model
+            isPrivate = model.isPrivate
+            revision = model.draftRevision
+            files = model.pendingAttachments.map(\.id)
+        }
+
+        func confirm(_ model: ChatViewModel) -> Bool {
+            guard source === model, owner == model.selectedID, product == model.model,
+                  isPrivate == model.isPrivate, revision == model.draftRevision,
+                  files == model.pendingAttachments.map(\.id) else { return false }
+            if case .conversation(let id) = destination {
+                guard owner != id, (try? model.store.conversation(id: id)) != nil else { return false }
+            }
+            // Navigation parks text in saved chats. Discard the confirmed question
+            // before it can be parked and later sent without its files.
+            model.draft = ""
+            destination.open(model)
+            return true
+        }
+    }
+
+    @State private var pendingDestination: PendingDestination?
     @State private var hovered: String?
 
     var body: some View {
@@ -88,7 +130,9 @@ struct ChatSidebar: View {
         .confirmationDialog("Discard the unsent draft?", isPresented: Binding(
             get: { pendingDestination != nil }, set: { if !$0 { pendingDestination = nil } }),
             titleVisibility: .visible, presenting: pendingDestination) { value in
-                Button("Discard draft", role: .destructive) { navigate(value) }
+                Button("Discard draft", role: .destructive) {
+                    if value.confirm(model) { shell?.show(.chat) }
+                }
                 Button("Cancel", role: .cancel) {}
         }
         .accessibilityElement(children: .contain)
@@ -185,23 +229,16 @@ struct ChatSidebar: View {
         return inbox.unreadInFolder.formatted()
     }
 
-    private func navigate(_ destination: Destination) {
-        switch destination {
-        case .new(let isPrivate): model.newChat(isPrivate: isPrivate)
-        case .conversation(let id): model.select(id)
-        }
-        shell?.show(.chat)
-    }
-
     private func start(_ privateChat: Bool) {
         request(.new(isPrivate: privateChat))
     }
 
     private func request(_ destination: Destination) {
         if (model.selectedID == nil && !model.draft.isEmpty) || !model.pendingAttachments.isEmpty {
-            pendingDestination = destination
+            pendingDestination = PendingDestination(destination, from: model)
         } else {
-            navigate(destination)
+            destination.open(model)
+            shell?.show(.chat)
         }
     }
 

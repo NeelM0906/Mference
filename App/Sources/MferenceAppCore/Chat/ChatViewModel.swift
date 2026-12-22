@@ -255,8 +255,11 @@ public final class ChatViewModel {
     }
     @ObservationIgnored private var sentReview: (chat: UUID, user: UUID, draft: NoteReviewIndex.Draft,
                                                validate: @MainActor () -> Bool)?
+    // A retained sidebar confirmation cannot act on a later edit, even after Undo.
+    @ObservationIgnored package private(set) var draftRevision: UInt64 = 0
     public var draft = "" {
         didSet {
+            draftRevision &+= 1
             if draft.isEmpty {
                 validateReview = nil
                 reviewGoal = nil
