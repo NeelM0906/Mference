@@ -394,17 +394,41 @@ enum MeetingBlocks {
                 continue
             }
             guard !inQuotes else { continue }
-            func swap(_ runs: [TextRun]) -> [TextRun] {
-                runs.map { run in
+            func swap(_ runs: [TextRun], checklist: Bool = false) -> [TextRun] {
+                var remaining = Int.max
+                if checklist {
+                    // A separate deadline is never a speaker. A different
+                    // owner's full name can also contain this speaker's name.
+                    let text = runs.map(\.text).joined()
+                    let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: generatedMark))
+                    if let item = parseRow(text.trimmingCharacters(in: trim)) {
+                        var prefix = text[...]
+                        if item.due != nil, let due = prefix.range(of: ownerSeparator, options: .backwards) {
+                            prefix = prefix[..<due.lowerBound]
+                        }
+                        if let owner = item.owner, owner != oldName,
+                           let field = prefix.range(of: ownerSeparator, options: .backwards) {
+                            prefix = prefix[..<field.lowerBound]
+                        }
+                        remaining = prefix.utf16.count
+                    }
+                }
+                // The boundary may fall inside a styled run.
+                return runs.map { run in
+                    guard remaining > 0 else { return run }
+                    let text = run.text as NSString
+                    let count = min(remaining, text.length)
+                    remaining -= count
                     var run = run
-                    run.text = replacingName(oldName, with: newName, in: run.text)
+                    run.text = replacingName(oldName, with: newName, in: text.substring(to: count))
+                        + text.substring(from: count)
                     return run
                 }
             }
             switch blocks[index] {
             case .paragraph(let runs): result[index] = .paragraph(runs: swap(runs))
             case .bullet(let runs, let indent): result[index] = .bullet(runs: swap(runs), indent: indent)
-            case .check(let runs, let done, let indent): result[index] = .check(runs: swap(runs), done: done, indent: indent)
+            case .check(let runs, let done, let indent): result[index] = .check(runs: swap(runs, checklist: true), done: done, indent: indent)
             default: break
             }
         }

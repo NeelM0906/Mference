@@ -18,7 +18,7 @@ public final class TranscriptModel {
     public private(set) var renames: [String: String]
 
     /// Called after a rename, so the owner can save it.
-    @ObservationIgnored var onChange: (@MainActor (TranscriptModel) -> Void)?
+    @ObservationIgnored var onChange: (@MainActor (TranscriptModel, String) -> Void)?
 
     public init(segments: [TranscriptSegment] = [], speakers: [SpeakerInfo] = [], gaps: [RecordingGap] = [],
                 renames: [String: String] = [:]) {
@@ -139,7 +139,7 @@ public final class TranscriptModel {
             added.colorIndex = nextColorIndex()
             speakers.append(added)
         }
-        onChange?(self)
+        onChange?(self, speakerID)
     }
 
     // MARK: Helpers

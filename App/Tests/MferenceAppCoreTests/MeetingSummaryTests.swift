@@ -953,6 +953,55 @@ import Testing
         #expect(engine.requests.isEmpty)
     }
 
+    @Test(arguments: ["May", "May Chen", ""])
+    func renamingASpeakerAfterImportKeepsTheEditedDeadlineAndOtherOwners(_ owner: String) throws {
+        let container = try AppModelContainer.inMemory()
+        let notes = NoteStore(container: container, attachments: .temporary(), speech: FakeSpeechService())
+        let note = try notes.createNote(kind: .meeting, title: "Gallery review")
+        let recording = NoteRecording(startedAt: Self.start)
+        recording.endedAt = Self.start
+        recording.transcriptionState = .done
+        recording.speakers = [SpeakerInfo(id: "a", name: "May", colorIndex: 1),
+                              SpeakerInfo(id: "b", name: "May Chen", colorIndex: 2)]
+        notes.context.insert(recording)
+        note.recording = recording
+        let calendar = try planner(PlannerStore(url: nil))
+        let engine = ScriptedEngineService(fallback: .init(content: Self.good))
+        let summaries = MeetingSummaries(engine: engine, summarizer: MeetingSummarizer(engine: engine, prompt: nil),
+                                         assistant: nil, writer: notes, todos: calendar)
+        let item = MeetingActionItem(text: "Frame prints", owner: "May", due: "May 10")
+        try notes.replaceMeetingSections(MeetingSections(overview: "Agreed.", actionItems: [item]), in: note.id)
+        recording.summaryDigestRawValue = MeetingSummaryDigest.current(in: note.id, writer: notes)
+        recording.summaryState = .written
+        try #require(summaries.addActionItemsToTodos(for: note.id) == 1)
+        let first = try #require(calendar.todos.first)
+        calendar.setDone(true, for: first.id)
+        let saved = calendar.todos
+        var document = notes.document(of: note)
+        let index = try #require(document.blocks.firstIndex { $0.text.contains("Frame prints") })
+        func editedRow(_ name: String) -> NoteDocument.Block {
+            let label = name.isEmpty ? "" : " · " + name
+            return .check(runs: [TextRun("Mount prints" + label + " · due "),
+                                 TextRun("May 20", bold: true)], done: false, indent: 0)
+        }
+        document.blocks[index] = editedRow(owner)
+        try notes.save(document, to: note)
+        let session = MeetingSession(speech: FakeSpeechService(), writer: notes)
+        let model = try #require(session.transcript(for: note.id))
+        model.rename(speakerID: "a", to: "Maya")
+        let expected = owner == "May" ? "Maya" : owner
+        #expect(notes.document(of: note).blocks[index] == editedRow(expected))
+        #expect(!MeetingSummaryDigest.isUnchanged(recording, noteID: note.id, writer: notes))
+        #expect(calendar.todos == saved)
+        #expect(summaries.uncheckedActionItemCount(for: note.id) == 1)
+        #expect(summaries.addActionItemsToTodos(for: note.id) == 1)
+        #expect(calendar.todos.first == saved.first)
+        #expect(calendar.todos.last?.title == "Mount prints (due May 20)")
+        let label = expected.isEmpty ? "Gallery review" : "Gallery review · " + expected
+        #expect(calendar.todos.last?.source.label == label)
+        #expect(summaries.addActionItemsToTodos(for: note.id) == 0)
+    }
+
     @Test func meetingImportKeepsOwnersAndCountsOnlyNewAssignmentsAcrossRedo() throws {
         let calendar = try planner(PlannerStore(url: nil))
         let h = try harness(sink: calendar)
@@ -993,6 +1042,70 @@ import Testing
         #expect(calendar.todos.count == 2)
         #expect(calendar.todos.first == legacy)
         #expect(calendar.todos.last?.title == "Check copy")
+    }
+
+    @Test func betaOneMeetingImportSurvivesReopeningAndRedoWithReminderLinks() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = root.appending(path: "Mference.store")
+        let file = root.appending(path: "Planner.json")
+        let id = UUID()
+        let first = MeetingActionItem(text: "Send the form", owner: "Sam")
+        let deleted = MeetingActionItem(text: "Reserve the room")
+        let legacy = "note:\(id.uuidString):\(first.text)"
+        var linked = TodoItem(title: "My edited title", isDone: true,
+                              source: ItemSource(kind: .meeting, label: "Review", reference: legacy),
+                              reminderID: "linked", createdAt: Self.start, completedAt: Self.start)
+        linked.lastSynced = .init(title: first.text, isDone: false, due: nil)
+        var prior = PlannerStore.Contents(todos: [linked])
+        prior.handledSources = ["todo-meeting:\(legacy)", "todo-meeting:note:\(id.uuidString):\(deleted.text)"]
+        prior.deletedReminderIDs = ["removed"]
+        prior.lastReminderSync = Self.start
+        do {
+            // Build 11 used a V5 note timestamp and one planner key per task text.
+            let notes = NoteStore(container: try AppModelContainer.make(at: database),
+                                  attachments: .temporary(), speech: FakeSpeechService())
+            let note = try notes.createNote(id: id, kind: .meeting, title: "Review")
+            let recording = NoteRecording(startedAt: Self.start)
+            notes.context.insert(recording)
+            note.recording = recording
+            recording.endedAt = Self.start.addingTimeInterval(60)
+            recording.summaryState = .written
+            recording.todosAddedAt = Self.start
+            try notes.replaceMeetingSections(MeetingSections(overview: "Plans", actionItems: [first, deleted]), in: id)
+            try notes.context.save()
+            try JSONEncoder().encode(prior).write(to: file)
+        }
+
+        let engine = ScriptedEngineService(fallback: .init(content: Self.good))
+        var imported: [TodoItem] = []
+        for pass in 0...1 {
+            let notes = NoteStore(container: try AppServices.openStore(at: database),
+                                  attachments: .temporary(), speech: FakeSpeechService())
+            let recording = try #require(try notes.note(id: id)?.recording)
+            let calendar = try planner(PlannerStore(url: file))
+            let summaries = MeetingSummaries(engine: engine, summarizer: MeetingSummarizer(engine: engine, prompt: nil),
+                                             assistant: nil, writer: notes, todos: calendar)
+            #expect(summaries.todosAdded(for: id))
+            #expect(summaries.addActionItemsToTodos(for: id) == 0)
+            if pass == 0 {
+                #expect(recording.todosAddedAt == Self.start)
+                #expect(PlannerStore(url: file).snapshot == prior)
+                // Simulate a completed Redo, including a second owner of the same task.
+                let second = MeetingActionItem(text: first.text, owner: "Blake")
+                try notes.replaceMeetingSections(MeetingSections(overview: "Plans", actionItems: [deleted, first, second]), in: id)
+                recording.todosAddedAt = nil
+                try notes.context.save()
+                #expect(summaries.addActionItemsToTodos(for: id) == 1)
+                imported = calendar.todos
+                #expect(imported.count == 2 && imported.last?.source.label == "Review · Blake")
+            }
+            let saved = PlannerStore(url: file).snapshot
+            #expect(saved.todos == imported && saved.todos.first == linked)
+            #expect(saved.handledSources.isSuperset(of: prior.handledSources))
+            #expect(saved.deletedReminderIDs == prior.deletedReminderIDs && saved.lastReminderSync == Self.start)
+        }
+        #expect(engine.requests.isEmpty)
     }
 
     @Test func embeddedDeadlinesStayInTheActionAndAreNotRepeated() {
