@@ -25,12 +25,21 @@ def validate_archive(archive):
         patches = patch_series(read_record("patches.txt"))
         _, upstream = sources(read_record("UPSTREAM.sha256"))
     executables = ["Scripts/test.sh", "App/Scripts/bundle.sh", "App/Scripts/searxng/prepare.sh",
-                   "Sources/LlamaCpp/vendoring/vendor.sh"]
+                   "App/Scripts/check-no-ui-harness.sh", "Sources/LlamaCpp/vendoring/vendor.sh"]
     required = ["Package.swift", "Package.resolved", "LICENSE", "LICENSE-APACHE", "LICENSE-MLX",
                 "LICENSE-GGML", "README.md", "Scripts/check_engine_source.py", "Scripts/verify_precompiled_metal.py",
                 "Scripts/gguf_pair.py", "Scripts/tests/test_gguf_pair.py",
                 "Scripts/stage_gguf.py", "Scripts/tests/test_stage_gguf.py",
                 "App/Scripts/compile_metal.py", "App/Scripts/VerifyMetalLibrary.swift",
+                "THIRD_PARTY_NOTICES.md", "Vendor/swift-jinja/LICENSE",
+                "Sources/LlamaCpp/vendoring/LICENSE-llama.cpp", "Sources/LlamaCpp/vendoring/LICENSE-nlohmann-json",
+                "App/Resources/Info.plist", "App/Resources/AppIcon.icns", "App/Resources/Mference.entitlements",
+                "App/Resources/Scenery/Moonrise.png", "App/Resources/Scenery/Morning.png", "App/Resources/Fonts/OFL.txt",
+                "App/Resources/SearXNG/THIRD_PARTY_NOTICES.md", "App/Resources/SearXNG/SOURCES.md",
+                "App/Scripts/OfflineInstaller/Gemma.txt", "App/Scripts/OfflineInstaller/Package.swift",
+                "App/Scripts/OfflineInstaller/Sources/MferenceInstaller/Installer.swift",
+                "App/Scripts/OfflineInstaller/Sources/MferenceInstaller/InstallerApp.swift",
+                "App/Scripts/OfflineInstaller/ImageTests/OfflineImageInstallTests.swift",
                 "App/Scripts/offline_installer.py", "Tests/LlamaCpp/SwiftQwenProjectionTests.swift",
                 "App/Scripts/searxng/prepare.sh", "App/Scripts/searxng/pins.env", "App/Scripts/searxng/wheels.lock",
                 "Scripts/server_stream_bench.py", "Tests/LlamaCpp/MiniCPMProjectionTests.swift",

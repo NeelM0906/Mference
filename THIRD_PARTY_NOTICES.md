@@ -262,11 +262,13 @@ for attribution and terms. Model weights are not bundled with Mference.
 
 The app in `App/` is its own Swift package with its own
 [`Package.resolved`](App/Package.resolved). Beyond the engine graph below, it
-adds one package:
+adds two packages. Both have license texts in the installed app under
+`Contents/Resources/Licenses/`.
 
 | Package | Version | License in locked checkout |
 | --- | --- | --- |
 | [FluidAudio](https://github.com/FluidInference/FluidAudio) | 0.18.4 (traits `Diarizer`) | Apache-2.0 |
+| [Sparkle](https://github.com/sparkle-project/Sparkle) | 2.10.1 | See the bundled terms under `Licenses/sparkle/` |
 
 FluidAudio's manifest also declares the prebuilt `NemoTextProcessing`
 xcframework (from `FluidInference/text-processing-rs`). With the traits above

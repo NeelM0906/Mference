@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import MferenceAppCore
 
-/// The only input is a DMG. Test destinations are always under a newly
+/// Input is a DMG and optionally the previous release. Test destinations are under a newly
 /// created private root. Nothing executes the app, a model or the helper UI.
 @Suite struct OfflineImageInstallTests {
     private struct Proof: Decodable {
@@ -16,10 +16,7 @@ import Testing
     private static let gate = "MFERENCE_TEST_OFFLINE_IMAGE"
     private static let memory: UInt64 = 16 << 30
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment[gate] != nil))
-    func installAndReinstallInDisposableHomeThenCheckReceiptsAndCatalogAfterEachEjection() async throws {
-        let environment = ProcessInfo.processInfo.environment
-        let input = try #require(environment[Self.gate])
+    private static func checkedImage(_ input: String, fixture: Bool) throws -> (URL, Proof) {
         try #require(input.hasPrefix("/") && input.hasSuffix(".dmg"))
         let image = URL(filePath: input, directoryHint: .notDirectory)
         let sidecar = image.deletingLastPathComponent().appending(path: "INSTALLER.json")
@@ -31,8 +28,6 @@ import Testing
         let proof = try JSONDecoder().decode(Proof.self, from: data)
         try #require(proof.image == image.lastPathComponent)
         try #require(proof.manifest.minimumMemoryGiB == 16)
-        let fixture = environment["MFERENCE_TEST_OFFLINE_SYNTHETIC"] == "1"
-        let edition: Edition = fixture ? .development : .release
         if fixture {
             try #require(proof.channel == "development")
             try #require(proof.manifest.model.fileName == "test.gguf" && proof.manifest.model.sizeBytes < 4096)
@@ -47,6 +42,27 @@ import Testing
         }
         try #require(try Self.digest(image) == proof.sha256)
         try Self.run("/usr/bin/hdiutil", ["verify", image.path])
+
+        return (image, proof)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment[gate] != nil))
+    func installAndReinstallInDisposableHomeThenCheckReceiptsAndCatalogAfterEachEjection() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let input = try #require(environment[Self.gate])
+        let fixture = environment["MFERENCE_TEST_OFFLINE_SYNTHETIC"] == "1"
+        let edition: Edition = fixture ? .development : .release
+        let current = try Self.checkedImage(input, fixture: fixture)
+        let proof = current.1
+        let first: (URL, Proof)
+        if let previous = environment["MFERENCE_TEST_OFFLINE_PREVIOUS_IMAGE"] {
+            try #require(!fixture && proof.channel == "release")
+            first = try Self.checkedImage(previous, fixture: false)
+            try #require(first.1.channel == "release")
+            try #require(first.1.manifest.build < proof.manifest.build)
+        } else {
+            first = current
+        }
 
         let manager = FileManager.default
         let root = URL(filePath: "/private/tmp/mference-check-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -70,7 +86,7 @@ import Testing
         for url in [home, system] { try manager.createDirectory(at: url, withIntermediateDirectories: false) }
         var previous: LaunchTarget?
         var originalFiles: [LocalModelFile] = []
-        for pass in 1...2 {
+        for (index, (image, expected)) in [first, current].enumerated() {
             // Start each pass from a fresh mount and installation plan.
             // The first copy remains in the private Applications folder.
             if !manager.fileExists(atPath: mount.path) {
@@ -80,9 +96,9 @@ import Testing
                                               "-mountpoint", mount.path, image.path])
             attached = true
             let installer = try Self.plan(mount: mount, edition: edition, home: home, system: system)
-            try #require(installer.manifest == proof.manifest)
+            try #require(installer.manifest == expected.manifest)
             try installer.install(progress: { step in
-                if pass == 2, case .copying = step {
+                if index == 1, case .copying = step {
                     throw InstallationError("Reinstallation copied model data instead of verifying the existing files")
                 }
             })
@@ -101,7 +117,12 @@ import Testing
             previous = target
             originalFiles = files
         }
-        print("MFERENCE_OFFLINE_INSTALL_OK \(proof.channel) \(proof.manifest.version) build \(proof.manifest.build) commit \(proof.commit)")
+        let result = "\(proof.channel) \(proof.manifest.version) build \(proof.manifest.build) commit \(proof.commit)"
+        if first.1.manifest.build < proof.manifest.build {
+            print("MFERENCE_OFFLINE_UPGRADE_OK from build \(first.1.manifest.build) to \(result)")
+        } else {
+            print("MFERENCE_OFFLINE_INSTALL_OK \(result)")
+        }
     }
 
     private static func plan(mount: URL, edition: Edition, home: URL, system: URL) throws -> Installer {

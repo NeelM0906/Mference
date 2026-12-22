@@ -13,6 +13,20 @@ from check_source_archive import validate_archive
 from package_source_release import package
 
 
+BUNDLE_FILES = [
+    "App/Scripts/check-no-ui-harness.sh",
+    "THIRD_PARTY_NOTICES.md", "Vendor/swift-jinja/LICENSE",
+    "Sources/LlamaCpp/vendoring/LICENSE-llama.cpp", "Sources/LlamaCpp/vendoring/LICENSE-nlohmann-json",
+    "App/Resources/Info.plist", "App/Resources/AppIcon.icns", "App/Resources/Mference.entitlements",
+    "App/Resources/Scenery/Moonrise.png", "App/Resources/Scenery/Morning.png", "App/Resources/Fonts/OFL.txt",
+    "App/Resources/SearXNG/THIRD_PARTY_NOTICES.md", "App/Resources/SearXNG/SOURCES.md",
+    "App/Scripts/OfflineInstaller/Gemma.txt", "App/Scripts/OfflineInstaller/Package.swift",
+    "App/Scripts/OfflineInstaller/Sources/MferenceInstaller/Installer.swift",
+    "App/Scripts/OfflineInstaller/Sources/MferenceInstaller/InstallerApp.swift",
+    "App/Scripts/OfflineInstaller/ImageTests/OfflineImageInstallTests.swift",
+]
+
+
 class SourceReleaseTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -30,7 +44,7 @@ class SourceReleaseTests(unittest.TestCase):
                      "Scripts/gguf_pair.py", "Scripts/tests/test_gguf_pair.py",
                      "Scripts/stage_gguf.py", "Scripts/tests/test_stage_gguf.py",
                      "App/Scripts/compile_metal.py", "App/Scripts/VerifyMetalLibrary.swift",
-                     "App/Scripts/offline_installer.py", "Tests/LlamaCpp/SwiftQwenProjectionTests.swift",
+                     *BUNDLE_FILES, "App/Scripts/offline_installer.py", "Tests/LlamaCpp/SwiftQwenProjectionTests.swift",
                      "App/Scripts/searxng/prepare.sh", "App/Scripts/searxng/pins.env", "App/Scripts/searxng/wheels.lock",
                      "Scripts/server_stream_bench.py", "Tests/LlamaCpp/MiniCPMProjectionTests.swift",
                      "Tests/LlamaCpp/GemmaResidualTests.swift", "Tests/LlamaCpp/MiniCPMReductionTests.swift",
@@ -147,7 +161,7 @@ class SourceReleaseTests(unittest.TestCase):
                      "docs/benchmark-prompts/everyday-v1/meeting.json",
                      "Scripts/stage_gguf.py", "Scripts/tests/test_stage_gguf.py",
                      "App/Scripts/compile_metal.py", "App/Scripts/VerifyMetalLibrary.swift",
-                     "App/Scripts/offline_installer.py", "Tests/LlamaCpp/SwiftQwenProjectionTests.swift",
+                     *BUNDLE_FILES, "App/Scripts/offline_installer.py", "Tests/LlamaCpp/SwiftQwenProjectionTests.swift",
                      "App/Scripts/searxng/prepare.sh", "App/Scripts/searxng/pins.env", "App/Scripts/searxng/wheels.lock",
                      "Vendor/swift-jinja/Sources/Jinja/probe.swift", "Sources/MferenceEngine/LlamaBackend.swift",
                      "Sources/LlamaCpp/ggml/src/ggml-metal/kernels/mul_mm.metal",

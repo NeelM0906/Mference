@@ -265,6 +265,8 @@ def verify_image(image, release, manifest):
             version = verify_app(Path(tmp) / "Mference.app", release, pins)
             if version != (manifest["version"], manifest["build"]):
                 raise BuildError("The archived app version differs from the installer")
+            if release:
+                return digest(Path(tmp) / "Mference.app/Contents/MacOS/Mference")
         finally:
             run("/usr/bin/hdiutil", "detach", mount)
 
@@ -357,6 +359,30 @@ def notarize_app():
     return record
 
 
+def app_proof(app, start, version, number):
+    # A stapled bundle may come from an earlier commit with the same version and pins.
+    expected = dict(start, version=version, build=number, executableSHA256=digest(app / "Contents/MacOS/Mference"))
+    for path in sorted(app.parent.glob("APP-NOTARIZATION-*.json")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            record = json.loads(path.read_bytes())
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or any(record.get(key) != value for key, value in expected.items()):
+            continue
+        submission = record.get("submission")
+        if submission and path.name == f"APP-NOTARIZATION-{submission}.json":
+            return dict(appSubmission=submission, executableSHA256=expected["executableSHA256"])
+    raise BuildError("No matching notarize-app receipt for this executable and revision in App/build")
+
+
+def check_packaged_app(image, manifest, proof):
+    actual = verify_image(image, True, manifest)
+    if not proof.get("appSubmission") or actual != proof.get("executableSHA256"):
+        raise BuildError("The packaged executable does not match the notarized app receipt")
+
+
 def build(models, output, release):
     if output:
         check_output(output)
@@ -373,6 +399,7 @@ def build(models, output, release):
     start = revision()
     if release and start["dirty"]:
         raise BuildError("Build signed candidates from a clean checkout")
+    proof = app_proof(app, start, version, number) if release else {}
     expected = size(app) + sum(pin["sizeBytes"] for pin in pins.values())
     if shutil.disk_usage(output.parent).free < 3 * expected + (1 << 30):
         raise BuildError("Need room for the staged payload, disk image and verification")
@@ -389,10 +416,13 @@ def build(models, output, release):
         print("Building the installer and disk image…", flush=True)
         manifest = make_image(image, Path(work) / "source", app, models, pins, version, number, signer)
         print("Checking the disk image and extracted app…", flush=True)
-        verify_image(image, release, manifest)
+        if release:
+            check_packaged_app(image, manifest, proof)
+        else:
+            verify_image(image, False, manifest)
         if release and revision() != start:
             raise BuildError("The checkout changed during packaging")
-        deliver(image, output, dict(start, channel=channel, manifest=manifest))
+        deliver(image, output, dict(start, channel=channel, manifest=manifest, **proof))
 
 
 def finalize(candidate, output):
@@ -415,9 +445,9 @@ def finalize(candidate, output):
         for role, pin in engine_pins().items():
             if manifest[role] != pin:
                 raise BuildError("Candidate uses different model pins")
-        verify_image(image, True, manifest)
+        check_packaged_app(image, manifest, receipt)
         submission = notarize(image)
-        verify_image(image, True, manifest)
+        check_packaged_app(image, manifest, receipt)
         deliver(image, output, dict(receipt, channel="release", submission=submission,
                                     candidateSHA256=receipt["sha256"]))
 

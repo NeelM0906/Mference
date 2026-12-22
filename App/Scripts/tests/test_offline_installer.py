@@ -290,13 +290,37 @@ class InstallerScriptTests(unittest.TestCase):
             builder.notarize_app()
         self.assertFalse(any("stapler" in c or c[0] == "/usr/sbin/spctl" for c in self.actions))
 
+    def test_signed_candidate_requires_this_revisions_notarized_executable(self):
+        app = self.directory / "build/Mference.app"
+        binary = app / "Contents/MacOS/Mference"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"signed app")
+        revision = dict(commit="a" * 40, dirty=False)
+        record = dict(revision, submission="abc-123", version="0.4.0-beta.2", build=12,
+                      executableSHA256=builder.digest(binary))
+        receipt = app.parent / "APP-NOTARIZATION-abc-123.json"
+
+        def lookup():
+            return builder.app_proof(app, revision, record["version"], record["build"])
+
+        with self.assertRaises(builder.BuildError):
+            lookup()
+        for change in [dict(commit="b" * 40), dict(dirty=True), dict(build=11), dict(version="0.4.0-beta.1"),
+                       dict(executableSHA256="0" * 64), dict(submission="other")]:
+            receipt.write_text(json.dumps(dict(record, **change)))
+            with self.subTest(change=change), self.assertRaises(builder.BuildError):
+                lookup()
+        receipt.write_text(json.dumps(record))
+        self.assertEqual(lookup(), dict(appSubmission="abc-123", executableSHA256=builder.digest(binary)))
+
     def test_finalize_reverifies_and_keeps_the_original_signed_candidate(self):
         output = self.directory / "new"
         original = b"fixture candidate"
         dmg = self.directory / "Mference-offline-candidate.dmg"
         dmg.write_bytes(original)
         revision = {"commit": "a" * 40, "dirty": False}
-        receipt = dict(revision, channel="candidate", image=dmg.name, manifest=self.pins, sha256=builder.digest(dmg))
+        receipt = dict(revision, channel="candidate", image=dmg.name, manifest=self.pins,
+                       sha256=builder.digest(dmg), executableSHA256="b" * 64, appSubmission="abc-123")
         (self.directory / "INSTALLER.json").write_text(json.dumps(receipt))
         verified = []
 
@@ -304,6 +328,7 @@ class InstallerScriptTests(unittest.TestCase):
             self.assertTrue(release)
             self.assertEqual(pins, self.pins)
             verified.append(copy.read_bytes())
+            return receipt["executableSHA256"]
 
         def submit(copy):
             self.assertNotEqual(copy, dmg)
@@ -314,8 +339,12 @@ class InstallerScriptTests(unittest.TestCase):
         with mock.patch.object(builder, "revision", return_value=revision), \
              mock.patch.object(builder, "engine_pins", return_value=self.pins), \
              mock.patch.object(builder, "verify_image", side_effect=verify), \
-             mock.patch.object(builder, "notarize", side_effect=submit), \
+             mock.patch.object(builder, "notarize", side_effect=submit) as notarize, \
              mock.patch.object(builder, "deliver") as deliver:
+            with mock.patch.object(builder, "verify_image", return_value="c" * 64), \
+                 self.assertRaisesRegex(builder.BuildError, "executable"):
+                builder.finalize(dmg, output)
+            notarize.assert_not_called()
             builder.finalize(dmg, output)
         self.assertEqual(dmg.read_bytes(), original)
         self.assertEqual(verified, [original, original + b"staple"])
@@ -383,12 +412,19 @@ class InstallerScriptTests(unittest.TestCase):
              mock.patch.object(builder, "size", return_value=64), \
              mock.patch.object(builder, "run", return_value=lines) as command, \
              mock.patch.object(builder, "make_image", return_value=self.pins) as package, \
-             mock.patch.object(builder, "verify_image") as verify, \
+             mock.patch.object(builder, "app_proof", return_value=dict(appSubmission="abc-123", executableSHA256="b" * 64)), \
+             mock.patch.object(builder, "verify_image", return_value="b" * 64) as verify, \
              mock.patch.object(builder, "notarize") as submit, \
              mock.patch.object(builder, "deliver") as deliver:
+            with mock.patch.object(builder, "verify_image", return_value="c" * 64), \
+                 self.assertRaisesRegex(builder.BuildError, "executable"):
+                builder.build(self.models, directory, release=True)
+            deliver.assert_not_called()
             builder.build(self.models, directory, release=True)
         self.assertEqual(package.call_args.args[-1], "A" * 40)
         self.assertEqual(deliver.call_args.args[2]["channel"], "candidate")
+        self.assertEqual(deliver.call_args.args[2]["appSubmission"], "abc-123")
+        self.assertEqual(deliver.call_args.args[2]["executableSHA256"], "b" * 64)
         self.assertTrue(verify.call_args.args[1])
         self.assertTrue(all("notarytool" not in c.args for c in command.call_args_list))
         submit.assert_not_called()
