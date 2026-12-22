@@ -45,6 +45,7 @@ typedef enum ggml_metal_fusion_id {
     GGML_METAL_FUSION_MUL_MAT_ADD,  // MUL_MAT + ADD (residual added in the few-row MMA store)
     GGML_METAL_FUSION_RMS_RESIDUAL, // weighted RMS + residual [+ scalar] + weighted RMS
     GGML_METAL_FUSION_SWIFT_HC,     // HC down projection, scale and SiLU
+    GGML_METAL_FUSION_GDN_PREPARE,  // single-cell history update, SiLU and Q/K norms
 } ggml_metal_fusion_id;
 
 struct ggml_metal_fusion; // defined in ggml-metal-fusion.cpp

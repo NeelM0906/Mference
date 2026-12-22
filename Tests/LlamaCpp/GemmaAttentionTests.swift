@@ -16,15 +16,23 @@ struct GemmaAttentionTests {
     // Exercise both M1 K/V packing layouts with an incomplete query tile.
     // Other devices check the same inputs through their regular path.
     @Test func longPrefillMatchesGenericBitForBit() throws {
-        try compare("gemma-global", width: 512, heads: 16, kvHeads: 1, tokens: 259, keys: 3_072)
-        try compare("gemma-local", width: 256, heads: 16, kvHeads: 8, tokens: 259, keys: 1_536)
+        try compare("gemma-global", width: 512, heads: 16, kvHeads: 1, tokens: 259, keys: 3_072, packs: true)
+        try compare("gemma-local", width: 256, heads: 16, kvHeads: 8, tokens: 259, keys: 1_536, packs: true)
+    }
+
+    /// The short query and short cache each miss one independent packing
+    /// threshold. Their immediate eligible neighbor must stage both arrays.
+    @Test func lanePackingStartsAtBothLowerBounds() throws {
+        try compare("gemma-local-512", width: 256, heads: 16, kvHeads: 8, tokens: 255, keys: 512)
+        try compare("gemma-local-448", width: 256, heads: 16, kvHeads: 8, tokens: 256, keys: 448)
+        try compare("gemma-local-512", width: 256, heads: 16, kvHeads: 8, tokens: 256, keys: 512, packs: true)
     }
 
     /// The server interleaves the KV heads. App Q8_0 dequantization
     /// instead emits one complete head at a time. Check both layouts.
     @Test func miniPrefillMatchesGenericBitForBit() throws {
-        try compare("minicpm", width: 128, heads: 32, kvHeads: 2, tokens: 259, keys: 3_072)
-        try compare("minicpm-packed", width: 128, heads: 32, kvHeads: 2, tokens: 259, keys: 3_072, type: GGML_TYPE_Q8_0)
+        try compare("minicpm", width: 128, heads: 32, kvHeads: 2, tokens: 259, keys: 3_072, packs: true)
+        try compare("minicpm-packed", width: 128, heads: 32, kvHeads: 2, tokens: 259, keys: 3_072, type: GGML_TYPE_Q8_0, packs: true)
     }
 
     /// Cross both decode reduction thresholds. Each cache length uses a
@@ -48,7 +56,7 @@ struct GemmaAttentionTests {
     @Test func swiftSparsePrefillMatchesGenericBitForBit() throws {
         try compare("swift-f16", width: 256, heads: 16, kvHeads: 2, tokens: 129, keys: 3_072, sparse: true)
         try compare("swift-q8", width: 256, heads: 16, kvHeads: 2, tokens: 259, keys: 3_072,
-                    type: GGML_TYPE_Q8_0, sparse: true)
+                    type: GGML_TYPE_Q8_0, sparse: true, packs: true)
         try compare("swift-q8-direct", width: 256, heads: 16, kvHeads: 2, tokens: 129, keys: 8_256,
                     type: GGML_TYPE_Q8_0, sparse: true)
     }
@@ -57,7 +65,8 @@ struct GemmaAttentionTests {
     /// [channels, heads, tokens] to [channels, tokens, heads]. Materializing
     /// that permutation changes only its strides and forces generic attention.
     private func compare(_ name: String, width: Int, heads: Int, kvHeads: Int, tokens: Int,
-                         keys: Int = 256, type: ggml_type = GGML_TYPE_F16, sparse: Bool = false) throws {
+                         keys: Int = 256, type: ggml_type = GGML_TYPE_F16, sparse: Bool = false,
+                         packs: Bool = false) throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
         guard device.supportsFamily(.apple7) else { return }
         llama_backend_init()
@@ -97,13 +106,54 @@ struct GemmaAttentionTests {
         queries.withUnsafeBytes { ggml_backend_tensor_set(query, $0.baseAddress, 0, $0.count) }
         let count = width * kvHeads * keys
         let values = (0..<count).map { _ in sample() }
-        for (tensor, data) in [(key, (0..<count).map { _ in sample() }), (value, values)] {
+        let keyValues = (0..<count).map { _ in sample() }
+        for (tensor, data) in [(key, keyValues), (value, values)] {
             var bytes = [UInt8](repeating: 0, count: ggml_nbytes(tensor))
             let written = bytes.withUnsafeMutableBytes {
                 ggml_quantize_chunk(type, data, $0.baseAddress, 0, Int64(kvHeads * keys), Int64(width), nil)
             }
             try #require(written == bytes.count)
             bytes.withUnsafeBytes { ggml_backend_tensor_set(tensor, $0.baseAddress, 0, $0.count) }
+        }
+
+        // Prefill can reuse the vector partials for K, then V. Bind a test-only
+        // tensor inside each op's actual Metal allocation and access it only
+        // through ggml. Neither logical output nor its neighbor is extended.
+        var probes: [(tensor: UnsafeMutablePointer<ggml_tensor>, packed: Bool)] = []
+        if (tokens == 1 || tokens >= 32) && (device.name == "Apple M1" || device.name.hasPrefix("Apple M1 ")) {
+            // Partial buffer for up to 32 queries × 32 workgroups. In these graphs
+            // only dense half K/V or 2,051 sparse indices rounded to 32 follow.
+            let partials = min(tokens, 32) * heads * 32 * (width + 2) * MemoryLayout<Float>.stride
+            let trailing = sparse ? 2_080 * tokens * MemoryLayout<Int32>.stride : 4 * count
+            for op in [packed, generic] {
+                let backing = try #require(op.pointee.buffer)
+                let base = try #require(ggml_backend_buffer_get_base(backing))
+                let data = try #require(op.pointee.data)
+                let offset = base.distance(to: data)
+                let size = ggml_backend_buffer_get_size(backing)
+                let allocation = ggml_backend_buffer_get_alloc_size(backing, op)
+                try #require(offset >= 0 && offset <= size && allocation <= size - offset)
+                let start = allocation - trailing - partials
+                try #require(start >= ggml_nbytes(op) && start.isMultiple(of: 16))
+                let probe = try #require(ggml_new_tensor_1d(ctx, GGML_TYPE_F16, Int64(partials / 2)))
+                try #require(ggml_backend_buffer_get_alloc_size(backing, probe) == partials)
+                try #require(ggml_backend_tensor_alloc(backing, probe, data.advanced(by: start)) == GGML_STATUS_SUCCESS)
+                let paired = tokens == 1 && keys >= (type == GGML_TYPE_Q8_0 ? 1_024 : 512) && keys.isMultiple(of: 64)
+                probes.append((probe, (packs || paired) && op == packed))
+            }
+        }
+        // The first and last scalar of each matrix keep their positions
+        // through both lane packing and the sparse Q8_0 → F16 conversion.
+        let endpoints = [(0, keyValues[0]), (count - 1, keyValues[count - 1]),
+                         (count, values[0]), (2 * count - 1, values[count - 1])]
+        for probe in probes {
+            if tokens == 1 {
+                try #require(ggml_nbytes(probe.tensor) >= 32)
+                ggml_backend_tensor_memset(probe.tensor, 0xff, 16, 16)
+                continue
+            }
+            try #require(4 * count <= ggml_nbytes(probe.tensor))
+            for (i, _) in endpoints { ggml_backend_tensor_memset(probe.tensor, 0xff, 4 * (i / 2), 4) }
         }
 
         // Reuse the graph across a fresh prompt and a cached prefix. The
@@ -128,6 +178,33 @@ struct GemmaAttentionTests {
             }
             masks.withUnsafeBytes { ggml_backend_tensor_set(mask, $0.baseAddress, 0, $0.count) }
             try #require(ggml_backend_graph_compute(gpu, graph) == GGML_STATUS_SUCCESS)
+            if prefix == 0 {
+                for probe in probes {
+                    if decode {
+                        // Only key zero is visible. Vector 1 is either the next
+                        // four V channels of group zero (paired layout) or the
+                        // first four channels of empty group one (interleaved).
+                        var partial = SIMD4<Float>.zero
+                        ggml_backend_tensor_get(probe.tensor, &partial, 16, 16)
+                        try #require(values[4..<8].contains { abs($0) > 0.01 })
+                        for lane in 0..<4 {
+                            let expected = probe.packed ? values[4 + lane] : 0
+                            #expect(abs(partial[lane] - expected) < 0.004, "\(name) decode layout mismatch")
+                        }
+                        continue
+                    }
+                    for (i, expected) in endpoints {
+                        var pair = SIMD2<Float16>.zero
+                        ggml_backend_tensor_get(probe.tensor, &pair, 4 * (i / 2), 4)
+                        let value = pair[i % 2]
+                        if probe.packed {
+                            #expect(abs(Float(value) - expected) < 0.004, "\(name) missed packed element \(i)")
+                        } else {
+                            #expect(value.bitPattern == 0xffff, "\(name) unexpectedly packed element \(i)")
+                        }
+                    }
+                }
+            }
             var actual = [Float](repeating: .nan, count: queries.count)
             var reference = actual
             actual.withUnsafeMutableBytes { ggml_backend_tensor_get(packed, $0.baseAddress, 0, $0.count) }

@@ -572,6 +572,47 @@ int ggml_metal_op_concat(ggml_metal_op_t ctx, int idx) {
     ggml_metal_library_t lib = ctx->lib;
     ggml_metal_encoder_t enc = ctx->enc;
 
+    if (ctx->use_fusion() && op->type == GGML_TYPE_F32 && op->ne[0] == 4 && op->ne[1] == 8192) {
+        int n = 1;
+        const auto * fusion = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n);
+        const auto * device = ggml_metal_device_get_props(ctx->dev);
+        if (fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_GDN_PREPARE &&
+            device->gpu_family == 7 && device->has_simdgroup_reduction && !device->has_tensor &&
+            device->device_id >= GGML_METAL_DEVICE_M1 && device->device_id <= GGML_METAL_DEVICE_M1_ULTRA) {
+            const auto state = ggml_metal_get_buffer_id(ctx->node(idx + 1));
+            const auto input = ggml_metal_get_buffer_id(op->src[1]);
+            const auto taps  = ggml_metal_get_buffer_id(ctx->node(idx + 2)->src[1]);
+            const auto raw   = ggml_metal_get_buffer_id(ctx->node(idx + 3));
+            const auto q     = ggml_metal_get_buffer_id(ctx->node(idx + 5));
+            const auto k     = ggml_metal_get_buffer_id(ctx->node(idx + 7));
+            const char * name = "kernel_swift_gdn_prepare";
+            auto p = ggml_metal_library_get_pipeline(lib, name);
+            if (!p.pipeline) {
+                p = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+            }
+            if (p.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(p) >= 32 &&
+                state.metal && input.metal && taps.metal && raw.metal && q.metal && k.metal &&
+                !((state.offs | input.offs) % 4) && !((taps.offs | raw.offs | q.offs | k.offs) % 16)) {
+                ggml_metal_kargs_gdn_prepare args = {
+                    ggml_get_op_params_f32(ctx->node(idx + 4), 0),
+                    ggml_get_op_params_f32(ctx->node(idx + 5), 0),
+                    128,
+                };
+                ggml_metal_encoder_set_pipeline(enc, p);
+                ggml_metal_encoder_set_bytes(enc, &args, sizeof(args), 0);
+                ggml_metal_encoder_set_buffer(enc, input, 1);
+                ggml_metal_encoder_set_buffer(enc, taps,  2);
+                ggml_metal_encoder_set_buffer(enc, state, 3);
+                ggml_metal_encoder_set_buffer(enc, raw,   4);
+                ggml_metal_encoder_set_buffer(enc, q,     5);
+                ggml_metal_encoder_set_buffer(enc, k,     6);
+                ggml_metal_encoder_dispatch_threadgroups(enc, 64, 1, 1, 32, 1, 1);
+                ctx->count_fusions(fusion);
+                return n;
+            }
+        }
+    }
+
     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
     GGML_TENSOR_LOCALS(uint64_t, nb0, op->src[0], nb);
     GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);

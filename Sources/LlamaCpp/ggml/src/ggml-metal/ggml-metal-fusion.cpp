@@ -7,6 +7,7 @@
 #include "ggml-impl.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <set>
@@ -942,6 +943,87 @@ static bool ggml_metal_fusion_check_swift_hc(
            !ggml_metal_fusion_overlap(act, w) && !ggml_metal_fusion_overlap(act, x);
 }
 
+// Qwen4Exp target decode. Replace only the single-cell convolution and its
+// two head normalizations. Leave graph order, allocation and GDN itself alone.
+static bool ggml_metal_fusion_check_gdn_prepare(
+        const ggml_metal_fusion *, const ggml_tensor * const * nodes,
+        const ggml_cgraph * gf, const int * idxs, int idx, ggml_metal_fusion_mode mode) {
+    if (mode != GGML_METAL_FUSION_FULL || idxs[idx + 7] - idxs[idx] >= GGML_METAL_FUSION_MAX) {
+        return false;
+    }
+    const auto * cat = nodes[0];
+    const auto * old = cat->src[0];
+    const auto * x = cat->src[1];
+    const auto * cpy = nodes[1];
+    const auto * window = cpy->src[0];
+    const auto * cell = cpy->src[1];
+    const auto * conv = nodes[2];
+    const auto * w = conv->src[1];
+    const auto * raw = nodes[3];
+    auto matrix = [](const ggml_tensor * t, int columns, int rows, size_t nb0, size_t nb1) {
+        return t && t->data && (t->view_src ? t->view_src->buffer : t->buffer) &&
+               t->type == GGML_TYPE_F32 && t->ne[0] == columns && t->ne[1] == rows &&
+               t->ne[2] == 1 && t->ne[3] == 1 && t->nb[0] == nb0 && t->nb[1] == nb1;
+    };
+    if (!matrix(cat, 4, 8192, 4, 16) || ggml_get_op_params_i32(cat, 0) != 0 ||
+        !matrix(old, 3, 8192, 4, 12) || !old->view_src ||
+        !matrix(x, 1, 8192, 49152, 4) || x->op != GGML_OP_TRANSPOSE ||
+        !matrix(x->view_src, 12288, 1, 4, 49152) || x->view_offs || x->data != x->view_src->data ||
+        !matrix(window, 3, 8192, 4, 16) || window->op != GGML_OP_VIEW ||
+        window->src[0] != cat || window->view_src != cat || window->view_offs != 4 ||
+        window->data != (const char *) cat->data + 4 ||
+        !matrix(cell, 24576, 1, 4, 98304) || !matrix(cpy, 24576, 1, 4, 98304) ||
+        cell->op != GGML_OP_VIEW || old->view_src != cell->view_src || cpy->view_src != cell->view_src ||
+        old->data != cell->data || cpy->data != cell->data ||
+        !matrix(w, 4, 8192, 4, 16) || !matrix(conv, 8192, 1, 4, 32768) ||
+        conv->src[0] != cat || !matrix(raw, 8192, 1, 4, 32768) ||
+        raw->src[0] != conv || ggml_get_unary_op(raw) != GGML_UNARY_OP_SILU) {
+        return false;
+    }
+    for (int i : {4, 6}) {
+        const auto * rms = nodes[i];
+        const auto * view = rms->src[0];
+        const auto * scale = nodes[i + 1];
+        const size_t offset = i == 4 ? 0 : 8192;
+        if (!matrix(view, 128, 16, 4, 512) || view->op != GGML_OP_VIEW ||
+            view->src[0] != raw || view->view_src != raw || view->view_offs != offset ||
+            view->data != (const char *) raw->data + offset ||
+            !matrix(rms, 128, 16, 4, 512) || !matrix(scale, 128, 16, 4, 512) ||
+            scale->src[0] != rms || ggml_get_op_params_f32(rms, 0) != 1e-6f/128.0f ||
+            ggml_get_op_params_f32(scale, 0) != 1.0f/std::sqrt(128.0f) ||
+            ggml_get_op_params_i32(scale, 1) != 0) {
+            return false;
+        }
+    }
+
+    // Include the offset view in the use-count check. Its parent (the
+    // concatenation) and the view must both be dead after these operations.
+    const int * ix = idxs + idx;
+    int win = ix[0] + 1;
+    while (win < ix[1] && gf->nodes[win] != window) {
+        ++win;
+    }
+    const int ids[] = {ix[0], win, ix[1], ix[2], ix[3], ix[4], ix[5], ix[6], ix[7]};
+    const ggml_op ops[] = {GGML_OP_CONCAT, GGML_OP_VIEW, GGML_OP_CPY, GGML_OP_SSM_CONV, GGML_OP_UNARY,
+                           GGML_OP_RMS_NORM, GGML_OP_SCALE, GGML_OP_RMS_NORM, GGML_OP_SCALE};
+    const int outputs[] = {ix[1], ix[3], ix[5], ix[7]};
+    if (win == ix[1] || !ggml_can_fuse_subgraph_ext(gf, ids, 9, ops, outputs, 4)) {
+        return false;
+    }
+
+    // The only permitted alias is the exact old/next cell checked above.
+    // Protect the entire QKVZ projection, including the still-live Z suffix.
+    const ggml_tensor * bound[] = {cpy, raw, nodes[5], nodes[7], x->view_src, w};
+    for (int i = 0; i < 4; ++i) {
+        for (int j = i + 1; j < 6; ++j) {
+            if (ggml_metal_fusion_overlap(bound[i], bound[j])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 // ---- patterns ------------------------------------------------------------
 
 static const std::vector<ggml_op> ops_norm_mul         = { GGML_OP_NORM, GGML_OP_MUL };
@@ -950,6 +1032,10 @@ static const std::vector<ggml_op> ops_norm_scale       = { GGML_OP_NORM, GGML_OP
 static const std::vector<ggml_op> ops_rms_norm_mul     = { GGML_OP_RMS_NORM, GGML_OP_MUL };
 static const std::vector<ggml_op> ops_rms_norm_mul_add = { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD };
 static const std::vector<ggml_op> ops_rms_norm_scale   = { GGML_OP_RMS_NORM, GGML_OP_SCALE };
+
+static const std::vector<ggml_op> ops_gdn_prepare = {
+    GGML_OP_CONCAT, GGML_OP_CPY, GGML_OP_SSM_CONV, GGML_OP_UNARY,
+    GGML_OP_RMS_NORM, GGML_OP_SCALE, GGML_OP_RMS_NORM, GGML_OP_SCALE };
 
 static const std::vector<ggml_op> ops_swift_hc = {
     GGML_OP_MUL_MAT, GGML_OP_SCALE, GGML_OP_VIEW, GGML_OP_UNARY };
@@ -1059,6 +1145,7 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
     { GGML_METAL_FUSION_SSM_CONV_SILU, ops_ssm_conv_silu, {}, false, ggml_metal_fusion_check_ssm_conv_silu },
 
     { GGML_METAL_FUSION_SWIFT_HC, ops_swift_hc, {1}, true, ggml_metal_fusion_check_swift_hc },
+    { GGML_METAL_FUSION_GDN_PREPARE, ops_gdn_prepare, {1, 3, 5}, true, ggml_metal_fusion_check_gdn_prepare },
     { GGML_METAL_FUSION_MUL_MAT_ADD, ops_mul_mat_add, {}, false, ggml_metal_fusion_check_mul_mat_add },
 };
 
@@ -1115,10 +1202,10 @@ void ggml_metal_fusion_add_alloc_deps(
         int best_raw = 0;
 
         for (const ggml_metal_fusion & fusion : ggml_metal_fusions) {
-            // Decode-only RMS and HC need no extra lifetimes. Preserve
-            // the ordinary two norm groups even when this raw sequence
-            // occurs in a large prefill or on an unsupported GPU.
-            if (fusion.id == GGML_METAL_FUSION_RMS_RESIDUAL || fusion.id == GGML_METAL_FUSION_SWIFT_HC) {
+            // Decode-only fusions validate live allocations at dispatch.
+            // Preserve ordinary allocation and prefill lifetimes.
+            if (fusion.id == GGML_METAL_FUSION_RMS_RESIDUAL || fusion.id == GGML_METAL_FUSION_SWIFT_HC ||
+                fusion.id == GGML_METAL_FUSION_GDN_PREPARE) {
                 continue;
             }
             if ((int) fusion.ops_all.size() <= best_raw) {

@@ -523,7 +523,8 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
         if (!res->objs[0]) {
             GGML_LOG_WARN("%s: could not load default.metallib, loading kernel sources (%s)\n", __func__,
                           error ? [[error description] UTF8String] : "unknown error");
-        } else if (![[res->objs[0] functionNames] containsObject:@"kernel_moe_reduce_f32_ordered"]) {
+        } else if (![[res->objs[0] functionNames] containsObject:@"kernel_moe_reduce_f32_ordered"] ||
+                   ![[res->objs[0] functionNames] containsObject:@"kernel_swift_gdn_prepare"]) {
             // An older library can load yet give the wrong F32 reduction
             // order for 16 routes. Its packed MM also expects four SIMD
             // groups. Rebuild all pipelines from the bundled sources.

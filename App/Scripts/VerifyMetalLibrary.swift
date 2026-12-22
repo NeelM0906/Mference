@@ -58,7 +58,7 @@ func verify(_ root: URL) throws {
         "kernel_flash_attn_ext_f16_gemma_lanes_d512", "kernel_flash_attn_ext_f16_gemma_lanes_d256",
         "kernel_flash_attn_ext_vec_f16_gemma_global_h2", "kernel_flash_attn_ext_vec_f16_gemma_local_h2",
         "kernel_flash_attn_ext_vec_f16_swift_h4", "kernel_flash_attn_ext_vec_q8_0_swift_h4",
-        "kernel_flash_attn_ext_vec_q8_0_swift_stage",
+        "kernel_flash_attn_ext_vec_q8_0_swift_stage", "kernel_swift_gdn_prepare",
         "kernel_flash_attn_ext_vec_q8_0_minicpm_h2",
         "kernel_flash_attn_ext_vec_f16_minicpm_h2", "kernel_flash_attn_ext_vec_f16_reduce_d512",
         "kernel_flash_attn_ext_vec_f16_reduce_d256", "kernel_flash_attn_ext_vec_f16_reduce_d128",

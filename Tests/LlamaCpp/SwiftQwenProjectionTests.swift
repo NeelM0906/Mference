@@ -141,6 +141,144 @@ struct SwiftQwenProjectionTests {
         logMetalFixture("swift-hc-down", actual)
     }
 
+    /// The one-token Swift graph reads and updates the same three-tap history.
+    /// Observe the concatenation in the control to force the separate dispatches.
+    @Test func recurrentConvolutionPreservesStateAndBothNorms() throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        guard device.supportsFamily(.apple7) else { return }
+        llama_backend_init()
+        let gpu = try #require(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nil))
+        defer { ggml_backend_free(gpu) }
+        let supported = (device.name == "Apple M1" || device.name.hasPrefix("Apple M1 ")) &&
+            ProcessInfo.processInfo.environment["GGML_METAL_FUSION_DISABLE"] == nil
+
+        enum Layout: CaseIterable {
+            case decode, extraReader, shiftedCell, wrongWindow, otherHeads, prefill, crossChunk, longSpan
+        }
+
+        func run(_ layout: Layout, reference: Bool) throws -> [[Float]] {
+            let ctx = try #require(ggml_init(.init(mem_size: 320 * ggml_tensor_overhead() + ggml_graph_overhead(),
+                                                  mem_buffer: nil, no_alloc: true)))
+            defer { ggml_free(ctx) }
+            let tokens = layout == .prefill ? 2 : 1
+            let n = Int64(tokens)
+            let shift = layout == .shiftedCell ? 1 : 0
+            let start = layout == .wrongWindow ? 0 : tokens
+            let d = layout == .otherHeads ? 64 : 128
+            let cache = try #require(ggml_new_tensor_1d(ctx, GGML_TYPE_F32, Int64(24_576 + shift)))
+            let row = try #require(ggml_view_2d(ctx, cache, 24_576, 1, 98_304, 0))
+            let previous = try #require(ggml_reshape_3d(ctx, row, 3, 8_192, 1))
+            let qkvz = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 12_288, n))
+            let x = try #require(ggml_view_3d(ctx, qkvz, 8_192, n, 1, 49_152, 49_152 * tokens, 0))
+            let column = try #require(ggml_transpose(ctx, x))
+            let concat = try #require(ggml_concat(ctx, previous, column, 0))
+            if reference { ggml_set_output(concat) }
+            let last = try #require(ggml_view_3d(ctx, concat, 3, 8_192, 1,
+                                               (3 + tokens) * 4, (3 + tokens) * 32_768, start * 4))
+            let cell = try #require(ggml_view_2d(ctx, cache, 24_576, 1, 98_304, shift * 4))
+            let update = try #require(ggml_cpy(ctx, last, cell))
+            let graph = try #require(ggml_new_graph(ctx))
+            if layout == .crossChunk {
+                // The ordinary 256-node chunk ends just before the state copy.
+                // A fused dispatch must fit entirely in the current encoder.
+                for i in 0..<249 {
+                    let padding = try #require(ggml_view_1d(ctx, qkvz, 1, i * 4))
+                    ggml_build_forward_expand(graph, padding)
+                }
+            }
+            ggml_build_forward_expand(graph, update)
+            if layout == .crossChunk {
+                #expect(ggml_graph_node(graph, 253) == concat)
+                #expect(ggml_graph_node(graph, 256) == update)
+            }
+            if layout == .longSpan {
+                // More intervening views than the raw fusion guard permits.
+                for i in 0..<4 {
+                    let padding = try #require(ggml_view_1d(ctx, qkvz, 1, i * 4))
+                    ggml_build_forward_expand(graph, padding)
+                }
+            }
+            let z = try #require(ggml_view_2d(ctx, qkvz, 4_096, n, 49_152, 32_768))
+            ggml_build_forward_expand(graph, z)
+            let kernel = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4, 8_192))
+            let conv = try #require(ggml_ssm_conv(ctx, concat, kernel))
+            let raw = try #require(ggml_silu(ctx, conv))
+            var outputs = [raw]
+            for offset in [0, 8_192] {
+                let head = try #require(ggml_view_4d(ctx, raw, Int64(d), Int64(2_048 / d), n, 1,
+                                                   d * 4, 32_768, 32_768 * tokens, offset))
+                let norm = try #require(ggml_rms_norm(ctx, head, 1e-6 / Float(d)))
+                let scaled = try #require(ggml_scale(ctx, norm, 1 / Float(d).squareRoot()))
+                ggml_build_forward_expand(graph, scaled)
+                outputs.append(scaled)
+            }
+            if layout == .extraReader {
+                let late = try #require(ggml_scale(ctx, concat, 0.5))
+                ggml_build_forward_expand(graph, late)
+                outputs.append(late)
+            }
+            let buffer = try #require(ggml_backend_alloc_ctx_tensors(ctx, gpu))
+            defer { ggml_backend_buffer_free(buffer) }
+            var seed: UInt32 = 971
+            func values(_ count: Int) -> [Float] {
+                (0..<count).map { _ in
+                    seed = seed &* 1_664_525 &+ 1_013_904_223
+                    return Float(Int(seed >> 20) - 2_048) / 2_048
+                }
+            }
+            let weights = values(32_768)
+            weights.withUnsafeBytes { ggml_backend_tensor_set(kernel, $0.baseAddress, 0, $0.count) }
+            var history = values(24_576 + shift)
+            history.withUnsafeBytes { ggml_backend_tensor_set(cache, $0.baseAddress, 0, $0.count) }
+            var result: [[Float]] = []
+            for step in 0..<5 {
+                let input = values(12_288 * tokens)
+                input.withUnsafeBytes { ggml_backend_tensor_set(qkvz, $0.baseAddress, 0, $0.count) }
+                // alloc_ctx_tensors retains a distinct backing allocation for
+                // concat. Only the full fusion leaves this dead output untouched.
+                var probe = Float.nan
+                ggml_backend_tensor_set(concat, &probe, 0, MemoryLayout<Float>.size)
+                try #require(ggml_backend_graph_compute(gpu, graph) == GGML_STATUS_SUCCESS)
+                probe = 0
+                ggml_backend_tensor_get(concat, &probe, 0, MemoryLayout<Float>.size)
+                let env = ProcessInfo.processInfo.environment
+                if layout != .crossChunk ||
+                    (env["GGML_METAL_FUSION_DEBUG"] == nil && env["GGML_METAL_CAPTURE_COMPUTE"] == nil) {
+                    #expect(probe.isNaN == (supported && !reference && layout == .decode))
+                }
+                let old = history
+                for channel in 0..<8_192 {
+                    for tap in 0..<3 {
+                        let index = start + tap
+                        history[shift + 3 * channel + tap] = index < 3 ?
+                            old[3 * channel + index] : input[(index - 3) * 12_288 + channel]
+                    }
+                }
+                var observed = [Float](repeating: .nan, count: history.count)
+                observed.withUnsafeMutableBytes { ggml_backend_tensor_get(cache, $0.baseAddress, 0, $0.count) }
+                let bad = history.indices.first { history[$0].bitPattern != observed[$0].bitPattern }
+                #expect(bad == nil, "History mismatch for \(layout) at step \(step)")
+                result.append(observed)
+                for node in outputs + [qkvz] {
+                    var data = [Float](repeating: .nan, count: Int(ggml_nelements(node)))
+                    data.withUnsafeMutableBytes { ggml_backend_tensor_get(node, $0.baseAddress, 0, $0.count) }
+                    result.append(data)
+                }
+            }
+            return result
+        }
+
+        for layout in Layout.allCases {
+            let expected = try run(layout, reference: true)
+            let actual = try run(layout, reference: false)
+            for (a, b) in zip(actual, expected) {
+                let mismatch = a.indices.first { !a[$0].isFinite || a[$0].bitPattern != b[$0].bitPattern }
+                #expect(mismatch == nil, "Changed recurrent result for \(layout)")
+            }
+            if layout == .decode { logMetalFixture("swift-gdn-prepare", actual) }
+        }
+    }
+
     /// The full Swift-Qwen4 head uses eight rows per SIMD group. Its two
     /// halves force generic decode over exactly the same quantized bytes.
     @Test func outputHeadMatchesGenericBitForBit() throws {

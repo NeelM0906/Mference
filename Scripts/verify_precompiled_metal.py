@@ -32,6 +32,7 @@ CASES = {f"prefill-{q}-{shape}" for q in ("q4_k", "q5_k", "q6_k")
     "decode-q4_k-2048-1", "decode-q6_k-2048-1", "decode-q5_k-248320-1",
     "decode-q6_k-8192-1", "decode-q8_0-4096-1", "decode-q8_0-2048-1",
     "gemma-global-259", "gemma-local-259",
+    "gemma-local-512-255", "gemma-local-448-256", "gemma-local-512-256",
     "gemma-residual-3836", "gemma-residual-3840", "gemma-residual-3844",
     "gemma-global-1", "gemma-local-1", "minicpm-1",
     "gemma-global-64", "gemma-global-67", "gemma-local-64", "gemma-local-67",
@@ -53,7 +54,7 @@ CASES = {f"prefill-{q}-{shape}" for q in ("q4_k", "q5_k", "q6_k")
     *(f"swift-{k}-{phase}-{q}-{m}-{n}" for k, q, m in (
         (2048, "q4_k", 12288), (2048, "q6_k", 8192), (4096, "q6_k", 2048), (256, "q6_k", 8192)
     ) for phase, n in (("decode", 1), ("prefill", 257))),
-    "swift-hc-down", "table-iq4_nl",
+    "swift-hc-down", "swift-gdn-prepare", "table-iq4_nl",
 }
 
 
