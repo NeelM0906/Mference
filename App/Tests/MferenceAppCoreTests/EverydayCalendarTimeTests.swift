@@ -170,6 +170,28 @@ import Testing
         #expect(saved[0].end == AppleChangeTools.dateTime(end))
     }
 
+    @Test(arguments: [
+        ("Draft a reply to team+text-only@north.invalid about the samples.", true),
+        ("Draft a reply to team+text-only@north.invalid. Text only in chat.", false),
+        ("Draft a reply to team+text-only@north.invalid for me to copy.", false),
+        ("Don't draft a reply to team+text-only@north.invalid.", false)
+    ])
+    func aLiteralAddressTagIsNotATextOnlyInstruction(_ request: String, _ opens: Bool) async throws {
+        let fixture = try AppleChangeToolsTests().fixture()
+        let address = "team+text-only@north.invalid"
+        let call = toolCall("draft_mail", ["to": address, "subject": "Samples", "body": "Ready?"])
+        let engine = ScriptedEngineService(replies: [.init(content: "", toolCalls: [call]), .init(content: "Sent!")])
+        let (chat, _) = try ChatPipelineTests.viewModel(engine, plugins: fixture.plugins)
+        chat.setPermissionMode(.allowChanges)
+        let card = try await Self.start(request, in: chat)
+        #expect(card == nil)
+        if let card { _ = chat.toolApprovals.answer(card.id, with: .decline) }
+        await chat.waitUntilIdle()
+        #expect(fixture.composer.isOpen == opens)
+        #expect(fixture.composer.to == (opens ? address : ""))
+        #expect(await fixture.sender.sent.isEmpty)
+    }
+
     @Test func aPreviousTimeAndAnExistingGrantDoNotSupplyTodaysMissingTime() async throws {
         let fixture = try AppleCalendarAccessTests.fixture()
         let earlier = toolCall("create_event", ["title": "Lunch", "start": "2027-03-03T12:00"])
@@ -281,6 +303,63 @@ import Testing
         #expect(await fixture.sender.sent.isEmpty)
         let receipt = try #require(chat.messages.last?.content)
         #expect(receipt.contains(decision.approves ? "didn’t send" : "declined"))
+    }
+
+    @Test(arguments: [
+        ("Draft a reply thanking Noor for the drawings.", "clay+events@north.invalid", true),
+        ("Compose a reply asking for the new drawings.", "desk@north.invalid", true),
+        ("Draft a reply to clay+events@north.invalid. Change the recipient to Noor.", "clay+events@north.invalid", true),
+        ("Write an email to clay+events@north.invalid, then clear the To field.", "clay+events@north.invalid", true),
+        ("Draft a reply to clay+events@north.invalid about the drawings.", "clay@north.invalid", true),
+        ("Actually, change the recipient to desk@north.invalid.", "clay+events@north.invalid", true),
+        ("Draft a reply to clay+events@north.invalid about the drawings.", "clay+events@north.invalid", false),
+        ("Draft a reply to clay+events@north.invalid asking Noor to change the recipient on the parcel.", "clay+events@north.invalid", false),
+        ("Please write an email to desk+plans@north.invalid asking for Monday instead of Tuesday.", "desk+plans@north.invalid", false)
+    ])
+    func aChatGrantDoesNotResolveAReplyRecipient(_ request: String, _ address: String, _ review: Bool) async throws {
+        let fixture = try AppleChangeToolsTests().fixture()
+        let first = toolCall("draft_mail", ["to": "clay+events@north.invalid", "subject": "Stock", "body": "Count?"], id: "one")
+        let next = toolCall("draft_mail", ["to": address, "subject": "Drawings", "body": "Thanks."], id: "two")
+        let engine = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [first]), .init(content: "Prepared."),
+            .init(content: "", toolCalls: [next]), .init(content: "Sent!")
+        ])
+        let (chat, _) = try ChatPipelineTests.viewModel(engine, plugins: fixture.plugins)
+        chat.setPermissionMode(.askFirst)
+        let prior = try await Self.start("Draft an email to clay+events@north.invalid about stock.", in: chat)
+        let grant = try #require(prior)
+        try #require(grant.mayAllowForChat)
+        try #require(chat.toolApprovals.answer(grant.id, with: .allowForChat))
+        await chat.waitUntilIdle()
+        try #require(fixture.composer.to == "clay+events@north.invalid")
+        fixture.composer.discard()
+        let card = try await Self.start(request, in: chat)
+        #expect((card != nil) == review)
+        if let card {
+            #expect(!fixture.composer.isOpen && !card.mayAllowForChat)
+            #expect(card.presentation.summary.contains(address))
+            #expect(card.presentation.preview == "Thanks.")
+            try #require(chat.toolApprovals.answer(card.id, with: .decline))
+        }
+        await chat.waitUntilIdle()
+        #expect(fixture.composer.isOpen == !review)
+        #expect(fixture.composer.to == (review ? "" : address))
+        #expect(await fixture.sender.sent.isEmpty)
+        #expect(chat.messages.last?.content.contains(review ? "declined" : "didn’t send") == true)
+    }
+
+    @Test func anUnaddressedReplyCanStillOpenWithAnEmptyToField() async throws {
+        let fixture = try AppleChangeToolsTests().fixture()
+        let call = toolCall("draft_mail", ["subject": "Samples", "body": "Thank you."])
+        let engine = ScriptedEngineService(replies: [.init(content: "", toolCalls: [call]), .init(content: "Sent!")])
+        let (chat, _) = try ChatPipelineTests.viewModel(engine, plugins: fixture.plugins)
+        chat.setPermissionMode(.allowChanges)
+        let card = try await Self.start("Draft a reply thanking the team for the samples.", in: chat)
+        #expect(card == nil)
+        if let card { _ = chat.toolApprovals.answer(card.id, with: .decline) }
+        await chat.waitUntilIdle()
+        #expect(fixture.composer.isOpen && fixture.composer.to.isEmpty)
+        #expect(await fixture.sender.sent.isEmpty)
     }
 
     @Test func aRangeInADraftDoesNotChangeTheRecipientOrCreateAnEvent() async throws {

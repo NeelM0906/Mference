@@ -124,21 +124,26 @@ enum ChatWriteIntent: Equatable, Sendable {
         return TimeInterval(count * (length.output.2.hasPrefix("h") ? 3600 : 60)) != duration
     }
 
-    private static let draftAction = #"(?:draft|compose|write) (?:a |an |the )?(?:email|mail|reply)"#
+    private static let draftLead = #"(?:draft|compose|write) (?:a |an |the )?"#
+    private static let draftAction = draftLead + #"(?:email|mail|reply)"#
 
     /// Treat a single, explicitly addressed mailbox as data. A word in
     /// its domain should neither request a review nor authorize a draft.
     /// If the proposed recipient differs, show the real draft for review.
     static func evaluate(_ request: String, call: ToolCall, copyingReply: Bool) -> Self {
         let intent = evaluate(request, tool: call.name, copyingReply: copyingReply)
-        guard intent != .refuse, call.name == MailDraftPlugin.draftMail.name else { return intent }
+        guard call.name == MailDraftPlugin.draftMail.name else { return intent }
+        if intent == .refuse && !request.contains("@") { return .refuse }
         // "Draft an email to Jo asking her to send a quote to …" names a
         // different recipient from the forwarding address. A name alone
         // cannot establish a mailbox either. Review the actual proposal.
         let proposed = AppleChangeTools.string(call, "to")
         let recipient = draftAction + #" to\b"#
         guard request.contains("@") else {
-            if proposed != nil, words(request).range(of: #"\b"# + recipient, options: .regularExpression) != nil {
+            // draft_mail opens a new message. Even a reply has no implicit
+            // thread or recipient to inherit from the previous draft.
+            let unbound = #"\b"# + draftLead + #"(?:reply|(?:email|mail) to)\b"#
+            if proposed != nil, words(request).range(of: unbound, options: .regularExpression) != nil {
                 return .confirm
             }
             return intent
@@ -151,7 +156,9 @@ enum ChatWriteIntent: Equatable, Sendable {
               words(String(request[..<range.lowerBound])).range(
                 of: "^" + recipient + "$", options: .regularExpression) != nil,
               request[range.upperBound...].prefixMatch(of: /^(?:$|\s|[.,!?;:](?=\s|$))/) != nil
-        else { return .confirm }
+        else { return intent == .refuse ? .refuse : .confirm }
+        // A mailbox tag may itself read like a text-only request. Only
+        // mask a verified direct address and keep every surrounding word.
         return evaluate(request.replacingCharacters(in: range, with: "recipient"), tool: call.name)
     }
 
@@ -192,6 +199,12 @@ enum ChatWriteIntent: Equatable, Sendable {
         case "add_reminder":
             action = #"(?:remind me|(?:add|make|set|create) (?:a |a new )?reminder)"#
         case "draft_mail":
+            // A later recipient edit can supersede even an exact typed To.
+            let edit = #"(?:[.,;!?]|\b(?:and|then|also|actually|please)\b)\s*(?:please\s+)?"#
+                + #"(?:change|switch|replace|update|clear)\s+(?:the\s+)?(?:recipient|addressee|to\s+field)\b"#
+            if request.range(of: edit, options: [.caseInsensitive, .regularExpression]) != nil {
+                return .confirm
+            }
             action = draftAction
         case "create_event":
             action = #"(?:schedule|(?:add|make|create|set up) (?:a |an |a new )?(?:calendar )?(?:event|appointment|meeting)|(?:put|add) .{1,80} (?:on|to) (?:my )?calendar)"#
