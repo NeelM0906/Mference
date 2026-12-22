@@ -1,4 +1,39 @@
-# Add a read-only source to Find
+# Ask about selected sources
+
+Press ⌥Space and choose **Review sources** (⇧⌘E), or use **File → Ask About
+Sources…**. In apps that support macOS Services, **Ask Mference** passes
+selected text or local files to the same window. **Paste Selection** reads
+the clipboard only when chosen.
+
+1. Add up to ten sources. Try a CSV with a price column and a second file
+   with meeting notes. Open each excerpt to see the text that fits. The
+   shared budget is 32,000 characters across the selection. File extraction
+   can shorten or omit content. Images contribute extracted text only.
+2. **More sources** also offers matching note lines, final transcript
+   segments, the open Mail message and events on the selected Calendar day.
+   Open Mail or Calendar in Mference first and grant access there if needed.
+   Keep the selected message or day open. Changed or unavailable sources
+   require a fresh selection. No account access is granted by a citation.
+3. Type your own question, or edit a **Question starters** suggestion.
+   Ask which terms the meeting and table disagree on, for example. Press
+   ⌃⌘Return. This uses the current local Chat model without Memory or tools.
+   The review cannot send mail, change the calendar or write to the sources.
+4. Click a numbered citation to inspect the excerpt. Check facts yourself.
+   Warnings can catch some mismatched numbers and references but cannot
+   establish that a statement is true. On a complete table, enter a column
+   header to calculate its sum or the last value minus the first.
+5. Choose **Edit as unsent draft**. In an ordinary session, **Save locally**
+   keeps one draft, question and displayed excerpts in
+   `SelectedReviewDraft.json` in Mference’s Application Support folder.
+   **Open saved draft** reads that copy without reconnecting the originals.
+   **Forget** removes it. Private review disables saving and excerpt search.
+   Closing a private review or changing privacy clears its contents.
+
+**Prepare excerpt search** is optional. It indexes this window’s excerpts
+in memory. Type a term and press Return to find matching excerpts. Search
+does not add material to the question or read other documents.
+
+## Add a read-only source
 
 Use [SelectedTextAdapter](../App/Sources/MferenceAppCore/Find/SelectedAdapter.swift)
 as the reference implementation. Each adapter converts one value the person
@@ -7,19 +42,17 @@ The app calls compiled Swift code directly. There is no plug-in loader.
 
 ## Follow the plain text path
 
-In the Find UI (`App/Sources/MferenceAppUI/Find/`), assign a UUID per
-selection and pass the full string from the text field to the core adapter.
-Keep the field available for correction on failure.
+In [SelectedReview](../App/Sources/MferenceAppCore/Find/SelectedReview.swift),
+the text is a value the person deliberately supplied. It has no ongoing
+connection to an app or clipboard.
 
 ```swift
-guard let source = SelectedTextAdapter.source(text, id: selectionID) else { return }
-sources.append(source)
+review.addText(text)
 ```
 
-Pass that same array to the question and source review paths. The first
-element supplies `[1]`, the second supplies `[2]`, and so on. Two selections
-can have identical bytes and different IDs. Never sort or merge by revision,
-or infer citations from labels inside the text.
+The first accepted source supplies `[1]`, the second supplies `[2]`, and
+so on. The review rejects duplicate IDs and duplicate revisions of a given
+kind. Never infer citations from labels inside the text.
 
 The adapter rejects blank or NUL-containing input. It preserves all other
 UTF-8 bytes, including indentation, line endings and Unicode composition.
@@ -46,13 +79,17 @@ a new selection before claiming a current match.
    appropriate shared kind, supply a display title and locator, and bind the
    revision to the selected content. Mark incomplete extracts with
    `isPartial`. Never turn a locator into a live link.
-4. Call the new adapter explicitly from the selection handler and append
-   successful snapshots through the same path. Keep writes, tool execution
-   and changes to permissions outside the adapter.
+4. For a live reference, use `review.add(SelectedInput(source: snapshot) { … })`.
+   The closure must check current permission and reproduce the selection
+   using its original ID, original location and exact bytes. Fail closed
+   if unavailable. See [SelectedContextPicker](../App/Sources/MferenceAppUI/Find/SelectedContextPicker.swift).
+5. To suggest a reusable question, add a case and editable text to
+   [SelectedWorkflow](../App/Sources/MferenceAppUI/Chat/SelectedWorkflowPicker.swift).
+   Test replacing a starter without losing user edits. Only **Ask** submits.
 
 From the repository root, with the shared type integrated, run the model-free
 suite using the [serial test runner](../Scripts/test.sh).
 
 ```bash
-Scripts/test.sh -j 4 --package-path App --disable-automatic-resolution --filter SelectedAdapterTests
+Scripts/test.sh -j 4 --package-path App --disable-automatic-resolution --filter 'Selected[A-Za-z]+Tests'
 ```

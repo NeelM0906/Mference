@@ -39,10 +39,14 @@ public enum SelectedContext {
         let text = bodyReady ? body.text : message.snippet
         let title = message.subject.isEmpty ? "Untitled message" : message.subject
         let locator = "\(message.senderDisplay) · \(message.date.ISO8601Format())"
-        let shortened = text.count > MailMessageParser.maximumTextCharacters
+        // The parser can shorten HTML before it becomes plain text, and
+        // chooses a single body from multipart messages.
+        let type = body.headers["content-type"]?.lowercased() ?? "text/plain"
+        let shortened = text.count > MailMessageParser.maximumTextCharacters ||
+            !type.hasPrefix("text/plain") || body.remoteImagesBlocked > 0
         let origin = [message.occurrence.plannerKey, String(bodyReady),
                       String(message.date.timeIntervalSinceReferenceDate.bitPattern)]
-            + ["from", "to", "cc", "reply-to", "message-id"].map { body.headers[$0] ?? "" }
+            + ["from", "to", "cc", "reply-to", "message-id", "content-type"].map { body.headers[$0] ?? "" }
             + message.recipients.flatMap { [$0.name, $0.address] }
         return snapshot(id, .mail, origin, title, locator, text, partial: !bodyReady || shortened)
     }
@@ -54,9 +58,11 @@ public enum SelectedContext {
               event.occurrenceDate?.timeIntervalSinceReferenceDate.isFinite != false else { return nil }
         let origin = [event.eventID, event.occurrenceDate.map { String($0.timeIntervalSinceReferenceDate.bitPattern) } ?? "",
                       String(event.start.timeIntervalSinceReferenceDate.bitPattern),
-                      String(event.end.timeIntervalSinceReferenceDate.bitPattern)]
+                      String(event.end.timeIntervalSinceReferenceDate.bitPattern),
+                      String(event.isFree), String(event.isAllDay), event.location ?? ""]
         let when = event.start.ISO8601Format() + " – " + event.end.ISO8601Format()
-        let details = [event.title, when, event.isAllDay ? "All day" : nil, event.location,
+        let details = [event.title, when, event.isAllDay ? "All day" : nil,
+                       event.location.map { "Location · " + $0 },
                        event.isFree ? "Free" : nil].compactMap { $0 }.joined(separator: "\n")
         return snapshot(id, .event, origin, event.title, event.calendarName, details)
     }
@@ -76,8 +82,10 @@ public enum SelectedContext {
         }
         let plain = FindKind.of(url) == .text || FindKind.of(url) == .code ||
             ["csv", "tsv"].contains(url.pathExtension.lowercased())
-        // Other formats may omit non-text content and scanned pages.
-        let partial = attachment.truncated || !plain || attachment.byteCount > FindExtractor.maxTextBytes
+        // Other formats may omit non-text content and scanned pages. Even
+        // plain text can lose a trailing incomplete scalar during decoding.
+        let partial = attachment.truncated || !plain || attachment.byteCount > FindExtractor.maxTextBytes ||
+            attachment.byteCount != attachment.text.utf8.count
         guard let source = snapshot(id, .file, before, attachment.filename, "Extracted text",
                                     attachment.text, partial: partial) else {
             throw ChatAttachmentError("No readable text found.")

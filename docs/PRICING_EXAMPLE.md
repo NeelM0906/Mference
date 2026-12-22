@@ -1,6 +1,7 @@
 # Compare a meeting with a pricing sheet
 
-Cedar is a scripted review in Find. Mference contributors wrote the fictional
+Cedar is a scripted regression fixture in debug builds of Find. To work with
+your own documents, use [Review sources](SELECTED_SOURCES.md). Mference contributors wrote the fictional
 transcript and CSV for this example. Both live in [PricingExample.swift](../App/Sources/MferenceAppCore/Find/PricingExample.swift).
 The example uses no accounts, model weights or personal files.
 
@@ -11,8 +12,8 @@ to Birch. Neither belongs in the Cedar reply.
 
 ## Try the scripted review
 
-1. In a regular session, press ⌥Space and choose **Try pricing example**
-   (⇧⌘E). Find can stay off. The example has one fixed question.
+1. In a debug build, press ⌥Space and choose **Pricing fixture**.
+   Find can stay off. The example has one fixed question.
 2. Read the meeting and sheet before including each with ⌃⌘1 and ⌃⌘2.
    Press ⌃⌘Return to compare. Inspect each price to see its source.
    The sheet is $30 higher per seat. Neither date decides which price governs.

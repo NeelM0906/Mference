@@ -55,7 +55,7 @@ struct MferenceMacApp: App {
                         // Find's quick panel on ⌥Space, from any app.
                         if AppRuntime.globalShortcuts, let find = runtime.services.find {
                             let chat = runtime.chat
-                            let review: (AskSelection) -> Void = { [weak runtime] selection in
+                            let review: (AskSelection) -> Void = { [weak runtime = runtime] selection in
                                 guard let runtime else { return }
                                 Task { await runtime.review.open(selection, services: runtime.services, chat: runtime.chat) }
                             }

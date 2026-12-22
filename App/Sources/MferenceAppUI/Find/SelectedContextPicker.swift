@@ -160,7 +160,7 @@ struct SelectedContextPicker: View {
 
 extension SelectedContextPicker {
     static func noteInput(_ excerpt: ReviewExcerpt, in store: NoteStore) -> SelectedInput? {
-        guard let location = excerpt.reviewSelection?.location else { return nil }
+        guard let location = excerpt.reviewLocation else { return nil }
         let id = UUID()
         @MainActor func read() -> SelectedSource? {
             guard let hit = ReviewExcerpt.current(location, in: store),
@@ -211,16 +211,17 @@ extension SelectedContextPicker {
         return events.compactMap { event in
             let ref = event.reference
             guard groups[ref]?.count == 1, let source = SelectedContext.event(event, id: UUID()) else { return nil }
-            return SelectedInput(source: source) {
-                guard await permissions.state(of: .calendar) == .granted,
-                      calendar.access == .granted, calendar.errorMessage == nil,
-                      !Task.isCancelled, let fresh = await calendar.eventWithoutAsking(ref),
-                      await permissions.state(of: .calendar) == .granted, !Task.isCancelled,
-                      source == SelectedContext.event(fresh, id: source.id),
-                      calendar.access == .granted, calendar.errorMessage == nil else { return false }
+            @MainActor func stillSelected() -> Bool {
+                guard calendar.access == .granted, calendar.errorMessage == nil else { return false }
                 let current = calendar.events(on: calendar.selectedDate).filter { $0.reference == ref }
                 guard current.count == 1, let event = current.first else { return false }
                 return source == SelectedContext.event(event, id: source.id)
+            }
+            return SelectedInput(source: source) {
+                guard await permissions.state(of: .calendar) == .granted, stillSelected(),
+                      !Task.isCancelled, let fresh = await calendar.eventWithoutAsking(ref),
+                      await permissions.state(of: .calendar) == .granted, !Task.isCancelled else { return false }
+                return stillSelected() && source == SelectedContext.event(fresh, id: source.id)
             }
         }
     }
