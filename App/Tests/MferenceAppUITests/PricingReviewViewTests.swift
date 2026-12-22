@@ -30,12 +30,12 @@ import Testing
         #expect(!flow.canCompare)
         flow.toggle(try #require(flow.sources.first { $0.id == .row }))
         #expect(view.citations.isEmpty)
-        try Snapshot.render(view, name: "Cedar-sources", framing: .fill, canvas: FindMetrics.panelSize)
+        try HarnessSnapshotTests.render(view, name: "Cedar-sources", size: FindMetrics.panelSize)
         flow.compare()
         #expect(view.citations == flow.sources)
         #expect(!view.showingArchive)
         #expect(!view.requiresConfirmation(for: .cancel))
-        try Snapshot.render(view, name: "Cedar-conflict", framing: .fill, canvas: FindMetrics.panelSize)
+        try HarnessSnapshotTests.render(view, name: "Cedar-conflict", size: FindMetrics.panelSize)
         flow.choose(meeting)
         flow.body += " Please confirm."
         #expect(view.requiresConfirmation(for: .toggle(meeting)))
@@ -63,7 +63,7 @@ import Testing
         #expect(view.requiresConfirmation(for: .forget))
         #expect(!view.showingArchive)
         #expect(reopened.body == flow.body)
-        try Snapshot.render(view, name: "Cedar-draft", framing: .fill, canvas: FindMetrics.panelSize)
+        try HarnessSnapshotTests.render(view, name: "Cedar-draft", size: FindMetrics.panelSize)
         reopened.body += " Thank you."
         #expect(view.requiresConfirmation(for: .save))
         #expect(view.requiresConfirmation(for: .revoke(row)))
@@ -73,8 +73,8 @@ import Testing
         #expect(view.showingArchive)
         #expect(view.citations.contains(row))
         #expect(!reopened.sources.contains(row))
-        try Snapshot.render(view, name: "Cedar-revoked", framing: .fill,
-                            canvas: CGSize(width: 420, height: 1100), colorScheme: .dark)
+        try HarnessSnapshotTests.render(view, name: "Cedar-revoked-dark",
+                                        size: CGSize(width: 420, height: 1100), colorScheme: .dark)
         reopened.forget()
         #expect(view.citations.isEmpty)
     }

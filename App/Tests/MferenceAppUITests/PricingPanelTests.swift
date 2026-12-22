@@ -4,6 +4,16 @@ import MferenceAppCore
 import Testing
 
 @Suite struct PricingPanelTests {
+    @Test func panelFitsNarrowScreensAndStaysCentered() {
+        let narrow = CGRect(x: -600, y: 230, width: 590, height: 550)
+        #expect(FindPanelController.panelFrame(in: narrow) == narrow)
+        let wide = CGRect(x: 10, y: 50, width: 1440, height: 900)
+        let panel = FindPanelController.panelFrame(in: wide)
+        #expect(panel.size == FindMetrics.panelSize)
+        #expect(panel.midX == wide.midX)
+        #expect(wide.contains(panel))
+    }
+
     @Test func entryWorksWithFindOffAndPrivateEditsDisappearOnExit() throws {
         let model = FindViewModel(find: .preview())
         let session = PricingPanelSession()
@@ -12,7 +22,7 @@ import Testing
                                   openFind: { Issue.record("Opened settings") },
                                   close: { Issue.record("Closed Find") })
         #expect(!model.find.settings.enabled)
-        try Snapshot.render(panel, name: "Cedar-entry", framing: .fill, canvas: FindMetrics.panelSize)
+        try HarnessSnapshotTests.render(panel, name: "Cedar-entry", size: FindMetrics.panelSize)
         panel.openExample()
         let flow = try #require(session.active)
         #expect(flow.isPrivate)

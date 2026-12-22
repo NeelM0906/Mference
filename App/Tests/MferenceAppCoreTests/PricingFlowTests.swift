@@ -31,7 +31,12 @@ import Testing
         #expect(flow.body.contains("$120"))
         #expect(!flow.body.contains("$150"))
         #expect(flow.body.contains("effective date"))
-        flow.body += "\nPlease confirm by Friday."
+        #expect(flow.priceWarning == nil)
+        let proposed = flow.body
+        flow.body = proposed.replacingOccurrences(of: "$120", with: "$1200")
+        #expect(flow.priceWarning?.contains("$120 per seat") == true)
+        flow.body = proposed + "\nPlease confirm by Friday."
+        #expect(flow.priceWarning == nil)
         #expect(try store.load() == nil)
         flow.save()
         #expect(flow.isSaved)

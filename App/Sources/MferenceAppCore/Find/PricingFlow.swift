@@ -20,7 +20,12 @@ public final class PricingFlow {
     private var originalBody = ""
     private var savedBody: String?
 
-    public init(sources: [PricingSource] = PricingExample.sources, store: PricingDraftStore = .standard) {
+    public convenience init(store: PricingDraftStore = .standard) {
+        self.init(sources: PricingExample.sources, store: store)
+    }
+
+    // Tests can simulate missing or revised inputs without changing the fixture.
+    package init(sources: [PricingSource], store: PricingDraftStore) {
         self.store = store
         hasSavedDraft = store.hasFile
         // Ambiguous slots have no usable citation. Keep one deterministic
@@ -97,6 +102,15 @@ public final class PricingFlow {
         """
         originalBody = body
         message = nil
+    }
+
+    /// A narrow check for the scripted price. Matching it cannot establish
+    /// that other statements added by the user are supported.
+    public var priceWarning: String? {
+        guard let chosen = review.first(where: { $0.id == choice }) else { return nil }
+        let prices = body.matches(of: /\$[0-9]+(?:[.,][0-9]+)*/)
+        guard prices.count != 1 || prices.first.map({ String($0.output) }) != chosen.amount else { return nil }
+        return "Check the draft price. The selected source lists \(chosen.amount) per seat."
     }
 
     public func save() {

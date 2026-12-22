@@ -46,11 +46,17 @@ public final class FindPanelController {
         self.panel = panel
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         if let frame = screen?.visibleFrame {
-            let size = FindMetrics.panelSize
-            panel.setFrame(NSRect(x: frame.midX - size.width / 2, y: frame.maxY - size.height - frame.height * 0.12,
-                                  width: size.width, height: size.height), display: true)
+            panel.setFrame(Self.panelFrame(in: frame), display: true)
         }
         panel.makeKeyAndOrderFront(nil)
+    }
+
+    static func panelFrame(in frame: NSRect) -> NSRect {
+        let width = min(frame.width, FindMetrics.panelSize.width)
+        let height = min(frame.height, FindMetrics.panelSize.height)
+        return NSRect(x: frame.midX - width / 2,
+                      y: max(frame.minY, frame.maxY - height - frame.height * 0.12),
+                      width: width, height: height)
     }
 
     public func close() {
@@ -236,8 +242,13 @@ struct FindPanelView: View {
                 .buttonStyle(.mfSecondary)
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .accessibilityHint("Compare a fictional meeting and pricing sheet without a model.")
-            MFChip("On this Mac", systemImage: "lock", tone: .success)
-            MFKeycap("esc")
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    MFChip("On this Mac", systemImage: "lock", tone: .success)
+                    MFKeycap("esc")
+                }
+                EmptyView()
+            }
         }
         .padding(.horizontal, MFSpacing.l + MFSpacing.xxs)
         .padding(.vertical, MFSpacing.comfortable)

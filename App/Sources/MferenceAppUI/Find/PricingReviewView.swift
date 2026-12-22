@@ -7,7 +7,6 @@ struct PricingReviewView: View {
     @Bindable var model: PricingFlow
     let back: () -> Void
 
-    @Environment(\.mfRendersStatically) private var staticRendering
     @FocusState private var focus: Field?
     @State private var inspected: PricingSource.Kind?
     @State private var pending: Change?
@@ -28,7 +27,7 @@ struct PricingReviewView: View {
         if let invalid = model.sources.first(where: { ($0.cents ?? -1) < 0 }) {
             return "\(invalid.title) has no readable price per seat."
         }
-        if model.canCompare { return "Both sources selected. Press ⌘Return to compare prices." }
+        if model.canCompare { return "Both sources selected. Press ⌃⌘Return to compare prices." }
         if model.selected.count == model.sources.count { return "An excerpt or its source details are incomplete." }
         return "Include the meeting and pricing sheet to compare the two amounts."
     }
@@ -94,7 +93,7 @@ struct PricingReviewView: View {
                         Label(source.title, systemImage: meeting ? "waveform" : "tablecells")
                             .font(MFFont.rowTitle)
                         Spacer(minLength: 0)
-                        MFKeycap(meeting ? "⌘1" : "⌘2")
+                        MFKeycap(meeting ? "⌃⌘1" : "⌃⌘2")
                     }
                     Text("\(source.date) · \(source.locator)").font(MFFont.caption).foregroundStyle(MFColor.secondary)
                     Text(verbatim: source.quote).textSelection(.enabled)
@@ -104,7 +103,7 @@ struct PricingReviewView: View {
                         }
                         .buttonStyle(.mfSecondary)
                         .focused($focus, equals: .source(source.id))
-                        .keyboardShortcut(meeting ? "1" : "2", modifiers: .command)
+                        .keyboardShortcut(meeting ? "1" : "2", modifiers: [.control, .command])
                         .accessibilityLabel(selected ? "Remove \(source.title)" : "Include \(source.title)")
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         Spacer(minLength: 0)
@@ -146,7 +145,7 @@ struct PricingReviewView: View {
                     if let first = model.review.first { focus = .decision(first.id) }
                 }
                 .buttonStyle(.mfPrimary)
-                .keyboardShortcut(.return, modifiers: .command)
+                .keyboardShortcut(.return, modifiers: [.control, .command])
                 .disabled(!model.canCompare)
             } else {
                 if showingArchive {
@@ -154,7 +153,7 @@ struct PricingReviewView: View {
                 } else {
                     if let change = model.priceChange { Text(change).font(MFFont.bodyEmphasis) }
                     if model.review.contains(where: { $0.id == .row && $0.effectiveDate == nil }) {
-                        Text("The sheet has no effective date.").foregroundStyle(MFColor.preview)
+                        Text("The sheet has no valid effective date.").foregroundStyle(MFColor.preview)
                     }
                     Text("Which price should govern?").font(MFFont.headline)
                 }
@@ -188,8 +187,8 @@ struct PricingReviewView: View {
                 if !showingArchive {
                     Button(chosen ? "Selected" : "Use price") { request(.choose(source)) }
                         .buttonStyle(.mfSecondary)
-                        .keyboardShortcut(source.id == .meeting ? "1" : "2", modifiers: [.command, .option])
-                        .help(source.id == .meeting ? "Use meeting price (⌥⌘1)" : "Use sheet price (⌥⌘2)")
+                        .keyboardShortcut(source.id == .meeting ? "1" : "2", modifiers: [.command, .shift])
+                        .help(source.id == .meeting ? "Use meeting price (⇧⌘1)" : "Use sheet price (⇧⌘2)")
                         .disabled(chosen)
                         .accessibilityLabel("Use \(source.amount) from \(source.title)")
                         .accessibilityAddTraits(chosen ? .isSelected : [])
@@ -216,7 +215,7 @@ struct PricingReviewView: View {
                         .disabled(!model.canSave || model.isSaved)
                 }
             }
-            if showingArchive || staticRendering {
+            if showingArchive {
                 Text(verbatim: model.body).textSelection(.enabled)
             } else {
                 TextEditor(text: $model.body)
@@ -227,8 +226,12 @@ struct PricingReviewView: View {
                     .padding(MFSpacing.s)
                     .background(MFColor.canvas, in: RoundedRectangle(cornerRadius: MFRadius.s))
             }
-            Text("Edits are unverified. Check the amounts against the excerpts.")
-                .font(MFFont.caption).foregroundStyle(MFColor.secondary)
+            if let warning = model.priceWarning {
+                Text(warning).font(MFFont.calloutEmphasis).foregroundStyle(MFColor.preview)
+            } else {
+                Text("Edits are unverified. Check the amounts against the excerpts.")
+                    .font(MFFont.caption).foregroundStyle(MFColor.secondary)
+            }
         }
     }
 
@@ -244,7 +247,7 @@ struct PricingReviewView: View {
                     pending = nil
                     if model.choice != nil { focus = .draft }
                 }
-                    .buttonStyle(.mfSecondary).keyboardShortcut(.cancelAction).focused($focus, equals: .keep)
+                .buttonStyle(.mfSecondary).keyboardShortcut(.cancelAction).focused($focus, equals: .keep)
                 Button(change == .forget ? "Delete" : change == .save ? "Replace" : "Discard edits") {
                     pending = nil
                     perform(change)
