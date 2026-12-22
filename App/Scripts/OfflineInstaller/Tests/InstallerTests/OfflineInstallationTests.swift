@@ -451,6 +451,81 @@ struct OfflineInstallationTests {
         }
     }
 
+    @Test(arguments: [false, true]) @MainActor
+    func eightGiBUpgradeRefusesBeforeChangingExistingFiles(systemCopy: Bool) async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let home = root.appending(path: "Home")
+        let system = root.appending(path: "System Applications")
+        let apps = systemCopy ? system : home.appending(path: "Applications")
+        let app = apps.appending(path: Edition.release.appName)
+        let models = home.appending(path: "llm-models/gguf")
+        let payload = root.appending(path: "Resources")
+        func put(_ data: Data, at url: URL) throws {
+            try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .withoutOverwriting)
+        }
+
+        // Review reads the manifest before staging. This fixture needs no executable or signature.
+        let text = Pin(fileName: "fixture.gguf", sizeBytes: UInt64(Self.model.count), sha256: Self.pin)
+        let vision = Pin(fileName: "fixture-mmproj.gguf", sizeBytes: UInt64(Self.projector.count),
+                         sha256: Self.digest(Self.projector))
+        let manifest = Manifest(version: "0.4.0-beta.2", build: 12, archiveSHA256: Self.digest(Data([1])),
+                                archiveBytes: 1, appBytes: 1, model: text, vision: vision, minimumMemoryGiB: 16)
+        try put(JSONEncoder().encode(manifest), at: payload.appending(path: "Offline.json"))
+        let previous = ["CFBundleIdentifier": Edition.release.appID, "CFBundleVersion": "11"]
+        try put(PropertyListEncoder().encode(previous), at: app.appending(path: "Contents/Info.plist"))
+        try put(Self.model, at: models.appending(path: text.fileName))
+        try put(Self.projector, at: models.appending(path: vision.fileName))
+        for pin in [text, vision] {
+            try put(Data("old receipt".utf8), at: models.appending(path: ".\(pin.fileName).verified.json"))
+        }
+        try put(Data("old chat".utf8), at: home.appending(path: "Library/Application Support/Mference/Mference.store"))
+
+        // Include hidden staging directories and receipts, and detect even a same-byte replacement.
+        struct Entry: Equatable {
+            let inode: ino_t
+            let seconds, nanos: Int
+            let bytes: Data?
+        }
+        func snapshot() throws -> [String: Entry] {
+            var entries: [String: Entry] = [:]
+            for path in try manager.subpathsOfDirectory(atPath: root.path) {
+                let url = root.appending(path: path)
+                var info = stat()
+                guard lstat(url.path, &info) == 0 else { throw CocoaError(.fileReadUnknown) }
+                let kind = info.st_mode & S_IFMT
+                guard kind == S_IFDIR || kind == S_IFREG else { throw CocoaError(.fileReadUnsupportedScheme) }
+                let bytes = kind == S_IFREG ? try Data(contentsOf: url) : nil
+                entries[path] = Entry(inode: info.st_ino, seconds: info.st_ctimespec.tv_sec,
+                                      nanos: info.st_ctimespec.tv_nsec, bytes: bytes)
+            }
+            return entries
+        }
+
+        let before = try snapshot()
+        let supported = try Installer(payload: payload, edition: .release, home: home,
+                                      systemApplications: system, physicalMemory: 16 << 30, isRunning: { false })
+        try #require(supported.app.path == app.path)
+        let controller = InstallController(readPlan: {
+            try Installer(payload: payload, edition: .release, home: home, systemApplications: system,
+                          physicalMemory: 8 << 30, isRunning: { false })
+        })
+        for retry in [false, true] {
+            if retry { controller.review() }
+            await controller.task?.value
+            let issue = try #require(controller.issue)
+            #expect(issue.contains("8 GB") && issue.contains("16 GB"))
+            try #require(controller.plan == nil)
+            #expect(controller.fileToShow == nil)
+            controller.start()
+            #expect(controller.task == nil && controller.step == nil && !controller.complete)
+            #expect(try snapshot() == before)
+        }
+    }
+
     @Test func refusedMemoryDiskOrRunningAppLeavesInstallationUntouched() throws {
         try fixture { plan in
             do {
