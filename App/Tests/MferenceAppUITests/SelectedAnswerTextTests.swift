@@ -35,6 +35,7 @@ import Testing
     @Test func onlyValidOrdinalsCreateRoutes() {
         let raw = """
         [1](https://example.invalid) ![1](file:///tmp/item) [label][1] [1]: https://example.invalid
+        [See [1] above](https://example.invalid/[1]) ![screenshot](file:///tmp/[1])
         <a href="mference-source:1">sample</a> mference-source:1 https://example.invalid
         [0] [01] [2] [99999999999999999999999999999] [1, 2] [[1]] [1]] \\[1] `[1]`
         The valid reference is [1].

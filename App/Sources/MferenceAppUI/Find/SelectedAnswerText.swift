@@ -34,8 +34,11 @@ enum SelectedAnswerText {
     private static func citations(_ text: Substring, sourceCount: Int) -> AttributedString {
         var result = AttributedString()
         var start = text.startIndex
-        for match in text.matches(of: #/\[([1-9][0-9]*)\]/#) {
-            guard let number = Int(match.1), number <= sourceCount else { continue }
+        // Consume link-shaped text as a whole, including any ordinals in
+        // its label or destination. Only the second alternative has a capture.
+        let markers = #/\[(?:[^\[\]\r\n]|\[[0-9]+\])*\]\([^\r\n)]*\)|\[([1-9][0-9]*)\]/#
+        for match in text.matches(of: markers) {
+            guard let digits = match.1, let number = Int(digits), number <= sourceCount else { continue }
             // Exclude escapes, nested brackets, images, inline links,
             // reference links and link definitions.
             if let before = text[..<match.range.lowerBound].last, "!\\[]`".contains(before) { continue }
