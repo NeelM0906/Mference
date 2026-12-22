@@ -27,6 +27,10 @@ public enum SelectedEvidence {
                 warnings.append(prefix + "No action was performed. Remove the success claim and keep drafts unsent.")
             }
             let fact = Fact(claim)
+            if cited.isEmpty, fact.numbers.isEmpty, claim.hasSuffix("?"),
+               claim.lowercased().contains(#/^(?:can|could|would|should|may|will) (?:we|you|i)\b/#) {
+                continue
+            }
             var supported = Set<String>()
             if cited.isEmpty {
                 warnings.append(prefix + "Add a citation to the selected source that supports this statement or remove the claim.")
@@ -58,7 +62,7 @@ public enum SelectedEvidence {
             let content = String(line)
                 .replacing(#/([.!?])\s+((?:\[[0-9]+\](?!\()\s*)+)/#) { " \($0.2)\($0.1) " }
                 .replacing(#/^\s*(?:[0-9]+[.)]|[-*•])\s+/#, with: "")
-                .replacing(#/[.!?]+(?=\s|$)|;/#, with: "\n")
+                .replacing(#/[.!?]+(?=\s|$)|;/#) { $0.output.contains("?") ? "?\n" : "\n" }
             return content.split(whereSeparator: \.isNewline)
                 .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         }

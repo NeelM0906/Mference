@@ -20,6 +20,14 @@ import Testing
         #expect(issues.contains { $0.contains("Statement 3") && $0.contains("citation") })
     }
 
+    @Test func proposedQuestionsNeedNoCitationButFiguresStillNeedEvidence() {
+        let sources = [source("Please confirm delivery.")]
+        #expect(SelectedEvidence.review("Can we agree on Tuesday?", sources: sources).isEmpty)
+        #expect(!SelectedEvidence.review("Can we agree on 200 units?", sources: sources).isEmpty)
+        #expect(!SelectedEvidence.review("We agreed on Tuesday.", sources: sources).isEmpty)
+        #expect(!SelectedEvidence.review("Could you confirm [9]?", sources: sources).isEmpty)
+    }
+
     @Test func numbersAreWholeValuesInTheCitedText() {
         let sources = [source("Cost was $1,200.50. Growth was -12%. Count was 315.")]
         #expect(SelectedEvidence.review("Cost was $1200.50 [1]. Growth was -12% [1].",
