@@ -132,6 +132,60 @@ import Testing
         }
     }
 
+    @Test func identifiersAreWholeAndSeparateFromAmounts() {
+        let sources = [source("Crate ZP-641Q, shelf k8_ARCH-30. Weight 19 kg."),
+                       source("Crate ZP-641R, slot 8B2.")]
+        #expect(SelectedEvidence.review("Crate ZP-641Q on k8_ARCH-30 [1]. Slot 8B2 [2].",
+                                        sources: sources).isEmpty)
+        #expect(SelectedEvidence.review("ZP-641Q [1].", sources: sources).isEmpty)
+        for code in ["ZP-641R", "ZP-641", "XM-641Q", "k8_ARCH-31", "8B2"] {
+            let warnings = SelectedEvidence.review("Crate \(code) [1].", sources: sources)
+            #expect(warnings.contains { $0.contains("code") && $0.contains(code) })
+            #expect(!warnings.contains { $0.contains("Unsupported numbers") })
+        }
+        for amount in ["641", "30", "$19", "27"] {
+            #expect(SelectedEvidence.review("ZP-641Q weighs \(amount) [1].", sources: sources)
+                .contains { $0.contains("Unsupported numbers (\(amount))") })
+        }
+    }
+
+    @Test func distinguishUncitedFromUnsupportedAndCalculated() {
+        let sources = [source("Stock: 43. Spare: 6. Target: 49. Bin VJ8.")]
+        for line in ["Stock: 43.", "Bin VJ8.", "Stock is available."] {
+            let issues = SelectedEvidence.review(line, sources: sources)
+            #expect(issues.contains { $0.contains("citation") })
+            #expect(!issues.contains { $0.contains("Unsupported") })
+        }
+        #expect(SelectedEvidence.review("Stock: 63.", sources: sources)
+            .contains { $0.contains("Unsupported numbers (63)") })
+        for line in ["43 + 6 = 49 [1].", "Total: 49.", "The difference is 37 [1]."] {
+            #expect(SelectedEvidence.review(line, sources: sources).contains { $0.contains("calculation") })
+        }
+        #expect(SelectedEvidence.review("Total: 49 [1].", sources: [source("Total: 49.")]).isEmpty)
+    }
+
+    @Test func nonassertionsWithNoAmountsNeedNoCitation() {
+        let sources = [source("Workshop planning")]
+        for line in ["## Open questions", "**Draft reply**", "### Proposed response", "**Subject:** Workshop logistics",
+                     "Subject: Venue options", "Agenda:", "Which venue should we use?",
+                     "What time should we meet?", "Could you clarify the route?",
+                     "Could you confirm whether the invitation was sent?",
+                     "Please confirm the venue.", "I can’t determine the venue from the excerpt.",
+                     "The selected sources do not specify the venue.", "The address isn’t provided in the excerpt."] {
+            #expect(SelectedEvidence.review(line, sources: sources).isEmpty)
+        }
+        for line in ["## The venue is booked", "**Workshop cancelled**", "Subject: Fee $85", "**Venue: West Hall**",
+                     "Which venue costs $85?", "Can you check slot KT7?", "The venue is available?",
+                     "There is no venue.", "The address is missing.", "The fee is $85 but the route is unclear.",
+                     "I can't find the venue, but the shuttle leaves tomorrow.",
+                     "The venue is open and the address isn't provided in the excerpt.",
+                     "Please confirm the venue [5].", "## Agenda [0]"] {
+            #expect(!SelectedEvidence.review(line, sources: sources).isEmpty)
+        }
+        #expect(SelectedEvidence.review("**I sent the invitation**", sources: sources)
+            .contains { $0.contains("unsent") })
+    }
+
     @Test func delimitersFollowHeader() throws {
         let tsv = source("City\tAmount\nPortland, OR\t5\nSeattle\t7")
         #expect(try SelectedEvidence.calculate(.sum, column: "Amount", in: tsv) == 12)
