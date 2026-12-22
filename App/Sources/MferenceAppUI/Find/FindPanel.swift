@@ -3,6 +3,7 @@ import Carbon.HIToolbox
 import MferenceAppCore
 import MferenceDesign
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The quick find panel (canvas board 1): a floating panel over any app,
 /// opened with ⌥Space. Word matches show as you type; meaning matches merge
@@ -18,14 +19,17 @@ public final class FindPanelController {
     private var askAbout: (URL) -> Void = { _ in }
     private var openFind: () -> Void = {}
     private var isPrivate: () -> Bool = { true }
+    private var review: ((AskSelection) -> Void)?
 
     /// Wires the panel to Find and registers ⌥Space. Call once at launch.
     public func install(find: FindService, isPrivate: @escaping () -> Bool = { true },
-                        askAbout: @escaping (URL) -> Void, openFind: @escaping () -> Void) {
+                        askAbout: @escaping (URL) -> Void, openFind: @escaping () -> Void,
+                        review: ((AskSelection) -> Void)? = nil) {
         self.find = find
         self.isPrivate = isPrivate
         self.askAbout = askAbout
         self.openFind = openFind
+        self.review = review
         guard hotKey == nil else { return }
         hotKey = GlobalHotKey(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey)) { [weak self] in
             self?.toggle()
@@ -81,9 +85,34 @@ public final class FindPanelController {
                                      NSApp.activate()
                                      self?.openFind()
                                  },
-                                 close: { [weak self] in self?.close() })
+                                 close: { [weak self] in self?.close() },
+                                 review: review.map { _ in
+                                     { [weak self] selection in
+                                         self?.close()
+                                         self?.review?(selection)
+                                     }
+                                 },
+                                 chooseFiles: { [weak self] in self?.chooseFiles() })
         panel.contentView = NSHostingView(rootView: view)
         return panel
+    }
+
+    private func chooseFiles() -> [URL]? {
+        // Find hides on resignKey. Hide it deliberately before the open
+        // panel takes focus and bring it back if the user cancels.
+        close()
+        NSApp.activate()
+        let picker = NSOpenPanel()
+        picker.title = "Choose sources"
+        picker.prompt = "Review"
+        picker.canChooseDirectories = false
+        picker.allowsMultipleSelection = true
+        picker.allowedContentTypes = Composer.contentTypes(for: .document) + Composer.contentTypes(for: .image)
+        guard picker.runModal() == .OK else {
+            show()
+            return nil
+        }
+        return picker.urls
     }
 }
 
@@ -185,10 +214,18 @@ struct FindPanelView: View {
     let askAbout: (URL) -> Void
     let openFind: () -> Void
     let close: () -> Void
+    var review: ((AskSelection) -> Void)? = nil
+    var chooseFiles: () -> [URL]? = { nil }
     @FocusState private var focused: Bool
 
     func openExample() {
         session.open(isPrivate: isPrivate())
+    }
+
+    func reviewFile(_ url: URL) {
+        guard model.selected?.url == url, !FindPhotos.isLibraryItem(url),
+              let input = AskSelection.localFiles([url]) else { return }
+        review?(input)
     }
 
     var body: some View {
@@ -207,6 +244,10 @@ struct FindPanelView: View {
         VStack(spacing: 0) {
             searchBar
             Rectangle().fill(MFColor.chromeDivider).frame(height: MFLayout.hairline)
+            if let review {
+                AskSelectionBar(review: review, chooseFiles: chooseFiles)
+                Rectangle().fill(MFColor.chromeDivider).frame(height: MFLayout.hairline)
+            }
             if model.find.settings.enabled {
                 tabs
                 Rectangle().fill(MFColor.chromeDivider).frame(height: MFLayout.hairline)
@@ -242,10 +283,11 @@ struct FindPanelView: View {
                 .onKeyPress(.upArrow) { model.moveSelection(by: -1); return .handled }
                 .accessibilityLabel("Find files by what is in them")
             if model.isSearching { ProgressView().controlSize(.small) }
-            Button("Try pricing example", systemImage: "text.quote", action: openExample)
+            #if DEBUG
+            Button("Pricing fixture", systemImage: "text.quote", action: openExample)
                 .buttonStyle(.mfSecondary)
-                .keyboardShortcut("e", modifiers: [.command, .shift])
                 .accessibilityHint("Compare a fictional meeting and pricing sheet without a model.")
+            #endif
             ViewThatFits(in: .horizontal) {
                 HStack {
                     MFChip("On this Mac", systemImage: "lock", tone: .success)
@@ -265,6 +307,14 @@ struct FindPanelView: View {
                        isSelected: model.kind == filter) { model.kind = filter }
             }
             Spacer()
+            if review != nil, let file = model.selected?.url, !FindPhotos.isLibraryItem(file),
+               ChatAttachmentReader.kind(of: file) != nil {
+                Button("Review file") { reviewFile(file) }
+                    .buttonStyle(.mfSecondary)
+                    .keyboardShortcut("j", modifiers: [.command, .shift])
+                    .help("Review selected file (⇧⌘J)")
+                    .accessibilityLabel("Review \(file.lastPathComponent) as a source")
+            }
             Text(model.summary).font(MFFont.caption).foregroundStyle(MFColor.tertiary)
         }
         .padding(.horizontal, MFSpacing.comfortable)
