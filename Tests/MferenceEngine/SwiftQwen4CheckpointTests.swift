@@ -141,6 +141,51 @@ struct SwiftQwen4CheckpointTests {
         #expect(changed == 0 && cleared && cache.tokens.isEmpty)
     }
 
+    @Test func editedDocumentAppendCancelledSiblingAndOlderBranchUseOnlyTheLastTrustedPrefix() {
+        let document = [Int32](repeating: 71, count: 2_951)
+        let first = document + [Int32](repeating: 23, count: 39)
+        let edit = document + [Int32](repeating: 52, count: 66)
+        let reply = [Int32](repeating: 81, count: 47)
+        var cache = LlamaPromptCache()
+        cache.append(first)
+        cache.commit()
+        let cut = cache.begin(prompt: edit, trim: { _ in false },
+                              clear: { Issue.record("lost the shared prefix") }) { common in
+            #expect(common == 2_951)
+            return 2_048
+        }
+        #expect(cut == 2_048)
+        cache.append(Array(edit.dropFirst(cut)) + reply)
+        cache.commit()
+        let append = edit + reply + [Int32](repeating: 33, count: 28)
+        let exact = cache.begin(prompt: append, trim: { _ in false },
+                                clear: { Issue.record("discarded an exact append") }) { _ in
+            Issue.record("rewound a live append")
+            return nil
+        }
+        #expect(exact == 3_064)
+        cache.append(Array(append.dropFirst(exact)))
+        cache.commit()
+        var sibling = edit
+        sibling[2_048] = 99
+        let rewind = cache.begin(prompt: sibling, trim: { _ in false },
+                                 clear: { Issue.record("lost a valid boundary") }) { common in
+            #expect(common == 2_048)
+            return 2_048
+        }
+        #expect(rewind == 2_048)
+        cache.append([99])
+        var drained = false
+        let abandoned = cache.abandonIfUntrusted { drained = true }
+        #expect(abandoned && drained)
+        var cleared = false
+        let retry = cache.begin(prompt: first, trim: { _ in false }, clear: { cleared = true }) { _ in
+            Issue.record("rewound a cancelled sibling")
+            return 2_048
+        }
+        #expect(cleared && retry == 0 && cache.tokens.isEmpty)
+    }
+
     @Test func keepsOnlyACanonicalPrefixAlreadyDecodedAsAFullLogicalBatch() {
         func cut(_ count: Int, reused: Int = 0, previous: Int? = nil, rolling: Bool = false) -> Int? {
             LlamaRecurrentCheckpoint.swiftBoundary(count: count, reused: reused, previous: previous, rolling: rolling)
