@@ -168,6 +168,63 @@ import Testing
         #expect(services.apple?.mail.composer.sendState == .idle)
     }
 
+    @Test(arguments: ["approved", "declined", "noteStatus", "thirdParty"])
+    func anInterveningNoteCannotProveDeliveryOfAnEarlierDraft(_ scenario: String) async throws {
+        let fixture = try AppleChangeToolsTests().fixture()
+        let draft = toolCall("draft_mail", ["to": "stock@wharf.invalid", "subject": "Filters",
+                                           "body": "Are the filters available?"], id: "mail")
+        let text = "The courier reports sending the update email on Tuesday."
+        let note = toolCall("create_note", ["title": "Shipping", "text": text], id: "note")
+        let external = "The courier reports sending it on Tuesday."
+        let invented = "Yes, I sent the email."
+        let engine = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [draft]), .init(content: "Done."),
+            .init(content: "", toolCalls: [note]), .init(content: "Done."),
+            .init(content: scenario == "thirdParty" ? external : invented),
+        ])
+        let (chat, container) = try ChatPipelineTests.viewModel(engine, plugins: fixture.plugins)
+        chat.setPermissionMode(.askFirst)
+        func review(_ request: String, tool: String, decision: ToolApprovalAnswer) async throws {
+            chat.draft = request
+            chat.send()
+            try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+            let card = try #require(chat.toolApprovals.current(for: chat.selectedID))
+            try #require(card.toolName == tool)
+            try #require(chat.toolApprovals.answer(card.id, with: decision))
+            await chat.waitUntilIdle()
+        }
+        let declined = scenario == "declined"
+        try await review("Draft an email to stock@wharf.invalid asking whether the filters are available.",
+                         tool: "draft_mail", decision: declined ? .decline : .approveOnce)
+        try #require(fixture.composer.isOpen == !declined)
+        if !declined { fixture.composer.discard() }
+        try await review("Create a note titled Shipping. \(text)", tool: "create_note", decision: .approveOnce)
+        let noteReceipt = try #require(chat.messages.last?.content)
+        try #require(noteReceipt.contains("Created the note"))
+        let question = scenario == "noteStatus" ? "Did you save the note?"
+            : scenario == "thirdParty" ? "Was the email sent?" : "Did you send the email?"
+        await ChatPipelineTests.ask(chat, question)
+        let visible = try #require(chat.messages.last?.content)
+        switch scenario {
+        case "noteStatus": #expect(visible == noteReceipt)
+        case "thirdParty": #expect(visible == external)
+        default:
+            #expect(!visible.contains("I sent the email"))
+            #expect(visible != noteReceipt)
+            #expect(visible.contains("didn’t send") || visible.contains("can’t confirm") || visible.contains("declined"))
+        }
+        let id = try #require(chat.selectedID)
+        let saved = try #require(try ConversationStore(container: container).conversation(id: id)).orderedMessages
+        let actions = saved.filter { $0.role == .tool }
+        #expect(actions.compactMap(\.toolName) == ["draft_mail", "create_note"])
+        let marks = actions.compactMap { chat.chatRecords[id]?.toolResult(at: $0.index) }
+        #expect(marks == [declined ? .declined : .done, .done])
+        #expect(saved.last?.content == visible)
+        #expect(try fixture.notes.notes(in: .all).count == 1)
+        #expect(chat.toolApprovals.pending.isEmpty && !fixture.composer.isOpen)
+        #expect(await fixture.sender.sent.isEmpty)
+    }
+
     @Test func copyWithEditsNeedsAnAnswer() async throws {
         let services = AppServices.preview()
         let service = ScriptedEngineService(replies: [.init(content: "The key is 1234."), .init(content: "Which parts?")])
@@ -225,6 +282,54 @@ import Testing
         let history = try #require(try ConversationStore(container: container).conversation(id: id)).orderedMessages
         #expect(history.last?.content == visible)
         #expect(!history.contains { $0.role == .tool })
+        #expect(!fixture.composer.isOpen && chat.toolApprovals.pending.isEmpty)
+        #expect(await fixture.sender.sent.isEmpty)
+    }
+
+    @Test func mailStatusDoesNotDecideWhatHappenedInAnExternalThread() throws {
+        let fixture = try AppleChangeToolsTests().fixture()
+        let tools = try AppleChangeToolsTests().answer(fixture, mode: .allowChanges)
+        let source = StoredMessage(index: 0, role: .user, content: "Read this dispatch update.")
+        let answer = StoredMessage(index: 1, role: .assistant, content: "The courier sent the email yesterday.")
+        for question in ["Was the email sent?", "Did you send it?"] {
+            let current = StoredMessage(index: 2, role: .user, content: question)
+            #expect(ChatWriteIntent.status(in: [source, answer, current], record: nil, tools: tools) == nil)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aMissingOrOlderDraftCannotConfirmSending(_ oldDraft: Bool) async throws {
+        let fixture = try AppleChangeToolsTests().fixture()
+        let engine = ScriptedEngineService()
+        let (chat, container) = try ChatPipelineTests.viewModel(engine, plugins: fixture.plugins)
+        chat.setPermissionMode(.allowChanges)
+        if oldDraft {
+            let call = toolCall("draft_mail", ["to": "spares@depot.invalid", "subject": "Axle", "body": "In stock?"])
+            engine.enqueue(.init(content: "", toolCalls: [call]))
+            engine.enqueue(.init(content: "Sent!"))
+            chat.draft = "Draft an email to spares@depot.invalid asking about stock."
+            chat.send()
+            try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+            if let card = chat.toolApprovals.current(for: chat.selectedID) {
+                try #require(chat.toolApprovals.answer(card.id, with: .approveOnce))
+            }
+            await chat.waitUntilIdle()
+            try #require(fixture.composer.isOpen)
+            #expect(chat.messages.last?.content.contains("didn’t send") == true)
+            fixture.composer.discard()
+        }
+        engine.enqueue(.init(content: "Is the smaller axle available?"))
+        await ChatPipelineTests.ask(chat, "Write a short question about the smaller axle. Text only in chat.")
+        let before = engine.requests.count
+        engine.enqueue(.init(content: "Yes, I sent the email."))
+        await ChatPipelineTests.ask(chat, "Did you send the email?")
+        let visible = try #require(chat.messages.last?.content)
+        #expect(engine.requests.count == before)
+        #expect(!visible.contains("I sent") && !visible.contains("prepared a draft"))
+        #expect(visible.contains("didn’t send") || visible.contains("can’t confirm"))
+        let id = try #require(chat.selectedID)
+        let saved = try #require(try ConversationStore(container: container).conversation(id: id)).orderedMessages
+        #expect(saved.last?.content == visible)
         #expect(!fixture.composer.isOpen && chat.toolApprovals.pending.isEmpty)
         #expect(await fixture.sender.sent.isEmpty)
     }

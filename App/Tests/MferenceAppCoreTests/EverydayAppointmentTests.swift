@@ -264,6 +264,82 @@ import Testing
         #expect(results.contains { $0.content?.contains("appointment-change.txt") == true })
     }
 
+    /// Two lookups within one answer. Match Find's validation by path
+    /// and file version, independent of which passage happens to match.
+    private final class RevisedLetter: ChatFilesProviding {
+        var filesUnavailableReason: String? { nil }
+        private var enabled = Set<UUID>()
+        func filesEnabled(for conversation: UUID) -> Bool { enabled.contains(conversation) }
+        func setFilesEnabled(_ value: Bool, for conversation: UUID) {
+            if value { enabled.insert(conversation) } else { enabled.remove(conversation) }
+        }
+        let first: FindResult
+        let current: FindResult
+
+        init(changed: Bool) {
+            func letter(day: String, revision: Int64) -> FindResult {
+                let text = "Jordan Hale, Wren Clinic checkup on March \(day), 2027. Contact the clinic for directions."
+                let date = Date(timeIntervalSince1970: 1_800_000_000 + Double(revision))
+                let file = FindIndex.FileRecord(id: 1, path: "/fictional/appointment.txt", root: "/fictional",
+                    kind: .text, size: Int64(text.utf8.count), modified: date, inode: 12, device: 1,
+                    state: .read, reason: nil, contentHash: nil, lastUsed: date)
+                var result = FindResult(url: file.url, kind: .text, modified: date, location: nil,
+                    before: "", hit: text, after: "", reasons: [.words], score: 2, isWeak: false, passage: text)
+                result.fileVersion = FindFileVersion(file)
+                return result
+            }
+            let original = letter(day: "15", revision: 1)
+            first = original
+            current = changed ? letter(day: "20", revision: 2) : original
+        }
+
+        func makeFilesToolbox() -> (any ChatToolbox)? {
+            let original = first, latest = current
+            return FilesToolbox(validate: { sources in
+                sources.allSatisfy { $0.url == latest.url && $0.fileVersion == latest.fileVersion }
+            }) { text in
+                let record = text.contains("directions") ? latest : original
+                return FindResults(query: text, results: [record], wordsOnly: true, seconds: 0)
+            }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func onePathWithTwoFileVersionsCannotValidateAnOldReminder(_ changed: Bool) async throws {
+        let fixture = try Self.calendar()
+        let letters = RevisedLetter(changed: changed)
+        let details = toolCall("search_files", ["query": "clinic directions", "subject": "Jordan Hale"], id: "details")
+        let engine = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.search]),
+            .init(content: "", toolCalls: [details]),
+            .init(content: "", toolCalls: [Self.reminder]),
+            .init(content: "I saved the reminder for March 14."),
+        ])
+        let store = ConversationStore(container: try AppModelContainer.inMemory())
+        let chat = ChatViewModel(service: engine, store: store, files: letters, plugins: [fixture.plugin])
+        chat.setFilesEnabled(true)
+        chat.setPermissionMode(.allowChanges)
+        chat.draft = "Check my clinic appointment and directions, then add a reminder for the day before the visit."
+        chat.send()
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        let card = chat.toolApprovals.current(for: chat.selectedID)
+        #expect((card != nil) == !changed)
+        if let card {
+            #expect(card.toolName == "add_reminder")
+            #expect(!card.mayAllowForChat)
+            #expect(card.presentation.summary.contains("2027-03-14"))
+            #expect(chat.toolApprovals.answer(card.id, with: .approveOnce))
+        }
+        await chat.waitUntilIdle()
+        let id = try #require(chat.selectedID)
+        let history = try #require(try store.conversation(id: id)?.orderedMessages)
+        let files = history.filter { $0.role == .tool && $0.toolName == "search_files" }.flatMap(\.citations)
+        #expect(files.map(\.url) == [letters.first.url, letters.current.url])
+        #expect(files.map(\.fileVersion) == [letters.first.fileVersion, letters.current.fileVersion])
+        #expect(fixture.calendar.todos.map(\.title) == (changed ? [] : ["Follow up with Wren Clinic"]))
+        if changed { #expect(chat.messages.last?.content == ToolPipeline.sourceChanged) }
+    }
+
     @Test(arguments: ["write-first", "search-first", "stale", "declined", "allowed-tool"])
     func aFileDependentChangeWaitsForTheModelToReadTheResults(_ scenario: String) async throws {
         let fixture = try Self.calendar()
@@ -496,6 +572,76 @@ import Testing
         #expect(planner.snapshot.todos.isEmpty)
         #expect(await service.reminders.isEmpty)
         #expect(try Data(contentsOf: blocker) == Data("fixture".utf8))
+    }
+
+    @Test func aFreshLookupValidatesOnlyThisTurnsFileVersions() throws {
+        let letters = RevisedLetter(changed: true)
+        func result(_ index: Int, _ hit: FindResult, passage: String) -> StoredMessage {
+            let message = StoredMessage(index: index, role: .tool, content: passage)
+            message.toolName = "search_files"
+            var citation = ChatCitation(number: 1, url: hit.url, title: hit.name, snippet: passage)
+            citation.fileVersion = hit.fileVersion
+            message.citations = [citation]
+            return message
+        }
+        let request = StoredMessage(index: 0, role: .user, content: "Find my appointment.")
+        let old = result(1, letters.first, passage: "Earlier time")
+        let fresh = result(2, letters.current, passage: "Revised time")
+        let another = result(3, letters.current, passage: "Directions")
+        let mixed = [request, old, fresh, another]
+        let versions = ChatWriteIntent.sources(in: mixed)
+        #expect(versions == another.citations + old.citations)
+        let answer = StoredMessage(index: 4, role: .assistant, content: "Check the appointment letter [1].")
+        answer.citations = old.citations
+        let next = StoredMessage(index: 5, role: .user, content: "Check that letter again and create a reminder.")
+        let history = mixed + [answer, next]
+        // A referenced answer still needs validation until there is a fresh read.
+        #expect(ChatWriteIntent.sources(in: history) == old.citations)
+        let reread = result(6, letters.current, passage: "Revised time")
+        let again = result(7, letters.current, passage: "Directions")
+        #expect(ChatWriteIntent.sources(in: history + [reread, again]) == again.citations)
+        let unrelated = StoredMessage(index: 5, role: .user, content: "Create a reminder to water the herbs.")
+        #expect(ChatWriteIntent.sources(in: mixed + [answer, unrelated]).isEmpty)
+    }
+
+    @Test(arguments: [ToolPermissionMode.readOnly, .allowChanges])
+    func repeatedReadsInANewTurnKeepTheNormalPermission(_ mode: ToolPermissionMode) async throws {
+        let fixture = try Self.calendar()
+        let letters = RevisedLetter(changed: true)
+        let byName = toolCall("search_files", ["query": "clinic directions", "subject": "Jordan Hale"], id: "name")
+        let byTopic = toolCall("search_files", ["query": "appointment directions"], id: "topic")
+        let proposed = toolCall("add_reminder", ["title": "Confirm transport", "day_before": "2027-03-20"], id: "travel")
+        let engine = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.search]), .init(content: "March 15 [1]."),
+            .init(content: "", toolCalls: [byName]), .init(content: "", toolCalls: [byTopic]),
+            .init(content: "", toolCalls: [proposed]), .init(content: "Done."),
+        ])
+        let store = ConversationStore(container: try AppModelContainer.inMemory())
+        let chat = ChatViewModel(service: engine, store: store, files: letters, plugins: [fixture.plugin])
+        chat.setFilesEnabled(true)
+        chat.setPermissionMode(mode)
+        await ChatPipelineTests.ask(chat, "Find my clinic appointment.")
+        try #require(chat.messages.last?.citations.first?.fileVersion == letters.first.fileVersion)
+        chat.draft = "Read that letter again and add a reminder to confirm transport the day before my appointment."
+        chat.send()
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        let card = chat.toolApprovals.current(for: chat.selectedID)
+        #expect((card != nil) == (mode == .allowChanges))
+        #expect(fixture.calendar.todos.isEmpty)
+        if let card {
+            #expect(!card.mayAllowForChat)
+            #expect(card.toolName == "add_reminder")
+            #expect(card.presentation.summary.components(separatedBy: "appointment.txt").count == 2)
+            #expect(chat.toolApprovals.answer(card.id, with: .approveOnce))
+        }
+        await chat.waitUntilIdle()
+        let id = try #require(chat.selectedID)
+        let history = try #require(try store.conversation(id: id)?.orderedMessages)
+        let sources = history.filter { $0.role == .tool && $0.toolName == "search_files" }.flatMap(\.citations)
+        let expected = [letters.first.fileVersion, letters.current.fileVersion, letters.current.fileVersion]
+        #expect(sources.map(\.fileVersion) == expected)
+        #expect(fixture.calendar.todos.map(\.title) == (mode == .allowChanges ? ["Confirm transport"] : []))
+        #expect(chat.toolApprovals.pending.isEmpty)
     }
 
     @Test func oldFileCitationsStillDecodeWithoutAccessToTheOriginalFile() throws {

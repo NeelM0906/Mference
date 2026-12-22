@@ -51,7 +51,7 @@ enum ChatWriteIntent: Equatable, Sendable {
     /// Only narrow the existing decision. A new event needs one matching
     /// local clock in its own command, never a quoted title or an older turn.
     /// Reads may have no clock at all (a day search or a file appointment).
-    static func uncertainTime(_ call: ToolCall, in request: String) -> Bool {
+    static func uncertainTime(_ call: ToolCall, in request: String, requestedAt: Date) -> Bool {
         let writing = call.name == CalendarChangePlugin.createEvent.name
         let bounds: Range<Date>
         if writing {
@@ -116,6 +116,28 @@ enum ChatWriteIntent: Equatable, Sendable {
         }
         guard writing else { return false }
         guard found else { return true }
+        // The local clock can be right on the wrong day. Only consider
+        // explicit ISO dates in the same unquoted scheduling clause.
+        if let raw = AppleChangeTools.string(call, "start"),
+           command.matches(of: /\b[0-9]{4}-[0-9]{2}-[0-9]{2}\b/).contains(where: { $0.output != raw.prefix(10) }) {
+            return true
+        }
+        // A request sent just before midnight still refers to the day it
+        // was written. Advance local calendar dates across DST transitions.
+        let calendar = Calendar(identifier: .gregorian)
+        for day in command.matches(of: /\b(?:today|tonight|tomorrow)\b/) {
+            let offset = day.output == "tomorrow" ? 1 : 0
+            guard let expected = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: requestedAt)),
+                  calendar.isDate(bounds.lowerBound, inSameDayAs: expected) else { return true }
+        }
+        // The user may give a weekday without stating a week. Catch a
+        // contradictory weekday without choosing the week on their behalf.
+        let index = calendar.component(.weekday, from: bounds.lowerBound) - 1
+        let weekday = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"][index]
+        let days = /\b(?:sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)\b/
+        if command.matches(of: days).contains(where: { !$0.output.hasPrefix(weekday) }) {
+            return true
+        }
         // An end needs support from a range, a numeric duration, or the
         // same one-hour default as the Calendar tool. Never adjust it here.
         let lengths = command.matches(of: /\b(?:([0-9]{1,4})[\s-]*)?(hours?|hrs?|minutes?|mins?)\b/)
@@ -359,8 +381,12 @@ extension ChatWriteIntent {
         guard let i = messages.lastIndex(where: { $0.role == .user }) else { return [] }
         let results = messages[i...].filter { $0.role == .tool && $0.toolName == "search_files" }
         if !results.isEmpty {
-            var seen = Set<URL>()
-            return results.reversed().flatMap(\.citations).filter { $0.url.isFileURL && seen.insert($0.url).inserted }
+            // The proposal could use any version seen in this turn. Validate
+            // each one, keeping just the latest passage of a given version.
+            var seen: [URL: Set<FindFileVersion?>] = [:]
+            return results.reversed().flatMap(\.citations).filter { source in
+                source.url.isFileURL && seen[source.url, default: []].insert(source.fileVersion).inserted
+            }
         }
         guard words(messages[i].content).contains(/\b(?:this|it|that|these|those|previous|above|file|letter|report|document|receipt|source|address|attachment|reply)\b/) else { return [] }
         for answer in messages[..<i].reversed().lazy.filter({ $0.role == .assistant && $0.toolCalls.isEmpty }).prefix(3) {
@@ -415,6 +441,17 @@ extension ChatWriteIntent {
         guard !targets.isEmpty else { return nil }
         let prior = messages.dropLast().reversed().prefix { $0.role != .user }
         let actions = prior.filter { $0.role == .tool && $0.finishRawValue.flatMap(ChatAction.init(rawValue:)) != nil }
+        // Neither prose nor an unrelated built-in write confirms delivery.
+        // Leave Mail receipts and unknown plugins to their own handling.
+        if targets == [MailDraftPlugin.draftMail.name],
+           words(user.content).contains(/\byou\b.*\bemail\b/),
+           tools.known[MailDraftPlugin.draftMail.name]?.plugin is MailDraftPlugin,
+           actions.allSatisfy({ action in
+               guard let name = action.toolName, let plugin = tools.known[name]?.plugin else { return false }
+               return plugin is NoteChangePlugin || plugin is CalendarChangePlugin
+           }) {
+            return "I can’t confirm that an email was sent."
+        }
         guard let result = actions.first, let name = result.toolName,
               targets.contains(name), let plugin = tools.known[name]?.plugin,
               isBuiltIn(plugin)

@@ -593,7 +593,7 @@ public final class ChatRunner {
                                   let known = tools.known[call.name], known.plugin is CalendarChangePlugin,
                                   known.session != nil, tools.decision(for: known.spec, grantedForChat: false).isOffered,
                                   let user = store.history(in: conversation).last(where: { $0.role == .user }),
-                                  ChatWriteIntent.uncertainTime(call, in: user.content) {
+                                  ChatWriteIntent.uncertainTime(call, in: user.content, requestedAt: user.createdAt) {
                             // No Calendar access or approval prompt for a guessed
                             // window. The skipped call and the person see the same result.
                             let question = "What local start and end times should I check? Please use AM/PM or a "
@@ -1346,7 +1346,8 @@ public final class ChatRunner {
             let messages = store.history(in: conversation)
             let plugin = tools.known[call.name]?.plugin
             if ChatWriteIntent.isBuiltIn(plugin) {
-                let request = messages.last(where: { $0.role == .user })?.content ?? ""
+                let user = messages.last(where: { $0.role == .user })
+                let request = user?.content ?? ""
                 pipeline.writeIntent = ChatWriteIntent.evaluate(request, call: call, copyingReply: copyingReply)
                 pipeline.continuityReview = ChatWriteIntent.review(call, in: messages)
                 pipeline.fileSources = ChatWriteIntent.sources(in: messages)
@@ -1365,7 +1366,8 @@ public final class ChatRunner {
                 // permission refusals still take precedence over approval.
                 if pipeline.writeIntent == .ordinary,
                    additionalWrite || (hasLookup && !ChatWriteIntent.supplied(call, in: request))
-                    || (plugin is CalendarChangePlugin && ChatWriteIntent.uncertainTime(call, in: request)) {
+                    || (plugin is CalendarChangePlugin && ChatWriteIntent.uncertainTime(
+                        call, in: request, requestedAt: user?.createdAt ?? now())) {
                     pipeline.writeIntent = .confirm
                 }
                 if pipeline.writeIntent != .refuse,

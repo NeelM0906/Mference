@@ -155,6 +155,8 @@ import Testing
         let call = toolCall("create_event", ["title": "Workshop", "start": start, "end": end])
         let engine = ScriptedEngineService(replies: [.init(content: "", toolCalls: [call]), .init(content: "Done.")])
         let (chat, _) = try ChatPipelineTests.viewModel(engine, plugins: [fixture.plugin])
+        let requested = try #require(AppleChangeTools.dateTime("2027-03-02T08:00"))
+        chat.now = { requested }
         chat.setPermissionMode(.allowChanges)
         let card = try await Self.start(request, in: chat)
         #expect((card != nil) == review)
@@ -192,6 +194,55 @@ import Testing
         #expect(await fixture.sender.sent.isEmpty)
     }
 
+    @Test(arguments: [
+        ("Schedule a walkthrough tomorrow at 14:30.", "2031-04-18", true),
+        ("Schedule a walkthrough tomorrow at 14:30.", "2031-04-19", false),
+        // The existing rule for "after" requires review even when the day matches.
+        ("Schedule a walkthrough the day after tomorrow at 14:30.", "2031-04-19", true),
+        ("Schedule a walkthrough the day after tomorrow at 14:30.", "2031-04-20", true),
+        ("Schedule a walkthrough today at 14:30.", "2031-04-18", false),
+        ("Schedule a walkthrough today at 14:30.", "2031-04-19", true),
+        ("Schedule a walkthrough on Saturday at 14:30.", "2031-04-20", true),
+        ("Schedule a walkthrough on Saturday at 14:30.", "2031-04-19", false),
+        ("Schedule a walkthrough on Sat at 14:30.", "2031-04-20", true),
+        ("Schedule a walkthrough tomorrow at 14:30 and add a reminder today.", "2031-04-19", false),
+        ("Schedule a walkthrough called ‘Next Monday’ tomorrow at 14:30.", "2031-04-19", false),
+        ("Schedule a walkthrough on 2031-04-19 at 14:30.", "2031-04-20", true),
+        ("Schedule a walkthrough on 2031-04-19 at 14:30.", "2031-05-19", true),
+        ("Schedule a walkthrough on 2031-04-19 at 14:30.", "2032-04-19", true),
+        ("Schedule a walkthrough on 2031-04-19 at 14:30.", "2031-04-19", false),
+        ("Schedule a meeting called ‘Review 2031-03-21’ on 2031-04-19 at 14:30.", "2031-04-19", false),
+        ("Schedule a walkthrough on 2031-04-19 at 14:30 and add a reminder for 2031-04-20.", "2031-04-19", false)
+    ])
+    func aMatchingClockCannotAuthorizeADifferentDay(_ request: String, _ day: String, _ review: Bool) async throws {
+        let fixture = try AppleCalendarAccessTests.fixture()
+        let title = request.contains("Review") ? "Review 2031-03-21" : "Walkthrough"
+        let start = day + "T14:30"
+        let call = toolCall("create_event", ["title": title, "start": start])
+        let engine = ScriptedEngineService(replies: [.init(content: "", toolCalls: [call]), .init(content: "Scheduled!")])
+        let (chat, _) = try ChatPipelineTests.viewModel(engine, plugins: [fixture.plugin])
+        let requested = try #require(AppleChangeTools.dateTime("2031-04-18T23:55"))
+        chat.now = { requested }
+        chat.setPermissionMode(.allowChanges)
+        let card = try await Self.start(request, in: chat)
+        #expect((card != nil) == review)
+        if let card {
+            #expect(await fixture.service.storedEvents.isEmpty)
+            #expect(card.toolName == "create_event" && !card.mayAllowForChat)
+            #expect(card.presentation.preview == "\(title)\n\(start) · 1 hour")
+            try #require(chat.toolApprovals.answer(card.id, with: .decline))
+        }
+        await chat.waitUntilIdle()
+        let events = await fixture.service.storedEvents
+        if review {
+            #expect(events.isEmpty)
+            #expect(chat.messages.last?.content.contains("declined") == true)
+        } else {
+            try #require(events.count == 1)
+            #expect(events[0].start == AppleChangeTools.dateTime(start))
+        }
+    }
+
     @Test func aPreviousTimeAndAnExistingGrantDoNotSupplyTodaysMissingTime() async throws {
         let fixture = try AppleCalendarAccessTests.fixture()
         let earlier = toolCall("create_event", ["title": "Lunch", "start": "2027-03-03T12:00"])
@@ -201,6 +252,8 @@ import Testing
             .init(content: "", toolCalls: [proposed]), .init(content: "Done.")
         ])
         let (chat, _) = try ChatPipelineTests.viewModel(engine, plugins: [fixture.plugin])
+        let requested = try #require(AppleChangeTools.dateTime("2027-03-02T08:00"))
+        chat.now = { requested }
         chat.setPermissionMode(.askFirst)
         let prior = try await Self.start("Schedule Lunch at 12:00 tomorrow.", in: chat)
         let permission = try #require(prior)
