@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Synchronization
 import Mference
 @testable import MferenceAppCore
@@ -81,6 +82,50 @@ import Testing
         if case .notInstalled = rows.first(where: { $0.model == .swiftQwen4 })?.availability {} else {
             Issue.record("Swift-Qwen4 should be not installed")
         }
+    }
+
+    @Test func documentSlotIsUntouchedWhenPreparationCannotUseIt() async throws {
+        func prompt(_ count: Int) -> EnginePreparedPrompt {
+            var value = EnginePreparedPrompt(
+                request: EngineRequest(messages: [.init(role: .user, content: "Dispatch")],
+                                       maximumCompletionTokens: 4096, preserveThinking: true),
+                promptTokens: (0..<count).map { Int32($0) }, needsToolTemplate: true)
+            value.contextLimit = 4096
+            return value
+        }
+        var opens = 0
+        func checkpoint() -> EnginePrefixFile? { opens += 1; return nil }
+        // A long UTF-8 input can still fit in one token batch.
+        let short = prompt(LlamaBackend.logicalBatch)
+        _ = try EngineService.admit(short, window: 4096, reserve: 1024, checkpoint: checkpoint)
+        do {
+            _ = try EngineService.admit(prompt(3073), window: 4096, reserve: 1024, checkpoint: checkpoint)
+            Issue.record("Exceeded the prepared context's answer reserve.")
+        } catch EngineServiceError.requestTooLarge {}
+        #expect(opens == 0)
+        let valid = prompt(3072)
+        _ = try EngineService.admit(valid, window: 4096, reserve: 1024, checkpoint: checkpoint)
+        #expect(opens == 1)
+        let admitted = try EngineService.admit(valid, window: 4096, reserve: 1024) {
+            EnginePrefixFile(directory: FileManager.default.temporaryDirectory, conversation: UUID(),
+                             key: .init(size: .bits256), verifiedModelSHA256: Data(repeating: 7, count: 32),
+                             byteLimit: 4096)
+        }
+        #expect(admitted.request.prefixFile != nil)
+        #expect(admitted.promptTokens == valid.promptTokens)
+        #expect(admitted.needsToolTemplate && admitted.contextLimit == 4096)
+        #expect(admitted.request.preserveThinking && admitted.request.messages.count == 1)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try EngineService.admit(valid, window: 4096, reserve: 1024) {
+                Issue.record("A cancelled request opened the document cache.")
+                return nil
+            }
+        }
+        do {
+            _ = try await cancelled.value
+            Issue.record("A cancelled request was admitted.")
+        } catch is CancellationError {}
     }
 
     @Test func answerReserveIsCheckedAfterPreparationBeforeAnyGeneration() async throws {

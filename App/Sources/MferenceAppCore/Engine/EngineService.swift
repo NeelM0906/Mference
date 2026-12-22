@@ -378,6 +378,25 @@ public actor EngineService: EngineServicing {
         }
     }
 
+    /// Opening the single restartable slot can evict another chat. Do that
+    /// only after admission and only when a full prefix plus logits fits.
+    static func admit(_ prepared: EnginePreparedPrompt, window: Int, reserve: Int,
+                      checkpoint: () -> EnginePrefixFile?) throws -> EnginePreparedPrompt {
+        let count = prepared.promptTokens.count
+        if window - count < reserve {
+            throw EngineServiceError.requestTooLarge(
+                "The prompt uses \(count) tokens and the answer needs \(reserve) more.")
+        }
+        try Task.checkCancellation()
+        guard count > LlamaBackend.logicalBatch, let file = checkpoint() else { return prepared }
+        var request = prepared.request
+        request.prefixFile = file
+        var admitted = EnginePreparedPrompt(request: request, promptTokens: prepared.promptTokens,
+                                            needsToolTemplate: prepared.needsToolTemplate)
+        admitted.contextLimit = prepared.contextLimit
+        return admitted
+    }
+
     private func run(model: AppModel, turns: [ChatTurn], options: GenerationOptions,
                      emit: @escaping @Sendable (GenerationUpdate) -> Void) async throws -> GenerationSummary {
         let broadcaster = self.broadcaster
@@ -414,12 +433,6 @@ public actor EngineService: EngineServicing {
                     if request.media.isEmpty, model == .swiftQwen4 || model == .qwen4 {
                         request.qwenPagingScope = options.qwenPagingScope
                     }
-                    if request.media.isEmpty, engineModel.traits.reusesPromptPrefixes,
-                       engineModel.traits.maxContext <= 524_288 {
-                        request.prefixFile = DocumentCache.checkpoint(
-                            ticket: options.documentTicket, model: model,
-                            inputCharacters: turns.reduce(0) { $0 + ($1.content?.utf8.count ?? 0) })
-                    }
                     let prepared = try await engineModel.prepare(request)
                     let count = prepared.promptTokens.count
                     // A loaded context can be smaller than its catalog listing.
@@ -427,11 +440,15 @@ public actor EngineService: EngineServicing {
                     let window = prepared.contextLimit ?? engineModel.traits.maxContext
                     emit(.prepared(promptTokens: count, window: window))
                     let reserve = min(options.reservedAnswerTokens, window / 4)
-                    if window - count < reserve {
-                        throw EngineServiceError.requestTooLarge(
-                            "The prompt uses \(count) tokens and the answer needs \(reserve) more.")
+                    let admitted = try Self.admit(prepared, window: window, reserve: reserve) {
+                        guard let ticket = options.documentTicket, request.media.isEmpty,
+                              engineModel.traits.reusesPromptPrefixes,
+                              engineModel.traits.maxContext <= 524_288 else { return nil }
+                        return DocumentCache.checkpoint(
+                            ticket: ticket, model: model,
+                            inputCharacters: turns.reduce(0) { $0 + ($1.content?.utf8.count ?? 0) })
                     }
-                    let completion = try await engineModel.generate(prepared) { event in
+                    let completion = try await engineModel.generate(admitted) { event in
                         switch event {
                         case .content(let text): emit(.content(text))
                         case .reasoning(let text): emit(.reasoning(text))
