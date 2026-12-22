@@ -1413,7 +1413,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
     return res;
 }
 
-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_metal_library_t lib, const ggml_tensor * op, bool minicpm) {
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_metal_library_t lib, const ggml_tensor * op, bool minicpm, bool swift_iq2) {
     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
     GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
 
@@ -1567,6 +1567,13 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
             } break;
         case GGML_TYPE_IQ2_S:
             {
+                if (swift_iq2) {
+                    nsg = 4;
+                    nr0 = 4;
+                    smem = 1024*sizeof(uint64_t);
+                    suffix = "_swift";
+                    break;
+                }
                 nsg = N_SG_IQ2_S;
                 nr0 = N_R0_IQ2_S;
 

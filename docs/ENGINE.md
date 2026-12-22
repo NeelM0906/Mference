@@ -139,8 +139,12 @@ convert FP32 activations to FP16 once per operation. The staging path
 requires contiguous inputs, compatible precision and alignment, and at
 least 1,024 output rows. Most paths start at 256 tokens. For selected
 Gemma projections with 33–64 tokens, one SIMD group reads packed
-activations and dequantizes 16 weight rows at a time. The 2,048- and
-8,192-output attention shapes retain the original path at these lengths.
+activations and dequantizes 16 weight rows at a time. On M1 Max, the
+Q4_K gate and up projections also use this path at 17–32 tokens.
+On that chip the 2,048-output attention projections at 17–64 tokens
+and the FFN down projection at 17–32 tokens dequantize eight rows
+at a time. Other chips retain the original 2,048-output path at
+these lengths. The 8,192-output path is unchanged on all chips.
 Activation staging is bounded at 32 MiB plus alignment.
 
 For selected Gemma Q4_K and Q6_K shapes at 65–1,024 tokens, Swift-Qwen4
@@ -165,10 +169,15 @@ space and both pipelines before choosing the packed route.
 
 **Routed experts.** The route histogram groups indices by expert.
 Each result goes back to its original token and slot. Swift-Qwen4 selects
-8 of 256 experts. At 128–512 tokens, its IQ2_S, IQ3_XXS and IQ3_S
-projections stage at most 4 MiB of activations. Experts with few routes
-use 8- or 16-entry strips inside the existing 32-entry tile. MiniCPM5
-selects 16 of 160 experts. Its Q4_K projections use 32- and 64-entry
+8 of 256 experts. Its IQ2_S, IQ3_XXS and IQ3_S projections stage at most
+4 MiB of activations at 128–512 tokens, starting at 32 tokens on M1 Max.
+Experts with few routes use 8- or 16-entry strips inside the 32-entry
+tile. On M1 GPUs, eligible IQ2_S gate and up projections through 384
+tokens can process those strips in two 32-column passes. Each pass
+loads 64 weights along K and preserves the accumulation order. Other
+tiles retain the original 64-column pass.
+
+MiniCPM5 selects 16 of 160 experts. Its Q4_K projections use 32- and 64-entry
 tiles from 512 tokens. All four formats use their original dequantizers
 and FP32 accumulation order.
 
@@ -185,7 +194,12 @@ order of attention inputs.
 
 **Decode.** Single-token projections specialize the actual dense Gemma
 Q4_K and Q6_K shapes, Swift-Qwen4's Q4_K, Q6_K and Q5_K projections,
-and MiniCPM5's dense Q8_0 and routed weights.
+and MiniCPM5's dense Q8_0 and routed weights. On M1 GPUs, four SIMD
+groups can share the 8 KiB IQ2_S lookup table for a Swift-Qwen4 routed
+gate or up projection. This requires 2,048 inputs, 512 outputs, aligned
+buffers and the full eight selected experts. Stale compiled libraries
+missing any of the new entry points fall back to the bundled sources.
+
 The Gemma RMS and residual fusion writes both the skip row and the
 next normalized row while they are live. On M1, the single-token
 Swift-Qwen4 graph can combine the four-tap convolution, history update

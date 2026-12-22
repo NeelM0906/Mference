@@ -16,14 +16,15 @@ struct MiniCPMProjectionTests {
         let ctx = try #require(ggml_init(.init(mem_size: 192 * ggml_tensor_overhead(), mem_buffer: nil, no_alloc: true)))
         defer { ggml_free(ctx) }
         func check(_ tokens: Int, down: Bool, type: ggml_type = GGML_TYPE_Q4_K,
-                   top: Int = 16, experts: Int = 160, staged: Bool) throws {
+                   top: Int = 16, experts: Int = 160, staged: Bool, precision: ggml_prec? = nil) throws {
             let k: Int64 = down ? 512 : 2048
             let w = try #require(ggml_new_tensor_3d(ctx, type, k, down ? 2048 : 512, Int64(experts)))
             let x = try #require(ggml_new_tensor_3d(ctx, GGML_TYPE_F32, k, down ? Int64(top) : 1, Int64(tokens)))
             let ids = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_I32, Int64(top), Int64(tokens)))
             let op = try #require(ggml_mul_mat_id(ctx, w, x, ids))
+            if let precision { try #require(ggml_prec_set_src(op, precision, 1)) }
             let rows = tokens * top
-            let tiles = (rows + 31) / 32 + experts - 1
+            let tiles = min(rows, (rows + 31) / 32 + min(rows, experts) - 1)
             let bytes = ggml_nbytes(op)
             let mapped = bytes + 4 * (1 + 3 * tiles + rows + experts)
             let scratch = Int(ggml_nelements(x)) * 2
@@ -40,7 +41,12 @@ struct MiniCPMProjectionTests {
             try check(1024, down: down, type: GGML_TYPE_Q6_K, staged: false)
 
             let format = down ? GGML_TYPE_IQ3_S : GGML_TYPE_IQ2_S
-            try check(127, down: down, type: format, top: 8, experts: 256, staged: false)
+            let short = device.name == "Apple M1 Max"
+            try check(31, down: down, type: format, top: 8, experts: 256, staged: false)
+            try check(32, down: down, type: format, top: 8, experts: 256, staged: short)
+            try check(32, down: down, type: GGML_TYPE_IQ3_XXS, top: 8, experts: 256, staged: short)
+            try check(63, down: down, type: format, top: 8, experts: 256, staged: false, precision: GGML_PREC_F32)
+            try check(127, down: down, type: format, top: 8, experts: 256, staged: short)
             try check(128, down: down, type: format, top: 8, experts: 256, staged: true)
             try check(512, down: down, type: format, top: 8, experts: 256, staged: true)
             try check(513, down: down, type: format, top: 8, experts: 256, staged: false)
@@ -74,7 +80,19 @@ struct MiniCPMProjectionTests {
         }
     }
 
-    @Test(arguments: [257, 512])
+    // The single-token decode and sparse prefill boundaries. The fixture
+    // includes duplicate experts, an ignored ID and the largest valid ID.
+    @Test(arguments: [1, 2, 31, 128, 384, 385, 513])
+    func swiftIQ2BoundariesMatchGeneric(_ tokens: Int) throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        guard device.supportsFamily(.apple7) else { return }
+        llama_backend_init()
+        let gpu = try #require(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nil))
+        defer { ggml_backend_free(gpu) }
+        try project(gpu, type: GGML_TYPE_IQ2_S, tokens: tokens, down: false)
+    }
+
+    @Test(arguments: [32, 127, 257, 512])
     func swiftProjectionsMatchGeneric(_ tokens: Int) throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
         guard device.supportsFamily(.apple7) else { return }

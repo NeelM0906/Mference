@@ -24,7 +24,7 @@ struct PrefillTileTests {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let eligible = device.supportsFamily(.apple7) &&
             ["Apple M1", "Apple M2", "Apple M3", "Apple M4"].contains { device.name == $0 || device.name.hasPrefix($0 + " ") }
-        let ctx = try #require(ggml_init(.init(mem_size: 192 * ggml_tensor_overhead(), mem_buffer: nil, no_alloc: true)))
+        let ctx = try #require(ggml_init(.init(mem_size: 256 * ggml_tensor_overhead(), mem_buffer: nil, no_alloc: true)))
         defer { ggml_free(ctx) }
         func check(_ type: ggml_type = GGML_TYPE_Q4_K, k: Int64 = 256, rows: Int64 = 1_024,
                    tokens: Int64 = 256, batches: Int64 = 1, precision: ggml_prec? = nil,
@@ -52,11 +52,24 @@ struct PrefillTileTests {
         // 64 tokens. Longer prompts may expand the weights within the same cap.
         let shortGemma = eligible && device.recommendedMaxWorkingSetSize >= 8 << 30
         let shortPacked = shortGemma && device.recommendedMaxWorkingSetSize >= 20 << 30
-        try check(k: 3_840, rows: 15_360, tokens: 32, staged: false)
+        let narrow = shortGemma && device.name == "Apple M1 Max"
+        try check(k: 3_840, rows: 15_360, tokens: 16, staged: false)
+        try check(k: 3_840, rows: 15_360, tokens: 17, staged: narrow)
+        try check(k: 3_840, rows: 15_360, tokens: 32, staged: narrow)
+        try check(GGML_TYPE_Q6_K, k: 3_840, rows: 15_360, tokens: 24, staged: false)
+        try check(k: 3_840, rows: 4_096, tokens: 24, staged: false)
+        try check(k: 15_360, rows: 3_840, tokens: 16, staged: false)
+        try check(k: 15_360, rows: 3_840, tokens: 17, staged: narrow)
+        try check(GGML_TYPE_Q6_K, k: 15_360, rows: 3_840, tokens: 32, staged: narrow)
+        try check(k: 3_840, rows: 2_048, tokens: 16, staged: false)
+        try check(k: 3_840, rows: 2_048, tokens: 17, staged: narrow)
+        try check(GGML_TYPE_Q6_K, k: 3_840, rows: 2_048, tokens: 64, staged: narrow)
+        try check(k: 3_840, rows: 2_048, tokens: 24, precision: GGML_PREC_F32, staged: false)
+        try check(k: 3_840, rows: 2_048, tokens: 24, batches: 2, staged: false)
         try check(k: 3_840, rows: 15_360, tokens: 33, staged: shortGemma)
         try check(k: 3_840, rows: 15_360, tokens: 61, staged: shortGemma)
         try check(k: 3_840, rows: 4_096, tokens: 61, staged: shortGemma)
-        try check(k: 3_840, rows: 2_048, tokens: 61, staged: false)
+        try check(k: 3_840, rows: 2_048, tokens: 61, staged: narrow)
         try check(k: 3_840, rows: 8_192, tokens: 61, staged: false)
         try check(k: 3_840, rows: 2_048, tokens: 65, staged: shortGemma, expanded: true)
         try check(k: 8_192, rows: 3_840, tokens: 255, staged: shortPacked, expanded: true)
@@ -175,6 +188,15 @@ struct PrefillTileTests {
         ])
     }
 
+    @Test func gemmaNarrowPrefillMatchesGenericSlices() throws {
+        try compareProjections(GGML_TYPE_Q4_K, shapes: [
+            (3_840, 15_360, 17), (15_360, 3_840, 31), (3_840, 2_048, 41),
+        ])
+        try compareProjections(GGML_TYPE_Q6_K, shapes: [
+            (15_360, 3_840, 32), (3_840, 2_048, 17), (3_840, 2_048, 64),
+        ])
+    }
+
     @Test func gemmaShortPrefillMatchesGenericSlices() throws {
         try compareProjections(GGML_TYPE_Q4_K, shapes: [
             (3_840, 15_360, 61), (15_360, 3_840, 33), (3_840, 15_360, 65),
@@ -183,6 +205,13 @@ struct PrefillTileTests {
         try compareProjections(GGML_TYPE_Q6_K, shapes: [
             (15_360, 3_840, 61), (15_360, 3_840, 145), (3_840, 2_048, 127),
         ])
+    }
+
+    // The M1 Max local K/V kernel needs seven fragments for 49–56 tokens.
+    // Exercise both its partial and complete final eight-row stores.
+    @Test func gemmaLocalSevenFragmentsMatchGenericSlices() throws {
+        try compareProjections(GGML_TYPE_Q4_K, shapes: [(3_840, 2_048, 49)])
+        try compareProjections(GGML_TYPE_Q6_K, shapes: [(3_840, 2_048, 56)])
     }
 
     /// A Q6_K row at K=3,840 has 3,150 bytes. Moving by one row is a

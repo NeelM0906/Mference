@@ -21,12 +21,15 @@ FILTER = ("PrefillTileTests|SwiftQwenProjectionTests|SparseScratchTests|LlamaCpp
 LIBRARIES = ("default.metallib", "ggml-tensor.metallib")
 CASES = {f"prefill-{q}-{shape}" for q in ("q4_k", "q5_k", "q6_k")
          for shape in ("1024-256", "2051-303")} | {
+    "prefill-q4_k-15360-17", "prefill-q4_k-3840-31", "prefill-q4_k-2048-41",
+    "prefill-q6_k-3840-32", "prefill-q6_k-2048-17", "prefill-q6_k-2048-64",
     "prefill-q4_k-4096-61", "prefill-q4_k-3840-110", "prefill-q6_k-2048-127",
     "prefill-q4_k-15360-61", "prefill-q4_k-3840-33", "prefill-q4_k-15360-65",
     "prefill-q6_k-3840-61", "prefill-q6_k-3840-145",
     "prefill-q4_k-2048-512", "prefill-q6_k-2048-451",
     "prefill-q4_k-2048-327", "prefill-q4_k-2048-276",
     "prefill-q6_k-2048-513", "prefill-q6_k-2048-315",
+    "prefill-q4_k-2048-49", "prefill-q6_k-2048-56",
     "prefill-q4_k-2048-259", "prefill-q6_k-2048-259",
     "prefill-q8_0-2048-769", "prefill-q8_0-4096-879", "prefill-q8_0-4096-513",
     "decode-q4_k-2048-1", "decode-q6_k-2048-1", "decode-q5_k-248320-1",
@@ -46,7 +49,8 @@ CASES = {f"prefill-{q}-{shape}" for q in ("q4_k", "q5_k", "q6_k")
     "routed-mini-q6-up-129", "routed-mini-q6-down-129",
     "routed-mini-up-512", "routed-mini-down-512",
     *(f"routed-swift-{name}-{n}" for name in ("iq2-s-up", "iq3-xxs-up", "iq3-s-down", "iq3-xxs-down")
-      for n in (257, 512)),
+      for n in (32, 127, 257, 512)),
+    *(f"routed-swift-iq2-s-up-{n}" for n in (1, 2, 31, 128, 384, 385, 513)),
     "routed-mini-reduce-1", "routed-mini-reduce-59", "routed-mini-reduce-129",
     "attention-f16", "attention-q8_0", "attention-q4_0",
     *(f"routed-{q}-{n}" for q in ("iq2_s", "iq3_s", "iq3_xxs") for n in (1, 257)),

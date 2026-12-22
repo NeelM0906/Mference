@@ -2949,6 +2949,7 @@ static void ggml_metal_op_mul_mat_scale(ggml_metal_op_t ctx, const ggml_tensor *
 struct ggml_metal_projection_plan {
     size_t weight_bytes;
     int direct_columns;
+    int direct_rows = 16;
 };
 
 static ggml_metal_projection_plan ggml_metal_op_mul_mat_plan(const ggml_tensor * op, const ggml_metal_device_props * props) {
@@ -2964,7 +2965,18 @@ static ggml_metal_projection_plan ggml_metal_op_mul_mat_plan(const ggml_tensor *
     const bool gemma_shape = (w->type == GGML_TYPE_Q4_K || w->type == GGML_TYPE_Q6_K) &&
         ((k == 3840 && (m == 15360 || m == 8192 || m == 4096 || m == 2048)) ||
          (m == 3840 && (k == 15360 || k == 8192 || k == 4096)));
-    // Keep the generic short path on 2,048 and 8,192 outputs, where
+    // On M1 Max the local K/V and narrow down projections benefit from
+    // twice as many independent row groups. Keep split-K batches intact.
+    if (gemma_shape && props->device_id == GGML_METAL_DEVICE_M1_MAX && props->gpu_family == 7 &&
+        t >= 17 && t <= 64) {
+        if (m == 2048 || (k == 15360 && t <= 32)) {
+            return {0, 64, 8};
+        }
+        if (m == 15360 && t <= 32 && w->type == GGML_TYPE_Q4_K) {
+            return {0, 32};
+        }
+    }
+    // Otherwise keep the generic short path on 2,048 and 8,192 outputs, where
     // the two-strip direct kernel can lose occupancy at 61 tokens.
     const bool short_gemma = gemma_shape && t >= 33 && t < 256 && props->gpu_family >= 7 &&
         (t > 64 || (m != 2048 && m != 8192)) &&
@@ -3003,7 +3015,7 @@ size_t ggml_metal_op_mul_mat_extra_src1_f16(const ggml_tensor * op, const ggml_m
         x->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 || op->view_src ||
         !ggml_is_matrix(w) || !ggml_is_matrix(x) || !ggml_is_contiguous(x) || x->view_offs % 16 != 0 ||
         !ggml_is_contiguous(op) || !ggml_metal_op_mul_mat_use_mm(op, props->has_simdgroup_mm) ||
-        w->ne[1] < 1024 || x->ne[1] < 33 || x->ne[0] % 32 != 0 || x->ne[0] > (16 << 20) / x->ne[1]) {
+        w->ne[1] < 1024 || x->ne[1] < 17 || x->ne[0] % 32 != 0 || x->ne[0] > (16 << 20) / x->ne[1]) {
         return 0;
     }
     const auto prec = ggml_prec_get_src(op, 1);
@@ -3208,6 +3220,8 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
                 op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_pack_q4_K" : "kernel_mul_mm_pack_q6_K");
             const auto pack_x = get("kernel_mul_mm_pack_f32_rows");
             const auto mm = get(!direct ? "kernel_mul_mm_packed_f16_rows" :
+                plan.direct_rows == 8 ? (op->src[0]->type == GGML_TYPE_Q4_K ?
+                    "kernel_mul_mm_short_8_q4_K" : "kernel_mul_mm_short_8_q6_K") :
                 plan.direct_columns == 64 ? "kernel_mul_mm_short_q4_K" :
                 op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_short_down_q4_K" : "kernel_mul_mm_short_down_q6_K");
             const int nsg = ne11 < 256 ? 1 : 4;
@@ -3248,7 +3262,7 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
                 ggml_metal_encoder_set_buffer(enc, matrix, 1);
                 ggml_metal_encoder_set_buffer(enc, packed_x, 2);
                 ggml_metal_encoder_set_buffer(enc, output, 3);
-                const int rows = direct ? 16 : nsg == 1 ? 32 : 64;
+                const int rows = direct ? plan.direct_rows : nsg == 1 ? 32 : 64;
                 const int cols = direct ? plan.direct_columns : rows;
                 ggml_metal_encoder_dispatch_threadgroups(enc, (ne11 + cols - 1)/cols, ne01/rows, 1, 32, nsg, 1);
                 return 1;
@@ -3372,7 +3386,7 @@ size_t ggml_metal_op_mul_mat_id_extra_ids(const ggml_tensor * op) {
 
 // MiniCPM5 routes 16 of 160 experts, Swift-Qwen4 routes 8 of 256.
 // Only the exact projected dimensions and strides admit direct scatter.
-// The Swift projection is used for prefill only.
+// The IQ2_S up projection also shares this check for single-token decode.
 static bool ggml_metal_has_routed_layout(const ggml_tensor * op, const ggml_metal_device_props * props,
                                          size_t w_offs, size_t x_offs, size_t ids_offs, size_t out_offs, int max_tokens, bool swift) {
     const auto * w   = op->src[0];
@@ -3411,7 +3425,10 @@ size_t ggml_metal_op_mul_mat_id_extra_src1_f16(const ggml_tensor * op, const ggm
         return 0;
     }
     const bool swift = w->ne[2] == 256;
-    if ((!swift && w->type != GGML_TYPE_Q4_K) || ids->ne[1] < (swift ? 128 : 512) ||
+    // On M1 Max, permit Swift's existing staged route from the first MM
+    // width. At 127 tokens a down projection adds at most 1,040,399 bytes.
+    const int min_tokens = swift ? (props->device_id == GGML_METAL_DEVICE_M1_MAX ? 32 : 128) : 512;
+    if ((!swift && w->type != GGML_TYPE_Q4_K) || ids->ne[1] < min_tokens ||
         !props->has_simdgroup_mm || props->max_theadgroup_memory_size < 8192 || op->view_src ||
         !ggml_metal_has_routed_layout(op, props, 0, 0, 0, 0, swift ? 512 : 2048, swift) ||
         w->ne[3] != 1 || x->ne[3] != 1 || x->ne[0] != w->ne[0] || ids->ne[2] != 1 || ids->ne[3] != 1 ||
@@ -3532,7 +3549,15 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
             } else {
                 projection = ne00 == 512 ? "kernel_mul_mm_id_iq3_s_swift_down" : "kernel_mul_mm_id_iq2_s_swift_up";
             }
-            const auto mm = get(projection);
+            // At most 12 slots per expert on average. Retain the default path
+            // for full 512-token batches and other devices.
+            const bool k64 = ne21 <= 384 && op->src[0]->type == GGML_TYPE_IQ2_S &&
+                             props_dev->device_id >= GGML_METAL_DEVICE_M1 &&
+                             props_dev->device_id <= GGML_METAL_DEVICE_M1_ULTRA;
+            auto mm = get(k64 ? "kernel_mul_mm_id_iq2_s_swift_up_k64_paired" : projection);
+            if (k64 && (!mm.pipeline || ggml_metal_pipeline_max_theads_per_threadgroup(mm) < 128)) {
+                mm = get(projection);
+            }
             if (cast.pipeline && route.pipeline && mm.pipeline &&
                 ggml_metal_pipeline_max_theads_per_threadgroup(cast) >= 256 &&
                 ggml_metal_pipeline_max_theads_per_threadgroup(route) >= ne02 &&
@@ -3661,9 +3686,15 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
         }
     } else {
         const bool minicpm = mini_layout && ne21 < 32;
-        auto pipeline = ggml_metal_library_get_pipeline_mul_mv_id(lib, op, minicpm);
-        if (minicpm && (!pipeline.pipeline || ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) < pipeline.nsg*32)) {
-            pipeline = ggml_metal_library_get_pipeline_mul_mv_id(lib, op, false);
+        const bool swift_iq2 = ne21 == 1 && ne22 == 1 && ne23 == 1 &&
+            ne10 == 2048 && ne0 == 512 && ne1 == 8 && ne2 == 1 && ne3 == 1 &&
+            op->src[0]->type == GGML_TYPE_IQ2_S && props_dev->device_id <= GGML_METAL_DEVICE_M1_ULTRA &&
+            props_dev->max_theadgroup_memory_size >= 8192 &&
+            ggml_metal_has_routed_layout(op, props_dev, bid_src0.offs, bid_src1.offs, bid_src2.offs, bid_dst.offs, 1, true);
+        auto pipeline = ggml_metal_library_get_pipeline_mul_mv_id(lib, op, minicpm, swift_iq2);
+        if ((minicpm || swift_iq2) &&
+            (!pipeline.pipeline || ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) < pipeline.nsg*32)) {
+            pipeline = ggml_metal_library_get_pipeline_mul_mv_id(lib, op, false, false);
         }
 
         const int nr0 = pipeline.nr0;

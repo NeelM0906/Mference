@@ -45,6 +45,7 @@ func verify(_ root: URL) throws {
         "kernel_mul_mv_q5_K_f32_swift_down",
         "kernel_mul_mm_cast_f32_f16", "kernel_mul_mm_pack_q4_K", "kernel_mul_mm_pack_q6_K", "kernel_mul_mm_pack_q8_0",
         "kernel_mul_mm_short_q4_K", "kernel_mul_mm_short_down_q4_K", "kernel_mul_mm_short_down_q6_K",
+        "kernel_mul_mm_short_8_q4_K", "kernel_mul_mm_short_8_q6_K",
         "kernel_mul_mm_pack_f32_rows", "kernel_mul_mm_packed_f16_rows", "kernel_rms_residual",
         "kernel_mul_mv_q4_K_f32_gemma", "kernel_mul_mv_q6_K_f32_gemma",
         "kernel_mul_mv_q6_K_f32_swift_hc4",
@@ -62,6 +63,7 @@ func verify(_ root: URL) throws {
         "kernel_flash_attn_ext_vec_q8_0_minicpm_h2",
         "kernel_flash_attn_ext_vec_f16_minicpm_h2", "kernel_flash_attn_ext_vec_f16_reduce_d512",
         "kernel_flash_attn_ext_vec_f16_reduce_d256", "kernel_flash_attn_ext_vec_f16_reduce_d128",
+        "kernel_mul_mv_id_iq2_s_f32_swift",
         "kernel_mul_mv_id_q4_K_f32_minicpm_down", "kernel_mul_mv_id_q4_K_f32_minicpm_up",
         "kernel_mul_mv_id_q5_K_f32_minicpm_down",
         "kernel_mul_mv_id_q6_K_f32_minicpm_down", "kernel_mul_mv_id_q6_K_f32_minicpm_up",
@@ -69,6 +71,7 @@ func verify(_ root: URL) throws {
         "kernel_moe_reduce_f32_ordered", "kernel_mul_mm_id_histogram", "kernel_mul_mm_id_q4_K_f32_minicpm",
         "kernel_mul_mm_id_histogram_minicpm", "kernel_mul_mm_id_q4_K_minicpm_up", "kernel_mul_mm_id_q4_K_minicpm_down",
         "kernel_mul_mm_id_iq2_s_swift_up", "kernel_mul_mm_id_iq3_s_swift_down",
+        "kernel_mul_mm_id_iq2_s_swift_up_k64_paired",
         "kernel_mul_mm_id_iq3_xxs_swift_up", "kernel_mul_mm_id_iq3_xxs_swift_down"
     ]
     guard required.isSubset(of: baseNames) else {
