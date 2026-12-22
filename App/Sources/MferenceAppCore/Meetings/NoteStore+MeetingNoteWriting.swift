@@ -313,7 +313,9 @@ enum MeetingBlocks {
                 continue
             }
             guard inActionItems, case .check(let runs, let done, _) = block else { continue }
-            let text = runs.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            // Backspace can join the generated end marker to this row.
+            let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: generatedMark))
+            let text = runs.map(\.text).joined().trimmingCharacters(in: trim)
             guard let item = parseRow(text) else { continue }
             rows.append(MeetingActionItemRow(item: item, isDone: done))
         }
@@ -344,7 +346,29 @@ enum MeetingBlocks {
     /// The sections' text with `oldName` (a whole name, not part of a word)
     /// changed to `newName`.
     static func renaming(_ sections: MeetingSections, from oldName: String, to newName: String) -> MeetingSections {
-        func swap(_ text: String) -> String { replacingName(oldName, with: newName, in: text) }
+        renaming(sections, by: [oldName: newName])
+    }
+
+    /// Match the original strings once so a replacement that is itself
+    /// another speaker's old name cannot be renamed a second time.
+    static func renaming(_ sections: MeetingSections, by names: [String: String]) -> MeetingSections {
+        guard names.contains(where: { $0.key != $0.value }) else { return sections }
+        let alternatives = names.keys.filter { !$0.isEmpty }.sorted { $0.count > $1.count }
+            .map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
+        guard !alternatives.isEmpty, let pattern = try? NSRegularExpression(
+            pattern: "(?<![\\p{L}\\p{N}])(?:" + alternatives + ")(?![\\p{L}\\p{N}])")
+        else { return sections }
+        func swap(_ text: String) -> String {
+            let matches = pattern.matches(in: text, range: NSRange(text.startIndex..., in: text))
+            guard !matches.isEmpty else { return text }
+            let result = NSMutableString(string: text)
+            for match in matches.reversed() {
+                if let name = names[(text as NSString).substring(with: match.range)] {
+                    result.replaceCharacters(in: match.range, with: name)
+                }
+            }
+            return result as String
+        }
         var result = sections
         result.overview = sections.overview.map(swap)
         result.summary = sections.summary.map(swap)

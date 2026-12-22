@@ -485,10 +485,15 @@ public final class MeetingSession {
         guard let record = fetchNote(noteID)?.recording else { return }
         let summaryUnchanged = MeetingSummaryDigest.isUnchanged(record, noteID: noteID, writer: writer)
         var stored = record.speakers
+        let byName = Dictionary(grouping: stored, by: \.name)
         var changed: [(old: String, new: String)] = []
         for (id, name) in model.renames {
             if let index = stored.firstIndex(where: { $0.id == id }) {
-                if stored[index].name != name { changed.append((stored[index].name, name)) }
+                // The transcript has stable IDs. A saved recap has only
+                // display names, so never reassign every shared label.
+                if stored[index].name != name, byName[stored[index].name]?.count == 1 {
+                    changed.append((stored[index].name, name))
+                }
                 stored[index].name = name
             } else if let speaker = model.speakers.first(where: { $0.id == id }) {
                 stored.append(speaker)

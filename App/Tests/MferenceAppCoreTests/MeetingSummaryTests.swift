@@ -382,6 +382,93 @@ import Testing
         #expect(sink.added.last?.title == "Proofread the posters (due Tuesday)")
     }
 
+    @Test(arguments: ["removeSegment", "reorderSegments", "owner", "decision", "rename", "ambiguousRename"])
+    func aPendingRecapKeepsTheRightSourcesAndAssignees(_ edit: String) async throws {
+        let container = try AppModelContainer.inMemory()
+        let notes = NoteStore(container: container, attachments: .temporary(), speech: FakeSpeechService())
+        let note = try notes.createNote(kind: .meeting, title: "Stage review")
+        let id = note.id
+        let recording = NoteRecording(startedAt: Self.start)
+        recording.endedAt = Self.start.addingTimeInterval(60)
+        recording.transcriptionState = .done
+        let first = edit == "ambiguousRename" ? "Vic" : "Uma"
+        recording.speakers = [SpeakerInfo(id: "a", name: first, colorIndex: 1),
+                              SpeakerInfo(id: "b", name: "Vic", colorIndex: 2)]
+        recording.segments = RecordingKindTests.transcript(["I will pack lights.", "I will label cables."],
+                                                           speakers: ["a", "b"], duration: 60, track: .call)
+        notes.context.insert(recording)
+        note.recording = recording
+        let previousOwner = edit == "ambiguousRename" ? "Vic" : "Eve"
+        let old = MeetingSections(overview: "Lighting plan.", decisions: ["Stage left"],
+                                  actionItems: [MeetingActionItem(text: "Check voltage", owner: previousOwner)])
+        try notes.replaceMeetingSections(old, in: id)
+        try notes.appendParagraph("My seating plan", to: id)
+        recording.summaryDigestRawValue = MeetingSummaryDigest.current(in: id, writer: notes)
+        recording.summaryState = .written
+        recording.todosAddedAt = Self.start
+        try notes.context.save()
+        let digest = recording.summaryDigestRawValue
+        let originalBody = note.bodyJSON
+        let generated = """
+        {"whatHappened":"\(first) and Vic agreed.","decisions":["\(first) packs. Vic labels."],"actionItems":[
+          {"owner":"\(first)","text":"Pack lights"},{"owner":"Vic","text":"Label cables"}]}
+        """
+        let gate = ScanTestLatch()
+        let engine = ScriptedComposeEngine(answers: [generated], gate: gate)
+        let sink = TodoSink()
+        let summaries = MeetingSummaries(engine: engine,
+            summarizer: MeetingSummarizer(engine: engine, prompt: try MeetingSummaryPrompt.load()),
+            assistant: nil, writer: notes, todos: sink)
+        summaries.requestRedo(id)
+        summaries.confirmRedo()
+        defer { Task { await gate.open() } }
+        try await ChatPipelineTests.waitUntil { !engine.prompts.isEmpty }
+        switch edit {
+        case "removeSegment": recording.segments.removeFirst()
+        case "reorderSegments": recording.segments.reverse()
+        case "owner", "decision":
+            var document = notes.document(of: note)
+            let index = try #require(document.blocks.firstIndex { $0.text.contains(edit == "owner" ? "Eve" : "Stage left") })
+            document.blocks[index] = edit == "owner"
+                ? .check(runs: [TextRun("Check voltage · Jo")], done: false, indent: 0)
+                : .bullet(runs: [TextRun("Stage right")], indent: 0)
+            try notes.save(document, to: note)
+        default:
+            let meeting = MeetingSession(speech: FakeSpeechService(), writer: notes)
+            let transcript = try #require(meeting.transcript(for: id))
+            transcript.rename(speakerID: "b", to: "Lee")
+            if edit == "rename" { transcript.rename(speakerID: "a", to: "Vic") }
+            #expect(recording.speakers.map(\.name) == ["Vic", "Lee"])
+            #expect(note.bodyJSON == originalBody)
+        }
+        try notes.context.save()
+        let before = note.bodyJSON
+        await gate.open()
+        await summaries.waitUntilIdle()
+        #expect(engine.prompts.count == 1)
+        #expect(sink.added.isEmpty)
+        #expect(notes.personalNotes(in: id).contains("My seating plan"))
+        if edit == "rename" {
+            #expect(summaries.status(for: id) == .written)
+            #expect(notes.document(of: note).plainText.contains("Vic packs. Lee labels."))
+            #expect(summaries.actionItems(for: id).map(\.item.owner) == ["Vic", "Lee"])
+            #expect(summaries.addActionItemsToTodos(for: id) == 2)
+            #expect(sink.added.map(\.source.label) == ["Stage review · Vic", "Stage review · Lee"])
+            return
+        }
+        guard case .failed = summaries.status(for: id) else {
+            Issue.record("A stale or ambiguous rewrite must be discarded")
+            return
+        }
+        #expect(note.bodyJSON == before)
+        #expect(recording.summaryDigestRawValue == digest)
+        #expect(recording.todosAddedAt == Self.start)
+        #expect(recording.summaryState == .written)
+        summaries.retry(id)
+        #expect(summaries.redoConfirmation == id)
+        summaries.cancelRedo()
+    }
+
     @Test func aSummaryIsWrittenIntoTheNoteAndNamesIt() async throws {
         let h = try harness()
         let id = try meeting(h)
@@ -790,6 +877,80 @@ import Testing
         #expect(h.summaries.todoImportErrors[id] == nil)
         #expect(PlannerStore(url: url).snapshot.todos.map(\.id) == calendar.todos.map(\.id))
         #expect(calendar.todos.count == 2)
+    }
+
+    @Test(arguments: ["action", "owner", "due", "reopen", "reorder", "decision", "remove", "undo", "join"])
+    func theImportReceiptCoversOnlyAssignmentsActuallyAdded(_ edit: String) throws {
+        let container = try AppModelContainer.inMemory()
+        let notes = NoteStore(container: container, attachments: .temporary(), speech: FakeSpeechService())
+        let note = try notes.createNote(id: UUID(), kind: .meeting, title: "Gallery review")
+        let id = note.id
+        let recording = NoteRecording(startedAt: Self.start)
+        notes.context.insert(recording)
+        note.recording = recording
+        let store = PlannerStore(url: nil)
+        let calendar = try planner(store)
+        let engine = ScriptedEngineService(fallback: .init(content: Self.good))
+        let summaries = MeetingSummaries(engine: engine, summarizer: MeetingSummarizer(engine: engine, prompt: nil),
+                                         assistant: nil, writer: notes, todos: calendar)
+        let original = "Hang frames · Ira · due Thursday"
+        let second = "Collect keys · Nell"
+        func row(_ text: String, done: Bool = false) -> NoteDocument.Block {
+            .check(runs: [TextRun(text)], done: done, indent: 0)
+        }
+        func save(_ checks: [NoteDocument.Block], decision: String = "East wing") throws {
+            var document = notes.document(of: note)
+            document.blocks = [.heading(level: .title, runs: [TextRun("Gallery review")]),
+                               .heading(level: .heading, runs: [TextRun("What happened\u{2060}")]),
+                               .paragraph(runs: [TextRun("Venue agreed.")]),
+                               .heading(level: .heading, runs: [TextRun("Decisions")]),
+                               .bullet(runs: [TextRun(decision)], indent: 0),
+                               .heading(level: .heading, runs: [TextRun("Action items")])]
+                + checks + [MeetingBlocks.endMarker, .paragraph(runs: [TextRun("Personal note")])]
+            try notes.save(document, to: note)
+        }
+        try save([row(original), row(second, done: edit == "reopen")])
+        #expect(summaries.addActionItemsToTodos(for: id) == (edit == "reopen" ? 1 : 2))
+        let first = try #require(calendar.todos.first)
+        calendar.setDone(true, for: first.id)
+        let previous = calendar.todos
+        let receipt = recording.todosAddedAt
+        switch edit {
+        case "action": try save([row("Wrap frames · Ira · due Thursday"), row(second)])
+        case "owner": try save([row("Hang frames · Sol · due Thursday"), row(second)])
+        case "due": try save([row("Hang frames · Ira · due Saturday"), row(second)])
+        case "reorder": try save([row(second), row(original)])
+        case "remove": try save([row(second)])
+        case "join":
+            // Backspace on the empty line joins its invisible marker to the row.
+            var document = notes.document(of: note)
+            let end = try #require(document.blocks.firstIndex(of: MeetingBlocks.endMarker))
+            document.blocks.remove(at: end)
+            document.blocks[end - 1] = row(second + MeetingBlocks.generatedMark)
+            try notes.save(document, to: note)
+            #expect(notes.actionItems(in: id).last?.item.owner == "Nell")
+        case "undo":
+            try save([row("Archive schedule"), row(second)])
+            try save([row(original), row(second)])
+        default: try save([row(original), row(second)], decision: "West wing")
+        }
+        let saved = note.bodyJSON
+        let changed = ["action", "owner", "due", "reopen"].contains(edit)
+        #expect(summaries.todosAdded(for: id) == !changed)
+        if changed { #expect(summaries.uncheckedActionItemCount(for: id) == 1) }
+        #expect(calendar.todos == previous)
+        #expect(summaries.addActionItemsToTodos(for: id) == (changed ? 1 : 0))
+        #expect(Array(calendar.todos.prefix(previous.count)) == previous)
+        #expect(calendar.todos.count == previous.count + (changed ? 1 : 0))
+        if !changed { #expect(recording.todosAddedAt == receipt) }
+        if edit == "owner" { #expect(calendar.todos.last?.source.label == "Gallery review · Sol") }
+        if edit == "action" { #expect(calendar.todos.last?.title == "Wrap frames (due Thursday)") }
+        if edit == "due" { #expect(calendar.todos.last?.title == "Hang frames (due Saturday)") }
+        if edit == "reopen" { #expect(calendar.todos.last?.title == "Collect keys") }
+        #expect(note.bodyJSON == saved)
+        #expect(summaries.todosAdded(for: id))
+        #expect(summaries.addActionItemsToTodos(for: id) == 0)
+        #expect(engine.requests.isEmpty)
     }
 
     @Test func meetingImportKeepsOwnersAndCountsOnlyNewAssignmentsAcrossRedo() throws {

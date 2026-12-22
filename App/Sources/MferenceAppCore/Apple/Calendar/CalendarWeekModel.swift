@@ -563,6 +563,16 @@ public final class CalendarWeekModel {
         _ = storeTodo(todo)
     }
 
+    /// Retain the receipt even if the person completed, edited or deleted
+    /// a to-do after import. Legacy references identify only task text.
+    public func importedMeetingReferences(for noteID: UUID) -> Set<String>? {
+        let prefix = "todo-meeting:note-v2:\(noteID.uuidString):"
+        let matches = store.snapshot.handledSources.compactMap { key in
+            key.hasPrefix(prefix) ? String(key.dropFirst("todo-meeting:".count)) : nil
+        }
+        return matches.isEmpty ? nil : Set(matches)
+    }
+
     /// Commit the user's whole selection before publishing it or starting
     /// the normal optional Reminders sync. No partial import on save failure.
     public func addMeetingTodos(_ batch: [(todo: TodoItem, legacyReference: String)]) -> Int? {

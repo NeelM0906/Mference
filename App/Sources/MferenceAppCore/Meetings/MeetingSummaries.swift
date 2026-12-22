@@ -6,9 +6,15 @@ import SwiftData
 /// (`CalendarWeekModel`), which sync with Reminders as Calendar decided.
 @MainActor
 public protocol MeetingTodoSink: AnyObject {
+    /// Nil for sinks and older imports without assignment-level receipts.
+    func importedMeetingReferences(for noteID: UUID) -> Set<String>?
     /// One local save. Nil means no change committed, zero means every
     /// assignment was already handled (including by an earlier app version).
     func addMeetingTodos(_ batch: [(todo: TodoItem, legacyReference: String)]) -> Int?
+}
+
+extension MeetingTodoSink {
+    public func importedMeetingReferences(for noteID: UUID) -> Set<String>? { nil }
 }
 
 extension CalendarWeekModel: MeetingTodoSink {}
@@ -281,6 +287,19 @@ public final class MeetingSummaries {
         record.summaryState = .written
     }
 
+    /// The response contains names, not speaker IDs. Two people with
+    /// the same original label cannot be separated after generation.
+    private static func speakerNames(from original: [SpeakerInfo], to current: [SpeakerInfo]) -> [String: String]? {
+        let latest = Dictionary(current.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        var names: [String: String] = [:]
+        for speaker in original {
+            guard let name = latest[speaker.id] else { return nil }
+            if let known = names[speaker.name], known != name { return nil }
+            names[speaker.name] = name
+        }
+        return names
+    }
+
     private func run(_ job: Job) async {
         let noteID = job.noteID
         guard let first = liveRecord(noteID) else {
@@ -345,7 +364,8 @@ public final class MeetingSummaries {
             return
         }
         guard mayReplace(job, record: record) else { return }
-        guard record.transcriptJSON == transcript else {
+        guard record.transcriptJSON == transcript,
+              let names = Self.speakerNames(from: speakers, to: record.speakers) else {
             let requested = self.kind(for: noteID)
             detections[noteID] = nil
             record.detectedKind = priorDetection
@@ -362,14 +382,7 @@ public final class MeetingSummaries {
             return
         }
         do {
-            var sections = try outcome.get()
-            // Speakers renamed while it was written: the summary used the old names.
-            let names = Dictionary(record.speakers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-            for speaker in speakers {
-                if let name = names[speaker.id], name != speaker.name {
-                    sections = MeetingBlocks.renaming(sections, from: speaker.name, to: name)
-                }
-            }
+            let sections = MeetingBlocks.renaming(try outcome.get(), by: names)
             try writer.replaceMeetingSections(sections, in: noteID)
             record.summaryDigestRawValue = MeetingSummaryDigest.current(in: noteID, writer: writer)
             // New action items: they can be added to To-dos again (also after
@@ -432,34 +445,51 @@ public final class MeetingSummaries {
         writer.actionItems(in: noteID)
     }
 
-    /// "Add n to To-dos": the unchecked action items now in the note.
+    /// The planner uses assignment identity, independent of row order,
+    /// title and any subsequent edits made to the imported to-do.
+    private static func reference(for item: MeetingActionItem, in noteID: UUID) -> String {
+        let owner = item.owner?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fields = [item.text, owner, item.separateDue ?? ""].map { "\($0.utf8.count):\($0)" }.joined()
+        return "note-v2:\(noteID.uuidString):\(fields)"
+    }
+
+    /// A receipt for the previous checklist does not cover an edited
+    /// assignment or an item that was checked at the time of import.
+    private func pendingItems(for noteID: UUID) -> [MeetingActionItem] {
+        var known = Set<String>()
+        if fetchNote(noteID)?.recording?.todosAddedAt != nil {
+            guard let imported = todos?.importedMeetingReferences(for: noteID) else { return [] }
+            known = imported
+        }
+        return writer.actionItems(in: noteID).compactMap { row in
+            guard !row.isDone, known.insert(Self.reference(for: row.item, in: noteID)).inserted else { return nil }
+            return row.item
+        }
+    }
+
+    /// The count offered by "Add n to To-dos".
     public func uncheckedActionItemCount(for noteID: UUID) -> Int {
-        writer.actionItems(in: noteID).filter { !$0.isDone }.count
+        pendingItems(for: noteID).count
     }
 
     /// The button reads "Added to To-dos".
     public func todosAdded(for noteID: UUID) -> Bool {
-        fetchNote(noteID)?.recording?.todosAddedAt != nil
+        fetchNote(noteID)?.recording?.todosAddedAt != nil && pendingItems(for: noteID).isEmpty
     }
 
-    /// One to-do per unchecked action item, once per summary. Returns how many were added.
+    /// Add new assignments only after a click. Never rewrite an imported to-do.
     @discardableResult
     public func addActionItemsToTodos(for noteID: UUID) -> Int {
         guard let todos, let note = fetchNote(noteID), note.deletedAt == nil,
-              let record = note.recording, record.todosAddedAt == nil
-        else { return 0 }
-        let rows = writer.actionItems(in: noteID).filter { !$0.isDone }
-        guard !rows.isEmpty else { return 0 }
+              let record = note.recording else { return 0 }
+        let items = pendingItems(for: noteID)
+        guard !items.isEmpty else { return 0 }
         let label = note.title.isEmpty ? "Meeting" : note.title
         let created = now()
-        let batch = rows.map { row in
-            let item = row.item
+        let batch = items.map { item in
             let owner = item.owner?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            // Length prefixes keep punctuation in names and tasks unambiguous.
-            // A renamed note or reordered summary still identifies the same work.
-            let fields = [item.text, owner, item.separateDue ?? ""].map { "\($0.utf8.count):\($0)" }.joined()
             let source = ItemSource(kind: .meeting, label: owner.isEmpty ? label : "\(label) · \(owner)",
-                                    reference: "note-v2:\(noteID.uuidString):\(fields)")
+                                    reference: Self.reference(for: item, in: noteID))
             return (todo: TodoItem(title: Self.todoTitle(item), source: source, createdAt: created),
                     legacyReference: "note:\(noteID.uuidString):\(item.text)")
         }
