@@ -81,6 +81,16 @@ public final class ConversationStore {
 
     func isRetrying(_ id: UUID) -> Bool { retries[id] != nil }
 
+    /// Regenerating can replace several tool turns as well as the final
+    /// answer. Keep that whole suffix if no new answer was written.
+    func retryHasAnswer(in conversation: Conversation) -> Bool {
+        guard let retry = retries[conversation.id] else { return false }
+        return conversation.messages.contains {
+            $0.index >= retry.first && $0.role == .assistant && $0.toolCalls.isEmpty
+                && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
     /// Only "Answer from what it read" can move an empty stopped row to
     /// "Answer now". Never discard a saved answer or a longer retry suffix.
     func resumedSearch(in conversation: Conversation) -> StoredMessage? {

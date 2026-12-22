@@ -769,6 +769,14 @@ public final class ChatRunner {
                 } else {
                     content = prose
                 }
+                // Both generation attempts can finish successfully without
+                // text. Keep an existing answer until there is a replacement.
+                if store.isRetrying(conversation.id), content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   store.retryHasAnswer(in: conversation) {
+                    failed = true
+                    host?.answerFailed(ChatError.emptyReplacement, conversationID: conversation.id)
+                    return
+                }
                 let sources = noAnswer ? citations : Self.shown(citations, in: content, earlier: earlierSources)
                 let finalSteps = withElapsed(steps, since: startedAt)
                 let saved = try store.appendReply(to: conversation, role: .assistant, content: content,
@@ -1575,10 +1583,12 @@ enum ChatRunnerEnd: Error {
 
 enum ChatError: Error {
     case endedEarly
+    case emptyReplacement
 
     var userMessage: String {
         switch self {
         case .endedEarly: "The answer ended before it was finished. Try again."
+        case .emptyReplacement: "The model returned no text. Your previous answer is still here."
         }
     }
 }

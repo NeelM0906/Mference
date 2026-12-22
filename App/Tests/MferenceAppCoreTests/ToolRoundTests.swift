@@ -217,7 +217,10 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(try ChatViewModelTests.storedMessages(container).filter { $0.role == .tool }.count == 1)
     }
 
-    @Test func answerNowAfterReopeningAStoppedSearchDoesNotRunAnotherSearch() async throws {
+    @Test(arguments: [false, true], [false, true])
+    func answerNowAfterReopeningAStoppedSearchDoesNotRunAnotherSearch(
+        toggleWeb: Bool, exhausted: Bool
+    ) async throws {
         let service = ScriptedEngineService(replies: [
             .init(content: "", toolCalls: [Self.search("first")]),
             .init(content: "Late.", delay: .seconds(30)),
@@ -229,8 +232,14 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         await chat.waitUntilIdle()
         let id = try #require(chat.selectedID)
         try #require(chat.canAnswerFromGathered)
-        chat.setWebEnabled(false)
-        for _ in 0..<3 { service.enqueue(.init(content: "", toolCalls: [Self.search("unavailable")])) }
+        if toggleWeb { chat.setWebEnabled(false) }
+        if exhausted {
+            let missing = ToolCall(id: "x", name: "lookup", arguments: .object([:]), argumentsJSON: "{}")
+            let call = toggleWeb ? Self.search("unavailable") : missing
+            for _ in 0..<3 { service.enqueue(.init(content: "", toolCalls: [call])) }
+        } else {
+            for _ in 0..<2 { service.enqueue(.init(content: "", reasoning: "Still thinking.")) }
+        }
         chat.answerFromGathered()
         await chat.waitUntilIdle()
         try #require(chat.canAnswerNow)
@@ -239,16 +248,39 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         let reopened = ChatViewModel(service: service, store: ConversationStore(container: container),
                                      tools: GrowingToolbox())
         reopened.select(id)
-        reopened.setWebEnabled(true)
-        try #require(reopened.canAnswerNow)
+        if toggleWeb { reopened.setWebEnabled(true) }
+        try #require(reopened.webEnabled && reopened.canAnswerNow)
         service.enqueue(.init(content: "", toolCalls: [Self.search("unexpected")]))
         service.enqueue(.init(content: "The first result [1]."))
         reopened.answerNow()
         await reopened.waitUntilIdle()
         let results = try ChatViewModelTests.storedMessages(container).filter { $0.role == .tool }
-        #expect(results.filter { !$0.content.hasPrefix("Not run") }.map(\.toolCallID) == ["call-first"])
+        try #require(results.count == 2)
+        #expect(results.first?.toolCallID == "call-first")
+        #expect(results.last?.content == ChatViewModel.notRunNote)
         #expect(reopened.messages.last?.content == "The first result [1].")
         #expect(reopened.messages.last?.citations.map(\.title) == ["first"])
+    }
+
+    @Test(arguments: ["", " \n"])
+    func twoEmptyGenerationsDoNotEraseASavedAnswer(_ text: String) async throws {
+        let empty = ScriptedEngineService.Reply(content: text, reasoning: "Thinking briefly.")
+        let service = ScriptedEngineService(replies: [.init(content: "Keep this."), empty, empty])
+        let (chat, container) = try ChatViewModelTests.viewModel(service)
+        chat.draft = "Which option?"
+        chat.send()
+        await chat.waitUntilIdle()
+        let original = try #require(chat.messages.last)
+        try #require(original.content == "Keep this.")
+        chat.regenerate()
+        await chat.waitUntilIdle()
+        #expect(service.requests.count == 3)
+        let rows = try ChatViewModelTests.storedMessages(container)
+        #expect(rows.last?.id == original.id)
+        #expect(rows.last?.content == original.content)
+        #expect(chat.messages.last?.id == original.id)
+        #expect(chat.canRetryAfterError)
+        #expect(!chat.canAnswerNow)
     }
 
     @Test func exhaustedCallsDuringRegenerationDoNotEraseAnExistingAnswer() async throws {
