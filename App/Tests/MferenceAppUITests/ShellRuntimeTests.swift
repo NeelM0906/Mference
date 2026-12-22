@@ -1,5 +1,6 @@
 import Foundation
-import MferenceAppCore
+@testable import MferenceAppCore
+import SwiftData
 import MferenceEngine
 @testable import MferenceAppUI
 @testable import MferenceMac
@@ -108,11 +109,29 @@ import Testing
             ModelOption(model: .gemma4_12b, availability: .ready),
             ModelOption(model: .swiftQwen4, availability: .notInstalled(reason: "Missing table.")),
         ])
-        let container = try AppModelContainer.inMemory()
-        let store = ConversationStore(container: container)
-        let old = try store.createConversation(model: .swiftQwen4, webEnabled: true)
-        try store.append(to: old, role: .user, content: "What colour is the folder?")
-        try store.append(to: old, role: .assistant, content: "Blue.", model: .swiftQwen4)
+        // Both releases use V5. Reopen the same store with the app's launch migration.
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "Mference.store")
+        let oldID: UUID
+        do {
+            let store = ConversationStore(container: try AppModelContainer.make(at: file))
+            let old = try store.createConversation(model: .swiftQwen4, webEnabled: true)
+            oldID = old.id
+            try store.append(to: old, role: .user, content: "What colour is the folder?")
+            try store.append(to: old, role: .assistant, content: "Blue.", model: .swiftQwen4)
+            var record = ChatRecord()
+            record.prepare(base: "Base", tools: nil, memory: "Former fact", context: [], date: "Today", anchor: 0)
+            record.summarize("Obsolete summary", through: 1)
+            try store.update(old) { $0.recordJSON = record.saved }
+        }
+        let container = try AppServices.openStore(at: file)
+        let reopened = ConversationStore(context: ModelContext(container))
+        let old = try #require(try reopened.conversation(id: oldID))
+        #expect(old.model == .swiftQwen4 && old.webEnabled)
+        let data = try #require(old.recordJSON)
+        let record = try JSONDecoder().decode(ChatRecord.self, from: data)
+        #expect(record.summary == nil && record.rewrites.contains(ChatRecord.memoryChanged))
         let services = AppServices(engine: engine, settings: settings, permissions: FakePermissionBroker(),
                                    modelContainer: container, updater: driver)
         let web = WebAnswers(settings: settings, runtime: nil, legacyStore: InMemorySettingsStore())
@@ -145,6 +164,10 @@ import Testing
         #expect(AppSettings(store: saved).lastChatModel == .gemma4_12b)
         #expect(driver.checkCount == 0)
         await runtime.shutdown()
+        let savedChat = ConversationStore(context: ModelContext(container))
+        let continued = try #require(try savedChat.conversation(id: oldID))
+        #expect(continued.model == .gemma4_12b)
+        #expect(continued.orderedMessages.filter { $0.role == .assistant }.compactMap(\.model) == [.swiftQwen4, .gemma4_12b])
     }
 
     /// The app target builds its engine only through `AppServices.live()`.
