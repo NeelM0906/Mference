@@ -166,6 +166,36 @@ import Testing
         ])
     }
 
+    @Test func aMentionedRecipientDoesNotInheritTheSendersDeadline() async throws {
+        let answer = """
+        {"whatHappened":"Two handovers.","decisions":[],"actionItems":[
+          {"owner":"Avery","text":"Send the report","due":"Friday"},
+          {"owner":"Quinn","text":"Send the report","due":"Friday"},
+          {"owner":"Quinn","text":"Archive the forms","due":"Tuesday"}
+        ]}
+        """
+        let h = try harness(replies: [.init(content: answer)])
+        let id = try meeting(h, lines: 0)
+        let record = try #require(h.note(id)?.recording)
+        record.speakers = [.init(id: "a", name: "Avery", colorIndex: 0), .init(id: "q", name: "Quinn", colorIndex: 1)]
+        record.segments = RecordingKindTests.transcript([
+            "I will send the report to Quinn by Friday.",
+            "I will send the report to Rowan by Monday.",
+            "Quinn, please archive the forms by Tuesday.",
+        ], speakers: ["a", "q", "a"], duration: 30)
+        try h.context.save()
+        h.summaries.summarize(id)
+        await h.summaries.waitUntilIdle()
+        let rows = h.summaries.actionItems(for: id)
+        #expect(rows.map(\.item.owner) == ["Avery", "Quinn", "Quinn"])
+        #expect(rows.map(\.item.due) == ["Friday", nil, "Tuesday"])
+        #expect(h.todos.added.isEmpty)
+        #expect(h.summaries.addActionItemsToTodos(for: id) == 3)
+        #expect(h.todos.added.map(\.title) == ["Send the report (due Friday)", "Send the report",
+                                               "Archive the forms (due Tuesday)"])
+        #expect(h.todos.added.allSatisfy { $0.due == nil })
+    }
+
     @Test func mergedDeadlinesMustBelongToTheTaskEvenForOneSpeaker() async throws {
         let answer = """
         {"whatHappened":"The team agreed on tasks.","decisions":[],"actionItems":[

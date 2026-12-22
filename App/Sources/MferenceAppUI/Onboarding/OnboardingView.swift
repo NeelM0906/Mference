@@ -222,10 +222,25 @@ struct FirstRunStatus {
         case .downloadFailed:
             return repair
         case .notInstalled:
+            // A source build may only have the public weights. Match the
+            // new-chat order and wait for Start chatting to save the choice.
+            for model in AppModel.engineModels where model != gemma {
+                if let installed = offered.first(where: { $0.id == model.modelID && isReady($0) }) {
+                    return ready(installed)
+                }
+            }
             if let needed = entry.displayedFileBytes, !machine.hasRoom(for: needed) {
                 return Self(title: "Make space for Gemma",
                             detail: "Free up space for \(ModelFormat.bytes(needed)) of model files plus installation space. Then quit Mference and open “Install Mference” again.",
                             symbol: "internaldrive", canReviewModels: true)
+            }
+            if let option = offered.first(where: {
+                !$0.isIncluded && $0.state == .notInstalled && $0.unusableReason == nil
+                    && machine.hasRoom(for: $0.displayedFileBytes)
+            }) {
+                return Self(title: "Choose a model",
+                            detail: "To install Gemma, quit Mference and run “Install Mference” from the disk image. Without the disk image, select “Open Models” to review \(option.title) and its download size.",
+                            symbol: "externaldrive", canReviewModels: true)
             }
             return missing
         }

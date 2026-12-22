@@ -575,6 +575,18 @@ public final class ChatRunner {
                         } else if readingFiles, call.name == CalendarChangePlugin.findEvents.name,
                                   tools.known[call.name]?.plugin is CalendarChangePlugin {
                             outcome = ToolOutcome(content: CalendarChangePlugin.waitingForFiles)
+                        } else if round == 0, summary.toolCalls.count == 1,
+                                  call.name == CalendarChangePlugin.findEvents.name,
+                                  let known = tools.known[call.name], known.plugin is CalendarChangePlugin,
+                                  known.session != nil, tools.decision(for: known.spec, grantedForChat: false).isOffered,
+                                  let user = conversation.orderedMessages.last(where: { $0.role == .user }),
+                                  ChatWriteIntent.uncertainTime(call, in: user.content) {
+                            // No Calendar access or approval prompt for a guessed
+                            // window. The skipped call and the person see the same result.
+                            let question = "What local start and end times should I check? Please use AM/PM or a "
+                                + "24-hour clock. I haven’t checked Calendar yet."
+                            outcome = ToolOutcome(content: question)
+                            directReply = question
                         } else if let key, let prior = writes[key] {
                             outcome = ToolOutcome(content: "Not repeated. The earlier call returned:\n" + prior)
                         } else if declinedWrites.contains(call.name) {
@@ -1311,7 +1323,7 @@ public final class ChatRunner {
             let plugin = tools.known[call.name]?.plugin
             if ChatWriteIntent.isBuiltIn(plugin) {
                 let request = messages.last(where: { $0.role == .user })?.content ?? ""
-                pipeline.writeIntent = ChatWriteIntent.evaluate(request, tool: call.name, copyingReply: copyingReply)
+                pipeline.writeIntent = ChatWriteIntent.evaluate(request, call: call, copyingReply: copyingReply)
                 pipeline.continuityReview = ChatWriteIntent.review(call, in: messages)
                 pipeline.fileSources = ChatWriteIntent.sources(in: messages)
                 if let fileHold {
@@ -1328,7 +1340,8 @@ public final class ChatRunner {
                 // details guessed before a lookup returned. File holds and
                 // permission refusals still take precedence over approval.
                 if pipeline.writeIntent == .ordinary,
-                   additionalWrite || (hasLookup && !ChatWriteIntent.supplied(call, in: request)) {
+                   additionalWrite || (hasLookup && !ChatWriteIntent.supplied(call, in: request))
+                    || (plugin is CalendarChangePlugin && ChatWriteIntent.uncertainTime(call, in: request)) {
                     pipeline.writeIntent = .confirm
                 }
                 if pipeline.writeIntent != .refuse,

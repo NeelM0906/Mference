@@ -267,7 +267,7 @@ public struct CalendarChangePlugin: ToolPlugin {
         return AppleChangeTools.string(call, "due")
     }
 
-    private static func window(_ call: ToolCall) -> Range<Date>? {
+    static func window(_ call: ToolCall) -> Range<Date>? {
         guard let first = AppleChangeTools.string(call, "window_start"), let start = AppleChangeTools.dateTime(first),
               let last = AppleChangeTools.string(call, "window_end"), let end = AppleChangeTools.dateTime(last),
               start < end else { return nil }
@@ -319,7 +319,10 @@ public struct CalendarChangePlugin: ToolPlugin {
             let days = [AppleChangeTools.string(call, "from"), AppleChangeTools.string(call, "to")]
                 .compactMap { $0 }.joined(separator: " – ")
             let text = AppleChangeTools.string(call, "text").map { " · \u{201C}\($0)\u{201D}" } ?? ""
-            return ToolPresentation(title: Self.findEvents.title, summary: days + text, kind: .event)
+            let start = AppleChangeTools.string(call, "window_start")
+            let end = AppleChangeTools.string(call, "window_end")
+            let preview = start.flatMap { first in end.map { "\(first) – \($0)" } }
+            return ToolPresentation(title: Self.findEvents.title, summary: days + text, kind: .event, preview: preview)
         case Self.editEvent.name:
             let changes: [String?] = [
                 AppleChangeTools.string(call, "title").map { "Title: \($0)" },

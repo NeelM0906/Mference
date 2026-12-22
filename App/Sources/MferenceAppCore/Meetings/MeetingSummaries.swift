@@ -65,7 +65,16 @@ public final class MeetingSummaries {
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private let locale: Locale
     @ObservationIgnored private let timeZone: TimeZone
-    @ObservationIgnored private var queue: [(noteID: UUID, redo: Bool)] = []
+    /// A replacement is approved for the version visible when it was queued.
+    private struct Job {
+        let noteID: UUID
+        let redo: Bool
+        let priorKind: RecordingKind
+        let approved: String?
+        let generated: String?
+    }
+    @ObservationIgnored private var queue: [Job] = []
+    @ObservationIgnored private var interrupted: [UUID: RecordingKind] = [:]
     @ObservationIgnored private var runner: Task<Void, Never>?
 
     public init(engine: any EngineServicing, summarizer: MeetingSummarizer, assistant: (any AppleModelServicing)?,
@@ -156,28 +165,33 @@ public final class MeetingSummaries {
     }
 
     private func applyKind(_ kind: RecordingKind, to noteID: UUID) {
-        guard let record = fetchNote(noteID)?.recording, self.kind(for: noteID) != kind else { return }
+        let prior = self.kind(for: noteID)
+        guard let record = fetchNote(noteID)?.recording, prior != kind else { return }
         record.chosenKind = kind == detection(for: noteID)?.kind ? nil : kind
         try? context.save()
         kindRevision += 1
         if case .writing? = statuses[noteID] {
-            rerun.insert(noteID)
+            if rerun[noteID] == nil { rerun[noteID] = prior }
             return
         }
         if queue.contains(where: { $0.noteID == noteID }) { return }
         if statuses[noteID] == .waitingForChat { return }
-        enqueue(noteID, redo: record.summaryState == .written)
+        enqueue(noteID, redo: record.summaryState == .written, priorKind: prior)
     }
 
     /// Notes whose kind changed while their summary was being written.
-    @ObservationIgnored private var rerun: Set<UUID> = []
+    @ObservationIgnored private var rerun: [UUID: RecordingKind] = [:]
 
     // MARK: Running
 
     /// Queues the note's summary (after a meeting, or Retry).
     public func summarize(_ noteID: UUID) { enqueue(noteID, redo: false) }
 
-    public func retry(_ noteID: UUID) { enqueue(noteID, redo: false) }
+    public func retry(_ noteID: UUID) {
+        guard let wanted = interrupted[noteID] else { enqueue(noteID, redo: false); return }
+        if wanted == kind(for: noteID) { requestRedo(noteID) }
+        else { setKind(wanted, for: noteID) }
+    }
 
     /// Redo replaces the summary and action items only after a confirm.
     public func requestRedo(_ noteID: UUID) { redoConfirmation = noteID }
@@ -213,23 +227,29 @@ public final class MeetingSummaries {
         while let runner { await runner.value }
     }
 
-    private func enqueue(_ noteID: UUID, redo: Bool) {
+    private func enqueue(_ noteID: UUID, redo: Bool, priorKind: RecordingKind? = nil) {
         guard !queue.contains(where: { $0.noteID == noteID }) else { return }
         // A written summary is replaced only by Redo (after its confirm) or a
         // kind switch (which asks first when the person changed the summary).
         if !redo, fetchNote(noteID)?.recording?.summaryState == .written { return }
         if case .writing? = statuses[noteID] { return }
         if statuses[noteID] == .waitingForChat { return }
-        queue.append((noteID, redo))
+        interrupted[noteID] = nil
+        queue.append(Job(noteID: noteID, redo: redo, priorKind: priorKind ?? kind(for: noteID),
+                         approved: MeetingSummaryDigest.current(in: noteID, writer: writer),
+                         generated: fetchNote(noteID)?.recording?.summaryDigestRawValue))
         statuses[noteID] = .queued
         guard runner == nil else { return }
         runner = Task { [weak self] in
             while let self, !self.queue.isEmpty {
                 let job = self.queue.removeFirst()
-                await self.run(job.noteID, redo: job.redo)
-                // The kind changed while it ran: write it again in the new shape.
-                if self.rerun.remove(job.noteID) != nil, self.liveRecord(job.noteID) != nil {
-                    self.queue.append((job.noteID, true))
+                await self.run(job)
+                // Do not approve a new edit made while the title was being written.
+                if let prior = self.rerun.removeValue(forKey: job.noteID), let record = self.liveRecord(job.noteID) {
+                    let generated = record.summaryDigestRawValue
+                    self.queue.append(Job(noteID: job.noteID, redo: true, priorKind: prior,
+                                          approved: record.summaryState == .written ? generated : job.approved,
+                                          generated: generated))
                     self.statuses[job.noteID] = .queued
                 }
             }
@@ -237,7 +257,28 @@ public final class MeetingSummaries {
         }
     }
 
-    private func run(_ noteID: UUID, redo: Bool) async {
+    /// A saved speaker rename refreshes the generated digest. A tick or
+    /// edit changes only the current digest. Personal notes are outside it.
+    private func mayReplace(_ job: Job, record: NoteRecording) -> Bool {
+        let id = job.noteID
+        let current = MeetingSummaryDigest.current(in: id, writer: writer)
+        if current == job.approved { return true }
+        if let current, current == record.summaryDigestRawValue, current != job.generated { return true }
+
+        // Keep the old kind, checklist, digest and prior import receipt.
+        // Retry lets this note's user confirm again, without a background dialog.
+        interrupted[id] = kind(for: id)
+        rerun[id] = nil
+        record.chosenKind = record.detectedKind == job.priorKind ? nil : job.priorKind
+        kindRevision += 1
+        record.summaryState = .written
+        try? context.save()
+        statuses[id] = .failed("The summary changed while the rewrite was pending. Your edits were kept.")
+        return false
+    }
+
+    private func run(_ job: Job) async {
+        let noteID = job.noteID
         guard let first = liveRecord(noteID) else {
             statuses[noteID] = nil
             return
@@ -265,6 +306,7 @@ public final class MeetingSummaries {
             statuses[noteID] = nil
             return
         }
+        guard mayReplace(job, record: record) else { return }
         statuses[noteID] = .writing(nil)
         // Stored as writing until it ends: if the app dies while Mference runs,
         // the next launch shows Retry instead of trying again by itself
@@ -294,6 +336,7 @@ public final class MeetingSummaries {
             statuses[noteID] = nil
             return
         }
+        guard mayReplace(job, record: record) else { return }
         do {
             var sections = try outcome.get()
             // Speakers renamed while it was written: the summary used the old names.
@@ -311,7 +354,7 @@ public final class MeetingSummaries {
             todoImportErrors[noteID] = nil
             record.summaryState = .written
             try? context.save()
-            if !redo { await nameNote(noteID, from: sections) }
+            if !job.redo { await nameNote(noteID, from: sections) }
             statuses[noteID] = .written
         } catch MeetingSummaryError.emptyTranscript {
             record.summaryState = .none

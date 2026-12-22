@@ -22,8 +22,8 @@ enum ChatWriteIntent: Equatable, Sendable {
     /// A quoted title can itself contain an instruction. Keep the position
     /// of the title but exclude its contents from affirmative commands.
     /// The original request still supplies every refusal and review check.
-    private static func instructionWords(_ request: String) -> String {
-        guard request.contains(where: { quotes[$0] != nil }) else { return words(request) }
+    private static func outsideQuotes(_ request: String) -> String {
+        guard request.contains(where: { quotes[$0] != nil }) else { return request }
         var text = ""
         var closing: [Character] = []
         for i in request.indices {
@@ -39,7 +39,106 @@ enum ChatWriteIntent: Equatable, Sendable {
                 text.append(c)
             }
         }
-        return words(text)
+        return text
+    }
+
+    private static func instructionWords(_ request: String) -> String {
+        words(outsideQuotes(request))
+    }
+
+    private static let actionLead = #"(?:please )?(?:create|make|write|add|save|take|set|remind|draft|compose|schedule|put|edit|move|delete|cancel)\b"#
+
+    /// Only narrow the existing decision. A new event needs one matching
+    /// local clock in its own command, never a quoted title or an older turn.
+    /// Reads may have no clock at all (a day search or a file appointment).
+    static func uncertainTime(_ call: ToolCall, in request: String) -> Bool {
+        let writing = call.name == CalendarChangePlugin.createEvent.name
+        let bounds: Range<Date>
+        if writing {
+            guard let raw = AppleChangeTools.string(call, "start"), let start = AppleChangeTools.dateTime(raw) else { return true }
+            let end = AppleChangeTools.string(call, "end")
+            func extra(_ time: String) -> Bool { time.count > 16 && time.dropFirst(16) != ":00" }
+            // Review offset conversions and sub-minute changes explicitly.
+            if extra(raw) || end.map(extra) == true
+                || request.lowercased().contains(/\b(?:utc|gmt|[pecm][sd]t|cest|cet)\b/) { return true }
+            let finish = end.flatMap { AppleChangeTools.dateTime($0) } ?? start.addingTimeInterval(3600)
+            guard finish > start else { return true }
+            bounds = start..<finish
+        } else if call.name == CalendarChangePlugin.findEvents.name, let proposed = CalendarChangePlugin.window(call) {
+            bounds = proposed
+        } else { return false }
+
+        let text = (writing ? outsideQuotes(request) : request).lowercased()
+            .replacingOccurrences(of: #"\b(?:12\s+)?noon\b"#, with: "12pm", options: .regularExpression)
+            .replacingOccurrences(of: #"\b(?:12\s+)?midnight\b"#, with: "12am", options: .regularExpression)
+            .replacingOccurrences(of: #"\b([ap])\.\s*m\."#, with: "$1m", options: .regularExpression)
+        // Recognize numeric clocks and ranges only. A bare 9:00 leaves the
+        // half of the day open. 09:00, 21:00 and 9 am each give one time.
+        let span = #/(?:^|[^0-9:/-])(at\s+)?([0-9]{1,2})(?::([0-5][0-9]))?(?:\s*(am|pm)\b)?(?:\s*(?:[-–—~]|to|à|a|bis|hasta|時から|至|到)\s*([0-9]{1,2})(?::([0-5][0-9]))?(?:\s*(am|pm)\b)?)?(?![0-9]|[:/-][0-9])/#
+        func minute(_ h: Substring, _ m: Substring?, _ period: Substring?) -> Int? {
+            guard var hour = Int(h), hour < 24 else { return nil }
+            if let period {
+                guard (1...12).contains(hour) else { return nil }
+                hour = hour % 12 + (period == "pm" ? 12 : 0)
+            } else if h.count == 1 || (m == nil && hour <= 12) { return nil }
+            return hour * 60 + (m.flatMap { Int($0) } ?? 0)
+        }
+        let start = Calendar.current.component(.hour, from: bounds.lowerBound) * 60
+            + Calendar.current.component(.minute, from: bounds.lowerBound)
+        let duration = bounds.upperBound.timeIntervalSince(bounds.lowerBound)
+        var found = false
+        var hasEnd = false
+        var command = text
+        for match in text.matches(of: span) {
+            let (_, at, h, m, period, h2, m2, period2) = match.output
+            guard at != nil || m != nil || period != nil || h2 != nil else { continue }
+            // "March 9–10" can be the selected days, not two clock hours.
+            if !writing, at == nil, m == nil, m2 == nil, period == nil, period2 == nil, let h2,
+               let from = AppleChangeTools.string(call, "from"), let to = AppleChangeTools.string(call, "to"),
+               Int(from.suffix(2)) == Int(h), Int(to.suffix(2)) == Int(h2) { continue }
+            if found || minute(h, m, period ?? period2) != start { return true }
+            if writing {
+                // A reminder in 30 minutes says nothing about the length
+                // of a meeting requested in the same sentence.
+                let split = #"(?:[,;]|\b(?:and|then|also)\b)\s*(?="# + actionLead + ")"
+                let clauses = text.replacingOccurrences(of: split, with: "\n", options: .regularExpression)
+                    .split(separator: "\n")
+                guard let own = clauses.first(where: { $0.contains(String(match.output.0)) }),
+                      evaluate(String(own), tool: call.name) == .ordinary else { return true }
+                command = String(own)
+            }
+            if let h2 {
+                guard let end = minute(h2, m2, period2),
+                      TimeInterval((end - start + 1440) % 1440 * 60) == duration else { return true }
+                hasEnd = true
+            }
+            found = true
+        }
+        guard writing else { return false }
+        guard found else { return true }
+        // An end needs support from a range, a numeric duration, or the
+        // same one-hour default as the Calendar tool. Never adjust it here.
+        let lengths = command.matches(of: /\b(?:([0-9]{1,4})[\s-]*)?(hours?|hrs?|minutes?|mins?)\b/)
+        guard let length = lengths.first else { return !hasEnd && duration != 3600 }
+        guard lengths.count == 1, let count = length.output.1.flatMap({ Int($0) }) else { return true }
+        return TimeInterval(count * (length.output.2.hasPrefix("h") ? 3600 : 60)) != duration
+    }
+
+    /// Treat a single, explicitly addressed mailbox as data. A word in
+    /// its domain should neither request a review nor authorize a draft.
+    /// If the proposed recipient differs, show the real draft for review.
+    static func evaluate(_ request: String, call: ToolCall, copyingReply: Bool) -> Self {
+        let intent = evaluate(request, tool: call.name, copyingReply: copyingReply)
+        guard intent != .refuse, call.name == MailDraftPlugin.draftMail.name,
+              request.contains("@") else { return intent }
+        guard request.filter({ $0 == "@" }).count == 1,
+              let address = AppleChangeTools.string(call, "to"), address.contains("@"),
+              !address.contains(where: \.isWhitespace),
+              let range = request.range(of: address, options: .literal),
+              request[..<range.lowerBound].lowercased().contains(/\bto[ \t]+$/),
+              request[range.upperBound...].prefixMatch(of: /^(?:$|\s|[.,!?;:](?=\s|$))/) != nil
+        else { return .confirm }
+        return evaluate(request.replacingCharacters(in: range, with: "recipient"), tool: call.name)
     }
 
     static func evaluate(_ request: String, tool: String, copyingReply: Bool = false) -> Self {
@@ -55,7 +154,7 @@ enum ChatWriteIntent: Equatable, Sendable {
         let information = matches(#"^(?:did|has|have|is|are|was|were|should|how|when|where|what|who|why|which|show|explain|check|list|suggest|recommend|plan|summarize|compare|tell me|help me|give me)\b"#)
         let mixed = matches(#"\b(?:and|but|then|instead|also|except)\b"#)
         if textOnly(text) { return .refuse }
-        let otherAction = matches(#"\b(?:and|but|then|instead|also) (?:please )?(?:create|make|write|add|save|take|set|remind|draft|compose|schedule|put|edit|move|delete|cancel)\b"#)
+        let otherAction = matches(#"\b(?:and|but|then|instead|also) "# + actionLead)
         if information { return otherAction ? .confirm : .refuse }
         if negative {
             return !otherAction && matches(#"^(?:don't|dont|do not|never|no|avoid|stop|hold off)\b"#)

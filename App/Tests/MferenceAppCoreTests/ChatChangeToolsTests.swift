@@ -10,7 +10,7 @@ import Testing
 /// mail is only ever a draft. No real Calendar, Reminders, Notes or Mail.
 @MainActor
 @Suite struct ChatChangeToolsTests {
-    static let requestAll = "Create an event, add a reminder, create a note and draft an email for Thursday."
+    static let requestAll = "Create an event at 15:00, add a reminder, create a note and draft an email for Thursday."
     static let names = ["create_event", "add_reminder", "create_note", "draft_mail"]
 
     nonisolated static func calls() -> [ToolCall] {
@@ -124,6 +124,30 @@ import Testing
         #expect(!results.contains { $0.contains("Added") })
         // Refused by the mode: none of them worked.
         #expect(try Self.marks(chat, services) == Array(repeating: .failed, count: 4))
+    }
+
+    @Test func theOmittedHourNeedsReviewOnlyForTheEvent() async throws {
+        let services = AppServices.preview()
+        let apple = try #require(services.apple)
+        let (chat, _) = Self.chat(services, mode: .allowChanges)
+        chat.draft = "Create an event, add a reminder, create a note and draft an email for Thursday."
+        chat.send()
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        let card = try #require(chat.toolApprovals.current(for: chat.selectedID))
+        #expect(card.toolName == "create_event" && !card.mayAllowForChat)
+        #expect(card.presentation.preview?.contains("2026-12-10T15:00") == true)
+        #expect(chat.toolApprovals.answer(card.id, with: .decline))
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        if !chat.toolApprovals.pending.isEmpty {
+            Issue.record("Only the proposed event needs a time review")
+            chat.stop()
+        }
+        await chat.waitUntilIdle()
+        #expect(try Self.marks(chat, services) == [.declined, .done, .done, .done])
+        #expect(apple.calendar.todos.map(\.title) == ["Buy stamps"])
+        #expect(try services.notes.notes(in: .all).map(\.title) == ["Groceries"])
+        #expect(apple.mail.composer.isOpen && apple.mail.composer.to == "sam@example.com")
+        #expect(apple.mail.composer.sendState == .idle)
     }
 
     @Test func allowChangesRunsThemWithoutAsking() async throws {

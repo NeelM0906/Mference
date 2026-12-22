@@ -78,6 +78,51 @@ import Testing
         #expect(library.downloads.isEmpty && library.imageDownloads.isEmpty)
     }
 
+    @Test func aSourceBuildCanStartWithAnInstalledPublicModelWithoutTheR4Image() {
+        let library = FixtureModelLibrary(memoryGB: 16, freeDiskGB: 0, gemma: .notInstalled,
+                                          mini: .ready, swift: .notInstalled)
+        let view = OnboardingView(library: library, onFinish: {})
+        #expect(view.status.readyID == AppModel.minicpm5_15b.modelID)
+        #expect(view.status.title.contains("MiniCPM5"))
+        #expect(view.finishTitle == "Start chatting")
+        #expect(library.defaultModelID == AppModel.gemma4_12b.modelID)
+        view.finish()
+        #expect(library.defaultModelID == AppModel.minicpm5_15b.modelID)
+        #expect(library.downloads.isEmpty && library.imageDownloads.isEmpty && library.loadRetries.isEmpty)
+    }
+
+    @Test func alternativesFollowChatOrderAndRespectMemoryAndRecovery() {
+        let library = fixture(.notInstalled, memory: 32)
+        library.entries += [row(.swiftQwen4, .loaded), row(.minicpm5_15b, .ready)]
+        let view = OnboardingView(library: library, onFinish: {})
+        #expect(view.status.readyID == AppModel.minicpm5_15b.modelID)
+        library.entries[2].unusableReason = "Unusable file"
+        #expect(view.status.readyID == AppModel.swiftQwen4.modelID)
+        library.machine.physicalMemoryBytes = 16 << 30
+        #expect(view.status.readyID == nil)
+        library.entries[2].unusableReason = nil
+        library.entries[0].unusableReason = "Verify the original files"
+        #expect(view.status.readyID == nil)
+        #expect(view.status.canReviewModels)
+        library.entries[0].unusableReason = nil
+        library.entries[0].state = .ready
+        #expect(view.status.readyID == AppModel.gemma4_12b.modelID)
+    }
+
+    @Test func freshCheckoutExplainsHowToChooseAnOptionalModel() {
+        let library = FixtureModelLibrary(memoryGB: 16, gemma: .notInstalled,
+                                          mini: .notInstalled, swift: .notInstalled)
+        var opened = false
+        let view = OnboardingView(library: library, onModels: { opened = true }, onFinish: {})
+        #expect(view.status.readyID == nil)
+        #expect(view.status.detail.contains("Install Mference"))
+        #expect(view.status.detail.contains("Open Models"))
+        #expect(view.status.detail.contains("MiniCPM5"))
+        view.openModels()
+        #expect(opened)
+        #expect(library.downloads.isEmpty && library.imageDownloads.isEmpty && library.loadRetries.isEmpty)
+    }
+
     @Test func firstRefreshDoesNotTellAnInstalledUserToReinstall() {
         let library = fixture(.ready)
         let installed = library.entries

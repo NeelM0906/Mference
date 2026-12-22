@@ -19,6 +19,28 @@ import Testing
         #expect(attachment.pageCount == nil)
     }
 
+    @Test(arguments: [
+        ("workspaces.tsv", "\tSeat\tRenewal\r\nA-91\t17\t"),
+        ("parts.TSV", "Item\tBatch\tPrice\r\nM31\t\t\r\n"),
+        ("service.CSV", " Name,Comment\r\nUnit,\"front,\nleft\"\r\nSeat, ")
+    ])
+    func preserveDelimitedAttachmentFields(_ name: String, _ body: String) async throws {
+        let folder = try FindTempFolder()
+        let attachment = try await reader.read(folder.write(name, body)).get()
+        #expect(Array(attachment.text.utf8) == Array(body.utf8))
+        let content = ChatAttachment.modelContent(message: "Check the last column.", attachments: [attachment], budget: 512)
+        #expect(content.contains("\n\(body)\n</attachment>"))
+    }
+
+    @Test func emptySheetsStillReportMissingText() async throws {
+        let folder = try FindTempFolder()
+        let url = try folder.write("blank.tsv", "\t\t\n\r\n  ")
+        guard case .failure = await reader.read(url) else {
+            Issue.record("Empty fields alone do not make readable attachment text")
+            return
+        }
+    }
+
     @Test func pdfPagesAreNumbered() async throws {
         let folder = try FindTempFolder()
         let url = folder.url.appending(path: "lease.pdf")

@@ -1158,6 +1158,79 @@ import Testing
         return id
     }
 
+    @Test(arguments: ["queued", "writing", "switch", "rerun", "undo"])
+    func aNewChecklistEditOutlivesTheRewriteItWasNotPartOf(_ stage: String) async throws {
+        let h = try harness(replies: [.init(content: Self.meetingAnswer),
+                                      .init(content: stage == "switch" ? Self.talkAnswer : Self.meetingAnswer,
+                                            delay: .milliseconds(100)),
+                                      .init(content: Self.talkAnswer)])
+        let id = try await writtenMeeting(h)
+        let record = try #require(h.record(id))
+        let digest = record.summaryDigestRawValue
+        record.todosAddedAt = Self.start
+        try h.context.save()
+        let undo = stage == "undo"
+        if undo { h.writer.setActionItem(at: 0, done: true, in: id) }
+        if stage == "switch" {
+            h.summaries.setKind(.talk, for: id)
+        } else {
+            h.summaries.requestRedo(id)
+            h.summaries.confirmRedo()
+        }
+        if stage != "queued" { try await waitUntilWriting(h, id) }
+        if stage == "rerun" { h.summaries.setKind(.talk, for: id) }
+        h.writer.setActionItem(at: 0, done: !undo, in: id)
+        await h.summaries.waitUntilIdle()
+
+        #expect(h.writer.actionItems(in: id).map(\.isDone) == [!undo])
+        #expect(record.todosAddedAt == Self.start)
+        #expect(record.summaryDigestRawValue == digest)
+        #expect(record.summaryState == .written)
+        #expect(h.summaries.kind(for: id) == .meeting)
+        #expect(h.engine.requests.count == (stage == "queued" ? 1 : 2))
+        guard case .failed(let message) = h.summaries.status(for: id) else {
+            Issue.record("A discarded rewrite must explain that the edits were kept")
+            return
+        }
+        #expect(message.contains("kept"))
+        // Retry goes back through the existing confirmation for this note.
+        h.summaries.retry(id)
+        if stage == "switch" || stage == "rerun" {
+            #expect(h.summaries.switchConfirmation == MeetingSummaries.KindSwitch(noteID: id, kind: .talk))
+            h.summaries.cancelSwitch()
+        } else {
+            #expect(h.summaries.redoConfirmation == id)
+            h.summaries.cancelRedo()
+        }
+        await h.summaries.waitUntilIdle()
+        #expect(h.writer.actionItems(in: id).map(\.isDone) == [!undo])
+    }
+
+    @Test func aConfirmedEditAndASpeakerRenameStillAllowTheRequestedRewrite() async throws {
+        let next = Self.meetingAnswer.replacingOccurrences(of: "Send the menu", with: "Print the notice")
+        let h = try harness(replies: [.init(content: Self.meetingAnswer), .init(content: next),
+                                      .init(content: Self.meetingAnswer, delay: .milliseconds(100))])
+        let id = try await writtenMeeting(h)
+        h.writer.setActionItem(at: 0, done: true, in: id)
+        h.summaries.requestRedo(id)
+        h.summaries.confirmRedo()
+        await h.summaries.waitUntilIdle()
+        #expect(h.writer.actionItems(in: id).map(\.item.text) == ["Print the notice"])
+
+        let session = MeetingSession(speech: FakeSpeechService(), writer: h.writer)
+        let transcript = try #require(session.transcript(for: id))
+        h.summaries.requestRedo(id)
+        h.summaries.confirmRedo()
+        try await waitUntilWriting(h, id)
+        h.writer.typedNotes[id] = "My private notes."
+        transcript.rename(speakerID: SpeakerInfo.othersID, to: "Dr Lee")
+        await h.summaries.waitUntilIdle()
+        #expect(h.summaries.status(for: id) == .written)
+        #expect(h.writer.actionItems(in: id).map(\.item.text) == ["Send the menu"])
+        #expect(h.writer.actionItems(in: id).map(\.item.owner) == ["Dr Lee"])
+        #expect(h.writer.personalNotes(in: id) == "My private notes.")
+    }
+
     @Test func aSwitchOverAnUnchangedSummaryRewritesAtOnce() async throws {
         let h = try harness(replies: [.init(content: Self.meetingAnswer), .init(content: Self.talkAnswer)])
         let id = try await writtenMeeting(h)

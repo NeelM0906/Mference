@@ -409,6 +409,7 @@ enum LiveChatMapping {
         // Edit and delete share the add tool's kind: the question follows
         // the tool, so a delete never asks "Add this event?".
         let (question, image): (String, String) = switch (presentation.kind, request.toolName) {
+        case (.event, "find_events"): ("Check your calendar?", "calendar")
         case (.event, "edit_event"): ("Change this event?", "calendar")
         case (.event, "delete_event"): ("Delete this event?", "calendar.badge.minus")
         case (.event, _): ("Add this event to Calendar?", "calendar")

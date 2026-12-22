@@ -250,6 +250,7 @@ import Testing
                 presentation: ToolPresentation(title: tool, summary: "\u{201C}Dentist\u{201D} · Thu 10:00", kind: .event),
                 mayAllowForChat: effect != .deletes), position: 1, total: 1)
         }
+        #expect(card("find_events", effect: .reads).question == "Check your calendar?")
         let add = card("create_event", effect: .changes)
         let edit = card("edit_event", effect: .changes)
         let delete = card("delete_event", effect: .deletes)

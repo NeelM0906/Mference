@@ -236,8 +236,12 @@ public struct ChatAttachmentReader: Sendable {
             else { return passage.text }
             return "[\(location)]\n\(passage.text)"
         }.joined(separator: "\n\n")
-        let text = joined.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty, kind == .document { return .failure(.init("No text found in this file")) }
+        let trimmed = joined.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty, kind == .document { return .failure(.init("No text found in this file")) }
+        // Trimming a tab at either edge removes an empty column. Spaces
+        // within a CSV field and line breaks in quoted cells are data too.
+        let delimited = ["csv", "tsv"].contains(url.pathExtension.lowercased())
+        let text = delimited ? joined : trimmed
 
         let limit = kind == .document ? max(Self.storedCharacterLimit, min(documentBudget, 2_000_000))
                                       : Self.storedCharacterLimit

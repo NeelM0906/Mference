@@ -492,7 +492,7 @@ public struct MeetingSummarizer: Sendable {
                 .flatMap { $0.split(whereSeparator: { ";；".contains($0) }) }
                 .map { part in
                     let text = String(part)
-                    return (names: words(speaker + " " + text), text: text,
+                    return (speaker: words(speaker), names: words(speaker + " " + text), text: text,
                             terms: Set(RestatedDecisions.words(in: text).map(\.word)))
                 }
         }
@@ -511,7 +511,12 @@ public struct MeetingSummarizer: Sendable {
                 return task.intersection(passage.terms).count
             }
             guard let best = scores.max(), best > 0, best >= min(2, task.count) else { continue }
-            for (passage, score) in zip(passages, scores) where score == best {
+            // A recipient can also be a speaker with a similar task. Break
+            // ties in favor of their own words. Keep third-party assignments
+            // when they are the strongest evidence for the action.
+            let strongest = zip(passages, scores).compactMap { passage, score in score == best ? passage : nil }
+            let direct = strongest.filter { $0.speaker == owner }
+            for passage in (direct.isEmpty ? strongest : direct) {
                 guard let quoted = deadline(wanted, in: passage.text) else { continue }
                 if !due.contains(where: \.isLetter), quoted != due { continue }
                 result.actionItems[index].due = quoted
