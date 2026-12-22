@@ -246,6 +246,15 @@ def conditions(ours=None, baseline_swap=None):
                 thermal=cmd("pmset", "-g", "therm"), uptime=cmd("uptime"))
 
 
+def admission_sample(args):
+    """Keep the lowest observed pre-launch swap usage across both builds and every round."""
+    prior = getattr(args, "swap_baseline_mb", None)
+    sample = conditions(baseline_swap=prior)
+    current = sample["swap_mb"]
+    args.swap_baseline_mb = current if prior is None else min(prior, current)
+    return sample
+
+
 def preflight(server, args):
     if any(k.startswith(("MFERENCE_", "LLAMA_", "GGML_")) for k in os.environ):
         raise RuntimeError("Unset engine overrides before benchmarking")
@@ -268,12 +277,17 @@ def preflight(server, args):
     kernels = [p for p in sorted(resources.rglob("*")) if p.suffix in (".metal", ".h", ".metallib")]
     if not kernels:
         raise RuntimeError("Missing Metal resource bundle")
-    conditions()
-    return dict(macOS=version, swift=swift, ram=ram, disk_free=free, chip=cmd("sysctl", "-n", "machdep.cpu.brand_string"),
-                gpu=[s.strip() for s in cmd("system_profiler", "SPDisplaysDataType").splitlines()
-                     if "Total Number of Cores" in s or "Chipset Model" in s],
-                server=sha(server), kernels={str(p.relative_to(resources)): sha(p) for p in kernels},
-                weights=check_weights(args.library, args.model), before=conditions())
+    before_verification = admission_sample(args)
+    chip = cmd("sysctl", "-n", "machdep.cpu.brand_string")
+    gpu = [s.strip() for s in cmd("system_profiler", "SPDisplaysDataType").splitlines()
+           if "Total Number of Cores" in s or "Chipset Model" in s]
+    binary = sha(server)
+    resources_sha = {str(p.relative_to(resources)): sha(p) for p in kernels}
+    weights = check_weights(args.library, args.model)
+    before = admission_sample(args)
+    return dict(macOS=version, swift=swift, ram=ram, disk_free=free, chip=chip, gpu=gpu,
+                server=binary, kernels=resources_sha, weights=weights,
+                before_verification=before_verification, before=before, swap_baseline_mb=args.swap_baseline_mb)
 
 
 def write(path, data):
@@ -343,7 +357,7 @@ def run(side, output, args, builds):
     with (output / "server.log").open("w") as log:
         proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT)
         try:
-            swap_mb = info["before"]["swap_mb"]
+            swap_mb = info["swap_baseline_mb"]
             wait_ready(proc, port, model_id, advertised)
             for name, body in args.requests.items():
                 before = conditions(proc.pid, swap_mb)

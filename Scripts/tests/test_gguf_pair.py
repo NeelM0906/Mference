@@ -15,6 +15,65 @@ import gguf_pair as bench
 
 
 class EngineComparisonTests(unittest.TestCase):
+    def test_swap_admission_spans_hashing_and_both_servers(self):
+        # Only generated files and host samples. No model or subprocess is launched.
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            server = root / "fixture"
+            server.write_bytes(b"placeholder")
+            server.chmod(0o700)
+            resources = root / "Mference_LlamaCpp.bundle/Contents/Resources"
+            resources.mkdir(parents=True)
+            (resources / "test.metal").write_bytes(b"fixture")
+            args = SimpleNamespace(model="gemma", library=root, out=root)
+            readings = iter(())
+
+            def command(*parts):
+                if parts == ("sysctl", "-n", "vm.swapusage"):
+                    return f"used = {next(readings)}M"
+                return {
+                    ("sw_vers", "-productVersion"): "26.0",
+                    ("swift", "--version"): "Apple Swift version 6.2",
+                    ("sysctl", "-n", "hw.memsize"): str(32 * 2**30),
+                    ("sysctl", "-n", "kern.memorystatus_vm_pressure_level"): "1",
+                    ("sysctl", "-n", "machdep.cpu.brand_string"): "Apple M1 Max",
+                    ("pmset", "-g", "custom"): "AC Power: lowpowermode 0",
+                    ("pmset", "-g", "batt"): "AC Power",
+                    ("pmset", "-g", "therm"): "normal",
+                    ("uptime",): "fixture",
+                    ("system_profiler", "SPDisplaysDataType"): "Chipset Model: Apple M1 Max",
+                    ("ps", "-A", "-o", "pid=,pcpu="): "1 0",
+                    ("memory_pressure", "-Q"): "free percentage: 80%",
+                }[parts]
+
+            with (patch.dict(os.environ, {}, clear=True),
+                  patch.object(bench, "cmd", command),
+                  patch.object(bench.subprocess, "run", return_value=SimpleNamespace(returncode=1, stdout="")),
+                  patch.object(bench.shutil, "disk_usage", return_value=SimpleNamespace(free=64 * 2**30)),
+                  patch.object(bench, "check_weights", return_value=[])):
+                readings = iter([8, 24.01])
+                with self.assertRaisesRegex(RuntimeError, "Swap grew"):
+                    bench.preflight(server, copy.copy(args))
+
+                readings = iter([8, 24, 24.01, 24.01])
+                left = copy.copy(args)
+                info = bench.preflight(server, left)
+                self.assertEqual(info["before"]["swap_mb"], 24)
+                with self.assertRaisesRegex(RuntimeError, "Swap grew"):
+                    bench.preflight(server, left)
+                self.assertEqual(info["before_verification"]["swap_mb"], 8)
+                self.assertEqual(info["swap_baseline_mb"], 8)
+
+                # A smaller reading tightens the limit, and a new invocation is independent.
+                readings = iter([80, 20, 35, 36.01])
+                other = copy.copy(args)
+                self.assertEqual(bench.preflight(server, other)["swap_baseline_mb"], 20)
+                with self.assertRaisesRegex(RuntimeError, "Swap grew"):
+                    bench.preflight(server, other)
+
     def test_mini_boundaries_use_the_recorded_requests(self):
         requests = bench.mini_boundaries()
         self.assertEqual(list(map(int, requests)), [
