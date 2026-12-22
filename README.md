@@ -37,6 +37,9 @@
   and its image encoder. The two [other models](#models) are optional.
 - **Chat with your files.** Ask about what's in your files, like a lease, a
   quote or your notes, and the answer comes back with the files it used.
+  Attach a CSV or TSV and ask about a code such as RS-408. For unambiguous
+  matches, expand the matching rows beside your question to check the
+  original cells, including blanks.
 - **Find files by what is in them**: "the lease clause about pets", "that
   screenshot with the wifi password", "the zebra photo". Word matches show as
   you type and meaning matches follow, from any app with ⌥Space. Turn on photos,

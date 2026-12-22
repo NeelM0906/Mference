@@ -247,6 +247,70 @@ private struct TableLookupNotice: View, Equatable {
             .accessibilityElement(children: .combine)
             .help("Mference compared the full first-column codes in this file on your Mac.")
         }
+
+        if checks.isEmpty {
+            let rows = file.identifierRows(in: question)
+            if !rows.isEmpty {
+                DisclosureGroup {
+                    TableMatchValues(rows: rows)
+                } label: {
+                    Label(rows.count == 1 ? "1 matching row in this file" : "\(rows.count) matching rows in this file",
+                          systemImage: "tablecells")
+                        .font(MFFont.calloutEmphasis)
+                        .foregroundStyle(MFColor.accent)
+                }
+                .frame(maxWidth: ChatMetrics.bubbleWidth, alignment: .trailing)
+                .help("Read the exact cells from the attached file. The header counts as row 1.")
+            }
+        }
+    }
+}
+
+/// Show original fields separately from generated text. Values from a file
+/// are always literal, including text that resembles a link or a command.
+struct TableMatchValues: View {
+    let rows: [ChatAttachment.IdentifierRow]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MFSpacing.s) {
+            ForEach(rows, id: \.sheetRow) { row in
+                VStack(alignment: .leading, spacing: MFSpacing.xs) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(verbatim: row.code)
+                            .font(MFFont.calloutEmphasis)
+                        Spacer(minLength: MFSpacing.s)
+                        Text("Row \(row.sheetRow)")
+                            .font(MFFont.caption)
+                            .foregroundStyle(MFColor.secondary)
+                    }
+                    Grid(alignment: .topLeading, horizontalSpacing: MFSpacing.m, verticalSpacing: MFSpacing.xs) {
+                        ForEach(row.headers.indices, id: \.self) { index in
+                            if index != row.keyColumn {
+                                GridRow(alignment: .top) {
+                                    Text(verbatim: row.headers[index])
+                                        .foregroundStyle(MFColor.secondary)
+                                    if row.cells[index].isEmpty {
+                                        Text("Blank cell")
+                                            .italic()
+                                            .foregroundStyle(MFColor.secondary)
+                                    } else {
+                                        Text(verbatim: row.cells[index])
+                                    }
+                                }
+                                .accessibilityElement(children: .combine)
+                            }
+                        }
+                    }
+                    .font(MFFont.callout)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(MFSpacing.m)
+                .background(MFColor.fill, in: RoundedRectangle(cornerRadius: MFRadius.s))
+            }
+        }
+        .foregroundStyle(MFColor.ink)
+        .textSelection(.enabled)
+        .padding(.top, MFSpacing.s)
     }
 }
 
