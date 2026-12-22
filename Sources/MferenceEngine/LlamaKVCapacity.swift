@@ -314,6 +314,25 @@ struct LlamaKVCapacity: Sendable {
         return layout.reserve(small, cold: true, budget: budget, normalPressure: normalPressure)
     }
 
+    /// A pending Swift-Qwen4 checkpoint is optional. After mapping the
+    /// weights, admit the entire first window or release the slot before
+    /// trying a smaller window. No change to live context replacement.
+    func reserveText(_ preferred: Int, minimum: Int, replacing current: Int?,
+                     checkpoint: inout LlamaRecurrentCheckpoint?,
+                     budget: LiveMemoryBudget = .shared,
+                     normalPressure: () -> Bool = LlamaKVCapacity.pressureIsNormal,
+                     declined: (String) -> Void = { _ in })
+        -> (positions: Int, reservation: LiveMemoryBudget.Reservation)? {
+        if current == nil, product == .swiftQwen4, checkpoint != nil {
+            if let full = reserve(preferred, cold: true, budget: budget, normalPressure: normalPressure) {
+                return full
+            }
+            checkpoint = nil
+        }
+        return reserve(preferred, minimum: minimum, cold: current == nil, replacing: current,
+                       budget: budget, normalPressure: normalPressure, declined: declined)
+    }
+
     /// The existing KV and resident model already appear in both readings.
     /// Also reserve scratch, recurrent state, and the MTP graph where present.
     /// A machine may have room for the request but not the next doubling.

@@ -207,10 +207,11 @@ actor LlamaModel: EngineColdContextModel {
                 }
             }
             let required = coldText && start == nil ? max(minimum, physicalContext + 1) : minimum
-            if !force, let (next, reservation) = growth.reserve(
-                size, minimum: required, cold: context == nil, replacing: context == nil ? nil : physicalContext,
+            let replacing = context == nil ? nil : physicalContext
+            if !force, let (next, reservation) = growth.reserveText(
+                size, minimum: required, replacing: replacing, checkpoint: &checkpoint,
                 declined: { message in
-                    fputs("[kv] declined physical=\(context == nil ? 0 : physicalContext) \(message)\n", stderr)
+                    fputs("[kv] declined physical=\(replacing ?? 0) \(message)\n", stderr)
                 }) {
                 defer { reservation.release() }
                 do {

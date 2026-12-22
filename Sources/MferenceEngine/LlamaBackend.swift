@@ -116,10 +116,9 @@ public struct LlamaBackend: EngineBackend {
         }
         let options = LlamaKVCapacity.resolved(descriptor, options: options, physical: physical)
         let checkpointLimit = LlamaRecurrentCheckpoint.limit(for: descriptor, options: options)
-        // Swift-Qwen4 can reserve its optional state after prefill has
-        // touched the mapped weights. Keep it out of context admission.
-        let slot = descriptor.product == .quick && checkpointLimit > 0
-            ? LlamaRecurrentCheckpoint.reserve(limit: checkpointLimit, loading: true) : nil
+        // Charge the optional recurrent state before mapping the weights.
+        // After a large prefill the file-cache lower bound is often zero.
+        let slot = LlamaRecurrentCheckpoint.reserve(limit: checkpointLimit, loading: true)
         LlamaRuntime.initialize()
         // MTP (Deep): load the nextn head too, then decode speculatively with
         // llama.cpp's draft-mtp unless draft decoding is off.

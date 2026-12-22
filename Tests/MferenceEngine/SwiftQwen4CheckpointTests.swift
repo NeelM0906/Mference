@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 @testable import Mference
 import Testing
 @testable import MferenceEngine
@@ -36,6 +37,45 @@ struct SwiftQwen4CheckpointTests {
             options.promptCacheBytes = .bytes(bytes)
             #expect(LlamaRecurrentCheckpoint.limit(for: swift, options: options) == 0)
         }
+    }
+
+    @Test func aColdWindowHasPriorityOverAnOptionalSwiftCheckpoint() throws {
+        let swift = fixture()
+        let resolved = LlamaKVCapacity.resolved(swift, options: .standardApp, physical: 32 << 30)
+        let layout = try #require(LlamaKVCapacity.automatic(swift, options: resolved))
+        let limit = LlamaRecurrentCheckpoint.limit(for: swift, options: resolved)
+        #expect(limit == 64 << 20)
+        let bytes = layout.stateBytes(8_192) + layout.qwenStartup
+        let free = Mutex<UInt64>(10 << 30)
+        let host = LiveMemoryBudget(snapshot: {
+            LiveMemorySnapshot(physical: 32 << 30, free: free.withLock { $0 },
+                               inactive: 0, purgeable: 0, speculative: 0,
+                               gpuRecommendedMaxWorkingSet: 24 << 30, gpuCurrentAllocated: 13 << 30)
+        })
+
+        for spare in [UInt64(limit), UInt64(limit - 1)] {
+            free.withLock { $0 = 10 << 30 }
+            var state = LlamaRecurrentCheckpoint.reserve(limit: limit, loading: true, budget: host)
+            #expect(state != nil)
+            #expect(host.reservedBytes(for: .prefixCache) == UInt64(limit))
+            // Mapping the weights left room for the ordinary cold window.
+            free.withLock { $0 = bytes + LiveMemoryBudget.gpuWorkingSetMargin + spare }
+            let held = try #require(layout.reserveText(
+                8_192, minimum: 512, replacing: nil, checkpoint: &state,
+                budget: host, normalPressure: { true }))
+            #expect(held.positions == 8_192)
+            #expect((state != nil) == (spare == UInt64(limit)))
+            held.reservation.release()
+            state = nil
+            #expect(host.reservedBytes(for: .prefixCache) == 0)
+        }
+        free.withLock { $0 = 10 << 30 }
+        var state = LlamaRecurrentCheckpoint.reserve(limit: limit, loading: true, budget: host)
+        host.deliverPressure(.warning)
+        let denied = layout.reserveText(8_192, minimum: 512, replacing: nil, checkpoint: &state,
+                                        budget: host, normalPressure: { false })
+        #expect(denied == nil && state == nil)
+        #expect(host.reservedBytes(for: .prefixCache) == 0)
     }
 
     @Test func aCheckpointNeverUsesTheMappedStartupAllowanceOrHigherPressure() {

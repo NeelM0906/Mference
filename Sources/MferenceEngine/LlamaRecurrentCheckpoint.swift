@@ -34,7 +34,7 @@ struct LlamaRecurrentCheckpoint {
                         budget: LiveMemoryBudget = .shared) -> Self? {
         guard limit > 0 else { return nil }
         if loading {
-            // Leave the normal Quick scratch and context allowance free.
+            // Keep the startup allowance free for context and scratch.
             guard budget.grantableBytes(basis: .includingFileCache) >= UInt64(limit) + (1536 << 20)
                 else { return nil }
         }
@@ -76,6 +76,7 @@ struct LlamaRecurrentCheckpoint {
         self.position = 0
         let count = llama_state_seq_get_size_ext(context, 0, Self.flags)
         guard count > 0, count <= reservation.bytes, LiveMemoryBudget.shared.pressure == .normal,
+              LlamaKVCapacity.pressureIsNormal(),
               bytes.isEmpty || bytes.count == count else { return false }
         if bytes.isEmpty { bytes = [UInt8](repeating: 0, count: count) }
         let written = bytes.withUnsafeMutableBufferPointer {

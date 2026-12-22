@@ -92,6 +92,16 @@ can page older rows to encrypted temporary storage for a single text chat.
 Unload, a scope change or failed generation releases the paged context.
 Quantizing K and V can change answers.
 
+Without drafting, Swift-Qwen4 can keep one recurrent checkpoint in
+memory for edited text. The engine requests a 64 MiB reservation before
+mapping the weights. If the first context cannot fit alongside it,
+the context takes priority. A snapshot is written only at a completed
+2,048-token batch boundary. An edit must share every token up to that
+point, and the original attention keys and values must still be live.
+Ordinary appends reuse the live prefix. Disabling prompt caching, rolling
+storage, cancellation, memory pressure or a context reset prevents
+reusing the saved state. This snapshot never goes to disk.
+
 Gemma 4 R4 and MiniCPM5 15B can optionally save one encrypted text prefix
 across restarts. Tokens, model, conversation, cache format and device key
 must match. The live context must still fit. See [context planning](../Sources/MferenceEngine/LlamaKVCapacity.swift)
