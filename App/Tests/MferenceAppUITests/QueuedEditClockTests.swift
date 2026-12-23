@@ -3,7 +3,6 @@ import Foundation
 @testable import MferenceAppCore
 @testable import MferenceAppUI
 import class MferenceEngine.FakeEngineLatch
-import Observation
 import Testing
 
 @MainActor
@@ -76,8 +75,9 @@ import Testing
         chat.draft = "UNSENT"
         try #require(live.enqueue(chat.draft))
         let queued = try #require(live.queued.first)
-        let progress = Observations { @MainActor in chat.streaming?.content == "Partial." || !chat.isGenerating }
-        for await ready in progress where ready { break }
+        await waitUntil("the first chunk of the paused reply") {
+            chat.streaming?.content == "Partial." || !chat.isGenerating
+        }
         try #require(chat.streaming?.content == "Partial." && chat.isGenerating)
         chat.stop()
         await chat.waitUntilIdle()

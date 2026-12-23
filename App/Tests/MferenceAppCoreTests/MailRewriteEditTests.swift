@@ -1,6 +1,5 @@
 import Foundation
 @testable import MferenceAppCore
-import Observation
 import Testing
 
 @MainActor @Suite struct MailRewriteEditTests {
@@ -21,8 +20,8 @@ import Testing
         model.draft = "Cafe\u{301}"
         model.isEditingDraft = true
         let task = Task { await model.writeDraft(tone: .shorter) }
-        let status = Observations { @MainActor in model.draftState }
-        for await state in status where state == .writing { break }
+        await waitUntil("the gated mail rewrite to start") { model.draftState == .writing }
+        #expect(model.draftState == .writing)
         // A final text binding update from the editor after the action was taken.
         model.draft = edit
         await gate.open()
