@@ -196,12 +196,15 @@ public final class MemoryStore {
         }
         let item = MemoryItem(text: trimmed, sourceKind: source.kind, sourceID: source.sourceID,
                               sourceLabel: label ?? source.label, createdAt: now)
+        let id = item.id
         context.insert(item)
         do {
             try saveFactChange(.addition)
         } catch {
             // A failed explicit save must not appear later through autosave.
             context.delete(item)
+            // Refresh the writer without rolling back independent pending edits.
+            _ = try? context.fetch(FetchDescriptor<MemoryItem>(predicate: #Predicate { $0.id == id }))
             throw error
         }
         return item

@@ -1,3 +1,4 @@
+import CoreData
 import Foundation
 @testable import MferenceAppCore
 import MferenceEngine
@@ -30,12 +31,10 @@ private final class SelectionFault71: Sendable {
     func rejectMessageSave(after count: Int) {
         state.withLock { $0.messageSavesBeforeFailure = count }
     }
-    func check(_ request: DataStoreSaveChangesRequest<DefaultSnapshot>) throws {
-        let reject = state.withLock { state -> Bool in
+    func shouldReject(insertingMessage: Bool, modified: [PersistentIdentifier]) -> Bool {
+        state.withLock { state -> Bool in
             if let left = state.messageSavesBeforeFailure {
-                let entity = Schema.entityName(for: StoredMessage.self)
-                guard request.inserted.contains(where: { $0.persistentIdentifier.entityName == entity })
-                else { return false }
+                guard insertingMessage else { return false }
                 if left > 0 {
                     state.messageSavesBeforeFailure = left - 1
                     return false
@@ -44,14 +43,55 @@ private final class SelectionFault71: Sendable {
                 state.rejected += 1
                 return true
             }
-            guard let target = state.target,
-                  request.updated.contains(where: { $0.persistentIdentifier == target }) ||
-                  request.deleted.contains(where: { $0.persistentIdentifier == target }) else { return false }
+            guard let target = state.target, modified.contains(target) else { return false }
             state.target = nil
             state.rejected += 1
             return true
         }
-        if reject { throw Failure.rejectedSelection }
+    }
+}
+
+/// The retry tests need SwiftData's actual relationship and rollback behavior.
+/// Make only this fixture's temporary disk store read-only for the matching save.
+/// The next save must succeed through the very same context and object references.
+@MainActor
+private final class SelectionDisk71 {
+    private let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    let store: ConversationStore
+    private let database: NSPersistentStore
+    private var observer: (any NSObjectProtocol)?
+
+    init(fault: SelectionFault71) throws {
+        let url = directory.appending(path: "chat.store")
+        // Observe only during synchronous creation of the disposable store.
+        final class Capture: @unchecked Sendable { var database: NSPersistentStore? }
+        let capture = Capture()
+        let token = NotificationCenter.default.addObserver(forName: .NSPersistentStoreCoordinatorStoresDidChange,
+                                                            object: nil, queue: nil) { note in
+            guard let added = note.userInfo?[NSAddedPersistentStoresKey] as? [NSPersistentStore],
+                  let matching = added.first(where: { $0.url == url }) else { return }
+            capture.database = matching
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        store = ConversationStore(container: try AppModelContainer.make(at: url))
+        database = try #require(capture.database)
+        let owner = ObjectIdentifier(store.context)
+        observer = NotificationCenter.default.addObserver(forName: ModelContext.willSave, object: nil, queue: nil) {
+            [weak self] notice in
+            guard let writer = notice.object as? ModelContext, ObjectIdentifier(writer) == owner else { return }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let context = self.store.context
+                self.database.isReadOnly = fault.shouldReject(
+                    insertingMessage: context.insertedModelsArray.contains { $0 is StoredMessage },
+                    modified: (context.changedModelsArray + context.deletedModelsArray).map(\.persistentModelID))
+            }
+        }
+    }
+
+    isolated deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        try? FileManager.default.removeItem(at: directory)
     }
 }
 
@@ -81,7 +121,12 @@ private final class SelectionStore71: DataStore {
     }
 
     func save(_ request: DataStoreSaveChangesRequest<Snapshot>) throws -> DataStoreSaveChangesResult<Snapshot> {
-        try configuration.fault.check(request)
+        let message = Schema.entityName(for: StoredMessage.self)
+        if configuration.fault.shouldReject(
+            insertingMessage: request.inserted.contains { $0.persistentIdentifier.entityName == message },
+            modified: (request.updated + request.deleted).map(\.persistentIdentifier)) {
+            throw SelectionFault71.Failure.rejectedSelection
+        }
         // Allocate every permanent ID before copying either side of a relationship.
         var ids: [PersistentIdentifier: PersistentIdentifier] = [:]
         for row in request.inserted {
@@ -132,11 +177,19 @@ private final class SelectionStore71: DataStore {
         let fault = SelectionFault71()
         let store: ConversationStore
 
-        init() throws {
-            let schema = Schema(versionedSchema: MferenceCurrentSchema.self)
-            let config = SelectionStore71.Configuration(schema: schema, fault: fault)
-            let container = try ModelContainer(for: schema, configurations: [config])
-            store = ConversationStore(container: container)
+        private let disk: SelectionDisk71?
+
+        init(custom: Bool = false) throws {
+            if custom {
+                disk = nil
+                let schema = Schema(versionedSchema: MferenceCurrentSchema.self)
+                let config = SelectionStore71.Configuration(schema: schema, fault: fault)
+                store = ConversationStore(container: try ModelContainer(for: schema, configurations: [config]))
+            } else {
+                let disk = try SelectionDisk71(fault: fault)
+                self.disk = disk
+                store = disk.store
+            }
             store.context.autosaveEnabled = false
         }
 
@@ -153,6 +206,40 @@ private final class SelectionStore71: DataStore {
             guard note.object as? ObjectIdentifier == container else { return }
             MainActor.assumeIsolated { changed() }
         }
+    }
+
+    @Test(arguments: ["question", "answer", "receipt"])
+    func rejectedMessageIsAbsentAfterTheNextSave(_ kind: String) throws {
+        let f = try Fixture()
+        let store = f.store
+        let chat = try store.createConversation(model: .gemma4_12b)
+        let id = chat.id
+        let original = try store.append(to: chat, role: .user, content: "Earlier")
+        f.fault.rejectMessageSave(after: 0)
+        var rejected = false
+        do {
+            switch kind {
+            case "question":
+                _ = try store.appendQuestion(to: chat, content: "Rejected", now: .now) { _ in }
+            case "answer":
+                try store.appendReply(to: chat, role: .assistant, content: "Rejected", now: .now,
+                                      records: ChatRecordBook())
+            default:
+                try store.append(to: chat, role: .tool, content: "Rejected") { $0.toolCallID = "rejected" }
+            }
+        } catch { rejected = true }
+        try #require(rejected && f.fault.count == 1)
+        #expect(!store.context.hasChanges)
+        // Fetching this chat before saving can hide a stale pending insertion.
+        // Keep the same live object as the runner does after a rejected steer.
+        let next = try store.append(to: chat, role: .assistant, content: "Next")
+        #expect(chat.orderedMessages.map(\.id) == [original.id, next.id])
+        let url = try #require(store.container.configurations.first?.url)
+        let reader = ConversationStore(container: try AppModelContainer.make(at: url))
+        let rows = try #require(try reader.conversation(id: id)).orderedMessages
+        #expect(rows.map(\.id) == [original.id, next.id])
+        #expect(rows.map(\.index) == [0, 1])
+        #expect(try reader.context.fetchCount(FetchDescriptor<StoredMessage>()) == 2)
     }
 
     @Test(arguments: ["linked", "paused", "none"])
@@ -576,7 +663,7 @@ private final class SelectionStore71: DataStore {
     }
 
     @Test func oneRealContextSaveThrowsAndTheNextCanCommit() throws {
-        let f = try Fixture()
+        let f = try Fixture(custom: true)
         let saved = try f.store.createConversation(model: .gemma4_12b)
         try #require(try f.persisted(saved.id) == .gemma4_12b)
         f.fault.arm(saved.persistentModelID)
@@ -719,7 +806,7 @@ private final class SelectionStore71: DataStore {
 
     @Test(arguments: [false, true], ["fetch", "save"])
     func privacyCleanupMustCommitBeforeEitherTransition(_ wasPrivate: Bool, _ failure: String) throws {
-        let f = try Fixture()
+        let f = try Fixture(custom: failure == "fetch")
         let store = f.store
         let memory = MemoryStore(context: store.context)
         let source = try store.createConversation(model: .gemma4_12b)
@@ -1044,8 +1131,7 @@ extension SelectionDurability71Tests {
     }
 }
 
-// Append unchanged to SelectionDurability71Tests.swift. Synthetic data only.
-// The fixture rejects a real save. Both stock stores use the same rollback
+// The fixture rejects a real save. Both controls use the same rollback
 // with a synthetic throw after staging the same inverse link and timestamp.
 extension SelectionDurability71Tests {
     @Test(arguments: ["fixtureSave", "fixtureThrow", "stockMemory", "stockDisk"], [0, 1])

@@ -66,10 +66,15 @@ public final class ConversationStore {
             throw ConversationStoreError.conversationDeleted
         }
         if context.hasChanges { try context.save() }
+        let id = conversation.id
         do {
             return try change()
         } catch {
             context.rollback()
+            // After a failed disk save, the in-memory relationship can look
+            // restored while the writer still holds an uncommitted message.
+            // Re-read on this context before it can save a partial reply.
+            _ = try? self.conversation(id: id)
             throw error
         }
     }
@@ -78,9 +83,7 @@ public final class ConversationStore {
     /// Reply retries own a separate transaction that rewinds a saved branch.
     func appendQuestion(to conversation: Conversation, content: String, now: Date,
                         configure: (StoredMessage) throws -> Void) throws -> StoredMessage {
-        try commitChatChange(conversation) {
-            try append(to: conversation, role: .user, content: content, now: now, configure: configure)
-        }
+        try append(to: conversation, role: .user, content: content, now: now, configure: configure)
     }
 
     func setPrivacy(_ value: Bool, in conversation: Conversation, replacingRecord: Data?) throws {
@@ -199,10 +202,12 @@ public final class ConversationStore {
     public func append(to conversation: Conversation, role: ChatTurn.Role, content: String,
                        reasoning: String? = nil, model: AppModel? = nil, now: Date = .now,
                        configure: (StoredMessage) throws -> Void = { _ in }) throws -> StoredMessage {
-        let message = try stageMessage(to: conversation, role: role, content: content, reasoning: reasoning,
-                                       model: model, now: now, configure: configure)
-        try context.save()
-        return message
+        try commitChatChange(conversation) {
+            let message = try stageMessage(to: conversation, role: role, content: content, reasoning: reasoning,
+                                           model: model, now: now, configure: configure)
+            try context.save()
+            return message
+        }
     }
 
     private func stageMessage(to conversation: Conversation, role: ChatTurn.Role, content: String,
