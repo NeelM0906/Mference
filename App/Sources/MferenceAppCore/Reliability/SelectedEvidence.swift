@@ -45,10 +45,8 @@ public enum SelectedEvidence {
                 if let field = fact.field, let value = fact.value, excerpt.values[field]?.contains(value) == true {
                     quotedValue = true
                 }
-                if cited.count == 1, fact.codes.count == 1, let code = fact.codes.first,
-                   let rows = excerpt.rowNumbers[code], !fact.numbers.isEmpty,
-                   !fact.numbers.isSubset(of: rows), fact.numbers.isSubset(of: excerpt.numbers) {
-                    warnings.append(prefix + "Check the row for \(code) in [\(number)]. A figure appears only on another row.")
+                if cited.count == 1, excerpt.rowMismatch(fact) {
+                    warnings.append(prefix + "Check the row in [\(number)]. The figures and labels don’t match a single record.")
                 } else if let warning = excerpt.disagreement(with: fact, source: number) {
                     warnings.append(prefix + warning)
                 } else if excerpt.words.isDisjoint(with: fact.words),
@@ -62,12 +60,18 @@ public enum SelectedEvidence {
                    nonassertion(claim, plain: plain) { continue }
                 warnings.append(prefix + "Add a citation to the selected source that supports this statement or remove the claim.")
             } else if cited.count > 1 {
-                // An amount immediately followed by a source number must be
-                // present there, even if another cited source has the amount.
-                for pair in statement.matches(of: #/(?:^|\s|["“])([0-9]+(?:\.[0-9]+)?)["”]?\s+\[([1-9][0-9]*)\]/#) {
-                    guard let number = Int(pair.2), let excerpt = index[number],
-                          !excerpt.numbers.contains(String(pair.1)) else { continue }
-                    warnings.append(prefix + "Possible citation conflict. Check \(pair.1) against [\(number)].")
+                // Bind a figure to its local citation before considering
+                // evidence elsewhere in a comparison.
+                var start = statement.startIndex
+                for marker in statement.matches(of: #/\[([1-9][0-9]*)\]/#) {
+                    let portion = statement[start..<marker.range.lowerBound]
+                    start = marker.range.upperBound
+                    guard let number = Int(marker.1), let excerpt = index[number] else { continue }
+                    let fragment = Fact(String(portion))
+                    if !fragment.numbers.isSubset(of: excerpt.numbers) || !fragment.codes.isSubset(of: excerpt.codes)
+                        || excerpt.rowMismatch(fragment) {
+                        warnings.append(prefix + "Possible citation conflict. Check the figures and identifiers immediately before [\(number)].")
+                    }
                 }
             }
             if !missingCodes.isEmpty {
@@ -194,16 +198,16 @@ public enum SelectedEvidence {
         var words = Set<String>()
         var numbers = Set<String>()
         var codes = Set<String>()
-        var rowNumbers = [String: Set<String>]()
+        var rows = [Fact]()
+        var labels = Set<String>()
         var values = [String: Set<String>]()
 
         init(_ text: String) {
             let rows = tableRows(in: text)
             for row in rows.dropFirst() {
                 let record = Fact(row.joined(separator: "\t"))
-                for code in record.codes where row.contains(code) {
-                    rowNumbers[code, default: []].formUnion(record.numbers)
-                }
+                rows.append(record)
+                labels.formUnion(record.words)
             }
             let separated = rows.isEmpty ? text : rows.map { $0.joined(separator: "\t") }.joined(separator: "\n")
             for statement in statements(separated) {
@@ -215,6 +219,17 @@ public enum SelectedEvidence {
                 if let field = fact.field, let value = fact.value {
                     values[field, default: []].insert(value)
                 }
+            }
+        }
+
+        func rowMismatch(_ claim: Fact) -> Bool {
+            guard !rows.isEmpty, !claim.numbers.isEmpty, claim.numbers.isSubset(of: numbers) else { return false }
+            let names = labels.intersection(claim.words)
+            let keys = codes.intersection(claim.codes)
+            guard !names.isEmpty || !keys.isEmpty else { return false }
+            return !rows.contains { row in
+                keys.isSubset(of: row.codes) && names.isSubset(of: row.words) &&
+                    claim.numbers.isSubset(of: row.numbers)
             }
         }
 

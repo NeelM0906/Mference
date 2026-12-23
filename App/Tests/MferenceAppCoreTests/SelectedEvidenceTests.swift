@@ -190,11 +190,21 @@ import Testing
                 .contains { $0.contains("row") })
             #expect(SelectedEvidence.review("\(id) has 14 units [1].", sources: [table]).isEmpty)
             #expect(SelectedEvidence.review("\(id) has 29 units [1].", sources: [table]).isEmpty)
+            #expect(SelectedEvidence.review("\(id) in North has 29 units [1].", sources: [table])
+                .contains { $0.contains("row") })
+            #expect(SelectedEvidence.review("\(id) in East has 29 units [1].", sources: [table]).isEmpty)
+            #expect(SelectedEvidence.review("North has 31 units [1].", sources: [table])
+                .contains { $0.contains("row") })
+            #expect(SelectedEvidence.review("West has 31 units [1].", sources: [table]).isEmpty)
         }
         let inputs = [source("The brief lists 13."), source("The source lists 29.")]
         #expect(SelectedEvidence.review("The brief says 29 [1] and the source says 13 [2].", sources: inputs)
             .contains { $0.contains("conflict") })
         #expect(SelectedEvidence.review("The brief says 13 [1] and the source says 29 [2].", sources: inputs).isEmpty)
+        let prices = [source("Offer: $63 per pair."), source("Offer: $27 per pair.")]
+        #expect(SelectedEvidence.review("They quoted $27 per pair [1] and $63 per pair [2].", sources: prices)
+            .contains { $0.contains("conflict") })
+        #expect(SelectedEvidence.review("They quoted $63 per pair [1] and $27 per pair [2].", sources: prices).isEmpty)
     }
 
     @Test func aSubjectWithAKnownCodeIsDifferentFromAClaimOrAnInventedCode() {
