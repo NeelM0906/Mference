@@ -312,7 +312,7 @@ where, in `ToolPlugin.outbound(for:)`; a call that cannot is refused.
 `ToolPipeline` shows it to an `OutboundChecking` before it asks or runs
 anything. The check can clear it, ask with parts marked, or refuse. It then
 gets one `OutboundRow` per call that runs, with marked parts replaced by
-"[hidden]" and no text at all from a private chat.
+"[hidden]"; from a private chat it holds only the tool and the time.
 
 The pipeline also compares the outgoing text with the chat's private text
 (`PrivateText`): results of plugins whose `returnsPrivateText` is true,

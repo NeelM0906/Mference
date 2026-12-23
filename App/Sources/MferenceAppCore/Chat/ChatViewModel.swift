@@ -1668,7 +1668,6 @@ public final class ChatViewModel {
         guard asksBeforePrivateTextLeaves else { return ChatText(isPrivateChat: conversation.isPrivate) }
         let record = chatRecords[conversation.id]
         var text = ChatText(privateText: store.rememberedFacts(), isPrivateChat: conversation.isPrivate)
-        text.privateText += record?.sections.filter { $0.kind == .context }.map(\.text) ?? []
         for row in conversation.orderedMessages {
             switch row.role {
             case .user:
@@ -1683,7 +1682,11 @@ public final class ChatViewModel {
                 }
             case .tool:
                 if row.toolName != "web_search", row.toolName != "open_page" { text.privateText.append(row.content) }
-            case .assistant, .system:
+            case .system:
+                // Hidden context (Continue in Chat). Read from the row: the
+                // record has it only once a request was built.
+                text.privateText.append(row.content)
+            case .assistant:
                 break
             }
         }

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 @testable import MferenceAppCore
 import Synchronization
 import Testing
@@ -77,6 +78,70 @@ final class ScriptedOutbound: OutboundChecking {
         let secret = try answer([Self.web], text: ChatText(isPrivateChat: true))
         #expect(await ToolPipeline(outbound: recording).run(call, in: secret).status == .ran)
         #expect(recording.rows.count == 1 && recording.rows.allSatisfy(\.fields.isEmpty))
+        #expect(recording.rows.first?.destination.isEmpty == true, "a site's name is text too")
+    }
+
+    /// A site's name can hold the marked word itself.
+    @Test func aMarkedWordIsHiddenInTheDestinationToo() {
+        let request = OutboundRequest(
+            tool: "Open a page",
+            content: OutboundContent(destination: "lindqvist.example",
+                                     fields: [OutboundField("Page", "https://lindqvist.example/a")]),
+            conversation: nil)
+        let row = OutboundRow(request, marks: [OutboundMark("lindqvist", reason: "x")], isPrivateChat: false,
+                              answer: .approved, date: .now)
+        #expect(row.destination == "[hidden].example")
+        #expect(row.fields == [OutboundField("Page", "https://[hidden].example/a")])
+    }
+
+    /// Continue in Chat stores Calendar's answer basis as a hidden row. It is
+    /// private from the first question on, before any request was built.
+    @Test func hiddenContextAndMemoriesArePrivateFromTheFirstAnswer() throws {
+        let store = ConversationStore(container: try AppModelContainer.inMemory())
+        _ = try MemoryStore(context: store.context).add("Lives on Harbour Lane")
+        let chat = ChatViewModel(service: ScriptedEngineService(), store: store, asksBeforePrivateTextLeaves: true)
+        let context = "Tuesday 14:00 check-up with Marta Lindqvist"
+        #expect(chat.continueChat(title: "Your week", context: context, turns: [("What is on Tuesday?", "A check-up.")]))
+        let conversation = try #require(try store.context.fetch(FetchDescriptor<Conversation>()).first)
+        let text = chat.chatText(of: conversation)
+        #expect(text.privateText.contains(context) && text.privateText.contains("Lives on Harbour Lane"))
+        #expect(text.personWrote == ["What is on Tuesday?"])
+    }
+
+    /// A message moved into a running answer brings its file's text and its
+    /// own words with it. The first card holds the answer still meanwhile.
+    @Test func aSteeredFileIsPrivateAndItsMessageIsTyped() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [ChatPipelineTests.search("s1", query: "tenant rights Harbour")]),
+            .init(content: "", toolCalls: [ChatPipelineTests.search("s2", query: "Lindqvist Harbour")]),
+            .init(content: "Done."),
+        ])
+        let store = ConversationStore(container: try AppModelContainer.inMemory())
+        _ = try MemoryStore(context: store.context).add("Lives on Harbour Lane")
+        let chat = ChatViewModel(service: service, store: store, tools: PagesToolbox(), outbound: ScriptedOutbound(),
+                                 asksBeforePrivateTextLeaves: true)
+        let file = FileManager.default.temporaryDirectory.appending(path: "lease-\(UUID().uuidString).txt")
+        try Data("The landlord is Marta Lindqvist of Harbour House.".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        chat.setWebEnabled(true)
+        chat.draft = "What are my rights as a tenant?"
+        chat.send()
+        let id = try #require(chat.selectedID)
+        try await ChatPipelineTests.waitUntil { chat.toolApprovals.current(for: id) != nil }
+        let first = try #require(chat.toolApprovals.current(for: id))
+        #expect(first.presentation.marks?.map(\.text) == ["Harbour"])
+
+        chat.attach([file])
+        try await ChatPipelineTests.waitUntil { chat.pendingAttachments.first?.attachment != nil }
+        chat.draft = "Look at Harbour House too"
+        chat.send()
+        chat.steer(try #require(chat.queuedMessages.first).id)
+        chat.toolApprovals.answer(first.id, with: .approveOnce)
+        try await ChatPipelineTests.waitUntil { chat.toolApprovals.current(for: id) != nil || !chat.isGenerating }
+        let second = chat.toolApprovals.current(for: id)
+        #expect(second?.presentation.marks?.map(\.text) == ["Lindqvist"])
+        if let second { chat.toolApprovals.answer(second.id, with: .decline) }
+        await chat.waitUntilIdle()
     }
 
     /// The whole chat: a search built from an attached file asks first, and
@@ -142,11 +207,16 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(web.outbound(for: toolCall("open_page", ["url": "https://a.example/s?q=Harbour%20Lane+14"]))
                 == OutboundContent(destination: "a.example",
                                    fields: [OutboundField("Page", "https://a.example/s?q=Harbour Lane 14")]))
+        // What is shown is what the named tool will use: a stray argument
+        // passes the schema and must not stand in for the real one.
+        let both = ["query": "x", "url": "https://a.example/lindqvist"]
+        #expect(web.outbound(for: toolCall("open_page", both))
+                == OutboundContent(destination: "a.example",
+                                   fields: [OutboundField("Page", "https://a.example/lindqvist")]))
+        #expect(web.outbound(for: toolCall("web_search", both))
+                == OutboundContent(destination: "Web search", fields: [OutboundField("Search", "x")]))
         let plugins: [any ToolPlugin] = [web, ToolboxPlugin.files { _ in nil }] + AppServices.preview().changeTools
-        for plugin in plugins {
-            for tool in plugin.tools where tool.leavesMac {
-                #expect(plugin.outbound(for: toolCall(tool.name, ["query": "x", "url": "https://a.example"])) != nil)
-            }
-        }
+        #expect(Set(plugins.flatMap(\.tools).filter(\.leavesMac).map(\.name)) == ["web_search", "open_page"],
+                "a new tool that leaves the Mac needs its own case above")
     }
 }

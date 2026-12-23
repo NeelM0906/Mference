@@ -235,7 +235,7 @@ public struct ToolPipeline: Sendable {
             }
             let request = OutboundRequest(tool: spec.title, content: content,
                                           conversation: answer.request.conversation)
-            switch await outbound.check(request, personWrote: answer.chatText.personWrote) {
+            switch await outbound.check(request, personWrote: answer.personWrote) {
             case .clear: break
             case .review(let found): marks = found
             case .refuse(let reason): return await done(.refused, Self.failure(reason))
@@ -364,7 +364,7 @@ public struct ToolPipeline: Sendable {
         if let leaving {
             var asked = false
             if case .ask = review { asked = true }
-            await outbound.record(OutboundRow(leaving, marks: marks, isPrivateChat: answer.chatText.isPrivateChat,
+            await outbound.record(OutboundRow(leaving, marks: marks, isPrivateChat: answer.isPrivateChat,
                                               answer: asked ? .approved : .notAsked, date: .now))
             if Task.isCancelled { return await stopped() }
         }

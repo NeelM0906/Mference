@@ -65,7 +65,7 @@ public enum OutboundVerdict: Sendable, Hashable {
 }
 
 /// One call that left, for "What Mference sent". Marked parts are already
-/// hidden, and a private chat's row holds no text.
+/// hidden, and a private chat's row holds only the tool and the time.
 public struct OutboundRow: Sendable, Hashable, Codable {
     public enum Answer: String, Sendable, Hashable, Codable {
         case notAsked, approved
@@ -73,6 +73,7 @@ public struct OutboundRow: Sendable, Hashable, Codable {
 
     public var date: Date
     public var tool: String
+    /// Empty for a private chat: a site's name can say what it was about.
     public var destination: String
     public var fields: [OutboundField]
     public var answer: Answer
@@ -89,10 +90,12 @@ public struct OutboundRow: Sendable, Hashable, Codable {
 
     init(_ request: OutboundRequest, marks: [OutboundMark], isPrivateChat: Bool, answer: Answer, date: Date) {
         let parts = marks.map(\.text).sorted { $0.count > $1.count }
-        let fields = isPrivateChat ? [] : request.content.fields.map { field in
-            OutboundField(field.label, parts.reduce(field.text) { $0.replacingOccurrences(of: $1, with: Self.hidden) })
+        func hiding(_ text: String) -> String {
+            parts.reduce(text) { $0.replacingOccurrences(of: $1, with: Self.hidden) }
         }
-        self.init(date: date, tool: request.tool, destination: request.content.destination, fields: fields,
+        let content = request.content
+        self.init(date: date, tool: request.tool, destination: isPrivateChat ? "" : hiding(content.destination),
+                  fields: isPrivateChat ? [] : content.fields.map { OutboundField($0.label, hiding($0.text)) },
                   answer: answer)
     }
 }
