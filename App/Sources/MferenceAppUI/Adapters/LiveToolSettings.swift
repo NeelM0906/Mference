@@ -49,7 +49,8 @@ public final class LiveToolSettings: ToolSettingsPage {
         let prefix = row.effect.label + " · "
         let extra = row.detail.hasPrefix(prefix) ? String(row.detail.dropFirst(prefix.count)) : nil
         return ToolSettingEntry(id: row.toolName, title: row.title, effect: effect(row.effect), detail: extra,
-                                access: ToolAccess(rawValue: row.setting.rawValue) ?? .ask, followsMode: row.followsMode)
+                                access: ToolAccess(rawValue: row.setting.rawValue) ?? .ask, followsMode: row.followsMode,
+                                allowedAccess: row.choices.compactMap { ToolAccess(rawValue: $0.rawValue) })
     }
 
     static func effect(_ effect: ToolEffect) -> ToolEffectKind {
@@ -59,6 +60,7 @@ public final class LiveToolSettings: ToolSettingsPage {
         case .changes: .changes
         case .sends: .sends
         case .deletes: .deletes
+        case .buys: .buys
         }
     }
 }

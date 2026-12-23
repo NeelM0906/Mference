@@ -1,6 +1,15 @@
 import Foundation
 import Observation
 
+/// What one "Allow for this chat" covers.
+public enum ToolGrant: Sendable, Hashable {
+    /// Every call of a tool.
+    case tool(String)
+    /// The look-ups of a plugin's tools that share a scope, such as one site
+    /// (`ToolPlugin.grantScope(for:)`). Never a call that changes something.
+    case scope(plugin: String, String)
+}
+
 /// One question to the person before a tool runs, shown in place of the
 /// composer (harness spec 3.2).
 public struct ToolApprovalRequest: Sendable, Hashable, Identifiable {
@@ -11,11 +20,13 @@ public struct ToolApprovalRequest: Sendable, Hashable, Identifiable {
     public let effect: ToolEffect
     /// What the tool will do: a title, one line and a preview.
     public let presentation: ToolPresentation
-    /// Offers "Allow for this chat" (never for sends and deletes).
+    /// Offers "Allow for this chat" (never for sends, deletes and purchases).
     public let mayAllowForChat: Bool
+    /// What "Allow for this chat" would cover.
+    public let grant: ToolGrant
 
     public init(id: UUID = UUID(), conversation: UUID?, toolName: String, pluginID: String, effect: ToolEffect,
-                presentation: ToolPresentation, mayAllowForChat: Bool) {
+                presentation: ToolPresentation, mayAllowForChat: Bool, grant: ToolGrant? = nil) {
         self.id = id
         self.conversation = conversation
         self.toolName = toolName
@@ -24,6 +35,7 @@ public struct ToolApprovalRequest: Sendable, Hashable, Identifiable {
         self.presentation = presentation
         // A grant is kept per chat: without one there is nothing to allow.
         self.mayAllowForChat = mayAllowForChat && !effect.alwaysAsks && conversation != nil
+        self.grant = grant ?? .tool(toolName)
     }
 }
 
@@ -31,7 +43,7 @@ public struct ToolApprovalRequest: Sendable, Hashable, Identifiable {
 public enum ToolApprovalAnswer: String, Sendable, Hashable, Codable {
     /// Return: run this call.
     case approveOnce
-    /// Run this call and later calls of the same tool in this chat.
+    /// Run this call and later calls the same grant covers in this chat.
     case allowForChat
     /// Escape or Don't allow: the person said no.
     case decline
@@ -44,8 +56,8 @@ public enum ToolApprovalAnswer: String, Sendable, Hashable, Codable {
 
 /// What the call pipeline needs from approvals, from any task.
 public protocol ToolApprovalAsking: Sendable {
-    /// Whether the person chose "Allow for this chat" for this tool.
-    func approvalGranted(tool: String, conversation: UUID?) async -> Bool
+    /// Whether the person chose "Allow for this chat" for this grant.
+    func approvalGranted(_ grant: ToolGrant, conversation: UUID?) async -> Bool
     /// Asks and waits. A cancelled task gets `.cancelled`.
     func requestApproval(_ request: ToolApprovalRequest) async -> ToolApprovalAnswer
 }
@@ -59,8 +71,8 @@ public protocol ToolApprovalAsking: Sendable {
 public final class ToolApprovals {
     /// Waiting requests, oldest first.
     public private(set) var pending: [ToolApprovalRequest] = []
-    /// Tools allowed for the rest of a chat, by chat.
-    public private(set) var grants: [UUID: Set<String>] = [:]
+    /// What is allowed for the rest of a chat, by chat.
+    public private(set) var grants: [UUID: Set<ToolGrant>] = [:]
     @ObservationIgnored private var waiting: [UUID: CheckedContinuation<ToolApprovalAnswer, Never>] = [:]
 
     public init() {}
@@ -71,15 +83,19 @@ public final class ToolApprovals {
     }
 
     public func isAllowedForChat(_ tool: String, in conversation: UUID?) -> Bool {
+        isAllowedForChat(.tool(tool), in: conversation)
+    }
+
+    public func isAllowedForChat(_ grant: ToolGrant, in conversation: UUID?) -> Bool {
         guard let conversation else { return false }
-        return grants[conversation]?.contains(tool) == true
+        return grants[conversation]?.contains(grant) == true
     }
 
     /// Asks and waits for `answer(_:with:)`. Cancelling the asking task
     /// answers `.cancelled` and removes the request.
     public func ask(_ request: ToolApprovalRequest) async -> ToolApprovalAnswer {
         if Task.isCancelled { return .cancelled }
-        if request.mayAllowForChat, isAllowedForChat(request.toolName, in: request.conversation) {
+        if request.mayAllowForChat, isAllowedForChat(request.grant, in: request.conversation) {
             return .approveOnce
         }
         return await withTaskCancellationHandler {
@@ -102,10 +118,10 @@ public final class ToolApprovals {
         var answer = answer
         if answer == .allowForChat {
             if request.mayAllowForChat, let conversation = request.conversation {
-                grants[conversation, default: []].insert(request.toolName)
+                grants[conversation, default: []].insert(request.grant)
                 continuation.resume(returning: .allowForChat)
-                // Other calls of the same tool waiting in this chat are covered.
-                for other in pending where other.conversation == conversation && other.toolName == request.toolName
+                // Other calls waiting in this chat that the grant covers.
+                for other in pending where other.conversation == conversation && other.grant == request.grant
                     && other.mayAllowForChat {
                     self.answer(other.id, with: .approveOnce)
                 }
@@ -126,9 +142,14 @@ public final class ToolApprovals {
     }
 
     /// A tool setting changed. Old grants and open cards cannot outlive it.
+    /// A scope can cover any of its plugin's tools, so every scope goes too:
+    /// at worst the person is asked again.
     func invalidate(tool: String) {
-        for (id, tools) in grants where tools.contains(tool) {
-            grants[id]?.remove(tool)
+        for (id, granted) in grants {
+            grants[id] = granted.filter { grant in
+                if case .tool(let name) = grant { return name != tool }
+                return false
+            }
         }
         for request in pending where request.toolName == tool {
             answer(request.id, with: .cancelled)
@@ -142,8 +163,8 @@ public final class ToolApprovals {
 }
 
 extension ToolApprovals: ToolApprovalAsking {
-    public nonisolated func approvalGranted(tool: String, conversation: UUID?) async -> Bool {
-        await isAllowedForChat(tool, in: conversation)
+    public nonisolated func approvalGranted(_ grant: ToolGrant, conversation: UUID?) async -> Bool {
+        await isAllowedForChat(grant, in: conversation)
     }
 
     public nonisolated func requestApproval(_ request: ToolApprovalRequest) async -> ToolApprovalAnswer {

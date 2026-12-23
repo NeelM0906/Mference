@@ -123,7 +123,7 @@ import Testing
     private struct MoveDuringReview: ToolApprovalAsking {
         let service: InMemoryCalendarService
         let event: CalendarEvent
-        func approvalGranted(tool: String, conversation: UUID?) async -> Bool { false }
+        func approvalGranted(_ grant: ToolGrant, conversation: UUID?) async -> Bool { false }
         func requestApproval(_ request: ToolApprovalRequest) async -> ToolApprovalAnswer {
             let update = EventChange(start: event.start.addingTimeInterval(3_600),
                                      end: event.end.addingTimeInterval(3_600))

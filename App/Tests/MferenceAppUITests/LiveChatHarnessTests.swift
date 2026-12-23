@@ -261,6 +261,23 @@ import Testing
         #expect(!delete.mayAllowForChat)
     }
 
+    /// One answer can cover several tools on one site: the card says so
+    /// before the person gives it.
+    @Test func theCardNamesTheSiteAChatGrantCovers() {
+        func card(_ grant: ToolGrant?, mayAllow: Bool = true) -> ApprovalCardRequest {
+            LiveChatMapping.card(ToolApprovalRequest(
+                conversation: UUID(), toolName: "open_site", pluginID: "browser", effect: .leavesMac,
+                presentation: ToolPresentation(title: "Open a site", summary: "a.example", kind: .web),
+                mayAllowForChat: mayAllow, grant: grant), position: 1, total: 1)
+        }
+        let site = card(.scope(plugin: "browser", "a.example"))
+        #expect(site.allowTitle == "Allow a.example for this chat")
+        #expect(site.allowNote == "In this chat, Mference won’t ask again before looking something up on a.example. "
+            + "This covers every tool that does.")
+        #expect(card(nil).allowTitle == "Allow for this chat" && card(nil).allowNote == nil)
+        #expect(card(.scope(plugin: "browser", "a.example"), mayAllow: false).allowNote == nil)
+    }
+
     @Test func theCardAnswersThePipelinesQuestion() async throws {
         let container = try AppModelContainer.inMemory()
         let approvals = ToolApprovals()

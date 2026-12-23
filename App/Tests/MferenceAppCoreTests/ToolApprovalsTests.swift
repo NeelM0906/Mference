@@ -71,6 +71,27 @@ import Testing
         #expect(!approvals.isAllowedForChat("create_note", in: chat))
     }
 
+    @Test func aScopeGrantCoversItsPluginsCallsUntilAnyToolSettingChanges() async {
+        let approvals = ToolApprovals()
+        let chat = UUID()
+        func ask(_ tool: String, _ site: String, plugin: String = "browser") -> ToolApprovalRequest {
+            ToolApprovalRequest(conversation: chat, toolName: tool, pluginID: plugin, effect: .leavesMac,
+                                presentation: ToolPresentation(title: "Open", summary: site), mayAllowForChat: true,
+                                grant: .scope(plugin: plugin, site))
+        }
+        let open = ask("open", "a.example"), click = ask("click", "a.example"), other = ask("open", "b.example")
+        let tasks = [open, click, other].map { request in Task { await approvals.ask(request) } }
+        await waitUntil { approvals.pending.count == 3 }
+        #expect(approvals.answer(open.id, with: .allowForChat))
+        #expect(approvals.pending.map(\.id) == [other.id], "one site's grant covers that site only")
+        #expect(!approvals.isAllowedForChat(.scope(plugin: "other", "a.example"), in: chat))
+        #expect(!approvals.isAllowedForChat("open", in: chat))
+        approvals.invalidate(tool: "click")
+        #expect(!approvals.isAllowedForChat(.scope(plugin: "browser", "a.example"), in: chat))
+        approvals.cancelAll(in: chat)
+        #expect(await values(tasks) == [.allowForChat, .approveOnce, .cancelled])
+    }
+
     @Test func noChatMeansNoAllowForTheChat() {
         #expect(!request(in: nil).mayAllowForChat)
         #expect(request(in: UUID()).mayAllowForChat)

@@ -5,23 +5,23 @@ import Testing
 
 /// Answers approval requests from a script and remembers what was asked.
 final class ScriptedApprover: ToolApprovalAsking {
-    private let state: Mutex<(answers: [ToolApprovalAnswer], asked: [ToolApprovalRequest], granted: Set<String>)>
+    private let state: Mutex<(answers: [ToolApprovalAnswer], asked: [ToolApprovalRequest], granted: Set<ToolGrant>)>
 
-    init(_ answers: [ToolApprovalAnswer] = [], granted: Set<String> = []) {
+    init(_ answers: [ToolApprovalAnswer] = [], granted: Set<ToolGrant> = []) {
         state = Mutex((answers, [], granted))
     }
 
     var asked: [ToolApprovalRequest] { state.withLock { $0.asked } }
 
-    func approvalGranted(tool: String, conversation: UUID?) async -> Bool {
-        state.withLock { $0.granted.contains(tool) }
+    func approvalGranted(_ grant: ToolGrant, conversation: UUID?) async -> Bool {
+        state.withLock { $0.granted.contains(grant) }
     }
 
     func requestApproval(_ request: ToolApprovalRequest) async -> ToolApprovalAnswer {
         state.withLock { state in
             state.asked.append(request)
             let answer = state.answers.isEmpty ? .decline : state.answers.removeFirst()
-            if answer == .allowForChat { state.granted.insert(request.toolName) }
+            if answer == .allowForChat { state.granted.insert(request.grant) }
             return answer
         }
     }
@@ -505,6 +505,126 @@ final class EventLog: Sendable {
         #expect(await ToolPipeline().run(toolCall("read_events"), in: answer).status == .refused)
         #expect(ran.withLock { $0 } == 0)
         #expect(answer.toolsSignature == before, "the list the model sees does not change")
+    }
+
+    /// A tool that sends: Web and Offline mode bind it like a web search.
+    private static func sending(_ ran: @escaping @Sendable () -> Void) -> FakeToolPlugin {
+        FakeToolPlugin(id: "mail", tools: [
+            ToolSpec(definition: FakeToolPlugin.spec("send", .sends).definition, effect: .sends, title: "Send",
+                     leavesMac: true),
+        ], handler: { _ in ran(); return ToolOutcome(content: "sent") })
+    }
+
+    @Test func offlineModeStopsASendAfterItWasApproved() async throws {
+        let ran = Mutex(0), online = Mutex(true)
+        let registry = ToolRegistry()
+        _ = try registry.register(Self.sending { ran.withLock { $0 += 1 } })
+        let conversation = UUID()
+        let answer = try #require(registry.makeAnswer(for: ToolRequest(conversation: conversation, chips: [.web])) {
+            online.withLock { $0 }
+        })
+        let approvals = ToolApprovals()
+        let task = Task { await ToolPipeline(approvals: approvals).run(toolCall("send"), in: answer) }
+        await waitUntil("the request shows") { approvals.current(for: conversation) != nil }
+        online.withLock { $0 = false }
+        approvals.answer(try #require(approvals.current(for: conversation)).id, with: .approveOnce)
+        #expect(await task.value.status == .refused)
+        // Offline from the start: refused without a question.
+        #expect(await ToolPipeline(approvals: approvals).run(toolCall("send"), in: answer).status == .refused)
+        #expect(ran.withLock { $0 } == 0)
+        online.withLock { $0 = true }
+        #expect(await ToolPipeline(approvals: ScriptedApprover([.approveOnce])).run(toolCall("send"), in: answer)
+            .status == .ran)
+        #expect(ran.withLock { $0 } == 1)
+    }
+
+    @Test func turningWebOffMidAnswerStopsASend() async throws {
+        let ran = Mutex(0)
+        let plugin = Self.sending { ran.withLock { $0 += 1 } }
+        let web = try answer([plugin], chips: [.web])
+        let before = web.toolsSignature
+        web.updateWeb(enabled: false)
+        let approver = ScriptedApprover([.approveOnce])
+        #expect(await ToolPipeline(approvals: approver).run(toolCall("send"), in: web).status == .refused)
+        #expect(approver.asked.isEmpty && ran.withLock { $0 } == 0)
+        #expect(web.toolsSignature == before)
+        // An answer that started without Web never gains it.
+        let local = try answer([plugin, Self.calendar])
+        local.updateWeb(enabled: true)
+        #expect(await ToolPipeline(approvals: approver).run(toolCall("send"), in: local).status == .refused)
+    }
+
+    /// Allowing one site covers looking at it with any of the plugin's
+    /// tools. A tool that changes something there still asks for itself.
+    @Test func aSiteGrantCoversLookingButNeverChanges() async throws {
+        let plugin = FakeToolPlugin(id: "browser", tools: [
+            FakeToolPlugin.spec("open", .leavesMac, defaultSetting: .ask),
+            FakeToolPlugin.spec("read", .leavesMac, defaultSetting: .ask),
+            FakeToolPlugin.spec("rename", .changes),
+        ], scopeArgument: "site")
+        let approvals = ToolApprovals()
+        let conversation = UUID()
+        let answer = try answer([plugin], chips: [.web], conversation: conversation)
+        let pipeline = ToolPipeline(approvals: approvals)
+        let open = Task { await pipeline.run(toolCall("open", ["site": "a.example"]), in: answer) }
+        await waitUntil("the site's card shows") { approvals.current(for: conversation) != nil }
+        let card = try #require(approvals.current(for: conversation))
+        #expect(card.grant == .scope(plugin: "browser", "a.example"))
+        approvals.answer(card.id, with: .allowForChat)
+        #expect(await open.value.status == .ran)
+        #expect(await pipeline.run(toolCall("read", ["site": "a.example"]), in: answer).status == .ran)
+
+        for call in [toolCall("read", ["site": "b.example"]), toolCall("rename", ["site": "a.example"])] {
+            let task = Task { await pipeline.run(call, in: answer) }
+            for _ in 0..<200 where approvals.current(for: conversation) == nil {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let next = approvals.current(for: conversation)
+            #expect(next?.toolName == call.name, "\(call.name) must ask")
+            if let next { approvals.answer(next.id, with: .decline) }
+            #expect(await task.value.status == .declined)
+        }
+    }
+
+    /// A change inside a site asks every time. Its card offers no chat-wide
+    /// answer, so one click can never cover another site or a waiting card.
+    @Test func aChangeInsideASiteIsNeverAllowedForTheWholeChat() async throws {
+        let plugin = FakeToolPlugin(id: "browser", tools: [FakeToolPlugin.spec("rename", .changes)],
+                                    scopeArgument: "site")
+        let approvals = ToolApprovals()
+        let conversation = UUID()
+        let answer = try answer([plugin], conversation: conversation)
+        let pipeline = ToolPipeline(approvals: approvals)
+        let first = Task { await pipeline.run(toolCall("rename", ["site": "a.example"]), in: answer) }
+        await waitUntil("the first card shows") { approvals.pending.count == 1 }
+        let waiting = Task { await pipeline.run(toolCall("rename", ["site": "b.example"]), in: answer) }
+        await waitUntil("the second card waits") { approvals.pending.count == 2 }
+        #expect(approvals.pending.map(\.mayAllowForChat) == [false, false])
+
+        approvals.answer(try #require(approvals.pending.first).id, with: .allowForChat)
+        #expect(await first.value.status == .ran)
+        #expect(approvals.pending.count == 1, "the other site's card must still wait")
+        #expect(approvals.grants[conversation, default: []].isEmpty)
+        if let next = approvals.pending.first { approvals.answer(next.id, with: .decline) }
+        #expect(await waiting.value.status == .declined)
+
+        let again = Task { await pipeline.run(toolCall("rename", ["site": "a.example"]), in: answer) }
+        for _ in 0..<200 where approvals.pending.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(approvals.pending.count == 1, "the same site must ask again")
+        if let next = approvals.pending.first { approvals.answer(next.id, with: .decline) }
+        #expect(await again.value.status == .declined)
+    }
+
+    @Test func aQuestionShowsEveryArgument() async throws {
+        let approver = ScriptedApprover([.decline])
+        let call = ToolCall(id: "c1", name: "pay", arguments: .object([
+            "to": .string("Shop"), "amount": .number(42), "items": .array([.object(["sku": .string("A1")])]),
+        ]), argumentsJSON: "{}")
+        let plugin = FakeToolPlugin(id: "shop", tools: [FakeToolPlugin.spec("pay", .buys)])
+        _ = await ToolPipeline(approvals: approver).run(call, in: try answer([plugin]))
+        let shown = try #require(approver.asked.first)
+        #expect(shown.presentation.preview == "amount: 42\nitems: [{\"sku\":\"A1\"}]\nto: Shop")
+        #expect(!shown.mayAllowForChat)
     }
 
     @Test func narrowingWhileAQuestionWaitsRefusesTheApprovedCall() async throws {

@@ -292,6 +292,19 @@ chat) and each tool's Off, Ask or Allow, saved in the same store as
 unchanged and stays about macOS privacy permissions: a tool that needs one
 asks the broker for it when it runs, apart from the tool's own approval.
 
+What a tool may do and whether it leaves the Mac are separate (2026-12-23).
+`ToolEffect` says what it does; `buys` is new and always asks, like `sends`
+and `deletes`. `ToolSpec.leavesMac` says a call sends something out, whatever
+its effect. Such a tool runs only while the chat's Web switch is on and the app
+is not offline. Both are read again right before each call runs, so switching
+either off stops the next call of an answer that is still being written.
+"Allow for this chat" is stored as a `ToolGrant`: a tool, or a scope the plugin
+names in `grantScope(for:)`, such as one site. A scope covers the plugin's
+look-ups only, and the card names it. A call that changes something inside a
+scope asks every time: its card has no "Allow for this chat".
+Changing any tool's setting clears every scope. `ToolSpec.mayBeAllowed` false offers Ask and Off only. A
+question shows every argument of the call when the plugin gives no preview.
+
 ## Usage counts outside the SwiftData store (2026-12-10)
 
 Settings › Usage reads `UsageLog`. It is an append-only file of

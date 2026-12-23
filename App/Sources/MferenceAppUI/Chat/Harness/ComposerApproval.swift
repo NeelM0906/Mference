@@ -53,9 +53,10 @@ struct ComposerApprovalCard: View {
                 .accessibilityHint("Escape. The model is told you declined")
                 Spacer(minLength: MFSpacing.s)
                 if request.mayAllowForChat {
-                    Button("Allow for this chat") { click(.allowForChat) }
+                    Button(request.allowTitle) { click(.allowForChat) }
                         .buttonStyle(.mfSecondary)
-                        .accessibilityHint("Allows this tool without asking for the rest of this chat")
+                        .accessibilityHint(request.allowNote
+                            ?? "Allows this tool without asking for the rest of this chat")
                 }
                 Button {
                     click(.allowOnce)
@@ -68,6 +69,12 @@ struct ComposerApprovalCard: View {
                 .buttonStyle(.mfPrimary)
                 .accessibilityLabel("Allow once")
                 .accessibilityHint("Return")
+            }
+            if let note = request.allowNote {
+                Text(note)
+                    .font(MFFont.caption)
+                    .foregroundStyle(MFColor.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(MFSpacing.comfortable)

@@ -7,6 +7,15 @@ import Testing
 @Suite struct ToolPermissionTests {
     typealias Rule = ToolPermissionPolicy.ModeRule
 
+    static func decide(_ effect: ToolEffect, mode: ToolPermissionMode, setting: ToolSetting?, webEnabled: Bool,
+                       grantedForChat: Bool = false, leavesMac: Bool = false, mayBeAllowed: Bool = true) -> ToolDecision {
+        let definition = ToolDefinition(name: "tool", description: "", parameters: .object([:]))
+        return ToolPermissionPolicy.decide(
+            spec: ToolSpec(definition: definition, effect: effect, title: "Tool", leavesMac: leavesMac,
+                           mayBeAllowed: mayBeAllowed),
+            mode: mode, setting: setting, webEnabled: webEnabled, grantedForChat: grantedForChat)
+    }
+
     @Test(arguments: [
         (ToolEffect.reads, ToolPermissionMode.readOnly, Rule.runs),
         (.reads, .askFirst, .runs),
@@ -23,10 +32,13 @@ import Testing
         (.deletes, .readOnly, .never),
         (.deletes, .askFirst, .asks),
         (.deletes, .allowChanges, .asks),
+        (.buys, .readOnly, .never),
+        (.buys, .askFirst, .asks),
+        (.buys, .allowChanges, .asks),
     ])
     func modeTable(effect: ToolEffect, mode: ToolPermissionMode, rule: Rule) {
         #expect(ToolPermissionPolicy.rule(for: effect, in: mode) == rule)
-        let decision = ToolPermissionPolicy.decide(effect: effect, mode: mode, setting: nil, webEnabled: true)
+        let decision = Self.decide(effect, mode: mode, setting: nil, webEnabled: true)
         switch rule {
         case .runs: #expect(decision == .run)
         case .asks: #expect(decision == .ask(mayAllowForChat: !effect.alwaysAsks))
@@ -36,53 +48,79 @@ import Testing
 
     @Test(arguments: ToolPermissionMode.allCases)
     func leavingTheMacNeedsTheWebChip(mode: ToolPermissionMode) {
-        let off = ToolPermissionPolicy.decide(effect: .leavesMac, mode: mode, setting: nil, webEnabled: false)
+        let off = Self.decide(.leavesMac, mode: mode, setting: nil, webEnabled: false)
         #expect(off == .refuse(.webOff))
         #expect(!off.isOffered)
-        #expect(ToolPermissionPolicy.decide(effect: .reads, mode: mode, setting: nil, webEnabled: false) == .run)
+        #expect(Self.decide(.reads, mode: mode, setting: nil, webEnabled: false) == .run)
+    }
+
+    @Test(arguments: ToolEffect.allCases)
+    func nothingThatLeavesTheMacIsOfferedWithWebOff(effect: ToolEffect) {
+        for mode in ToolPermissionMode.allCases {
+            #expect(Self.decide(effect, mode: mode, setting: .allow, webEnabled: false, grantedForChat: true,
+                                leavesMac: true) == .refuse(.webOff))
+        }
+    }
+
+    @Test func aToolThatCannotBeAllowedAsksUntilItsScopeIsGranted() {
+        func decide(granted: Bool) -> ToolDecision {
+            Self.decide(.leavesMac, mode: .allowChanges, setting: .allow, webEnabled: true, grantedForChat: granted,
+                        mayBeAllowed: false)
+        }
+        #expect(decide(granted: false) == .ask(mayAllowForChat: true))
+        #expect(decide(granted: true) == .run)
+    }
+
+    /// Also when the person chose nothing and the plugin gave no default.
+    @Test(arguments: [ToolEffect.reads, .leavesMac, .changes])
+    func aToolThatCannotBeAllowedAsksInEveryModeThatRunsIt(effect: ToolEffect) {
+        for mode in ToolPermissionMode.allCases where ToolPermissionPolicy.rule(for: effect, in: mode) != .never {
+            #expect(Self.decide(effect, mode: mode, setting: nil, webEnabled: true, mayBeAllowed: false)
+                    == .ask(mayAllowForChat: true))
+        }
     }
 
     @Test(arguments: ToolPermissionMode.allCases)
     func offIsNeverOffered(mode: ToolPermissionMode) {
         for effect in ToolEffect.allCases {
-            let decision = ToolPermissionPolicy.decide(effect: effect, mode: mode, setting: .off, webEnabled: true)
+            let decision = Self.decide(effect, mode: mode, setting: .off, webEnabled: true)
             #expect(decision == .refuse(.turnedOff))
             #expect(!decision.isOffered)
         }
     }
 
     @Test func readOnlyRefusalsStayOfferedSoTheModelHearsWhy() {
-        let decision = ToolPermissionPolicy.decide(effect: .changes, mode: .readOnly, setting: nil, webEnabled: true)
+        let decision = Self.decide(.changes, mode: .readOnly, setting: nil, webEnabled: true)
         #expect(decision.isOffered)
         #expect(ToolRefusal.readOnly.message(tool: "Add an event").contains("Read only"))
     }
 
     @Test func askSettingAsksEvenWhereTheModeRuns() {
-        #expect(ToolPermissionPolicy.decide(effect: .reads, mode: .askFirst, setting: .ask, webEnabled: true)
+        #expect(Self.decide(.reads, mode: .askFirst, setting: .ask, webEnabled: true)
                 == .ask(mayAllowForChat: true))
-        #expect(ToolPermissionPolicy.decide(effect: .changes, mode: .allowChanges, setting: .ask, webEnabled: true)
+        #expect(Self.decide(.changes, mode: .allowChanges, setting: .ask, webEnabled: true)
                 == .ask(mayAllowForChat: true))
     }
 
     @Test func allowSettingRunsChangesButNeverWidensTheMode() {
-        #expect(ToolPermissionPolicy.decide(effect: .changes, mode: .askFirst, setting: .allow, webEnabled: true)
+        #expect(Self.decide(.changes, mode: .askFirst, setting: .allow, webEnabled: true)
                 == .run)
-        #expect(ToolPermissionPolicy.decide(effect: .changes, mode: .readOnly, setting: .allow, webEnabled: true)
+        #expect(Self.decide(.changes, mode: .readOnly, setting: .allow, webEnabled: true)
                 == .refuse(.readOnly))
-        #expect(ToolPermissionPolicy.decide(effect: .sends, mode: .allowChanges, setting: .allow, webEnabled: true)
+        #expect(Self.decide(.sends, mode: .allowChanges, setting: .allow, webEnabled: true)
                 == .ask(mayAllowForChat: false))
-        #expect(ToolPermissionPolicy.decide(effect: .deletes, mode: .askFirst, setting: .allow, webEnabled: true)
+        #expect(Self.decide(.deletes, mode: .askFirst, setting: .allow, webEnabled: true)
                 == .ask(mayAllowForChat: false))
     }
 
     @Test func chatGrantCoversChangesButNotSendsOrDeletes() {
-        #expect(ToolPermissionPolicy.decide(effect: .changes, mode: .askFirst, setting: nil, webEnabled: true,
+        #expect(Self.decide(.changes, mode: .askFirst, setting: nil, webEnabled: true,
                                             grantedForChat: true) == .run)
-        #expect(ToolPermissionPolicy.decide(effect: .reads, mode: .askFirst, setting: .ask, webEnabled: true,
+        #expect(Self.decide(.reads, mode: .askFirst, setting: .ask, webEnabled: true,
                                             grantedForChat: true) == .run)
-        #expect(ToolPermissionPolicy.decide(effect: .sends, mode: .allowChanges, setting: nil, webEnabled: true,
+        #expect(Self.decide(.sends, mode: .allowChanges, setting: nil, webEnabled: true,
                                             grantedForChat: true) == .ask(mayAllowForChat: false))
-        #expect(ToolPermissionPolicy.decide(effect: .changes, mode: .readOnly, setting: nil, webEnabled: true,
+        #expect(Self.decide(.changes, mode: .readOnly, setting: nil, webEnabled: true,
                                             grantedForChat: true) == .refuse(.readOnly))
     }
 
@@ -91,7 +129,8 @@ import Testing
         #expect(ToolPermissionMode.allCases.map(\.title) == ["Read only", "Ask first", "Allow changes"])
         #expect(ToolPermissionMode.allowChanges.needsConfirmation)
         #expect(!ToolPermissionMode.askFirst.needsConfirmation)
-        #expect(ToolEffect.allCases.map(\.label) == ["Reads", "Leaves the Mac", "Changes", "Sends", "Deletes"])
+        #expect(ToolEffect.allCases.map(\.label) == ["Reads", "Leaves the Mac", "Changes", "Sends", "Deletes",
+                                                   "Buys"])
     }
 }
 
