@@ -22,7 +22,7 @@ Without a model, as CI does. Every written answer in `replies/` must fail
 exactly the checks it names, and a good one must pass them all:
 
 ```bash
-swift test --package-path App -j 4 --filter MferenceEvalsTests
+Scripts/test.sh -j 4 --package-path App --disable-automatic-resolution --filter MferenceEvalsTests
 ```
 
 With a model: this is a model run. Follow the rules in
