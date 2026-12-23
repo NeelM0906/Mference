@@ -278,20 +278,15 @@ final class ScriptedComposeEngine: EngineServicing, @unchecked Sendable {
         let held = FakeEngineScript(events: [.content("Hi"), .content(" there")], holdAfterEvents: 1,
                                     holdReached: reached, holdGate: FakeEngineLatch())
         let journal = FakeEngineJournal()
-        let llama = FakeEngineBackend(engine: .llamaCpp, journal: journal, scripts: [AppModel.gemma4_12b.modelID: held])
-        let catalog = EngineCatalog(models: [
-            FakeEngineBackend.descriptor(id: AppModel.gemma4_12b.modelID, engine: .llamaCpp,
-                                         product: EngineProductSlot(modelID: AppModel.gemma4_12b.modelID)),
-        ])
-        let engine = EngineService(discover: { catalog }) { catalog, observer in
-            EngineHost(catalog: catalog, backends: [llama], idleUnloadAfter: nil, observer: observer)
-        }
+        let engine = AppServices.fakeEngine(installed: [.gemma4_12b],
+                                            scripts: [AppModel.gemma4_12b.modelID: held], journal: journal)
         let composer = Self.inbox(engine: engine).composer
         composer.open()
         composer.body = "hi sam"
         composer.run(.fixGrammar)
-        try await reached.wait()
+        await waitUntil("the first scripted mail token") { reached.isOpen }
         composer.cancelAssist()
+        guard reached.isOpen else { return }
         await composer.waitForAssist()
         #expect(composer.body == "hi sam" && composer.assistState == .idle)
         let deadline = ContinuousClock.now + .seconds(10)

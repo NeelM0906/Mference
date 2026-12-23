@@ -335,7 +335,7 @@ import UniformTypeIdentifiers
         let catalog = EngineCatalog(models: [base.pairing(EngineVisionProjector(location: projector, sizeBytes: 5))])
         return EngineService(discover: { catalog }, makeHost: { catalog, observer in
             EngineHost(catalog: catalog, backends: [FakeEngineBackend(engine: .llamaCpp)], observer: observer)
-        })
+        }, physicalMemory: 32 << 30)
     }
 
     @Test @MainActor func anIncludedEncoderCannotBeDeletedAsAnOptionalDownload() async throws {

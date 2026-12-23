@@ -921,7 +921,7 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
             AppServices.fakeCatalog(FileManager.default.fileExists(atPath: file.path) ? [.minicpm5_15b] : [])
         }, makeHost: { catalog, observer in
             EngineHost(catalog: catalog, backends: [FakeEngineBackend(engine: .llamaCpp)], observer: observer)
-        })
+        }, physicalMemory: bigMac.physicalMemory)
         let downloads = DownloadManager(destination: destination, sources: [.minicpm5_15b: src], allowedHosts: ["127.0.0.1"],
                                         policy: .init(memoryFit: bigMac), availableBytes: { _ in 1 << 40 },
                                         onInstalled: { _ in await engine.refreshCatalog() })

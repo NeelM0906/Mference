@@ -286,8 +286,9 @@ import Testing
             AppServices.fakeCatalog(FileManager.default.fileExists(atPath: file.path) ? [.minicpm5_15b] : [])
         }, makeHost: { catalog, observer in
             EngineHost(catalog: catalog, backends: [FakeEngineBackend(engine: .llamaCpp)], observer: observer)
-        })
-        let downloads = DownloadManager(destination: destination, sources: [.minicpm5_15b: source], allowedHosts: [])
+        }, physicalMemory: bigMac.physicalMemory)
+        let downloads = DownloadManager(destination: destination, sources: [.minicpm5_15b: source], allowedHosts: [],
+                                        policy: .init(memoryFit: bigMac))
         let library = ModelLibrary(engine: engine, downloads: downloads,
                                    settings: AppSettings(store: InMemorySettingsStore()), memoryFit: bigMac, chipName: nil)
         await library.refresh()

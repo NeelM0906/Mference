@@ -8,16 +8,8 @@ import Testing
 
     static func gemmaEngine(answer: String, installed: Bool = true) -> EngineService {
         let script = FakeEngineScript(events: [.content(answer)])
-        let journal = FakeEngineJournal()
-        let llama = FakeEngineBackend(engine: .llamaCpp, journal: journal,
+        return AppServices.fakeEngine(installed: installed ? [.gemma4_12b] : [],
                                       scripts: [AppModel.gemma4_12b.modelID: script])
-        let catalog = EngineCatalog(models: installed ? [
-            FakeEngineBackend.descriptor(id: AppModel.gemma4_12b.modelID, engine: .llamaCpp,
-                                         product: EngineProductSlot(modelID: AppModel.gemma4_12b.modelID)),
-        ] : [])
-        return EngineService(discover: { catalog }) { catalog, observer in
-            EngineHost(catalog: catalog, backends: [llama], idleUnloadAfter: nil, observer: observer)
-        }
     }
 
     @Test func appleModelAnswersWhenAvailable() async throws {
@@ -201,14 +193,8 @@ import Testing
         let reached = FakeEngineLatch()
         let script = FakeEngineScript(events: [.content("Partial"), .content(" title")], holdAfterEvents: 1,
                                       holdReached: reached, holdGate: gate)
-        let llama = FakeEngineBackend(engine: .llamaCpp, scripts: [AppModel.gemma4_12b.modelID: script])
-        let catalog = EngineCatalog(models: [
-            FakeEngineBackend.descriptor(id: AppModel.gemma4_12b.modelID, engine: .llamaCpp,
-                                         product: EngineProductSlot(modelID: AppModel.gemma4_12b.modelID)),
-        ])
-        let engine = EngineService(discover: { catalog }) { catalog, observer in
-            EngineHost(catalog: catalog, backends: [llama], idleUnloadAfter: nil, observer: observer)
-        }
+        let engine = AppServices.fakeEngine(installed: [.gemma4_12b],
+                                            scripts: [AppModel.gemma4_12b.modelID: script])
         let service = AppleModelService(primary: EngineTextModel(engine: engine), fallback: nil)
         let task = Task { try await service.title(for: "Some text") }
         defer { gate.open() }
