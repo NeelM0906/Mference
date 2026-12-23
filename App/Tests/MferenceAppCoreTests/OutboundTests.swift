@@ -81,17 +81,45 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(recording.rows.first?.destination.isEmpty == true, "a site's name is text too")
     }
 
-    /// A site's name can hold the marked word itself.
-    @Test func aMarkedWordIsHiddenInTheDestinationToo() {
-        let request = OutboundRequest(
-            tool: "Open a page",
-            content: OutboundContent(destination: "lindqvist.example",
-                                     fields: [OutboundField("Page", "https://lindqvist.example/a")]),
-            conversation: nil)
-        let row = OutboundRow(request, marks: [OutboundMark("lindqvist", reason: "x")], isPrivateChat: false,
-                              answer: .approved, date: .now)
-        #expect(row.destination == "[hidden].example")
-        #expect(row.fields == [OutboundField("Page", "https://[hidden].example/a")])
+    /// A site's name can hold the private word, or be part of a longer
+    /// private address: the row then keeps no part of the name.
+    @Test(arguments: ["Booked at https://lindqvist-clinic.example/booking/8842", "My doctor is Lindqvist of Porto"])
+    func aPrivateSiteNameLeavesNoTraceInTheRow(note: String) throws {
+        let web = ToolboxPlugin.web(spec: try WebAnswersSpec.load()) { _ in nil }
+        let call = toolCall("open_page", ["url": "https://lindqvist-clinic.example/booking/8842"])
+        let content = try #require(web.outbound(for: call))
+        let marks = try answer([Self.web], text: ChatText(privateText: [note])).copiedPrivateText(in: content)
+        #expect(!marks.isEmpty)
+        let request = OutboundRequest(tool: "Open a page", content: content, conversation: nil)
+        let row = OutboundRow(request, marks: marks, isPrivateChat: false, answer: .approved, date: .now)
+        #expect(row.destination == "[hidden]")
+        #expect(!row.fields.contains { $0.text.localizedCaseInsensitiveContains("lindqvist") })
+        let other = OutboundRow(request, marks: [OutboundMark("8842", reason: "x")], isPrivateChat: false,
+                                answer: .approved, date: .now)
+        #expect(other.destination == "lindqvist-clinic.example", "an unrelated mark keeps the site's name")
+    }
+
+    /// Making a chat private while it answers holds from the next call on.
+    @Test func aChatMadePrivateMidAnswerKeepsNoText() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [ChatPipelineTests.search("s1", query: "tenant rights Harbour")]),
+            .init(content: "Done."),
+        ])
+        let store = ConversationStore(container: try AppModelContainer.inMemory())
+        _ = try MemoryStore(context: store.context).add("Lives on Harbour Lane")
+        let outbound = ScriptedOutbound()
+        let chat = ChatViewModel(service: service, store: store, tools: PagesToolbox(), outbound: outbound,
+                                 asksBeforePrivateTextLeaves: true)
+        chat.setWebEnabled(true)
+        chat.draft = "What are my rights as a tenant?"
+        chat.send()
+        let id = try #require(chat.selectedID)
+        try await ChatPipelineTests.waitUntil { chat.toolApprovals.current(for: id) != nil }
+        chat.setPrivate(true)
+        chat.toolApprovals.answer(try #require(chat.toolApprovals.current(for: id)).id, with: .approveOnce)
+        await chat.waitUntilIdle()
+        #expect(outbound.rows.count == 1)
+        #expect(outbound.rows.allSatisfy { $0.fields.isEmpty && $0.destination.isEmpty })
     }
 
     /// Continue in Chat stores Calendar's answer basis as a hidden row. It is

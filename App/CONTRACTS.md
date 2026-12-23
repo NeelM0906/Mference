@@ -311,8 +311,10 @@ Every tool whose `ToolSpec.leavesMac` is true says what a call would send, and
 where, in `ToolPlugin.outbound(for:)`; a call that cannot is refused.
 `ToolPipeline` shows it to an `OutboundChecking` before it asks or runs
 anything. The check can clear it, ask with parts marked, or refuse. It then
-gets one `OutboundRow` per call that runs, with marked parts replaced by
-"[hidden]"; from a private chat it holds only the tool and the time.
+gets one `OutboundRow` per call that runs, with marked parts, and the name of a
+site they mention, replaced by "[hidden]". From a private chat, or one made
+private while it answers, a row holds only the tool, the time and whether the
+person was asked.
 
 The pipeline also compares the outgoing text with the chat's private text
 (`PrivateText`): results of plugins whose `returnsPrivateText` is true,

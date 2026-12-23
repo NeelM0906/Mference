@@ -94,9 +94,24 @@ public struct OutboundRow: Sendable, Hashable, Codable {
             parts.reduce(text) { $0.replacingOccurrences(of: $1, with: Self.hidden) }
         }
         let content = request.content
-        self.init(date: date, tool: request.tool, destination: isPrivateChat ? "" : hiding(content.destination),
+        let site = Self.isNamed(content.destination, in: parts) ? Self.hidden : content.destination
+        self.init(date: date, tool: request.tool, destination: isPrivateChat ? "" : site,
                   fields: isPrivateChat ? [] : content.fields.map { OutboundField($0.label, hiding($0.text)) },
                   answer: answer)
+    }
+}
+
+extension OutboundRow {
+    /// Whether a marked part names `destination` or shares a word with it: a
+    /// mark can be one word of a site's name, or an address around it.
+    private static func isNamed(_ destination: String, in parts: [String]) -> Bool {
+        func words(_ text: String) -> Set<String> {
+            Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.filter { $0.count >= 4 }.map(String.init))
+        }
+        let name = words(destination)
+        return parts.contains { part in
+            part.localizedCaseInsensitiveContains(destination) || !words(part).isDisjoint(with: name)
+        }
     }
 }
 

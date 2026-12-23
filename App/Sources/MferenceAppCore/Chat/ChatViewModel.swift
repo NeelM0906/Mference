@@ -1060,6 +1060,7 @@ public final class ChatViewModel {
             }
         }
         isPrivate = value
+        if generatingConversationID == selectedID { runningTools?.updatePrivacy(isPrivate: value) }
         guard let conversation else { return }
         if value, chatRecords[conversation.id]?.lastRequest?.document != nil {
             chatRecords.update(conversation.id) { $0.forgetAttachmentRender() }

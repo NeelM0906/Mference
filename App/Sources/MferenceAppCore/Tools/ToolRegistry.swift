@@ -180,11 +180,11 @@ public final class ToolAnswer: Sendable {
     private let numbering: Mutex<(byKey: [String: Int], next: Int)>
     private let closing = Mutex<(closed: Bool, withdrawn: Set<String>)>((false, []))
     private let mayLeaveMac: @Sendable () async -> Bool
-    let isPrivateChat: Bool
     /// The chat's text: read when a call first leaves the Mac, then added to
     /// as tools return more and the person writes again (Steer).
     private let chatText: Mutex<HeldText>
     private struct HeldText {
+        var isPrivateChat: Bool
         var typed: [String]
         var typedRead = 0
         var waiting: [String]
@@ -207,8 +207,8 @@ public final class ToolAnswer: Sendable {
         self.parts = parts
         self.known = known
         self.mayLeaveMac = mayLeaveMac
-        isPrivateChat = chatText.isPrivateChat
-        self.chatText = Mutex(HeldText(typed: chatText.personWrote, waiting: chatText.privateText))
+        self.chatText = Mutex(HeldText(isPrivateChat: chatText.isPrivateChat, typed: chatText.personWrote,
+                                       waiting: chatText.privateText))
         permissions = Mutex(Permissions(mode: request.mode, settings: request.settings,
                                         webEnabled: request.webEnabled))
         // Earlier answers' numbers are kept as they are. Chats from before
@@ -253,6 +253,13 @@ public final class ToolAnswer: Sendable {
     func hold(_ text: String) {
         guard !text.isEmpty else { return }
         chatText.withLock { $0.waiting.append(text) }
+    }
+
+    var isPrivateChat: Bool { chatText.withLock { $0.isPrivateChat } }
+
+    /// Applies the chat's Private switch to the rest of this answer.
+    public func updatePrivacy(isPrivate: Bool) {
+        chatText.withLock { $0.isPrivateChat = isPrivate }
     }
 
     /// What the person typed in this chat so far.
