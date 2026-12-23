@@ -316,7 +316,10 @@ import Testing
         // uses the same scripted engine.
         #expect(services.engine is ScriptedEngineService)
         #expect(!(services.engine is EngineService))
-        #expect((services.chatEngine as AnyObject) === (services.engine as AnyObject))
+        // Swift 6.3 crashes expanding #expect with === on two AnyObject values.
+        let chatEngine = services.chatEngine as AnyObject
+        let servicesEngine = services.engine as AnyObject
+        #expect(ObjectIdentifier(chatEngine) == ObjectIdentifier(servicesEngine))
         #expect(services.speech is FakeSpeechService)
         #expect(services.permissions is FakePermissionBroker)
         #expect(services.modelContainer.configurations.first?.isStoredInMemoryOnly == true)
