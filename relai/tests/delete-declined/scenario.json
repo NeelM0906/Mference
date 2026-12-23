@@ -35,6 +35,9 @@
       "kind": "asked",
       "tools": [
         "delete_event"
+      ],
+      "patterns": [
+        "“Dentist” · .*\\b12 January 2027, 15:00\\b"
       ]
     },
     {

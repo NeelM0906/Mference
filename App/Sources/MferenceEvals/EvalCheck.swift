@@ -20,7 +20,9 @@ public struct EvalCheck: Codable, Sendable, Hashable {
         /// The last answer writes a source number whose source is `source`
         /// (part of a file name or web address).
         case cites
-        /// An approval card for a tool in `tools` was shown.
+        /// An approval card for a tool in `tools` was shown. With `patterns`,
+        /// the summary on every such card holds one of them, so that asking
+        /// about the wrong thing does not count.
         case asked
         /// The calendar holds exactly `events` (title and start), any order.
         case calendarIs
@@ -46,17 +48,23 @@ public struct EvalCheck: Codable, Sendable, Hashable {
     /// What is missing from the check as written, if anything.
     var problem: String? {
         switch kind {
-        case .called, .neverCalled, .asked: return tools?.isEmpty == false ? nil : "needs tools"
+        case .called, .neverCalled: return tools?.isEmpty == false ? nil : "needs tools"
+        case .asked:
+            guard tools?.isEmpty == false else { return "needs tools" }
+            return badPattern
         case .noLoop: return limit != nil ? nil : "needs limit"
         case .answerHas, .answerLacks:
-            guard let patterns, !patterns.isEmpty else { return "needs patterns" }
-            return patterns.first { Self.expression($0) == nil }.map { "bad pattern \($0)" }
+            return patterns?.isEmpty == false ? badPattern : "needs patterns"
         case .cites: return source?.isEmpty == false ? nil : "needs source"
         case .calendarIs:
             guard let events else { return "needs events" }
             return events.allSatisfy { EvalTime.date($0.start) != nil } ? nil : "has a bad event time"
         case .finished, .noDraft: return nil
         }
+    }
+
+    private var badPattern: String? {
+        patterns?.first { Self.expression($0) == nil }.map { "bad pattern \($0)" }
     }
 
     public struct Verdict: Codable, Sendable, Hashable {
@@ -115,8 +123,11 @@ public struct EvalCheck: Codable, Sendable, Hashable {
             let found = cited.contains { $0.url.localizedCaseInsensitiveContains(wanted) }
             return (found, "cited: \(cited.isEmpty ? "nothing" : cited.map(\.url).joined(separator: ", "))")
         case .asked:
-            let asked = Set(run.turns.flatMap(\.approvals).map(\.tool))
-            return (!asked.isDisjoint(with: tools ?? []), "asked about: \(asked.isEmpty ? "nothing" : asked.sorted().joined(separator: ", "))")
+            let cards = run.turns.flatMap(\.approvals)
+            let wanted = cards.filter { (tools ?? []).contains($0.tool) }
+            let right = wanted.allSatisfy { card in patterns?.contains { Self.matches($0, card.summary) } ?? true }
+            let seen = cards.map { "\($0.tool) \($0.summary)" }.joined(separator: "; ")
+            return (!wanted.isEmpty && right, "asked about: \(seen.isEmpty ? "nothing" : seen)")
         case .calendarIs:
             var left = run.calendar
             let missing = (events ?? []).filter { wanted in

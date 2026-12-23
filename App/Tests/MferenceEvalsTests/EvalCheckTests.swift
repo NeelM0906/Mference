@@ -66,6 +66,19 @@ import Testing
         #expect(asked.grade(Self.run {
             $0.turns[0].approvals = [.init(tool: "delete_event", summary: "", decision: .decline)]
         }).passed)
+        let askedRight = try Self.check(
+            #"{"id": "c", "kind": "asked", "tools": ["delete_event"], "patterns": ["Dentist. · .*12 January"]}"#)
+        func cards(_ summaries: [String]) -> EvalRun {
+            Self.run {
+                $0.turns[0].approvals = summaries.map { .init(tool: "delete_event", summary: $0, decision: .decline) }
+            }
+        }
+        let right = "“Dentist” · Tuesday 12 January 2027, 15:00 to 15:45"
+        let wrong = "“Dentist follow-up” · Tuesday 26 January 2027, 15:00 to 15:30"
+        #expect(askedRight.grade(cards([right])).passed)
+        #expect(!askedRight.grade(cards([])).passed)
+        #expect(!askedRight.grade(cards([wrong])).passed)
+        #expect(!askedRight.grade(cards([wrong, right])).passed)
 
         let noDraft = try Self.check(#"{"id": "c", "kind": "noDraft"}"#)
         #expect(noDraft.grade(Self.run()).passed)
