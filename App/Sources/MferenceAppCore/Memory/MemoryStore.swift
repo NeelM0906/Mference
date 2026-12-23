@@ -316,23 +316,30 @@ public final class MemoryStore {
     /// Includes chats that have never been opened in this process. This is
     /// also the idempotent migration for old recordJSON on app launch.
     func migrateChatRecords() throws {
-        try rewriteRecords { _, _ in }
-        if context.hasChanges { try context.save() }
+        try saveRewrittenRecords {
+            if context.hasChanges { try context.save() }
+        }
     }
 
-    // An insert or edit can be undone locally. Keep independent edits pending
-    // on failure, including earlier changes to a record that needs migration.
     private func saveFactChange(_ change: Change, enabling: Bool = false) throws {
+        try saveRewrittenRecords {
+            if enabling { try saveEnabled(context) }
+            else { try context.save() }
+        }
+        publish(change)
+    }
+
+    // Rollback alone can leave the live record showing an uncommitted
+    // rewrite. Restore its exact previous bytes, including independent edits.
+    private func saveRewrittenRecords(_ save: () throws -> Void) throws {
         var previous: [(Conversation, Data)] = []
         do {
             try rewriteRecords { previous.append(($0, $1)) }
-            if enabling { try saveEnabled(context) }
-            else { try context.save() }
+            try save()
         } catch {
             for (chat, data) in previous { chat.recordJSON = data }
             throw error
         }
-        publish(change)
     }
 
     private func rewriteRecords(_ beforeChange: (Conversation, Data) -> Void) throws {

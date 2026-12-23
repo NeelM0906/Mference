@@ -70,6 +70,13 @@ public final class ConversationStore {
         do {
             return try change()
         } catch {
+            // On macOS 26 rollback can invalidate an inserted message while
+            // its parent still references it. Detach before invalidation.
+            // The preflight save above left no earlier insertions pending.
+            for case let row as StoredMessage in context.insertedModelsArray {
+                row.conversation = nil
+                context.delete(row)
+            }
             context.rollback()
             // After a failed disk save, the in-memory relationship can look
             // restored while the writer still holds an uncommitted message.
