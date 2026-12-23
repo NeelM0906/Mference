@@ -223,7 +223,7 @@ public final class ToolSettingsModel {
             shown = spec.choices.contains(chosen) ? chosen : .ask
         } else {
             switch ToolPermissionPolicy.rule(for: spec.effect, in: settings.defaultMode) {
-            case .runs: shown = .allow
+            case .runs: shown = spec.mayBeAllowed ? .allow : .ask
             case .asks: shown = .ask
             case .never: shown = .off
             }

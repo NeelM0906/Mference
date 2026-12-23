@@ -147,7 +147,7 @@ public enum ToolPermissionPolicy {
         switch setting {
         case .ask?: asks = true
         case .allow?: asks = effect.alwaysAsks || !spec.mayBeAllowed
-        case .off?, nil: asks = rule == .asks
+        case .off?, nil: asks = rule == .asks || !spec.mayBeAllowed
         }
         guard asks else { return .run }
         if grantedForChat, !effect.alwaysAsks { return .run }

@@ -87,6 +87,19 @@ import Testing
         #expect(page.plugins[0].tools[0].access == .ask)
     }
 
+    @Test func aToolThatCannotBeAllowedNeverShowsAllowForTheChatsMode() throws {
+        let registry = ToolRegistry()
+        let definition = ToolDefinition(name: "open_site", description: "", parameters: .object([:]))
+        _ = try registry.register(ToolboxPlugin(
+            id: "browser", title: "Browser", symbol: "globe",
+            tools: [ToolSpec(definition: definition, effect: .leavesMac, title: "Open a site", mayBeAllowed: false)],
+            chip: nil, makeToolbox: { _ in nil },
+            presentation: { _, _ in ToolPresentation(title: "", summary: "") }))
+        let page = LiveToolSettings(model: ToolSettingsModel(registry: registry,
+                                                             settings: ToolSettings(store: InMemorySettingsStore())))
+        #expect(page.plugins[0].tools[0].accessLabel == "Follows chat · Ask")
+    }
+
     @Test func everyEffectHasAKind() {
         for effect in ToolEffect.allCases {
             #expect(LiveToolSettings.effect(effect).title == effect.label)

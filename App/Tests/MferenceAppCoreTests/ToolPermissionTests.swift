@@ -71,6 +71,15 @@ import Testing
         #expect(decide(granted: true) == .run)
     }
 
+    /// Also when the person chose nothing and the plugin gave no default.
+    @Test(arguments: [ToolEffect.reads, .leavesMac, .changes])
+    func aToolThatCannotBeAllowedAsksInEveryModeThatRunsIt(effect: ToolEffect) {
+        for mode in ToolPermissionMode.allCases where ToolPermissionPolicy.rule(for: effect, in: mode) != .never {
+            #expect(Self.decide(effect, mode: mode, setting: nil, webEnabled: true, mayBeAllowed: false)
+                    == .ask(mayAllowForChat: true))
+        }
+    }
+
     @Test(arguments: ToolPermissionMode.allCases)
     func offIsNeverOffered(mode: ToolPermissionMode) {
         for effect in ToolEffect.allCases {
