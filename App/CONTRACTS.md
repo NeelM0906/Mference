@@ -299,8 +299,9 @@ its effect. Such a tool runs only while the chat's Web switch is on and the app
 is not offline. Both are read again right before each call runs, so switching
 either off stops the next call of an answer that is still being written.
 "Allow for this chat" is stored as a `ToolGrant`: a tool, or a scope the plugin
-names in `grantScope(for:)`, such as one site. Changing any tool's setting
-clears every scope. `ToolSpec.mayBeAllowed` false offers Ask and Off only. A
+names in `grantScope(for:)`, such as one site. A scope covers the plugin's
+look-ups only, never a tool that changes something, and the card names it.
+Changing any tool's setting clears every scope. `ToolSpec.mayBeAllowed` false offers Ask and Off only. A
 question shows every argument of the call when the plugin gives no preview.
 
 ## Usage counts outside the SwiftData store (2026-12-10)

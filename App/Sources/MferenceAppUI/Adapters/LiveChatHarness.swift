@@ -415,6 +415,12 @@ enum LiveChatMapping {
         }
     }
 
+    /// What a grant covers, when that is not just the tool.
+    static func scope(of grant: ToolGrant) -> String? {
+        if case .scope(_, let name) = grant { return name }
+        return nil
+    }
+
     /// The card for one of the pipeline's questions.
     static func card(_ request: ToolApprovalRequest, position: Int, total: Int) -> ApprovalCardRequest {
         let presentation = request.presentation
@@ -435,7 +441,7 @@ enum LiveChatMapping {
         return ApprovalCardRequest(id: request.id, question: question, systemImage: image,
                                    previewTitle: presentation.summary.isEmpty ? nil : presentation.summary,
                                    previewDetail: presentation.preview, position: position, total: total,
-                                   mayAllowForChat: request.mayAllowForChat)
+                                   mayAllowForChat: request.mayAllowForChat, allowScope: scope(of: request.grant))
     }
 
     static func fact(_ option: ModelOption?, for model: AppModel? = nil) -> ModelSeatFact {

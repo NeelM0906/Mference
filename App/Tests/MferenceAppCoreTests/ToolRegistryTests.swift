@@ -14,6 +14,10 @@ struct FakeToolPlugin: ToolPlugin {
     /// False: the plugin cannot run now (`makeSession` returns nil).
     var available = true
     var handler: @Sendable (ToolCall) async -> ToolOutcome = { ToolOutcome(content: "ran \($0.name)") }
+    /// The argument that names what a chat grant covers ("site").
+    var scopeArgument: String?
+
+    func grantScope(for call: ToolCall) -> String? { scopeArgument.flatMap { call.arguments[string: $0] } }
 
     @MainActor func makeSession(_ context: ToolSessionContext) -> (any ToolSession)? {
         available ? Session(prompt: prompt, handler: handler) : nil

@@ -5,8 +5,8 @@ import Observation
 public enum ToolGrant: Sendable, Hashable {
     /// Every call of a tool.
     case tool(String)
-    /// The calls of a plugin's tools that share a scope, such as one site
-    /// (`ToolPlugin.grantScope(for:)`).
+    /// The look-ups of a plugin's tools that share a scope, such as one site
+    /// (`ToolPlugin.grantScope(for:)`). Never a call that changes something.
     case scope(plugin: String, String)
 }
 

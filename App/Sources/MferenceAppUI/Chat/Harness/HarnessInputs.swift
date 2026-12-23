@@ -533,10 +533,15 @@ public struct ApprovalCardRequest: Sendable, Hashable, Identifiable {
     public var total: Int
     /// "Allow for this chat" is offered (never for sends and deletes).
     public var mayAllowForChat: Bool
+    /// What "Allow for this chat" covers when it is not just this tool: one
+    /// site or connection, for every tool that looks something up there.
+    public var allowScope: String?
 
     public init(id: UUID = UUID(), question: String, systemImage: String, previewTitle: String? = nil,
-                previewDetail: String? = nil, position: Int = 1, total: Int = 1, mayAllowForChat: Bool = true) {
+                previewDetail: String? = nil, position: Int = 1, total: Int = 1, mayAllowForChat: Bool = true,
+                allowScope: String? = nil) {
         self.mayAllowForChat = mayAllowForChat
+        self.allowScope = allowScope
         self.id = id
         self.question = question
         self.systemImage = systemImage
@@ -549,6 +554,17 @@ public struct ApprovalCardRequest: Sendable, Hashable, Identifiable {
     /// "1 of 2", or nil for a single question.
     public var positionText: String? {
         total > 1 ? "\(position) of \(total)" : nil
+    }
+
+    public var allowTitle: String {
+        allowScope.map { "Allow \($0) for this chat" } ?? "Allow for this chat"
+    }
+
+    /// Said on the card when the button covers more than this tool.
+    public var allowNote: String? {
+        guard mayAllowForChat, let allowScope else { return nil }
+        return "In this chat, Mference won’t ask again before looking something up on \(allowScope). "
+            + "This covers every tool that does."
     }
 }
 

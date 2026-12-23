@@ -554,6 +554,38 @@ final class EventLog: Sendable {
         #expect(await ToolPipeline(approvals: approver).run(toolCall("send"), in: local).status == .refused)
     }
 
+    /// Allowing one site covers looking at it with any of the plugin's
+    /// tools. A tool that changes something there still asks for itself.
+    @Test func aSiteGrantCoversLookingButNeverChanges() async throws {
+        let plugin = FakeToolPlugin(id: "browser", tools: [
+            FakeToolPlugin.spec("open", .leavesMac, defaultSetting: .ask),
+            FakeToolPlugin.spec("read", .leavesMac, defaultSetting: .ask),
+            FakeToolPlugin.spec("rename", .changes),
+        ], scopeArgument: "site")
+        let approvals = ToolApprovals()
+        let conversation = UUID()
+        let answer = try answer([plugin], chips: [.web], conversation: conversation)
+        let pipeline = ToolPipeline(approvals: approvals)
+        let open = Task { await pipeline.run(toolCall("open", ["site": "a.example"]), in: answer) }
+        await waitUntil("the site's card shows") { approvals.current(for: conversation) != nil }
+        let card = try #require(approvals.current(for: conversation))
+        #expect(card.grant == .scope(plugin: "browser", "a.example"))
+        approvals.answer(card.id, with: .allowForChat)
+        #expect(await open.value.status == .ran)
+        #expect(await pipeline.run(toolCall("read", ["site": "a.example"]), in: answer).status == .ran)
+
+        for call in [toolCall("read", ["site": "b.example"]), toolCall("rename", ["site": "a.example"])] {
+            let task = Task { await pipeline.run(call, in: answer) }
+            for _ in 0..<200 where approvals.current(for: conversation) == nil {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let next = approvals.current(for: conversation)
+            #expect(next?.toolName == call.name, "\(call.name) must ask")
+            if let next { approvals.answer(next.id, with: .decline) }
+            #expect(await task.value.status == .declined)
+        }
+    }
+
     @Test func aQuestionShowsEveryArgument() async throws {
         let approver = ScriptedApprover([.decline])
         let call = ToolCall(id: "c1", name: "pay", arguments: .object([
