@@ -180,9 +180,11 @@ public struct ToolPipeline: Sendable {
         // What cannot run at all is refused first: no question, and no
         // invitation to fix the arguments of a call that would be refused.
         let revision = answer.permissionRevision
-        let grant = known.plugin.grant(for: call)
-        let granted = await approvals?.approvalGranted(grant, conversation: answer.request.conversation)
-            ?? false
+        let grant = known.plugin.grant(for: call, spec: spec)
+        var granted = false
+        if let grant, let approvals {
+            granted = await approvals.approvalGranted(grant, conversation: answer.request.conversation)
+        }
         if Task.isCancelled { return await stopped() }
         let decision = answer.decision(for: spec, grantedForChat: granted)
         if case .refuse(let refusal) = decision {
@@ -256,7 +258,7 @@ public struct ToolPipeline: Sendable {
             let request = ToolApprovalRequest(conversation: answer.request.conversation, toolName: call.name,
                                               pluginID: known.plugin.id, effect: spec.effect,
                                               presentation: preview,
-                                              mayAllowForChat: mayAllowForChat, grant: grant)
+                                              mayAllowForChat: mayAllowForChat && grant != nil, grant: grant)
             guard revision == answer.permissionRevision else { return await done(.refused, changed) }
             record(.permissionAsked(request))
             let reply = await approvals.requestApproval(request)

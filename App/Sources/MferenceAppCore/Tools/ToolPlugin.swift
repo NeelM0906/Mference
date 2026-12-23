@@ -169,8 +169,9 @@ public protocol ToolPlugin: Sendable {
     func approvalPresentation(of call: ToolCall) async -> ToolPresentation
     /// What "Allow for this chat" covers when it is narrower than the tool
     /// (one site, say), in words the card can show. The plugin's tools that
-    /// only look things up share the grant; one that changes something
-    /// always has its own. Nil: the grant covers this tool.
+    /// only look things up share the grant; a call that changes something
+    /// there is never allowed for the whole chat. Nil: the grant covers this
+    /// tool.
     func grantScope(for call: ToolCall) -> String?
 }
 
@@ -189,11 +190,11 @@ extension ToolPlugin {
 
     public func grantScope(for call: ToolCall) -> String? { nil }
 
-    /// The grant that covers `call`.
-    func grant(for call: ToolCall) -> ToolGrant {
-        let changes = tools.first { $0.name == call.name }?.effect.isWrite ?? true
-        guard !changes, let scope = grantScope(for: call) else { return .tool(call.name) }
-        return .scope(plugin: id, scope)
+    /// The grant that covers `call`; nil when none may (a change inside a
+    /// scope: its card has no words for "this tool, on this site only").
+    func grant(for call: ToolCall, spec: ToolSpec) -> ToolGrant? {
+        guard let scope = grantScope(for: call) else { return .tool(call.name) }
+        return spec.effect.isWrite ? nil : .scope(plugin: id, scope)
     }
 
     public var chip: ToolChip? { nil }

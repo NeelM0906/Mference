@@ -300,7 +300,8 @@ is not offline. Both are read again right before each call runs, so switching
 either off stops the next call of an answer that is still being written.
 "Allow for this chat" is stored as a `ToolGrant`: a tool, or a scope the plugin
 names in `grantScope(for:)`, such as one site. A scope covers the plugin's
-look-ups only, never a tool that changes something, and the card names it.
+look-ups only, and the card names it. A call that changes something inside a
+scope asks every time: its card has no "Allow for this chat".
 Changing any tool's setting clears every scope. `ToolSpec.mayBeAllowed` false offers Ask and Off only. A
 question shows every argument of the call when the plugin gives no preview.
 

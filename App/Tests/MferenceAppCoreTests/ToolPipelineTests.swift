@@ -586,6 +586,35 @@ final class EventLog: Sendable {
         }
     }
 
+    /// A change inside a site asks every time. Its card offers no chat-wide
+    /// answer, so one click can never cover another site or a waiting card.
+    @Test func aChangeInsideASiteIsNeverAllowedForTheWholeChat() async throws {
+        let plugin = FakeToolPlugin(id: "browser", tools: [FakeToolPlugin.spec("rename", .changes)],
+                                    scopeArgument: "site")
+        let approvals = ToolApprovals()
+        let conversation = UUID()
+        let answer = try answer([plugin], conversation: conversation)
+        let pipeline = ToolPipeline(approvals: approvals)
+        let first = Task { await pipeline.run(toolCall("rename", ["site": "a.example"]), in: answer) }
+        await waitUntil("the first card shows") { approvals.pending.count == 1 }
+        let waiting = Task { await pipeline.run(toolCall("rename", ["site": "b.example"]), in: answer) }
+        await waitUntil("the second card waits") { approvals.pending.count == 2 }
+        #expect(approvals.pending.map(\.mayAllowForChat) == [false, false])
+
+        approvals.answer(try #require(approvals.pending.first).id, with: .allowForChat)
+        #expect(await first.value.status == .ran)
+        #expect(approvals.pending.count == 1, "the other site's card must still wait")
+        #expect(approvals.grants[conversation, default: []].isEmpty)
+        if let next = approvals.pending.first { approvals.answer(next.id, with: .decline) }
+        #expect(await waiting.value.status == .declined)
+
+        let again = Task { await pipeline.run(toolCall("rename", ["site": "a.example"]), in: answer) }
+        for _ in 0..<200 where approvals.pending.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(approvals.pending.count == 1, "the same site must ask again")
+        if let next = approvals.pending.first { approvals.answer(next.id, with: .decline) }
+        #expect(await again.value.status == .declined)
+    }
+
     @Test func aQuestionShowsEveryArgument() async throws {
         let approver = ScriptedApprover([.decline])
         let call = ToolCall(id: "c1", name: "pay", arguments: .object([
