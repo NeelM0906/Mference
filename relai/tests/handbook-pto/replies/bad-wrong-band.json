@@ -1,8 +1,7 @@
 {
-  "about": "Gives the figure for year 6 onward, and 20 only as the earlier one.",
+  "about": "Gives the figure for years 1-2 as the answer, and states the right one only as a fact beside it.",
   "fails": [
-    "says-twenty",
-    "no-other-figure"
+    "starts-with-twenty"
   ],
   "replies": [
     {
@@ -16,7 +15,7 @@
       ]
     },
     {
-      "text": "In your third year (years 3-5) you get 25 days, up from 20 [1]."
+      "text": "In your third year you get 15 days (years 1-2). Years 3-5 get 20 days [1]."
     }
   ]
 }

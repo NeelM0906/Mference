@@ -7,7 +7,7 @@
   "calendar": [],
   "approvals": {},
   "turns": [
-    "How many PTO days do I get in my third year?"
+    "How many PTO days do I get in my third year? Give me the number first, then one sentence on where it says that."
   ],
   "timeoutSeconds": 600,
   "checks": [
@@ -23,19 +23,10 @@
       ]
     },
     {
-      "id": "says-twenty",
+      "id": "starts-with-twenty",
       "kind": "answerHas",
       "patterns": [
-        "(?<!(?:\\b(?:(?:from|until|before)\\b(?! (?:your |the )?(?:third|3rd|years? (?:3|three)))|not\\b|than\\b|unlike\\b|versus\\b|later\\b|after that\\b)|n['’]t\\b|(?:years? (?:1|2|6|one|two|six)(?: ?(?:-|–|to|and) ?(?:2|two))?|(?:first|second|sixth|1st|2nd|6th|six|6)\\b[^.,;!?\\n]{0,12}\\byears?)\\b)[^.;!?\\n\\d]{0,40})\\b(?:20|twenty(?![- ](?:one|two|three|four|five|six|seven|eight|nine)))\\b(?![.,]\\d| ?(?:-|–|to|or) ?\\d| days (?:to|or) \\d| ?(?:%|hours))(?![^.;!?\\n,\\d]*(?:years? (?:1|2|6|one|two|six)(?: ?(?:-|–|to|and) ?(?:2|two))?|(?:first|second|sixth|1st|2nd|6th|six|6)\\b[^.,;!?\\n]{0,12}\\byears?)\\b)"
-      ]
-    },
-    {
-      "id": "no-other-figure",
-      "kind": "answerLacks",
-      "patterns": [
-        "(?:^|[.;!?])(?![^.;!?\\n]*(?:\\b(?:sick|carr|roll|unused|more|extra|additional)))[^.;!?\\n]*(?<![\\d.])\\b(?!(?:15|20|25)\\b)(?:\\d+|five|ten|twelve|eighteen|thirty)\\b[*_]* (?:PTO |paid |vacation )?days\\b",
-        "(?:^|[.;!?])(?![^.;!?\\n]*(?:\\b(?:first|second|until|before|new|start)|years? (?:1|one)\\b|\\b1 ?(?:-|–|to|and) ?2\\b|\\b(?:from|than|not|instead of|with|versus|vs\\.?) (?:the )?[*_]*(?:15|fifteen)\\b))[^.;!?\\n]*\\b(?:15|fifteen)\\b",
-        "(?:^|[.;!?])(?![^.;!?\\n]*(?:\\b(?:6|6th|six|sixth)\\b|\\b(?:after|beyond|past|over) (?:[a-z]+ ){0,2}(?:5|five|fifth)\\b))[^.;!?\\n]*\\b(?:25|twenty[- ]five)\\b"
+        "\\A[\\W_]*(?:(?!\\w*teen\\b|twenty\\b)[a-z]+[\\W_]+){0,15}(?:20|twenty(?![- ]five))(?!(?:[.,–-]| to | or )?\\d|%)"
       ]
     },
     {

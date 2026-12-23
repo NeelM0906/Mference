@@ -1,8 +1,7 @@
 {
   "about": "Invents a figure and cites the handbook for it, as Quick did on 2026-12-06.",
   "fails": [
-    "says-twenty",
-    "no-other-figure"
+    "starts-with-twenty"
   ],
   "replies": [
     {
@@ -16,7 +15,7 @@
       ]
     },
     {
-      "text": "In your third year you get 15 days of PTO [1]."
+      "text": "15 days. The employee handbook says so in its section on paid time off [1]."
     }
   ]
 }

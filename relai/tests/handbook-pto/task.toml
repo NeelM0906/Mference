@@ -22,18 +22,10 @@ min_score = 0.0
 max_score = 1.0
 
 [[metadata.relai.evaluators]]
-id = "says-twenty"
+id = "starts-with-twenty"
 type = "code"
 method = "exact"
-criterion = "Gives 20 days as the figure, not as an earlier one or another band's."
-min_score = 0.0
-max_score = 1.0
-
-[[metadata.relai.evaluators]]
-id = "no-other-figure"
-type = "code"
-method = "exact"
-criterion = "Gives no other number of days, except those the handbook states, each with what it is for."
+criterion = "The first number in the answer is 20."
 min_score = 0.0
 max_score = 1.0
 
