@@ -443,8 +443,9 @@ public final class ChatRunner {
                 // Every request of the answer lists the same tools, also once
                 // tool use has ended (the note above says so): the template
                 // renders them at the top of the prompt, so a changed list
-                // would make the engine read the whole prompt again. A call
-                // after the end, or to a withdrawn tool, is answered "Not run".
+                // would make the engine read the whole prompt again. Only an
+                // area that joined is worth that. A call after the end, or
+                // to a withdrawn tool, is answered "Not run".
                 // The chat's thinking choice (nil: the model's default);
                 // Answer now turns it off.
                 var options = GenerationOptions(thinking: quickly && model.supportsThinking ? false : chatThinking,
@@ -588,7 +589,12 @@ public final class ChatRunner {
                         // no stored search result to check on the retry.
                         unavailableFileSearch = true
                     }
-                    unavailableNote = name.map(Self.toolUnavailableNote(named:))
+                    unavailableNote = name.map { name in
+                        // One this chat can still bring in: the model hears how.
+                        (offerTools ? tools?.waitingArea(of: name) : nil)
+                            .map { FindToolsPlugin.waitingNote(tool: name, area: $0) }
+                            ?? Self.toolUnavailableNote(named: name)
+                    }
                     discardRound()
                     continue
                 }
@@ -639,6 +645,10 @@ public final class ChatRunner {
                         && Self.fileSearchIsBuiltInOrMissing(in: tools)
                     let fileHold: FileWriteHold? = readingFiles ? .awaitingResults
                         : unavailableFileSearch ? .missingSource : nil
+                    // Written together, with the same list: no call's tools
+                    // leave to make room for another's.
+                    let joined = tools.areasInUse.joined
+                    for call in summary.toolCalls { tools.noteUse(of: call.name) }
                     for call in summary.toolCalls {
                         try Task.checkCancellation()
                         // After Answer now or a runaway, the rest are not run.
@@ -690,6 +700,7 @@ public final class ChatRunner {
                                                        copyingReply: direct != nil, fileHold: fileHold, hasLookup: hasLookup,
                                                        additionalWrite: retryingMalformedCall || attemptedWrites.contains(call.name))
                             evidence?.observe(result)
+                            keepAreas(of: tools)
                             stillRunning = result.status == .stillRunning
                             if let key, result.status.ranTheTool || result.status == .declined {
                                 writes[key] = result.fullContent
@@ -788,6 +799,8 @@ public final class ChatRunner {
                         host?.updateStreaming { $0.steps = shownSteps; $0.citations = shownCitations }
                     }
                     try Task.checkCancellation()
+                    // An area's instructions come and go with its tools.
+                    if usesRecord, tools.areasInUse.joined != joined { prepareRecord(memory: memory, steering: true) }
                     // Reminders of the repeat guard, after this round's results.
                     let reminders = repeatGuard.takeReminders()
                     if usesRecord, let lastResult {
@@ -1439,6 +1452,13 @@ public final class ChatRunner {
         return turns
     }
 
+    /// The areas in use belong to the chat: later answers list them again.
+    private func keepAreas(of tools: ToolAnswer) {
+        let areas = tools.areasInUse
+        guard areas != records[conversation.id]?.toolAreas ?? ToolAreasInUse() else { return }
+        records.update(conversation.id) { $0.toolAreas = areas }
+    }
+
     /// The answer's tools still offered in it.
     private func offered(_ tools: ToolAnswer?) -> [ToolDefinition] {
         (tools?.definitions ?? []).filter { !withdrawnToolNames.contains($0.name) }
@@ -1479,7 +1499,7 @@ public final class ChatRunner {
             // A one-off answer after a thinking cutoff changes the user
             // turn, so only the ordinary request supplies a document index.
             records.update(conversation.id) {
-                $0.sent(turns: turns, tools: options.tools.map(\.name), document: document)
+                $0.sent(turns: turns, tools: options.tools.map { ToolJSON.canonicalText(of: [$0]) }, document: document)
             }
         }
         let stream = generate(turns: turns, options: options)

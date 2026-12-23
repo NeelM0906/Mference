@@ -132,6 +132,8 @@ public struct ToolRunContext: Sendable {
     public var conversation: UUID?
     /// What the call is doing as it goes (the answer's step list).
     public var progress: @Sendable (ToolProgress) -> Void
+    /// Brings an area into the answer; only `find_tools` gets it.
+    var bringIn: (@Sendable (_ area: String) async -> ToolOutcome)?
 
     public init(conversation: UUID?, progress: @escaping @Sendable (ToolProgress) -> Void = { _ in }) {
         self.conversation = conversation
@@ -152,6 +154,13 @@ public protocol ToolPlugin: Sendable {
     var tools: [ToolSpec] { get }
     /// The chip that must be on for these tools; nil when none.
     var chip: ToolChip? { get }
+    /// The area the tools belong to: a chat lists them, and reads their
+    /// session's instructions, once the model asks for the area with
+    /// `find_tools`. Several plugins may share one. Nil: always listed.
+    var area: ToolArea? { get }
+    /// The one tool of an area plugin that is always listed. A call to it
+    /// that works brings in the rest of the area.
+    var openingTool: String? { get }
     /// Whether the pipeline may cut long results to head and tail. False for
     /// tools whose results are fenced (web and file text between paired
     /// markers) and already bounded by the tool: a cut could split a fence.
@@ -208,6 +217,8 @@ extension ToolPlugin {
     }
 
     public var chip: ToolChip? { nil }
+    public var area: ToolArea? { nil }
+    public var openingTool: String? { nil }
     public var mayShortenResults: Bool { true }
 
     public func presentation(of call: ToolCall) -> ToolPresentation {

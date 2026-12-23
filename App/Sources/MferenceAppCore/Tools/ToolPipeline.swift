@@ -178,6 +178,7 @@ public struct ToolPipeline: Sendable {
                 content: "Stopped before \(spec.title.lowercasedFirst) started, so it was not run."))
         }
         if Task.isCancelled { return await stopped() }
+        answer.noteUse(of: call.name)
 
         if answer.withdrawnTools.contains(call.name) {
             return await done(.withdrawn, ToolOutcome(
@@ -187,6 +188,9 @@ public struct ToolPipeline: Sendable {
 
         // What cannot run at all is refused first: no question, and no
         // invitation to fix the arguments of a call that would be refused.
+        guard await answer.hasPlugin(for: known) else {
+            return await done(.refused, Self.failure(ToolRefusal.unavailable.message(tool: spec.title)))
+        }
         let revision = answer.permissionRevision
         let grant = known.plugin.grant(for: call, spec: spec)
         var granted = false
@@ -210,6 +214,10 @@ public struct ToolPipeline: Sendable {
         }
         guard let session = known.session else {
             return await done(.refused, Self.failure(ToolRefusal.unavailable.message(tool: spec.title)))
+        }
+        if let area = answer.waitingArea(of: call.name) {
+            return await done(.refused, Self.failure(FindToolsPlugin.waitingNote(tool: call.name, area: area),
+                                                     detail: "\(spec.title) was not ready to use yet."))
         }
         if let problem = ToolArguments.problem(with: call.arguments, schema: spec.definition.parameters)
             ?? known.plugin.argumentProblem(call) {
@@ -354,9 +362,13 @@ public struct ToolPipeline: Sendable {
             }
         }
 
-        // Web and Offline mode are read again now, whatever the tool does.
+        // Web and Offline mode are read again now, whatever the tool does,
+        // and so is whether its plugin is still there.
         guard await answer.mayRun(spec) else {
             return await done(.refused, Self.failure(ToolRefusal.webOff.message(tool: spec.title)))
+        }
+        guard await answer.hasPlugin(for: known) else {
+            return await done(.refused, Self.failure(ToolRefusal.unavailable.message(tool: spec.title)))
         }
         guard revision == answer.permissionRevision else { return await done(.refused, changed) }
         if answer.toolsClosed { return await done(.closed, ToolOutcome(content: Self.closedMessage)) }
@@ -374,9 +386,13 @@ public struct ToolPipeline: Sendable {
         // Progress stops with the call: a tool given up on cannot post into
         // later steps.
         let open = Mutex(true)
-        let context = ToolRunContext(conversation: answer.request.conversation) { event in
+        var running = ToolRunContext(conversation: answer.request.conversation) { event in
             open.withLock { isOpen in if isOpen { progress(event) } }
         }
+        if known.plugin is FindToolsPlugin {
+            running.bringIn = { FindToolsPlugin.outcome(await answer.bringIn($0), area: $0) }
+        }
+        let context = running
         // A change, send or delete is never cut off: it gets no timeout and
         // is not cancelled. A stop returns at once and the write goes on.
         let abandons = spec.effect == .reads || spec.effect == .leavesMac
@@ -429,6 +445,10 @@ public struct ToolPipeline: Sendable {
         let (short, leftOut) = plugin?.mayShortenResults == false ? (full, 0) : Self.shorten(full, limits: limits)
         var shortened = outcome
         if late { shortened.savedItemTitle = nil }
+        if status == .ran, !late, !outcome.steps.contains(where: { $0.kind == .failed }),
+           await answer.opened(with: call.name) {
+            shortened.madeProgress = true
+        }
         shortened.content = short
         var result = ToolCallResult(call: call, status: status, outcome: shortened, fullContent: full,
                                     charactersLeftOut: leftOut, pluginID: plugin?.id, effect: spec?.effect,
