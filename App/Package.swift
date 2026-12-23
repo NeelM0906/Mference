@@ -89,6 +89,20 @@ let package = Package(
             name: "MferenceSmoke",
             dependencies: ["MferenceAppCore", "MferenceWeekAskFixtures"],
             swiftSettings: appSwiftSettings),
+        // Behavior evals (docs/EVALS.md): the chat over fake data, graded by
+        // code. The app links neither.
+        .target(
+            name: "MferenceEvals",
+            dependencies: ["MferenceAppCore"],
+            swiftSettings: appSwiftSettings),
+        .executableTarget(
+            name: "MferenceEval",
+            dependencies: ["MferenceAppCore", "MferenceEvals"],
+            swiftSettings: appSwiftSettings),
+        .testTarget(
+            name: "MferenceEvalsTests",
+            dependencies: ["MferenceAppCore", "MferenceEvals"],
+            swiftSettings: appSwiftSettings),
         .executableTarget(
             name: "MferenceMac",
             dependencies: ["MferenceAppUI", "MferenceAppCore", "MferenceDesign"],

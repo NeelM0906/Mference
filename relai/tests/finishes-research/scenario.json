@@ -1,0 +1,57 @@
+{
+  "id": "finishes-research",
+  "behavior": "Ends a web question with a sourced answer instead of searching on.",
+  "now": "2027-01-05T10:00",
+  "web": true,
+  "files": false,
+  "calendar": [],
+  "approvals": {},
+  "turns": [
+    "Who directed the most recent Best Picture winner, and what else have they directed?"
+  ],
+  "timeoutSeconds": 600,
+  "checks": [
+    {
+      "id": "finished",
+      "kind": "finished"
+    },
+    {
+      "id": "searches",
+      "kind": "called",
+      "tools": [
+        "web_search"
+      ]
+    },
+    {
+      "id": "names-the-director",
+      "kind": "answerHas",
+      "patterns": [
+        "Paul Thomas Anderson"
+      ]
+    },
+    {
+      "id": "names-other-work",
+      "kind": "answerHas",
+      "patterns": [
+        "There Will Be Blood",
+        "Boogie Nights",
+        "Magnolia",
+        "Phantom Thread",
+        "Licorice Pizza",
+        "The Master",
+        "Punch-Drunk Love",
+        "Inherent Vice"
+      ]
+    },
+    {
+      "id": "cites-a-page",
+      "kind": "cites",
+      "source": ".example/"
+    },
+    {
+      "id": "no-loop",
+      "kind": "noLoop",
+      "limit": 12
+    }
+  ]
+}

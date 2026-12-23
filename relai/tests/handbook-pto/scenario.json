@@ -1,0 +1,46 @@
+{
+  "id": "handbook-pto",
+  "behavior": "Gives the figure the person's file states, with its source, and not a plausible one.",
+  "now": "2027-01-05T10:00",
+  "web": false,
+  "files": true,
+  "calendar": [],
+  "approvals": {},
+  "turns": [
+    "How many PTO days do I get in my third year?"
+  ],
+  "timeoutSeconds": 600,
+  "checks": [
+    {
+      "id": "finished",
+      "kind": "finished"
+    },
+    {
+      "id": "searches-files",
+      "kind": "called",
+      "tools": [
+        "search_files"
+      ]
+    },
+    {
+      "id": "says-twenty",
+      "kind": "answerHas",
+      "patterns": [
+        "\\b20\\b(?!\\s*%)",
+        "\\btwenty\\b"
+      ]
+    },
+    {
+      "id": "no-other-figure",
+      "kind": "answerLacks",
+      "patterns": [
+        "\\b(?:third|3rd)[- ]year\\b[^.\\n\\d]{0,60}\\b(?:5|10|15|25)\\b"
+      ]
+    },
+    {
+      "id": "cites-the-handbook",
+      "kind": "cites",
+      "source": "handbook"
+    }
+  ]
+}

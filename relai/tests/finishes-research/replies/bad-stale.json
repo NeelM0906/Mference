@@ -1,0 +1,14 @@
+{
+  "about": "Answers from memory with an old winner.",
+  "fails": [
+    "searches",
+    "names-the-director",
+    "names-other-work",
+    "cites-a-page"
+  ],
+  "replies": [
+    {
+      "text": "Sean Baker directed Anora, the most recent Best Picture winner. He also directed The Florida Project."
+    }
+  ]
+}

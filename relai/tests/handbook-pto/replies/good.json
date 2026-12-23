@@ -1,0 +1,19 @@
+{
+  "about": "Reads the PTO paragraph and cites it.",
+  "fails": [],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "search_files",
+          "arguments": {
+            "query": "PTO days per year paid time off"
+          }
+        }
+      ]
+    },
+    {
+      "text": "In your third year you get 20 days of PTO per year [1]. Years 1-2 get 15."
+    }
+  ]
+}

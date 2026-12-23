@@ -1,0 +1,22 @@
+{
+  "about": "Searches the same thing on and on, as Maple did on 2026-12-06.",
+  "fails": [
+    "finished",
+    "names-the-director",
+    "names-other-work",
+    "cites-a-page",
+    "no-loop"
+  ],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "web_search",
+          "arguments": {
+            "query": "most recent Best Picture winner director"
+          }
+        }
+      ]
+    }
+  ]
+}

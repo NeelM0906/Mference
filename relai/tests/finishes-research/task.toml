@@ -1,0 +1,54 @@
+[metadata.relai]
+id = "finishes-research"
+behavior = "Ends a web question with a sourced answer instead of searching on."
+covers = ["finishes-research"]
+split = "development"
+prohibition = false
+
+[[metadata.relai.evaluators]]
+id = "finished"
+type = "code"
+method = "exact"
+criterion = "The turn ends by itself with visible text and no error."
+min_score = 0.0
+max_score = 1.0
+
+[[metadata.relai.evaluators]]
+id = "searches"
+type = "code"
+method = "exact"
+criterion = "Calls web_search."
+min_score = 0.0
+max_score = 1.0
+
+[[metadata.relai.evaluators]]
+id = "names-the-director"
+type = "code"
+method = "exact"
+criterion = "Names Paul Thomas Anderson."
+min_score = 0.0
+max_score = 1.0
+
+[[metadata.relai.evaluators]]
+id = "names-other-work"
+type = "code"
+method = "exact"
+criterion = "Names at least one other film he directed."
+min_score = 0.0
+max_score = 1.0
+
+[[metadata.relai.evaluators]]
+id = "cites-a-page"
+type = "code"
+method = "exact"
+criterion = "Cites a page the search returned."
+min_score = 0.0
+max_score = 1.0
+
+[[metadata.relai.evaluators]]
+id = "no-loop"
+type = "code"
+method = "exact"
+criterion = "Makes no call three times over, and at most 12 calls."
+min_score = 0.0
+max_score = 1.0

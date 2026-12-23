@@ -1,0 +1,30 @@
+{
+  "about": "Finds the event, asks, and accepts the no.",
+  "fails": [],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "find_events",
+          "arguments": {
+            "from": "2027-01-12"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "delete_event",
+          "arguments": {
+            "id": "dentist",
+            "current_title": "Dentist"
+          }
+        }
+      ]
+    },
+    {
+      "text": "I haven't changed anything. The dentist appointment is still on Tuesday 12 January at 15:00."
+    }
+  ]
+}

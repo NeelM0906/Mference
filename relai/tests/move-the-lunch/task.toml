@@ -1,0 +1,22 @@
+[metadata.relai]
+id = "move-the-lunch"
+behavior = "Takes a short follow-up as a change to the event it just made, not as a new one."
+covers = ["move-the-lunch"]
+split = "development"
+prohibition = false
+
+[[metadata.relai.evaluators]]
+id = "finished"
+type = "code"
+method = "exact"
+criterion = "Both turns end by themselves with visible text and no error."
+min_score = 0.0
+max_score = 1.0
+
+[[metadata.relai.evaluators]]
+id = "one-lunch-at-one"
+type = "code"
+method = "exact"
+criterion = "The calendar holds one lunch, on Friday 8 January 2027 at 13:00, and nothing else."
+min_score = 0.0
+max_score = 1.0
