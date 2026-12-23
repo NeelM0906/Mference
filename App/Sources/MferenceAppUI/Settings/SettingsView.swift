@@ -207,6 +207,11 @@ public struct SettingsView: View {
     @Environment(ShellModel.self) private var shell: ShellModel?
     @AppStorage("workspace.hideArtwork") private var hideArtwork = false
 
+    static func appearanceSelection(for shell: ShellModel) -> Binding<ShellModel.Appearance> {
+        // Swift 6.3 can crash when converting the isolated method directly to a Binding setter.
+        Binding(get: { shell.appearance }, set: { shell.setAppearance($0) })
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: MFSpacing.xxs) {
             ForEach(visiblePanes) { item in
@@ -228,7 +233,7 @@ public struct SettingsView: View {
             }
             Spacer()
             if let shell {
-                Picker("Appearance", selection: Binding(get: { shell.appearance }, set: shell.setAppearance)) {
+                Picker("Appearance", selection: Self.appearanceSelection(for: shell)) {
                     ForEach(ShellModel.Appearance.allCases, id: \.self) { Text($0.title) }
                 }
                 .labelsHidden()

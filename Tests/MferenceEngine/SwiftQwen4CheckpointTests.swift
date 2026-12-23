@@ -41,14 +41,18 @@ struct SwiftQwen4CheckpointTests {
 
     @Test func aColdWindowHasPriorityOverAnOptionalSwiftCheckpoint() throws {
         let swift = fixture()
-        let resolved = LlamaKVCapacity.resolved(swift, options: .standardApp, physical: 32 << 30)
+        let physical: UInt64 = 32 << 30
+        var resolved = LlamaKVCapacity.resolved(swift, options: .standardApp, physical: physical)
+        // Resolve the automatic cache budget on the same Mac as the simulated
+        // KV window. The runner itself may have too little RAM for a cache.
+        resolved.promptCacheBytes = .bytes(resolved.promptCacheBytes.resolved(physicalMemoryBytes: physical))
         let layout = try #require(LlamaKVCapacity.automatic(swift, options: resolved))
         let limit = LlamaRecurrentCheckpoint.limit(for: swift, options: resolved)
-        #expect(limit == 64 << 20)
+        try #require(limit == 64 << 20)
         let bytes = layout.stateBytes(8_192) + layout.qwenStartup
         let free = Mutex<UInt64>(10 << 30)
         let host = LiveMemoryBudget(snapshot: {
-            LiveMemorySnapshot(physical: 32 << 30, free: free.withLock { $0 },
+            LiveMemorySnapshot(physical: physical, free: free.withLock { $0 },
                                inactive: 0, purgeable: 0, speculative: 0,
                                gpuRecommendedMaxWorkingSet: 24 << 30, gpuCurrentAllocated: 13 << 30)
         })
