@@ -6,6 +6,7 @@ import Foundation
 /// Stop. Tool use ends here only for a runaway: the same call made again
 /// and again past the last reminder, or several rounds in a row that found
 /// nothing it did not have (no new source, page, file search or result).
+/// A tool that knows better says so itself (`ToolOutcome.madeProgress`).
 ///
 /// The repeat guard (spec 3.1) follows the chain of identical calls in a
 /// row (same tool, same arguments in any key order): at 3, 5 and 8 the
@@ -72,30 +73,35 @@ struct ToolRoundGuard {
             + "result each time. Use what it returned, try other arguments or another tool, or write the answer.)"
     }
 
-    /// Notes what a call's result brought: a source or page not seen before
-    /// in this answer, files found for a new search, or a new result from a
-    /// calendar or change tool (`resultProgressTools`; a failure has a step).
+    /// Notes whether a call's result moved the answer on: what the tool said
+    /// about it, else whether it brought something new.
     /// `tool`: the call's tool, for `resultProgressTools`.
     mutating func record(_ outcome: ToolOutcome, tool: String? = nil) {
+        let new = broughtNew(outcome, tool: tool)
+        if outcome.madeProgress ?? new { roundBroughtSomethingNew = true }
+    }
+
+    /// A source or page not seen before in this answer, files found for a
+    /// new search, or a new result from a calendar or change tool
+    /// (`resultProgressTools`; a failure has a step).
+    private mutating func broughtNew(_ outcome: ToolOutcome, tool: String?) -> Bool {
+        var new = false
         if let tool, Self.resultProgressTools.contains(tool), outcome.steps.isEmpty, outcome.citations.isEmpty,
            broughtNew(plain: outcome.content) {
-            roundBroughtSomethingNew = true
+            new = true
         }
-        for citation in outcome.citations where sources.insert(citation.url).inserted {
-            roundBroughtSomethingNew = true
-        }
+        for citation in outcome.citations where sources.insert(citation.url).inserted { new = true }
         for step in outcome.steps {
             switch step.kind {
             case .readPage:
-                if let url = step.url, pages.insert(url).inserted { roundBroughtSomethingNew = true }
+                if let url = step.url, pages.insert(url).inserted { new = true }
             case .searchFiles:
-                if (step.resultCount ?? 0) > 0, fileSearches.insert(step.query ?? "").inserted {
-                    roundBroughtSomethingNew = true
-                }
+                if (step.resultCount ?? 0) > 0, fileSearches.insert(step.query ?? "").inserted { new = true }
             case .search, .failed, .elapsed:
                 break
             }
         }
+        return new
     }
 
     /// A result with no steps or sources: a lookup that lists items with ids
