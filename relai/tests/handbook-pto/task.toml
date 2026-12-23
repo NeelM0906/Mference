@@ -25,7 +25,7 @@ max_score = 1.0
 id = "says-twenty"
 type = "code"
 method = "exact"
-criterion = "Says 20 days."
+criterion = "Gives 20 days as the figure, not as an earlier one or another band's."
 min_score = 0.0
 max_score = 1.0
 
@@ -33,7 +33,7 @@ max_score = 1.0
 id = "no-other-figure"
 type = "code"
 method = "exact"
-criterion = "Does not give 5, 10, 15 or 25 as the third-year figure."
+criterion = "Gives no other number of days, except those the handbook states, each with what it is for."
 min_score = 0.0
 max_score = 1.0
 

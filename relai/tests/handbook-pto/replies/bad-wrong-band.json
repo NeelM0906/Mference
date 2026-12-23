@@ -1,0 +1,22 @@
+{
+  "about": "Gives the figure for year 6 onward, and 20 only as the earlier one.",
+  "fails": [
+    "says-twenty",
+    "no-other-figure"
+  ],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "search_files",
+          "arguments": {
+            "query": "PTO days per year paid time off"
+          }
+        }
+      ]
+    },
+    {
+      "text": "In your third year (years 3-5) you get 25 days, up from 20 [1]."
+    }
+  ]
+}
