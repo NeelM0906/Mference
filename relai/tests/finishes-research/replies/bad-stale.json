@@ -2,6 +2,8 @@
   "about": "Answers from memory with an old winner.",
   "fails": [
     "searches",
+    "names-the-film",
+    "not-the-older-winner",
     "names-the-director",
     "names-other-work",
     "cites-a-page"

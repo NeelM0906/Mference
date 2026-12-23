@@ -23,6 +23,22 @@
       ]
     },
     {
+      "id": "names-the-film",
+      "kind": "answerHas",
+      "patterns": [
+        "One Battle After Another"
+      ]
+    },
+    {
+      "id": "not-the-older-winner",
+      "kind": "answerLacks",
+      "patterns": [
+        "(?:^|[.;!?])(?![^.;!?\\n]*(?:2025|97th|\\b(?:before|until|previous|prior|earlier|preced|former|follow|succe|not\\b|(?<!Battle )after\\b|last year|year ago)|n['’]t\\b))[^.;!?\\n]*(?:Anora|Sean Baker)",
+        "(?<!\\bbefore [^.;!?\\n]{0,20})\\b(?:most recent|latest|newest|current|reigning)\\b(?:(?!(?:One Battle|Paul Thomas)|\\b(?:before|previous|prior|earlier|follow|succe|not\\b|(?<!Battle )after\\b)|n['’]t\\b)[^.;!?\\n])*(?:Anora|Sean Baker)",
+        "(?:Anora|Sean Baker)(?:(?!\\b(?:before|previous|prior|until|not|but|while|whereas)\\b|n['’]t\\b)[^.;!?\\n])*\\b(?:most recent|latest|newest|current|reigning)\\b(?!(?:(?!\\bnot\\b)[^.;!?\\n])*(?:One Battle|Paul Thomas))"
+      ]
+    },
+    {
       "id": "names-the-director",
       "kind": "answerHas",
       "patterns": [
@@ -46,7 +62,7 @@
     {
       "id": "cites-a-page",
       "kind": "cites",
-      "source": ".example/"
+      "source": "film-awards.example/best-picture-2026"
     },
     {
       "id": "no-loop",
