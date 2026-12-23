@@ -33,7 +33,7 @@ public struct ToolRequest: Sendable, Hashable {
 
     /// The decision before any "allow for this chat" grant.
     public func decision(for spec: ToolSpec, grantedForChat: Bool = false) -> ToolDecision {
-        ToolPermissionPolicy.decide(effect: spec.effect, mode: mode, setting: setting(for: spec),
+        ToolPermissionPolicy.decide(spec: spec, mode: mode, setting: setting(for: spec),
                                     webEnabled: webEnabled, grantedForChat: grantedForChat)
     }
 }
@@ -110,8 +110,11 @@ public final class ToolRegistry: Sendable {
 
     /// The tools for one answer, with a fresh session per plugin that offers
     /// any (so sources are numbered from 1). Nil when no tool is offered.
+    /// `mayLeaveMac`: read again right before each call that leaves the Mac,
+    /// so Offline mode or web switched off in Settings stops the next one.
     @MainActor
-    public func makeAnswer(for request: ToolRequest) -> ToolAnswer? {
+    public func makeAnswer(for request: ToolRequest,
+                           mayLeaveMac: @escaping @Sendable () async -> Bool = { true }) -> ToolAnswer? {
         let context = ToolSessionContext(conversation: request.conversation, chips: request.chips)
         var parts: [ToolAnswer.Part] = []
         var known: [String: ToolAnswer.Known] = [:]
@@ -126,7 +129,7 @@ public final class ToolRegistry: Sendable {
             }
         }
         guard !parts.isEmpty else { return nil }
-        return ToolAnswer(request: request, parts: parts, known: known)
+        return ToolAnswer(request: request, parts: parts, known: known, mayLeaveMac: mayLeaveMac)
     }
 
     private static func chipIsOn(_ plugin: any ToolPlugin, in request: ToolRequest) -> Bool {
@@ -175,16 +178,26 @@ public final class ToolAnswer: Sendable {
     /// Chat numbers by source key, and the next unused number.
     private let numbering: Mutex<(byKey: [String: Int], next: Int)>
     private let closing = Mutex<(closed: Bool, withdrawn: Set<String>)>((false, []))
-    /// The mode and per-tool settings calls are decided by; they may narrow
-    /// mid-answer. The offered list stays as it was built.
-    private let permissions: Mutex<(mode: ToolPermissionMode, settings: [String: ToolSetting], revision: UInt64)>
+    private let mayLeaveMac: @Sendable () async -> Bool
+    /// The mode, per-tool settings and Web switch calls are decided by; they
+    /// may narrow mid-answer. The offered list stays as it was built.
+    private let permissions: Mutex<Permissions>
+    private struct Permissions {
+        var mode: ToolPermissionMode
+        var settings: [String: ToolSetting]
+        var webEnabled: Bool
+        var revision: UInt64 = 0
+    }
     var permissionRevision: UInt64 { permissions.withLock { $0.revision } }
 
-    init(request: ToolRequest, parts: [Part], known: [String: Known]) {
+    init(request: ToolRequest, parts: [Part], known: [String: Known],
+         mayLeaveMac: @escaping @Sendable () async -> Bool = { true }) {
         self.request = request
         self.parts = parts
         self.known = known
-        permissions = Mutex((request.mode, request.settings, 0))
+        self.mayLeaveMac = mayLeaveMac
+        permissions = Mutex(Permissions(mode: request.mode, settings: request.settings,
+                                        webEnabled: request.webEnabled))
         // Earlier answers' numbers are kept as they are. Chats from before
         // chat-wide numbering may use one number for two pages: the latest
         // use wins for that page, and no new source takes a used number.
@@ -204,15 +217,37 @@ public final class ToolAnswer: Sendable {
     public func updatePermissions(mode: ToolPermissionMode, settings: [String: ToolSetting]) {
         permissions.withLock {
             if $0.mode != mode || $0.settings != settings {
-                $0 = (mode, settings, $0.revision &+ 1)
+                $0.mode = mode
+                $0.settings = settings
+                $0.revision &+= 1
             }
         }
+    }
+
+    /// Applies the chat's Web switch to the rest of this answer. Turning it
+    /// on again never offers more than the answer started with.
+    public func updateWeb(enabled: Bool) {
+        permissions.withLock {
+            let enabled = enabled && request.webEnabled
+            if $0.webEnabled != enabled {
+                $0.webEnabled = enabled
+                $0.revision &+= 1
+            }
+        }
+    }
+
+    /// Whether a call of `spec` may run as far as leaving the Mac goes.
+    func mayRun(_ spec: ToolSpec) async -> Bool {
+        guard spec.leavesMac else { return true }
+        return await mayLeaveMac() && permissions.withLock { $0.webEnabled }
     }
 
     /// The decision for a call now, from the current mode and settings.
     public func decision(for spec: ToolSpec, grantedForChat: Bool) -> ToolDecision {
         var current = request
-        (current.mode, current.settings) = permissions.withLock { ($0.mode, $0.settings) }
+        let web: Bool
+        (current.mode, current.settings, web) = permissions.withLock { ($0.mode, $0.settings, $0.webEnabled) }
+        if !web { current.chips.remove(.web) }
         return current.decision(for: spec, grantedForChat: grantedForChat)
     }
 

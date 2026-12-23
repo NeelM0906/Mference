@@ -68,6 +68,25 @@ import Testing
         #expect(page.plugins[0].tools[0].accessLabel == "Follows chat · Allow")
     }
 
+    @Test func aToolThatCannotBeAllowedOffersAskAndOffOnly() throws {
+        let registry = ToolRegistry()
+        let definition = ToolDefinition(name: "open_site", description: "", parameters: .object([:]))
+        _ = try registry.register(ToolboxPlugin(
+            id: "browser", title: "Browser", symbol: "globe",
+            tools: [ToolSpec(definition: definition, effect: .leavesMac, title: "Open a site", defaultSetting: .ask,
+                             mayBeAllowed: false)],
+            chip: nil, makeToolbox: { _ in nil },
+            presentation: { _, _ in ToolPresentation(title: "", summary: "") }))
+        let settings = ToolSettings(store: InMemorySettingsStore())
+        // A choice saved before the tool stopped offering Allow.
+        settings.setSetting(.allow, for: "open_site")
+        let page = LiveToolSettings(model: ToolSettingsModel(registry: registry, settings: settings))
+        #expect(page.plugins[0].tools[0].allowedAccess == [.ask, .off])
+        #expect(page.plugins[0].tools[0].access == .ask)
+        page.setAccess(.allow, for: "open_site")
+        #expect(page.plugins[0].tools[0].access == .ask)
+    }
+
     @Test func everyEffectHasAKind() {
         for effect in ToolEffect.allCases {
             #expect(LiveToolSettings.effect(effect).title == effect.label)

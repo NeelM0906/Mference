@@ -33,6 +33,8 @@ public enum ToolEffectKind: String, Sendable, Hashable, CaseIterable {
     case sends
     /// Removes something. Always asks.
     case deletes
+    /// Spends money. Always asks.
+    case buys
 
     public var title: String {
         switch self {
@@ -41,12 +43,13 @@ public enum ToolEffectKind: String, Sendable, Hashable, CaseIterable {
         case .changes: "Changes"
         case .sends: "Sends"
         case .deletes: "Deletes"
+        case .buys: "Buys"
         }
     }
 
-    /// Sending and deleting always ask, so they cannot be set to Allow.
+    /// Sending, deleting and buying always ask, so they cannot be set to Allow.
     public var allowedAccess: [ToolAccess] {
-        self == .sends || self == .deletes ? [.ask, .off] : ToolAccess.allCases
+        self == .sends || self == .deletes || self == .buys ? [.ask, .off] : ToolAccess.allCases
     }
 }
 
@@ -58,21 +61,22 @@ public struct ToolSettingEntry: Sendable, Hashable, Identifiable {
     public var detail: String?
     public var access: ToolAccess
     public var followsMode: Bool
+    /// What the person can choose; by default what the effect allows.
+    public var allowedAccess: [ToolAccess]
     public var accessLabel: String {
         followsMode ? "Follows chat · " + access.title : access.title
     }
 
     public init(id: String, title: String, effect: ToolEffectKind, detail: String? = nil, access: ToolAccess,
-                followsMode: Bool = false) {
+                followsMode: Bool = false, allowedAccess: [ToolAccess]? = nil) {
         self.id = id
         self.title = title
         self.effect = effect
         self.detail = detail
         self.access = access
         self.followsMode = followsMode
+        self.allowedAccess = allowedAccess ?? effect.allowedAccess
     }
-
-    public var allowedAccess: [ToolAccess] { effect.allowedAccess }
 
     /// "Leaves the Mac · only when Web is on".
     public var subtitle: String {
@@ -264,7 +268,7 @@ struct ToolAccessMenu: View {
         .fixedSize()
         .accessibilityLabel(tool.title)
         .accessibilityValue(tool.accessLabel)
-        .accessibilityHint(tool.effect == .sends ? "Ask or Off. Sending always asks" : "Ask, Allow or Off")
+        .accessibilityHint(tool.allowedAccess.contains(.allow) ? "Ask, Allow or Off" : "Ask or Off. This tool always asks")
     }
 }
 

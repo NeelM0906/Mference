@@ -889,6 +889,8 @@ public final class ChatViewModel {
             try? store.update(conversation) { $0.webEnabled = enabled }
         }
         tools?.webUsageChanged(enabled: enabled)
+        // The answer being written in this chat follows the switch too.
+        if generatingConversationID == selectedID { runningTools?.updateWeb(enabled: enabled) }
         estimateContext()
     }
 
@@ -1683,7 +1685,10 @@ public final class ChatViewModel {
                 for tool in plugin.tools { request.settings[tool.name] = .off }
             }
         }
-        return registry.makeAnswer(for: request)
+        let provider = tools
+        return registry.makeAnswer(for: request) {
+            await MainActor.run { provider.map { !$0.needsWebConsent && $0.webUnavailableReason == nil } ?? false }
+        }
     }
 
     // MARK: Context estimate

@@ -167,7 +167,8 @@ public final class ToolSettingsModel {
         /// No choice made: the chat's mode decides (`setting` shows what the
         /// default mode does).
         public var followsMode: Bool
-        /// Allow is not offered for tools that send or delete.
+        /// Allow is not offered for tools that send, delete or buy, nor for
+        /// tools that ask per site or connection.
         public var choices: [ToolSetting]
     }
 
@@ -205,7 +206,7 @@ public final class ToolSettingsModel {
 
     public func set(_ setting: ToolSetting, for tool: String) {
         guard let spec = registry.lookup(tool: tool)?.spec else { return }
-        let choice: ToolSetting = setting == .allow && spec.effect.alwaysAsks ? .ask : setting
+        let choice = spec.choices.contains(setting) ? setting : .ask
         // Choosing what the tool already does by default keeps following it.
         settings.setSetting(choice == spec.defaultSetting ? nil : choice, for: tool)
     }
@@ -219,7 +220,7 @@ public final class ToolSettingsModel {
         let chosen = settings.toolSettings[spec.name] ?? spec.defaultSetting
         let shown: ToolSetting
         if let chosen {
-            shown = chosen
+            shown = spec.choices.contains(chosen) ? chosen : .ask
         } else {
             switch ToolPermissionPolicy.rule(for: spec.effect, in: settings.defaultMode) {
             case .runs: shown = .allow
@@ -228,10 +229,10 @@ public final class ToolSettingsModel {
             }
         }
         var detail = spec.effect.label
-        if spec.effect == .leavesMac { detail += " · only when Web is on" }
+        if spec.leavesMac { detail += " · only when Web is on" }
         if let note = spec.note { detail += " · " + note }
         return Row(toolName: spec.name, title: spec.title, detail: detail, effect: spec.effect, setting: shown,
                    followsMode: chosen == nil,
-                   choices: spec.effect.alwaysAsks ? [.ask, .off] : [.ask, .allow, .off])
+                   choices: spec.choices)
     }
 }

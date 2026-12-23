@@ -144,6 +144,30 @@ import Testing
         #expect(!chat.toolApprovals.isAllowedForChat("create_note", in: id))
     }
 
+    /// The composer's Web switch reaches the answer being written, and binds
+    /// a tool that sends as much as a web search.
+    @Test func turningWebOffWhileACardWaitsSendsNothing() async throws {
+        let sent = NotesLog()
+        let plugin = FakeToolPlugin(id: "post", tools: [
+            ToolSpec(definition: ToolDefinition(name: Self.note("n1").name, description: "Posts", parameters: .object([:])), effect: .sends, title: "Post it", leavesMac: true),
+        ], handler: { _ in sent.add("sent"); return ToolOutcome(content: "sent") })
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.note("n1")]),
+            .init(content: "Not posted."),
+        ])
+        let (chat, _) = try Self.viewModel(service, tools: PagesToolbox(), plugins: [plugin])
+        chat.setWebEnabled(true)
+        chat.draft = "Post groceries"
+        chat.send()
+        try await Self.waitUntil { chat.toolApprovals.current(for: chat.selectedID) != nil }
+        let request = try #require(chat.toolApprovals.current(for: chat.selectedID))
+        chat.setWebEnabled(false)
+        chat.toolApprovals.answer(request.id, with: .approveOnce)
+        await chat.waitUntilIdle()
+        #expect(sent.titles.isEmpty)
+        #expect(service.requests.last?.turns.last?.content?.contains("web search is off") == true)
+    }
+
     @Test func readOnlyRefusesAChangeWithoutAsking() async throws {
         let log = NotesLog()
         let service = ScriptedEngineService(replies: [

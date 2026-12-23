@@ -7,7 +7,7 @@ public enum ToolPermissionMode: String, Sendable, Hashable, Codable, CaseIterabl
     case readOnly
     /// Asks before each change (the default).
     case askFirst
-    /// Changes on this Mac run; sending and deleting still ask.
+    /// Changes on this Mac run; sending, deleting and buying still ask.
     case allowChanges
 
     public static let `default` = ToolPermissionMode.askFirst
@@ -32,7 +32,7 @@ public enum ToolPermissionMode: String, Sendable, Hashable, Codable, CaseIterabl
         switch self {
         case .readOnly: "Tools can look, never change or send"
         case .askFirst: "Asks before changes unless a tool is allowed"
-        case .allowChanges: "Changes can run automatically. Sending and deleting always ask."
+        case .allowChanges: "Changes can run automatically. Sending, deleting and buying always ask."
         }
     }
 
@@ -125,27 +125,28 @@ public enum ToolPermissionPolicy {
     public static func rule(for effect: ToolEffect, in mode: ToolPermissionMode) -> ModeRule {
         switch (effect, mode) {
         case (.reads, _), (.leavesMac, _): .runs
-        case (.changes, .readOnly), (.sends, .readOnly), (.deletes, .readOnly): .never
+        case (.changes, .readOnly), (.sends, .readOnly), (.deletes, .readOnly), (.buys, .readOnly): .never
         case (.changes, .askFirst): .asks
         case (.changes, .allowChanges): .runs
-        case (.sends, _), (.deletes, _): .asks
+        case (.sends, _), (.deletes, _), (.buys, _): .asks
         }
     }
 
     /// - Parameters:
     ///   - setting: the tool's effective setting; nil follows the mode.
-    ///   - webEnabled: the chat's Web chip (`.leavesMac` needs it).
-    ///   - grantedForChat: the person chose "Allow for this chat" for this tool.
-    public static func decide(effect: ToolEffect, mode: ToolPermissionMode, setting: ToolSetting?,
+    ///   - webEnabled: the chat's Web chip (every tool that leaves the Mac needs it).
+    ///   - grantedForChat: the person chose "Allow for this chat" for this call.
+    public static func decide(spec: ToolSpec, mode: ToolPermissionMode, setting: ToolSetting?,
                               webEnabled: Bool, grantedForChat: Bool = false) -> ToolDecision {
+        let effect = spec.effect
         if setting == .off { return .refuse(.turnedOff) }
-        if effect == .leavesMac, !webEnabled { return .refuse(.webOff) }
+        if spec.leavesMac, !webEnabled { return .refuse(.webOff) }
         let rule = rule(for: effect, in: mode)
         if rule == .never { return .refuse(.readOnly) }
         let asks: Bool
         switch setting {
         case .ask?: asks = true
-        case .allow?: asks = effect.alwaysAsks
+        case .allow?: asks = effect.alwaysAsks || !spec.mayBeAllowed
         case .off?, nil: asks = rule == .asks
         }
         guard asks else { return .run }

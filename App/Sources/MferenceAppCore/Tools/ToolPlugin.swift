@@ -14,8 +14,10 @@ public enum ToolEffect: String, Sendable, Hashable, Codable, CaseIterable {
     case sends
     /// Deletes something. Always asks, like `sends`.
     case deletes
+    /// Spends the person's money. Always asks, like `sends`.
+    case buys
 
-    var isWrite: Bool { self == .changes || self == .sends || self == .deletes }
+    var isWrite: Bool { self != .reads && self != .leavesMac }
 
     /// The label Settings › Tools shows beside the tool.
     public var label: String {
@@ -25,11 +27,12 @@ public enum ToolEffect: String, Sendable, Hashable, Codable, CaseIterable {
         case .changes: "Changes"
         case .sends: "Sends"
         case .deletes: "Deletes"
+        case .buys: "Buys"
         }
     }
 
-    /// Sends and deletes ask every time, in every mode that allows them.
-    public var alwaysAsks: Bool { self == .sends || self == .deletes }
+    /// Sending, deleting and buying ask every time, in every mode that allows them.
+    public var alwaysAsks: Bool { self == .sends || self == .deletes || self == .buys }
 }
 
 /// A per-chat switch beside the composer's permission seat (D4). A plugin
@@ -51,17 +54,34 @@ public struct ToolSpec: Sendable, Hashable {
     public var note: String?
     /// The setting before the person picks one; nil follows the chat's mode.
     public var defaultSetting: ToolSetting?
+    /// Whether the person may set the tool to Allow. False for a tool that
+    /// asks per site or per connection: only "Allow for this chat" covers it.
+    public var mayBeAllowed: Bool
+    private var sendsOut: Bool
 
+    /// - Parameter leavesMac: the call sends something out of this Mac as
+    ///   well as its effect (a message, an order, a connection's tool).
     public init(definition: ToolDefinition, effect: ToolEffect, title: String, note: String? = nil,
-                defaultSetting: ToolSetting? = nil) {
+                defaultSetting: ToolSetting? = nil, leavesMac: Bool = false, mayBeAllowed: Bool = true) {
         self.definition = definition
         self.effect = effect
         self.title = title
         self.note = note
         self.defaultSetting = defaultSetting
+        self.mayBeAllowed = mayBeAllowed
+        sendsOut = leavesMac
     }
 
     public var name: String { definition.name }
+
+    /// A call sends something out of this Mac, whatever else it does. It runs
+    /// only while Web is on in the chat and the app is not offline.
+    public var leavesMac: Bool { sendsOut || effect == .leavesMac }
+
+    /// What the person can choose for this tool in Settings › Tools.
+    public var choices: [ToolSetting] {
+        effect.alwaysAsks || !mayBeAllowed ? [.ask, .off] : [.ask, .allow, .off]
+    }
 }
 
 /// What a tool row, a transcript line or an approval request shows for one
@@ -147,12 +167,31 @@ public protocol ToolPlugin: Sendable {
     /// on (an event's day and time, say) so the person knows exactly what
     /// they allow. Must never ask for a permission or change anything.
     func approvalPresentation(of call: ToolCall) async -> ToolPresentation
+    /// What "Allow for this chat" covers when it is narrower than the tool
+    /// (one site, say). Calls of any of the plugin's tools with the same
+    /// scope share the grant. Nil: the grant covers this tool.
+    func grantScope(for call: ToolCall) -> String?
 }
 
 extension ToolPlugin {
     public func argumentProblem(_ call: ToolCall) -> String? { nil }
 
-    public func approvalPresentation(of call: ToolCall) async -> ToolPresentation { presentation(of: call) }
+    /// The row's presentation, with every argument of the call when the
+    /// plugin gives no preview of its own.
+    public func approvalPresentation(of call: ToolCall) async -> ToolPresentation {
+        var shown = presentation(of: call)
+        if shown.preview == nil {
+            shown.preview = ToolPresentation.argumentDetails(call.arguments, besides: shown.summary)
+        }
+        return shown
+    }
+
+    public func grantScope(for call: ToolCall) -> String? { nil }
+
+    /// The grant that covers `call`.
+    func grant(for call: ToolCall) -> ToolGrant {
+        grantScope(for: call).map { .scope(plugin: id, $0) } ?? .tool(call.name)
+    }
 
     public var chip: ToolChip? { nil }
     public var mayShortenResults: Bool { true }
@@ -183,5 +222,17 @@ extension ToolPresentation {
             guard case .string(let value)? = object[key] else { return nil }
             return value
         }.joined(separator: " · ")
+    }
+
+    /// Every argument of a call, one per line in key order, so a question
+    /// never hides a number or a nested value. Nil when `summary` already
+    /// says it all.
+    static func argumentDetails(_ arguments: ToolJSON, besides summary: String) -> String? {
+        guard case .object(let object) = arguments, !object.isEmpty else { return nil }
+        if object.count == 1, case .string(summary)? = object.values.first { return nil }
+        return object.keys.sorted().map { key in
+            if case .string(let value)? = object[key] { return "\(key): \(value)" }
+            return "\(key): \((object[key] ?? .null).canonicalText)"
+        }.joined(separator: "\n")
     }
 }

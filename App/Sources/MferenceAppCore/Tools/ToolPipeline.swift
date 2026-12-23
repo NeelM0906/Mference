@@ -180,12 +180,16 @@ public struct ToolPipeline: Sendable {
         // What cannot run at all is refused first: no question, and no
         // invitation to fix the arguments of a call that would be refused.
         let revision = answer.permissionRevision
-        let granted = await approvals?.approvalGranted(tool: call.name, conversation: answer.request.conversation)
+        let grant = known.plugin.grant(for: call)
+        let granted = await approvals?.approvalGranted(grant, conversation: answer.request.conversation)
             ?? false
         if Task.isCancelled { return await stopped() }
         let decision = answer.decision(for: spec, grantedForChat: granted)
         if case .refuse(let refusal) = decision {
             return await done(.refused, Self.failure(refusal.message(tool: spec.title)))
+        }
+        guard await answer.mayRun(spec) else {
+            return await done(.refused, Self.failure(ToolRefusal.webOff.message(tool: spec.title)))
         }
         if spec.effect.isWrite, continuityReview == .conflict {
             return await done(.refused, Self.failure(Self.exclusionConflict,
@@ -252,7 +256,7 @@ public struct ToolPipeline: Sendable {
             let request = ToolApprovalRequest(conversation: answer.request.conversation, toolName: call.name,
                                               pluginID: known.plugin.id, effect: spec.effect,
                                               presentation: preview,
-                                              mayAllowForChat: mayAllowForChat)
+                                              mayAllowForChat: mayAllowForChat, grant: grant)
             guard revision == answer.permissionRevision else { return await done(.refused, changed) }
             record(.permissionAsked(request))
             let reply = await approvals.requestApproval(request)
@@ -309,6 +313,10 @@ public struct ToolPipeline: Sendable {
             }
         }
 
+        // Web and Offline mode are read again now, whatever the tool does.
+        guard await answer.mayRun(spec) else {
+            return await done(.refused, Self.failure(ToolRefusal.webOff.message(tool: spec.title)))
+        }
         guard revision == answer.permissionRevision else { return await done(.refused, changed) }
         if answer.toolsClosed { return await done(.closed, ToolOutcome(content: Self.closedMessage)) }
         // A stopped answer starts nothing new.
