@@ -326,6 +326,39 @@ type asks first, whatever the chat allows. It misses text that was reworded,
 translated, encoded or split over several calls. This stays off in the shipped
 app until `OpenAgentFeatures.asksBeforePrivateTextLeaves` is turned on.
 
+## Tools a chat asks for (2026-12-23)
+
+A `ToolPlugin` with an `area` (`ToolArea`: an id and one line saying what it is
+for) is not listed in every chat. The model reads the lines of the areas the
+chat could use in the built-in `find_tools`, asks for one, and the next request
+of the same answer lists its tools with their own schemas. The session's
+instructions come with them. `openingTool` names the one tool of an area that
+is always listed; a call to it that works brings in the rest. A plugin without
+an area, as all shipped ones are, is always listed, and with no area to offer
+there is no `find_tools`: every request is what it was. The order is fixed:
+plugins without an area, opening tools, `find_tools`, then areas in the order
+they joined. Permissions, Web, Offline mode, grants and the outgoing check do
+not know about areas.
+
+The areas in use are `ChatRecord.toolAreas`, saved with the chat. An area with
+nothing to list now (its plugin is gone, Web is off) keeps its place there and
+is ignored. Added tools together take at most 2,500 estimated tokens
+(`ToolAreaList.limit`, definitions only, so keep an area's instructions short).
+Over that the least recently used area leaves, but never one asked for or called
+in the current answer; when that leaves no room, `find_tools` says so.
+
+`ChatViewModel(livePlugins:)` reads plugins that come and go (skills,
+connections) for each answer. Its owner calls `pluginsChanged()` after a change.
+An answer keeps the list it started with; a call whose plugin has gone since is
+refused, also when it went while its card waited. `makeSession` runs for every
+answer and context estimate, areas included, so it must not connect or load
+anything.
+
+`ToolOutcome.madeProgress` lets a tool say whether a call moved the work on.
+Nil, the default, leaves it to new sources, pages and results as before. The
+repeat reminder counts identical calls whatever they say. Test: `ToolAreaTests`,
+`ToolAreaChatTests`.
+
 ## Usage counts outside the SwiftData store (2026-12-10)
 
 Settings › Usage reads `UsageLog`. It is an append-only file of
