@@ -230,9 +230,13 @@ private final class SelectionStore71: DataStore {
         } catch { rejected = true }
         try #require(rejected && f.fault.count == 1)
         #expect(!store.context.hasChanges)
+        // Compare object identity before attempting to read any message fields.
+        // A discarded temporary row must no longer be in the inverse link.
+        try #require(chat.messages.map(ObjectIdentifier.init) == [ObjectIdentifier(original)])
         // Fetching this chat before saving can hide a stale pending insertion.
         // Keep the same live object as the runner does after a rejected steer.
         let next = try store.append(to: chat, role: .assistant, content: "Next")
+        try #require(Set(chat.messages.map(ObjectIdentifier.init)) == [ObjectIdentifier(original), ObjectIdentifier(next)])
         #expect(chat.orderedMessages.map(\.id) == [original.id, next.id])
         let url = try #require(store.container.configurations.first?.url)
         let reader = ConversationStore(container: try AppModelContainer.make(at: url))

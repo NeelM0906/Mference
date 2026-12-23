@@ -60,22 +60,23 @@ public final class ConversationStore {
 
     /// Memory cleanup can change several records or throw during the initial
     /// fetch. Keep earlier edits outside the rollback, as in appendReply.
-    private func commitChatChange<Value>(_ conversation: Conversation,
+    private func commitChatChange<Value>(_ conversation: Conversation, insertingMessage: Bool = false,
                                          _ change: () throws -> Value) throws -> Value {
         guard conversation.modelContext === context, !conversation.isDeleted else {
             throw ConversationStoreError.conversationDeleted
         }
         if context.hasChanges { try context.save() }
         let id = conversation.id
+        let previousMessages = insertingMessage ? conversation.messages : nil
         do {
             return try change()
         } catch {
-            // On macOS 26 rollback can invalidate an inserted message while
-            // its parent still references it. Detach before invalidation.
-            // The preflight save above left no earlier insertions pending.
-            for case let row as StoredMessage in context.insertedModelsArray {
-                row.conversation = nil
-                context.delete(row)
+            // On macOS 26 a failed insert can leave the inverse pointing
+            // at an invalid temporary ID. Restore the parent from the
+            // committed rows without reading or deleting the failed child.
+            if let previousMessages {
+                conversation.messages = previousMessages
+                context.processPendingChanges()
             }
             context.rollback()
             // After a failed disk save, the in-memory relationship can look
@@ -186,7 +187,7 @@ public final class ConversationStore {
         let record = try records[conversation.id].map { try JSONEncoder().encode($0) }
         let removed = rows.filter { $0.index >= retry.first }
         let messageIDs = Set(removed.map(\.id))
-        return try commitChatChange(conversation) {
+        return try commitChatChange(conversation, insertingMessage: true) {
             for row in removed { context.delete(row) }
             conversation.recordJSON = record
             let saved = try stageMessage(to: conversation, role: role, content: content, reasoning: reasoning,
@@ -209,7 +210,7 @@ public final class ConversationStore {
     public func append(to conversation: Conversation, role: ChatTurn.Role, content: String,
                        reasoning: String? = nil, model: AppModel? = nil, now: Date = .now,
                        configure: (StoredMessage) throws -> Void = { _ in }) throws -> StoredMessage {
-        try commitChatChange(conversation) {
+        try commitChatChange(conversation, insertingMessage: true) {
             let message = try stageMessage(to: conversation, role: role, content: content, reasoning: reasoning,
                                            model: model, now: now, configure: configure)
             try context.save()
@@ -229,7 +230,7 @@ public final class ConversationStore {
                                     modelRawValue: model?.rawValue, createdAt: now)
         try configure(message)
         context.insert(message)
-        message.conversation = conversation
+        conversation.messages.append(message)
         conversation.updatedAt = now
         if role == .user, conversation.title == Conversation.defaultTitle {
             conversation.title = Self.title(from: content)
