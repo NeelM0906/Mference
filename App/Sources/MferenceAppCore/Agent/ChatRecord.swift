@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SwiftData
 
 /// How the call of a stored tool result ended, for its row: a change shows
 /// "Draft ready" or "Open in Mail" only when it is `done`.
@@ -18,7 +19,9 @@ public enum ToolResultMark: String, Sendable, Hashable, Codable {
 
     public init(_ result: ToolCallResult) {
         switch result.status {
-        case .ran: self = result.outcome.steps.contains { $0.kind == .failed } ? .failed : .done
+        case .ran:
+            let missing = result.requiredLocalCommit.map { result.outcome.localCommit != $0 } ?? false
+            self = missing || result.outcome.steps.contains { $0.kind == .failed } ? .failed : .done
         case .timedOut, .badArguments, .unknownTool, .refused: self = .failed
         case .declined: self = .declined
         case .cancelled, .closed, .withdrawn, .stillRunning, .answeredByHook: self = .notRun
@@ -316,7 +319,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     }
 
     mutating func prepare(base: String, tools: String?, memory: String?, context: [String],
-                          date: String, anchor: Int?, restoring: Bool = false) {
+                          date: String, anchor: Int?, restoring: Bool = false, currentQuestion: Bool = true) {
         var fresh = [Section(kind: .base, text: base)]
         if let tools { fresh.append(Section(kind: .tools, text: tools)) }
         fresh += context.map { Section(kind: .context, text: $0) }
@@ -332,18 +335,25 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         }
         sections = fresh
         refreshMemory(memory)
-        noteDate(date, after: anchor)
+        // An idle estimate or another manual summary must leave the
+        // completed tail, including any indexed file turn, as it was sent.
+        if currentQuestion || summary == nil { noteDate(date, after: anchor) }
     }
 
     /// Older retries could add a second day to the same question. Only
     /// repair the generated clock in its notes, never the message or file.
     mutating func noteDate(_ date: String, after anchor: Int?) {
-        guard let anchor else { return }
+        guard let anchor, anchor > (summary?.through ?? -1) else { return }
         let count = notes[anchor]?.count
         notes[anchor]?.removeAll {
             $0 != date && $0.hasPrefix("(Today is ") && $0.hasSuffix(".)") && !$0.contains(where: \.isNewline)
         }
-        guard date != knownDate || notes[anchor]?.count != count else { return }
+        if date == knownDate, notes[anchor]?.count == count {
+            // A summary can replace the only clock for this day. Only an
+            // app note still in the request counts, never the summary or file text.
+            guard let through = summary?.through,
+                  !notes.contains(where: { $0.key > through && $0.value.contains(date) }) else { return }
+        }
         add(date, after: anchor)
         knownDate = date
     }
@@ -495,6 +505,31 @@ public final class ChatRecordBook {
     public init() {}
 
     private var memoryObserver: (any NSObjectProtocol)?
+    private var deferredMemory: (id: UUID, prompt: String?)?
+
+    // Track the actual selected rows, including their original text. A later
+    // addition can displace one from the next prompt without revoking it.
+    private struct ReadFact: Hashable {
+        let id: PersistentIdentifier
+        let text: String
+
+        init(_ item: MemoryItem) {
+            id = item.persistentModelID
+            text = item.text
+        }
+    }
+    private var activeRead: (id: UUID, prompt: String?, facts: Set<ReadFact>)?
+
+    private func enabledRows(in store: ConversationStore) -> [MemoryItem] {
+        (try? MemoryStore(context: store.context).items().filter(\.isEnabled)) ?? []
+    }
+
+    func readMemory(in store: ConversationStore, for id: UUID) -> String? {
+        let rows = enabledRows(in: store)
+        let selected = ChatMemoryPrompt.selection(facts: rows.map(\.text))
+        activeRead = (id, selected.text, Set(selected.indices.map { ReadFact(rows[$0]) }))
+        return selected.text
+    }
 
     isolated deinit {
         if let memoryObserver { NotificationCenter.default.removeObserver(memoryObserver) }
@@ -502,20 +537,46 @@ public final class ChatRecordBook {
 
     /// Synchronous with the main-actor write. A pending request must stop
     /// before it can issue another tool round using its old prompt.
-    func observeMemory(in store: ConversationStore, onChange: @escaping @MainActor () -> Void) {
+    func observeMemory(in store: ConversationStore, reader: @escaping @MainActor () -> UUID?,
+                       onChange: @escaping @MainActor (MemoryStore.Change, String?, String?) -> Void) {
         if let memoryObserver { NotificationCenter.default.removeObserver(memoryObserver) }
         let containerID = ObjectIdentifier(store.container)
         memoryObserver = NotificationCenter.default.addObserver(
             forName: MemoryStore.didChange, object: nil, queue: nil
         ) { [weak self, weak store] notification in
             guard notification.object as? ObjectIdentifier == containerID else { return }
+            let change = MemoryStore.change(in: notification)
             MainActor.assumeIsolated {
                 guard let self, let store else { return }
-                let memory = ChatMemoryPrompt.text(facts: store.rememberedFacts())
+                let rows = self.enabledRows(in: store)
+                let memory = ChatMemoryPrompt.text(facts: rows.map(\.text))
+                let active = reader()
+                let previous = active.flatMap { self.records[$0]?.sections.first { $0.kind == .memory }?.text }
+                // Only defer a revocation alongside pending additions if
+                // every row this answer read is still enabled and unchanged.
+                let deferRefresh: Bool
+                if case .addition = change {
+                    deferRefresh = true
+                } else if let read = self.activeRead, read.id == active, read.prompt == previous,
+                          self.deferredMemory?.id == active, !read.facts.isEmpty {
+                    deferRefresh = read.facts.isSubset(of: rows.lazy.map(ReadFact.init))
+                } else {
+                    deferRefresh = false
+                }
                 for id in Array(self.records.keys) {
+                    if id == active {
+                        self.deferredMemory = nil
+                        // Never introduce a fact into an answer already running without it.
+                        guard previous != nil else { continue }
+                        if deferRefresh {
+                            self.deferredMemory = (id, memory)
+                            continue
+                        }
+                    }
                     self.records[id]?.refreshMemory(memory)
                 }
-                onChange()
+                // Revocation still invalidates cached state.
+                onChange(change, previous, deferRefresh ? previous : memory)
             }
         }
     }
@@ -589,16 +650,29 @@ public final class ChatRecordBook {
         }
     }
 
-    /// Saves the chat's record with it.
+    func finishMemoryRead(in id: UUID) {
+        if activeRead?.id == id { activeRead = nil }
+        guard let pending = deferredMemory, pending.id == id else { return }
+        deferredMemory = nil
+        records[id]?.refreshMemory(pending.prompt)
+    }
+
+    /// A late tool receipt can save mid-answer. Sanitize the durable copy
+    /// without changing the prompt used by the remaining tool rounds.
     func save(_ conversation: Conversation, in store: ConversationStore) {
-        guard !store.isRetrying(conversation.id),
-              let data = records[conversation.id]?.saved, data != conversation.recordJSON else { return }
+        guard !store.isRetrying(conversation.id), var record = records[conversation.id] else { return }
+        if let pending = deferredMemory, pending.id == conversation.id {
+            record.refreshMemory(pending.prompt)
+        }
+        guard let data = record.saved, data != conversation.recordJSON else { return }
         try? store.update(conversation) { $0.recordJSON = data }
     }
 
     private var loaded: Set<UUID> = []
 
     func remove(_ id: UUID) {
+        if activeRead?.id == id { activeRead = nil }
+        if deferredMemory?.id == id { deferredMemory = nil }
         records[id] = nil
         loaded.remove(id)
     }

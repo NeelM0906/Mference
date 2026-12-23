@@ -14,6 +14,18 @@ public struct ToolOutcome: Sendable, Hashable {
     public var withdrawnTools: Set<String>
     /// Transient page excerpts for opt-in review. Never encoded in the transcript.
     var webReads: [ReadablePage] = []
+    /// Only a successful, unfiltered Calendar window read sets this. Never persisted.
+    var calendarBlockingCount: Int?
+
+    // Set by the built-in service only after the local operation succeeds.
+    // This says nothing about delivery or external synchronization.
+    enum LocalCommit: Sendable, Hashable { case draftPlaced, reminderStored }
+    var localCommit: LocalCommit?
+    // Only the current, explicitly reviewed draft. Never serialized or inferred from a grant.
+    var reviewedDraft = false
+    // A successful local save supplies this transient field. The pipeline
+    // clears it unless that exact title was shown and approved on this call.
+    var savedItemTitle: String?
 
     public init(content: String, steps: [ChatStep] = [], citations: [ChatCitation] = [],
                 withdrawnTools: Set<String> = []) {

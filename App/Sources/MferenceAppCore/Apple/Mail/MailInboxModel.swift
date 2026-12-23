@@ -418,6 +418,27 @@ public final class MailInboxModel {
         }
     }
 
+    /// Re-read the open message only. A changed index requires the normal
+    /// Mail screen to refresh first. Never open the message or suggest events.
+    package func selectedBodyWithoutAsking(_ occurrence: MailMessageSummary.Occurrence) async -> MailBody? {
+        let opening = replyOpening
+        guard case .available = status, errorMessage == nil, replySourceReady,
+              let message = selected, message.occurrence == occurrence,
+              let token = changeToken, await source.changeToken() == token,
+              opening == replyOpening, !Task.isCancelled else { return nil }
+        let current: MailBody?
+        if let apple = source as? AppleMailSource {
+            current = await apple.selectedBody(of: message)
+        } else {
+            current = try? await source.body(of: message)
+        }
+        guard await source.changeToken() == token, changeToken == token,
+              case .available = status, errorMessage == nil, replySourceReady,
+              opening == replyOpening, selected?.occurrence == occurrence,
+              !Task.isCancelled else { return nil }
+        return current
+    }
+
     private func clearSelection() {
         keepReply()
         replyOpening = UUID()

@@ -28,7 +28,7 @@ struct ReviewExcerpt: Identifiable {
         return hit.title
     }
 
-    var reviewSelection: NoteReviewIndex.Selection? {
+    var reviewLocation: NoteReviewIndex.Location? {
         let position: NoteReviewIndex.Position
         if let line {
             position = .line(line)
@@ -37,7 +37,11 @@ struct ReviewExcerpt: Identifiable {
         } else {
             return nil
         }
-        let location = NoteReviewIndex.Location(note: hit.noteID, kind: hit.kind.rawValue, position: position)
+        return NoteReviewIndex.Location(note: hit.noteID, kind: hit.kind.rawValue, position: position)
+    }
+
+    var reviewSelection: NoteReviewIndex.Selection? {
+        guard let location = reviewLocation else { return nil }
         return .init(location: location, text: label + "\n" + hit.snippet)
     }
 

@@ -9,13 +9,15 @@ import Testing
 @Suite struct EngineServiceTests {
     static func service(scripts: [String: FakeEngineScript] = [:],
                         installed: [AppModel] = AppModel.allCases,
-                        idleUnloadAfter: Duration? = nil) -> (EngineService, FakeEngineJournal) {
+                        idleUnloadAfter: Duration? = nil,
+                        contextLength: Int = 4_096) -> (EngineService, FakeEngineJournal) {
         let journal = FakeEngineJournal()
         let native = FakeEngineBackend(engine: .mference, journal: journal, scripts: scripts)
         let llama = FakeEngineBackend(engine: .llamaCpp, journal: journal, scripts: scripts)
         let catalog = EngineCatalog(models: installed.map { model in
             FakeEngineBackend.descriptor(id: model.modelID,
                                          engine: model.engineLabel == "llama.cpp" ? .llamaCpp : .mference,
+                                         contextLength: contextLength,
                                          product: EngineProductSlot(modelID: model.modelID))
         })
         let service = EngineService(discover: { catalog }, makeHost: { catalog, observer in
@@ -238,6 +240,35 @@ import Testing
         let small = await AppServices.fakeEngine(physicalMemory: 16 << 30).models()
         #expect(small.first { $0.model == .swiftQwen4 }?.availability
             == .notInstalled(reason: "Needs a Mac with 32 GB of memory or more."))
+    }
+
+    @MainActor @Test(arguments: AppModel.engineModels)
+    func eightGiBExplainsSelectionDenialBeforeHostAccess(_ model: AppModel) async throws {
+        let hosts = Mutex(0)
+        let catalog = EngineCatalog(models: [
+            FakeEngineBackend.descriptor(id: model.modelID, engine: .llamaCpp,
+                                         product: EngineProductSlot(modelID: model.modelID))
+        ])
+        let engine = EngineService(discover: { catalog }, makeHost: { catalog, observer in
+            hosts.withLock { $0 += 1 }
+            return EngineHost(catalog: catalog, backends: [FakeEngineBackend(engine: .llamaCpp)], observer: observer)
+        }, physicalMemory: 8 << 30)
+        let floor = model == .swiftQwen4 ? 32 : 16
+        let expected = "\(model.shortName) is unavailable. Needs a Mac with \(floor) GB of memory or more."
+
+        let review = SelectedReview(engine: engine, model: model,
+                                    store: .init(url: URL.temporaryDirectory.appending(path: UUID().uuidString)))
+        review.addText("North pier")
+        let selected = review.sources
+        review.question = "Which pier?"
+        try #require(review.canAsk)
+        await review.ask()
+        #expect(review.message == expected)
+        #expect(!review.running && review.answer.isEmpty && review.warnings.isEmpty)
+        #expect(review.sources == selected && review.question == "Which pier?")
+        review.close()
+        await engine.shutdown()
+        #expect(hosts.withLock { $0 } == 0)
     }
 
     @Test(arguments: [UInt64(8), 16, 32])

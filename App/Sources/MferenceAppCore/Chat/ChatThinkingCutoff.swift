@@ -56,7 +56,7 @@ public enum ChatThinkingCutoff {
         (Your thinking about this ended before you wrote an answer. \
         The end of your notes so far:
         <notes>
-        \(notes)
+        \(ToolEvidenceText.escapingControls(notes))
         </notes>
         Write the answer now from these notes, without thinking further.)
         """

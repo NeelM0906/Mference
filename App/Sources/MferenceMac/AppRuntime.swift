@@ -9,6 +9,7 @@ import MferenceAppUI
 @MainActor
 final class AppRuntime {
     let services: AppServices
+    let review = SelectedReviewController()
     /// The chat's web tools: `WebAnswers` (SearXNG) in the app, canned
     /// results in the UI harness.
     let web: any ChatToolboxProvider
@@ -183,6 +184,8 @@ final class AppRuntime {
         // A chat answer is "generating" from send to finish, tool calls
         // included; the engine is idle while a web or file tool runs.
         let chatModel = chat
+        let review = review
+        updates.addActivity { [weak review] in review?.flow?.running == true ? [.generating] : [] }
         updates.addActivity { [weak chatModel] in chatModel?.isGenerating == true ? [.generating] : [] }
         // Spec 6.1: voice (dictation, the speech service, the meeting's save),
         // then web, then Find, then the engine; a waiting update relaunch is
@@ -191,6 +194,7 @@ final class AppRuntime {
             // First: a relaunch waiting for an update is dropped, so the
             // steps below stopping work never set it off mid-quit.
             { updates.shutdown() },
+            { await review.shutdown() },
             // The chat answer stops, and quit waits for it to end, before
             // the web tools and the engine shut down: a tool call must not
             // restart SearXNG, nor the answer keep writing, mid-quit. An

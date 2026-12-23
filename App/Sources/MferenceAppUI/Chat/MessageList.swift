@@ -35,7 +35,8 @@ struct MessageList: View {
                                         onAnswerFromGathered: isLast && model.canAnswerFromGathered
                                             ? { model.answerFromGathered() } : nil,
                                         onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
-                                            ? { model.answerNow() } : nil)
+                                            ? { model.answerNow() } : nil,
+                                        memoryChat: model)
                             if message.role == .user, let retry {
                                 Button("Try again", action: retry)
                                     .buttonStyle(.mfSecondary)
@@ -163,8 +164,10 @@ struct MessageList: View {
         if isQuestion {
             guard model.errorMessage == nil, model.selectedConversation?.orderedMessages.last?.id == target else { return nil }
         }
+        let selection = model.modelSelectionID
         return {
             guard model.selectedID == chat, model.messages.last?.id == target,
+                  model.modelSelectionID == selection,
                   !isQuestion || model.errorMessage == nil,
                   model.selectedConversation?.orderedMessages.last?.id == target else { return }
             model.regenerate()
@@ -229,13 +232,18 @@ struct ErrorLine: View {
 
     static func retryAction(for model: ChatViewModel, error: String, home: Bool = false) -> (() -> Void)? {
         guard model.canRetryAfterError, home || model.canRequestReply,
-              let chat = model.selectedID, let tail = model.selectedConversation?.orderedMessages.last?.id else { return nil }
+              let chat = model.selectedID, let conversation = model.selectedConversation,
+              conversation.model == model.model, let tail = conversation.orderedMessages.last?.id else { return nil }
+        let target = model.model
         let visible = model.messages.last?.id
+        let selection = model.modelSelectionID
         return {
             guard model.selectedID == chat, model.errorMessage == error,
+                  model.modelSelectionID == selection,
                   model.canRetryAfterError, model.canRequestReply,
                   model.messages.last?.id == visible,
-                  model.selectedConversation?.orderedMessages.last?.id == tail else { return }
+                  model.model == target, let current = model.selectedConversation,
+                  current.model == target, current.orderedMessages.last?.id == tail else { return }
             model.regenerate()
         }
     }
@@ -367,6 +375,7 @@ struct MessageView: View {
     var onAnswerFromGathered: (() -> Void)? = nil
     /// Set only on a cut-off answer that "Answer without thinking" can replace.
     var onAnswerNow: (() -> Void)? = nil
+    var memoryChat: ChatViewModel? = nil
     @State private var hovering = false
 
     var body: some View {
@@ -405,9 +414,12 @@ struct MessageView: View {
                     topLeadingRadius: MFRadius.l + MFSpacing.xxs, bottomLeadingRadius: MFRadius.l + MFSpacing.xxs,
                     bottomTrailingRadius: MFRadius.xs - 1, topTrailingRadius: MFRadius.l + MFSpacing.xxs))
                 .frame(maxWidth: ChatMetrics.bubbleWidth, alignment: .trailing)
+                .accessibilityLabel("You: \(message.content)")
+            if let memoryChat, let id = memoryChat.selectedID,
+               RememberMessageButton.canOffer(message, isPrivate: memoryChat.isPrivate) {
+                RememberMessageButton(chat: memoryChat, chatID: id, message: message)
+            }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("You: \(message.content)")
     }
 
     @ViewBuilder

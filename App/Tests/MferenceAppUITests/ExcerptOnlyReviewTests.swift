@@ -4,7 +4,7 @@ import Foundation
 import SwiftData
 import Testing
 
-private struct ReviewReadProbe: ToolPlugin, ToolSession {
+struct ReviewReadProbe: ToolPlugin, ToolSession {
     let id = "review-probe"
     let title = "Local desk"
     let symbol = "tray"

@@ -513,9 +513,18 @@ public final class WebToolbox: ChatToolbox {
         let terms: [String]
         switch admission {
         case .alreadyRead:
-            let number = state.withLock { $0.numbers[key] }
-            return ToolOutcome(content: "Page \(number.map { "[\($0)]" } ?? "") was already read above for this "
-                + "answer; use that text.")
+            // Keep the reference eligible for chat renumbering without
+            // reporting another read or retaining another excerpt.
+            let cached = state.withLock { state -> ChatCitation? in
+                guard let number = state.numbers[key] else { return nil }
+                return state.citations[number]
+            }
+            guard let source = cached, source.isRead else {
+                return ToolOutcome(content: "This page is already being read for this answer.")
+            }
+            let reference = ChatCitation(number: source.number, url: source.url, title: source.title)
+            return ToolOutcome(content: "Page [\(source.number)] was already read above for this "
+                + "answer; use that text.", citations: [reference])
         case .overLimit:
             return failure("Already read \(Self.maxPages) pages for this answer. Answer with what you have.")
         case .allowed(let focus):

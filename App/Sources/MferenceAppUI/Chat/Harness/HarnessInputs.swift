@@ -497,9 +497,14 @@ public enum MetricsFormat {
         return "\(compactCount(cache.lastPrompt)) tokens · \(reused)"
     }
 
-    /// The context panel's header figure: "~11.1K / 32K".
+    /// Use the same unit for both counts. The compact token and window
+    /// labels use different scales for K.
     public static func contextUsed(_ context: ChatMetricsSnapshot.Context) -> String {
-        estimate("\(compactCount(context.used)) / \(window(context.window))", context.isEstimate)
+        estimate("\(count(context.used)) / \(count(context.window))", context.isEstimate)
+    }
+
+    static func contextPercent(_ context: ChatMetricsSnapshot.Context) -> String {
+        estimate(percent(context.usedFraction), context.isEstimate)
     }
 
     public static func plural(_ count: Int, _ noun: String) -> String {

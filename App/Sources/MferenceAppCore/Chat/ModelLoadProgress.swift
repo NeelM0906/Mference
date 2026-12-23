@@ -115,12 +115,15 @@ extension ChatViewModel {
         // cancelled request has finished saving, and only in this chat:
         // the person may have moved to another one meanwhile.
         let conversationID = selectedID
+        guard selectModelWhileStopping(.gemma4_12b) else { return }
+        let selection = modelSelectionID
         stop()
-        selectModelWhileStopping(.gemma4_12b)
         gemmaRetryTask = Task { [weak self] in
             await self?.waitUntilIdle()
             guard !Task.isCancelled, let self, self.selectedID == conversationID else { return }
             self.gemmaRetryTask = nil
+            guard self.modelSelectionID == selection, self.model == .gemma4_12b,
+                  self.selectedConversation?.model == .gemma4_12b else { return }
             self.regenerate()
         }
     }

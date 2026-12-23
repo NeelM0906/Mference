@@ -462,6 +462,9 @@ public struct EngineModelTraits: Sendable {
 /// One chat request, already validated by the client (the server validates the
 /// OpenAI body against `EngineModelTraits` before building this).
 public struct EngineRequest: Sendable {
+    /// Partition live GGUF prefix reuse for one private conversation. Nil
+    /// retains ordinary sharing. This identifier is never part of the prompt.
+    public var privatePrefixScope: UUID?
     /// Opt into ephemeral encrypted Qwen 4 paging for one ordinary text chat.
     /// Keep nil for private chats, media, and unrelated workloads.
     public var qwenPagingScope: UUID?

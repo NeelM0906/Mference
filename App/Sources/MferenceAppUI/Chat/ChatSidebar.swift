@@ -137,6 +137,11 @@ struct ChatSidebar: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Chats")
+        .alert("Couldn’t delete the chat", isPresented: $model.deletionFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Check the chat list before trying again. Mference couldn’t confirm that the chat was deleted.")
+        }
         .confirmationDialog(confirmation?.title ?? "",
                             isPresented: Binding(get: { pendingDelete != nil },
                                                  set: { if !$0 { pendingDelete = nil } }),

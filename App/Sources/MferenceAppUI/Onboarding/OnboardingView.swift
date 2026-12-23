@@ -211,7 +211,7 @@ struct FirstRunStatus {
                         symbol: "hourglass")
         case .loadFailed:
             return Self(title: "Gemma couldn’t start",
-                        detail: "Close other apps to free memory and try again. If the problem continues, check Settings › Models.",
+                        detail: "Check that the drive with Gemma’s files is connected. Free up memory if needed and try again.",
                         symbol: "exclamationmark.circle", retryID: entry.id)
         case .downloading(let progress):
             return Self(title: "Setting up Gemma", detail: "You can open Mference while setup finishes.",

@@ -204,15 +204,29 @@ import Testing
     struct LoadBoom: Error, CustomStringConvertible { var description: String { "out of memory" } }
 
     @Test @MainActor func failedLoadShowsAndRetryLoadsAgain() async throws {
-        let backend = FakeEngineBackend(engine: .llamaCpp,
+        // Retry checks that the original file still exists. Only lstat sees this marker.
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: ProductWeights.gemmaR4.fileName)
+        try Data([7]).write(to: file)
+        let fake = AppServices.fakeCatalog([.gemma4_12b, .swiftQwen4])
+        let installed = EngineCatalog(models: fake.models.map { model in
+            guard model.product == .gemma4_12b else { return model }
+            return EngineModelDescriptor(id: model.id, displayName: model.displayName, engine: model.engine,
+                                         format: model.format, location: file, sizeBytes: model.sizeBytes,
+                                         contextLength: model.contextLength, product: model.product)
+        })
+        let journal = FakeEngineJournal()
+        let backend = FakeEngineBackend(engine: .llamaCpp, journal: journal,
                                         scripts: [AppModel.gemma4_12b.modelID: FakeEngineScript(loadError: LoadBoom())])
-        let engine = EngineService(discover: { AppServices.fakeCatalog([.gemma4_12b, .swiftQwen4]) }, makeHost: { catalog, observer in
+        let engine = EngineService(discover: { installed }, makeHost: { catalog, observer in
             EngineHost(catalog: catalog, backends: [backend], observer: observer)
         }, physicalMemory: 16 << 30)
         let library = ModelLibrary(engine: engine, downloads: nil, settings: AppSettings(store: InMemorySettingsStore()),
                                    memoryFit: MemoryFit(physicalMemory: 16 << 30), chipName: nil)
         try? await engine.load(.gemma4_12b)
         await library.refresh()
+        try #require(library.row(for: .gemma4_12b)?.location == file)
         #expect(library.row(for: .gemma4_12b)?.loadFailure == "out of memory")
         // The cause is gone; Retry loads it.
         backend.setScript(FakeEngineScript(), for: AppModel.gemma4_12b.modelID)
@@ -223,6 +237,9 @@ import Testing
         library.retryLoad(.swiftQwen4)
         for _ in 0..<50 { await Task.yield() }
         #expect(engine.status.residentModel == .gemma4_12b)
+        let id = AppModel.gemma4_12b.modelID
+        #expect(journal.entries == [.loadStarted(id), .loadFailed(id), .loadStarted(id), .loadFinished(id)])
+        await engine.shutdown()
     }
 
     @Test @MainActor func retryNeverReachesTheDownloadManager() async throws {

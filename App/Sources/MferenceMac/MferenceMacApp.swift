@@ -55,13 +55,19 @@ struct MferenceMacApp: App {
                         // Find's quick panel on ⌥Space, from any app.
                         if AppRuntime.globalShortcuts, let find = runtime.services.find {
                             let chat = runtime.chat
+                            let review: (AskSelection) -> Void = { [weak runtime = runtime] selection in
+                                guard let runtime else { return }
+                                runtime.review.enqueue(selection, services: runtime.services, chat: runtime.chat)
+                            }
+                            SelectionService.shared.install(review: review)
                             FindPanelController.shared.install(
                                 find: find,
+                                isPrivate: { chat.isPrivate },
                                 askAbout: { url in
                                     chat.startChat(about: url)
                                     shell.show(.chat)
                                 },
-                                openFind: { shell.show(.find) })
+                                openFind: { shell.show(.find) }, review: review)
                         }
                     }
                     .task {
@@ -78,6 +84,11 @@ struct MferenceMacApp: App {
         .commands {
             if let runtime = delegate.runtime {
                 ShellCommands(model: shell, updates: runtime.services.updates)
+                CommandGroup(after: .newItem) {
+                    Button("Ask About Sources…") {
+                        runtime.review.enqueue(.empty, services: runtime.services, chat: runtime.chat)
+                    }
+                }
                 VoiceCommands(voice: runtime.voice, shell: shell)
             }
         }

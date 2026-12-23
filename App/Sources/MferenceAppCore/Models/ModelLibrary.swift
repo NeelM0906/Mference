@@ -140,6 +140,7 @@ public final class ModelLibrary {
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private var options: [ModelOption] = []
     @ObservationIgnored private var engineStatus = EngineServiceStatus.empty
+    @ObservationIgnored private var disconnectedGemma: URL?
     @ObservationIgnored private var splitTransfers: [AppModel: Bool] = [:]
     @ObservationIgnored private var splitBytes: [AppModel: UInt64] = [:]
     @ObservationIgnored private var downloadStates: [AppModel: DownloadState] = [:]
@@ -321,6 +322,11 @@ public final class ModelLibrary {
             }
             if isInstalled, engineStatus.lastLoadFailureModel == model, option?.availability == .ready {
                 row.loadFailure = engineStatus.lastLoadFailure
+                if model == .gemma4_12b, let disconnectedGemma, option?.location == disconnectedGemma {
+                    row.loadFailure = "Gemma’s files are unavailable. Reconnect the drive or restore Gemma, then retry."
+                }
+            } else if model == .gemma4_12b {
+                disconnectedGemma = nil
             }
             row.imageUnderstanding = imageRow
             return row
@@ -469,8 +475,28 @@ public final class ModelLibrary {
     /// second way to fetch Deep (L4). For anything not installed it does
     /// nothing.
     public func retryLoad(_ model: AppModel) {
-        guard memoryFit.isOffered(model), row(for: model)?.state == .installed else { return }
+        guard memoryFit.isOffered(model), let target = row(for: model), target.state == .installed else { return }
         let engine = self.engine
+        if model == .gemma4_12b, target.loadFailure != nil, let file = target.location,
+           let service = engine as? EngineService {
+            let retry = Task {
+                switch await service.retryGemma(at: file) {
+                case .ready:
+                    disconnectedGemma = nil
+                case .missing:
+                    disconnectedGemma = file
+                    rebuild()
+                    return
+                case .superseded:
+                    break
+                }
+                await refreshOptions()
+            }
+            // Watch only a later model choice. The requested load may legitimately
+            // differ from the preference or the model that is already resident.
+            withObservationTracking { _ = settings.lastChatModel } onChange: { retry.cancel() }
+            return
+        }
         Task {
             try? await engine.load(model)
             await refreshOptions()

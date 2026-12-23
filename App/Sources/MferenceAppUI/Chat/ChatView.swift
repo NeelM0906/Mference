@@ -173,7 +173,11 @@ struct ChatDetail: View {
         .padding(.vertical, MFSpacing.m)
     }
 
-    /// Private on or off for this chat (private chats never feed memory).
+    static func privacyHelp(isPrivate: Bool) -> String {
+        let action = isPrivate ? "Switch to regular chat." : "Make this chat private and remove memories saved from it."
+        return action + " In private chats, ordinary replies can use enabled memories. Private chats never add memories. “Ask about sources” never uses Memory."
+    }
+
     private var privateToggle: some View {
         Button {
             model.setPrivate(!model.isPrivate)
@@ -184,8 +188,12 @@ struct ChatDetail: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help(model.isPrivate ? "Private: never used for memory. Click to make it a regular chat."
-                              : "Click to make this chat private: it is never used for memory.")
+        .help(Self.privacyHelp(isPrivate: model.isPrivate))
+        .alert("Couldn’t change this chat’s privacy", isPresented: $model.privacyChangeFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The privacy setting is unchanged. Check the chat before trying again.")
+        }
         .accessibilityLabel("Private chat")
         .accessibilityValue(model.isPrivate ? "On" : "Off")
         .accessibilityAddTraits(.isToggle)

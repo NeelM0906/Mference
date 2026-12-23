@@ -182,10 +182,13 @@ public final class ChatViewModel {
     @ObservationIgnored private var lateNotes: [UUID: [String]] = [:]
     /// A retry can abandon its prompt record without ever saving a turn.
     @ObservationIgnored private var retryNotes: [UUID: [String]] = [:]
-    /// A pressure failure before the first token can leave no visible row.
+    /// A refusal or interruption before the first token can leave no visible row.
     /// Present it once on return, without saving private text or retrying.
-    private enum InterruptedWork { case answer, summary }
-    @ObservationIgnored private var unseenPressure: [UUID: InterruptedWork] = [:]
+    private enum DeferredFailure: Equatable {
+        case pressureAnswer, pressureSummary
+        case tooLarge(message: UUID?, model: AppModel?)
+    }
+    @ObservationIgnored private var unseenFailure: [UUID: DeferredFailure] = [:]
     /// The mode chosen for a chat not saved yet.
     private var newChatPermissionMode: ToolPermissionMode?
     private var draftPermissionLimit: ToolPermissionMode?
@@ -213,15 +216,17 @@ public final class ChatViewModel {
     @ObservationIgnored public var usage: UsageLog?
     /// The model the running answer was asked of, for its usage row.
     @ObservationIgnored private var answeringModel: AppModel?
+    @ObservationIgnored private var answeringTailID: UUID?
 
     // MARK: State
 
     public private(set) var groups = ConversationGroups(rows: [])
-    // A disclosure belongs to one controller, selected chat and idle period.
-    // A fast rollback can restore the same rows before SwiftUI has redrawn.
     package private(set) var reviewSession = UUID()
     public private(set) var selectedID: UUID? {
-        didSet { if selectedID != oldValue { reviewSession = UUID() } }
+        didSet {
+            warmUpID = nil
+            if selectedID != oldValue { reviewSession = UUID() }
+        }
     }
     public private(set) var messages: [ChatMessageItem] = []
     /// The answer being written (in whichever chat started it).
@@ -293,8 +298,13 @@ public final class ChatViewModel {
     public private(set) var pendingAttachments: [PendingAttachment] = []
     public private(set) var isGenerating = false
     public var errorMessage: String? {
-        didSet { if errorMessage == nil { canRetryAfterError = false } }
+        didSet {
+            if errorMessage == nil || oversizedQuestion != nil { canRetryAfterError = false }
+            oversizedQuestion = nil
+        }
     }
+    /// Only the current size error can offer a retry on a different model.
+    @ObservationIgnored private var oversizedQuestion: (chat: UUID, message: UUID, model: AppModel)?
     /// The error came from writing an answer, so "Try again" regenerates it.
     public private(set) var canRetryAfterError = false
     public private(set) var modelOptions: [ModelOption] = AppModel.engineModels.map {
@@ -311,6 +321,9 @@ public final class ChatViewModel {
     /// The chat answers from the person's files with Find (`search_files`).
     public private(set) var filesEnabled = false
     public private(set) var isPrivate = false
+    // A failed sidebar action must leave any answer error and its retry intact.
+    package var privacyChangeFailed = false
+    package var deletionFailed = false
     private var selectionNote: String?
     /// Show a missing image encoder while this draft has a picture.
     /// Re-evaluate on a model switch, a repaired install or chip removal.
@@ -375,6 +388,8 @@ public final class ChatViewModel {
     // MARK: Private
 
     @ObservationIgnored private var generationTask: Task<Void, Never>?
+    // Nil until the task actually starts. The uncached model has no prompt record.
+    @ObservationIgnored private var memoryReader: (id: UUID, recorded: Bool, prompt: String?)?
     /// Queued messages moved into the running answer, until it takes them.
     @ObservationIgnored private var steeredMessages: [QueuedMessage] = []
     /// The running answer was stopped by the person: the queue waits.
@@ -437,14 +452,27 @@ public final class ChatViewModel {
         model = newChatDefaults?.lastChatModel ?? defaultModel()
         filesEnabled = newChatFilesEnabled
         estimateContext()
-        chatRecords.observeMemory(in: store) { [weak self] in
+        chatRecords.observeMemory(in: store, reader: { [weak self] in self?.memoryReader?.id }) {
+            [weak self] change, previous, current in
             guard let self else { return }
-            self.stop()
-            // Release the backing KV and any model-side snapshots after
-            // the active request drains. The next request rebuilds its prompt.
-            Task { [service = self.service] in try? await service.unload() }
-            self.rememberedCount = self.store.rememberedCount()
-            self.estimateContext()
+            defer {
+                self.rememberedCount = self.store.rememberedCount()
+                self.estimateContext()
+            }
+            if case .addition = change { return }
+            let running = self.generationTask
+            if let reader = self.memoryReader,
+               change.requiresInterruption(book: ObjectIdentifier(self.chatRecords), chat: reader.id,
+                                           memoryUsed: reader.recorded ? previous : reader.prompt,
+                                           currentMemory: current) {
+                self.stop()
+            }
+            // Release old cache state after this job drains. A new job owns its own cache.
+            Task { [weak self] in
+                await running?.value
+                guard let self, self.generationTask == nil else { return }
+                try? await self.service.unload()
+            }
         }
         // Settings › Tools changes reach a running answer's next call.
         self.toolSettings.observeChanges { [weak self] in self?.applyToolSettings($0) }
@@ -507,6 +535,7 @@ public final class ChatViewModel {
     /// Stops following status; the generation, if any, is stopped too.
     public func stopObserving() {
         statusTask?.cancel()
+        warmUpID = nil
         statusTask = nil
         stop()
     }
@@ -531,6 +560,8 @@ public final class ChatViewModel {
     /// opt-in never carries into another, private or not.
     public func newChat(isPrivate: Bool = false) {
         saveDraft()
+        // Two unsaved chats have no IDs to distinguish their source reviews.
+        if selectedID == nil { reviewSession = UUID() }
         draft = ""
         selectedID = nil
         newChatPermissionMode = nil
@@ -586,9 +617,13 @@ public final class ChatViewModel {
         if selectedID != previous { pendingAttachments = [] }
         messages = ChatMessageItem.items(from: store.history(in: conversation))
         unparkQueue(of: id)
-        if let work = unseenPressure.removeValue(forKey: id) {
-            errorMessage = EngineServiceError.pressureInterruption.userMessage
-            canRetryAfterError = work == .answer
+        if let failure = unseenFailure.removeValue(forKey: id) {
+            if case .tooLarge(let message, let rejected) = failure {
+                showSizeRefusal("Try a shorter message or a smaller attachment.", message: message, model: rejected)
+            } else {
+                errorMessage = EngineServiceError.pressureInterruption.userMessage
+                canRetryAfterError = failure == .pressureAnswer
+            }
         } else {
             warmUp(model)
         }
@@ -603,13 +638,21 @@ public final class ChatViewModel {
             stop()
             await waitUntilIdle()
         }
-        guard let conversation = try? store.conversation(id: id) else { return }
-        try? store.delete(conversation)
+        deletionFailed = false
+        do {
+            guard let conversation = try store.conversation(id: id) else {
+                throw ConversationStoreError.conversationDeleted
+            }
+            try store.delete(conversation)
+        } catch {
+            deletionFailed = true
+            return
+        }
         toolSettings.forgetChat(id)
         toolApprovals.revokeGrants(in: id)
         lateNotes[id] = nil
         retryNotes[id] = nil
-        unseenPressure[id] = nil
+        unseenFailure[id] = nil
         statsByConversation[id] = nil
         contextByConversation[id] = nil
         chatRecords.remove(id)
@@ -662,17 +705,35 @@ public final class ChatViewModel {
         imageUnderstandingOffer = ImageUnderstandingOffer(model: model, sizeBytes: size)
     }
 
-    /// Moves the chat to `model` while its answer is being stopped ("Use
-    /// Quick instead"): saved at once, so the answer that follows uses it.
-    func selectModelWhileStopping(_ model: AppModel) {
+    /// Keep the waiting answer running if the model change cannot be saved.
+    func selectModelWhileStopping(_ model: AppModel) -> Bool {
+        guard saveModelSelection(model) else { return false }
         historyTrimmed = false
         self.model = model
         modelNote = nil
         newChatDefaults?.lastChatModel = model
-        if let conversation = selectedConversation {
-            try? store.update(conversation) { $0.model = model }
-        }
         estimateContext()
+        return true
+    }
+
+    /// A retry captured before a picker attempt must not act on its outcome.
+    package private(set) var modelSelectionID = UUID()
+
+    private func saveModelSelection(_ target: AppModel) -> Bool {
+        guard selectedID != nil else { return true }
+        modelSelectionID = UUID()
+        if let conversation = selectedConversation {
+            let previous = conversation.modelRawValue
+            do {
+                try store.update(conversation) { $0.model = target }
+                return true
+            } catch {
+                // update mutates first. Restore just this field, leaving unrelated edits alone.
+                if conversation.modelRawValue != previous { conversation.modelRawValue = previous }
+            }
+        }
+        modelNote = "Couldn’t save the model change. Choose \(target.shortName) again to retry."
+        return false
     }
 
     public func selectModel(_ model: AppModel) {
@@ -681,12 +742,15 @@ public final class ChatViewModel {
             return
         }
         guard option(for: model) != nil || model.isEngineModel else { return }
+        guard saveModelSelection(model) else { return }
         historyTrimmed = false
         self.model = model
         modelNote = nil
         newChatDefaults?.lastChatModel = model
-        if let conversation = selectedConversation {
-            try? store.update(conversation) { $0.model = model }
+        if let failed = oversizedQuestion, let conversation = selectedConversation {
+            canRetryAfterError = failed.chat == conversation.id && failed.model != model
+                && conversation.model == model && canRequestReply
+                && messages.last?.id == failed.message && conversation.orderedMessages.last?.id == failed.message
         }
         warmUp(model)
         estimateContext()
@@ -950,63 +1014,70 @@ public final class ChatViewModel {
     }
 
     public func setPrivate(_ value: Bool) {
+        privacyChangeFailed = false
+        let conversation = selectedConversation
+        guard selectedID == nil || conversation != nil else {
+            privacyChangeFailed = true
+            return
+        }
+        var revoked: NoteReviewIndex.Metadata?
+        if let conversation {
+            do {
+                // A staged retry can hide the last committed binding. Revoke it
+                // in the same save that makes the conversation nonprivate.
+                var replacement: Data?
+                if !value, let previous = conversation.recordJSON,
+                   let metadata = NoteReviewIndex.saved(in: previous), metadata.noteReview != nil {
+                    var record = try JSONDecoder().decode(ChatRecord.self, from: previous)
+                    record.noteReview = nil
+                    replacement = try JSONEncoder().encode(record)
+                    revoked = metadata
+                }
+                try store.setPrivacy(value, in: conversation, replacingRecord: replacement)
+            } catch {
+                privacyChangeFailed = true
+                return
+            }
+        }
         if !value {
             reviewSession = UUID()
             reviewDraft = nil
             if sentReview?.chat == selectedID { sentReview = nil }
-            // A staged retry can hide the last committed binding. Revoke
-            // that copy in the same save that makes the chat nonprivate.
-            if let chat = selectedConversation, let previous = chat.recordJSON,
-               let metadata = NoteReviewIndex.saved(in: previous), metadata.noteReview != nil {
-                let wasPrivate = chat.isPrivate
-                do {
-                    var record = try JSONDecoder().decode(ChatRecord.self, from: previous)
-                    record.noteReview = nil
-                    let data = try JSONEncoder().encode(record)
-                    try store.update(chat) {
-                        $0.recordJSON = data
-                        $0.isPrivate = false
-                    }
-                } catch {
-                    chat.recordJSON = previous
-                    chat.isPrivate = wasPrivate
-                    errorMessage = "Couldn’t change this chat’s privacy. Try again."
-                    return
-                }
-                chatRecords.update(chat.id) {
+            if let id = selectedID, revoked != nil || chatRecords[id]?.noteReview != nil {
+                chatRecords.update(id) {
                     $0.noteReview = nil
-                    if let id = metadata.editedReviewMessageID { $0.editedReviewMessageID = id }
+                    if let edited = revoked?.editedReviewMessageID { $0.editedReviewMessageID = edited }
                 }
-                isPrivate = false
-                reloadConversations()
-                return
-            }
-            if let id = selectedID, chatRecords[id]?.noteReview != nil {
-                chatRecords.update(id) { $0.noteReview = nil }
             }
         }
         isPrivate = value
-        if let conversation = selectedConversation {
-            if value, chatRecords[conversation.id]?.lastRequest?.document != nil {
-                chatRecords.update(conversation.id) { $0.forgetAttachmentRender() }
-            }
-            try? store.update(conversation) { $0.isPrivate = value }
-            reloadConversations()
-            // An interrupted first answer can leave just the picker question.
-            // Privacy then changes the retry's memory and tool eligibility.
-            if chatRecords[conversation.id]?.excerptQuestion != nil, conversation.messages.count == 1 {
-                estimateContext()
-            }
+        guard let conversation else { return }
+        if value, chatRecords[conversation.id]?.lastRequest?.document != nil {
+            chatRecords.update(conversation.id) { $0.forgetAttachmentRender() }
+        }
+        reloadConversations()
+        // An interrupted first answer can leave just the picker question.
+        // Privacy then changes the retry's memory and tool eligibility.
+        if chatRecords[conversation.id]?.excerptQuestion != nil, conversation.messages.count == 1 {
+            estimateContext()
         }
     }
 
+    // A load can finish after the person has left its chat or started an answer.
+    @ObservationIgnored private var warmUpID: UUID?
+
     /// Makes the model resident when a chat opens with it (spec 4.3.1).
     private func warmUp(_ model: AppModel) {
+        let request = UUID()
+        warmUpID = request
         guard !isGenerating, option(for: model)?.availability == .ready else { return }
         let service = self.service
+        let chat = selectedID
         Task { [weak self] in
             do { try await service.load(model) } catch {
-                self?.errorMessage = Self.message(for: error)
+                guard let self, self.warmUpID == request, self.selectedID == chat,
+                      self.model == model, self.errorMessage == nil else { return }
+                self.errorMessage = Self.message(for: error)
             }
         }
     }
@@ -1181,7 +1252,7 @@ public final class ChatViewModel {
                 Self.reviewQuestion(in: text)?.utf8.elementsEqual($0.utf8) != true
             } ?? false
             var question: ChatRecord.ExcerptQuestion?
-            let message = try store.append(to: conversation, role: .user, content: text, now: sentAt) {
+            let message = try store.appendQuestion(to: conversation, content: text, now: sentAt) {
                 $0.attachments = attachments
                 if let reviewDraft, validateReview != nil, attachments.isEmpty, $0.index == 0,
                    reviewDraft.messageDigest == NoteReviewIndex.Draft.hash(text) {
@@ -1237,6 +1308,15 @@ public final class ChatViewModel {
     /// Brings back a chat's set-aside queue when no other chat's is showing.
     /// A chat whose answer still holds steered messages keeps the queue.
     private func unparkQueue(of id: UUID) {
+        // Two stopped chats can each have a draft. A failed automatic send
+        // leaves the other chat's queue held, so swap ownership only at rest.
+        if !isGenerating, !isSummarizing, steeredMessages.isEmpty,
+           let owner = queueConversationID, owner != id, parkedQueues[id] != nil,
+           !queuedMessages.isEmpty, queuedMessages.allSatisfy({ heldAfterStop.contains($0.id) }) {
+            parkedQueues[owner, default: []] += queuedMessages
+            queuedMessages = []
+            queueConversationID = nil
+        }
         let free = queueConversationID == nil && queuedMessages.isEmpty && steeredMessages.isEmpty
         guard free || queueConversationID == id,
               let parked = parkedQueues.removeValue(forKey: id) else { return }
@@ -1255,8 +1335,7 @@ public final class ChatViewModel {
             heldAfterStop.remove(id)
             steeredMessages.append(queuedMessages.remove(at: index))
         } else if let conversationID = queueConversationID {
-            let message = queuedMessages.remove(at: index)
-            sendQueued(message, to: conversationID)
+            sendQueued(at: index, to: conversationID)
         }
     }
 
@@ -1268,6 +1347,13 @@ public final class ChatViewModel {
         if queuedMessages.isEmpty, steeredMessages.isEmpty { queueConversationID = nil }
     }
 
+    func restoreUnsentSteers(_ messages: ArraySlice<QueuedMessage>, conversationID: UUID) {
+        guard queueConversationID == conversationID else { return }
+        // finishGeneration puts these back first. Only an explicit choice can retry them.
+        steeredMessages.insert(contentsOf: messages, at: 0)
+        heldAfterStop.formUnion(messages.map(\.id))
+    }
+
     func takeSteeredMessages(conversationID: UUID) -> [QueuedMessage] {
         guard conversationID == queueConversationID else { return [] }
         defer { steeredMessages = [] }
@@ -1275,16 +1361,18 @@ public final class ChatViewModel {
     }
 
     /// Sends a queued message in its chat, on screen or not.
-    private func sendQueued(_ queued: QueuedMessage, to conversationID: UUID) {
-        heldAfterStop.remove(queued.id)
-        if queuedMessages.isEmpty { queueConversationID = nil }
-        guard let conversation = try? store.conversation(id: conversationID) else { return }
-        errorMessage = nil
+    private func sendQueued(at index: Int, to conversationID: UUID) {
+        let queued = queuedMessages[index]
+        if selectedID == conversationID { errorMessage = nil }
         do {
-            let message = try store.append(to: conversation, role: .user, content: queued.text, now: now()) {
+            guard let conversation = try store.conversation(id: conversationID) else {
+                throw ConversationStoreError.conversationDeleted
+            }
+            let message = try store.appendQuestion(to: conversation, content: queued.text, now: now()) {
                 $0.createdAt = queued.sentAt
                 $0.attachments = queued.attachments
             }
+            removeQueued(queued.id)
             if selectedID == conversation.id {
                 messages.append(ChatMessageItem(id: message.id, role: .user, content: queued.text,
                                                 attachments: queued.attachments))
@@ -1293,7 +1381,12 @@ public final class ChatViewModel {
             reloadConversations()
             answer(in: conversation)
         } catch {
-            errorMessage = "Mference could not save this message. \(error.localizedDescription)"
+            // Let the owner choose whether to retry. Completing a later
+            // answer must not silently submit a question whose save failed.
+            heldAfterStop.formUnion(queuedMessages.map(\.id))
+            if selectedID == conversationID {
+                errorMessage = "Mference could not save this message. \(error.localizedDescription)"
+            }
         }
     }
 
@@ -1321,12 +1414,15 @@ public final class ChatViewModel {
         summarizingConversationID = conversation.id
         isSummarizing = true
         generationTask = Task {
+            self.memoryReader = (conversation.id, true, nil)
             let notice = await runner.summarizeNow()
+            self.chatRecords.finishMemoryRead(in: conversation.id)
+            self.memoryReader = nil
             if !Task.isCancelled, self.selectedID == conversation.id {
                 self.errorMessage = notice
                 self.canRetryAfterError = false
             } else if !Task.isCancelled, notice == EngineServiceError.pressureInterruption.userMessage {
-                self.unseenPressure[conversation.id] = .summary
+                self.unseenFailure[conversation.id] = .pressureSummary
             }
             self.summarizingNow = false
             self.summarizingConversationID = nil
@@ -1490,11 +1586,13 @@ public final class ChatViewModel {
                         steps: [ChatStep] = [], citations: [ChatCitation] = [],
                         carrying carried: ChatRunner.CarriedThinking? = nil) {
         reviewSession = UUID()
+        warmUpID = nil
         let steps = carried?.steps ?? steps
         let citations = carried?.citations ?? citations
         let model = conversation.model
-        unseenPressure[conversation.id] = nil
+        unseenFailure[conversation.id] = nil
         answeringModel = model
+        answeringTailID = selectedID == conversation.id ? messages.last?.id : conversation.orderedMessages.last?.id
         if selectedID == conversation.id, modelNote == Self.summaryWarning { modelNote = nil }
         // Apple's model answers without tools (web requires a Mference model).
         let excerptsOnly = isExcerptQuestion(in: conversation)
@@ -1521,7 +1619,12 @@ public final class ChatViewModel {
                                 withoutTools: withoutTools, steps: steps, citations: citations, carrying: carried,
                                 excerptsOnly: excerptsOnly)
         self.runner = runner
-        generationTask = Task {
+        generationTask = Task { [weak self] in
+            if let self {
+                let uncached = !model.isEngineModel && !excerptsOnly
+                    ? ChatMemoryPrompt.text(facts: self.store.rememberedFacts()) : nil
+                self.memoryReader = (conversation.id, model.isEngineModel, uncached)
+            }
             await runner.run()
         }
     }
@@ -1812,16 +1915,30 @@ public final class ChatViewModel {
     func answerFailed(_ error: any Error, conversationID: UUID) {
         guard selectedID == conversationID else {
             if error as? EngineServiceError == .pressureInterruption {
-                unseenPressure[conversationID] = .answer
+                unseenFailure[conversationID] = .pressureAnswer
+            } else if case EngineServiceError.requestTooLarge = error {
+                unseenFailure[conversationID] = .tooLarge(message: answeringTailID, model: answeringModel)
             }
             return
         }
-        errorMessage = Self.message(for: error)
-        if case EngineServiceError.requestTooLarge = error {
-            canRetryAfterError = false
+        if case EngineServiceError.requestTooLarge(let reason) = error {
+            showSizeRefusal(reason, message: messages.last?.id, model: answeringModel)
         } else {
+            errorMessage = Self.message(for: error)
             canRetryAfterError = true
         }
+    }
+
+    private func showSizeRefusal(_ reason: String, message: UUID?, model rejected: AppModel?) {
+        canRetryAfterError = false
+        guard let rejected, let question = messages.last, question.id == message, question.role == .user,
+              !question.attachments.isEmpty, let conversation = selectedConversation,
+              conversation.orderedMessages.last?.id == question.id else {
+            errorMessage = EngineServiceError.requestTooLarge(reason).userMessage
+            return
+        }
+        errorMessage = "This conversation was too long for \(rejected.shortName). \(reason)"
+        oversizedQuestion = (conversation.id, question.id, rejected)
     }
 
     func answerEnded(toolsEnded: Bool, conversationID: UUID) {
@@ -1879,6 +1996,7 @@ public final class ChatViewModel {
             usage?.append(row)
         }
         answeringModel = nil
+        answeringTailID = nil
         statsByConversation[conversationID]?.finishCurrent()
         saveStats(of: conversationID)
         if let sent = sentReview, sent.chat == conversationID {
@@ -1899,6 +2017,8 @@ public final class ChatViewModel {
         flushTask = nil
         pendingContent = ""
         pendingReasoning = ""
+        chatRecords.finishMemoryRead(in: conversationID)
+        memoryReader = nil
         runner = nil
         runningTools = nil
         answerProgress = nil
@@ -1918,7 +2038,7 @@ public final class ChatViewModel {
         // An offscreen failure has no error banner in the selected chat.
         if !stopped, !failed, !retryAbandoned, errorMessage == nil, conversationID == queueConversationID,
            let next = queuedMessages.firstIndex(where: { !heldAfterStop.contains($0.id) }) {
-            sendQueued(queuedMessages.remove(at: next), to: conversationID)
+            sendQueued(at: next, to: conversationID)
         }
         // The chat on screen gets its set-aside queue back once the queue is free.
         if let selectedID { unparkQueue(of: selectedID) }
@@ -1980,17 +2100,26 @@ public enum ChatMemoryPrompt {
 
     /// Nil when nothing is remembered.
     public static func text(facts: [String]) -> String? {
+        selection(facts: facts).text
+    }
+
+    /// Indices refer to the enabled facts in their original order. Preserve
+    /// positions even when two sources carry the same wording.
+    package static func selection(facts: [String]) -> (text: String?, indices: [Int]) {
         var lines: [String] = []
+        var indices: [Int] = []
         var used = 0
-        for fact in facts.prefix(maxFacts) {
+        for (index, fact) in facts.prefix(maxFacts).enumerated() {
             let line = "- " + fact.trimmingCharacters(in: .whitespacesAndNewlines)
             guard line.count > 2, used + line.count <= maxCharacters else { continue }
             lines.append(line)
+            indices.append(index)
             used += line.count + 1
         }
-        guard !lines.isEmpty else { return nil }
-        return "Things the person asked you to remember about them. Use them when they are relevant; "
+        guard !lines.isEmpty else { return (nil, []) }
+        let text = "Things the person asked you to remember about them. Use them when they are relevant; "
             + "do not mention this list unless asked.\n" + lines.joined(separator: "\n")
+        return (text, indices)
     }
 }
 

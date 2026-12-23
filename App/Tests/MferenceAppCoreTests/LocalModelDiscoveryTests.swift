@@ -131,6 +131,45 @@ import Testing
         #expect(try Data(contentsOf: keep) == Data("keep".utf8))
     }
 
+    @Test(arguments: [0, 1])
+    func gemmaReceiptsSkipHashIndependentlyAcrossRestarts(replaced: Int) async throws {
+        let folder = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pins = [DownloadSource.gemma4_12b, .gemmaImageUnderstanding].map { original in
+            let file = folder.appending(path: original.localFileName)
+            let bytes = fakeModelBytes(original == .gemma4_12b ? 512 : 128)
+            return DownloadSource(model: .gemma4_12b, repository: original.repository, revision: original.revision,
+                                  fileName: original.localFileName, sizeBytes: UInt64(bytes.count),
+                                  sha256: sha256Hex(bytes), licence: "Apache 2.0", url: file)
+        }
+        for pin in pins {
+            try fakeModelBytes(Int(pin.sizeBytes)).write(to: pin.url)
+            try #require(DownloadManager.discoveryProblem(pin, at: pin.url, in: folder) == nil)
+        }
+
+        // No process cache. Cancellation stops the fallback before the first
+        // body chunk. A receipt hit can still complete its metadata check.
+        func hits() async -> [Bool] {
+            await Task.detached {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return pins.map { DownloadManager.discoveryProblem($0, at: $0.url, in: folder) == nil }
+            }.value
+        }
+        #expect(await hits() == [true, true])
+        let changed = pins[replaced]
+        let expected = pins.indices.map { $0 != replaced }
+        let original = fakeModelBytes(Int(changed.sizeBytes))
+        try original.write(to: changed.url, options: .atomic)
+        #expect(await hits() == expected)
+        // The interrupted fallback did not bless the new inode.
+        #expect(await hits() == expected)
+        #expect(DownloadManager.discoveryProblem(changed, at: changed.url, in: folder) == nil)
+        #expect(await hits() == [true, true])
+        try fakeModelBytes(original.count, seed: 8).write(to: changed.url, options: .atomic)
+        #expect(DownloadManager.discoveryProblem(changed, at: changed.url, in: folder) != nil)
+        #expect(await hits() == expected)
+    }
+
     @Test func staleRecognizedReceiptCanRefreshButChangedContentWins() throws {
         let folder = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }

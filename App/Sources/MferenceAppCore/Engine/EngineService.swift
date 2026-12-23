@@ -47,6 +47,8 @@ public actor EngineService: EngineServicing {
     /// Each refresh takes the next number; only the newest one stores its
     /// catalog, so overlapping refreshes never install an older result.
     private var refreshGeneration: UInt64 = 0
+    // An explicit load, unload or answer can overtake a suspended library retry.
+    private var modelRequest: UInt64 = 0
     private var host: EngineHost?
     /// Requests and loads handed a host and not yet finished, per host.
     private var inFlight: [ObjectIdentifier: Int] = [:]
@@ -159,6 +161,49 @@ public actor EngineService: EngineServicing {
         let catalog = await currentCatalog()
         return Self.options(catalog: catalog, status: host?.status ?? EngineHostStatus(),
                             physicalMemory: physicalMemory)
+    }
+
+    enum GemmaRetry: Sendable { case ready, missing, superseded }
+
+    func retryGemma(at original: URL) async -> GemmaRetry {
+        guard !Task.isCancelled, !isShutDown else { return .superseded }
+        modelRequest &+= 1
+        let request = modelRequest
+        let version = refreshGeneration
+        let result = await prepareGemmaRetry(at: original)
+        guard !Task.isCancelled, !isShutDown, modelRequest == request,
+              refreshGeneration == version else { return .superseded }
+        if case .ready = result { try? await load(.gemma4_12b) }
+        return result
+    }
+
+    /// Only a user retry after a failed load may look for another copy. A permission
+    /// or I/O error leaves the current choice in place.
+    func prepareGemmaRetry(at original: URL) async -> GemmaRetry {
+        let id = AppModel.gemma4_12b.modelID
+        guard !isShutDown, !Task.isCancelled, let catalog, original.isFileURL,
+              catalog.descriptor(for: id)?.location == original else { return .superseded }
+        let version = refreshGeneration
+        let request = modelRequest
+        let discover = self.discover
+        let fresh = await BlockingWork.run { () -> EngineCatalog? in
+            var info = stat()
+            guard lstat(original.path, &info) != 0, errno == ENOENT else { return nil }
+            let scanned = discover()
+            // A drive can reappear during verification of another copy.
+            guard lstat(original.path, &info) != 0, errno == ENOENT else { return nil }
+            return scanned
+        }
+        guard !isShutDown, !Task.isCancelled, request == modelRequest,
+              refreshGeneration == version, self.catalog == catalog else { return .superseded }
+        guard let fresh else { return .ready }
+        guard let copy = fresh.descriptor(for: id), copy.product == .gemma4_12b,
+              copy.location != original else { return .missing }
+        // Publishing a missing Gemma would move an unsent chat to another model.
+        // Adopt only the verified replacement, keeping other picker entries intact.
+        setCatalog(EngineCatalog(models: catalog.models.map { $0.id == id ? copy : $0 },
+                                 skipped: catalog.skipped.filter { $0.location != copy.location }))
+        return .ready
     }
 
     public func refreshCatalog() async {
@@ -373,6 +418,7 @@ public actor EngineService: EngineServicing {
 
     public func unload() async throws {
         if isShutDown { throw EngineServiceError.shuttingDown }
+        modelRequest &+= 1
         await replacement?.value
         // Nothing can be resident without a host.
         guard let host else { return }
@@ -405,6 +451,7 @@ public actor EngineService: EngineServicing {
         if let reason = Self.memoryGateReason(model, physicalMemory: physicalMemory) {
             throw EngineServiceError.notInstalled(model: model.name, reason: reason)
         }
+        if !Task.isCancelled { modelRequest &+= 1 }
         let host = try await reserveHost(for: model)
         defer { release(host) }
         return try await body(host)
@@ -414,10 +461,16 @@ public actor EngineService: EngineServicing {
 
     public nonisolated func generate(model: AppModel, turns: [ChatTurn],
                                      options: GenerationOptions) -> GenerationStream {
+        generate(model: model, turns: turns, options: options, selection: nil)
+    }
+
+    nonisolated func generate(model: AppModel, turns: [ChatTurn], options: GenerationOptions,
+                              selection: SelectedSourceAccess?) -> GenerationStream {
         GenerationStream { continuation in
             Task {
                 do {
-                    let summary = try await self.run(model: model, turns: turns, options: options) { update in
+                    let summary = try await self.run(model: model, turns: turns, options: options,
+                                                     selection: selection) { update in
                         continuation.yield(update)
                     }
                     continuation.yield(.completed(summary))
@@ -452,6 +505,7 @@ public actor EngineService: EngineServicing {
     }
 
     private func run(model: AppModel, turns: [ChatTurn], options: GenerationOptions,
+                     selection: SelectedSourceAccess? = nil,
                      emit: @escaping @Sendable (GenerationUpdate) -> Void) async throws -> GenerationSummary {
         let broadcaster = self.broadcaster
         let watch = watchPressure
@@ -489,19 +543,30 @@ public actor EngineService: EngineServicing {
                                                 preserveThinking: engineModel.traits.acceptsReasoningEffort,
                                                 media: engineModel.traits.supportsVision
                                                     ? Self.media(turns) : [:])
+                    request.privatePrefixScope = options.privatePrefixScope
                     if request.media.isEmpty, model == .swiftQwen4 || model == .qwen4 {
                         request.qwenPagingScope = options.qwenPagingScope
                     }
                     // A warning may have arrived during the sample or request setup.
                     try Task.checkCancellation()
+                    if let selection {
+                        guard options.documentTicket == nil, request.privatePrefixScope == nil,
+                              !request.needsToolTemplate, request.media.isEmpty,
+                              request.qwenPagingScope == nil else { throw CancellationError() }
+                        try await selection.check()
+                    }
                     let prepared = try await engineModel.prepare(request)
+                    try Task.checkCancellation()
                     if sample != nil { self.swiftPrepared.withLock { $0 = true } }
                     let count = prepared.promptTokens.count
                     // A loaded context can be smaller than its catalog listing.
                     // Apply the same quarter-window ceiling as ContextBudget.
                     let window = prepared.contextLimit ?? engineModel.traits.maxContext
                     emit(.prepared(promptTokens: count, window: window))
-                    let reserve = min(options.reservedAnswerTokens, window / 4)
+                    // A selection has no compaction or continuation path. A partial reply
+                    // cannot be approved as the complete answer to the selected question.
+                    let reserve = selection != nil ? options.maximumCompletionTokens
+                        : min(options.reservedAnswerTokens, window / 4)
                     let admitted = try Self.admit(prepared, window: window, reserve: reserve) {
                         guard let ticket = options.documentTicket, request.media.isEmpty,
                               engineModel.traits.reusesPromptPrefixes,
@@ -510,6 +575,8 @@ public actor EngineService: EngineServicing {
                             ticket: ticket, model: model,
                             inputCharacters: turns.reduce(0) { $0 + ($1.content?.utf8.count ?? 0) })
                     }
+                    // Source access can change during either a FIFO wait or preparation.
+                    try await selection?.check()
                     let completion = try await engineModel.generate(admitted) { event in
                         switch event {
                         case .content(let text): emit(.content(text))
@@ -526,10 +593,14 @@ public actor EngineService: EngineServicing {
                                                 onQueued: { broadcaster.publishQueued() }) { engineModel in
                     started.set()
                     broadcaster.publish()
-                    return try await AnswerPressure().run(watch) { try await answer(engineModel) }
+                    return try await AnswerPressure<GenerationSummary>().run(watch) { try await answer(engineModel) }
                 }
             } catch {
-                throw Self.map(error, stage: started.isSet ? .generation : .load)
+                let failure = Self.map(error, stage: started.isSet ? .generation : .load)
+                if selection != nil, let typed = failure as? EngineServiceError, case .requestTooLarge = typed {
+                    throw Self.selectionTooLarge
+                }
+                throw failure
             }
         }
     }
@@ -556,6 +627,9 @@ public actor EngineService: EngineServicing {
             draftTokensProposed: completion.timings.draftTokensProposed,
             draftTokensAccepted: completion.timings.draftTokensAccepted)
     }
+
+    private static let selectionTooLarge = EngineServiceError.requestTooLarge(
+        "Choose fewer or smaller sources, or shorten your question to leave room for the answer.")
 
     // MARK: Mapping
 
@@ -619,12 +693,31 @@ public actor EngineService: EngineServicing {
     /// request on it.
     enum Stage { case load, generation }
 
+    /// The host stores the backend description after erasing the error type.
+    /// Use the same display text there and for the thrown load failure.
+    private static func fileFailureMessage(_ message: String) -> String {
+        let fallback: String
+        if message.hasPrefix(LlamaBackendError.modelLoadFailed("").description) {
+            fallback = "the model file"
+        } else if message.hasPrefix(LlamaBackendError.projectorFailed("could not load ").description),
+                  message.contains("/") {
+            fallback = "the vision projector file"
+        } else {
+            return message
+        }
+        // Only the product catalog can supply a displayable file name.
+        let sources = Array(DownloadSource.product.values) + Array(DownloadSource.imageUnderstanding.values)
+        let names = sources.flatMap { [$0.localFileName] + $0.parts.map(\.localFileName) }
+        let file = names.first { message.hasSuffix("/" + $0) } ?? fallback
+        return "Couldn’t open \(file). Check that the file is available on this Mac."
+    }
+
     /// Maps every error to an `EngineServiceError`, except cancellation,
     /// which stays `CancellationError` so callers can tell a stop apart.
     static func map(_ error: any Error, stage: Stage = .generation) -> any Error {
         if error is CancellationError || error is EngineServiceError { return error }
         guard let engineError = error as? EngineError else {
-            let message = String(describing: error)
+            let message = fileFailureMessage(String(describing: error))
             return switch stage {
             case .load: EngineServiceError.loadFailed(message)
             case .generation: EngineServiceError.generationFailed(message)
@@ -658,17 +751,17 @@ public actor EngineService: EngineServicing {
             targetModel: status.targetModelID.flatMap(AppModel.init(modelID:)),
             isGenerating: status.activeRequests > 0,
             queuedRequests: status.queuedRequests,
-            lastLoadFailure: status.lastLoadFailure?.message,
+            lastLoadFailure: status.lastLoadFailure.map { fileFailureMessage($0.message) },
             lastLoadFailureModel: status.lastLoadFailure.flatMap { AppModel(modelID: $0.modelID) })
     }
 }
 
 /// Bound to one host body. A late dispatch callback can only reach this
 /// body's worker, never a successor that has since acquired the FIFO gate.
-private final class AnswerPressure: Sendable {
+private final class AnswerPressure<Output: Sendable>: Sendable {
     private struct State {
         var interrupted = false
-        var worker: Task<GenerationSummary, Error>?
+        var worker: Task<Output, Error>?
     }
     private let state = Mutex(State())
 
@@ -682,7 +775,7 @@ private final class AnswerPressure: Sendable {
     }
 
     func run(_ watch: EngineService.PressureWatch?,
-             body: @escaping @Sendable () async throws -> GenerationSummary) async throws -> GenerationSummary {
+             body: @escaping @Sendable () async throws -> Output) async throws -> Output {
         guard let watch else { return try await body() }
         try Task.checkCancellation()
         let unregister = watch { [self] level in
@@ -690,7 +783,7 @@ private final class AnswerPressure: Sendable {
         }
         defer { unregister() }
         try Task.checkCancellation()
-        let worker = try state.withLock { state -> Task<GenerationSummary, Error> in
+        let worker = try state.withLock { state -> Task<Output, Error> in
             guard !state.interrupted else { throw EngineServiceError.pressureInterruption }
             let task = Task {
                 try Task.checkCancellation()

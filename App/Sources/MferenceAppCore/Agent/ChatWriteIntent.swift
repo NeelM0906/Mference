@@ -309,11 +309,55 @@ extension ChatWriteIntent {
             && text.contains(/\b(?:notes?|reminders?|calendar|events?|meetings?|appointments?|e ?mails?)\b/)
     }
 
+    /// Classify only the opening clause. A question or condition on the
+    /// delivery itself is distinct from a separate claim after the clause.
+    /// nil leaves other kinds of action to the caller's existing checks.
+    static func messageDelivery(_ lower: String) -> Bool? {
+        let text = lower.replacing("’", with: "'").replacing("**", with: "")
+        let boundary = text.firstMatch(of: #/[.!?](?=\s|$)|\n/#)
+        let end = boundary?.range.lowerBound ?? text.endIndex
+        let head = String(text[..<end]).replacing(#/\s+/#, with: " ").trimmingCharacters(in: .whitespaces)
+        let subject = #/^(?:it|(?:the |your )?(?:message|e-?mail|draft|reply))(?:'s| has)? /#
+        let recipient = #/^(?:the|your) (?:intended )?(?:recipient|addressee|receiver)s? (?:has |have )?(?:already |just )?(?:received|got|gotten) (?:it|(?:the|your) (?:draft|message|e-?mail|reply))\b/#
+        let status = #/^(?:delivery(?: status)?|status)(?:: ?| )(?:sent|delivered|dispatched|shipped|successful|complete|confirmed)\b/#
+        let arrival = #/^(?:reached (?:its destination|(?:the|your) (?:intended )?(?:recipient|addressee|receiver)s?)|went through|gone through)\b/#
+        let passive = #/^(?:was |is )?(?:already |now |just |successfully |been )*(?:sent|delivered|dispatched|forwarded|mailed)\b/#
+        let actor = #/^(?:i|we)(?:'ve| have)? (?:just |already |now |successfully )*/#
+        let sent = #/^(?:sent|did send|dispatched|delivered|mailed|forwarded) (?:it|(?:the|this|your) (?:draft|message|e-?mail|reply))\b/#
+        let tail: Substring
+        if let match = head.firstMatch(of: subject) {
+            let rest = String(head[match.range.upperBound...])
+            guard let action = rest.firstMatch(of: arrival) ?? rest.firstMatch(of: passive) else { return nil }
+            tail = rest[action.range.upperBound...]
+        } else if let match = head.firstMatch(of: actor) {
+            let rest = String(head[match.range.upperBound...])
+            let emailed = #/^e-?mailed\b(?! (?:no one|nobody|neither)\b)/#
+            guard let action = rest.firstMatch(of: sent) ?? rest.firstMatch(of: emailed) else { return nil }
+            tail = rest[action.range.upperBound...]
+        } else {
+            let standalone = #/^(?:delivered|dispatched|forwarded)(?: successfully)?$/#
+            guard let action = head.firstMatch(of: status) ?? head.firstMatch(of: recipient)
+                ?? head.firstMatch(of: standalone) else { return nil }
+            tail = head[action.range.upperBound...]
+        }
+        if text[end...].first == "?" || String(tail).contains(#/^ (?:only )?(?:if|unless|provided that|assuming)\b/#) {
+            guard !head.contains(#/[,;]|\b(?:but|and|yet|then)\b/#),
+                  (boundary?.range.upperBound ?? text.endIndex) == text.endIndex else { return nil }
+            return false
+        }
+        return true
+    }
+
     /// Inspect just the start. A later quoted sentence, email body or
     /// explanation should never be mistaken for a receipt from this app.
     static func startsWithClaim(_ prose: String) -> Bool {
         let lead = prose.prefix(112).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        return lead.contains(/^i(?:[’']ve| have)? (?:just |successfully )?(?:sent|saved|added|created|scheduled|updated|deleted|rescheduled|moved|drafted|prepared)\b/)
+        if let delivery = messageDelivery(lead) { return delivery }
+        return otherClaim(lead)
+    }
+
+    private static func otherClaim(_ lead: String) -> Bool {
+        lead.contains(/^i(?:[’']ve| have)? (?:just |successfully )?(?:sent|saved|added|created|scheduled|updated|deleted|rescheduled|moved|drafted|prepared)\b/)
             || lead.contains(/^(?:the|your) (?:note|event|meeting|appointment|reminder|email|reply|message|draft) (?:was |is |has been )(?:sent|saved|added|created|scheduled|updated|deleted|moved|prepared)\b/)
             || lead.contains(/^(?:done|all set|saved|sent|added|created|scheduled|deleted)(?:[!.]|$)/)
     }
@@ -338,7 +382,12 @@ extension ChatWriteIntent {
         return String(body) + String(tail)
     }
 
-    static func answer(_ prose: String, to request: String, receipts: [String]) -> String {
+    private static func asksForInformation(_ prompt: String) -> Bool {
+        prompt.contains(/(?:^| (?:and|also|then) )(?:what|how|where|why|when|which|who|tell|show|compare|explain|summarize|calculate|list|report|check)\b/)
+    }
+
+    static func answer(_ prose: String, to request: String, receipts: [String],
+                       declinedTool: String? = nil) -> String {
         if receipts.isEmpty, !startsWithClaim(prose) { return draftText(prose, request: request) }
         let prompt = words(request)
         let mail = prompt.contains(/\b(?:draft|compose|email|mail|send|reply)\b/)
@@ -355,20 +404,38 @@ extension ChatWriteIntent {
                 command = words(request.replacingCharacters(in: address, with: "to recipient"))
             }
             guard requestsChange(command) || !statusTargets(prompt).isEmpty else { return prose }
+            let lead = prose.prefix(112).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
             if mail {
                 // A draft can itself start in the first person ("I sent
                 // the parcel"). Require a claim about the app or message.
-                let lead = prose.prefix(112).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-                guard lead.contains(/\b(?:it|draft|drafted|e ?mail|message|reply)\b/)
+                let delivered = messageDelivery(lead) == true
+                guard delivered || lead.contains(/\b(?:it|draft|drafted|e ?mail|message|reply)\b/)
                     || lead.contains(/^(?:done|all set|sent|saved)(?:[!.]|$)/) else { return prose }
+                if sent || delivered {
+                    return "I didn’t send an email. I can prepare a draft for you to review."
+                }
+            } else if statusTargets(prompt).isEmpty, !otherClaim(lead) {
+                return prose
             }
-            if mail, sent { return "I didn’t send an email. I can prepare a draft for you to review." }
             return "I didn’t make that change."
+        }
+        // Legacy callers retain only app-authored receipt lines. Exact failure
+        // lines can veto unsupported prose but can never establish success.
+        if receipts.contains(Self.occupiedDraftLine) || receipts.contains(CalendarChangePlugin.reminderNotSaved) {
+            return failedServiceAnswer(prose, request: request, receipts: receipts)
         }
         let confirmation = receipts.joined(separator: "\n")
         // Preserve a separately requested answer, for example a calculation
         // the person also asked to save. The receipt owns confirmation.
-        let mixed = prompt.contains(/(?:^| (?:and|also|then) )(?:what|how|where|why|when|which|who|tell|show|compare|explain|summarize|calculate|list|report|check)\b/)
+        let mixed = asksForInformation(prompt)
+        if let declinedTool {
+            // Only an actual decline from the current pipeline can take this path.
+            let field = failedServiceAnswer(prose, request: request, receipts: receipts, declinedTool: declinedTool)
+            if mixed, field == confirmation, !prose.isEmpty, prose != confirmation {
+                return confirmation + "\n\nI couldn’t verify the additional answer."
+            }
+            return field
+        }
         guard mixed, !sent, !startsWithClaim(prose), !prose.isEmpty, prose != confirmation else { return confirmation }
         return prose + "\n\n" + confirmation
     }
@@ -389,11 +456,300 @@ extension ChatWriteIntent {
         case .failed:
             if result == ToolPipeline.sourceChanged { return result }
             if result == CalendarChangePlugin.reminderNotSaved { return result }
-            if result == MailDraftPlugin.draftAlreadyOpen { return "A draft was already open. I left it unchanged." }
+            if result == MailDraftPlugin.draftAlreadyOpen { return occupiedDraftLine }
             if result == ToolPipeline.exclusionConflict { return "I stopped because the proposal included something you asked me to leave out." }
             return "The change wasn’t confirmed. Check the action details before retrying."
         case .notRun: return "I don’t have confirmation that the change ran."
         }
+    }
+
+    // One entry per current built-in action. Never interpolate a model-supplied
+    // title, file excerpt, tool argument or a service's free-form success text.
+    struct GroupReceipt {
+        let line: String
+        let declined: Bool
+        private(set) var reviewedBody: String?
+        private(set) var confirmed = false
+        private(set) var itemLabel: String?
+
+        static func label(_ tool: String) -> String? {
+            switch tool {
+            case "draft_mail": return "Draft"
+            case "add_reminder": return "Reminder"
+            case "create_note": return "Note"
+            case "create_event": return "New event"
+            case "edit_event": return "Event edit"
+            case "delete_event": return "Event removal"
+            default: return nil
+            }
+        }
+
+        static func success(_ tool: String) -> String {
+            switch tool {
+            case "add_reminder": return "I added a reminder to To-dos. Apple Reminders sync is unconfirmed."
+            case "create_note": return "I created a note in Notes."
+            default: return ChatWriteIntent.receipt(tool: tool, mark: .done, result: "")
+            }
+        }
+
+        init(_ result: ToolCallResult, id: UUID?, tool: String, hold: FileWriteHold?) {
+            declined = result.status == .declined && result.requiredLocalCommit != nil
+            guard let label = Self.label(tool) else { line = "I can’t verify this operation."; return }
+            let prefix = label + " — "
+            let unknown = prefix + "I don’t have confirmation of this change."
+            guard let id, result.writeReceiptID == id, result.call.name == tool,
+                  result.effect?.isWrite == true else { line = unknown; return }
+            if let hold { line = prefix + hold.rawValue; return }
+            let mark = ToolResultMark(result)
+            if mark != .done {
+                // Non-success receipt variants are fixed app strings.
+                line = prefix + ChatWriteIntent.receipt(tool: tool, mark: mark, result: result.fullContent)
+                return
+            }
+            guard result.confirmsWrite(id, tool: tool) else { line = unknown; return }
+            switch tool {
+            case "draft_mail":
+                guard result.requiredLocalCommit == .draftPlaced else { line = unknown; return }
+                if result.outcome.reviewedDraft {
+                    reviewedBody = AppleChangeTools.body(result.call, "body")
+                }
+            case "add_reminder":
+                guard result.requiredLocalCommit == .reminderStored else { line = unknown; return }
+            default: break
+            }
+            line = prefix + Self.success(tool)
+            confirmed = true
+            // A label is quoted data, never the status. Keep markup, controls,
+            // addresses, citations and multiline values out of the transcript.
+            if tool == "create_note" || tool == "add_reminder",
+               let title = result.outcome.savedItemTitle, !title.isEmpty, title.utf8.count <= 120,
+               title.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || " -".unicodeScalars.contains($0) }),
+               AppleChangeTools.string(result.call, "title")?.utf8.elementsEqual(title.utf8) == true {
+                itemLabel = "\(label) title — “\(title)”"
+            }
+        }
+    }
+
+    /// A rewrite sees the retained tools, not the earlier runner's ephemeral
+    /// approval data. Only saved marks can establish the prior outcomes.
+    struct RestoredActions {
+        let status: String
+        let fieldTool: String?
+        let request: String
+
+        /// The saved receipt proves only the action. Restore a separate equation
+        /// only when its operands, operation and result independently match.
+        private func verifiesCalculation(_ prose: String) -> Bool {
+            guard request.utf8.count <= 4_096, prose.utf8.count <= 96,
+                  !request.contains(where: { $0.isNewline || "“”\"「」".contains($0) }),
+                  let join = request.range(of: " and calculate ", options: .caseInsensitive)
+            else { return false }
+            var expression = request[join.upperBound...].lowercased()
+            if expression.last == "." || expression.last == "?" { expression.removeLast() }
+            let parts = expression.split(separator: " ", omittingEmptySubsequences: false)
+            // Nine decimal digits per operand keep every product inside Int64.
+            func number(_ word: Substring) -> Int64? {
+                if (1...9).contains(word.utf8.count), word.utf8.allSatisfy({ (48...57).contains($0) }) {
+                    return Int64(word)
+                }
+                let small = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty"
+                return small.split(separator: " ").firstIndex(of: word).map { Int64($0) }
+            }
+            guard (3...4).contains(parts.count), let a = number(parts[0]),
+                  let b = number(parts[parts.count - 1]) else { return false }
+            let result: Int64
+            switch parts.dropFirst().dropLast().joined(separator: " ") {
+            case "plus", "+": result = a + b
+            case "minus", "-": result = a - b
+            case "times", "multiplied by", "×", "*": result = a * b
+            case "divided by", "÷", "/":
+                guard b != 0, a % b == 0 else { return false }
+                result = a / b
+            default: return false
+            }
+            var line = prose.lowercased()
+            if line.last == "." { line.removeLast() }
+            return line == "\(expression) is \(result)" || line == "\(expression) = \(result)"
+        }
+
+        func answer(_ prose: String) -> String {
+            if let fieldTool {
+                let field = ChatWriteIntent.requestedField(prose, request: request, status: status,
+                                                          draft: fieldTool == MailDraftPlugin.draftMail.name)
+                if field != status { return field }
+                if status == GroupReceipt.success(fieldTool), verifiesCalculation(prose) {
+                    return prose + "\n\n" + status
+                }
+            }
+            if ChatWriteIntent.asksForInformation(ChatWriteIntent.words(request)) {
+                return status + "\n\nI couldn’t verify the additional answer."
+            }
+            return status
+        }
+    }
+
+    @MainActor
+    static func restoredActions(in messages: [StoredMessage], record: ChatRecord?,
+                                tools: ToolAnswer?) -> RestoredActions? {
+        guard let user = messages.lastIndex(where: { $0.role == .user }) else { return nil }
+        let tail = messages.suffix(from: user + 1)
+        let unique = Set(tail.map(\.id)).count == tail.count && Set(tail.map(\.index)).count == tail.count
+        var entries: [(tool: String, label: String, line: String, verified: Bool)] = []
+        var proposal: StoredMessage?
+        var calls: [ToolCall] = []
+        var offset = 0
+        for row in tail {
+            if row.role != .tool {
+                proposal = row.role == .assistant ? row : nil
+                calls = proposal?.toolCalls ?? []
+                offset = 0
+                continue
+            }
+            defer { offset += 1 }
+            guard let name = row.toolName, let label = GroupReceipt.label(name) else { continue }
+            let known = tools?.known[name]
+            if let known, !isBuiltIn(known.plugin) || !known.spec.effect.isWrite { continue }
+            let mark = record?.toolResult(at: row.index)
+            // A rejected proposal during a prior rewrite is not another action.
+            if row.finishRawValue == nil, mark == .notRun, row.content == ChatRunner.notRunNote { continue }
+            if mark == .failed, row.content == ToolPipeline.noChangeRequested { continue }
+            let unknown = "I couldn’t verify this saved action. Check its details before trying again."
+            guard unique, known != nil, let proposal, proposal.finish == .toolCalls,
+                  calls.indices.contains(offset),
+                  calls[offset].name == name,
+                  !calls[offset].id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  calls[offset].id == row.toolCallID,
+                  row.finishRawValue == ChatAction.settled.rawValue, let mark, mark != .notRun,
+                  !row.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  mark != .done || (FileWriteHold(rawValue: row.content) == nil
+                      && row.content != ChatRunner.notRunNote && row.content != ChatRunner.toolNoLongerAvailableNote
+                      && row.content != CalendarChangePlugin.reminderNotSaved
+                      && row.content != MailDraftPlugin.draftAlreadyOpen && row.content != ToolPipeline.noChangeRequested
+                      && row.content != ToolPipeline.sourceChanged && row.content != ToolPipeline.exclusionConflict)
+            else {
+                entries.append((name, label, unknown, false))
+                continue
+            }
+            let line = mark == .done ? GroupReceipt.success(name)
+                : receipt(tool: name, mark: mark, result: row.content)
+            entries.append((name, label, line, true))
+        }
+        guard let first = entries.first else { return nil }
+        let local = first.tool == MailDraftPlugin.draftMail.name || first.tool == CalendarChangePlugin.addReminder.name
+        guard entries.count > 1 || local else { return nil }
+        let single = entries.count == 1
+        let status = single ? first.line : entries.map { $0.label + " — " + $0.line }.joined(separator: "\n")
+        return RestoredActions(status: status,
+                               fieldTool: single && first.verified && messages[user].attachmentsJSON == nil ? first.tool : nil,
+                               request: messages[user].content)
+    }
+
+    // An approval grants no right to repeat the preview. Require a separate
+    // display instruction and one byte-identical current-user literal. Accept
+    // only three positive clauses. Quoted instructions cannot grant disclosure.
+    static func requestedLiteral(_ body: String, in request: String) -> Bool {
+        guard request.utf8.count <= 4096, body.utf8.count <= 512, !body.isEmpty,
+              !request.contains(where: \.isNewline),
+              body.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0)
+                  || " .,!?'’、。！？-".unicodeScalars.contains($0) }),
+              !body.contains(/\.[\p{L}\p{N}]/) else { return false }
+        let quoted = request.matches(of: /“[^”]+”|"[^"]+"|「[^」]+」/)
+        guard quoted.count == 2, !request.contains("#") else { return false }
+        var command = ""
+        var cursor = request.startIndex
+        var matches = 0
+        for match in quoted {
+            let text = request[match.range].dropFirst().dropLast()
+            guard !text.contains(where: { "“”\"「」".contains($0) }) else { return false }
+            let literal = text.utf8.elementsEqual(body.utf8)
+            if literal { matches += 1 }
+            command.append(contentsOf: request[cursor..<match.range.lowerBound])
+            command += literal ? "#body" : "#title"
+            cursor = match.range.upperBound
+        }
+        guard matches == 1 else { return false }
+        command.append(contentsOf: request[cursor...])
+        var text = command.lowercased().trimmingCharacters(in: .whitespaces)
+        if text.last == "." { text.removeLast() }
+        if text.hasPrefix("please ") { text.removeFirst(7) }
+        let pieces = text.components(separatedBy: " and ")
+        return pieces.count == 3
+            && pieces.contains { $0.wholeMatch(of: /(?:draft|compose) (?:an email|a reply) (?:saying|with body) #body/) != nil }
+            && pieces.contains { $0.wholeMatch(of: /(?:add|set|create) a reminder(?: called)? #title/) != nil }
+            && pieces.contains { $0.wholeMatch(of: /(?:show|quote|repeat)(?: me)? the draft body/) != nil }
+    }
+
+    private static let occupiedDraftLine = "A draft was already open. I left it unchanged."
+
+    // A failed write cannot establish a contact, a saved draft or delivery.
+    // An exact answer span can only select data from this user's full request.
+    static func failedServiceAnswer(_ prose: String, request: String, receipts: [String],
+                                    declinedTool: String? = nil) -> String {
+        let status = receipts.joined(separator: "\n")
+        guard receipts.count == 1 else { return status }
+        let draft: Bool
+        if let declinedTool {
+            guard status == receipt(tool: declinedTool, mark: .declined, result: ""),
+                  declinedTool == MailDraftPlugin.draftMail.name || declinedTool == CalendarChangePlugin.addReminder.name
+            else { return status }
+            draft = declinedTool == MailDraftPlugin.draftMail.name
+        } else {
+            guard status == occupiedDraftLine || status == CalendarChangePlugin.reminderNotSaved else { return status }
+            draft = status == occupiedDraftLine
+        }
+        return requestedField(prose, request: request, status: status, draft: draft)
+    }
+
+    private static func requestedField(_ prose: String, request: String, status: String, draft: Bool) -> String {
+        guard request.utf8.count <= 4096, prose.utf8.count <= 8192,
+              !request.contains(where: \.isNewline),
+              let join = request.range(of: " and ", options: .caseInsensitive),
+              let first = prose.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: \.isNewline).first
+        else { return status }
+        let action = String(request[..<join.lowerBound]).trimmingCharacters(in: .whitespaces)
+        var question = String(request[join.upperBound...]).trimmingCharacters(in: .whitespaces)
+        if question.last == "." || question.last == "?" { question.removeLast() }
+
+        // Positive, whole-clause admission. Do not remove punctuation or skip
+        // leading conditions, exclusions, quoted instructions or other actions.
+        let lead = draft ? draftAction : #"(?:add|set|create) a reminder"#
+        let prefix = #"(?i)\A(?:please )?"# + lead
+        let target = draft ? " to " : " to email "
+        let address: String?
+        if let head = action.range(of: prefix + target, options: .regularExpression) {
+            let value = String(action[head.upperBound...])
+            guard request.filter({ $0 == "@" }).count == 1, value.utf8.count <= 254,
+                  AppleMailSender.isPlausibleAddress(value),
+                  value.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
+                      || (97...122).contains($0) || "._+-@".utf8.contains($0) }) else { return status }
+            address = value
+        } else {
+            guard action.range(of: prefix + #"\z"#, options: .regularExpression) != nil else { return status }
+            address = nil
+        }
+
+        if question.wholeMatch(of: /(?:quote|repeat|show)(?: me)?(?: my wording)? (?:“[^”]+”|"[^"]+"|「[^」]+」)/.ignoresCase()) != nil {
+            guard let start = question.firstIndex(where: { "“\"「".contains($0) }) else { return status }
+            let literal = question[start...]
+            let body = literal.dropFirst().dropLast()
+            guard literal.utf8.count <= 512, literal.utf8.elementsEqual(first.utf8),
+                  body.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0)
+                      || " .,!?'’、。！？-".unicodeScalars.contains($0) }),
+                  !body.contains(/\.[\p{L}\p{N}]/), !prose.contains("@")
+            else { return status }
+            return "Quoted from your request\n\n> " + String(literal) + "\n\n" + status
+        }
+
+        guard let address, prose.filter({ $0 == "@" }).count == 1,
+              question.wholeMatch(of: /(?:tell|show|repeat)(?: me)? (?:the )?(?:requested )?(?:email )?address/.ignoresCase()) != nil
+        else { return status }
+        // No dependency on the language of the label. Ignore it completely.
+        var line = first.trimmingCharacters(in: .whitespaces)
+        if line.last == "." || line.last == "。" { line.removeLast() }
+        guard let field = line.range(of: address, options: [.anchored, .backwards, .literal]),
+              line[..<field.lowerBound].last.map({ $0.isWhitespace || ":：".contains($0) }) ?? true
+        else { return status }
+        return "The requested address is \(address).\n\n" + status
     }
 
     /// Bind a change to the files just read, or to the cited sources of

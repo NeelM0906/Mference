@@ -423,6 +423,19 @@ public struct CalendarChangePlugin: ToolPlugin {
             + (sameDay ? AppleChangeTools.clock(end) : AppleChangeTools.spoken(end))
     }
 
+    /// The checked intervals, in call order. Never quote event text or infer that an unchecked time is free.
+    static func windowSummary(_ checks: [(window: Range<Date>, conflicts: Int?)]) -> String {
+        checks.map { check in
+            let time = when(check.window.lowerBound, check.window.upperBound)
+            guard let count = check.conflicts else {
+                return "\(time) — I couldn’t check this time because Calendar access was unavailable."
+            }
+            let detail = count == 0 ? "No blocking events found."
+                : (count == 1 ? "1 blocking event." : "\(count) blocking events.")
+            return "\(time) — \(detail)"
+        }.joined(separator: "\n\n")
+    }
+
     // MARK: Tools
 
     static func findEvents(_ call: ToolCall, in calendar: CalendarWeekModel) async -> ToolOutcome {
@@ -461,10 +474,15 @@ public struct CalendarChangePlugin: ToolPlugin {
             : "from \(AppleChangeTools.spoken(from, time: false)) to \(AppleChangeTools.spoken(last, time: false))"
         let overlap = window.map { " overlapping \(when($0.lowerBound, $0.upperBound))" } ?? ""
         let matchingText = overlap + (text.map { " matching \u{201C}\($0)\u{201D}" } ?? "")
+        func report(_ content: String) -> ToolOutcome {
+            var outcome = ToolOutcome(content: content)
+            if window != nil, text == nil { outcome.calendarBlockingCount = matching.count(where: \.blocksTime) }
+            return outcome
+        }
         guard !matching.isEmpty else {
             let scope = text == nil ? "Other times were not checked."
                 : "For conflicts, check the relevant times without a text filter."
-            return ToolOutcome(content: "No events \(days)\(matchingText). \(scope)")
+            return report("No events \(days)\(matchingText). \(scope)")
         }
         let lines = matching.map { event -> String in
             var parts = ["\(when(event.start, event.end, allDay: event.isAllDay))", "calendar \(event.calendarName)"]
@@ -482,7 +500,7 @@ public struct CalendarChangePlugin: ToolPlugin {
             if !event.isUserCalendar { parts.append("read-only calendar") }
             return "- \u{201C}\(event.title)\u{201D}: \(parts.joined(separator: "; ")) (id: \(event.id))"
         }
-        return ToolOutcome(content: "Events \(days)\(matchingText):\n" + lines.joined(separator: "\n"))
+        return report("Events \(days)\(matchingText):\n" + lines.joined(separator: "\n"))
     }
 
     static func createEvent(_ call: ToolCall, in calendar: CalendarWeekModel) async -> ToolOutcome {
@@ -660,8 +678,11 @@ public struct CalendarChangePlugin: ToolPlugin {
         }
         guard saved else { return AppleChangeTools.failure(reminderNotSaved) }
         let when = due.map { ", due \(AppleChangeTools.spoken($0, time: false))" } ?? ""
-        return ToolOutcome(content: "Added the reminder \u{201C}\(title)\u{201D} to To-dos\(when)."
+        var outcome = ToolOutcome(content: "Added the reminder \u{201C}\(title)\u{201D} to To-dos\(when)."
             + (syncEnabled ? " Apple Reminders sync is unconfirmed." : ""))
+        outcome.localCommit = .reminderStored
+        outcome.savedItemTitle = title
+        return outcome
     }
 }
 
@@ -733,7 +754,9 @@ public struct NoteChangePlugin: ToolPlugin {
             }
         }
         if let error { return AppleChangeTools.failure("The note was not created: \(error)") }
-        return ToolOutcome(content: "Created the note \u{201C}\(title)\u{201D} in Notes.")
+        var outcome = ToolOutcome(content: "Created the note \u{201C}\(title)\u{201D} in Notes.")
+        outcome.savedItemTitle = title
+        return outcome
     }
 }
 
@@ -808,7 +831,9 @@ public struct MailDraftPlugin: ToolPlugin {
         guard placed else {
             return AppleChangeTools.failure(draftAlreadyOpen)
         }
-        return ToolOutcome(content: "The draft \u{201C}\(subject)\u{201D} is open in Mail"
+        var outcome = ToolOutcome(content: "The draft \u{201C}\(subject)\u{201D} is open in Mail"
             + (to.isEmpty ? "" : " to \(to)") + ", not sent. The person reviews and sends it.")
+        outcome.localCommit = .draftPlaced
+        return outcome
     }
 }

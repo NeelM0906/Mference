@@ -61,6 +61,7 @@ public struct ToolCallResult: Sendable, Hashable {
     public var call: ToolCall
     /// The saved result's UUID. Model-generated call IDs can repeat.
     var writeReceiptID: UUID? = nil
+    var requiredLocalCommit: ToolOutcome.LocalCommit?
     public var status: ToolCallStatus
     /// `content` is what the model reads (shortened when long).
     public var outcome: ToolOutcome
@@ -216,6 +217,8 @@ public struct ToolPipeline: Sendable {
         guard revision == answer.permissionRevision else { return await done(.refused, changed) }
         let requireReview = unresolvedPriorWrite || repeatedWrite || writeIntent == .confirm || continuityReview == .check
             || !fileSources.isEmpty
+        var reviewedDraft = false
+        var reviewedItemTitle: String?
         let review: ToolDecision = requireReview ? .ask(mayAllowForChat: false) : decision
         if case .ask(let mayAllowForChat) = review {
             guard let approvals else {
@@ -268,6 +271,19 @@ public struct ToolPipeline: Sendable {
                         + "again unless they ask; answer without it.",
                     steps: [ChatStep(kind: .failed, detail: "Declined: \(spec.title)")]))
             }
+            if known.plugin is MailDraftPlugin, call.name == MailDraftPlugin.draftMail.name,
+               fileSources.isEmpty, preview.kind == .mailDraft, let shown = preview.preview,
+               let body = AppleChangeTools.body(call, "body") {
+                reviewedDraft = shown.utf8.elementsEqual(body.utf8)
+            }
+            if fileSources.isEmpty,
+               (known.plugin is NoteChangePlugin && call.name == NoteChangePlugin.createNote.name
+                || known.plugin is CalendarChangePlugin && call.name == CalendarChangePlugin.addReminder.name),
+               let title = AppleChangeTools.string(call, "title"),
+               proposed.summary.utf8.elementsEqual(title.utf8),
+               preview.summary.utf8.suffix(title.utf8.count).elementsEqual(title.utf8) {
+                reviewedItemTitle = title
+            }
             // Things may have changed while the question waited.
             if Task.isCancelled { return await stopped() }
             if answer.toolsClosed {
@@ -314,7 +330,13 @@ public struct ToolPipeline: Sendable {
         open.withLock { $0 = false }
         if !abandons {
             // It finished first: what it returned is what happened.
-            if let raw { return await done(.ran, answer.numbered(raw)) }
+            if var raw {
+                raw.reviewedDraft = reviewedDraft && raw.localCommit == .draftPlaced
+                if let title = raw.savedItemTitle, reviewedItemTitle?.utf8.elementsEqual(title.utf8) != true {
+                    raw.savedItemTitle = nil
+                }
+                return await done(.ran, answer.numbered(raw))
+            }
             // Stopped while it runs: say the outcome is not known yet, and
             // report the true one when it comes.
             let pending = await done(.stillRunning, ToolOutcome(content: Self.stillRunningMessage(spec.title)))
@@ -346,11 +368,17 @@ public struct ToolPipeline: Sendable {
         let full = outcome.content
         let (short, leftOut) = plugin?.mayShortenResults == false ? (full, 0) : Self.shorten(full, limits: limits)
         var shortened = outcome
+        if late { shortened.savedItemTitle = nil }
         shortened.content = short
         var result = ToolCallResult(call: call, status: status, outcome: shortened, fullContent: full,
                                     charactersLeftOut: leftOut, pluginID: plugin?.id, effect: spec?.effect,
                                     presentation: presentation)
         result.writeReceiptID = writeReceiptID
+        if plugin is MailDraftPlugin, call.name == MailDraftPlugin.draftMail.name {
+            result.requiredLocalCommit = .draftPlaced
+        } else if plugin is CalendarChangePlugin, call.name == CalendarChangePlugin.addReminder.name {
+            result.requiredLocalCommit = .reminderStored
+        }
         for hook in hooks { await hook.didRun(result, in: answer) }
         record(late ? .finishedLater(result) : .result(result))
         return result

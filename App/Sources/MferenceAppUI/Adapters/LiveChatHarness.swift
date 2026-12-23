@@ -111,20 +111,30 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
     /// answer runs, attachments included.
     @discardableResult
     public func enqueue(_ text: String) -> Bool {
-        guard chat.canQueue else { return false }
-        let before = chat.queuedMessages.count
+        guard chat.canQueue, let owner = chat.selectedID else { return false }
+        // Sending can park another chat's rows and restore this chat's queue.
+        // The count can stay the same even when a new message was appended.
+        let previous = chat.queuedMessages.last?.id
         chat.send()
-        return chat.queuedMessages.count > before
+        guard chat.queueConversationID == owner, let last = chat.queuedMessages.last else { return false }
+        return last.id != previous
+    }
+
+    // A row action can arrive after selection changes or its queue is parked.
+    private func visibleMessage(_ id: QueuedChatMessage.ID) -> QueuedMessage? {
+        guard let owner = chat.queueConversationID, owner == chat.selectedID else { return nil }
+        return chat.queuedMessages.first { $0.id == id }
     }
 
     public func edit(_ id: QueuedChatMessage.ID) -> String? {
-        guard let message = chat.queuedMessages.first(where: { $0.id == id }),
+        guard let message = visibleMessage(id),
               LiveChatMapping.isEditable(message) else { return nil }
         chat.removeQueued(id)
         return message.text
     }
 
     public func steerNow(_ id: QueuedChatMessage.ID) {
+        guard isAnswering || canSendQueuedNow, visibleMessage(id) != nil else { return }
         chat.steer(id)
     }
 
@@ -136,6 +146,7 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
     }
 
     public func remove(_ id: QueuedChatMessage.ID) {
+        guard visibleMessage(id) != nil else { return }
         chat.removeQueued(id)
     }
 

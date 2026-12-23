@@ -4,6 +4,43 @@ import SwiftData
 import Testing
 
 @MainActor @Suite struct OffscreenPressureTests {
+    @Test(arguments: [false, true])
+    func offscreenContextRefusalKeepsTheQuestionAndAnyPreviousAnswer(retrying: Bool) async throws {
+        let question = "First line\n" + String(repeating: "detail ", count: 256) + "last line"
+        let refusal = ScriptedEngineService.Reply(content: "", error: .requestTooLarge("private diagnostic"))
+        let service = ScriptedEngineService(replies: retrying ? [.init(content: "Earlier answer"), refusal] : [refusal])
+        let (chat, container) = try ChatViewModelTests.viewModel(service)
+        if retrying {
+            await ChatBudgetTests.ask(chat, question)
+            try #require(chat.canRequestReply)
+            chat.regenerate()
+        } else {
+            chat.draft = question
+            chat.send()
+        }
+        let id = try #require(chat.selectedID)
+        chat.draft = "Unsent"
+        chat.newChat() // Switch before the answer task runs.
+        await chat.waitUntilIdle()
+        #expect(chat.errorMessage == nil)
+        #expect(!chat.canRetryAfterError)
+        let expected = retrying ? [question, "Earlier answer"] : [question]
+        #expect(try ChatViewModelTests.storedMessages(container).map(\.content) == expected)
+        #expect(service.requests.last?.turns.contains { $0.content?.contains(question) == true } == true)
+        chat.select(id)
+        #expect(chat.messages.map(\.content) == expected)
+        #expect(chat.draft == "Unsent")
+        #expect(chat.errorMessage?.contains("too long") == true)
+        #expect(chat.errorMessage?.contains("shorter") == true)
+        #expect(chat.errorMessage?.contains("private diagnostic") != true)
+        #expect(!chat.canRetryAfterError)
+        #expect(!chat.canAnswerNow)
+        chat.newChat()
+        chat.select(id)
+        #expect(chat.errorMessage == nil)
+        #expect(service.requests.count == (retrying ? 2 : 1))
+    }
+
     @Test func noTextBeforePressureCanBeRetriedOnlyInItsChat() async throws {
         let service = ScriptedEngineService(replies: [
             .init(content: "", error: .pressureInterruption), .init(content: "Recovered")

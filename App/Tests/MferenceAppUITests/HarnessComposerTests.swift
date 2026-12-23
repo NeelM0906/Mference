@@ -128,13 +128,30 @@ import Testing
         #expect(MetricsFormat.cachePill(cache, style: .detailed) == "11.2K tokens · 93% reused")
     }
 
+    @Test func contextHeaderUsesTheSameUnitForBothTokenCounts() {
+        var context = ChatMetricsSnapshot.Context(window: 65_536, instructions: 0, tools: 0,
+            conversation: 61_440, summaries: 0, isEstimate: true)
+        #expect(MetricsFormat.contextUsed(context) == "~61,440 / 65,536")
+        // Preparation reports even a prompt later refused for too little reply space.
+        context.measuredPrompt = 65_000
+        context.isEstimate = false
+        #expect(MetricsFormat.percent(context.usedFraction) == "99%")
+        #expect(MetricsFormat.contextUsed(context) == "65,000 / 65,536")
+        context.window = 8_192
+        context.measuredPrompt = 6_144
+        #expect(MetricsFormat.contextUsed(context) == "6,144 / 8,192")
+        #expect(MetricsFormat.percent(context.usedFraction) == "75%")
+    }
+
     @Test func contextMarksEstimates() throws {
         var context = try #require(HarnessPreview.metrics.context)
         #expect(context.used == 11_100)
-        #expect(MetricsFormat.contextUsed(context) == "~11.1K / 32K")
+        #expect(MetricsFormat.contextUsed(context) == "~11,100 / 32,768")
         #expect(MetricsFormat.percent(context.usedFraction) == "34%")
+        #expect(MetricsFormat.contextPercent(context) == "~34%")
         context.isEstimate = false
-        #expect(MetricsFormat.contextUsed(context) == "11.1K / 32K", "exact counts carry no ~")
+        #expect(MetricsFormat.contextPercent(context) == "34%")
+        #expect(MetricsFormat.contextUsed(context) == "11,100 / 32,768", "exact counts carry no ~")
     }
 
     @Test func numbersInPlainWords() {

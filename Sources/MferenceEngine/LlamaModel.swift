@@ -443,9 +443,7 @@ actor LlamaModel: EngineColdContextModel {
     private func shedCheckpoint() { checkpoint = nil }
 
     func discardCachedPrompt() {
-        checkpoint = nil
-        committedMTP = 0
-        promptCache.invalidate()
+        promptCache.discard(checkpoint: &checkpoint, committedMTP: &committedMTP)
     }
 
     func unload() async {
@@ -494,6 +492,8 @@ actor LlamaModel: EngineColdContextModel {
         let config = request.generationConfig
         let maxNewTokens = min(request.maximumCompletionTokens, maxContext - prompt.count)
 
+        // Admission has finished. Bind before any text, image or draft reuse.
+        promptCache.useScope(request.privatePrefixScope, checkpoint: &checkpoint, committedMTP: &committedMTP)
         // Consume the previous commit once. A failure, cancellation or
         // image request cannot authorize reuse on a later MTP request.
         let committed = committedMTP
@@ -915,6 +915,24 @@ struct LlamaPromptCache {
             return prefix > 0 && prefix <= recorded && last == recorded - 1
                 && first >= 0 && first <= max(0, prefix - (LlamaKVCapacity.gemmaWindow - 1))
         }
+    }
+
+    private var privateScope: UUID?
+
+    /// One resident sequence. A different owner must start cold even when
+    /// every ID matches. Plain cache invalidations during MTP keep ownership.
+    mutating func useScope(_ scope: UUID?, checkpoint: inout LlamaRecurrentCheckpoint?, committedMTP: inout Int) {
+        guard scope != privateScope else { return }
+        privateScope = scope
+        // Preserve a fresh reservation that has never held a prefix.
+        if tokens.isEmpty, committedMTP == 0, checkpoint?.position == 0 { return }
+        discard(checkpoint: &checkpoint, committedMTP: &committedMTP)
+    }
+
+    mutating func discard(checkpoint: inout LlamaRecurrentCheckpoint?, committedMTP: inout Int) {
+        checkpoint = nil
+        committedMTP = 0
+        invalidate()
     }
 
     private(set) var tokens: [Int32] = []

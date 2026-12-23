@@ -367,6 +367,8 @@ public struct ChatTurn: Sendable, Hashable {
 /// Per-request options. Sampling uses the model's own defaults unless
 /// `temperature` is set.
 public struct GenerationOptions: Sendable, Hashable {
+    /// In-memory GGUF prefix ownership, separate from both disk features.
+    var privatePrefixScope: UUID?
     var documentTicket: DocumentCache.Ticket?
     var qwenPagingScope: UUID?
     /// Thinking on maps to reasoning effort `.xhigh`, off to `.off`; nil

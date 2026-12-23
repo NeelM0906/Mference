@@ -35,6 +35,9 @@
 
 - **Start with Gemma 4 12B.** The offline installer includes Mference R4
   and its image encoder. The two [other models](#models) are optional.
+- **Check an answer against your sources.** Open **File › Ask About Sources…**
+  to compare meeting notes with a price table, inspect citations, verify a
+  column total and edit an unsent draft. [Try it with local files](docs/SELECTED_SOURCES.md).
 - **Chat with your files.** Ask about what's in your files, like a lease, a
   quote or your notes, and the answer comes back with the files it used.
   Attach a CSV or TSV and ask about a code such as RS-408. For unambiguous

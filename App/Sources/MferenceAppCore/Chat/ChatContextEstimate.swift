@@ -60,7 +60,8 @@ enum ChatContextEstimate {
                        memory: memory, context: messages.filter { $0.role == .system }.map(\.content),
                        date: ChatSystemPrompt.dateNote(now: sentAt),
                        anchor: ChatSystemPrompt.dateAnchor(for: question),
-                       restoring: messages.contains { $0.role == .assistant })
+                       restoring: messages.contains { $0.role == .assistant },
+                       currentQuestion: messages.last?.role == .user)
         let request = ChatRequestBuilder.request(messages: messages, record: record, model: model,
                                                  seesImages: seesImages, budget: budget,
                                                  characters: budget.characters)

@@ -80,3 +80,18 @@ import Testing
         #expect(inspect(bad, pages: [:]) == nil)
     }
 }
+
+extension ScopedCorrectionTests {
+    @Test func equalRecordsAndRevisedReadDoNotCreateAConflict() {
+        let facts = [2: "Elmwick — Lamp count: 18", 3: "Elmwick — Lamp count: 18"]
+        for number in [2, 3] {
+            #expect(inspect("Elmwick’s lamp count is 18 [\(number)].", pages: facts) == nil)
+            #expect(inspect("Elmwick’s lamp count is 28 [\(number)].", pages: facts) == nil)
+        }
+        let fresh = [2: "Elmwick — Lamp count: 28"]
+        let old = [source(2)]
+        #expect(inspect("Elmwick’s lamp count is 18 [2].", pages: fresh, earlier: old) == nil)
+        #expect(inspect("Elmwick is still open [2].", pages: fresh, earlier: old) == nil)
+        #expect(inspect("Elmwick is still open [2].", earlier: old)?.contains("earlier read") == true)
+    }
+}

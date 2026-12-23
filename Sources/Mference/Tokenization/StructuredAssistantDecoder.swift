@@ -269,6 +269,21 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
     /// `MiniCPMToolCallParser`. The `<param` special token inside the body
     /// decodes to its text and is parsed as part of the XML.
     private func consumeMiniCPM(tokenID: Int32, delta: String) throws -> [StructuredAssistantEvent] {
+        // The MiniCPM template closes thought before emitting function calls.
+        // An open public call already owns its payload in consume(tokenID:delta:).
+        if tokenID == tokenizer.thinkStartID {
+            channel = .thought
+            return []
+        }
+        if tokenID == tokenizer.thinkEndID {
+            channel = .visible
+            afterThoughtFraming = onReasoning != nil
+            return []
+        }
+        if channel == .thought {
+            if !delta.isEmpty { onReasoning?(delta) }
+            return []
+        }
         if tokenID == tokenizer.toolCallStartID {
             guard toolTokens == nil else {
                 failed = true
@@ -293,19 +308,6 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
                 failed = true
                 throw error
             }
-        }
-        if tokenID == tokenizer.thinkStartID {
-            channel = .thought
-            return []
-        }
-        if tokenID == tokenizer.thinkEndID {
-            channel = .visible
-            afterThoughtFraming = onReasoning != nil
-            return []
-        }
-        if channel == .thought {
-            if !delta.isEmpty { onReasoning?(delta) }
-            return []
         }
         return visibleContent(delta)
     }

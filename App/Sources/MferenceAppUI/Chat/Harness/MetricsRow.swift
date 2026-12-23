@@ -84,7 +84,7 @@ struct MetricsRow: View {
             HStack(spacing: MFSpacing.xs + 1) {
                 ContextRing(fraction: context.usedFraction)
                     .frame(width: HarnessMetrics.metricIcon, height: HarnessMetrics.metricIcon)
-                Text(MetricsFormat.percent(context.usedFraction))
+                Text(MetricsFormat.contextPercent(context))
                     .font(MFFont.caption.monospacedDigit())
             }
             .foregroundStyle(MFColor.tertiary)
@@ -94,7 +94,7 @@ struct MetricsRow: View {
             .contentShape(RoundedRectangle(cornerRadius: MFRadius.s))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(MetricsFormat.percent(context.usedFraction)) of context used")
+        .accessibilityLabel("\(MetricsFormat.contextPercent(context)) of context used")
         .accessibilityValue(MetricsFormat.contextUsed(context) + " tokens")
         .accessibilityHint("Shows what fills the context")
         .popover(isPresented: binding(.context), arrowEdge: .top) {
@@ -285,7 +285,7 @@ struct ContextPanel: View {
         let parts = Self.parts(context)
         VStack(alignment: .leading, spacing: MFSpacing.m) {
             HStack(alignment: .firstTextBaseline, spacing: MFSpacing.snug) {
-                Text(MetricsFormat.percent(context.usedFraction)).font(MFFont.calloutSemibold)
+                Text(MetricsFormat.contextPercent(context)).font(MFFont.calloutSemibold)
                 Text("of context used").font(MFFont.callout).foregroundStyle(MFColor.secondary)
                 Spacer(minLength: MFSpacing.s)
                 Text(MetricsFormat.contextUsed(context))
