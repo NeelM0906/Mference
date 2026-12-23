@@ -206,7 +206,7 @@ public enum SelectedEvidence {
             let rows = tableRows(in: text)
             for row in rows.dropFirst() {
                 let record = Fact(row.joined(separator: "\t"))
-                rows.append(record)
+                self.rows.append(record)
                 labels.formUnion(record.words)
             }
             let separated = rows.isEmpty ? text : rows.map { $0.joined(separator: "\t") }.joined(separator: "\n")
