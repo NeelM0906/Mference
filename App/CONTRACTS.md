@@ -305,6 +305,23 @@ scope asks every time: its card has no "Allow for this chat".
 Changing any tool's setting clears every scope. `ToolSpec.mayBeAllowed` false offers Ask and Off only. A
 question shows every argument of the call when the plugin gives no preview.
 
+## What leaves the Mac (2026-12-23)
+
+Every tool whose `ToolSpec.leavesMac` is true says what a call would send, and
+where, in `ToolPlugin.outbound(for:)`; a call that cannot is refused.
+`ToolPipeline` shows it to an `OutboundChecking` before it asks or runs
+anything. The check can clear it, ask with parts marked, or refuse. It then
+gets one `OutboundRow` per call that runs, with marked parts replaced by
+"[hidden]" and no text at all from a private chat.
+
+The pipeline also compares the outgoing text with the chat's private text
+(`PrivateText`): results of plugins whose `returnsPrivateText` is true,
+attachments, memories, Calendar's hidden context and Review in Chat's excerpts.
+A copied address, number, name, code or five-word phrase that the person did not
+type asks first, whatever the chat allows. It misses text that was reworded,
+translated, encoded or split over several calls. This stays off in the shipped
+app until `OpenAgentFeatures.asksBeforePrivateTextLeaves` is turned on.
+
 ## Usage counts outside the SwiftData store (2026-12-10)
 
 Settings › Usage reads `UsageLog`. It is an append-only file of
