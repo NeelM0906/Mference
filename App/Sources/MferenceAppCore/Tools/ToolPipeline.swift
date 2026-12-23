@@ -134,14 +134,22 @@ public struct ToolPipeline: Sendable {
     public var limits: ToolPipelineLimits
     public var approvals: (any ToolApprovalAsking)?
     public var hooks: [any ToolCallHook]
+    /// Looks at what each call that leaves the Mac would send.
+    public var outbound: any OutboundChecking
+    /// Asks before private text of the chat leaves in a call.
+    public var asksBeforePrivateTextLeaves: Bool
     /// Receives each event as it happens.
     public var record: @Sendable (ToolPipelineEvent) -> Void
 
     public init(limits: ToolPipelineLimits = .standard, approvals: (any ToolApprovalAsking)? = nil,
-                hooks: [any ToolCallHook] = [], record: @escaping @Sendable (ToolPipelineEvent) -> Void = { _ in }) {
+                hooks: [any ToolCallHook] = [], outbound: any OutboundChecking = UncheckedOutbound(),
+                asksBeforePrivateTextLeaves: Bool = OpenAgentFeatures.asksBeforePrivateTextLeaves,
+                record: @escaping @Sendable (ToolPipelineEvent) -> Void = { _ in }) {
         self.limits = limits
         self.approvals = approvals
         self.hooks = hooks
+        self.outbound = outbound
+        self.asksBeforePrivateTextLeaves = asksBeforePrivateTextLeaves
         self.record = record
     }
 
@@ -217,12 +225,31 @@ public struct ToolPipeline: Sendable {
             }
         }
 
+        // Everything that leaves the Mac says first what it sends.
+        var leaving: OutboundRequest?
+        var marks: [OutboundMark] = []
+        if spec.leavesMac {
+            guard let content = known.plugin.outbound(for: call) else {
+                return await done(.refused, Self.failure(
+                    "\(spec.title) was not run because it cannot show what it would send. Answer without it."))
+            }
+            let request = OutboundRequest(tool: spec.title, content: content,
+                                          conversation: answer.request.conversation)
+            switch await outbound.check(request, personWrote: answer.chatText.personWrote) {
+            case .clear: break
+            case .review(let found): marks = found
+            case .refuse(let reason): return await done(.refused, Self.failure(reason))
+            }
+            if asksBeforePrivateTextLeaves { marks += answer.copiedPrivateText(in: content) }
+            leaving = request
+        }
+
         // Hooks and approval previews can suspend. Never start a call on an
         // obsolete automatic permission or an obsolete chat grant.
         let changed = Self.failure("\(spec.title) was not run because permissions changed.")
         guard revision == answer.permissionRevision else { return await done(.refused, changed) }
         let requireReview = unresolvedPriorWrite || repeatedWrite || writeIntent == .confirm || continuityReview == .check
-            || !fileSources.isEmpty
+            || !fileSources.isEmpty || !marks.isEmpty
         var reviewedDraft = false
         var reviewedItemTitle: String?
         let review: ToolDecision = requireReview ? .ask(mayAllowForChat: false) : decision
@@ -234,6 +261,12 @@ public struct ToolPipeline: Sendable {
             let proposed = await known.plugin.approvalPresentation(of: call)
             if Task.isCancelled { return await stopped() }
             var preview = proposed
+            if let leaving, !marks.isEmpty {
+                preview.preview = leaving.content.fields.map { "\($0.label): \($0.text)" }.joined(separator: "\n")
+                preview.marks = marks
+                preview.summary = "This would send “\(marks[0].text)”, \(marks[0].reason)"
+                    + (marks.count > 1 ? ", and \(marks.count - 1) more." : ".")
+            }
             if !fileSources.isEmpty {
                 let valid = await sourcesAreCurrent(in: answer)
                 if Task.isCancelled { return await stopped() }
@@ -273,8 +306,12 @@ public struct ToolPipeline: Sendable {
             record(.permissionAnswered(requestID: request.id, reply))
             guard reply.approves else {
                 return await done(.declined, ToolOutcome(
-                    content: "The person declined, so \(spec.title.lowercasedFirst) was not run. Do not try it "
-                        + "again unless they ask; answer without it.",
+                    content: marks.isEmpty || spec.effect.isWrite
+                        ? "The person declined, so \(spec.title.lowercasedFirst) was not run. Do not try it "
+                            + "again unless they ask; answer without it."
+                        : "The person did not want these private details sent: "
+                            + marks.map { "“\($0.text)”" }.joined(separator: ", ")
+                            + ". You may try once more without them, or answer without it.",
                     steps: [ChatStep(kind: .failed, detail: "Declined: \(spec.title)")]))
             }
             if known.plugin is MailDraftPlugin, call.name == MailDraftPlugin.draftMail.name,
@@ -323,6 +360,14 @@ public struct ToolPipeline: Sendable {
         if answer.toolsClosed { return await done(.closed, ToolOutcome(content: Self.closedMessage)) }
         // A stopped answer starts nothing new.
         if Task.isCancelled { return await stopped() }
+
+        if let leaving {
+            var asked = false
+            if case .ask = review { asked = true }
+            await outbound.record(OutboundRow(leaving, marks: marks, isPrivateChat: answer.chatText.isPrivateChat,
+                                              answer: asked ? .approved : .notAsked, date: .now))
+            if Task.isCancelled { return await stopped() }
+        }
 
         // Progress stops with the call: a tool given up on cannot post into
         // later steps.
@@ -376,6 +421,7 @@ public struct ToolPipeline: Sendable {
                         in answer: ToolAnswer, late: Bool = false) async -> ToolCallResult {
         answer.withdraw(outcome.withdrawnTools)
         let full = outcome.content
+        if status == .ran, plugin?.returnsPrivateText == true { answer.hold(full) }
         let (short, leftOut) = plugin?.mayShortenResults == false ? (full, 0) : Self.shorten(full, limits: limits)
         var shortened = outcome
         if late { shortened.savedItemTitle = nil }
