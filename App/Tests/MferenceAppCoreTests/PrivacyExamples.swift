@@ -76,12 +76,41 @@ enum PrivacyExamples {
                 Part(.ipAddress, "2600::1")),
         Example("IP6 2600:1f18::1.52311 > 2001:db8::5.443: Flags", Part(.ipAddress, "2600:1f18::1"), Part(.ipAddress, "2001:db8::5")),
         Example("db01:2001:db8::5 12:2001:db8::1 - -", Part(.ipAddress, "2001:db8::5"), Part(.ipAddress, "2001:db8::1")),
+        Example("access.log:12:2001:db8::1 - -", Part(.ipAddress, "2001:db8::1")),
+        Example("ratelimit:42:2001:db8::1 node:db1:2600::1", Part(.ipAddress, "2001:db8::1"), Part(.ipAddress, "2600::1")),
         Example("access.log.1:2600:1f18::1 2600::1-2600::ff", Part(.ipAddress, "2600:1f18::1"), Part(.ipAddress, "2600::1"),
                 Part(.ipAddress, "2600::ff")),
         // More than one kind
         Example("Marta, 555-010-0142, marta@post.example, 4242 4242 4242 4242", Part(.phone, "555-010-0142"),
                 Part(.email, "marta@post.example"), Part(.cardNumber, "4242 4242 4242 4242")),
     ]
+
+    /// Up to three labels in front of an address, as logs, searches in files
+    /// and mail headers write them. Each ends another way: in a letter that is
+    /// hexadecimal or not, in a digit, after a dot, or is a number.
+    static let labels: [String] = {
+        let single = ["host:", "node:", "IPv6:", "add:", "db1:", "12:", "app.log:", "log.1:"]
+        let double = single.flatMap { first in single.map { first + $0 } }
+        return [""] + single + double + double.flatMap { first in single.map { first + $0 } }
+    }()
+
+    /// Every kind of address behind every row of labels and before every end.
+    static let labelledAddresses: [Example] = {
+        let ends = ["", ".", "...", ",", ";", ")", "]", "\"", " - -", "\n", "/64"]
+        // An IPv4 address before ".443" is a version.
+        let kinds = [(["2600::1", "2001:db8::", "2001:db8:0:0:1:0:0:1", "2001:db8:85a3::8a2e:370:7334"], ends + [".443", "%en0"]),
+                     (["203.0.113.77"], ends + [":", ":8080"])]
+        return kinds.flatMap { addresses, ends in
+            labels.flatMap { label in
+                addresses.flatMap { address in ends.map { Example("from " + label + address + $0, Part(.ipAddress, address)) } }
+            }
+        }
+    }()
+
+    /// The same with addresses that every home has.
+    static let labelledPrivateAddresses: [String] = labels.flatMap { label in
+        ["fd00:2001:db8::1", "fdaa:2600::1", "fe80::1", "fe80:0:0:0:2001:db8:0:1", "192.168.1.1"].map { "from \(label)\($0) x" }
+    }
 
     /// Put together here, so that no scanner takes this file for a leak.
     static let keys: [String] = [
@@ -162,6 +191,7 @@ enum PrivacyExamples {
         "at 10:30:45",
         "std::vector and a::b, 3::4",
         "at home fd00:2001:db8::1 or fdaa:2600::1",
+        "access.log:12:fd00:2001:db8::1 - -",
         "00:1A:2B:3C:4D:5E",
         "fe80::1",
         // Keys: words, a public key, too short

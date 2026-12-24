@@ -183,18 +183,19 @@ enum PrivacyRules {
     }
 
     private static func ipv6(_ piece: Substring, in text: String) -> Range<String.Index>? {
-        guard let colon = piece.firstIndex(of: ":") else { return nil }
         var address = piece
         if !address.hasSuffix("::"), address.last == ":" { address.removeLast() }
-        if isPublicIPv6(address), isApart(address, in: text) { return address.startIndex..<address.endIndex }
-        // What stands before the first colon may be a label or its end: "node:",
-        // "IPv6:", "db1:", the "12:" of a list. A whole "fd00:" is the start
-        // of an address at home.
-        let first = piece[..<colon]
-        let isAtHome = first.count == 4 && ["fc", "fd", "fe", "ff"].contains(first.prefix(2).lowercased()) && isApart(first, in: text)
-        guard !isAtHome, colon < address.endIndex else { return nil }
-        address = address[address.index(after: colon)...]
-        return isPublicIPv6(address) && isApart(address, in: text) ? address.startIndex..<address.endIndex : nil
+        for _ in 0..<4 {
+            if isPublicIPv6(address), isApart(address, in: text) { return address.startIndex..<address.endIndex }
+            // What stands before a colon may be a label or its end: "node:",
+            // "IPv6:", "db1:", the "log:12:" of a search in files. A whole
+            // "fd00:" is the start of an address at home.
+            guard let colon = address.firstIndex(of: ":") else { return nil }
+            let first = address[..<colon]
+            if first.count == 4, ["fc", "fd", "fe", "ff"].contains(first.prefix(2).lowercased()), isApart(first, in: text) { return nil }
+            address = address[address.index(after: colon)...]
+        }
+        return nil
     }
 
     /// Whether no letter or digit touches it: "v1.2.3.4" is a version.

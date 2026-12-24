@@ -29,9 +29,21 @@ enum KeyFormats {
     ]
 
     static func find(in text: String) -> [Range<String.Index>] {
-        var found = privateKeyBlocks(in: text)
+        var found: [Range<String.Index>] = []
+        var rest = text[...]
+        // A key may end where a block starts: "...mN5q-----BEGIN".
+        for block in privateKeyBlocks(in: text) {
+            found += wordKeys(in: rest[..<block.lowerBound])
+            found.append(block)
+            rest = rest[block.upperBound...]
+        }
+        return found + wordKeys(in: rest)
+    }
+
+    private static func wordKeys(in text: Substring) -> [Range<String.Index>] {
+        var found: [Range<String.Index>] = []
         for word in text.split(whereSeparator: { !isPart($0) }) where word.count >= 20 {
-            let dots = Array(word[...(word.lastIndex { $0 != "." } ?? word.startIndex)].indices.filter { word[$0] == "." }.suffix(3))
+            let dots = Array(word[...(word.lastIndex { $0 != "." } ?? word.startIndex)].indices.filter { word[$0] == "." }.suffix(2))
             var index = word.startIndex
             while index < word.endIndex {
                 if let end = keyEnd(in: word[index...], lastDots: dots) {
@@ -88,12 +100,12 @@ enum KeyFormats {
         return key.count == 69 && key.split(separator: ".").map(\.count) == [2, 22, 43] ? key.endIndex : nil
     }
 
-    /// A web token: JSON, a dot and more. Either it has three parts, as a
-    /// signed one and a session cookie, or its JSON names an algorithm or a
-    /// key, as an encrypted one and one that was cut short.
+    /// A web token: JSON, a dot and more. Either it has three parts or more, as
+    /// a signed one and a session cookie, or its JSON names an algorithm or a
+    /// key, as in one that was cut short.
     private static func webTokenEnd(_ text: Substring, lastDots: [String.Index]) -> String.Index? {
         let dots = lastDots.filter { $0 > text.startIndex }
-        guard !dots.isEmpty, dots.count == 2 || namesAnAlgorithm(text), let last = text.lastIndex(where: { $0 != "." }),
+        guard dots.count >= 2 || !dots.isEmpty && namesAnAlgorithm(text), let last = text.lastIndex(where: { $0 != "." }),
               text.distance(from: text.startIndex, to: last) >= 40 else { return nil }
         return text.index(after: last)
     }

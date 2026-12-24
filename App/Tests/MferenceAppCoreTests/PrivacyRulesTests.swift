@@ -29,6 +29,33 @@ import Testing
         #expect(parts(text) == [.init(.key, String(text.dropFirst(4)))])
     }
 
+    @Test func noLabelAndNoEndHidesAnAddress() {
+        let missed = PrivacyExamples.labelledAddresses.filter { parts($0.text) != $0.found }
+        #expect(PrivacyExamples.labelledAddresses.count > 30_000 && missed.isEmpty, "\(missed.count), \(missed.prefix(5).map(\.text))")
+        let taken = PrivacyExamples.labelledPrivateAddresses.filter { !parts($0).isEmpty }
+        #expect(taken.isEmpty, "\(taken.count), \(taken.prefix(5))")
+    }
+
+    /// Every key before every other. With nothing between two of them, one may
+    /// take the start of the next; a private key block is always whole.
+    @Test func noKeyHidesTheNextOne() {
+        for first in PrivacyExamples.keys {
+            for second in PrivacyExamples.keys {
+                let both = [PrivacyExamples.Part(.key, first), .init(.key, second)]
+                for between in ["\n", " ", ",", ";", "\"", "|", "="] { #expect(parts(first + between + second) == both) }
+                let joined = parts(first + second)
+                if first.hasPrefix("-----") || second.hasPrefix("-----") { #expect(joined == both) } else { #expect(joined.first?.kind == .key) }
+            }
+        }
+    }
+
+    /// Two files joined without a line break between them.
+    @Test func aPrivateKeyRightAfterAnotherKeyIsFoundToo() {
+        let token = "glpat" + "-" + "aB3-dE6_gH9-jK2_mN5q"
+        let block = "-----BEGIN " + "PRIVATE KEY-----\nMIIEaB3dE6gH\n-----END " + "PRIVATE KEY-----"
+        #expect(parts(token + block + "\n" + token) == [.init(.key, token), .init(.key, block), .init(.key, token)])
+    }
+
     /// Two rules on the same characters give one part, of the graver kind.
     @Test func partsNeverOverlap() {
         #expect(parts("4242-4242-4242-4242@post.example").map(\.kind) == [.cardNumber])
