@@ -44,7 +44,8 @@ import WebKit
         #expect(reading.controlCount == 13)
         #expect(try control("Careers", in: reading).leadsTo == "careers.example")
         #expect(try control("Home", in: reading).leadsTo == nil)
-        #expect(try control("Name", in: reading).value == "Ada")
+        #expect(try control("Name", in: reading).isFilled == true)
+        #expect(try control("Name", in: reading).value == nil)
         #expect(try control("Name", in: reading).isRequired == true)
         #expect(try control("Email", in: reading).isFilled == false)
         #expect(try control("Email", in: reading).hint == "you@example.com")
@@ -52,14 +53,14 @@ import WebKit
         #expect(try control("Guests", in: reading).choices == ["1 person", "2 people"])
         #expect(try control("Window seat", in: reading).isOn == true)
         #expect(try control("Lunch", in: reading).isOn == false)
-        #expect(try control("Wishes", in: reading).value == "No nuts")
+        #expect(try control("Wishes", in: reading).isFilled == true)
         #expect(try control("Opening hours", in: reading).isOpen == false)
         #expect(try control("Reserve", in: reading).isDisabled == true)
         #expect(try control("Dinner menu", in: reading).isOn == true)
         #expect(reading.address == "http://shop.example/kettles")
         #expect(reading.title == "Kettles")
-        #expect(!reading.forModel.contains("t0k3n"))
-        #expect(reading.forModel.contains(#"3 field "Name" (required): "Ada""#))
+        for held in ["t0k3n", "Ada", "No nuts"] { #expect(!reading.forModel.contains(held)) }
+        #expect(reading.forModel.contains(#"3 field "Name" (required): filled in"#))
         #expect(reading.forModel.contains(#"5 menu "Guests": "2 people"; choices: "1 person", "2 people""#))
     }
 
@@ -125,11 +126,11 @@ import WebKit
         #expect(scrolled.controls.first?.number == 151)
     }
 
-    // MARK: Secrets
+    // MARK: What fields hold
 
-    /// Every value here was typed into a field that must report only whether
-    /// it is filled in, and none may appear anywhere in the reading.
-    @Test func secretFieldsReportOnlyFilledOrEmpty() async throws {
+    /// Nothing typed here may appear anywhere in the reading, whether or not
+    /// the field is known for a secret one.
+    @Test func fieldsReportOnlyFilledOrEmpty() async throws {
         let reading = try await reading("""
         <label>Password <input type="password" value="hunter2secret"></label>
         <label>New password <input type="password"></label>
@@ -141,12 +142,13 @@ import WebKit
         <label>Passport <input id="passportNumber" value="X1234567"></label>
         <label>Notes <input value="my card is 4000056655665556 ok"></label>
         <label>City <input value="London"></label>
+        <label>Email <input type="email" value="ada@example.com"></label>
         """)
-        #expect(reading.controls.map(\.secret) == [.password, .password, .card, .card, .card, .card, .code, .identity, .card, nil])
-        #expect(reading.controls.map(\.isFilled) == [true, false, true, true, true, true, true, true, true, true])
-        #expect(reading.controls.map(\.value) == [nil, nil, nil, nil, nil, nil, nil, nil, nil, "London"])
+        #expect(reading.controls.map(\.secret) == [.password, .password, .card, .card, .card, .card, .code, .identity, nil, nil, nil])
+        #expect(reading.controls.map(\.isFilled) == [true, false, true, true, true, true, true, true, true, true, true])
+        #expect(reading.controls.compactMap(\.value) == ["ada@example.com"])
         let everything = "\(reading)" + reading.forModel
-        for typed in ["hunter2secret", "4242 4242", "737", "Ada Lovelace", "884213", "X1234567", "4000056655665556"] {
+        for typed in ["hunter2secret", "4242 4242", "737", "Ada Lovelace", "884213", "X1234567", "4000056655665556", "London"] {
             #expect(!everything.contains(typed), "\(typed) left the page")
         }
         #expect(reading.forModel.contains(#"1 field "Password": filled in, a password only the person can enter"#))
@@ -166,7 +168,19 @@ import WebKit
         #expect(!everything.contains("hunter2secret"))
         #expect(!everything.contains("4242"))
         #expect(reading.text.contains("You typed [hidden] just now. Card [hidden] 12/34 is saved."))
-        #expect(try control("Your secret", in: reading).secret == .password)
+        #expect(try control("Your secret", in: reading).value == nil)
+    }
+
+    /// What Mference typed is told, while it is all the field holds.
+    @Test func whatMferenceTypedItselfIsTold() async throws {
+        let page = try await BrowserTestPage.showing("<label>City <input value='Oslo 2'></label><p>Hotels in Oslo 2</p>"), reader = BrowserPageReader()
+        #expect(try await reader.read(page.webView).controls.first?.value == nil)
+        _ = try await BrowserScript.run("globalThis[Symbol.for('mference.browser')].own.set(document.querySelector('input'), 'Oslo 2'); return ''", in: page.webView)
+        let own = try await reader.read(page.webView)
+        #expect(own.controls.first?.value == "Oslo 2")
+        #expect(own.text == "City\nHotels in Oslo 2")
+        try await page.asPage("document.querySelector('input').value = 'Oslo 22'")
+        #expect(try await reader.read(page.webView).controls.first?.value == nil)
     }
 
     /// "Show password", pressed before anything was read, by a page that says
@@ -186,14 +200,43 @@ import WebKit
         """)
         try await page.asPage("""
         const type = (field, key, text) => { field[key] = text; field.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true })); };
+        type(document.getElementById('code'), 'value', '111222');
         type(document.getElementById('code'), 'value', '884213');
         type(document.getElementById('pass'), 'textContent', 'hunter2secret');
         const inside = document.getElementById('open').attachShadow({ mode: 'open' });
         inside.innerHTML = '<input type="password">';
         type(inside.querySelector('input'), 'value', 'correct-horse-9');
-        document.body.innerHTML = '<p>You typed 884213, hunter2secret and correct-horse-9</p>';
+        document.body.insertAdjacentHTML('beforeend', '<div>' + '<input maxlength="1">'.repeat(6) + '</div>');
+        [...document.querySelectorAll('[maxlength]')].forEach((box, i) => type(box, 'value', '735192'[i]));
+        document.body.innerHTML = '<p>You typed 111222, 884213, hunter2secret and correct-horse-9</p><p>735192 is not right</p>';
         """)
-        #expect(try await BrowserPageReader().read(page.webView).text == "You typed [hidden], [hidden] and [hidden]")
+        #expect(try await BrowserPageReader().read(page.webView).text == "You typed [hidden], [hidden], [hidden] and [hidden]\n[hidden] is not right")
+    }
+
+    /// Read, changed by the page or the person, and read again.
+    @Test func whatWasTypedStaysHiddenAtTheNextReading() async throws {
+        let boxes = "<div>" + "884213".map { "<input maxlength='1' value='\($0)'>" }.joined() + "</div>"
+        let number = "<fieldset><legend>Social Security number</legend><input maxlength='3' value='987'><input maxlength='2' value='65'><input maxlength='4' value='4321'></fieldset>"
+        let long = (100..<220).map { "k\($0)x" }.joined()
+        let cases: [(before: String, change: String, text: String)] = [
+            (boxes, "document.querySelectorAll('input').forEach(i => { i.value = ''; }); p.textContent = '884213 is not right';", "[hidden] is not right"),
+            (boxes, "document.querySelector('div').remove(); p.textContent = '884213 is not right';", "[hidden] is not right"),
+            // Two rows of boxes beside each other, and a password before five hundred other fields.
+            (boxes + "<input aria-label='City' value='Trondheim'>" + number, "document.querySelectorAll('div, input, fieldset').forEach(e => e.remove()); p.textContent = '884213, 987654321';",
+             "[hidden], [hidden]"),
+            ("<input type='password' value='hunter2secret'>" + (1000..<1500).map { "<input value='\($0)'>" }.joined(),
+             "p.textContent = 'hunter2secret'; scrollTo(0, 1e6);", "[hidden]"),
+            ("<input type='password' value='\(long)'>", "p.textContent = '\(long)';", "[hidden][hidden][hidden]"),
+            (number, "document.querySelector('fieldset').remove(); p.textContent = '987-65-4321, 987654321';", "[hidden], [hidden]"),
+            ("<input aria-label='Qwertz' value='884213'>", "document.querySelector('input').remove(); p.textContent = 'Checking 884213';", "Checking [hidden]"),
+            ("<input aria-label='Code' value='884213'>", "document.querySelector('input').value = '7'; p.textContent = '884213 is not right';", "[hidden] is not right"),
+        ]
+        for (before, change, text) in cases {
+            let page = try await BrowserTestPage.showing(before + "<p id='p'>Hello</p>"), reader = BrowserPageReader()
+            _ = try await reader.read(page.webView)
+            try await page.asPage(change)
+            #expect(try await reader.read(page.webView).text == text, "\(before)")
+        }
     }
 
     @Test func whatWasTypedStaysHiddenWhenItsFieldIsGone() async throws {
@@ -203,7 +246,6 @@ import WebKit
         try await page.replaceBody(#"<p>Your password is hunter2secret</p><label>Type it <input value="hunter2secret"></label>"#)
         let after = try await reader.read(page.webView)
         #expect(after.text == "Your password is [hidden]\nType it")
-        #expect(after.controls.first?.secret == .password)
         #expect(!after.forModel.contains("hunter2secret"))
     }
 
@@ -379,7 +421,7 @@ import WebKit
         """)
         let reading = try await BrowserPageReader().read(page.webView)
         #expect(reading.controls.map(\.name) == ["Password", "Amount", "Send"])
-        #expect(reading.controls.map(\.value) == [nil, "10", nil])
+        #expect(reading.controls.map(\.isFilled) == [true, true, nil])
         #expect(reading.controls.first?.secret == .password)
         #expect(reading.text.hasSuffix("Total $10"))
         // Nor can it find what the reader keeps between readings.
@@ -460,6 +502,24 @@ import WebKit
         reading.cancel()
         await #expect(throws: CancellationError.self) { try await reading.value }
         #expect(ContinuousClock.now - started < .seconds(1))
+    }
+
+    /// However many fields a page has and however much is in them, it is read
+    /// in time and little of it is remembered.
+    @Test func aPageFullOfFieldsIsReadInTime() async throws {
+        let page = try await BrowserTestPage.showing("<textarea aria-label='Notes'></textarea><p>Hello</p><main></main>"), reader = BrowserPageReader()
+        try await page.asPage("""
+        document.querySelector('textarea').value = 'x1'.repeat(500000);
+        document.querySelector('main').innerHTML = Array.from({ length: 30000 }, (_, i) => `<input value="a${i}b">`).join('');
+        """)
+        let started = ContinuousClock.now
+        #expect(try await reader.read(page.webView).controls.count == BrowserPageReader.maxControls)
+        #expect(ContinuousClock.now - started < .seconds(5))
+        let kept = try await BrowserScript.run("""
+        const state = globalThis[Symbol.for('mference.browser')], all = [...state.typed.values(), ...[...state.earlier.keys()].map(text => ({ text }))];
+        return [all.length <= 400, all.every(one => one.text.length <= 8000)].join();
+        """, in: page.webView)
+        #expect(kept == "true,true")
     }
 
     @Test func aHugePageIsCutAndSaysSo() async throws {

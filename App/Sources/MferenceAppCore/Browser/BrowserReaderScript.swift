@@ -13,7 +13,6 @@ enum BrowserReaderScript {
       slider: 'slider', spinbutton: 'field',
     };
     const BUTTONS = new Set(['button', 'submit', 'reset', 'image']);
-    const roleOf = element => squash(attribute(element, 'role')).toLowerCase().split(' ')[0];
     /** What a control is, or null. 'clickable' is a guess: something the page only styles or scripts as one. */
     const kindOf = (element, style, parentCursor) => {
       const tag = localName(element), role = of(ROLES, roleOf(element));
@@ -25,8 +24,9 @@ enum BrowserReaderScript {
       }
       if (tag === 'textarea') return 'field';
       if (tag === 'select') return 'menu';
-      // Whatever else it is called, its words are what was typed in it.
+      // Whatever else it is called, its words are what was typed or chosen in it.
       if (isEditable(element)) return 'field';
+      if (isDrawnMenu(element)) return 'menu';
       if (role) return role;
       if (tag === 'button') return 'button';
       if (tag === 'a' && has(element, 'href')) return 'link';
@@ -36,6 +36,8 @@ enum BrowserReaderScript {
       if (has(element, 'onclick') || focusable || (style.cursor === 'pointer' && parentCursor !== 'pointer')) return 'clickable';
       return null;
     };
+
+    labelsIn = new Map();
 
     // MARK: The walk
 
@@ -59,23 +61,24 @@ enum BrowserReaderScript {
     const started = performance.now();
     const endLine = () => { if (line && line.text.trim()) lines.push(line); line = null; };
     const addText = (text, top, at) => {
-      if (line && (line.region !== at.region || line.fields !== at.fields)) endLine();
-      line ??= { text: '', top, region: at.region, isPinned: at.isPinned, fields: at.fields };
+      if (line && line.region !== at.region) endLine();
+      line ??= { text: '', top, region: at.region, isPinned: at.isPinned };
       line.text += text;
     };
     const isClear = color => /^rgba\(.*, 0(?:\.0\d*)?\)$|\/ 0(?:\.0\d*)?%?\)$/.test(color);
-    const isThin = style => parseFloat(style.fontSize) < 4 || isClear(style.color) || isClear(style.webkitTextFillColor);
-    const isCutAway = style => /^inset\((?:[5-9]\d|100)(?:\.\d+)?%|^circle\(0/.test(style.clipPath) || /opacity\(0(?:\.0\d*)?%?\)/.test(style.filter)
+    /** Too small, without colour, or shown as dots or blurred by the page itself. */
+    const isThin = style => parseFloat(style.fontSize) < 4 || isClear(style.color) || isClear(style.webkitTextFillColor) || !['none', '', undefined].includes(style.webkitTextSecurity);
+    const isCutAway = style => /^inset\((?:.* )?(?:[5-9]\d|100)(?:\.\d+)?%|^circle\(0/.test(style.clipPath) || /opacity\(0(?:\.0\d*)?%?\)|blur\([^0]/.test(style.filter)
       || (style.position === 'absolute' && /^rect\((?:[01]px,? ?){4}\)$/.test(style.clip));
 
     const visitText = (node, at) => {
-      if (!at.style || at.isFaint || at.style.visibility !== 'visible' || isThin(at.style)) return;
+      if (!at.style || at.isFaint || at.isContent || at.style.visibility !== 'visible' || isThin(at.style)) return;
       const text = node.data;
       if (!/\S/.test(text)) { if (line && !line.text.endsWith(' ')) line.text += ' '; return; }
       const range = new Range();
       range.selectNodeContents(node);
       const place = range.getBoundingClientRect();
-      if (!place.width || !place.height || place.right + at.view.scrollX <= 0 || (!at.isInScroller && place.bottom + at.view.scrollY <= 0)) return;
+      if (place.width < 1 || place.height < 3 || place.right + at.view.scrollX <= 0 || (!at.isInScroller && place.bottom + at.view.scrollY <= 0)) return;
       const parts = /^(?:pre|break-spaces)/.test(at.style.whiteSpace) ? text.split('\n') : [text];
       // "$24" and a small raised "99" are not $2499.
       if (line && /\d$/.test(line.text) && /^\d/.test(text) && line.style !== at.style.fontSize + at.style.verticalAlign) line.text += /[$€£¥]\s?[\d,]+$/.test(line.text) ? '.' : ' ';
@@ -95,17 +98,17 @@ enum BrowserReaderScript {
       const style = at.view.getComputedStyle(node);
       if (style.display === 'none') {
         // A drawn checkbox whose real one is not even laid out: its label is all there is to see.
-        const label = tag === 'input' && /^(?:checkbox|radio)$/.test(inputType(node)) && !at.isInert ? inputLabels(node)?.[0] : null;
-        if (label) { const place = box(label); found.push({ element: node, kind: inputType(node), before: { text: '', near: '' }, fields: at.fields, style, place, top: at.top + place.top, view: at.view, isFaint: true, region: at.region, outer: null }); }
+        const label = tag === 'input' && /^(?:checkbox|radio)$/.test(inputType(node)) && !at.isInert ? labelsOf(node)[0] : null;
+        if (label) { const place = box(label); found.push({ element: node, kind: inputType(node), before: '', style, place, top: at.top + place.top, view: at.view, isFaint: true, region: at.region, outer: null }); }
         return;
       }
       const place = box(node);
-      const isClipped = style.display !== 'inline' && style.display !== 'contents' && style.overflowX !== 'visible' && (place.width <= 1 || place.height <= 1);
+      const isClipped = style.display !== 'inline' && style.display !== 'contents' && style.overflowX !== 'visible' && (place.width < 4 || place.height < 4);
       // A part that scrolls by itself: what is above its top is still on the page, and moves although the part does not.
       const isScroller = /^(?:auto|scroll)$/.test(style.overflowY) && scrollHeight(node) > clientHeight(node) + 1;
       const inner = {
         ...at, style, depth: at.depth + 1, region: regionOf(node, tag, at.region, at.isInArticle), isInArticle: at.isInArticle || tag === 'article',
-        isFaint: at.isFaint || parseFloat(style.opacity) < 0.1 || isClipped || isCutAway(style), isInert: at.isInert || has(node, 'inert'),
+        opacity: at.opacity * parseFloat(style.opacity), isFaint: at.isFaint || at.opacity * parseFloat(style.opacity) < 0.1 || isClipped || isCutAway(style), isInert: at.isInert || has(node, 'inert'),
         isPinned: !isScroller && (at.isPinned || style.position === 'fixed' || style.position === 'sticky'), isInScroller: at.isInScroller || isScroller,
       };
       if (tag === 'iframe') {
@@ -128,13 +131,14 @@ enum BrowserReaderScript {
 
       const kind = kindOf(node, style, at.style?.cursor);
       if (kind && !(kind === 'clickable' && (at.control || textContent(node).length > 300))) {
-        const recent = [...lines.slice(-3).filter(one => one.region === inner.region), ...line?.text.trim() ? [line] : []].slice(-3), last = recent.at(-1);
-        inner.control = { element: node, kind, before: { text: last?.text ?? '', near: recent.map(one => one.text.slice(-300)).join('\n'), isTyped: !!last?.fields.length }, fields: at.fields, style, place, top: at.top + place.top, view: at.view, isFaint: inner.isFaint || inner.isInert, isInert: inner.isInert, region: inner.region, isInScroller: at.isInScroller, outer: at.control };
+        const last = line?.text.trim() ? line : lines.at(-1)?.region === inner.region ? lines.at(-1) : null;
+        inner.control = { element: node, kind, before: last?.text ?? '', isInField: at.isInField, style, place, top: at.top + place.top, view: at.view, isFaint: inner.isFaint || inner.isInert, isInert: inner.isInert, region: inner.region, isInScroller: at.isInScroller, outer: at.control };
         found.push(inner.control);
       }
       if (tag === 'select' || tag === 'textarea') return;
-      // The words in a rich-text field are its contents: lines of their own, that can be left out.
-      if (kind === 'field') inner.fields = [...at.fields, node];
+      inner.isContent = at.isContent || isContent(node);
+      // A menu can be drawn around a real field; what is inside a rich-text field is part of what was typed.
+      inner.isInField = at.isInField || (inner.isContent && kind === 'field');
 
       const isCell = style.display === 'table-cell';
       if (isCell) { inner.isShortCell = textContent(node).length < 200; if (line?.text.trim()) line.text += ' | '; }
@@ -154,74 +158,57 @@ enum BrowserReaderScript {
     };
     /** Sites hide the real box and draw their own beside it: its label is what the person sees. */
     const hasShownLabel = control => localName(control.element) === 'input' && ['checkbox', 'radio', 'switch'].includes(control.kind)
-      && [...inputLabels(control.element) ?? []].some(label => { const place = box(label); return place.width > 1 && place.height > 1 && getComputedStyle(label).visibility === 'visible'; });
+      && labelsOf(control.element).some(label => { const place = box(label); return place.width > 1 && place.height > 1 && getComputedStyle(label).visibility === 'visible'; });
 
     const body = bodyOf(document);
-    if (body) visit(body, { view: window, top: 0, depth: 0, region: 'page', style: null, isFaint: false, isInert: false, isPinned: false, isInScroller: false, control: null, isShortCell: false, fields: [] });
+    if (body) visit(body, { view: window, top: 0, depth: 0, region: 'page', style: null, isFaint: false, isInert: false, isPinned: false, isInScroller: false, control: null, isShortCell: false, opacity: 1, isContent: false, isInField: false });
     endLine();
 
-    // MARK: Which fields are secret, before anything is said about the page
+    // MARK: What was typed, before anything is said about the page
 
     const isButton = element => localName(element) === 'input' && BUTTONS.has(inputType(element));
-    /** What the page itself calls it: its label, the words on it, its title or its hint. Not what is typed in it, which some pages repeat there. */
-    const ownName = control => {
-      const { element, kind } = control, typed = isFilledIn(control) ? contentOf(element) : '';
-      return [labelled(element), wordsOn(element, kind), squash(attribute(element, 'title')), squash(attribute(element, 'placeholder'))].find(one => one && one !== typed) ?? '';
-    };
-    /** That, or the closest words the page offers. Not cleaned yet. */
-    const nameOf = control => {
-      const { element, before } = control, type = localName(element) === 'input' ? inputType(element) : '', parent = up(element);
-      const isBox = type === 'checkbox' || type === 'radio';
-      return ownName(control) || (isBox && isElement(parent) && findIn(parent, 'input').length === 1 ? wordsIn(parent) : '')
-        || (before.isTyped ? '' : clean(before.text, Infinity).slice(-80)) || squash(attribute(element, 'name'));
-    };
-    /**
-     * Whether the page says itself what a typed field holds. If it does not, the reading says only whether the field is
-     * filled in: holding back a harmless value is a small fault, showing a secret is not.
-     */
-    const PURPOSE = /(?:^| )(?:name|given-name|additional-name|family-name|nickname|username|email|organization|organization-title|street-address|address-line[123]|address-level[1-4]|country|country-name|postal-code|bday|sex|tel|tel-[a-z-]+|url|language)$/;
-    const saysWhatItIs = control => ownName(control) !== '' || ['email', 'url', 'search'].includes(attribute(control.element, 'type'))
-      || PURPOSE.test(squash(attribute(control.element, 'autocomplete')).toLowerCase());
-    const doubtfulWords = control => isDoubtful([nameOf(control), attribute(control.element, 'name'), attribute(control.element, 'id')].map(plain).join('\n'));
-    const isTrusted = (control, text) => {
-      const name = ownName(control), before = control.before.near.split('\n').map(plain).join('\n');
-      if (!saysWhatItIs(control) || doubtfulWords(control)) return false;
-      // "123456" and "••••" say nothing, and nobody reads to the end of a very long label.
-      if (name && (!/\p{L}{2}|\p{Script=Han}/u.test(name) || name.length > 300)) return false;
-      const wanted = SECRET_WORDS.filter(([, pattern]) => pattern.test(asked(before))).map(([kind]) => kind);
-      if (isDoubtful(before)) wanted.push('code');
-      if (!wanted.length) return true;
-      // "Enter here" after "We sent you a code": a hint inside the field is no label, and a label may say no more.
-      if (!labelled(control.element)) return false;
-      // A form that asks for a card goes on to ask for other things, and what is typed of a card is known by its digits.
-      if (!takesText(control.element) || wanted.every(kind => kind === 'card')) return true;
-      return HARMLESS.test(plain(name)) || /phone|mobile|street|address|house|apartment|quantity|\bqty\b|amount|year|birth/.test(plain(name))
-        || !looksLikeSecret(text, 4);
-    };
-    /** The words the person sees on it; none for a field, whose words are its contents. */
+    /** The words the person sees on it; none for a field or a menu, whose words are its contents. */
     const wordsOn = (element, kind) => isButton(element)
       ? squash(inputValue(element)) || squash(attribute(element, 'alt')) || { submit: 'Submit', reset: 'Reset' }[inputType(element)] || ''
-      : ['input', 'select'].includes(localName(element)) || kind === 'field' || kind === 'slider' ? '' : wordsIn(element);
-    const isFilledIn = ({ element, kind }) => kind === 'field' || takesText(element);
-    for (const control of found) if (localName(control.element) === 'select' || isFilledIn(control)) judge(control.element, nameOf(control));
-    noteSecrets(roots);
-    const heldBack = new Set(found.filter(control => state.secrets.has(control.element) || (isFilledIn(control) && !isTrusted(control, contentOf(control.element)))).map(one => one.element));
-    const filledIn = found.filter(isFilledIn), known = new Map();
-    for (const { element } of filledIn) {
-      const kind = state.secrets.get(element), text = contentOf(element);
-      if (kind) { remember(element, kind, text); note(kind, text); }
-    }
-    for (const { element } of filledIn) known.set(element, state.secrets.get(element) ?? copied(contentOf(element)));
-    // A "Code" or a field with no name may not be a secret, but if it is, its copies are too.
-    for (const control of filledIn) {
-      const { element } = control, text = contentOf(element);
-      if (!known.get(element) && heldBack.has(element) && (doubtfulWords(control) || (takesText(element) && looksLikeSecret(text, 6)))) note('code', text);
-    }
-    const isTypedInHeldBack = one => one.fields.some(field => heldBack.has(field));
-    lines = lines.filter(one => !isTypedInHeldBack(one));
+      : ['input', 'select'].includes(localName(element)) || ['field', 'menu', 'slider'].includes(kind) ? '' : wordsIn(element);
+    const isField = ({ element, kind }) => kind === 'field' || takesText(element);
+    const isMenu = ({ element }) => localName(element) === 'select' || isDrawnMenu(element);
+    /** Its label, the words on it, its title or its hint, or else the closest words the page offers. Not cleaned yet. */
+    const nameOf = control => {
+      const { element, kind, before } = control, isBox = ['checkbox', 'radio'].includes(localName(element) === 'input' ? inputType(element) : ''), parent = up(element);
+      // Some pages repeat what is typed in the title or the label.
+      const held = isField(control) ? contentOf(element) : '';
+      const own = [labelled(element), wordsOn(element, kind), squash(attribute(element, 'title')), squash(attribute(element, 'placeholder'))]
+        .map(one => held.length > 2 ? squash(one.replaceAll(held, ' ')) : one).find(Boolean);
+      return own || (isBox && isElement(parent) && findIn(parent, 'input').length === 1 ? wordsIn(parent) : '')
+        || clean(before, Infinity).slice(-80) || squash(attribute(element, 'name'));
+    };
+    for (const control of found.filter(one => isField(one) || one.kind === 'menu').slice(0, MOST_FIELDS)) judge(control.element, nameOf(control));
+    /**
+     * A menu tells what is chosen unless it may be a card's expiry: a month or a year, in a group for a card or on a page that
+     * mentions one or has a menu of nothing but years to come.
+     */
+    const isYear = text => /^20\d\d$/.test(text) && +text >= new Date().getFullYear() - 1;
+    // The first ones say enough: a list of years to be born in starts now, but goes back.
+    const choicesOf = element => localName(element) === 'select' ? Array.from({ length: Math.min(selectOptions(element).length, 40) }, (_, i) => squash(selectOptions(element)[i].label)) : [];
+    const areYears = choices => { const years = choices.filter(one => /\d/.test(one)); return years.length > 4 && years.every(isYear); };
+    let mention;
+    const mentionsCard = () => mention ??= found.some(({ element }) => state.secrets.get(element) === 'card' || areYears(choicesOf(element)))
+      || lines.some(one => kindBy(plain(one.text)) === 'card');
+    const mayBeExpiry = (element, text) => {
+      const isNumber = /^\d{1,2}$/.test(text) || isYear(text);
+      if (isNumber && kindByHeading(element) === 'card') return true;
+      const choices = choicesOf(element), months = choices.filter(one => /\d/.test(one)).map(one => parseInt(one));
+      const isPart = choices.length === 0 ? isNumber
+        : areYears(choices) || (months.length ? months.join() === '1,2,3,4,5,6,7,8,9,10,11,12' : choices.length === 12 || choices.length === 13);
+      return (isPart || /^\d{1,2} ?\/ ?(?:20)?\d\d$/.test(text)) && mentionsCard();
+    };
+    const expiry = found.filter(isMenu).slice(0, MOST_FIELDS).map(one => [one.element, contentOf(one.element)])
+      .filter(([element, text]) => state.secrets.get(element) === 'card' || mayBeExpiry(element, text)).map(([, text]) => text);
+    noteTyped(roots);
+    for (const { element } of found) if (state.secrets.has(element)) note(state.secrets.get(element), contentOf(element));
+    for (const month of expiry) for (const year of expiry) if (/^\d{1,2}\b/.test(month) && isYear(year)) note('card', `${parseInt(month)}/${year}`);
     // For what is done on the page afterwards.
-    state.heldBack = new WeakSet(heldBack);
-    state.inDoubt = new WeakSet(found.filter(control => isFilledIn(control) && !isTrusted(control, '0000')).map(one => one.element));
     state.roots = roots;
     // A card number can be drawn in pieces, each a line of nothing but digits: in a card's own groups, or as all the digits there are.
     const digitsOf = one => { const text = squash(one.text); return /^\d{1,7}$/.test(text) ? text : ''; };
@@ -248,7 +235,7 @@ enum BrowserReaderScript {
 
     // MARK: What to report
 
-    const visible = found.filter(control => !control.isInert && !isTypedInHeldBack(control)).filter(control => (!control.isFaint && control.style.visibility === 'visible' && isShown(control)) || hasShownLabel(control));
+    const visible = found.filter(control => !control.isInert && !control.isInField).filter(control => (!control.isFaint && control.style.visibility === 'visible' && isShown(control)) || hasShownLabel(control));
     // A guess that holds a real control is only its container.
     const containers = new Set();
     for (const control of visible) for (let outer = control.outer; outer; outer = outer.outer) if (outer.kind === 'clickable') containers.add(outer);
@@ -272,22 +259,25 @@ enum BrowserReaderScript {
       // The label a page gives its scripts and the words the person sees can disagree.
       if (label && words && letters(label) !== letters(words)) report.shownAs = clean(words, 160);
 
-      const choices = tag === 'select' ? [...selectOptions(element)] : [];
-      if (tag === 'select' || kind === 'field' || (kind === 'menu' && tag === 'input')) {
-        const text = contentOf(element), secret = known.has(element) ? known.get(element) : state.secrets.get(element) ?? copied(text);
+      // What a field holds is never told, only whether it holds something. The exceptions are all here.
+      if (isField(control) || isMenu(control)) {
+        const text = contentOf(element), secret = judge(element, name);
+        const isTold = mayTell(element, text) || (isMenu(control) ? !mayBeExpiry(element, text) : ['date', 'time', 'datetime-local'].includes(type));
         report.isFilled = text !== '';
         if (secret) report.secret = secret;
-        else if (text && !heldBack.has(element)) report.value = clean(text, 200);
+        else if (text && isTold && withoutSecrets(text) === text) report.value = cut(text, 200);
         if (hint && hint !== name && !text) report.hint = clean(hint, 80);
         if (type && !['text', 'password'].includes(type)) report.type = type;
       }
+      const choices = tag === 'select' ? [...selectOptions(element)] : [];
       if (tag === 'select') {
         const open = choices.filter(one => !one.disabled && squash(one.label));
         report.choices = open.slice(0, 30).map(one => clean(one.label, 60)).filter(one => (room -= one.length) > 0);
         report.choiceCount = open.length;
       }
-      if (['checkbox', 'radio', 'switch'].includes(kind)) report.isOn = tag === 'input' ? inputChecked(element) : flag(element, 'aria-checked') ?? false;
-      else report.isOn = flag(element, 'aria-pressed') ?? flag(element, 'aria-selected');
+      const isOn = ['checkbox', 'radio', 'switch'].includes(kind) ? (tag === 'input' ? inputChecked(element) : flag(element, 'aria-checked') ?? false) : flag(element, 'aria-pressed') ?? flag(element, 'aria-selected');
+      // Which card, or which month of its expiry, is chosen among boxes or drawn choices.
+      if (kindBy(plain(name)) !== 'card' && !(kind === 'option' && mayBeExpiry(element, name))) report.isOn = isOn;
       if (kind === 'file') report.isFilled = inputFiles(element)?.length > 0;
       report.isOpen = tag === 'summary' ? has(up(element), 'open') : flag(element, 'aria-expanded');
       if (matches(element, ':disabled') || flag(element, 'aria-disabled')) report.isDisabled = true;

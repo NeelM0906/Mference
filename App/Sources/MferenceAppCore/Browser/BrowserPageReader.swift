@@ -8,11 +8,19 @@ import WebKit
 /// given out twice, so "press 12" can only ever mean one control, also after
 /// the page changed or another opened.
 ///
-/// What is typed in a password, code, card or ID field never leaves the page,
-/// also not where the page shows a copy of it or draws it sign by sign. A copy
-/// that is spelled backwards or encoded is not recognised, nor a password
-/// spread over several lines. A typed field that does not say what it is, or
-/// says only "Code" or "Key", tells whether it is filled in and no more.
+/// **What a field holds is never told, only whether it holds something.** No
+/// list of labels knows every secret field, so none decides this. A reading
+/// tells only: what Mference typed there itself while the field holds exactly
+/// that, an address in a field the page marks for email, days and times, and
+/// the choice in a menu or box that has nothing to do with a card.
+///
+/// Page text hides copies of what was typed: of anything in a password, code,
+/// card or ID field it knows, and elsewhere of one word with a digit in it or a
+/// number of four digits or more. It cannot catch a copy that is spelled
+/// backwards or encoded, words without a digit from a field it does not know
+/// for a secret one ("Rex", the answer to a question), or a text spread over
+/// several lines, unless it is a short code or a card number. It looks at the
+/// first 5,000 fields of a page and 8,000 characters of each.
 ///
 /// It reads the page and same-origin frames, open shadow trees included. What
 /// it cannot read: frames from other sites (named in the reading), closed
@@ -28,10 +36,10 @@ final class BrowserPageReader {
 
     private var nextNumber = 1
 
-    /// Watches the secret fields from the moment a document starts, so what is
-    /// typed in one stays secret also when the page shows it, or takes the
-    /// field away, before the first reading. What was typed stays inside the
-    /// page and goes with it. Call it once for a web view's configuration.
+    /// Listens to what is typed from the moment a document starts, so its
+    /// copies are hidden also when the page shows them, or takes the field
+    /// away, before the first reading. What was typed stays inside the page and
+    /// goes with it. Call it once for a web view's configuration.
     static func install(in content: WKUserContentController) {
         content.addUserScript(WKUserScript(source: BrowserCommonScript.watcher, injectionTime: .atDocumentStart, forMainFrameOnly: false,
                                            in: BrowserScript.world))

@@ -8,7 +8,7 @@ struct BrowserControl: Sendable, Hashable, Decodable {
         case clickable
     }
 
-    /// What a field asks for that Mference never reads or types.
+    /// What a field asks for that only the person enters.
     enum Secret: String, Sendable, Hashable, Decodable {
         case password
         /// A one-time or sign-in code.
@@ -32,7 +32,8 @@ struct BrowserControl: Sendable, Hashable, Decodable {
     var secret: Secret?
     /// Fields, menus and files only.
     var isFilled: Bool?
-    /// What is filled in or chosen now. Never present when `secret` is set.
+    /// What it holds, for the few fields and menus that may tell
+    /// (`BrowserPageReader`). Never present when `secret` is set.
     var value: String?
     /// The first choices of a menu, and how many there are in all.
     var choices: [String]?

@@ -4,23 +4,33 @@
 /// runs in Mference's script world (`BrowserScript.world`).
 enum BrowserCommonScript {
     /// What is kept per document: the numbered controls, the kind of each secret
-    /// field, what was typed in them, the fields whose contents the last reading
-    /// held back, and those it would not trust with a code in them. A symbol,
-    /// because a page can name an element after any string.
+    /// field, what Mference typed itself, and what anybody else typed (now in a
+    /// field, earlier, and in a row of short boxes). A symbol, because a page
+    /// can name an element after any string.
     private static let state = #"""
     const KEY = Symbol.for('mference.browser');
-    const state = globalThis[KEY] ??= { controls: new Map(), secrets: new WeakMap(), typed: new Map(), heldBack: new WeakSet(), inDoubt: new WeakSet(), roots: [document] };
+    const state = globalThis[KEY] ??= { controls: new Map(), secrets: new WeakMap(), own: new WeakMap(), typed: new Map(), earlier: new Map(), boxes: [], roots: [document] };
     """#
 
-    /// Runs when a document starts, before anything can be typed: a field that
-    /// was a password field once stays one, and what was typed in a secret
-    /// field is known, also when the page takes the field away and shows the
-    /// words before Mference reads it for the first time.
+    /// Runs when a document starts, before anything can be typed: what is typed
+    /// is known also when the page takes the field away and shows the words
+    /// before Mference reads it for the first time, and a field that was a
+    /// password field once stays one.
     static let watcher = "(() => {\n" + source + "\n" + #"""
       new MutationObserver(changes => {
         for (const { target, oldValue } of changes) if (/^password$/i.test(oldValue ?? '')) state.secrets.set(target, 'password');
       }).observe(document, { subtree: true, attributes: true, attributeFilter: ['type'], attributeOldValue: true });
-      const typed = event => { try { const field = event.composedPath()[0]; if (isElement(field) && takesText(field)) remember(field, judge(field, labelled(field))); } catch {} };
+      const typed = event => {
+        try {
+          const field = event.composedPath()[0];
+          if (!isElement(field) || !takesText(field)) return;
+          hear(field);
+          if (contentOf(field).length > 4) return;
+          let around = field;
+          for (let i = 0; i < 3 && isElement(up(around)); i++) around = up(around);
+          hearBoxes([...findIn(around, FIELDS)].slice(0, 60));
+        } catch {}
+      };
       for (const kind of ['input', 'change']) addEventListener(kind, typed, true);
     })();
     """#
@@ -48,6 +58,7 @@ enum BrowserCommonScript {
     const inputFiles = get(HTMLInputElement, 'files');
     const areaValue = get(HTMLTextAreaElement, 'value'), areaLabels = get(HTMLTextAreaElement, 'labels');
     const selectOptions = get(HTMLSelectElement, 'options'), selectLabels = get(HTMLSelectElement, 'labels');
+    const selectedIndex = get(HTMLSelectElement, 'selectedIndex'), controlOf = get(HTMLLabelElement, 'control');
     const linkAddress = get(HTMLAnchorElement, 'href'), assigned = call(HTMLSlotElement, 'assignedNodes');
 
     /** One line, without characters nobody sees: "4242\u200B4242" must not pass for something else than 42424242. */
@@ -67,28 +78,26 @@ enum BrowserCommonScript {
 
     // MARK: Secret fields
 
-    /** What a field's words ask for. Each pattern sees one label or attribute per line, in lower case. */
+    /**
+     * What a field's words ask for: what only the person enters. Each pattern sees one label or attribute per line, in lower case.
+     * No list is complete, so what may be told of a field never depends on it (`mayTell`).
+     */
     const SECRET_WORDS = [
-      ['card', /\bcc ?(?:num|number|no|exp|csc|cvc|cvv|name|month|year)|card ?(?:num|number|no\b|holder|code)|name on card|\bcvv ?2?\b|\bcvc ?2?\b|\bcs[cv]\b|\bcvn\b|card verification|\bdigits\b.*\bback\b|(?:credit|debit) ?card|\bexpir|\bexp (?:date|month|year)|^exp$|ablauf|vencimiento|validade|vervaldatum|utl[øo]psdato|pr[üu]f(?:ziffer|nummer)|kontrollziffer|cryptogramme|kortnummer|kaartnummer|numero (?:della )?carta|n[úu]mero do cart[ãa]o|номер карты|カード番号|卡号|카드 ?번호|security code|(?<!\/ ?)\bmm ?\/? ?(?:yy|aa|jj)|valid (?:thru|through|until|till)|g[üu]ltig bis|v[áa]lid[ao] hasta|date d.expiration|caducidad|scadenza|kartennummer|num[ée]ro de (?:la )?(?:carte|tarjeta)/m],
-      ['code', /one[ -]?time|\bt?otp\b|\b2 ?fa\b|\bmfa\b|two[ -]?factor|(?:verification|verify|authentication|authenticator|sms|login|recovery|backup|access) code|^(?:enter )?verification$|(?:\d|four|five|six|eight) digit (?:(?!zip|post|area)\w+ )?code|(?:number|digits|code) (?:that )?(?:we|was|were|has been)\b.*\b(?:sent|texted|emailed)|(?:sent|texted|emailed) (?:you )?(?:a|the) (?:number|digits)|\bcode\b.*(?:sent|texted|emailed|authenticator)|(?:sent|texted|emailed).*\bcode\b|\btan\b|c[óo]digo de (?:verifica|seguri|seguran|acc?es)|code (?:de )?(?:v[ée]rification|s[ée]curit[ée]|secret|confidentiel)|codice di (?:verifica|sicurezza)|(?:best[äa]tigungs|sicherheits|verifizierungs|einmal|zugangs|verificatie)[ -]?code|kod weryfikacyjny|код подтверждения|验证码|驗證碼|認証コード|確認コード|인증번호/m],
+      ['card', /\bcc ?(?:num|number|no|exp|csc|cvc|cvv|name|month|year)|card ?(?:num|number|no\b|holder|code)|card ending|name on card|\bcvv ?2?\b|\bcvc ?2?\b|\bcs[cv]\b|\bcv[nd]\b|\bcid\b|card (?:verification|security)|verification value|\bdigits?\b.*\b(?:back|front)\b|(?:credit|debit) ?card|^(?!.*(?:passport|document|licen|visa\b|coupon|voucher|offer|membership)).*\bexpir|\bexp (?:date|month|year)|^exp$|ablauf|vencimiento|validade|vervaldatum|utl[øo]psdato|pr[üu]f(?:ziffer|nummer)|kontrollziffer|cryptogramme|kortnummer|kaartnummer|numero (?:della )?carta|n[úu]mero do cart[ãa]o|номер карты|カード番号|卡号|카드 ?번호|security code|(?<!\/ ?)\bmm ?\/? ?(?:yy|aa|jj)|(?:valid|good) (?:thru|through|until|till)|g[üu]ltig bis|v[áa]lid[ao] hasta|date d.expiration|caducidad|scadenza|kartennummer|num[ée]ro de (?:la )?(?:carte|tarjeta)/m],
+      ['code', /one[ -]?time (?:pass\w*|code|pin|number|token)|\bt?otp\b|\b2 ?(?:fa|step|sv)\b|\bmfa\b|two[ -]?(?:factor|step)|(?:verification|verify|authentication|authenticator|sms|login|recovery|backup|access) (?:code|number)|^(?:enter )?(?:verification|authenticator)$|^(?:enter |the |your )*(?:e ?mail |phone |mobile )?code$|authenticator\b.*\bcode\b|\bkode? sms\b|\bsms kode?\b|код из смс|\d digit (?:number|pin)|(?:\d|four|five|six|eight) digit (?:(?!zip|post|area)\w+ )?code|(?:number|digits|code) (?:that )?(?:we|was|were|has been)\b.*\b(?:sent|texted|emailed)|(?:sent|texted|emailed) (?:you )?(?:a|the) (?:number|digits)|\bcode\b.*(?:sent|texted|emailed|authenticator)|(?:sent|texted|emailed).*\bcode\b|\btan\b|c[óo]digo de (?:verifica|seguri|seguran|acc?es)|code (?:de )?(?:v[ée]rification|s[ée]curit[ée]|secret|confidentiel)|codice di (?:verifica|sicurezza)|(?:best[äa]tigungs|sicherheits|verifizierungs|einmal|zugangs|verificatie)[ -]?code|(?:engangs|sikkerhets|s[äa]kerhets|verifierings|bekreftelses|bekr[æe]ftelses|vahvistus|freischalt)[ -]?(?:kod|koo|cod|pass)|doğrulama kodu|κωδικός|رمز التحقق|קוד אימות|kod weryfikacyjny|код подтверждения|验证码|驗證碼|認証コード|確認コード|인증번호/m],
       ['password', /passw|passcode|passphrase|\bpwd\b|\bpin\b|^pass$|kennwort|contrase|mot de passe|\bsenha\b|wachtwoord|salasana|hasło|lösenord|adgangskode|пароль|密码|密碼|パスワード|暗証|비밀번호|geheimzahl|clave (?:de acceso|secreta)|\bsecret (?:word|answer)|security (?:question|answer)|memorable|maiden name|(?:recovery|seed) phrase|mnemonic|private key|api key|\bnip\b/m],
-      ['identity', /social security|\bssn\b|^(?!.*\b(?:country|national\w*|issu\w*|names?|shown|type|expir\w*|date|office|authority)\b).*\bpassport\b|\bpassport (?:no|num|number|id)\b|\bdocument (?:no|num|number|id)\b|national (?:id|insurance|identity)|(?:government|state|voter|photo|military)(?: issued)? id\b|alien (?:registration|number)|\buscis\b|f[øo]dselsnummer|\bcpr\b|c[ée]dula|identity (?:card|number)|\bid (?:card|number)\b|licen[cs]e (?:no|num|number|id)\b|^(?:your )?(?:driver'?s?|driving) licen[cs]e$|tax(?:payer)? (?:id\w*|no|number)|\b(?:itin|dni|nif|cpf|curp|bsn|pesel|nric|tfn)\b|government id|aadhaar|personnummer|ausweis|reisepass|passeport|pasaporte|passaporto|steuer ?(?:id|nummer)|sozialversicherung|s[ée]curit[ée] sociale|seguridad social|codice fiscale|social insurance|^sin$|\bnino\b|nhs (?:no|num|number)|medicare (?:no|num|number)|resident(?:ial|ce)? (?:id|permit|card)|身份证|身分證|マイナンバー|주민등록/m],
+      ['identity', /social security|\bssn\b|^(?!.*\b(?:country|national\w*|issu\w*|names?|shown|type|expir\w*|date|office|authority)\b).*\bpassport\b|\bpassport (?:no|num|number|id)\b|national (?:id|insurance|identity)|\bni (?:no|num|number)\b|identification (?:no|num|number)|(?:government|state|voter|photo|military|personal)(?: issued)? id\b|^(?:tin|ein|utr|rut|nie)$|known travell?er|\bdl (?:no|number)\b|(?:document|n[úu]mero de document|pi[èe]ce d.identit|documento de ident)\w* ?(?:no|num|number|id\w*)?$|alien (?:registration|number)|\buscis\b|f[øo]dselsnummer|\bcpr\b|c[ée]dula|identity (?:card|number)|\bid (?:card|number)\b|licen[cs]e (?:no|num|number|id)\b|^(?:your )?(?:driver'?s?|driving) licen[cs]e(?: \w\w)?$|tax(?:payer)? (?:id\w*|no|number)|\b(?:itin|dni|nif|cpf|curp|bsn|pesel|nric|tfn)\b|government id|aadhaar|personnummer|ausweis|reisepass|passeport|pasaporte|passaporto|steuer ?(?:id|nummer)|sozialversicherung|s[ée]curit[ée] sociale|seguridad social|codice fiscale|social insurance|^sin$|\bnino\b|nhs (?:no|num|number)|medicare (?:no|num|number)|residen(?:t|ce|tial) (?:id|permit|card)|身份证|身分證|マイナンバー|주민등록/m],
     ];
     /** "Email (we'll send you a code)" asks for an email address. */
-    const asked = words => words.replace(/^((?:(?:enter )?your )?(?:e ?mail|mobile|phone|cell(?: ?phone)?|telephone)(?: address| number| no)*),? (?:we|you|to|so|for|used|where)\b.*$/gm, '$1');
+    const asked = words => words.replace(/^((?:(?!code|pin|pass)[\w']+ ){0,3}(?:e ?mail|mobile|phone|cell(?: ?phone)?|telephone)(?: address| number| no| or| e ?mail| mobile| phone)*),? (?:we|you|to|so|for|used|where)\b.*$/gm, '$1');
     const kindBy = words => SECRET_WORDS.find(([, pattern]) => pattern.test(asked(words)))?.[0] ?? null;
-    /** Words that often name a secret, and the ones that make them harmless again. In doubt the contents are held back. */
-    const HARMLESS = /zip|post(?:al|code)?\b|plz|promo|discount|coupon|gift|voucher|rabatt|country|area|dial|product|item|booking|reservation|reference|referral|tracking|colou?r|language|key ?words?/;
-    const isDoubtful = words => /\b(?:codes?|keys?|tokens?|secrets?|pins?|kode?|c[óo]digo|codice|clave|iban|bic|routing|account (?:no|num|number))\b|コード|码|碼|код|코드/.test(asked(words)) && !HARMLESS.test(words);
-    /** One word with a digit in it, like most codes and passwords. */
-    const looksLikeSecret = (text, length) => text.length >= length && /\d/.test(text) && (/^[\d -]+$/.test(text) || (!/\s/.test(text) && !/@.+\./.test(text)));
     /** "cardNumber", "card_number" and "Card number:" are the same words. Cut, as a page can write any length. */
     const plain = words => squash(words).slice(0, 600).replace(/’/g, "'").replace(/#/g, ' number ').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Za-z]{3})(\d)/g, '$1 $2').replace(/[_\-.:*()\[\]]+/g, ' ')
       .replace(/ +/g, ' ').trim().toLowerCase();
 
     /**
      * 'password', 'code', 'card', 'identity' or null. Judged once per field, by the name it is reported with, and kept:
-     * the reading and everything done later on the page go by the same answer, also after "Show password".
+     * everything done later on the page goes by the same answer, also after "Show password".
      */
     const judge = (field, name) => {
       // Each frame has watched its own fields.
@@ -97,6 +106,11 @@ enum BrowserCommonScript {
       const kind = kindOfSecret(field, name);
       if (kind) state.secrets.set(field, kind);
       return kind;
+    };
+    /** What the group of fields it stands in is for ("Expiration date" over a month and a year). */
+    const kindByHeading = field => {
+      const group = closest(field, 'fieldset, [role="group"]'), legend = group && findIn(group, 'legend')[0];
+      return group ? kindBy(plain(attribute(group, 'aria-label') ?? (legend ? wordsIn(legend) : ''))) : null;
     };
     const kindOfSecret = (field, name) => {
       const tag = localName(field), type = tag === 'input' ? inputType(field) : '';
@@ -111,10 +125,9 @@ enum BrowserCommonScript {
       // What a page shows as dots is not for others to read.
       if (!['none', '', undefined].includes(getComputedStyle(field).webkitTextSecurity)) return 'password';
       // One number over several boxes: the heading says what it is ("Social Security number"), the box only "First three digits".
-      const length = Number(attribute(field, 'maxlength') ?? 0), isBox = length === 1 || attribute(field, 'size') === '1' || /\b(?:digit|character) \d/.test(words), isCount = /quantity|\bqty\b|\bitems?\b|guests?|adults?|child/.test(words);
+      const length = Number(attribute(field, 'maxlength') ?? 0), isBox = length === 1 || attribute(field, 'size') === '1' || /\b(?:digit|character) \d/.test(words), isCount = /quantity|\bqty\b|\bitems?\b|guests?|adults?|child/.test(plain(name));
       if (!isBox && (length < 1 || length > 4) && !/\bdigits?\b/.test(words)) return null;
-      const group = closest(field, 'fieldset, [role="group"]'), legend = group && findIn(group, 'legend')[0];
-      const heading = group ? kindBy(plain(attribute(group, 'aria-label') ?? (legend ? wordsIn(legend) : ''))) : null;
+      const heading = kindByHeading(field);
       if (heading) return heading;
       for (let near = up(field), i = 0; isBox && !isCount && isElement(near) && i < 3; near = up(near), i++) {
         if (findIn(near, 'input[maxlength="1"], input[size="1"], input[aria-label*="igit"], input[aria-label*="haracter"]').length >= 4) return 'code';
@@ -122,67 +135,126 @@ enum BrowserCommonScript {
       return null;
     };
 
-    // MARK: What was typed in them, wherever the page shows it
+    // MARK: What was typed, wherever the page shows it
 
     const TYPED = new Set(['text', 'password', 'tel', 'number', 'email', 'search', 'url']);
+    const FIELDS = 'input, textarea, [contenteditable], [role="textbox"], [role="searchbox"], [role="spinbutton"]';
+    const roleOf = element => squash(attribute(element, 'role')).toLowerCase().split(' ')[0];
     const isEditable = element => has(element, 'contenteditable') && attribute(element, 'contenteditable').toLowerCase() !== 'false';
-    const takesText = field => { const tag = localName(field); return tag === 'input' ? TYPED.has(inputType(field)) : tag === 'textarea' || isEditable(field); };
-    const selected = menu => [...selectOptions(menu)].find(one => one.selected);
+    const takesText = field => {
+      const tag = localName(field);
+      return tag === 'input' ? TYPED.has(inputType(field)) : tag === 'textarea' || isEditable(field) || /^(?:textbox|searchbox|spinbutton)$/.test(roleOf(field));
+    };
+    /** A menu the page draws itself: the words on it are the choice made. */
+    const isDrawnMenu = element => !['input', 'select', 'textarea'].includes(localName(element)) && !isEditable(element)
+      && !findIn(element, 'input, textarea').length && (roleOf(element) === 'combobox' || (localName(element) === 'button' && attribute(element, 'aria-haspopup') === 'listbox'));
+    /** The words in these are what somebody typed or chose, not what the page says. */
+    const isContent = element => isDrawnMenu(element) || (localName(element) !== 'input' && takesText(element));
+    const selected = menu => selectOptions(menu)[selectedIndex(menu)];
     /** What a field holds now, as the person sees it. */
     const contentOf = field => {
       const tag = localName(field);
       return squash(tag === 'input' ? inputValue(field) : tag === 'textarea' ? areaValue(field) : tag === 'select' ? selected(field)?.label : wordsIn(field, null, 400, true));
     };
+    /**
+     * The only typed words that may be told: the ones Mference typed there itself, while they are all the field holds, and an
+     * address in a field the page marks for an email address.
+     */
+    const mayTell = (field, text) => state.own.get(field) === text
+      || (localName(field) === 'input' && (inputType(field) === 'email' || /(?:^| )email$/i.test(squash(attribute(field, 'autocomplete')))) && /^[^\s@]+@[^\s@]+\.[^\s@.]+$/.test(text));
 
-    /** Digits of the card and ID numbers typed on the page, every other secret by the pattern that finds it, and the short ones without signs between. */
+    /** A page can hold any number of fields with any amount of text in them: this many are looked at, and this much of each is remembered. */
+    const MOST_FIELDS = 5000, MOST_TEXT = 8000;
+    const keep = ({ text, kind }) => {
+      state.earlier.set(text, kind ?? state.earlier.get(text) ?? null);
+      // Full: what no word list knows for a secret goes first.
+      if (state.earlier.size > 200) state.earlier.delete(([...state.earlier].find(([, one]) => !one) ?? [state.earlier.keys().next().value])[0]);
+    };
+    /** Remembers what stands in a typed field: the longest text while it is typed or erased, and every text it is replaced with. */
+    const hear = field => {
+      const whole = contentOf(field), text = whole.slice(0, MOST_TEXT), kind = judge(field, labelled(field)), last = state.typed.get(field);
+      if (mayTell(field, whole) && !kind) return;
+      const goesOn = !last || last.text.startsWith(text) || text.startsWith(last.text);
+      if (!goesOn) keep(last);
+      state.typed.delete(field);
+      const longest = goesOn && last && last.text.length > text.length ? last.text : text;
+      if (longest) state.typed.set(field, { text: longest, kind: kind ?? (goesOn ? last?.kind : null) ?? null });
+      if (state.typed.size > 200) { const [oldest, what] = state.typed.entries().next().value; keep(what); state.typed.delete(oldest); }
+    };
+    /** One number typed over several boxes: every row of short texts, as far as it was filled in. */
+    const hearBoxes = fields => {
+      let row = [], kind = null;
+      const end = () => {
+        const all = row.join('\n');
+        if (row.length > 1 && row.length <= 16 && !state.boxes.some(one => one.all.startsWith(all))) {
+          state.boxes = [...state.boxes.filter(one => !all.startsWith(one.all)), { all, row, kind }].slice(-40);
+        }
+        row = []; kind = null;
+      };
+      for (const field of fields) {
+        const text = takesText(field) ? contentOf(field) : '';
+        if (!text || text.length > 4) { end(); continue; }
+        row.push(text);
+        kind ??= state.secrets.get(field) ?? null;
+      }
+      end();
+    };
+
+    /** Digits of the card and ID numbers typed on the page, everything else typed by the pattern that finds it, and codes without signs between. */
     const cards = new Set(), copies = new Map(), codes = new Set();
-    const note = (kind, value) => {
-      const digits = value.replace(/\D/g, '');
-      if (kind === 'card' && digits.length > 12) return cards.add(digits);
+    /**
+     * Finds copies of a typed text from here on. Of a secret field that is any text; of others, one word with a digit in it or a
+     * number, like most codes and passwords. Other words are all over a page ("kettle", after a search for it).
+     */
+    const note = (kind, text) => {
+      if (text.length > 400) { for (let at = 0; at < Math.min(text.length, MOST_TEXT); at += 200) note(kind, text.slice(at, at + 200)); return; }
+      const digits = text.replace(/\D/g, ''), signs = [...bare(text)].filter(one => /[\p{L}\p{N}]/u.test(one)), isShort = signs.length < 6;
+      if (!kind && (signs.length < 4 || !digits || (/\s/.test(text) && /\p{L}/u.test(text)))) return;
+      if (isCardNumber(digits) || (kind === 'card' && digits.length > 12)) return cards.add(digits);
       if (kind === 'identity' && digits.length > 7) cards.add(digits);
       // The name on a card is a name like any other.
-      if (value.length < 3 || (kind === 'card' && digits.length < 3)) return;
-      // As words of their own: a CVC of 737 is not in "7370", but is in "CVC737".
-      const edge = /\p{L}/u.test(value) ? '[\\p{L}\\p{N}]' : '\\d', alone = source => `(?<!${edge})${source}(?!${edge})`;
-      const find = (source, length) => copies.set(source, { kind, length, pattern: new RegExp(source, 'giu') });
-      for (const one of new Set([value, bare(value)])) {
-        const exact = one.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&');
-        if (one === value || one.length >= 6) find(one.length < 6 ? alone(exact) : exact, one.length);
-      }
-      // A code or number is the same one as "884 213", "987-65-4321" or a digit in each of six boxes.
-      const signs = [...bare(value).replace(/[\s.\-–\/]/g, '')];
-      if (signs.length < 4 || signs.length > 40 || !signs.every(one => /[\p{L}\p{N}]/u.test(one)) || !signs.some(one => /\d/.test(one))) return;
-      if (signs.length <= 12) codes.add(signs.join('').toLowerCase());
-      find(alone(signs.join(signs.length < 6 ? ' ' : '(?: ?[.\\-–\\/|] ?| )?')), signs.length);
+      if (text.length < 3 || (kind === 'card' && digits.length < 3)) return;
+      const word = signs.join('').toLowerCase();
+      const find = (source, isWord, isExact = true) => {
+        // As words of their own: a CVC of 737 is not in "7370", but is in "CVC737".
+        const edge = /\p{L}/u.test(text) ? '[\\p{L}\\p{N}]' : '\\d', whole = isWord ? `(?<!${edge})${source}(?!${edge})` : source;
+        copies.set(whole, { signs: isExact ? word : '', length: signs.length, pattern: new RegExp(whole, 'giu') });
+      };
+      // Also in pieces that stand beside each other.
+      const escaped = [...text].map(one => one.replace(/[.*+?^${}()|[\]\\\/]/, '\\$&'));
+      find(escaped.join(isShort ? '' : ' ?'), isShort);
+      if (signs.length < 3) return;
+      // "884 213", "987654321" for "987-65-4321", or a dash between two groups.
+      if (signs.length > 3 && signs.length <= 40) find(signs.join('[^\\p{L}\\p{N}]{0,3}'), true);
+      if (digits && signs.length <= 12) codes.add(word);
+      // A card's "12/34" is also "12 / 2034", and a month field holds "2034-12".
+      const [, month, year] = (kind === 'card' && /^0?(\d{1,2})\D{0,3}(?:20)?(\d\d)$/.exec(text.replace(/^(\d{4})-(\d\d)$/, '$2/$1'))) || [];
+      if (year) find(`0?${month}[^\\p{L}\\p{N}]{0,3}(?:20)?${year}`, true, false);
     };
-    /** Keeps what was last typed in a secret field, for when the page has taken the field away and shows it. */
-    const remember = (field, kind, value = kind ? contentOf(field) : '') => {
-      if (!value) return;
-      state.typed.delete(field);
-      state.typed.set(field, { kind, value });
-      if (state.typed.size > 60) state.typed.delete(state.typed.keys().next().value);
-    };
-    /** Notes what is typed in every secret field under `roots`, shown or not: pages keep hidden twins of a password field. */
-    const noteSecrets = roots => {
+    /** Hears every typed field under `roots`, shown or not (pages keep hidden twins of a password field), and notes all that was ever typed. */
+    const noteTyped = roots => {
       for (const root of roots) {
-        // One number over several boxes is one secret.
-        let boxes = null;
-        const endBoxes = () => { if (boxes?.count > 1) remember(boxes.field, boxes.kind, boxes.text); boxes = null; };
-        for (const field of (nodeType(root) === 9 ? findInDocument : findInShadow)(root, 'input, textarea, [contenteditable]')) {
-          if (!takesText(field)) continue;
-          const kind = judge(field, labelled(field)), text = kind ? contentOf(field) : '';
-          if (kind) { remember(field, kind, text); note(kind, text); }
-          if (!kind || !text || text.length > 4 || (boxes && boxes.kind !== kind)) endBoxes();
-          if (kind && text && text.length <= 4) { boxes ??= { field, kind, text: '', count: 0 }; boxes.text += text; boxes.count++; }
+        const fields = [...(nodeType(root) === 9 ? findInDocument : findInShadow)(root, FIELDS)].slice(0, MOST_FIELDS).filter(takesText);
+        for (const field of fields) {
+          hear(field);
+          // At once, as there may be more fields than are remembered.
+          if (state.secrets.has(field)) note(state.secrets.get(field), contentOf(field));
         }
-        endBoxes();
-        if (nodeType(root) !== 9) continue;
-        for (const { kind, value } of viewOf(root)?.[KEY]?.typed.values() ?? []) note(kind, value);
+        hearBoxes(fields);
       }
-      for (const { kind, value } of state.typed.values()) note(kind, value);
+      // Each frame has watched its own fields.
+      for (const heard of new Set([state, ...roots.filter(root => nodeType(root) === 9).map(root => viewOf(root)?.[KEY])])) {
+        if (!heard) continue;
+        for (const { kind, text } of heard.typed.values()) note(kind, text);
+        for (const [text, kind] of heard.earlier) note(kind, text);
+        for (const { kind, row } of heard.boxes) {
+          for (let from = 0; from < row.length - 1; from++) for (let to = from + 2; to <= row.length && to <= from + 10; to++) note(kind, row.slice(from, to).join(''));
+        }
+      }
     };
     const isCardNumber = digits => {
-      if (!/^(?:[3-6]|2[2-7]|8[12])\d{12,18}$/.test(digits)) return false;
+      // Fifteen digits are an Amex card, or the number of a phone.
+      if (!/^(?:[3-6]|2[2-7]|8[12])\d{12,18}$/.test(digits) || (digits.length === 15 && !/^3[47]/.test(digits))) return false;
       let sum = 0;
       for (let i = 0; i < digits.length; i++) {
         let digit = +digits[digits.length - 1 - i];
@@ -194,23 +266,17 @@ enum BrowserCommonScript {
     /** `text` without card numbers, also when other digits follow one ("4242 4242 4242 4242 12/34"). */
     const withoutCards = text => text.replace(/\d+(?:[ -]\d+)*/g, run => {
       if (run.length < 13) return run;
-      const parts = run.split(/([ -])/);
+      const parts = run.split(/([ -])/), kept = [];
       for (let i = 0; i < parts.length; i += 2) {
-        let digits = '';
-        for (let j = i; j < parts.length && digits.length < 19; j += 2) {
-          digits += parts[j];
-          if (isCardNumber(digits)) return withoutCards(parts.slice(0, i).join('')) + '[hidden]' + withoutCards(parts.slice(j + 1).join(''));
-        }
+        let digits = '', end = i;
+        while (end < parts.length && digits.length < 19 && !isCardNumber(digits += parts[end])) end += 2;
+        const isCard = isCardNumber(digits);
+        kept.push(isCard ? '[hidden]' : parts[i]);
+        if (isCard) i = end;
+        if (i + 1 < parts.length) kept.push(parts[i + 1]);
       }
-      return run;
+      return kept.join('');
     });
-    /**
-     * Whether what is typed in a field holds a card number, however it is written: "4242.4242…", "4242/4242…", wide digits.
-     * Stricter than for page text, where dates and prices stand side by side.
-     */
-    const holdsCard = text => { const digits = squash(String(text).normalize('NFKC')).replace(/(?<=\d)[^\p{L}\p{N}]+(?=\d)/gu, ' '); return withoutCards(digits) !== digits; };
-    /** The kind of secret `text` holds a copy of, or null. */
-    const copied = text => holdsCard(text) ? 'card' : [...copies.values()].find(one => { one.pattern.lastIndex = 0; return one.pattern.test(text); })?.kind ?? null;
     /** Letters and digits as they look, without accents and in one width: "4\u0301" is a 4 to a reader. */
     const bare = text => squash(text.normalize('NFKD').replace(/\p{M}/gu, ''));
     /** `text` without any copy of a secret, also when signs were joined to its letters. */
@@ -221,7 +287,9 @@ enum BrowserCommonScript {
     /** Whole card numbers first, then the longest of the rest, then parts of long numbers. */
     const withoutCopies = text => {
       text = withoutCards(text);
-      for (const { pattern } of [...copies.values()].sort((a, b) => b.length - a.length)) text = text.replace(pattern, '[hidden]');
+      // Most lines hold none: looking for the letters and digits alone is much faster than every pattern.
+      const word = text.replace(/[^\p{L}\p{N}\p{M}]+/gu, '').toLowerCase(), letters = bare(word);
+      for (const { pattern } of [...copies.values()].filter(({ signs }) => word.includes(signs) || letters.includes(signs)).sort((a, b) => b.length - a.length)) text = text.replace(pattern, '[hidden]');
       return cards.size ? text.replace(/\d{4,}/g, part => [...cards].some(one => one.includes(part)) ? '[hidden]' : part) : text;
     };
     /** One line of page text that may leave the page. */
@@ -233,14 +301,14 @@ enum BrowserCommonScript {
     /** The words inside an element, pictures' descriptions included. */
     const wordsIn = (element, except, limit = 400, isOwn = false) => {
       const parts = [];
-      let length = 0;
+      let length = 0, visited = 0;
       const visit = (node, depth) => {
-        if (length > limit || depth > 200 || node === except) return;
+        if (length > limit || depth > 200 || ++visited > 1000 || node === except) return;
         if (nodeType(node) === 3) { const text = squash(node.data); if (text) { parts.push(text); length += text.length; } return; }
         if (!isElement(node)) return;
         const tag = localName(node);
-        // What is typed in a secret field is no part of what stands around it.
-        if (SILENT.has(tag) || (!(isOwn && node === element) && (state.secrets.has(node) || state.heldBack.has(node)))) return;
+        // What is typed in a field is no part of what stands around it.
+        if (SILENT.has(tag) || (!(isOwn && node === element) && isContent(node))) return;
         const style = node === element ? null : getComputedStyle(node);
         if (style && (style.display === 'none' || style.visibility !== 'visible' || parseFloat(style.opacity) < 0.1)) return;
         const said = tag === 'img' ? attribute(node, 'alt') : tag === 'svg' ? attribute(node, 'aria-label') : null;
@@ -250,19 +318,29 @@ enum BrowserCommonScript {
       visit(element, 0);
       return squash(parts.join(' '));
     };
+    /**
+     * The labels of a field. To find them the engine goes through the whole page for each field that has none, so a reading
+     * looks them up once, in `labelsIn`. Whatever runs while the page can change leaves that null.
+     */
+    let labelsIn = null;
+    const labelsOf = element => {
+      const tag = localName(element);
+      if (!labelsIn) return [...(tag === 'input' ? inputLabels(element) : tag === 'textarea' ? areaLabels(element) : tag === 'select' ? selectLabels(element) : null) ?? []];
+      const root = rootOf(element);
+      if (!labelsIn.has(root)) labelsIn.set(root, Map.groupBy([9, 11].includes(nodeType(root)) ? (nodeType(root) === 9 ? findInDocument : findInShadow)(root, 'label') : [], controlOf));
+      return labelsIn.get(root).get(element) ?? [];
+    };
     const labelled = element => {
       const ids = squash(attribute(element, 'aria-labelledby'));
       if (ids) {
         const root = rootOf(element);
         const find = nodeType(root) === 9 ? Document.prototype.getElementById : DocumentFragment.prototype.getElementById;
-        const said = squash(ids.split(' ').slice(0, 8).map(id => { try { const at = find.call(root, id); return at ? wordsIn(at, element) : ''; } catch { return ''; } }).join(' '));
+        const said = squash(ids.split(' ').slice(0, 8).map(id => { try { const at = find.call(root, id); return at && !contains(element, at) ? wordsIn(at, element) : ''; } catch { return ''; } }).join(' '));
         if (said) return said;
       }
       const label = squash(attribute(element, 'aria-label'));
       if (label) return label;
-      const tag = localName(element);
-      const labels = tag === 'input' ? inputLabels(element) : tag === 'textarea' ? areaLabels(element) : tag === 'select' ? selectLabels(element) : null;
-      return squash([...labels ?? []].map(one => wordsIn(one, element)).join(' '));
+      return squash(labelsOf(element).map(one => wordsIn(one, element)).join(' '));
     };
     """#
 }
