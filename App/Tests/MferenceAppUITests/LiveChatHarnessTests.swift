@@ -319,6 +319,21 @@ import Testing
         #expect(card.previewDetail == "As\nwritten")
     }
 
+    /// The question says who is contacted. A connection's tool of the same
+    /// name does not borrow it.
+    @Test func onlyMailsOwnToolAsksTheSenders() {
+        func card(_ tool: String, _ plugin: String, _ title: String) -> ApprovalCardRequest {
+            LiveChatMapping.card(ToolApprovalRequest(
+                conversation: UUID(), toolName: tool, pluginID: plugin, effect: .sends,
+                presentation: ToolPresentation(title: title, summary: "2 senders"),
+                mayAllowForChat: false), position: 1, total: 1)
+        }
+        let own = card("unsubscribe", "mail-tools", "Unsubscribe")
+        #expect(own.question == "Ask these senders to stop?" && own.systemImage == "envelope")
+        #expect(card("unsubscribe", "connection.7", "Unsubscribe").question == "Unsubscribe?")
+        #expect(card("check_leaks", "mail-tools", "Check for leaks").question == "Check for leaks?")
+    }
+
     /// Boxes come from outside the app too, and are never cut off.
     @Test func theCardsBoxesAreOneLineEachAndWhole() {
         let address = "https://news.example/leave?" + String(repeating: "x", count: 900)

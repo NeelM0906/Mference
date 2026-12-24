@@ -267,6 +267,11 @@ import Testing
         #expect(ToolStepGroup.title(for: [.readPage]) == "Read 1 page")
         #expect(ToolStepGroup.title(for: [.addEvent, .addReminder, .addReminder])
                 == "Added an event and added 2 reminders")
+        #expect(ToolStepGroup.title(for: [.searchMail, .readMail, .readMail, .listNewsletters, .unsubscribe])
+                == "Searched your mail, read 2 emails, listed your newsletters and tried to unsubscribe")
+        // All the steps on pages are one clause.
+        #expect(ToolStepGroup.title(for: [.useSkill, .openInBrowser, .typeInBrowser, .pressInBrowser, .sendInBrowser])
+                == "Used a skill and used the browser")
         #expect(ToolStepGroup.title(for: []) == "Used no tools")
     }
 

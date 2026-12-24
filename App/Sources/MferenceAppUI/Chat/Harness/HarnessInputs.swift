@@ -830,6 +830,10 @@ public enum ToolStepKind: String, Sendable, Hashable, CaseIterable {
     case findEvents, editEvent, deleteEvent
     case searchNotes, createNote
     case searchMail, writeDraft
+    case readMail, listNewsletters, unsubscribe, listCharges, checkLeaks
+    case openInBrowser, readInBrowser, scrollInBrowser, backInBrowser
+    case pressInBrowser, typeInBrowser, chooseInBrowser, sendInBrowser
+    case useSkill, readSkillFile, findTools
     case remember, other
 
     public var systemImage: String {
@@ -842,6 +846,17 @@ public enum ToolStepKind: String, Sendable, Hashable, CaseIterable {
         case .addReminder: "checklist"
         case .createNote: "note.text"
         case .writeDraft: "envelope"
+        case .readMail: "envelope.open"
+        case .listNewsletters: "newspaper"
+        case .unsubscribe: "bell.slash"
+        case .listCharges: "creditcard"
+        case .checkLeaks: "lock.shield"
+        case .openInBrowser, .readInBrowser, .scrollInBrowser, .backInBrowser: "globe"
+        case .pressInBrowser, .chooseInBrowser: "cursorarrow.click"
+        case .typeInBrowser: "character.cursor.ibeam"
+        case .sendInBrowser: "paperplane"
+        case .useSkill, .readSkillFile: "book"
+        case .findTools: "puzzlepiece.extension"
         case .remember: "lightbulb"
         case .other: "wrench.and.screwdriver"
         }
@@ -864,6 +879,22 @@ public enum ToolStepKind: String, Sendable, Hashable, CaseIterable {
         case .createNote: "Create note"
         case .searchMail: "Search mail"
         case .writeDraft: "Write draft"
+        case .readMail: "Read email"
+        case .listNewsletters: "List newsletters"
+        case .unsubscribe: "Unsubscribe"
+        case .listCharges: "List charges"
+        case .checkLeaks: "Check for leaks"
+        case .openInBrowser: "Open in browser"
+        case .readInBrowser: "Read in browser"
+        case .scrollInBrowser: "Scroll"
+        case .backInBrowser: "Go back"
+        case .pressInBrowser: "Press"
+        case .typeInBrowser: "Fill in"
+        case .chooseInBrowser: "Choose"
+        case .sendInBrowser: "Send from page"
+        case .useSkill: "Use skill"
+        case .readSkillFile: "Read skill file"
+        case .findTools: "Find tools"
         case .remember: "Remember"
         case .other: "Tool"
         }
@@ -874,7 +905,8 @@ public enum ToolStepKind: String, Sendable, Hashable, CaseIterable {
         switch self {
         case .webSearch, .fileSearch, .searchNotes, .searchMail: "search"
         case .readPage: "page"
-        case .readFile: "file"
+        case .readFile, .readSkillFile: "file"
+        case .readMail: "email"
         default: "call"
         }
     }
@@ -1039,7 +1071,8 @@ public struct ToolStepGroup: Sendable, Hashable, Identifiable {
 
     private enum Clause: Hashable {
         case web, pages, fileSearch, files, calendar, events, edits, deletions, reminders, noteSearch, notes,
-             mailSearch, drafts, memory, other
+             mailSearch, drafts, emails, newsletters, unsubscribing, charges, leaks, browser, skills, skillFiles,
+             tools, memory, other
 
         init(_ kind: ToolStepKind) {
             switch kind {
@@ -1056,6 +1089,16 @@ public struct ToolStepGroup: Sendable, Hashable, Identifiable {
             case .createNote: self = .notes
             case .searchMail: self = .mailSearch
             case .writeDraft: self = .drafts
+            case .readMail: self = .emails
+            case .listNewsletters: self = .newsletters
+            case .unsubscribe: self = .unsubscribing
+            case .listCharges: self = .charges
+            case .checkLeaks: self = .leaks
+            case .openInBrowser, .readInBrowser, .scrollInBrowser, .backInBrowser, .pressInBrowser, .typeInBrowser,
+                 .chooseInBrowser, .sendInBrowser: self = .browser
+            case .useSkill: self = .skills
+            case .readSkillFile: self = .skillFiles
+            case .findTools: self = .tools
             case .remember: self = .memory
             case .other: self = .other
             }
@@ -1076,6 +1119,17 @@ public struct ToolStepGroup: Sendable, Hashable, Identifiable {
             case .notes: "created " + (count == 1 ? "a note" : "\(count) notes")
             case .mailSearch: "searched your mail" + Self.times(count)
             case .drafts: "wrote " + (count == 1 ? "a draft" : "\(count) drafts")
+            case .emails: "read " + MetricsFormat.plural(count, "email")
+            case .newsletters: "listed your newsletters"
+            // Also when the person said no, or nobody confirmed.
+            case .unsubscribing: "tried to unsubscribe"
+            case .charges: "looked for charges"
+            case .leaks: "checked for leaks"
+            // Its rows say what was opened, pressed or sent.
+            case .browser: "used the browser"
+            case .skills: "used " + (count == 1 ? "a skill" : "\(count) skills")
+            case .skillFiles: "read " + MetricsFormat.plural(count, "skill file")
+            case .tools: "looked for tools"
             case .memory: "remembered " + (count == 1 ? "a fact" : "\(count) facts")
             case .other: "used a tool" + Self.times(count)
             }

@@ -289,12 +289,29 @@ struct LongChatLayout: Equatable {
         case "add_reminder": .addReminder
         case "create_note": .createNote
         case "draft_mail": .writeDraft
+        case "find_mail": .searchMail
+        case "read_mail": .readMail
+        case "list_newsletters": .listNewsletters
+        case "unsubscribe": .unsubscribe
+        case "list_recurring_charges": .listCharges
+        case "check_leaks": .checkLeaks
+        case "browser_open": .openInBrowser
+        case "browser_read": .readInBrowser
+        case "browser_scroll": .scrollInBrowser
+        case "browser_back": .backInBrowser
+        case "browser_click": .pressInBrowser
+        case "browser_type": .typeInBrowser
+        case "browser_select": .chooseInBrowser
+        case "browser_submit": .sendInBrowser
+        case "use_skill": .useSkill
+        case "read_skill_file": .readSkillFile
+        case "find_tools": .findTools
         default: .other
         }
     }
 
     /// A change's row: what happened, and where to open it when it worked.
-    /// Nil for tools that change nothing.
+    /// Nil when the row has nothing to say beyond its result.
     static func change(_ kind: ToolStepKind, call: ToolCall?,
                        result: ToolResultMark) -> (outcome: ToolStepOutcome, open: ToolOpenTarget?)? {
         let (made, missed, target): (String, String, ToolOpenTarget)
@@ -318,7 +335,25 @@ struct LongChatLayout: Equatable {
         case .createNote:
             (made, missed, target) = ("Note created", "Not created",
                                       .note(title: argument(call, "title")?.trimmingCharacters(in: .whitespaces) ?? ""))
-        default:
+        case .unsubscribe, .sendInBrowser:
+            // It may be on its way when the answer stops, so a row never says
+            // that nothing was sent unless the person said no.
+            switch result {
+            case .done: return (.done(kind == .unsubscribe ? "Request sent" : "Pressed"), nil)
+            case .failed: return (.failed(kind == .unsubscribe ? "No sender confirmed" : "Not confirmed"), nil)
+            case .declined: return (.declined, nil)
+            case .notRun: return (.done("Not confirmed"), nil)
+            }
+        case .searchMail, .readMail, .listNewsletters, .listCharges, .checkLeaks, .openInBrowser, .readInBrowser,
+             .scrollInBrowser, .backInBrowser, .pressInBrowser, .typeInBrowser, .chooseInBrowser, .useSkill,
+             .readSkillFile, .findTools:
+            switch result {
+            case .done: return nil
+            case .failed: return (.failed("Did not work"), nil)
+            case .declined: return (.declined, nil)
+            case .notRun: return (.done("Not run"), nil)
+            }
+        case .webSearch, .readPage, .fileSearch, .readFile, .readCalendar, .findEvents, .searchNotes, .remember, .other:
             return nil
         }
         switch result {
@@ -365,7 +400,18 @@ struct LongChatLayout: Equatable {
         case "find_events": return argument(call, "text") ?? argument(call, "from") ?? ""
         default: break
         }
-        for key in ["query", "url", "path", "title", "subject"] {
+        let keys = switch tool {
+        case "browser_open": ["url"]
+        case "browser_type": ["text"]
+        case "browser_select": ["choice"]
+        case "browser_submit": ["what"]
+        case "browser_scroll": ["direction"]
+        case "use_skill": ["name"]
+        case "read_skill_file": ["file"]
+        case "find_tools": ["area"]
+        default: ["query", "url", "path", "title", "subject"]
+        }
+        for key in keys {
             if case .string(let value)? = arguments[key] { return value }
         }
         return ""
@@ -453,6 +499,9 @@ enum LiveChatMapping {
         case (.mailDraft, _): ("Write this draft in Mail?", "envelope")
         case (.web, _): ("\(title)?", "globe")
         case (.file, _): ("\(title)?", "doc")
+        // A connection can have a tool of the same name.
+        case (.generic, "unsubscribe") where request.pluginID == "mail-tools": ("Ask these senders to stop?", "envelope")
+        case (.generic, _) where request.pluginID == "mail-tools": ("\(title)?", "envelope")
         case (.generic, _): ("\(title)?", "wrench.and.screwdriver")
         }
         return ApprovalCardRequest(id: request.id, question: question, systemImage: image,
