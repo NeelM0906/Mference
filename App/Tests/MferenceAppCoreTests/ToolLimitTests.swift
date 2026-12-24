@@ -17,7 +17,7 @@ import Testing
         func forgetChat(_ chat: UUID) {}
     }
 
-    static func skill(_ tools: Set<String>?, also: Set<String> = []) -> ToolLimit {
+    nonisolated static func skill(_ tools: Set<String>?, also: Set<String> = []) -> ToolLimit {
         ToolLimit(source: "the skill “packing”", tools: tools, alsoAllowed: also, instructions: "pack well")
     }
 
@@ -29,8 +29,8 @@ import Testing
         registry.registerLive(ToolAreaTests.mail)
         registry.registerLive(ToolAreaTests.browser)
         let request = ToolRequest(conversation: UUID(), mode: mode, chips: [.web], settings: settings)
-        return try #require(registry.makeAnswer(for: request, limit: { limit.now.withLock { $0 } },
-                                                mayLeaveMac: { .open }))
+        let answer = registry.makeAnswer(for: request, limit: { limit.now.withLock { $0 } }, mayLeaveMac: { .open })
+        return try #require(answer)
     }
 
     static func names(_ answer: ToolAnswer) -> [String] { answer.tools.map(\.name) }
@@ -70,8 +70,8 @@ import Testing
         limit.set(Self.skill(["search_notes"]))
         // Allowed in Settings, and in a mode that runs changes: still no.
         let request = ToolRequest(conversation: UUID(), mode: .allowChanges, settings: ["create_note": .allow])
-        let answer = try #require(registry.makeAnswer(for: request, limit: { limit.now.withLock { $0 } },
-                                                      mayLeaveMac: { .open }))
+        let made = registry.makeAnswer(for: request, limit: { limit.now.withLock { $0 } }, mayLeaveMac: { .open })
+        let answer = try #require(made)
         let refused = await ToolPipeline().run(toolCall("create_note"), in: answer)
         #expect(refused.status == .refused)
         #expect(refused.outcome.content.contains("the skill “packing”"))
