@@ -441,6 +441,10 @@ public final class ChatRunner {
                 // Logged once in the record (later requests render it from
                 // there); the stored path rebuilds each request, so keeps it.
                 if usesRecord { unavailableNote = nil }
+                // A skill's instructions come and go with its tools. The
+                // person can pick another one at any time, also while the
+                // model wrote the last reply.
+                if usesRecord, tools?.limit != promptLimit { prepareRecord(memory: memory, steering: true) }
                 // Every request of the answer lists the same tools, also once
                 // tool use has ended (the note above says so): the template
                 // renders them at the top of the prompt, so a changed list
@@ -648,7 +652,7 @@ public final class ChatRunner {
                         : unavailableFileSearch ? .missingSource : nil
                     // Written together, with the same list: no call's tools
                     // leave to make room for another's.
-                    let joined = tools.areasInUse.joined, limit = tools.limit
+                    let joined = tools.areasInUse.joined
                     for call in summary.toolCalls { tools.noteUse(of: call.name) }
                     for call in summary.toolCalls {
                         try Task.checkCancellation()
@@ -800,8 +804,8 @@ public final class ChatRunner {
                         host?.updateStreaming { $0.steps = shownSteps; $0.citations = shownCitations }
                     }
                     try Task.checkCancellation()
-                    // An area's or a skill's instructions come and go with its tools.
-                    if usesRecord, tools.areasInUse.joined != joined || tools.limit != limit { prepareRecord(memory: memory, steering: true) }
+                    // An area's instructions come and go with its tools.
+                    if usesRecord, tools.areasInUse.joined != joined { prepareRecord(memory: memory, steering: true) }
                     // Reminders of the repeat guard, after this round's results.
                     let reminders = repeatGuard.takeReminders()
                     if usesRecord, let lastResult {
@@ -1054,8 +1058,12 @@ public final class ChatRunner {
     /// The stored tool results the last request built sent shorter.
     private var lastShortenedResults: Set<Int> = []
 
+    /// The limit whose instructions the record's prompt holds.
+    private var promptLimit: ToolLimit?
+
     /// Resolve relative dates from the saved question, including on retry.
     private func prepareRecord(memory: String?, steering: Bool = false) {
+        promptLimit = self.tools?.limit
         let ordered = store.history(in: conversation)
         let base = ChatSystemPrompt.base(model: model)
         let question = ordered.last { $0.role == .user }
