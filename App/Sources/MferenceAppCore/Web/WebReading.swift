@@ -11,6 +11,16 @@ public enum WebQuery {
     /// A year the query already names.
     nonisolated(unsafe) static let year = /\b(19|20)\d{2}\b/
 
+    /// The text a search for `raw` sends: one line of at most
+    /// `WebToolbox.maxQueryLength` characters, with the year when it needs
+    /// one. Nil when nothing is left to search for.
+    public static func sent(for raw: String, now: Date) -> String? {
+        let raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        let line = raw.split(whereSeparator: \.isNewline).joined(separator: " ")
+        return withCurrentYear(String(line.prefix(WebToolbox.maxQueryLength)), now: now)
+    }
+
     /// `query` with the current year appended when it asks for the latest,
     /// current or next of something and names no year.
     public static func withCurrentYear(_ query: String, now: Date, calendar: Calendar = .current) -> String {

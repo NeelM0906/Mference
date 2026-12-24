@@ -293,6 +293,25 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         #expect(!query.contains("\n"))
     }
 
+    /// The check and the record get the text that is sent: one line, cut,
+    /// with the year the app adds, and not what the model wrote.
+    @Test(arguments: [
+        "kettle", "  plumber\nHarbour Lane ", "latest kettle",
+        String(repeating: "word ", count: 45) + "Lindqvist", "latest " + String(repeating: "word ", count: 45),
+    ])
+    func whatASearchSaysItSendsIsWhatItSends(query: String) async throws {
+        StubURLProtocol.reset([
+            "\(Self.base.absoluteString)/search": .init(contentType: "application/json", body: Self.searchJSON([])),
+        ])
+        let call = Self.call("web_search", ["query": query])
+        _ = await (try Self.toolbox()).run(call)
+        let request = try #require(StubURLProtocol.requests.first)
+        let sent = try #require(URLComponents(url: request, resolvingAgainstBaseURL: false)?
+            .queryItems?.first { $0.name == "q" }?.value)
+        let plugin = ToolboxPlugin.web(spec: try WebAnswersSpec.load()) { _ in nil }
+        #expect(plugin.outbound(for: call)?.fields == [OutboundField("Search", sent)])
+    }
+
     @Test func allowlistRules() {
         let allowlist = WebAllowlist()
         allowlist.setSearchBase(Self.base)

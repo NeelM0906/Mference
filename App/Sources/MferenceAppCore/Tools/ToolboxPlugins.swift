@@ -42,7 +42,9 @@ public struct ToolboxPlugin: ToolPlugin {
         // By the tool's name: a stray argument passes the schema, and must
         // not stand in for the one the tool uses.
         if call.name == "web_search", let query = call.arguments[string: "query"] {
-            return OutboundContent(destination: "Web search", fields: [OutboundField("Search", query)])
+            // As it is sent; an empty search is answered without sending one.
+            let sent = WebQuery.sent(for: query, now: .now) ?? ""
+            return OutboundContent(destination: "Web search", fields: [OutboundField("Search", sent)])
         }
         guard call.name == "open_page", let address = call.arguments[string: "url"] else {
             return OutboundContent(destination: "Web", fields: [OutboundField(call.name, call.arguments.canonicalText)])

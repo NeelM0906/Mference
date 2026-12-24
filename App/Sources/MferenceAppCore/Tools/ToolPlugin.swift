@@ -188,8 +188,9 @@ public protocol ToolPlugin: Sendable {
     /// there is never allowed for the whole chat. Nil: the grant covers this
     /// tool.
     func grantScope(for call: ToolCall) -> String?
-    /// The exact text a call that leaves the Mac would send, and where. Pure.
-    /// A call whose tool leaves the Mac and has none is refused.
+    /// The exact text a call that leaves the Mac would send, and where, after
+    /// anything the tool does to its arguments first. Pure, but for today's
+    /// date. A call whose tool leaves the Mac and has none is refused.
     func outbound(for call: ToolCall) -> OutboundContent?
     /// Whether the tools' results are the person's own data (files, mail,
     /// events). True unless the plugin reads only public pages.
