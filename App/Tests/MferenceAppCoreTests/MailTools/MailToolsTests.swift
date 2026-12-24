@@ -31,7 +31,7 @@ import Testing
 
     func source(_ messages: [MailMessageSummary] = messages, bodies: [Int64: String] = [:]) -> InMemoryMailSource {
         InMemoryMailSource(messages: messages, bodies: Dictionary(uniqueKeysWithValues: bodies.map {
-            ("<\($0.key)@example.com>", MailBody(text: $0.value))
+            ("<\($0.key)@example.com>", MailBody(text: $0.value, headers: ["message-id": "<\($0.key)@example.com>"]))
         }))
     }
 
@@ -277,7 +277,7 @@ import Testing
 
     /// What Mail did after the message was listed, and where it is then.
     enum Change: CaseIterable {
-        case none, movedWithItsRow, movedToANewRow, rowReused, rowReusedAndMoved, indexRebuilt, deleted
+        case none, movedWithItsRow, movedToANewRow, rowReused, rowReusedByAlike, rowReusedAndMoved, indexRebuilt, deleted
     }
 
     /// Whatever Mail does meanwhile, an id reads its own message or none, in
@@ -294,6 +294,8 @@ import Testing
             return now
         }
         let stranger = Self.message(9, "Prize Desk", "win@example.net", "You won", daysAgo: -1)
+        // The same sender and subject at another time.
+        let alike = Self.message(9, "Priya Raman", "priya@example.com", "Review", daysAgo: -1)
         // The same Message-ID from somebody else, on another mail, and in another account.
         var forged = at(60, "INBOX", listed), reused = at(62, "INBOX", listed), elsewhere = at(61, "INBOX", listed)
         (forged.senderAddress, reused.subject) = ("thief@example.net", "Another review")
@@ -303,6 +305,7 @@ import Testing
         case .movedWithItsRow: [at(1, "Projects", listed)]
         case .movedToANewRow: [at(50, "Projects", listed)]
         case .rowReused: [at(1, "INBOX", stranger)]
+        case .rowReusedByAlike: [at(1, "INBOX", alike)]
         case .rowReusedAndMoved: [at(1, "INBOX", stranger), at(50, "Projects", listed)]
         case .indexRebuilt: [at(1, "INBOX", stranger), at(2, "INBOX", listed)]
         case .deleted: []
@@ -313,27 +316,110 @@ import Testing
         await mail.change(to: [forged, reused, elsewhere] + there)
         let now = when.later ? try answer(mail) : first
         let text = await ToolPipeline().run(try read(1, in: [listed]), in: now).outcome.content
-        if let place = there.first(where: { $0.messageID == listed.messageID && $0.subject == "Review" }) {
+        if let place = there.first(where: { $0.messageID == listed.messageID && $0.date == listed.date }) {
             for part in ["From: priya@example.com", "Subject: Review\n", "Folder: \(place.mailbox.path[0])", "Text of Review."] {
                 #expect(text.contains(part), "\(part) is missing")
             }
-            // The place is known from now on.
+            // The place is known from now on. Without a Message-ID the list has to confirm it each time.
             let looks = await mail.looks
             _ = await ToolPipeline().run(try read(1, in: [listed]), in: now)
-            #expect(await mail.looks == looks)
+            #expect(await mail.looks == looks + (when.hasID ? 0 : 1))
         } else {
             #expect(text.hasPrefix("There is no email with that id."))
         }
     }
 
-    /// However the file writes it, it is the same id.
-    @Test(arguments: ["<1@example.com>", "1@example.com", " <1@example.com>", "<1@exam ple.com>", "<1@example.com> (added by a server)"])
-    func theMessageIDInTheFileMayLookDifferent(written: String) async throws {
-        let listed = Self.message(1, "Priya Raman", "priya@example.com", "Review")
-        let mail = InMemoryMailSource(messages: [listed], bodies: [
-            listed.messageID: MailBody(text: "The text.", headers: ["message-id": written])])
-        let text = await ToolPipeline().run(try read(1, in: [listed]), in: try answer(mail)).outcome.content
-        #expect(text.contains("The text."))
+    /// What the list says of a mail, the head of the file kept for it, and
+    /// whether that file shows that it is the same mail.
+    struct Kept: Sendable, CustomTestStringConvertible {
+        let testDescription: String
+        let isIts: Bool
+        let head: String
+        let subject: String
+        let id: String?
+
+        init(_ name: String, _ isIts: Bool, _ head: String, subject: String = "Review", id: String? = nil) {
+            (testDescription, self.isIts, self.head, self.subject, self.id) = (name, isIts, head, subject, id)
+        }
+    }
+
+    nonisolated static let kept: [Kept] = [
+        // The list has a Message-ID.
+        Kept("same id", true, "Message-ID: <1@example.com>\nFrom: Priya <priya@example.com>\nSubject: Review", id: "<1@example.com>"),
+        Kept("same id and nothing else", true, "message-id: <1@example.com>", id: "<1@example.com>"),
+        Kept("same id without brackets", true, "Message-ID: 1@example.com", id: "<1@example.com>"),
+        Kept("same id folded", true, "Message-ID:\n <1@exam\n ple.com>", id: "<1@example.com>"),
+        Kept("same id with a remark", true, "Message-ID: <1@example.com> (added by a server)", id: "<1@example.com>"),
+        Kept("another id", false, "Message-ID: <2@example.com>\nFrom: priya@example.com\nSubject: Review", id: "<1@example.com>"),
+        Kept("another id first", false, "Message-ID: <2@example.com> <1@example.com>", id: "<1@example.com>"),
+        Kept("no id in the file", false, "From: Priya <priya@example.com>\nSubject: Review", id: "<1@example.com>"),
+        Kept("an empty id", false, "Message-ID:\nFrom: priya@example.com\nSubject: Review", id: "<1@example.com>"),
+        Kept("an empty id in both", false, "Message-ID: <>\nFrom: win@example.net\nSubject: Review", id: "<>"),
+        // The list has none: the sender's address, and the subject.
+        Kept("same sender and subject", true, "From: Priya Raman <priya@example.com>\nSubject: Review"),
+        Kept("other case, no name", true, "From: PRIYA@Example.com\nSubject: review"),
+        Kept("a comma in the name", true, "From: \"Raman, Priya\" <priya@example.com>\nSubject: Review"),
+        Kept("encoded name and subject", true,
+             "From: =?UTF-8?Q?Priya_R=C3=A1man?= <priya@example.com>\nSubject: =?UTF-8?B?UmV2aWV3?="),
+        Kept("a remark after the address", true, "From: priya@example.com (Priya)\nSubject: Review"),
+        Kept("another address as the name", true, "From: \"win@example.net\" <priya@example.com>\nSubject: Review"),
+        Kept("sent long before it came", true, "From: priya@example.com\nSubject: Review\nDate: Thu, 1 Jan 2015 10:00:00 +0000"),
+        Kept("the address inside a longer one", false, "From: dpriya@example.com\nSubject: Review"),
+        Kept("the address before a longer domain", false, "From: <priya@example.com.example.net>\nSubject: Review"),
+        Kept("the address as a quoted name", false, "From: \"priya@example.com\" <win@example.net>\nSubject: Review"),
+        Kept("the address as a plain name", false, "From: priya@example.com <win@example.net>\nSubject: Review"),
+        Kept("the address as an encoded name", false,
+             "From: =?UTF-8?Q?priya=40example.com?= <win@example.net>\nSubject: Review"),
+        Kept("the address as a remark", false, "From: win@example.net (priya@example.com)\nSubject: Review"),
+        Kept("two senders", false, "From: priya@example.com, win@example.net\nSubject: Review"),
+        Kept("two senders, one in brackets", false, "From: win@example.net, Priya <priya@example.com>\nSubject: Review"),
+        Kept("two senders in brackets", false, "From: <priya@example.com>, <win@example.net>\nSubject: Review"),
+        Kept("two From lines", false, "From: priya@example.com\nFrom: win@example.net\nSubject: Review"),
+        Kept("two senders with a semicolon", false, "From: win@example.net; Priya <priya@example.com>\nSubject: Review"),
+        Kept("a quote inside the address", false, "From: priya\"x\"@example.com\nSubject: Review"),
+        Kept("a remark that only seems closed", false, #"From: win@example.net (a \) <priya@example.com> \( b)"# + "\nSubject: Review"),
+        Kept("a quote that is not closed", false, "From: \"Priya <priya@example.com>\nSubject: Review"),
+        Kept("a remark that is not closed", false, "From: win@example.net (Priya <priya@example.com>\nSubject: Review"),
+        Kept("no From", false, "To: me@example.com\nSubject: Review"),
+        Kept("an empty From", false, "From:\nSubject: Review"),
+        Kept("a From without an address", false, "From: Priya Raman\nSubject: Review"),
+        Kept("another subject", false, "From: priya@example.com\nSubject: Preview"),
+        Kept("no subject in the file", false, "From: priya@example.com"),
+        Kept("no subject in the list", false, "From: priya@example.com\nSubject: Review", subject: ""),
+        Kept("no subject in either", true, "From: priya@example.com", subject: ""),
+        Kept("an empty subject in both", true, "From: priya@example.com\nSubject:", subject: ""),
+    ]
+
+    @Test(arguments: kept) func aTextIsReadOnlyWhenTheFileShowsWhoseItIs(kept: Kept) async throws {
+        var listed = Self.message(1, "Priya Raman", "priya@example.com", kept.subject)
+        listed.messageID = kept.id ?? "mail-row:1"
+        let file = try #require(MailMessageParser.parseMessage(Data((kept.head + "\n\nThe text.\n").utf8)))
+        let answer = try answer(InMemoryMailSource(messages: [listed], bodies: [listed.messageID: file]))
+        let text = await ToolPipeline().run(try read(1, in: [listed]), in: answer).outcome.content
+        #expect(text.contains("The text.") == kept.isIts)
+        #expect(text.hasPrefix("This message has changed in Apple Mail") == !kept.isIts)
+        #expect(!answer.withdrawnTools.contains("read_mail"), "other messages can still be read")
+    }
+
+    @Test func aRepeatedFromNamesNobody() throws {
+        let from = { (head: String) in
+            try #require(MailMessageParser.parseMessage(Data((head + "\nSubject: Review\n\nThe text.\n").utf8))).headers["from"]
+        }
+        #expect(try from("From: Priya <priya@example.com>") == "Priya <priya@example.com>")
+        #expect(try from("From: priya@example.com\nTo: me@example.com\nFrom: win@example.net") == "")
+        #expect(try from("From: priya@example.com\nFROM: priya@example.com") == "")
+        #expect(try from("To: me@example.com") == nil)
+    }
+
+    @Test func aMailWithoutAMessageIDIsReadFromAppleMailsStore() async throws {
+        let fixture = try MailStoreFixture.make()
+        defer { fixture.remove() }
+        try fixture.forgetMessageID(row: 101)
+        let answer = try answer(AppleMailSource(mailRoot: fixture.root))
+        let found = await ToolPipeline().run(find(["query": "design review"]), in: answer)
+        let id = try #require(found.outcome.content.firstMatch(of: /id: (101-[0-9a-f]{8})\n/)?.output.1)
+        let result = await ToolPipeline().run(toolCall("read_mail", ["id": String(id)]), in: answer)
+        #expect(result.outcome.content.contains("Could we move Wednesday’s review to 11:00?"))
     }
 
     @Test func readsAMessageFromAppleMailsStore() async throws {
@@ -664,7 +750,7 @@ actor ChangingMailSource: MailSource {
             throw MailSourceError.messageNotFound
         }
         return MailBody(text: "Text of \(now.subject).", headers: [
-            "from": "\(now.senderName) <\(now.senderAddress)>",
+            "from": "\(now.senderName) <\(now.senderAddress)>", "subject": now.subject,
             "message-id": now.messageID.hasPrefix("mail-row:") ? nil : now.messageID,
         ].compactMapValues(\.self))
     }

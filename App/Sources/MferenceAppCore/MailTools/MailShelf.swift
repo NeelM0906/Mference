@@ -154,40 +154,90 @@ final class MailShelf: Sendable {
 
     /// The message `id` names and its text: the only way to a text. Mail may
     /// have moved the message since it was listed, deleted it, or given its
-    /// row to another one. Nil when it is gone; throws `messageNotFound` when
-    /// it is there but its text is not on this Mac.
+    /// row to another one. Nil when it is gone; throws when it is there but
+    /// its text is not on this Mac, or not certain to be its own.
     func read(_ id: String) async throws -> (message: MailMessageSummary, body: MailBody)? {
-        guard let listed = try await message(id) else { return nil }
-        if let body = try await text(of: listed) {
-            state.withLock { $0.listed[id] = listed }
-            return (listed, body)
+        guard var message = try await message(id) else { return nil }
+        var file = try await file(of: message)
+        if file.text == nil {
+            await source.reload()
+            let isElsewhere = { [message] (now: MailMessageSummary) in !Self.isSamePlace(now, message) }
+            guard let now = try await first(marked: Self.mark(of: message), where: isElsewhere) else { return nil }
+            if isElsewhere(now) { (message, file) = (now, try await self.file(of: now)) }
         }
-        await source.reload()
-        let elsewhere = { (now: MailMessageSummary) in (now.rowID, now.mailbox) != (listed.rowID, listed.mailbox) }
-        guard let now = try await first(marked: Self.mark(of: listed), where: elsewhere) else { return nil }
-        guard elsewhere(now), let body = try await text(of: now) else { throw MailSourceError.messageNotFound }
-        state.withLock { $0.listed[id] = now }
-        return (now, body)
+        switch file {
+        case .its(let body):
+            state.withLock { $0.listed[id] = message }
+            return (message, body)
+        case .missing: throw MailSourceError.messageNotFound
+        case .unproven: throw Unproven()
+        }
     }
 
-    /// Nil when there is no file where `message` is listed, or the file holds
-    /// another message: files are named after the row.
-    private func text(of message: MailMessageSummary) async throws -> MailBody? {
+    /// The file where a message is listed holds, or may hold, another one.
+    struct Unproven: Error {}
+
+    private enum File {
+        case its(MailBody), missing, unproven
+        var text: MailBody? { if case .its(let body) = self { body } else { nil } }
+    }
+
+    /// Files are named after the row, so the file itself has to show whose
+    /// text it is: by the Message-ID in the list or, when the list has none,
+    /// by the same sender and subject. Whatever is missing or unclear is not
+    /// the same.
+    private func file(of message: MailMessageSummary) async throws -> File {
         let body: MailBody
-        do { body = try await source.body(of: message) } catch MailSourceError.messageNotFound { return nil }
-        if let id = body.headers["message-id"], !message.messageID.hasPrefix("mail-row:") {
-            return Self.bare(id) == Self.bare(message.messageID) ? body : nil
+        do { body = try await source.body(of: message) } catch MailSourceError.messageNotFound { return .missing }
+        if let id = Self.messageID(of: message) {
+            return body.headers["message-id"].map(Self.bare) == id ? .its(body) : .unproven
         }
-        // Without a Message-ID, at least the sender has to be the same.
-        guard let from = body.headers["from"]?.lowercased(), !message.senderAddress.isEmpty else { return body }
-        return from.contains(message.senderAddress.lowercased()) ? body : nil
+        let plain = { (subject: String) in subject.filter { !$0.isWhitespace }.lowercased() }
+        guard let sender = body.headers["from"].flatMap(Self.address), sender == message.senderAddress.lowercased(),
+              plain(MailMessageParser.decodeHeader(body.headers["subject"] ?? "")) == plain(message.subject)
+        else { return .unproven }
+        // Two messages can share both. The file says when it was sent, only
+        // the list when it came, so the list must still have this one here.
+        await source.reload()
+        let now = try await first(marked: Self.mark(of: message)) { Self.isSamePlace($0, message) }
+        return now.map { Self.isSamePlace($0, message) } == true ? .its(body) : .unproven
+    }
+
+    /// Where a file is: a row can move to another folder and keep its number.
+    private static func isSamePlace(_ one: MailMessageSummary, _ other: MailMessageSummary) -> Bool {
+        (one.rowID, one.mailbox) == (other.rowID, other.mailbox)
+    }
+
+    /// The Message-ID in Mail's list, if it has one.
+    private static func messageID(of message: MailMessageSummary) -> Substring? {
+        let id = bare(message.messageID)
+        return id.isEmpty || id.hasPrefix("mail-row:") ? nil : id
     }
 
     /// The id itself: it may be folded, in brackets or not, and followed by a
     /// remark.
     private static func bare(_ id: String) -> Substring {
         let id = id.filter { !$0.isWhitespace }
-        return id.firstMatch(of: /<([^>]+)>/)?.output.1 ?? id[...]
+        return id.firstMatch(of: /<([^>]*)>/)?.output.1 ?? id[...]
+    }
+
+    /// The one address in a From line; nil when there is none, or more than
+    /// one. What stands in quotes, in parentheses or before the brackets is a
+    /// name or a remark, whatever it looks like.
+    static func address(in from: String) -> String? {
+        let unquoted = from.replacing(/"(?:[^"\\]|\\.)*"/, with: " ")
+        let plain = unquoted.replacing(/\([^()]*\)/, with: " ")
+        // A quote or a remark that is not closed, or only seems to be.
+        guard !unquoted.contains("\\"), !plain.contains(where: { "\"()".contains($0) }) else { return nil }
+        let brackets = plain.matches(of: /<([^<>]*)>/)
+        var address = plain[...]
+        if let first = brackets.first {
+            let around = plain.replacing(/<[^<>]*>/, with: "")
+            guard brackets.count == 1, !(around.contains("@") && around.contains(where: { ",;".contains($0) })) else { return nil }
+            address = first.output.1
+        }
+        let found = address.trimmingCharacters(in: .whitespaces)
+        return found.wholeMatch(of: /[^\s@,;:<>]+@[^\s@,;:<>]+/) == nil ? nil : found.lowercased()
     }
 
     /// Notes messages shown to the model; true when one of them is new.
@@ -204,9 +254,11 @@ final class MailShelf: Sendable {
         "\(message.rowID)-" + String(format: "%08x", mark(of: message))
     }
 
-    /// Made from the message itself, not from where it is.
+    /// Made from the message itself, not from where it is. Without a
+    /// Message-ID its row and the time it came stand for one.
     private static func mark(of message: MailMessageSummary) -> UInt32 {
-        let text = [message.mailbox.accountKey, message.messageID, message.senderAddress, message.subject]
+        let id = messageID(of: message).map(String.init) ?? "\(message.rowID) \(message.date.timeIntervalSince1970)"
+        let text = [message.mailbox.accountKey, id, message.senderAddress, message.subject]
             .map { "\($0.utf8.count):\($0)" }.joined()
         return SHA256.hash(data: Data(text.utf8)).prefix(4).reduce(0) { $0 << 8 | UInt32($1) }
     }
@@ -219,6 +271,9 @@ final class MailShelf: Sendable {
         case MailSourceError.messageNotFound:
             "Apple Mail has not downloaded this message to this Mac, so its text was not read. The person can open "
                 + "it in Mail first."
+        case is Unproven:
+            "This message has changed in Apple Mail, so its text was not read: the file kept for it does not show that "
+                + "it is the same message. Search for it again. If that does not help, the person can open it in Mail."
         default: "Mail could not be read just now. Say so, and do not guess what it says."
         }
     }

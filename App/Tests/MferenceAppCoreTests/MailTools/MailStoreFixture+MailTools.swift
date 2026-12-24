@@ -23,6 +23,14 @@ extension MailStoreFixture {
             """)
     }
 
+    /// Mail's list has no Message-ID for the message.
+    func forgetMessageID(row: Int64) throws {
+        try execute("""
+            UPDATE message_global_data SET message_id_header = NULL
+                WHERE ROWID = (SELECT global_message_id FROM messages WHERE ROWID = \(row));
+            """)
+    }
+
     /// Mail lists the message but has not downloaded it.
     func removeText(row: Int64) throws {
         let files = FileManager.default.enumerator(at: version, includingPropertiesForKeys: nil)
