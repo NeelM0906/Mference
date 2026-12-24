@@ -133,7 +133,6 @@ public struct BrowserWindowView<Approval: View>: View {
             MFColor.surface
             if let view = model.pageView {
                 BrowserPageHost(page: view, isLocked: !model.phase.isPersonsPage) { blockedPresses += 1 }
-                    .accessibilityLabel("Web page")
             }
             if !model.phase.isPersonsPage {
                 ForEach(model.marks) { mark in

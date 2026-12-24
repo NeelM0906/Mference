@@ -70,20 +70,20 @@ import Testing
         defer { window.close() }
         container.show(page)
         var blocked = 0
-        container.onBlockedPress = { blocked += 1 }
+        container.lid.onPress = { blocked += 1 }
         let inField = CGPoint(x: 40, y: 30)
         func press(_ type: NSEvent.EventType) throws -> NSEvent {
             try #require(NSEvent.mouseEvent(with: type, location: inField, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         }
 
-        #expect(container.hitTest(inField) === container)
-        container.mouseDown(with: try press(.leftMouseDown))
-        container.rightMouseDown(with: try press(.rightMouseDown))
+        #expect(container.hitTest(inField) === container.lid)
+        container.lid.mouseDown(with: try press(.leftMouseDown))
+        container.lid.rightMouseDown(with: try press(.rightMouseDown))
         #expect(blocked == 2)
         window.makeFirstResponder(page.field)
         #expect((window.firstResponder as? NSView)?.isDescendant(of: page) != true, "Tab cannot get in either")
         let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -20, wheel2: 0, wheel3: 0).flatMap(NSEvent.init(cgEvent:)))
-        container.scrollWheel(with: wheel)
+        container.lid.scrollWheel(with: wheel)
         #expect(page.scrolls == 1)
         let shortcut = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil,
                                                      characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
@@ -97,6 +97,23 @@ import Testing
         // Handing back takes the keyboard out of the field they were in.
         container.isLocked = true
         #expect((window.firstResponder as? NSView)?.isDescendant(of: page) != true)
+    }
+
+    /// What a drop, VoiceOver or a scroll the page has no use for would do.
+    @Test func aLockedPageTakesNoDropAndNoPressWithoutAClick() throws {
+        let page = NSView(frame: CGRect(x: 0, y: 0, width: 400, height: 300)), container = BrowserPageContainer(frame: page.frame)
+        page.registerForDraggedTypes([.fileURL, .init("org.example.own-kind")])
+        container.show(page)
+        #expect(container.subviews == [page, container.lid], "the lid is on top")
+        #expect(container.lid.registeredDraggedTypes.contains(.init("org.example.own-kind")))
+        #expect(container.isAccessibilityElement() && container.accessibilityChildren()?.isEmpty == true)
+        let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -20, wheel2: 0, wheel3: 0).flatMap(NSEvent.init(cgEvent:)))
+        container.lid.scrollWheel(with: wheel) // Ends: the page passes it up, not back.
+
+        container.isLocked = false
+        #expect(container.subviews == [page] && !container.isAccessibilityElement())
+        container.isLocked = true
+        #expect(container.subviews == [page, container.lid])
     }
 
     // MARK: The window
