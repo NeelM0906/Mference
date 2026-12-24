@@ -333,7 +333,7 @@ import Testing
         #expect(card("unsubscribe", "connection.7", "Unsubscribe").question == "Unsubscribe?")
         let leaks = card("check_leaks", "mail-tools", "Check for leaks")
         #expect(leaks.question == "Check for leaks?" && leaks.systemImage == "envelope")
-        #expect(LiveToolSettings.footnotes["mail-tools"]?.contains("always asks first") == true)
+        #expect(LiveToolSettings.footnotes["mail-tools"]?.contains("you approve on the card") == true)
     }
 
     /// The browser asks in its own words, which can end in a question mark.

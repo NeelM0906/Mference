@@ -179,13 +179,14 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
         guard let conversation = chat.selectedConversation else { return LongChatLayout() }
         let summary = chat.chatRecords[conversation.id]?.summary
             ?? conversation.recordJSON.flatMap { try? JSONDecoder().decode(ChatRecord.self, from: $0) }?.summary
+        let record = chat.chatRecords[conversation.id]
+            ?? conversation.recordJSON.flatMap { try? JSONDecoder().decode(ChatRecord.self, from: $0) }
         let turns = conversation.orderedMessages.map {
             LongChatLayout.Stored(id: $0.id, index: $0.index, role: $0.role, content: $0.content,
                                   toolCalls: $0.toolCalls, toolCallID: $0.toolCallID, toolName: $0.toolName,
-                                  steps: $0.steps, finish: $0.finish, isPending: $0.isPendingAction)
+                                  steps: $0.steps, finish: $0.finish, isPending: $0.isPendingAction,
+                                  wasRefused: record?.wasRefused(at: $0.index) == true)
         }
-        let record = chat.chatRecords[conversation.id]
-            ?? conversation.recordJSON.flatMap { try? JSONDecoder().decode(ChatRecord.self, from: $0) }
         var reminders: [Int: Int] = [:]
         var results: [Int: ToolResultMark] = [:]
         for message in conversation.orderedMessages where message.role == .tool {
@@ -213,6 +214,8 @@ struct LongChatLayout: Equatable {
         var finish: ChatFinish?
         /// `StoredMessage.isPendingAction`.
         var isPending = false
+        /// `ChatRecord.wasRefused(at:)`.
+        var wasRefused = false
     }
 
     /// Tool steps by the id of the answer they led to.
@@ -255,10 +258,15 @@ struct LongChatLayout: Equatable {
                 let call = message.toolCallID.flatMap { calls[$0] }
                 let name = message.toolName ?? call?.name ?? ""
                 let kind = Self.kind(name)
-                let change = results[message.index].flatMap {
-                    Self.change(kind, call: call, result: $0, isPending: message.isPending)
+                let sends = [.unsubscribe, .sendInBrowser].contains(kind)
+                // A send whose result was never saved is not known either.
+                let mark = results[message.index] ?? (sends && message.isPending ? .notRun : nil)
+                let change = mark.flatMap {
+                    Self.change(kind, call: call, result: $0, isPending: message.isPending, wasRefused: message.wasRefused)
                 }
-                let outcome: ToolStepOutcome = if let count = reminders[message.index] {
+                // The reminder stands at the round's last result, which can be
+                // another call: a send keeps its own words.
+                let outcome: ToolStepOutcome = if let count = reminders[message.index], !sends || change == nil {
                     .reminded(repeatCount: count)
                 } else if let change {
                     change.outcome
@@ -317,7 +325,8 @@ struct LongChatLayout: Equatable {
     /// A change's row: what happened, and where to open it when it worked.
     /// Nil when the row has nothing to say beyond its result.
     static func change(_ kind: ToolStepKind, call: ToolCall?, result: ToolResultMark,
-                       isPending: Bool = false) -> (outcome: ToolStepOutcome, open: ToolOpenTarget?)? {
+                       isPending: Bool = false,
+                       wasRefused: Bool = false) -> (outcome: ToolStepOutcome, open: ToolOpenTarget?)? {
         let (made, missed, target): (String, String, ToolOpenTarget)
         switch kind {
         case .writeDraft:
@@ -345,6 +354,7 @@ struct LongChatLayout: Equatable {
             case .done:
                 guard kind == .unsubscribe else { return (.done("You allowed it"), nil) }
                 return (.done(count(call, "ids") > 1 ? "At least one confirmed" : "Request sent"), nil)
+            case .failed where wasRefused: return (.failed("Not run"), nil)
             case .failed: return (.failed(kind == .unsubscribe ? "No sender confirmed" : "Not confirmed"), nil)
             case .declined: return (.declined, nil)
             // It may still be on its way.
@@ -355,9 +365,10 @@ struct LongChatLayout: Equatable {
              .readSkillFile, .findTools:
             switch result {
             case .done: return nil
+            case .failed where wasRefused: return (.failed("Not run"), nil)
             case .failed:
                 // The step itself can have worked, and only the reading after it not.
-                let acts = [.pressInBrowser, .typeInBrowser, .chooseInBrowser].contains(kind)
+                let acts = [.pressInBrowser, .typeInBrowser, .chooseInBrowser, .scrollInBrowser, .backInBrowser].contains(kind)
                 return (.failed(acts ? "Not confirmed" : "Did not work"), nil)
             case .declined: return (.declined, nil)
             // Never started, or stopped halfway.
