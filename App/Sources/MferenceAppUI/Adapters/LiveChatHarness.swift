@@ -240,7 +240,9 @@ struct LongChatLayout: Equatable {
         for message in messages {
             switch message.role {
             case .user:
-                pending = []
+                // Steps still waiting here belong to an answer the person wrote
+                // into (Steer), or one the app was closed in: the next answer
+                // shows them, so what they did is never left out.
                 if let summary, message.index <= summary.through { covered.append(message.id) }
             case .assistant where message.toolCalls.isEmpty || message.finish == .cancelled
                 || message.finish == .failed:
