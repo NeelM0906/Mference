@@ -185,13 +185,13 @@ public final class ToolRegistry: Sendable {
     /// so Offline mode or web switched off in Settings stops the next one,
     /// and the refusal says which it was.
     /// `chatText`: the chat's own text, to recognize private text on its way out.
-    /// `isStillThere`: read before each call of a live plugin's tool, so one
-    /// that went or changed since the answer started is refused.
+    /// `pluginNow`: a live plugin as it is now, nil when it is gone. Read
+    /// before each call of its tools, so one that went or changed since the
+    /// answer started is refused.
     @MainActor
     public func makeAnswer(for request: ToolRequest, chatText: ChatText = ChatText(),
                            mayLeaveMac: @escaping @Sendable () async -> WebAccess,
-                           isStillThere: @escaping @Sendable (LiveTool) async -> Bool
-                               = { _ in true }) -> ToolAnswer? {
+                           pluginNow: @escaping @Sendable (LivePlugin) async -> LivePlugin? = { $0 }) -> ToolAnswer? {
         let context = ToolSessionContext(conversation: request.conversation, chips: request.chips)
         var parts: [ToolAnswer.Part] = []
         var known: [String: ToolAnswer.Known] = [:]
@@ -223,7 +223,7 @@ public final class ToolRegistry: Sendable {
                                                                session: plugin.makeSession(context))
         }
         return ToolAnswer(request: request, parts: parts, known: known, areas: areas, chatText: chatText,
-                          mayLeaveMac: mayLeaveMac, isStillThere: isStillThere)
+                          mayLeaveMac: mayLeaveMac, pluginNow: pluginNow)
     }
 
     /// The areas with a tool to add, in registration order. The first plugin
@@ -299,7 +299,7 @@ public final class ToolAnswer: Sendable {
     private let numbering: Mutex<(byKey: [String: Int], next: Int)>
     private let closing = Mutex<(closed: Bool, withdrawn: Set<String>)>((false, []))
     private let mayLeaveMac: @Sendable () async -> WebAccess
-    private let isStillThere: @Sendable (LiveTool) async -> Bool
+    private let pluginNow: @Sendable (LivePlugin) async -> LivePlugin?
     /// The chat's text: read when a call first leaves the Mac, then added to
     /// as tools return more and the person writes again (Steer).
     private let chatText: Mutex<HeldText>
@@ -328,7 +328,7 @@ public final class ToolAnswer: Sendable {
 
     init(request: ToolRequest, parts: [Part], known: [String: Known], areas: [ToolAreaList.Area] = [],
          chatText: ChatText = ChatText(), mayLeaveMac: @escaping @Sendable () async -> WebAccess,
-         isStillThere: @escaping @Sendable (LiveTool) async -> Bool = { _ in true }) {
+         pluginNow: @escaping @Sendable (LivePlugin) async -> LivePlugin? = { $0 }) {
         self.request = request
         self.parts = parts
         self.known = known
@@ -336,7 +336,7 @@ public final class ToolAnswer: Sendable {
             + [known[FindToolsPlugin.toolName]?.spec].compactMap { $0 }
         self.areas = Mutex(ToolAreaList(areas: areas, inUse: request.areas))
         self.mayLeaveMac = mayLeaveMac
-        self.isStillThere = isStillThere
+        self.pluginNow = pluginNow
         self.chatText = Mutex(HeldText(isPrivateChat: chatText.isPrivateChat, typed: chatText.personWrote,
                                        waiting: chatText.privateText))
         permissions = Mutex(Permissions(mode: request.mode, settings: request.settings,
@@ -442,10 +442,16 @@ public final class ToolAnswer: Sendable {
 
     // MARK: Areas
 
-    /// Whether the plugin behind `tool` is still there, as it was, to run it.
-    func hasPlugin(for tool: Known) async -> Bool {
-        guard let live = tool.live else { return true }
-        return await isStillThere(live.tool(tool.spec))
+    /// Whether the plugin behind `tool` is still there to run it as it was.
+    func hasPlugin(for tool: Known) async -> Bool { await plugin(for: tool).isThere }
+
+    /// The same, and the live plugin as it is now: its other tools may have
+    /// changed or been joined by more since the answer started.
+    func plugin(for tool: Known) async -> (isThere: Bool, live: LivePlugin?) {
+        guard let found = tool.live else { return (true, nil) }
+        guard let now = await pluginNow(found), now.id == found.id, now.revision == found.revision,
+              now.tools.contains(tool.spec) else { return (false, nil) }
+        return (true, now)
     }
 
     /// The model called `tool`: its area, if listed, stays for this answer.

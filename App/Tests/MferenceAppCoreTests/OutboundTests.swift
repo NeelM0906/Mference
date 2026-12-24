@@ -88,7 +88,7 @@ final class ScriptedOutbound: OutboundChecking {
         let registry = ToolRegistry()
         registry.registerLive(linear)
         let made = registry.makeAnswer(for: ToolRequest(conversation: UUID(), chips: [.web]),
-                                       mayLeaveMac: { .open }, isStillThere: { _ in there.withLock { $0 } })
+                                       mayLeaveMac: { .open }, pluginNow: { found in there.withLock { $0 } ? found : nil })
         let answer = try #require(made)
         let outbound = ScriptedOutbound(whileSaving: { there.withLock { $0 = stays } })
         let result = await ToolPipeline(outbound: outbound).run(toolCall("close_issue"), in: answer)

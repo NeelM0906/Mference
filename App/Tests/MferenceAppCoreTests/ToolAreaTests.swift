@@ -44,14 +44,14 @@ import Testing
     func answer(_ plugins: [any ToolPlugin], mode: ToolPermissionMode = .askFirst, web: Bool = true,
                 settings: [String: ToolSetting] = [:], areas: ToolAreasInUse = ToolAreasInUse(),
                 isLive: Bool = false,
-                isStillThere: @escaping @Sendable (LiveTool) async -> Bool = { _ in true }) throws -> ToolAnswer {
+                pluginNow: @escaping @Sendable (LivePlugin) async -> LivePlugin? = { $0 }) throws -> ToolAnswer {
         let registry = ToolRegistry()
         for plugin in plugins {
             if isLive { registry.registerLive(plugin) } else { _ = try registry.register(plugin) }
         }
         let request = ToolRequest(conversation: UUID(), mode: mode, chips: web ? [.web] : [], settings: settings,
                                   areas: areas)
-        let answer = registry.makeAnswer(for: request, mayLeaveMac: { .open }, isStillThere: isStillThere)
+        let answer = registry.makeAnswer(for: request, mayLeaveMac: { .open }, pluginNow: pluginNow)
         return try #require(answer)
     }
 
@@ -329,7 +329,7 @@ import Testing
         var mail = Self.mail
         mail.handler = { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "ok") }
         let answer = try answer([Self.notes, mail], areas: Self.inUse("mail"),
-                                isLive: true, isStillThere: { tool in tool.plugin != "mail" || there.withLock { $0 } })
+                                isLive: true, pluginNow: { found in found.id != "mail" || there.withLock { $0 } ? found : nil })
         let list = answer.toolsSignature
         #expect(await ToolPipeline().run(toolCall("find_mail", ["query": "x"]), in: answer).status == .ran)
         there.withLock { $0 = false }
@@ -351,8 +351,38 @@ import Testing
             }
         }
         let approver = Leaves()
-        let answer = try answer([Self.notes], isLive: true, isStillThere: { _ in approver.there.withLock { $0 } })
+        let answer = try answer([Self.notes], isLive: true, pluginNow: { found in approver.there.withLock { $0 } ? found : nil })
         #expect(await ToolPipeline(approvals: approver).run(toolCall("create_note"), in: answer).status == .refused)
+    }
+
+    /// Another tool joins between the permission check and the run: the
+    /// call does not start on the site permission that just ended.
+    @Test func aSitePermissionThatEndsDuringTheChecksDoesNotRun() async throws {
+        struct Joins: ToolCallHook {
+            let join: @Sendable () -> Void
+            func willRun(_ call: ToolCall, spec: ToolSpec, in answer: ToolAnswer) async -> ToolOutcome? {
+                join()
+                return nil
+            }
+        }
+        let ran = Mutex(0), joined = Mutex(false)
+        let plugin = FakeToolPlugin(id: "crm", tools: [FakeToolPlugin.spec("look", .reads, defaultSetting: .ask)],
+                                    handler: { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "Seen.") },
+                                    scopeArgument: "site")
+        var more = plugin
+        more.tools.append(FakeToolPlugin.spec("peek", .reads, defaultSetting: .ask))
+        let later = LivePlugin(more)
+        let answer = try answer([plugin], isLive: true, pluginNow: { found in joined.withLock { $0 } ? later : found })
+        let approver = ScriptedApprover(
+            [.approveOnce], granted: [.scope(plugin: "crm", "a.example", live: LivePlugin(plugin))])
+        let call = toolCall("look", ["site": "a.example"])
+        #expect(await ToolPipeline(approvals: approver).run(call, in: answer).status == .ran)
+        #expect(approver.asked.isEmpty)
+        let hook = Joins { joined.withLock { $0 = true } }
+        #expect(await ToolPipeline(approvals: approver, hooks: [hook]).run(call, in: answer).status == .refused)
+        #expect(approver.asked.isEmpty && ran.withLock { $0 } == 1)
+        #expect(await ToolPipeline(approvals: approver).run(call, in: answer).status == .ran, "asked again")
+        #expect(approver.asked.map(\.grant) == [.scope(plugin: "crm", "a.example", live: later)])
     }
 }
 
@@ -779,6 +809,61 @@ extension ToolJSON {
         if let card { chat.toolApprovals.answer(card.id, with: .decline) }
         await chat.waitUntilIdle()
         #expect(ran.withLock { $0 } == (change == "same" ? 2 : 1), "\(change)")
+    }
+
+    /// The same within one answer: the next look asks again, once, and what
+    /// is allowed then holds for the plugin as it is now.
+    @Test(arguments: ["same", "another tool", "another tool's schema"])
+    func aSiteAllowedForALivePluginEndsWithinTheAnswerToo(change: String) async throws {
+        let look = FakeToolPlugin.spec("look", .reads, defaultSetting: .ask)
+        let peek = FakeToolPlugin.spec("peek", .reads, defaultSetting: .ask)
+        let ran = Mutex(0), live = Shelf([])
+        var later = FakeToolPlugin(id: "crm", tools: [look, peek], scopeArgument: "site")
+        switch change {
+        case "another tool": later.tools.append(FakeToolPlugin.spec("poke", .reads, defaultSetting: .ask))
+        case "another tool's schema":
+            later.tools[1] = FakeToolPlugin.spec("peek", .reads, required: ["site"], defaultSetting: .ask)
+        default: break
+        }
+        later.handler = { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "Seen.") }
+        let changed = later
+        live.plugins = [FakeToolPlugin(id: "crm", tools: [look, peek], handler: { _ in
+            ran.withLock { $0 += 1 }
+            live.plugins = [changed]
+            return ToolOutcome(content: "Seen.")
+        }, scopeArgument: "site")]
+        func reply(_ page: String) -> ScriptedEngineService.Reply {
+            Self.calls(toolCall("look", ["site": "a.example", "page": page], id: "l\(page)"))
+        }
+        let service = ScriptedEngineService(replies: [
+            reply("1"), reply("2"), reply("3"), .init(content: "Seen."), reply("4"), .init(content: "Again."),
+        ])
+        let chat = Self.chat(service, container: try AppModelContainer.inMemory(), plugins: [], live: live)
+        func nextCard() async throws -> ToolApprovalRequest? {
+            try await ChatPipelineTests.waitUntil {
+                chat.toolApprovals.current(for: chat.selectedID) != nil || !chat.isGenerating
+            }
+            return chat.toolApprovals.current(for: chat.selectedID)
+        }
+        chat.draft = "Look at a.example"
+        chat.send()
+        chat.toolApprovals.answer(try #require(try await nextCard()).id, with: .allowForChat)
+        if change != "same" {
+            let card = try #require(try await nextCard(), "the plugin changed, so the site asks again")
+            #expect(card.mayAllowForChat)
+            #expect(ran.withLock { $0 } == 1)
+            chat.toolApprovals.answer(card.id, with: .allowForChat)
+        }
+        #expect(try await nextCard() == nil, "nothing changed since")
+        await chat.waitUntilIdle()
+        #expect(ran.withLock { $0 } == 3)
+
+        chat.pluginsChanged()
+        chat.draft = "Look again"
+        chat.send()
+        #expect(try await nextCard() == nil, "the next answer has the plugin that was allowed")
+        await chat.waitUntilIdle()
+        #expect(ran.withLock { $0 } == 4)
     }
 
     @Test func anAnswerKeepsItsListWhenAPluginGoes() async throws {

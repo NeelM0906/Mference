@@ -11,6 +11,13 @@ public struct LivePlugin: Sendable, Hashable {
     func tool(_ spec: ToolSpec) -> LiveTool { LiveTool(plugin: id, revision: revision, spec: spec) }
 }
 
+extension LivePlugin {
+    /// `plugin` as it is now, with every tool it has.
+    init(_ plugin: any ToolPlugin) {
+        self.init(id: plugin.id, revision: plugin.revision, tools: plugin.tools)
+    }
+}
+
 /// A tool of a live plugin as one answer found it. What a chat allows, and
 /// an answer in progress, belong to exactly this: another plugin, account or
 /// version of the tool is never the same one, whatever its name.

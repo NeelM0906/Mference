@@ -1755,15 +1755,13 @@ public final class ChatViewModel {
                 guard let provider, !provider.needsWebConsent else { return .offInSettings }
                 return provider.webUnavailableReason == nil ? .open : .offline
             }
-        }, isStillThere: { [weak self] tool in
-            await self?.hasLiveTool(tool) ?? false
+        }, pluginNow: { [weak self] found in
+            await self?.livePlugin(found.id)
         })
     }
 
-    /// Whether `tool` is there now exactly as an answer found it.
-    private func hasLiveTool(_ tool: LiveTool) -> Bool {
-        guard let now = livePlugins().first(where: { $0.id == tool.plugin }) else { return false }
-        return now.revision == tool.revision && now.tools.contains(tool.spec)
+    private func livePlugin(_ id: String) -> LivePlugin? {
+        livePlugins().first { $0.id == id }.map(LivePlugin.init)
     }
 
     // MARK: Context estimate
