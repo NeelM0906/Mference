@@ -65,10 +65,8 @@ public struct ToolboxPlugin: ToolPlugin {
         guard call.name == "open_page", let address = call.arguments[string: "url"] else {
             return OutboundContent(destination: "Web", fields: [OutboundField(call.name, call.arguments.canonicalText)])
         }
-        // Read as a person would: "%20" and "+" can hide words.
-        let shown = address.replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? address
         return OutboundContent(destination: WebToolbox.pageURL(address)?.host(percentEncoded: false) ?? "A page",
-                               fields: [OutboundField("Page", shown)])
+                               fields: [.page(address)])
     }
 }
 

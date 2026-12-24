@@ -17,6 +17,23 @@ public struct OutboundField: Sendable, Hashable, Codable {
         self.label = label
         self.text = text
     }
+
+    /// A page's address, read as a person would: "%20" and "+" can hide
+    /// words, and one broken escape must not hide the rest.
+    public static func page(_ address: String) -> OutboundField {
+        var bytes: [UInt8] = [], rest = Array(address.utf8)[...]
+        while let byte = rest.popFirst() {
+            let digits = String(decoding: rest.prefix(2), as: UTF8.self)
+            if byte == UInt8(ascii: "%"), digits.count == 2, digits.allSatisfy(\.isHexDigit),
+               let decoded = UInt8(digits, radix: 16) {
+                bytes.append(decoded)
+                rest = rest.dropFirst(2)
+            } else {
+                bytes.append(byte == UInt8(ascii: "+") ? UInt8(ascii: " ") : byte)
+            }
+        }
+        return OutboundField("Page", String(decoding: bytes, as: UTF8.self))
+    }
 }
 
 /// What a call would send, and where, in the exact words that would leave.

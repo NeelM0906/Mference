@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 @testable import MferenceAppCore
+import MferenceEngine
 import Synchronization
 import Testing
 
@@ -297,6 +298,37 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(approver.asked.count == 4)
     }
 
+    /// A no to a longer part covers what was allowed of it before.
+    @Test func aNoCoversThePartsInsideWhatItRefused() async throws {
+        let approver = ScriptedApprover([.approveOnce, .decline, .decline])
+        let answer = try answer([Self.web], text: ChatText(privateText: ["The flat of Marta Lindqvist at Harbour House"]))
+        let pipeline = ToolPipeline(approvals: approver, asksBeforePrivateTextLeaves: true)
+        #expect(await pipeline.run(toolCall("web_search", ["query": "plumber Lindqvist"]), in: answer).status == .ran)
+        #expect(await pipeline.run(toolCall("web_search", ["query": "Marta Lindqvist at Harbour House"]), in: answer).status == .declined)
+        #expect(approver.asked.last?.presentation.marks?.map(\.text) == ["Marta Lindqvist at Harbour House"])
+        #expect(await pipeline.run(toolCall("web_search", ["query": "lindqvist reviews"]), in: answer).status == .declined)
+    }
+
+    /// An approved look-up does not cover a change that goes to the same
+    /// receiver, even in a chat that allows changes.
+    @Test func aChangeAsksForPrivateTextEachTime() async throws {
+        let post = FakeToolPlugin.spec("post_note", .changes)
+        let poster = FakeToolPlugin(id: "poster", tools: [
+            FakeToolPlugin.spec("look", .leavesMac),
+            ToolSpec(definition: post.definition, effect: .changes, title: post.title, leavesMac: true),
+        ])
+        let registry = ToolRegistry()
+        _ = try registry.register(poster)
+        let made = registry.openAnswer(for: ToolRequest(conversation: UUID(), mode: .allowChanges, chips: [.web]),
+                                       chatText: ChatText(privateText: ["The landlord is Marta Lindqvist"]))
+        let answer = try #require(made), approver = ScriptedApprover([.approveOnce, .approveOnce, .approveOnce])
+        let pipeline = ToolPipeline(approvals: approver, asksBeforePrivateTextLeaves: true)
+        #expect(await pipeline.run(toolCall("look", ["at": "Lindqvist"], id: "c1"), in: answer).status == .ran)
+        #expect(await pipeline.run(toolCall("post_note", ["to": "Lindqvist"], id: "c2"), in: answer).status == .ran)
+        #expect(await pipeline.run(toolCall("post_note", ["to": "Lindqvist", "day": "2"], id: "c3"), in: answer).status == .ran)
+        #expect(approver.asked.map(\.toolName) == ["look", "post_note", "post_note"])
+    }
+
     /// What goes to a connection asks each time, whatever was approved, also
     /// for a look-up of the app's own that names the same receiver.
     @Test func aConnectionAsksForPrivateTextEachTime() async throws {
@@ -389,8 +421,78 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(outbound.rows.map(\.tool) == ["Open a page", "Open a page"])
         #expect(outbound.rows.map { $0.content?.fields.first?.text } == [nil, "https://a.example/menu"])
         #expect(await pipeline.run(toolCall("press", ["name": "Marta"]), in: answer).status == .ran)
-        #expect(outbound.rows.dropFirst(2).first?.answer == .approved)
-        #expect(outbound.rows.dropFirst(2).allSatisfy { $0.content == nil && $0.hadPrivateText })
+        #expect(outbound.rows.dropFirst(2).map(\.tool) == ["Press", "Open a page", "Open a page"])
+        #expect(outbound.rows.dropFirst(2).allSatisfy { $0.content == nil && $0.hadPrivateText && $0.answer == .approved })
+        // The same part goes there again: nobody is asked, and it is listed.
+        #expect(await pipeline.run(toolCall("press", ["name": "Marta"]), in: answer).status == .ran)
+        #expect(outbound.rows.dropFirst(5).map(\.tool) == ["Press", "Open a page", "Open a page"])
+        #expect(outbound.rows.dropFirst(5).allSatisfy { $0.answer == .notAsked })
+    }
+
+    /// A page can carry what was typed on the one before in its address.
+    @Test(arguments: ["email=anna%40post.example", "q=M%C3%BCller", "q=first+Lindqvist", "tel=555+010+0142",
+                      "email=anna%40post.example&x=%FF"])
+    func anAddressIsReadAsAPersonWould(query: String) async throws {
+        var browser = browser(on: { "shop.example" }, says: "Checkout")
+        browser.onRun = { context in URL(string: "https://shop.example/checkout?" + query).map { context.opened($0) } }
+        let outbound = ScriptedOutbound()
+        let answer = try answer([browser], text: ChatText(privateText: [
+            "Write to anna@post.example or call Jan Müller or Marta Lindqvist, 555 010 0142"]))
+        let pipeline = ToolPipeline(outbound: outbound, asksBeforePrivateTextLeaves: true)
+        #expect(await pipeline.run(toolCall("press", ["name": "Continue"]), in: answer).status == .ran)
+        #expect(outbound.rows.map(\.hadPrivateText) == [true] && outbound.rows.first?.content == nil)
+    }
+
+    /// The page's own text in its address is not kept either, but which site
+    /// it was is no news.
+    @Test func aPagesOwnTextIsLeftOutOfItsAddress() async throws {
+        var browser = browser(on: { "clinic.example" }, says: "Booking 88123456 for Lindqvist")
+        browser.onRun = { context in URL(string: "https://clinic.example/booking/88123456").map { context.opened($0) } }
+        let outbound = ScriptedOutbound(), answer = try answer([browser])
+        let pipeline = ToolPipeline(outbound: outbound, asksBeforePrivateTextLeaves: true)
+        #expect(await pipeline.run(toolCall("press", ["name": "Your booking"]), in: answer).status == .ran)
+        #expect(outbound.rows.map(\.content) == [OutboundContent(destination: "clinic.example",
+                                                                 fields: [OutboundField("Page", "clinic.example")])])
+    }
+
+    /// The name of who gets it can be private while the text is not. A site's
+    /// name on its own pages hides nothing.
+    @Test func aRowHidesASiteWithAPrivateName() async throws {
+        func row(on site: String, says: String, private text: [String]) async throws -> OutboundRow? {
+            let outbound = ScriptedOutbound()
+            let answer = try self.answer([browser(on: { site }, says: says)], text: ChatText(privateText: text))
+            let pipeline = ToolPipeline(outbound: outbound, asksBeforePrivateTextLeaves: true)
+            #expect(await pipeline.run(toolCall("look"), in: answer).status == .ran)
+            #expect(await pipeline.run(toolCall("look", ["at": "https://\(site)/dates"]), in: answer).status == .ran)
+            return outbound.rows.last
+        }
+        #expect(try await row(on: "amazon.example", says: "Sign in to Amazon", private: [])?.content?.destination == "amazon.example")
+        let outbound = ScriptedOutbound()
+        let answer = try answer([browser(on: { "lindqvist-clinic.example" }, says: "Dates")],
+                                text: ChatText(privateText: ["The landlord is Marta Lindqvist"]))
+        let pipeline = ToolPipeline(outbound: outbound, asksBeforePrivateTextLeaves: true)
+        #expect(await pipeline.run(toolCall("look", ["date": "3 January"]), in: answer).status == .ran)
+        #expect(outbound.rows.map(\.hadPrivateText) == [true] && outbound.rows.first?.content == nil)
+    }
+
+    /// A look-up that is given up on can still open a page.
+    @Test func aPageOpenedAfterTheTimeIsUpIsListed() async throws {
+        var web = Self.web
+        let late = Mutex<(@Sendable (URL) -> Void)?>(nil), release = FakeEngineLatch()
+        web.onRun = { context in late.withLock { $0 = context.opened } }
+        web.handler = { _ in
+            await Task.detached { try? await release.wait() }.value
+            if let url = URL(string: "https://a.example/late") { late.withLock { $0 }?(url) }
+            return ToolOutcome(content: "Late")
+        }
+        let outbound = ScriptedOutbound(), answer = try answer([web])
+        let limits = ToolPipelineLimits(callTimeout: .milliseconds(20), cancelGrace: .milliseconds(20))
+        let pipeline = ToolPipeline(limits: limits, outbound: outbound)
+        #expect(await pipeline.run(toolCall("web_search", ["query": "kettle"]), in: answer).status == .timedOut)
+        #expect(outbound.rows.count == 1)
+        release.open()
+        try await ChatPipelineTests.waitUntil { outbound.rows.count == 2 }
+        #expect(outbound.rows.last?.content?.destination == "a.example")
     }
 
     /// A search reads its best results by itself, and each is a site that
@@ -439,7 +541,10 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(try marks("Tax_Return.Marta_Lindqvist.pdf", "Lindqvist tax") == ["Lindqvist"])
         #expect(try marks("Screenshot 2026-12-24 at 10.15.30.png", "macOS screenshot permission").isEmpty)
         let picture = ChatAttachment(filename: "Lease.HEIC", kind: .image, byteCount: 1, text: "")
-        #expect(picture.privateText == ["", "file Lease"])
+        #expect(picture.privateText == ["", "lease", "file Lease"])
+        #expect(try marks("invoice anna@post.example.pdf", "mail to anna@post.example") == ["anna@post.example"])
+        #expect(try marks("Lease – Lindqvist.pdf", "Lindqvist reviews") == ["Lindqvist"])
+        #expect(try marks("Scanned Document.pdf", "how to shrink a document").isEmpty)
     }
 
     /// The name reaches the answer from a stored message.
@@ -450,7 +555,7 @@ final class ScriptedOutbound: OutboundChecking {
         _ = try store.append(to: conversation, role: .user, content: "Keep this") {
             $0.attachments = [ChatAttachment(filename: "Lindqvist lease.pdf", kind: .document, byteCount: 1, text: "Rent")]
         }
-        #expect(chat.chatText(of: conversation).privateText == ["Rent", "file Lindqvist lease"])
+        #expect(chat.chatText(of: conversation).privateText == ["Rent", "lindqvist lease", "file Lindqvist lease"])
     }
 
     /// Boxes show each receiver, so the card keeps its words and adds what is private.

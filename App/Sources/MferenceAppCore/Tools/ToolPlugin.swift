@@ -248,9 +248,10 @@ public protocol ToolPlugin: Sendable {
     /// Whether the tools' results are the person's own data (files, mail,
     /// events). True unless the plugin reads only public pages.
     var returnsPrivateText: Bool { get }
-    /// Whether a call that asks nothing and holds nothing private gets a row
-    /// in "What Mference sent". True unless it only looks around where the
-    /// person can see it already (reading, scrolling or pressing on a page).
+    /// Whether a call gets a row in "What Mference sent" when nobody was asked
+    /// and it takes no private text to a new place. True unless it only looks
+    /// around where the person can see it already (reading, scrolling or
+    /// pressing on a page).
     func isRecorded(_ call: ToolCall) -> Bool
     /// The tools read what others wrote (a mail, a page, a service's answer)
     /// without asking. A text in it could talk the model into sending private

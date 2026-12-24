@@ -50,16 +50,18 @@ public struct ChatAttachment: Sendable, Hashable, Codable, Identifiable {
     /// What a chat holds as private because of this file: its text, and its
     /// name, which the model reads too.
     var privateText: [String] {
-        // The ending ("HEIC") says nothing about a person, nor does the word
-        // many names start with. A word in front lets the first one count.
-        var words = (filename as NSString).deletingPathExtension
-            .split { $0 == " " || $0 == "_" || $0 == "." }.map(String.init)
-        if let first = words.first, Self.ordinaryNames.contains(first.lowercased()) { words[0] = first.lowercased() }
-        return [text, "file " + words.joined(separator: " ")]
+        // The ending ("HEIC") says nothing about a person, nor do the words
+        // many names are made of. A word in front lets the first one count.
+        let name = (filename as NSString).deletingPathExtension
+        let words = name.split { !$0.isLetter && !$0.isNumber && !"-'’".contains($0) }.map { word in
+            Self.ordinaryNames.contains(word.lowercased()) ? word.lowercased() : String(word)
+        }
+        // Whole as well, for an address or a number in it.
+        return [text, name.lowercased(), "file " + words.joined(separator: " ")]
     }
 
     private static let ordinaryNames: Set<String> = [
-        "screenshot", "screen", "pasted", "photo", "picture", "image", "scan", "scanned", "document", "untitled", "invoice",
+        "screenshot", "screen", "shot", "graphic", "pasted", "photo", "picture", "image", "scan", "scanned", "document", "untitled", "invoice",
         "receipt", "resume", "letter", "report", "notes",
     ]
 

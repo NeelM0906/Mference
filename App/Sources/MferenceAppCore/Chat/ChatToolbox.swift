@@ -18,7 +18,8 @@ public struct ToolOutcome: Sendable, Hashable {
     public var madeProgress: Bool?
     /// Where the private text in `content` was read, by the name a call that
     /// goes there gives as its destination: the site of the page that was
-    /// open, whatever page was asked for. Nil: private everywhere.
+    /// open, whatever page was asked for. Read both in one step, as a page can
+    /// move on by itself. Nil: private everywhere.
     public var readAt: String?
     /// Transient page excerpts for opt-in review. Never encoded in the transcript.
     var webReads: [ReadablePage] = []

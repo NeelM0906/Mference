@@ -423,6 +423,7 @@ public final class ChatRunner {
                 // Writes that finished after an earlier answer stopped: the
                 // model hears what they did before this request.
                 let late = host?.takeLateNotes(conversationID: conversation.id) ?? []
+                for text in late { tools?.hold(text) }
                 // Late completions must reach the next model request with
                 // their timing and context, even on a status question.
                 if late.isEmpty, usesRecord, round == 0, carried == nil, !answerNowRequested, let tools,

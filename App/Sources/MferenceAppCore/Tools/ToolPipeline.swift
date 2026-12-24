@@ -260,7 +260,7 @@ public struct ToolPipeline: Sendable {
                 // What was read at the receiver may go back there.
                 let receiver = ToolPlace(plugin: known.plugin.id, name: content.destination)
                 marks += Self.unmarked(answer.copiedPrivateText(in: content, besides: receiver), besides: marks, in: content)
-                holdsPrivateText = !answer.copiedPrivateText(in: content).isEmpty
+                holdsPrivateText = answer.isPrivate(content, plugin: known.plugin.id)
             }
             holdsPrivateText = holdsPrivateText || mustReview || !marks.isEmpty
             let allowed = marks.filter { mayRepeat && answer.mayLeave($0, to: content.destination) }
@@ -290,13 +290,15 @@ public struct ToolPipeline: Sendable {
             var preview = proposed
             if let leaving, !marks.isEmpty {
                 preview.marks = marks
-                let parts = "“\(marks[0].text)”, \(marks[0].reason)" + (marks.count > 1 ? ", and \(marks.count - 1) more." : ".")
+                let parts = marks.map { "“\($0.text)”, \($0.reason)" }
                 if preview.choices?.isEmpty != false {
                     preview.preview = leaving.content.fields.map { "\($0.label): \($0.text)" }.joined(separator: "\n")
-                    preview.summary = "This would send " + parts
+                    preview.summary = "This would send " + parts[0] + (parts.count > 1 ? ", and \(parts.count - 1) more." : ".")
                 } else {
-                    // Boxes show each receiver, in the plugin's own words.
-                    preview.summary = [preview.summary, "This includes " + parts].filter { !$0.isEmpty }.joined(separator: " ")
+                    // Boxes show each receiver, in the plugin's own words, but
+                    // not the whole text: name every private part.
+                    preview.summary = [preview.summary, "This includes " + parts.joined(separator: "; ") + "."]
+                        .filter { !$0.isEmpty }.joined(separator: " ")
                 }
             }
             if !fileSources.isEmpty {
@@ -339,7 +341,7 @@ public struct ToolPipeline: Sendable {
             }
             record(.permissionAnswered(requestID: request.id, reply))
             guard reply.approves else {
-                if let leaving { answer.takeBack(marks, from: leaving.content.destination) }
+                if let leaving { answer.takeBack(from: leaving.content.destination) }
                 return await done(.declined, ToolOutcome(
                     content: marks.isEmpty || spec.effect.isWrite
                         ? "The person declined, so \(spec.title.lowercasedFirst) was not run. Do not try it "
@@ -441,6 +443,8 @@ public struct ToolPipeline: Sendable {
         running.scope = scope
         running.chosen = chosen
         running.opened = { url in pages.withLock { $0.append(url) } }
+        /// The pages since the last look.
+        @Sendable func opened() -> [URL] { pages.withLock { let new = $0; $0 = []; return new } }
         if known.plugin is FindToolsPlugin {
             running.bringIn = { FindToolsPlugin.outcome(await answer.bringIn($0), area: $0) }
         }
@@ -453,17 +457,21 @@ public struct ToolPipeline: Sendable {
             return await session.run(call, context: context)
         }
         open.withLock { $0 = false }
-        // Each page the call opened by itself gets a row, as one the model
-        // opens does. It keeps nothing when the call held private text, as the
-        // address may tell, or when the address holds some itself.
-        if let leaving {
-            for content in Self.pagesOpened(pages.withLock { $0 }) {
-                let page = OutboundRequest(tool: "Open a page", content: content, conversation: leaving.conversation)
-                let isPrivate = holdsPrivateText
-                    || asksBeforePrivateTextLeaves && !answer.copiedPrivateText(in: content).isEmpty
-                await outbound.record(OutboundRow(page, hadPrivateText: isPrivate,
-                                                  isPrivateChat: answer.isPrivateChat,
-                                                  answer: asked ? .approved : .notAsked, date: .now))
+        // However it ended, the model reads what it returned. Held first: a
+        // page's address can repeat what the page says.
+        if let raw, known.plugin.returnsPrivateText {
+            answer.hold(raw.content, from: ToolPlace(plugin: known.plugin.id, name: raw.readAt))
+        }
+        let approval: OutboundRow.Answer = asked ? .approved : .notAsked, callIsPrivate = holdsPrivateText
+        await recordPages(opened(), plugin: known.plugin.id, callIsPrivate: callIsPrivate, approval: approval, in: answer)
+        // A tool that is stopped can still open a page before it notices.
+        if ending != .finished {
+            Task {
+                let outcome = await work.value
+                if known.plugin.returnsPrivateText {
+                    answer.hold(outcome.content, from: ToolPlace(plugin: known.plugin.id, name: outcome.readAt))
+                }
+                await recordPages(opened(), plugin: known.plugin.id, callIsPrivate: callIsPrivate, approval: approval, in: answer)
             }
         }
         if !abandons {
@@ -483,10 +491,6 @@ public struct ToolPipeline: Sendable {
                 _ = await done(.ran, answer.numbered(outcome), late: true)
             }
             return pending
-        }
-        // However it ended, the model reads what it returned.
-        if ending != .finished, let raw, known.plugin.returnsPrivateText {
-            answer.hold(raw.content, from: ToolPlace(plugin: known.plugin.id, name: raw.readAt))
         }
         switch ending {
         case .finished:
@@ -515,12 +519,24 @@ public struct ToolPipeline: Sendable {
         }
     }
 
-    /// The pages a call opened by itself, each once.
-    static func pagesOpened(_ pages: [URL]) -> [OutboundContent] {
+    /// Each page a call opened by itself gets one row, as a page the model
+    /// opens does. It keeps nothing when the call held private text, as the
+    /// address may tell, or when the address holds some of another place.
+    private func recordPages(_ pages: [URL], plugin: String, callIsPrivate: Bool, approval: OutboundRow.Answer,
+                             in answer: ToolAnswer) async {
         var seen: Set<URL> = []
-        return pages.compactMap { page in
-            guard let host = page.host(percentEncoded: false), seen.insert(page).inserted else { return nil }
-            return OutboundContent(destination: host, fields: [OutboundField("Page", page.absoluteString)])
+        for page in pages {
+            guard let host = page.host(percentEncoded: false), seen.insert(page).inserted else { continue }
+            var content = OutboundContent(destination: host, fields: [.page(page.absoluteString)]), isPrivate = callIsPrivate
+            if asksBeforePrivateTextLeaves, !isPrivate {
+                isPrivate = answer.isPrivate(content, plugin: plugin, countsOwn: false)
+                // The page's own text is in its address, such as a booking's
+                // number: the site is enough.
+                if !isPrivate, answer.isPrivate(content, plugin: plugin) { content.fields = [OutboundField("Page", host)] }
+            }
+            let request = OutboundRequest(tool: "Open a page", content: content, conversation: answer.request.conversation)
+            await outbound.record(OutboundRow(request, hadPrivateText: isPrivate, isPrivateChat: answer.isPrivateChat,
+                                              answer: approval, date: .now))
         }
     }
 

@@ -442,10 +442,10 @@ public final class ToolAnswer: Sendable {
         letGo.withLock { $0[destination, default: []].formUnion(marks.map { $0.text.lowercased() }) }
     }
 
-    /// The person said no to a card that showed these parts: that holds from
-    /// here on, whatever they allowed before.
-    func takeBack(_ marks: [OutboundMark], from destination: String) {
-        letGo.withLock { $0[destination]?.subtract(marks.map { $0.text.lowercased() }) }
+    /// The person said no to a card for this receiver: from here on each part
+    /// asks again, as the one they refused can hold one they allowed before.
+    func takeBack(from destination: String) {
+        letGo.withLock { $0[destination] = nil }
     }
 
     /// Whether this part went to the same receiver earlier in this answer. It
@@ -467,6 +467,21 @@ public final class ToolAnswer: Sendable {
                 }
             }
         }
+    }
+
+    /// Whether the record keeps nothing of `content`: a part of it, or the
+    /// site that gets it, was copied from the chat's private text.
+    /// `countsOwn`: also from what `plugin` read on that site.
+    func isPrivate(_ content: OutboundContent, plugin: String, countsOwn: Bool = true) -> Bool {
+        let receiver = content.destination.lowercased(), place = ToolPlace(plugin: plugin, name: content.destination)
+        // "Web search" is the app's own word, not a site.
+        if receiver.contains("."), !receiver.contains(" ") {
+            let site = OutboundContent(destination: receiver, fields: [OutboundField("Site", receiver)])
+            if !copiedPrivateText(in: site, besides: place).isEmpty { return true }
+        }
+        if !copiedPrivateText(in: content, besides: place).isEmpty { return true }
+        // A site's name on its own pages says nothing new.
+        return countsOwn && copiedPrivateText(in: content).contains { !receiver.contains($0.text.lowercased()) }
     }
 
     /// Why a call of `spec` may not leave the Mac now; nil when it may, or
