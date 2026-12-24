@@ -59,6 +59,26 @@ import Testing
             previewDetail: (1...lines).map { "Line \($0) of the draft, as the person reads it." }.joined(separator: "\n"))) { _ in }
     }
 
+    /// Boxes to tick, in the chat and 300 points wide in the browser window.
+    @Test func approvalsWithBoxesAndNarrowOnesDraw() throws {
+        func card(_ count: Int) -> some View {
+            ComposerApprovalCard(request: ApprovalCardRequest(
+                question: "Unsubscribe from these?", systemImage: "envelope",
+                previewDetail: "Each gets one web request that says you want to leave.",
+                choices: (0..<count).map {
+                    ToolChoice(id: "\($0)", title: "deals\($0)@skyline.example (Skyline Deals)",
+                               detail: "https://skyline.example/leave?list=weekly&id=8f3c1b7a\($0)", isOn: $0 != 1)
+                })) { _ in }
+        }
+        let long = NSHostingView(rootView: card(20).frame(width: 640)).fittingSize.height
+        #expect(long < MFLayout.minimumWindow.height * 0.6, "20 senders stay inside the window")
+        _ = try Self.render(card(3).frame(width: 640), name: "harness-approval-boxes", size: CGSize(width: 720, height: 420))
+        _ = try Self.render(card(20).frame(width: 640), name: "harness-approval-boxes-long",
+                            size: CGSize(width: 720, height: 460), colorScheme: .dark)
+        _ = try Self.render(ComposerApprovalCard(request: HarnessPreview.eventApproval) { _ in }.frame(width: 300),
+                            name: "harness-approval-narrow", size: CGSize(width: 360, height: 420))
+    }
+
     @Test func arrowKeysMoveALongApprovalWithinItsText() {
         #expect(!ApprovalTextScroll(offset: 0, room: 0.5).isLong)
         let start = ApprovalTextScroll(offset: 0, room: 50)
@@ -66,6 +86,11 @@ import Testing
         #expect(start.offset(after: -1) == 0)
         #expect(start.offset(after: 1) == HarnessMetrics.approvalTextStep)
         #expect(ApprovalTextScroll(offset: 40, room: 50).offset(after: 1) == 50)
+        let middle = ApprovalTextScroll(offset: 300, room: 900)
+        #expect(middle.offset(after: ApprovalTextScroll.steps(for: .end) ?? 0) == 900)
+        #expect(middle.offset(after: ApprovalTextScroll.steps(for: .home) ?? 0) == 0)
+        #expect(ApprovalTextScroll.steps(for: .pageDown) == 5)
+        #expect(ApprovalTextScroll.steps(for: .return) == nil && ApprovalTextScroll.steps(for: "s") == nil)
     }
 
     @Test func settingsChatAndTools() throws {

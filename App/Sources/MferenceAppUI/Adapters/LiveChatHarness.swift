@@ -76,6 +76,10 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
         chat.toolApprovals.answer(request.id, with: LiveChatMapping.answer(decision))
     }
 
+    public func tick(_ choice: String, isOn: Bool, in request: ApprovalCardRequest) {
+        chat.toolApprovals.tick(choice, isOn: isOn, in: request.id)
+    }
+
     // MARK: Metrics
 
     public var metrics: ChatMetricsSnapshot {
@@ -445,7 +449,11 @@ enum LiveChatMapping {
         return ApprovalCardRequest(id: request.id, question: question, systemImage: image,
                                    previewTitle: summary.isEmpty ? nil : summary,
                                    previewDetail: presentation.preview, position: position, total: total,
-                                   mayAllowForChat: request.mayAllowForChat, allowScope: scope(of: request.grant))
+                                   mayAllowForChat: request.mayAllowForChat, allowScope: scope(of: request.grant),
+                                   choices: (presentation.choices ?? []).map {
+                                       ToolChoice(id: $0.id, title: ToolPresentation.line($0.title, limit: nil),
+                                                  detail: ToolPresentation.line($0.detail, limit: nil), isOn: $0.isOn)
+                                   })
     }
 
     static func fact(_ option: ModelOption?, for model: AppModel? = nil) -> ModelSeatFact {

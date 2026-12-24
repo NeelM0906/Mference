@@ -90,6 +90,12 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
 
     public var pendingApproval: ApprovalCardRequest? { pendingApprovals.first }
 
+    public func tick(_ choice: String, isOn: Bool, in request: ApprovalCardRequest) {
+        guard let index = pendingApprovals.firstIndex(where: { $0.id == request.id }),
+              let box = pendingApprovals[index].choices.firstIndex(where: { $0.id == choice }) else { return }
+        pendingApprovals[index].choices[box].isOn = isOn
+    }
+
     public func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision) {
         guard let index = pendingApprovals.firstIndex(where: { $0.id == request.id }) else { return }
         pendingApprovals.remove(at: index)

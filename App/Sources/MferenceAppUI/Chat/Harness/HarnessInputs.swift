@@ -536,11 +536,14 @@ public struct ApprovalCardRequest: Sendable, Hashable, Identifiable {
     /// What "Allow for this chat" covers when it is not just this tool: one
     /// site or connection, for every tool that looks something up there.
     public var allowScope: String?
+    /// Boxes to tick. Approving covers the ticked ones, and needs one.
+    public var choices: [ToolChoice]
 
     public init(id: UUID = UUID(), question: String, systemImage: String, previewTitle: String? = nil,
                 previewDetail: String? = nil, position: Int = 1, total: Int = 1, mayAllowForChat: Bool = true,
-                allowScope: String? = nil) {
-        self.mayAllowForChat = mayAllowForChat
+                allowScope: String? = nil, choices: [ToolChoice] = []) {
+        self.choices = choices
+        self.mayAllowForChat = mayAllowForChat && choices.isEmpty
         self.allowScope = allowScope
         self.id = id
         self.question = question
@@ -555,6 +558,9 @@ public struct ApprovalCardRequest: Sendable, Hashable, Identifiable {
     public var positionText: String? {
         total > 1 ? "\(position) of \(total)" : nil
     }
+
+    /// Whether there is anything to approve: one ticked box, if there are any.
+    var mayApprove: Bool { choices.isEmpty || choices.contains(where: \.isOn) }
 
     /// The scope as the card names it. The name comes from outside the app.
     private var scopeName: String? { allowScope.map { ToolPresentation.line($0, limit: 60) } }
@@ -583,6 +589,9 @@ public enum ApprovalDecision: String, Sendable, Hashable {
 public protocol ToolApprovalModel: AnyObject, Observable {
     /// The question on screen now, or nil.
     var pendingApproval: ApprovalCardRequest? { get }
+    /// The person ticked or unticked a box. `pendingApproval` then shows it,
+    /// and the answer covers it.
+    func tick(_ choice: String, isOn: Bool, in request: ApprovalCardRequest)
     func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision)
 }
 
@@ -636,7 +645,10 @@ public struct ApprovalGate: Equatable, Sendable {
     /// to the draft: printable characters only, never a ⌘ shortcut.
     public static func typedText(_ characters: String, command: Bool) -> String? {
         guard !command, !characters.isEmpty,
-              characters.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) && $0.value != 0x7F })
+              characters.unicodeScalars.allSatisfy({
+                  // AppKit names keys such as Page Down by private-use characters.
+                  !CharacterSet.controlCharacters.contains($0) && $0.value != 0x7F && !(0xF700...0xF74F).contains($0.value)
+              })
         else { return nil }
         return characters
     }

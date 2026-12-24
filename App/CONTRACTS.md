@@ -323,6 +323,16 @@ cut: they keep their start and end around "… 1,234 characters left out …". A
 plugin's own preview, and the outgoing text when private text is in it, are
 shown as they are.
 
+A card can hold boxes to tick (`ToolPresentation.choices`). The approval then
+covers the ticked ones alone: the tool reads them in `ToolRunContext.chosen`,
+nothing can be approved with none ticked, and the card has no "Allow for this
+chat". The ticks are kept with the waiting question, so the card shows the same
+ones when it is drawn again. `chosen` is nil when no card with boxes was
+answered, and a tool that offers boxes must then do nothing: offer them only
+from a tool whose effect always asks, each with an id of its own. The outgoing
+check sees every box; the record asks `outbound(for:chosen:)` and names the
+ticked ones.
+
 ## What leaves the Mac (2026-12-23)
 
 Every tool whose `ToolSpec.leavesMac` is true says what a call would send, and
