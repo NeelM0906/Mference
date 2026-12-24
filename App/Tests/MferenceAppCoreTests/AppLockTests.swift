@@ -1,5 +1,7 @@
 import Foundation
 import LocalAuthentication
+import Observation
+import Synchronization
 @testable import MferenceAppCore
 import Testing
 
@@ -73,7 +75,7 @@ import Testing
     }
 
     /// Nobody touches the window, so only the timer can hide it.
-    @Test func theTimerLocksAndUseStartsItAnew() async {
+    @Test func theTimerLocksAndUseStartsItAnew() async throws {
         let timer = FakeTimer()
         owner.answers = [true]
         let lock = AppLock(store: InMemorySettingsStore([AppLock.isOnKey: true, AppLock.idleKey: 5]), owner: owner,
@@ -81,16 +83,19 @@ import Testing
         var locks = 0
         lock.onLock = { locks += 1 }
         await lock.unlock()
-        await settle()
+        await wait { timer.asked.count == 1 }
         lock.noteUse()
-        await settle()
-        #expect(timer.asked == [.seconds(300), .seconds(300)])
+        await wait { timer.asked.count == 2 }
+        try #require(timer.asked == [.seconds(300), .seconds(300)])
         timer.end(0)
         await settle()
         #expect(!lock.isLocked && locks == 0, "the first one was cancelled by the use")
+        // What a view does that shows the lock screen.
+        let redraws = Mutex(0)
+        withObservationTracking { _ = lock.isLocked } onChange: { redraws.withLock { $0 += 1 } }
         timer.end(1)
-        await settle()
-        #expect(lock.isLocked && locks == 1)
+        await wait { lock.isLocked }
+        #expect(lock.isLocked && locks == 1 && redraws.withLock { $0 } == 1)
     }
 
     /// The Mac woke up and the timer is late: what is open outside the window
@@ -105,16 +110,60 @@ import Testing
         #expect(await !lock.unlock() && lock.isLocked && locks == 1)
     }
 
-    @Test func aNewIdleTimeCountsAtOnceAndIsKept() async {
-        let store = InMemorySettingsStore([AppLock.isOnKey: true, AppLock.idleKey: 60])
+    /// A click or a question may be the first to notice.
+    @Test func aLateTimerIsNoticedByAClickAndByAQuestion() async {
+        for notice in [{ $0.noteUse() }, { lock in Task { await lock.waitUntilUnlocked() } }] as [@MainActor (AppLock) -> Void] {
+            owner.answers = [true, true]
+            let lock = lock(minutes: 5)
+            await lock.unlock()
+            var locks = 0
+            lock.onLock = { locks += 1 }
+            clock.pass(300)
+            notice(lock)
+            await wait { locks == 1 }
+            #expect(locks == 1)
+            await lock.unlock()
+        }
+    }
+
+    // MARK: The idle time
+
+    @Test func aShorterIdleTimeAsksNothingAndCountsFromHere() async throws {
+        let store = InMemorySettingsStore([AppLock.isOnKey: true, AppLock.idleKey: 60]), timer = FakeTimer()
         owner.answers = [true]
-        let lock = lock(store: store)
+        let lock = AppLock(store: store, owner: owner, now: { [clock] in clock.now }, sleep: { await timer.sleep($0) })
         await lock.unlock()
-        lock.setIdleMinutes(7)
-        #expect(lock.idleMinutes == 60, "not one of the choices")
-        lock.setIdleMinutes(1)
+        await wait { timer.asked.count == 1 }
+        #expect(await !lock.setIdleMinutes(7) && lock.idleMinutes == 60, "not one of the choices")
+        clock.pass(180)
+        #expect(await lock.setIdleMinutes(1) && !lock.isLocked, "not locked under the person's hand")
+        await wait { timer.asked.count == 2 }
+        #expect(timer.asked.last == .seconds(60) && owner.reasons.count == 1)
         clock.pass(60)
         #expect(lock.isLocked && self.lock(store: store).idleMinutes == 1)
+        for index in timer.asked.indices { timer.end(index) }
+    }
+
+    /// Else anyone at an open window could do away with it.
+    @Test func aLongerIdleTimeOrNoneAsksLikeTurningItOff() async {
+        for (from, to, asks) in [(5, 15, true), (5, 0, true), (60, 0, true), (5, 5, false), (0, 60, false), (15, 1, false)] {
+            let store = InMemorySettingsStore([AppLock.isOnKey: true, AppLock.idleKey: from])
+            owner.reasons = []
+            owner.answers = asks ? [true, false, true] : [true]
+            let lock = lock(store: store)
+            await lock.unlock()
+            if asks {
+                #expect(await !lock.setIdleMinutes(to) && lock.idleMinutes == from, "\(from) to \(to), refused")
+                #expect(self.lock(store: store).idleMinutes == from)
+            }
+            #expect(await lock.setIdleMinutes(to) && lock.idleMinutes == to && !lock.isLocked)
+            #expect(owner.reasons.count == (asks ? 3 : 1), "\(from) to \(to)")
+        }
+    }
+
+    @Test func whileTheLockIsOffNoIdleTimeAsks() async {
+        let lock = lock(on: false, minutes: 5)
+        #expect(await lock.setIdleMinutes(0) && lock.idleMinutes == 0 && owner.reasons.isEmpty)
     }
 
     @Test func locksAfterTheIdleTimeAndUseStartsItAgain() async {
@@ -202,6 +251,21 @@ import Testing
         #expect(await !stopped.value)
     }
 
+    @Test func stopRightAfterTheUnlockStillCounts() async {
+        owner.answers = [true]
+        let lock = lock()
+        let errand = Task { await lock.waitUntilUnlocked() }
+        await settle()
+        await lock.unlock()
+        errand.cancel()
+        #expect(await !errand.value)
+    }
+
+    /// Until it is so. The time limit cancels the test, which ends this too.
+    private func wait(until condition: () -> Bool) async {
+        while !condition(), !Task.isCancelled { await Task.yield() }
+    }
+
     /// Lets the tasks that can go on do so.
     private func settle() async { for _ in 0..<10 { await Task.yield() } }
 
@@ -268,9 +332,19 @@ import Testing
         #expect(second == false && owner.reasons.count == 1)
     }
 
-    @Test func theIdleTimeStaysWhileLocked() {
+    @Test func theIdleTimeStaysWhileLocked() async {
         let lock = lock(minutes: 5)
-        lock.setIdleMinutes(0)
-        #expect(lock.idleMinutes == 5 && lock.isLocked)
+        #expect(await !lock.setIdleMinutes(1) && lock.idleMinutes == 5 && lock.isLocked && owner.reasons.isEmpty)
+    }
+
+    /// So that VoiceOver hears of the second one too.
+    @Test func eachFailedTrySaysSoAnew() async {
+        owner.answers = [false, false]
+        let lock = lock()
+        var before: [Bool] = []
+        owner.onAsk = { before.append(lock.needsAnotherTry) }
+        await lock.unlock()
+        await lock.unlock()
+        #expect(before == [false, false] && lock.needsAnotherTry)
     }
 }

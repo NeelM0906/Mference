@@ -68,12 +68,7 @@ struct AppLockSettings: View {
 
     let lock: AppLock
     /// Read again when the person comes back from System Settings.
-    @State private var canAsk: Bool
-
-    init(lock: AppLock) {
-        self.lock = lock
-        _canAsk = State(initialValue: lock.canAsk)
-    }
+    @State private var canAsk = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.l) {
@@ -90,12 +85,12 @@ struct AppLockSettings: View {
                         .disabled(lock.isAsking || !lock.isOn && !canAsk)
                 }
                 MFListRow("Lock again after") {
-                    Picker("Lock again after", selection: Binding(get: { lock.idleMinutes }, set: { lock.setIdleMinutes($0) })) {
+                    Picker("Lock again after", selection: Binding(get: { lock.idleMinutes }, set: { minutes in Task { await lock.setIdleMinutes(minutes) } })) {
                         ForEach(AppLock.idleChoices, id: \.self) { Text(Self.title(minutes: $0)).tag($0) }
                     }
                     .labelsHidden()
                     .fixedSize()
-                    .disabled(!lock.isOn)
+                    .disabled(!lock.isOn || lock.isAsking)
                 }
             }
             VStack(alignment: .leading, spacing: MFSpacing.m) {
@@ -107,6 +102,7 @@ struct AppLockSettings: View {
             .foregroundStyle(MFColor.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
+        .onAppear { canAsk = lock.canAsk }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             canAsk = lock.canAsk
         }
