@@ -27,7 +27,9 @@ public struct SkillFolder: Sendable, Hashable {
     private static func isIn(_ folder: String, _ path: String) -> Bool { path.utf8.starts(with: folder.utf8) }
 
     /// Changes when any file does.
-    public var fingerprint: String {
+    public let fingerprint: String
+
+    private static func fingerprint(of files: [String: Data]) -> String {
         var hash = SHA256()
         for path in files.keys.sorted() {
             let data = files[path] ?? Data()
@@ -44,6 +46,7 @@ public struct SkillFolder: Sendable, Hashable {
         var reader = Reader(root: folder)
         reader.read("")
         files = reader.files
+        fingerprint = Self.fingerprint(of: reader.files)
         var problems = reader.problems, notes: [SkillNote] = []
         guard let file = files["SKILL.md"] else {
             if problems.isEmpty {

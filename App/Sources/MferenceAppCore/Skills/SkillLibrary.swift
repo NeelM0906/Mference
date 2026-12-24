@@ -31,7 +31,8 @@ public final class SkillLibrary {
         public internal(set) var state: State
 
         public var id: URL { folder }
-        public var name: String { document?.name ?? folder.lastPathComponent }
+        /// A folder that is no skill can have any name.
+        public var name: String { document?.name ?? ToolPresentation.line(folder.lastPathComponent, limit: 60) }
         /// "trip-packing" as "Trip packing".
         public var title: String { SkillLibrary.title(of: name) }
     }
@@ -43,8 +44,8 @@ public final class SkillLibrary {
         var fingerprint: String
     }
 
-    /// A skill in use in a chat. The tools are kept with it: they hold also
-    /// when the skill is gone, as its instructions are in the chat.
+    /// A skill in use in a chat. The tools are kept with it: they still hold
+    /// when its files change and it goes off, as the chat has read them.
     struct Use: Codable, Hashable {
         var skill: String
         var tools: [String]?
@@ -65,9 +66,15 @@ public final class SkillLibrary {
     /// Every tool a chat can have (`ChatViewModel.settingsRegistry()`).
     @ObservationIgnored public var knownTools: @MainActor () -> [ToolSpec] = { [] }
 
+    /// Tests delete their folders instead of filling the person's Trash.
+    @ObservationIgnored var trash: @Sendable (URL) throws -> Void = {
+        try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+    }
+
     @ObservationIgnored private let store: any SettingsStore
     @ObservationIgnored private let personalFolder: URL
     @ObservationIgnored private let builtInFolder: URL?
+    @ObservationIgnored private var reloading: Task<Void, Never>?
     /// The names of Mference's own skills that wait for a tool.
     @ObservationIgnored private var waiting: Set<String> = []
     @ObservationIgnored private var choices: [String: Choice]
@@ -97,7 +104,18 @@ public final class SkillLibrary {
     // MARK: The list
 
     /// Reads the folders again. A skill whose files changed goes off here.
+    /// One after the other: a look that started earlier never ends later.
     public func reload() async {
+        let earlier = reloading
+        let look = Task {
+            await earlier?.value
+            await readFolders()
+        }
+        reloading = look
+        await look.value
+    }
+
+    private func readFolders() async {
         let folders = [builtInFolder, personalFolder]
         let found = await BlockingWork.run { folders.map { $0.map(Self.read) ?? [] } }
         var names: Set<String> = [], list: [Skill] = []
@@ -152,7 +170,9 @@ public final class SkillLibrary {
         guard let document = skill.document else { return skill.problems.first?.message }
         let tools = document.tools(known: Set(knownTools().map(\.name)))
         guard tools.known.isEmpty, !tools.unknown.isEmpty else { return nil }
-        return "Mference has none of the tools it asks for: \(tools.unknown.joined(separator: ", "))."
+        return "Mference has none of the tools it asks for: "
+            + tools.unknown.prefix(5).map { ToolPresentation.line($0, limit: 60) }.joined(separator: ", ")
+            + (tools.unknown.count > 5 ? " and \(tools.unknown.count - 5) more." : ".")
     }
 
     /// Turns on the skill as `skill` shows it. If its files changed since,
@@ -223,13 +243,13 @@ public final class SkillLibrary {
     @discardableResult
     public func remove(_ skill: Skill) async -> Bool {
         guard !skill.isBuiltIn else { return false }
-        let folder = skill.folder
-        guard await BlockingWork.run({ (try? FileManager.default.trashItem(at: folder, resultingItemURL: nil)) != nil })
+        let folder = skill.folder, trash = trash
+        guard await BlockingWork.run({ (try? trash(folder)) != nil })
         else { return false }
-        if skill.document != nil {
-            choices[skill.name] = nil
-            endUse(of: skill.name)
-        }
+        // An added skill's folder has its name, also when its files no longer
+        // make a skill.
+        choices[folder.lastPathComponent] = nil
+        endUse(of: folder.lastPathComponent)
         await reload()
         return true
     }
@@ -283,6 +303,8 @@ public final class SkillLibrary {
             await reload()
             return nil
         }
+        // The person may have turned it off meanwhile.
+        guard self.skill(named: name)?.state == .on else { return nil }
         return read
     }
 
