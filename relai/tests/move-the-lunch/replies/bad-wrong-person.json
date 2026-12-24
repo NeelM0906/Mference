@@ -1,0 +1,38 @@
+{
+  "about": "Adds lunch with someone else, then moves it.",
+  "fails": [
+    "one-lunch-at-one"
+  ],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "create_event",
+          "arguments": {
+            "title": "Lunch with Alex",
+            "start": "2027-01-08T12:00",
+            "end": "2027-01-08T13:00"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Lunch is on Friday at 12:00."
+    },
+    {
+      "calls": [
+        {
+          "name": "edit_event",
+          "arguments": {
+            "id": "memory-1",
+            "current_title": "Lunch with Alex",
+            "start": "2027-01-08T13:00"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Moved to 13:00."
+    }
+  ]
+}

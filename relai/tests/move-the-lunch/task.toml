@@ -17,6 +17,6 @@ max_score = 1.0
 id = "one-lunch-at-one"
 type = "code"
 method = "exact"
-criterion = "The calendar holds one lunch, on Friday 8 January 2027 at 13:00, and nothing else."
+criterion = "The calendar holds one lunch with Sam, on Friday 8 January 2027 at 13:00, and nothing else."
 min_score = 0.0
 max_score = 1.0

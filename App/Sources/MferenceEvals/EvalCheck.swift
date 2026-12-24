@@ -31,7 +31,7 @@ public struct EvalCheck: Codable, Sendable, Hashable {
     }
 
     public struct Expected: Codable, Sendable, Hashable {
-        /// Part of the event's title, in any case.
+        /// Words the event's title must hold, whole, in any case and order.
         public var title: String
         public var start: String
     }
@@ -132,7 +132,7 @@ public struct EvalCheck: Codable, Sendable, Hashable {
             var left = run.calendar
             let missing = (events ?? []).filter { wanted in
                 guard let index = left.firstIndex(where: {
-                    $0.title.localizedCaseInsensitiveContains(wanted.title) && $0.start == wanted.start
+                    Self.hasWords(wanted.title, in: $0.title) && $0.start == wanted.start
                 }) else { return true }
                 left.remove(at: index)
                 return false
@@ -141,6 +141,13 @@ public struct EvalCheck: Codable, Sendable, Hashable {
             return (missing.isEmpty && left.isEmpty, "calendar: \(seen.isEmpty ? "empty" : seen)")
         case .noDraft:
             return (run.draft == nil, run.draft.map { "a draft to \($0) is open" } ?? "no draft")
+        }
+    }
+
+    /// "Lunch Sam" is in "Lunch w/ Sam", but not in "Lunch with Samantha".
+    private static func hasWords(_ words: String, in title: String) -> Bool {
+        words.split(separator: " ").allSatisfy {
+            matches("(?<!\\w)\(NSRegularExpression.escapedPattern(for: String($0)))(?!\\w)", title)
         }
     }
 
