@@ -89,8 +89,7 @@ extension SkillDocument {
         guard var text = String(data: data, encoding: .utf8) else {
             return (nil, [SkillProblem(.notText, "SKILL.md is not plain text in UTF-8.")])
         }
-        text = text.replacingOccurrences(of: "\r\n", with: "\n")
-        if text.unicodeScalars.first == "\u{FEFF}" { text.unicodeScalars.removeFirst() }
+        text = withoutWindowsMarks(text)
         if let line = lineWithHiddenCharacters(text) {
             return (nil, [SkillProblem(.hiddenCharacters, "Line \(line) of SKILL.md has characters nobody can see. "
                 + "They could hide instructions, so remove them.")])
@@ -170,6 +169,18 @@ extension SkillDocument {
 
     private static func unique(_ names: [String]) -> [String] {
         names.reduce(into: []) { list, name in if !name.isEmpty, !list.contains(name) { list.append(name) } }
+    }
+
+    /// Without the byte order mark and the line ends Windows programs write.
+    static func withoutWindowsMarks(_ text: String) -> String {
+        var text = text.replacingOccurrences(of: "\r\n", with: "\n")
+        if text.unicodeScalars.first == "\u{FEFF}" { text.unicodeScalars.removeFirst() }
+        return text
+    }
+
+    /// The same for a file's name, where a line break hides text too.
+    static func hidesText(inName name: String) -> Bool {
+        lineWithHiddenCharacters(name) != nil || name.unicodeScalars.contains { $0 == "\n" || $0 == "\t" }
     }
 
     /// The first line with characters the person would not see on the card
