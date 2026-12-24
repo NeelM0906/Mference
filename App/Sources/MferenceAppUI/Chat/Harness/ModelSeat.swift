@@ -11,6 +11,9 @@ enum HarnessMetrics {
     static let seatRootRowHeight: CGFloat = 36
     static let seatModelRowHeight: CGFloat = 30
     static let seatMenuMaxHeight: CGFloat = 470
+    /// The "/" menu (`max-width: 360px`) and its icon tile (`34px`).
+    static let slashMenuWidth: CGFloat = 360
+    static let slashIconTile: CGFloat = 34
     /// The check in front of the current choice.
     static let checkWidth: CGFloat = 14
     /// A metrics pill (`height: 24px`) and its panel.

@@ -67,6 +67,8 @@ struct ChatDetail: View {
     let actions: ChatActions
     /// The seat menu hanging over the messages, if one is open.
     @State private var menu: ComposerMenu?
+    /// The "/" menu, open while the message is a command.
+    @State private var slash = SlashMenu()
     @State private var harness: LiveChatHarness
 
     init(model: ChatViewModel, actions: ChatActions, presentation: ChatPresentation) {
@@ -114,7 +116,7 @@ struct ChatDetail: View {
                     ModelNoteNotice(note: note, openModelLibrary: actions.openModelLibrary)
                 }
                 if let load = model.visibleLoad { ModelLoadCard(model: model, load: load) }
-                Composer(model: model, harness: harness, menu: $menu, actions: actions,
+                Composer(model: model, harness: harness, menu: $menu, slash: $slash, actions: actions,
                          homeHeight: home ? detailHeight : nil)
             }
             .frame(maxWidth: home ? MFLayout.contentMaxWidth : ChatMetrics.columnWidth)
@@ -136,10 +138,11 @@ struct ChatDetail: View {
             }
             Color.clear.frame(height: 0)
                 .overlay(alignment: .bottom) {
-                    if menu != nil {
+                    if menu != nil || !slash.rows(for: model.draft, in: ComposerLayout.offeredSkills(
+                        harness, menu: menu, isAnswering: harness.isAnswering)).isEmpty {
                         Color.clear.frame(height: detailHeight)
                             .contentShape(Rectangle())
-                            .onTapGesture { menu = nil }
+                            .onTapGesture { menu = nil; slash.close() }
                             .accessibilityHidden(true)
                     }
                 }

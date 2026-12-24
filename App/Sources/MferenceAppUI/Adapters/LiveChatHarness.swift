@@ -7,7 +7,7 @@ import Observation
 /// pipeline's questions and the busy-chat queue all read `ChatViewModel`.
 @Observable
 public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMetricsSource, ToolApprovalModel,
-    ChatQueueModel {
+    ChatQueueModel, SkillPickerModel {
     @ObservationIgnored let chat: ChatViewModel
     /// Chats where Allow changes was confirmed in this run of the app.
     private var confirmedAllowChanges: Set<UUID> = []
@@ -79,6 +79,15 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
     public func tick(_ choice: String, isOn: Bool, in request: ApprovalCardRequest) {
         chat.toolApprovals.tick(choice, isOn: isOn, in: request.id)
     }
+
+    // MARK: Skills
+
+    /// None until the app has a skill library, so "/" stays a character.
+    public var skillChoices: [SkillChoice] { [] }
+    public var skillInUse: SkillInUse? { nil }
+
+    @discardableResult
+    public func useSkill(_ id: SkillChoice.ID?) -> Bool { false }
 
     // MARK: Metrics
 

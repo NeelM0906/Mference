@@ -13,14 +13,18 @@ struct HarnessComposerModels {
     /// Nil until the tool pipeline asks: no question card shows.
     var approvals: (any ToolApprovalModel)?
     var queue: any ChatQueueModel
+    /// Nil: no "/" menu and no skill chip.
+    var skills: (any SkillPickerModel)?
 
     /// Every model from one object (the preview chat, or one adapter).
-    init(_ all: some ModelSeatModel & PermissionSeatModel & ChatMetricsSource & ToolApprovalModel & ChatQueueModel) {
+    init(_ all: some ModelSeatModel & PermissionSeatModel & ChatMetricsSource & ToolApprovalModel & ChatQueueModel
+        & SkillPickerModel) {
         seat = all
         permission = all
         metrics = all
         approvals = all
         queue = all
+        skills = all
     }
 
     /// The live chat before the tool pipeline: the model seat, the metrics
@@ -31,6 +35,7 @@ struct HarnessComposerModels {
         metrics = chat
         approvals = nil
         queue = chat
+        skills = nil
     }
 }
 
@@ -63,6 +68,12 @@ enum ComposerLayout {
     /// and an open menu must not take keys meant for an approval.
     static func visibleMenu(_ menu: ComposerMenu?, isAnswering: Bool) -> ComposerMenu? {
         isAnswering ? nil : menu
+    }
+
+    /// The skills "/" offers now. None while an answer runs, whose tools a
+    /// skill would change, and none under an open seat menu.
+    static func offeredSkills(_ skills: (any SkillPickerModel)?, menu: ComposerMenu?, isAnswering: Bool) -> [SkillChoice] {
+        menu == nil && !isAnswering ? skills?.skillChoices ?? [] : []
     }
 
     enum QueueAction: Equatable { case edit, steerNow, sendNow, remove }
@@ -104,6 +115,7 @@ struct HarnessComposer: View {
     var onManageModels: () -> Void = {}
     var onToolSettings: (() -> Void)? = {}
     @Binding var menu: ComposerMenu?
+    @Binding var slash: SlashMenu
     /// On Today the menu opens over the board. In a conversation it opens above the card.
     var homeHeight: CGFloat? = nil
     @AppStorage(MetricsRowStyle.storageKey) private var metricsStyle: MetricsRowStyle = MetricsRowStyle.defaultStyle
@@ -135,17 +147,21 @@ struct HarnessComposer: View {
             spaceAbove = frame.minY
             composerHeight = frame.height
         }
-        .overlay(alignment: isPermissionOpen ? .topLeading : .topTrailing) {
+        .overlay(alignment: isPermissionOpen || !slashRows.isEmpty ? .topLeading : .topTrailing) {
             let room = homeHeight.map { $0 - (spaceAbove ?? 0) - MFSpacing.s }
+            let listMaxHeight = SeatMenuRoom.listMaxHeight(spaceAbove: room.map { $0 - composerHeight } ?? spaceAbove)
             Group {
                 if case .permission(let confirming) = shownMenu, let permission = models.permission {
                     PermissionSeatMenu(model: permission, confirming: confirming ? .allowChanges : nil,
                                        onToolSettings: onToolSettings) { menu = nil }
                 } else if case .model(let pane) = shownMenu {
                     ModelSeatMenu(model: models.seat, pane: pane, onManageModels: onManageModels,
-                                  listMaxHeight: SeatMenuRoom.listMaxHeight(spaceAbove: room.map { $0 - composerHeight } ?? spaceAbove)) {
+                                  listMaxHeight: listMaxHeight) {
                         menu = nil
                     }
+                } else if !slashRows.isEmpty {
+                    SlashMenuView(rows: slashRows, highlight: slash.index(in: slashRows), maxHeight: listMaxHeight,
+                                  onPoint: { slash.point(at: $0) }, onPick: pick)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -161,6 +177,11 @@ struct HarnessComposer: View {
         .onChange(of: fieldTakesFocus) { _, takes in
             if takes { focused = true }
         }
+        .onChange(of: draft) { _, now in
+            slash.draftChanged(to: now)
+            // Typing a command closes a seat menu that is open.
+            if menu != nil, !slash.rows(for: now, in: models.skills?.skillChoices ?? []).isEmpty { menu = nil }
+        }
         .onChange(of: models.queue.isAnswering) { _, answering in
             menu = ComposerLayout.visibleMenu(menu, isAnswering: answering)
             // An Escape from the last answer never counts toward stopping this one.
@@ -171,6 +192,13 @@ struct HarnessComposer: View {
     private var shownMenu: ComposerMenu? {
         ComposerLayout.visibleMenu(menu, isAnswering: models.queue.isAnswering)
     }
+
+    private var offeredSkills: [SkillChoice] {
+        ComposerLayout.offeredSkills(models.skills, menu: shownMenu, isAnswering: models.queue.isAnswering)
+    }
+
+    /// What the "/" menu shows; empty while it is closed.
+    private var slashRows: [SkillChoice] { slash.rows(for: draft, in: offeredSkills) }
 
     private var fieldTakesFocus: Bool {
         ComposerLayout.focusesField(menu: shownMenu, hasPendingApproval: models.approvals?.pendingApproval != nil)
@@ -200,6 +228,9 @@ struct HarnessComposer: View {
 
     private var card: some View {
         VStack(alignment: .leading, spacing: MFSpacing.s) {
+            if let skill = models.skills?.skillInUse {
+                SkillInUseChip(skill: skill) { models.skills?.useSkill(nil) }
+            }
             if let attachments { attachments }
             TextField("", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
@@ -222,16 +253,26 @@ struct HarnessComposer: View {
                         else { draft = ComposerReturnKey.appendingNewline(to: draft) }
                         return .handled
                     case .submit(let key):
+                        // With the "/" menu open Return picks, and sends nothing.
+                        if key == .returnKey, slashKey(.pick) { return .handled }
                         submit(key)
                         return .handled
                     }
                 }
                 .onKeyPress(.escape) {
+                    if slashKey(.escape) { return .handled }
                     // Idle with no menu open, Escape is not the composer's.
                     guard models.queue.isAnswering || menu != nil else { return .ignored }
                     submit(.escape)
                     return .handled
                 }
+                .onKeyPress(keys: SlashMenu.keys, phases: [.down, .repeat]) { press in
+                    guard let key = SlashMenu.key(for: press.key, modifiers: press.modifiers,
+                                                  isRepeat: press.phase == .repeat),
+                          slashKey(key) else { return .ignored }
+                    return .handled
+                }
+                .overlay(alignment: .topLeading) { completion }
                 .accessibilityLabel("Message")
                 .accessibilityHint(models.queue.isAnswering ? BusyComposerKeys.hint : "")
             if models.queue.isAnswering {
@@ -343,6 +384,40 @@ struct HarnessComposer: View {
         .accessibilityValue(state.blockedReason ?? (isOn ? "On" : "Off"))
         .accessibilityHint(state.accessibilityHint)
         .accessibilityAddTraits(.isToggle)
+    }
+
+    /// The rest of the highlighted name, after the caret.
+    @ViewBuilder
+    private var completion: some View {
+        if let rest = slash.completion(for: draft, in: offeredSkills) {
+            HStack(spacing: 0) {
+                Text(draft).hidden()
+                Text(rest).foregroundStyle(MFColor.tertiary)
+            }
+            .font(MFFont.body)
+            .lineLimit(1)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func pick(_ id: SkillChoice.ID) {
+        // The message is only the command here. It stays when the skill was
+        // turned off in the meantime.
+        if models.skills?.useSkill(id) == true { draft = "" }
+        focused = true
+    }
+
+    /// True when the open "/" menu took the key.
+    private func slashKey(_ key: SlashMenu.Key) -> Bool {
+        let composing = (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true
+        switch slash.handle(key, draft: draft, choices: offeredSkills, composing: composing) {
+        case .passThrough: return false
+        case .handled: return true
+        case .pick(let id):
+            pick(id)
+            return true
+        }
     }
 
     private var isModelOpen: Bool { if case .model = menu { true } else { false } }
