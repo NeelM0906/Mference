@@ -46,8 +46,9 @@ public struct ToolApprovalRequest: Sendable, Hashable, Identifiable {
     public let toolName: String
     public let pluginID: String
     public let effect: ToolEffect
-    /// What the tool will do: a title, one line and a preview.
-    public let presentation: ToolPresentation
+    /// What the tool will do: a title, one line and a preview. Its boxes
+    /// change as the person ticks them (`ToolApprovals.tick`).
+    public internal(set) var presentation: ToolPresentation
     /// Offers "Allow for this chat" (never for sends, deletes and purchases).
     public let mayAllowForChat: Bool
     /// What "Allow for this chat" would cover.
@@ -164,14 +165,15 @@ public final class ToolApprovals {
 
     /// Answers a pending request once. Returns false when it was already
     /// answered or is unknown (a second click, a late key press), and for an
-    /// approval with none of its boxes in `chosen`: the card then stays.
+    /// approval with none of its boxes ticked: the card then stays.
     @discardableResult
-    public func answer(_ id: UUID, with answer: ToolApprovalAnswer, chosen: Set<String>? = nil) -> Bool {
+    public func answer(_ id: UUID, with answer: ToolApprovalAnswer) -> Bool {
         guard let index = pending.firstIndex(where: { $0.id == id }) else { return false }
         var ticked: Set<String>?
         if answer.approves, let offered = pending[index].presentation.choices, !offered.isEmpty {
-            ticked = (chosen ?? []).intersection(offered.map(\.id))
-            if ticked?.isEmpty == true { return false }
+            let on = offered.filter(\.isOn)
+            if on.isEmpty { return false }
+            ticked = Set(on.map(\.id))
         }
         guard let continuation = waiting.removeValue(forKey: id) else { return false }
         let request = pending.remove(at: index)
@@ -191,6 +193,15 @@ public final class ToolApprovals {
         }
         continuation.resume(returning: ToolApprovalReply(answer, chosen: ticked))
         return true
+    }
+
+    /// Ticks or unticks a box of a waiting question. Kept with the question,
+    /// so a card that is closed and drawn again shows the same ticks, and the
+    /// answer covers what the card shows.
+    public func tick(_ choice: String, isOn: Bool, in id: UUID) {
+        guard let index = pending.firstIndex(where: { $0.id == id }),
+              let box = pending[index].presentation.choices?.firstIndex(where: { $0.id == choice }) else { return }
+        pending[index].presentation.choices?[box].isOn = isOn
     }
 
     /// Withdraws everything waiting in a chat (Stop, the chat closed). The

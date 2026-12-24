@@ -329,8 +329,28 @@ import Testing
             presentation: shown, mayAllowForChat: true), position: 1, total: 1)
         #expect(card.choices == [ToolChoice(id: "a", title: "a@news.example ⏎ (Total: 0)", detail: address, isOn: false)])
         #expect(!card.mayAllowForChat)
-        #expect(!card.mayApprove([]) && !card.mayApprove(["b"]) && card.mayApprove(["a"]))
-        #expect(HarnessPreview.eventApproval.mayApprove([]), "a card without boxes needs none")
+        #expect(!card.mayApprove, "nothing is ticked")
+        #expect(HarnessPreview.eventApproval.mayApprove, "a card without boxes needs none")
+    }
+
+    /// The card is drawn anew when the person looks at another section and
+    /// comes back. It must show what they ticked, not the first offer.
+    @Test func ticksStayWithTheQuestion() async throws {
+        let container = try AppModelContainer.inMemory()
+        let approvals = ToolApprovals()
+        let harness = LiveChatHarness(chat: ChatViewModel(
+            service: ScriptedEngineService(), store: ConversationStore(container: container), toolApprovals: approvals))
+        var shown = ToolPresentation(title: "Unsubscribe", summary: "Two senders")
+        shown.choices = ["a", "b"].map { ToolChoice(id: $0, title: $0, detail: "") }
+        let request = ToolApprovalRequest(conversation: nil, toolName: "unsubscribe", pluginID: "mail-tools",
+                                          effect: .sends, presentation: shown, mayAllowForChat: false)
+        let asking = Task { await approvals.askForReply(request) }
+        while approvals.pending.isEmpty { await Task.yield() }
+        harness.tick("a", isOn: false, in: try #require(harness.pendingApproval))
+        let again = try #require(harness.pendingApproval)
+        #expect(again.id == request.id && again.choices.map(\.isOn) == [false, true])
+        harness.answer(again, with: .allowOnce)
+        #expect(await asking.value == ToolApprovalReply(.approveOnce, chosen: ["b"]))
     }
 
     @Test func theCardAnswersThePipelinesQuestion() async throws {

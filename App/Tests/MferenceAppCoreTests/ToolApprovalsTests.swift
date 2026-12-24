@@ -50,13 +50,17 @@ import Testing
         #expect(!asked.mayAllowForChat)
         let task = Task { await approvals.askForReply(asked) }
         await waitUntil { !approvals.pending.isEmpty }
-        for chosen: Set<String>? in [nil, [], ["somebody else"]] {
-            #expect(!approvals.answer(asked.id, with: .approveOnce, chosen: chosen))
-            #expect(!approvals.answer(asked.id, with: .allowForChat, chosen: chosen))
-        }
+        approvals.tick("a", isOn: false, in: asked.id)
+        approvals.tick("b", isOn: false, in: asked.id)
+        approvals.tick("somebody else", isOn: true, in: asked.id)
+        #expect(!approvals.answer(asked.id, with: .approveOnce))
+        #expect(!approvals.answer(asked.id, with: .allowForChat))
         #expect(approvals.pending.count == 1, "the card stays")
-        #expect(approvals.answer(asked.id, with: .approveOnce, chosen: ["b", "somebody else"]))
+        approvals.tick("b", isOn: true, in: asked.id)
+        // Even "Allow for this chat" is this one answer and no more.
+        #expect(approvals.answer(asked.id, with: .allowForChat))
         #expect(await task.value == ToolApprovalReply(.approveOnce, chosen: ["b"]))
+        #expect(approvals.grants.isEmpty)
         // Declining needs no box.
         let again = Task { await approvals.askForReply(asked) }
         await waitUntil { !approvals.pending.isEmpty }

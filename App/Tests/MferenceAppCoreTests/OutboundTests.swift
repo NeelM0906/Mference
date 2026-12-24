@@ -148,7 +148,8 @@ final class ScriptedOutbound: OutboundChecking {
         await waitUntil { !approvals.pending.isEmpty }
         let asked = try #require(approvals.pending.first)
         #expect(asked.presentation.choices?.map(\.id) == ["a", "b"])
-        #expect(approvals.answer(asked.id, with: .approveOnce, chosen: ["b"]))
+        approvals.tick("a", isOn: false, in: asked.id)
+        #expect(approvals.answer(asked.id, with: .approveOnce))
         #expect(await running.value.status == .ran)
         #expect(ran.withLock { $0 } == [["b"]])
         #expect(outbound.checked.map { $0.content.fields.map(\.label) } == [["a", "b"]])
@@ -169,7 +170,8 @@ final class ScriptedOutbound: OutboundChecking {
     private struct Senders: ToolPlugin {
         var onRun: @Sendable (ToolRunContext) -> Void
         let id = "senders", title = "Senders", symbol = "envelope"
-        let tools = [FakeToolPlugin.spec("leave", .sends)]
+        let tools = [ToolSpec(definition: FakeToolPlugin.spec("leave", .sends).definition, effect: .sends,
+                              title: "Leave", note: "Tells the senders", leavesMac: true)]
 
         @MainActor func makeSession(_ context: ToolSessionContext) -> (any ToolSession)? {
             FakeToolPlugin.Session(prompt: nil, handler: { _ in ToolOutcome(content: "left") }, onRun: onRun)

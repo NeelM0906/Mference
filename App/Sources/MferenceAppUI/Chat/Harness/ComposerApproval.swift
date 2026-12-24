@@ -14,25 +14,18 @@ import SwiftUI
 struct ComposerApprovalCard: View {
     let request: ApprovalCardRequest
     /// Letters typed into the card, for the draft it took the place of.
-    let onTyped: (String) -> Void
-    /// With the ids of the ticked boxes; nil for a card without boxes.
-    let onAnswer: (ApprovalDecision, Set<String>?) -> Void
+    var onTyped: (String) -> Void = { _ in }
+    /// A box was ticked (true) or unticked. The ticks are the request's, not
+    /// the card's: it can be closed and drawn again while it waits.
+    var onTick: (String, Bool) -> Void = { _, _ in }
+    let onAnswer: (ApprovalDecision) -> Void
     @State private var gate = ApprovalGate()
     @State private var keysArmed = false
     /// Bumped by every key that restarts the wait.
     @State private var armRound = 0
     @State private var textScroll = ApprovalTextScroll()
     @State private var textPosition = ScrollPosition(edge: .top)
-    @State private var ticked: Set<String>
     @FocusState private var focused: Bool
-
-    init(request: ApprovalCardRequest, onTyped: @escaping (String) -> Void = { _ in },
-         onAnswer: @escaping (ApprovalDecision, Set<String>?) -> Void) {
-        self.request = request
-        self.onTyped = onTyped
-        self.onAnswer = onAnswer
-        _ticked = State(initialValue: Set(request.choices.filter(\.isOn).map(\.id)))
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
@@ -156,7 +149,7 @@ struct ComposerApprovalCard: View {
                 .frame(maxHeight: HarnessMetrics.approvalTextMaxHeight)
                 .fixedSize(horizontal: false, vertical: true)
                 if !request.choices.isEmpty {
-                    Text("\(ticked.count) of \(request.choices.count) chosen")
+                    Text("\(request.choices.count(where: \.isOn)) of \(request.choices.count) chosen")
                         .font(MFFont.caption)
                         .foregroundStyle(MFColor.secondary)
                 }
@@ -178,9 +171,7 @@ struct ComposerApprovalCard: View {
 
     /// Title and detail wrap and are never cut off: ticking covers both.
     private func choiceRow(_ choice: ToolChoice) -> some View {
-        Toggle(isOn: Binding { ticked.contains(choice.id) } set: { isOn in
-            if isOn { ticked.insert(choice.id) } else { ticked.remove(choice.id) }
-        }) {
+        Toggle(isOn: Binding { choice.isOn } set: { onTick(choice.id, $0) }) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(choice.title).font(MFFont.preview).foregroundStyle(MFColor.ink)
                 if !choice.detail.isEmpty {
@@ -229,9 +220,9 @@ struct ComposerApprovalCard: View {
             }
         }
         .buttonStyle(.mfPrimary)
-        .disabled(!request.mayApprove(ticked))
+        .disabled(!request.mayApprove)
         .accessibilityLabel("Allow once")
-        .accessibilityHint(request.mayApprove(ticked) ? "Return" : "Choose at least one first")
+        .accessibilityHint(request.mayApprove ? "Return" : "Choose at least one first")
     }
 
     private func click(_ decision: ApprovalDecision) {
@@ -239,8 +230,8 @@ struct ComposerApprovalCard: View {
     }
 
     private func answer(_ decision: ApprovalDecision) {
-        guard decision == .decline || request.mayApprove(ticked), gate.admit(request) else { return }
-        onAnswer(decision, request.choices.isEmpty ? nil : ticked)
+        guard decision == .decline || request.mayApprove, gate.admit(request) else { return }
+        onAnswer(decision)
     }
 }
 

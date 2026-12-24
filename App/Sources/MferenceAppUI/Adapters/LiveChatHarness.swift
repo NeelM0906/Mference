@@ -72,8 +72,12 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
         return LiveChatMapping.card(first, position: 1, total: waiting.count)
     }
 
-    public func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision, chosen: Set<String>?) {
-        chat.toolApprovals.answer(request.id, with: LiveChatMapping.answer(decision), chosen: chosen)
+    public func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision) {
+        chat.toolApprovals.answer(request.id, with: LiveChatMapping.answer(decision))
+    }
+
+    public func tick(_ choice: String, isOn: Bool, in request: ApprovalCardRequest) {
+        chat.toolApprovals.tick(choice, isOn: isOn, in: request.id)
     }
 
     // MARK: Metrics

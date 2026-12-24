@@ -559,10 +559,8 @@ public struct ApprovalCardRequest: Sendable, Hashable, Identifiable {
         total > 1 ? "\(position) of \(total)" : nil
     }
 
-    /// Whether there is anything to approve with these boxes ticked.
-    func mayApprove(_ ticked: Set<String>) -> Bool {
-        choices.isEmpty || choices.contains { ticked.contains($0.id) }
-    }
+    /// Whether there is anything to approve: one ticked box, if there are any.
+    var mayApprove: Bool { choices.isEmpty || choices.contains(where: \.isOn) }
 
     /// The scope as the card names it. The name comes from outside the app.
     private var scopeName: String? { allowScope.map { ToolPresentation.line($0, limit: 60) } }
@@ -591,14 +589,10 @@ public enum ApprovalDecision: String, Sendable, Hashable {
 public protocol ToolApprovalModel: AnyObject, Observable {
     /// The question on screen now, or nil.
     var pendingApproval: ApprovalCardRequest? { get }
-    /// `chosen`: the ticked boxes' ids; nil for a card without boxes.
-    func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision, chosen: Set<String>?)
-}
-
-extension ToolApprovalModel {
-    public func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision) {
-        answer(request, with: decision, chosen: nil)
-    }
+    /// The person ticked or unticked a box. `pendingApproval` then shows it,
+    /// and the answer covers it.
+    func tick(_ choice: String, isOn: Bool, in request: ApprovalCardRequest)
+    func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision)
 }
 
 /// Lets one answer through per question, so a double click or a held Return
@@ -653,7 +647,7 @@ public struct ApprovalGate: Equatable, Sendable {
         guard !command, !characters.isEmpty,
               characters.unicodeScalars.allSatisfy({
                   // AppKit names keys such as Page Down by private-use characters.
-                  !CharacterSet.controlCharacters.contains($0) && $0.value != 0x7F && !(0xF700...0xF8FF).contains($0.value)
+                  !CharacterSet.controlCharacters.contains($0) && $0.value != 0x7F && !(0xF700...0xF74F).contains($0.value)
               })
         else { return nil }
         return characters
