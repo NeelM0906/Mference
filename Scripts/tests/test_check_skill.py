@@ -29,6 +29,12 @@ def write_case(case, parent):
         for place in (folder / path for path in paths):
             place.parent.mkdir(parents=True, exist_ok=True)
             place.write_bytes(data)
+    for path, text in case.get("beside", {}).items():
+        (parent / path).parent.mkdir(parents=True, exist_ok=True)
+        (parent / path).write_text(text)
+    for path, copies in case.get("folders", {}).items():
+        for number in range(copies):
+            (folder / path.replace("{}", str(number))).mkdir(parents=True)
     for path, target in case.get("links", {}).items():
         (folder / path).parent.mkdir(parents=True, exist_ok=True)
         (folder / path).symlink_to(target)
@@ -81,11 +87,25 @@ class CheckSkillTests(unittest.TestCase):
             (folder / "SKILL.md").write_text(head + "Bash(git add:*)\n---\nCommit.\n")
             code, out = self.run_checker(folder)
             self.assertEqual(code, 1)
-            self.assertIn("none of the tools it asks for: Bash(git add:*).", out)
+            self.assertIn("none of the tools it asks for: Bash(git add:*). If a connection has them", out)
             (folder / "SKILL.md").write_text(head + "git find_events\n---\nCommit.\n")
             code, out = self.run_checker(folder)
             self.assertEqual(code, 0)
             self.assertIn("“git” is not one of Mference's own tools", out)
+
+    def test_a_folder_that_may_not_be_read_says_so(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "trip-packing"
+            folder.mkdir()
+            (folder / "SKILL.md").write_text("---\nname: trip-packing\n")
+            folder.chmod(0)
+            try:
+                code, out = self.run_checker(folder)
+            finally:
+                folder.chmod(0o700)
+        self.assertEqual(code, 1)
+        self.assertIn("Problem: This folder can't be read.", out)
+        self.assertNotIn("no file named", out)
 
     def test_no_folder_is_a_usage_error(self):
         self.assertEqual(self.run_checker()[0], 2)

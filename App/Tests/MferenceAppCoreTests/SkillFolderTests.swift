@@ -13,6 +13,8 @@ import Testing
         var folder: String?
         var files: [String: PlainJSON]
         var links: [String: String]?
+        var beside: [String: String]?
+        var folders: [String: Int]?
         var expect: [String: PlainJSON]
         var testDescription: String { name }
     }
@@ -84,7 +86,18 @@ import Testing
     @Test(arguments: cases) func readsLikeTheChecker(_ given: Case) throws {
         try Self.temporary { parent in
             let folder = parent.appending(path: given.folder ?? "trip-packing")
+            for (path, text) in given.beside ?? [:] {
+                let url = parent.appending(path: path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(text.utf8).write(to: url)
+            }
             try Self.write(given.files.mapValues(\.json), links: given.links ?? [:], to: folder)
+            for (path, copies) in given.folders ?? [:] {
+                for number in 0..<copies {
+                    let empty = folder.appending(path: path.replacingOccurrences(of: "{}", with: "\(number)"))
+                    try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+                }
+            }
             let read = SkillFolder(folder)
             var expect = given.expect.mapValues(\.json)
             func codes(_ key: String) -> ToolJSON { expect.removeValue(forKey: key) ?? .array([]) }
@@ -126,6 +139,16 @@ import Testing
             // Finder writes this file when the folder is opened.
             let finder = try after { try Data("z".utf8).write(to: folder.appending(path: ".DS_Store")) }
             #expect(finder == renamed)
+        }
+    }
+
+    @Test func aFolderThatMayNotBeReadSaysSo() throws {
+        try Self.temporary { parent in
+            let folder = parent.appending(path: "trip-packing")
+            try Self.write(["SKILL.md": .string("---\nname: trip-packing\n")], to: folder)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+            #expect(SkillFolder(folder).problems.map(\.message) == ["This folder can't be read."])
         }
     }
 

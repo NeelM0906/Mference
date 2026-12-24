@@ -21,11 +21,15 @@ struct SkillFrontmatter {
         var current: String?
         for line in lines {
             if line.first == " " || line.first == "\t" || Self.isItem(line) {
+                if let nested = Self.pair(Self.trimmed(line)), Self.isToolKey(nested.key) { problems.append(.toolLine) }
                 if let current { fields[current]?.lines.append(line) } else { problems.append(.unreadableLine(line)) }
             } else if line.isEmpty || line.first == "#" {
                 // A blank line can be part of a block.
                 if let current, line.isEmpty { fields[current]?.lines.append(line) }
             } else if let (key, value) = Self.pair(line) {
+                // Read as no list, it would give the skill more tools than
+                // its author meant.
+                if Self.isToolKey(key), key != "allowed-tools" { problems.append(.toolLine) }
                 if fields[key] != nil { problems.append(.fieldTwice(key)) }
                 fields[key] = Field(value: value, lines: [])
                 current = key
@@ -63,8 +67,7 @@ struct SkillFrontmatter {
         }
         let whole = withoutComment(([field.value] + lines).joined(separator: " "))
         guard whole.first == "[", whole.last == "]" else { return nil }
-        let inside = String(whole.dropFirst().dropLast())
-        return trimmed(inside).isEmpty ? [] : texts(inside.split(separator: ",").map { trimmed(String($0)) })
+        return texts(names(in: String(whole.dropFirst().dropLast()), spaces: false).map(trimmed))
     }
 
     /// The keys one level under a field. Values that are not text are left
@@ -84,11 +87,40 @@ struct SkillFrontmatter {
                 entries[entries.count - 1].field.lines.append(line)
             }
         }
-        return Dictionary(entries.compactMap { entry in text(entry.field).map { (entry.key, $0) } },
+        return Dictionary(entries.compactMap { entry in
+            (text(entry.field) ?? list(entry.field)?.joined(separator: "\n")).map { (entry.key, $0) }
+        },
                           uniquingKeysWith: { _, last in last })
     }
 
     // MARK: Pieces
+
+    /// Splits at commas, and at spaces if `spaces`, outside quotes and
+    /// parentheses: "a b,c d(e f)" has the names a, b, c and d(e f).
+    static func names(in text: String, spaces: Bool) -> [String] {
+        var parts = [""], depth = 0, quote: Character?
+        for character in text {
+            if let open = quote {
+                if character == open { quote = nil }
+            } else if character == "\"" || character == "'", trimmed(parts[parts.count - 1]).isEmpty {
+                quote = character
+            } else if depth == 0, character == "," || (spaces && character.isWhitespace) {
+                parts.append("")
+                continue
+            } else if character == "(" {
+                depth += 1
+            } else if character == ")" {
+                depth = max(0, depth - 1)
+            }
+            parts[parts.count - 1].append(character)
+        }
+        return parts.filter { !trimmed($0).isEmpty }
+    }
+
+    /// Any way to write `allowed-tools`.
+    private static func isToolKey(_ key: String) -> Bool {
+        key.lowercased().filter { !"-_.".contains($0) } == "allowedtools"
+    }
 
     /// "key: value", or "key:" with nothing after it.
     private static func pair(_ line: String) -> (key: String, value: String)? {
@@ -113,9 +145,14 @@ struct SkillFrontmatter {
 
     /// Plain text up to a " #" comment.
     private static func withoutComment(_ text: String) -> String {
-        if text.first == "#" { return "" }
-        let end = ["\u{20}#", "\t#"].compactMap { text.range(of: $0)?.lowerBound }.min()
-        return trimmed(String(text[..<(end ?? text.endIndex)]))
+        // By scalar: "#" can be the start of a longer character.
+        let scalars = text.unicodeScalars
+        var previous: Unicode.Scalar = " "
+        for index in scalars.indices {
+            if scalars[index] == "#", previous == " " || previous == "\t" { return trimmed(String(scalars[..<index])) }
+            previous = scalars[index]
+        }
+        return trimmed(text)
     }
 
     /// The text of `"…"` or `'…'`; nil when it does not end where the value does.
