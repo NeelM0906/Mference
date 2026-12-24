@@ -51,7 +51,7 @@ final class BrowserPageContainer: NSView {
     override func accessibilityRole() -> NSAccessibility.Role? { isLocked ? .image : super.accessibilityRole() }
     override func accessibilityLabel() -> String? { isLocked ? "Web page. Mference has it. Take over to use it yourself." : "Web page" }
     override func accessibilityChildren() -> [Any]? { isLocked ? [] : super.accessibilityChildren() }
-    override func accessibilityHitTest(_ point: NSPoint) -> Any? { MainActor.assumeIsolated { isLocked } ? self : super.accessibilityHitTest(point) }
+    nonisolated override func accessibilityHitTest(_ point: NSPoint) -> Any? { MainActor.assumeIsolated { isLocked } ? self : super.accessibilityHitTest(point) }
 
     /// Tab, or a page that was typed in a moment ago, must not leave the keys
     /// with a page the person does not have.
