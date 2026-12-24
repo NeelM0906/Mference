@@ -1,5 +1,5 @@
 {
- "about": "Tests both Mference (SkillFolderTests) and Scripts/check_skill.py. Each case is a folder. A file is its text, or an object: `text`, then `repeat` written `times` times; `bytes`; or `copies` of a file, numbered from 0 at the {} in its path. `links` are symbolic links and where they point; `folder` is the folder's name, `trip-packing` if left out. A file `outside.txt` lies beside the folder, and so does what `beside` lists. `expect` lists the codes of all `problems` and `notes`, none if left out, and whatever else is to be compared.",
+ "about": "Tests both Mference (SkillFolderTests) and Scripts/check_skill.py. Each case is a folder. A file is its text, or an object: `text`, then `repeat` written `times` times; `bytes`; or `copies` of a file, numbered from 0 at the {} in its path. `links` are symbolic links and where they point; `folders` are empty folders and how many of each, numbered in the same way; `folder` is the folder's name, `trip-packing` if left out. A file `outside.txt` lies beside the folder, and so does what `beside` lists. `expect` lists the codes of all `problems` and `notes`, none if left out, and whatever else is to be compared.",
  "cases": [
   {
    "name": "only a name and a description",
@@ -1225,6 +1225,116 @@
    },
    "expect": {
     "references": []
+   }
+  },
+  {
+   "name": "a reference that links outside",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nList what to pack.\n",
+    "references/packing.md": "See [the notes](../../notes.md).\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a reference with a link defined further down",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nList what to pack.\n",
+    "references/more/packing.MD": "See [this][1].\n\n[1]: /etc/hosts\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a reference that links inside the folder",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nList what to pack.\n",
+    "references/more/packing.md": "See [a](b.md), [up](../../SKILL.md), [web](https://example.com/../x) and [here](#top).\n",
+    "references/page.html": "<a href=\"/home\">Home</a>\n"
+   },
+   "expect": {
+    "references": [
+     "references/more/packing.md",
+     "references/page.html"
+    ]
+   }
+  },
+  {
+   "name": "too many empty folders",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nList what to pack.\n"
+   },
+   "folders": {
+    "assets/{}": 1000
+   },
+   "expect": {
+    "problems": [
+     "tooManyFiles"
+    ]
+   }
+  },
+  {
+   "name": "folders nested too deeply",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nList what to pack.\n"
+   },
+   "folders": {
+    "a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a": 1
+   },
+   "expect": {
+    "problems": [
+     "tooManyFiles"
+    ]
+   }
+  },
+  {
+   "name": "folders nested as deep as they may be",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nList what to pack.\n"
+   },
+   "folders": {
+    "a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a": 1
+   },
+   "expect": {}
+  },
+  {
+   "name": "links outside behind an accent",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nRead [a](references/../../\u0301notes.md), [b](~\u0301/notes.md), [c](..\\\u0301notes.md) and [d](/\u0301etc/hosts).\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder",
+     "linkLeavesFolder",
+     "linkLeavesFolder",
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a percent sign in a place on the page",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nRead [this](references/a.md#50%).\n",
+    "references/a.md": "x"
+   },
+   "expect": {}
+  },
+  {
+   "name": "links in HTML with capitals",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nSee <A HREF=\"/etc/hosts\">this</A> and <img Src = '../x.png'>.\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder",
+     "linkLeavesFolder"
+    ]
    }
   }
  ]

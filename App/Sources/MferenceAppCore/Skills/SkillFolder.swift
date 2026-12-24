@@ -15,6 +15,7 @@ public struct SkillFolder: Sendable, Hashable {
 
     static let fileLimit = 200
     static let entryLimit = 1_000
+    static let depthLimit = 20
     static let byteLimit = 5_000_000
 
     /// Files the model may ask for (`read_skill_file`), in order.
@@ -56,11 +57,17 @@ public struct SkillFolder: Sendable, Hashable {
         // The card shows only the instructions, so the person would not see
         // it here either. What is not text the model cannot read.
         for path in files.keys.filter({ Self.isIn("references/", $0) }).sorted() {
-            guard let text = files[path].flatMap({ String(data: $0, encoding: .utf8) }),
-                  let line = SkillDocument.lineWithHiddenCharacters(SkillDocument.withoutWindowsMarks(text))
-            else { continue }
-            problems.append(SkillProblem(.hiddenCharacters, "Line \(line) of “\(path)” has characters nobody can see. "
-                + "They could hide instructions, so remove them."))
+            guard let data = files[path], let read = String(data: data, encoding: .utf8) else { continue }
+            let text = SkillDocument.withoutWindowsMarks(read), name = path.lowercased()
+            if let line = SkillDocument.lineWithHiddenCharacters(text) {
+                problems.append(SkillProblem(.hiddenCharacters, "Line \(line) of “\(path)” has characters nobody can "
+                    + "see. They could hide instructions, so remove them."))
+            }
+            if name.hasSuffix(".md") || name.hasSuffix(".markdown"),
+               let outside = Self.links(in: text).first(where: { Self.path(of: $0, in: path) == nil }) {
+                problems.append(SkillProblem(.linkLeavesFolder, "“\(path)” links to “\(outside)”, which is outside "
+                    + "the skill's folder."))
+            }
         }
         if let read {
             for target in Self.links(in: read.instructions) {
@@ -87,40 +94,103 @@ public struct SkillFolder: Sendable, Hashable {
     }
 
     /// Where the Markdown links of `text` go, web addresses and places in the
-    /// same page aside.
-    private static func links(in text: String) -> [String] {
-        // [text](place), [text](<a place>), [text]: place, <file:place> and
-        // href="place".
-        let forms = #/
-            \]\(\s*(?:<([^<>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))
-            | (?m:^)[\ ]{0,3}\[[^\]\n]+\]:[\ \t]*<?([^\s>]+)
-            | <([Ff][Ii][Ll][Ee]:[^>\s]*)>
-            | (?:href|src)\s*=\s*["']?([^"'\s>]+)
-            /#
-        return text.matches(of: forms).compactMap { match in
-            let found = match.output
-            return (found.1 ?? found.2 ?? found.3 ?? found.4 ?? found.5).map(String.init)
-        }.filter { target in
-            guard !target.isEmpty, target.first != "#" else { return false }
-            guard let scheme = target.prefixMatch(of: /([A-Za-z][A-Za-z0-9+.\-]*):/) else { return true }
-            return scheme.output.1.lowercased() == "file"
+    /// same page aside. By hand and in one pass: a pattern took a minute for
+    /// a large file. `LINK` in Scripts/check_skill.py finds the same.
+    static func links(in text: String) -> [String] {
+        let bytes = Array(text.utf8), end = bytes.count
+        var found: [String] = [], at = 0
+        func isSpace(_ byte: UInt8) -> Bool { byte == 0x20 || (0x09...0x0D).contains(byte) }
+        func skip(_ start: Int, while isPart: (UInt8) -> Bool) -> Int {
+            var index = start
+            while index < end, isPart(bytes[index]) { index += 1 }
+            return index
         }
+        func starts(_ index: Int, _ word: StaticString) -> Bool {
+            guard index + word.utf8CodeUnitCount <= end else { return false }
+            return (0..<word.utf8CodeUnitCount).allSatisfy { bytes[index + $0] | 0x20 == word.utf8Start[$0] | 0x20 }
+        }
+        func has(_ index: Int, _ sign: Unicode.Scalar) -> Bool { index < end && bytes[index] == UInt8(ascii: sign) }
+
+        /// The place named by the link that starts at `at`, and where it ends.
+        func link() -> (place: Range<Int>, end: Int)? {
+            switch bytes[at] {
+            case UInt8(ascii: "]") where has(at + 1, "("):
+                // [text](<a place>) and [text](place), with (pairs) in it.
+                let start = skip(at + 2, while: isSpace)
+                if has(start, "<") {
+                    let close = skip(start + 1) { $0 != 0x3C && $0 != 0x3E && $0 != 0x0A }
+                    if has(close, ">") { return (start + 1..<close, close + 1) }
+                }
+                func isPlain(_ byte: UInt8) -> Bool { !isSpace(byte) && byte != 0x28 && byte != 0x29 }
+                var index = skip(start, while: isPlain)
+                while has(index, "(") {
+                    let close = skip(index + 1, while: isPlain)
+                    guard has(close, ")") else { break }
+                    index = skip(close + 1, while: isPlain)
+                }
+                return index > start ? (start..<index, index) : nil
+            case UInt8(ascii: "["), 0x20:
+                // [text]: place, on a line of its own.
+                guard at == 0 || bytes[at - 1] == 0x0A else { return nil }
+                let open = skip(at) { $0 == 0x20 }
+                guard open - at <= 3, has(open, "[") else { return nil }
+                let close = skip(open + 1) { $0 != 0x5D && $0 != 0x0A }
+                guard close > open + 1, has(close, "]"), has(close + 1, ":") else { return nil }
+                func isPlain(_ byte: UInt8) -> Bool { !isSpace(byte) && byte != 0x3E }
+                let start = skip(close + 2) { $0 == 0x20 || $0 == 0x09 }
+                let bare = has(start, "<") ? start + 1 : start, last = skip(bare, while: isPlain)
+                return last > bare ? (bare..<last, last) : bare > start ? (start..<bare, bare) : nil
+            case UInt8(ascii: "<") where starts(at + 1, "file:"):
+                let close = skip(at + 1) { !isSpace($0) && $0 != 0x3C && $0 != 0x3E }
+                return has(close, ">") ? (at + 1..<close, close + 1) : nil
+            case UInt8(ascii: "h"), UInt8(ascii: "H"), UInt8(ascii: "s"), UInt8(ascii: "S"):
+                // href="place" and src="place".
+                guard starts(at, "href") || starts(at, "src") else { return nil }
+                let equals = skip(at + (starts(at, "href") ? 4 : 3), while: isSpace)
+                guard has(equals, "=") else { return nil }
+                var start = skip(equals + 1, while: isSpace)
+                if has(start, "\"") || has(start, "'") { start += 1 }
+                let last = skip(start) { !isSpace($0) && $0 != 0x22 && $0 != 0x27 && $0 != 0x3E }
+                return last > start ? (start..<last, last) : nil
+            default: return nil
+            }
+        }
+
+        while at < end {
+            guard let link = link() else {
+                at += 1
+                continue
+            }
+            at = link.end
+            let place = bytes[link.place]
+            guard let first = place.first, first != UInt8(ascii: "#") else { continue }
+            let scheme = place.prefix { byte in
+                (0x61...0x7A).contains(byte | 0x20) || (0x30...0x39).contains(byte) || [0x2B, 0x2D, 0x2E].contains(byte)
+            }
+            // Another scheme than "file" is a web address or the like.
+            if (0x61...0x7A).contains(first | 0x20), scheme.endIndex < place.endIndex,
+               place[scheme.endIndex] == UInt8(ascii: ":"), !starts(link.place.lowerBound, "file:") { continue }
+            found.append(String(decoding: place, as: UTF8.self))
+        }
+        return found
     }
 
-    /// The path a link names inside the folder; nil when it leaves it.
-    static func path(of link: String) -> String? {
-        let bare = String(link.prefix { $0 != "#" && $0 != "?" })
-        guard let path = bare.removingPercentEncoding, !path.hasPrefix("/"), !path.hasPrefix("~"),
-              !path.lowercased().hasPrefix("file:"), !path.contains("\\") else { return nil }
-        var parts: [Substring] = []
-        for part in path.split(separator: "/") where part != "." {
-            if part != ".." {
+    /// The path a link in `file` names inside the skill's folder; nil when
+    /// it leaves it. By byte: an accent after "/" makes one character with it.
+    static func path(of link: String, in file: String = "SKILL.md") -> String? {
+        let bare = link.utf8.prefix { $0 != UInt8(ascii: "#") && $0 != UInt8(ascii: "?") }
+        guard let path = String(Substring(bare)).removingPercentEncoding.map({ Array($0.utf8) }),
+              path.first != UInt8(ascii: "/"), path.first != UInt8(ascii: "~"), !path.contains(UInt8(ascii: "\\")),
+              String(decoding: path.prefix(5), as: UTF8.self).lowercased() != "file:" else { return nil }
+        var parts = Array(file.utf8).split(separator: UInt8(ascii: "/")).dropLast()
+        for part in path.split(separator: UInt8(ascii: "/")) where !part.elementsEqual(".".utf8) {
+            if !part.elementsEqual("..".utf8) {
                 parts.append(part)
             } else if parts.popLast() == nil {
                 return nil
             }
         }
-        return parts.joined(separator: "/")
+        return parts.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "/")
     }
 
     /// Walks the folder. A link is read as the file it points to when that
@@ -175,6 +245,11 @@ public struct SkillFolder: Sendable, Hashable {
                     }
                 }
                 if type == .typeDirectory {
+                    guard path.utf8.count(where: { $0 == UInt8(ascii: "/") }) < SkillFolder.depthLimit else {
+                        problems.append(SkillProblem(.tooManyFiles, "The folder has more than 20 folders inside each "
+                            + "other."))
+                        return false
+                    }
                     guard read(path) else { return false }
                 } else if type == .typeRegular {
                     guard add(url, as: path) else { return false }

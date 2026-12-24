@@ -32,6 +32,7 @@ TOOLS = {
 
 FILE_LIMIT = 200
 ENTRY_LIMIT = 1_000
+DEPTH_LIMIT = 20
 BYTE_LIMIT = 5_000_000
 SKILL_FILE_LIMIT = 100_000
 TOKEN_LIMIT = 4_000
@@ -40,11 +41,12 @@ SPACE = " \t"
 FENCE = re.compile(r"---[ \t]*\Z")
 KEY = re.compile(r"([A-Za-z0-9_.-]+)[ \t]*:(?:[ \t](.*))?\Z")
 NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*\Z")
-# [text](place), [text](<a place>), [text]: place, <file:place>, href="place"
+# [text](place), [text](<a place>), [text]: place, <file:place>, href="place".
+# The app finds the same by hand (`SkillFolder.links`).
 LINK = re.compile(r"\]\(\s*(?:<([^<>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))"
                   r"|(?m:^)[ ]{0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>]+)"
-                  r"|<([Ff][Ii][Ll][Ee]:[^>\s]*)>"
-                  r"|(?:href|src)\s*=\s*[\"']?([^\"'\s>]+)")
+                  r"|<([Ff][Ii][Ll][Ee]:[^<>\s]*)>"
+                  r"|(?:[Hh][Rr][Ee][Ff]|[Ss][Rr][Cc])\s*=\s*[\"']?([^\"'\s>]+)", re.ASCII)
 SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*):")
 # Characters nobody sees on the card but the model would read; three or more
 # in a row of those that emoji and some scripts need one or two of; and those
@@ -403,6 +405,9 @@ def read_files(root: Path) -> Tuple[Dict[str, bytes], List[Finding]]:
                                             "skill's folder, or to another folder. Put the file itself there."))
                     continue
             if stat.S_ISDIR(mode):
+                if path.count("/") >= DEPTH_LIMIT:
+                    problems.append(Finding("tooManyFiles", "The folder has more than 20 folders inside each other."))
+                    return False
                 if not walk(path):
                     return False
             elif stat.S_ISREG(mode):
@@ -426,17 +431,18 @@ def read_files(root: Path) -> Tuple[Dict[str, bytes], List[Finding]]:
     return files, problems
 
 
-def link_path(link: str) -> Optional[str]:
-    """The path a link names inside the folder; None when it leaves it."""
+def link_path(link: str, file: str = "SKILL.md") -> Optional[str]:
+    """The path a link in `file` names inside the skill's folder; None when it leaves it."""
+    bare = re.split(r"[#?]", link, maxsplit=1)[0]
     try:
-        path = urllib.parse.unquote(re.split(r"[#?]", link, maxsplit=1)[0], errors="strict")
+        path = urllib.parse.unquote(bare, errors="strict")
     except UnicodeDecodeError:
         return None
-    if re.search(r"%(?![0-9A-Fa-f]{2})", link):
+    if re.search(r"%(?![0-9A-Fa-f]{2})", bare):
         return None
     if path.startswith(("/", "~")) or path.lower().startswith("file:") or "\\" in path:
         return None
-    parts: List[str] = []
+    parts = file.split("/")[:-1]
     for part in path.split("/"):
         if part in ("", "."):
             continue
@@ -481,6 +487,11 @@ def check(folder) -> Report:
             line = text.count("\n", 0, hidden.start()) + 1
             problems.append(Finding("hiddenCharacters", f"Line {line} of “{path}” has characters nobody can see. "
                                     "They could hide instructions, so remove them."))
+        outside = next((link for link in links(text) if link_path(link, path) is None), None) \
+            if path.lower().endswith((".md", ".markdown")) else None
+        if outside is not None:
+            problems.append(Finding("linkLeavesFolder", f"“{path}” links to “{outside}”, which is outside the "
+                                    "skill's folder."))
     notes: List[Finding] = []
     if skill:
         for target in links(skill.instructions):
