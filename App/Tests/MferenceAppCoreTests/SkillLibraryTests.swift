@@ -144,7 +144,8 @@ import Testing
               case .array(let names)? = name["enum"] else { return #expect(Bool(false)) }
         #expect(names.count == 12)
         let prompt = plugin.makeSession(ToolSessionContext(conversation: nil, chips: []))?.systemPrompt(now: .now)
-        #expect(prompt?.split(separator: "\n").count == 13)
+        // One line before them, and one for each end of the list.
+        #expect(prompt?.split(separator: "\n").count == 15)
         // The person can still pick the others.
         #expect(library.use("skill-24", in: nil))
     }
