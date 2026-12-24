@@ -1,4 +1,5 @@
 import Foundation
+import MferenceAppCore
 
 /// One pass-or-fail question about a finished run, decided by code. Each
 /// kind reads only the fields it names.
@@ -119,7 +120,10 @@ public struct EvalCheck: Codable, Sendable, Hashable {
             return (true, "absent")
         case .cites:
             let wanted = source ?? ""
-            let cited = (run.turns.last?.sources ?? []).filter { answer.contains("[\($0.number)]") }
+            // The markers the app shows as sources: "[1]", "[1][2]", "[1, 2]".
+            let sources = run.turns.last?.sources ?? []
+            let markers = CitationMarkers.segments(answer, valid: Set(sources.map(\.number)))
+            let cited = sources.filter { markers.contains(.citation($0.number)) }
             let found = cited.contains { $0.url.localizedCaseInsensitiveContains(wanted) }
             return (found, "cited: \(cited.isEmpty ? "nothing" : cited.map(\.url).joined(separator: ", "))")
         case .asked:

@@ -58,6 +58,12 @@ import Testing
         #expect(check.grade(Self.run("20 days [1].", sources)).passed)
         #expect(!check.grade(Self.run("20 days.", sources)).passed)
         #expect(!check.grade(Self.run("20 days [2].", sources)).passed)
+        // Several in one marker, as the app shows them.
+        let two: (inout EvalRun) -> Void = {
+            $0.turns[0].sources = [.init(number: 1, url: "https://a.example"), .init(number: 2, url: "file:///handbook.txt")]
+        }
+        #expect(check.grade(Self.run("20 days [1, 2].", two)).passed)
+        #expect(!check.grade(Self.run("20 days [1, 3].", two)).passed)
     }
 
     @Test func approvalsDraftsAndTheCalendar() throws {
