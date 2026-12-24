@@ -256,14 +256,17 @@ def tool_names(text: str) -> List[str]:
     return [name for name in names if name]
 
 
+def without_windows_marks(text: str) -> str:
+    text = text.replace("\r\n", "\n")
+    return text[1:] if text.startswith("\ufeff") else text
+
+
 def read_document(data: bytes) -> Tuple[Optional[Skill], List[Finding]]:
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return None, [Finding("notText", "SKILL.md is not plain text in UTF-8.")]
-    text = text.replace("\r\n", "\n")
-    if text.startswith("\ufeff"):
-        text = text[1:]
+    text = without_windows_marks(text)
     hidden = HIDDEN.search(text)
     if hidden:
         line = text.count("\n", 0, hidden.start()) + 1
@@ -338,6 +341,12 @@ def read_files(root: Path) -> Tuple[Dict[str, bytes], List[Finding]]:
         for name in names:
             if name.startswith("."):
                 continue
+            if HIDDEN.search(name) or "\n" in name or "\t" in name:
+                # Not printed, and nothing of it is read.
+                place = f"“{folder}”" if folder else "the skill's folder"
+                problems.append(Finding("hiddenCharacters", f"A name in {place} has characters nobody can see. "
+                                        "Rename it."))
+                continue
             path = f"{folder}/{name}" if folder else name
             place = root / path
             if place.is_symlink():
@@ -408,6 +417,18 @@ def check(folder) -> Report:
                       [], references)
     skill, faults = read_document(files["SKILL.md"])
     problems += faults
+    # The card shows only the instructions, so nobody would see it there
+    # either. What is not text the model cannot read.
+    for path in references:
+        try:
+            text = without_windows_marks(files[path].decode("utf-8"))
+        except UnicodeDecodeError:
+            continue
+        hidden = HIDDEN.search(text)
+        if hidden:
+            line = text.count("\n", 0, hidden.start()) + 1
+            problems.append(Finding("hiddenCharacters", f"Line {line} of “{path}” has characters nobody can see. "
+                                    "They could hide instructions, so remove them."))
     notes: List[Finding] = []
     if skill:
         for target in links(skill.instructions):
