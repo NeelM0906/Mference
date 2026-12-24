@@ -172,10 +172,9 @@ struct SkillRowView: View {
                                     in: RoundedRectangle(cornerRadius: MFRadius.m))
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: MFSpacing.xxs) {
-                        Text(row.title).font(MFFont.rowTitle).foregroundStyle(MFColor.ink)
-                        Text(row.detail).font(MFFont.preview).foregroundStyle(MFColor.secondary)
+                        Text(row.title).font(MFFont.rowTitle).foregroundStyle(MFColor.ink).lineLimit(1)
+                        Text(row.detail).font(MFFont.preview).foregroundStyle(MFColor.secondary).lineLimit(2)
                     }
-                    .lineLimit(1)
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
