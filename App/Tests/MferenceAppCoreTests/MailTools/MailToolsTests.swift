@@ -271,23 +271,27 @@ import Testing
         var after = before
         after.rowID = row
         after.mailbox = MailboxRef(url: "imap://\(Self.account)/Projects")
-        // The same Message-ID from somebody else, or in another account.
-        var forged = after, elsewhere = after
+        // The same Message-ID from somebody else, on another mail, or in another account.
+        var forged = after, reused = after, elsewhere = after
         (forged.rowID, forged.senderAddress) = (60, "thief@example.net")
+        (reused.rowID, reused.subject) = (62, "Another review")
         (elsewhere.rowID, elsewhere.mailbox) = (61, MailboxRef(url: "imap://other/INBOX"))
         let mail = ChangingMailSource([before])
         let answer = try answer(mail)
         #expect(subjects(await ToolPipeline().run(find(["query": "review"]), in: answer)) == ["Review"])
-        await mail.change(to: [forged, elsewhere, after])
+        await mail.change(to: [forged, reused, elsewhere, after])
         let text = await ToolPipeline().run(try read(1, in: [before]), in: answer).outcome.content
         #expect(text.contains("Folder: Projects") && text.contains("The text."))
-        #expect(text.contains("From: priya@example.com"))
+        #expect(text.contains("From: priya@example.com") && text.contains("Subject: Review\n"))
         // The new place is known from now on.
         let looks = await mail.looks
         _ = await ToolPipeline().run(try read(1, in: [before]), in: answer)
         #expect(await mail.looks == looks)
+        // Nor does the id stop working in the next answer.
+        let next = await ToolPipeline().run(try read(1, in: [before]), in: try self.answer(mail)).outcome.content
+        #expect(next.contains("Folder: Projects") && next.contains("The text."))
         // Gone altogether.
-        await mail.change(to: [forged, elsewhere])
+        await mail.change(to: [forged, reused, elsewhere])
         let gone = await ToolPipeline().run(try read(1, in: [before]), in: answer).outcome.content
         #expect(gone.contains("its text was not read"))
     }
@@ -297,7 +301,7 @@ import Testing
         defer { fixture.remove() }
         let answer = try answer(AppleMailSource(mailRoot: fixture.root))
         let found = await ToolPipeline().run(find(["query": "design review"]), in: answer)
-        let id = try #require(found.outcome.content.firstMatch(of: /id: (101-[0-9a-f]{4})\n/)?.output.1)
+        let id = try #require(found.outcome.content.firstMatch(of: /id: (101-[0-9a-f]{8})\n/)?.output.1)
         let result = await ToolPipeline().run(toolCall("read_mail", ["id": String(id)]), in: answer)
         let text = result.outcome.content
         #expect(result.status == .ran)
@@ -345,7 +349,7 @@ import Testing
         try fixture.removeText(row: 101)
         let answer = try answer(AppleMailSource(mailRoot: fixture.root))
         let found = await ToolPipeline().run(find(["query": "design review"]), in: answer)
-        let id = try #require(found.outcome.content.firstMatch(of: /id: (101-[0-9a-f]{4})\n/)?.output.1)
+        let id = try #require(found.outcome.content.firstMatch(of: /id: (101-[0-9a-f]{8})\n/)?.output.1)
         let result = await ToolPipeline().run(toolCall("read_mail", ["id": String(id)]), in: answer)
         #expect(result.outcome.content.contains("has not downloaded this message"))
         #expect(!answer.withdrawnTools.contains("read_mail"), "other messages can still be read")

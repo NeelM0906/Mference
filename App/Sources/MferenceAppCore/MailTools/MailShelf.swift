@@ -132,18 +132,24 @@ final class MailShelf: Sendable {
         if let known = state.withLock({ $0.listed[id] }) { return known }
         try await open()
         // A made-up id needs no search.
-        guard let row = id.split(separator: "-").first.flatMap({ Int64($0) }) else { return nil }
-        return try await first { $0.rowID == row && Self.id(of: $0) == id }
+        let parts = id.split(separator: "-")
+        guard parts.count == 2, let row = Int64(parts[0]), let mark = UInt32(parts[1], radix: 16) else { return nil }
+        return try await first(marked: mark) { $0.rowID == row }
     }
 
-    private func first(where matches: (MailMessageSummary) -> Bool) async throws -> MailMessageSummary? {
+    /// The message with this mark that `isIt` says yes to, or else the newest
+    /// with the mark: Mail gave it another row when it moved it.
+    private func first(marked mark: UInt32, where isIt: (MailMessageSummary) -> Bool) async throws -> MailMessageSummary? {
+        var moved: MailMessageSummary?
         // One mailbox alone reaches further back than all of them together.
         for kinds in [Self.everyday] + MailboxRef.Kind.allCases.map({ [$0] }) {
             try Task.checkCancellation()
             let found = try await source.messages(in: kinds, limit: Self.depth)
-            if let message = found.first(where: matches) { return message }
+                .filter { Self.mark(of: $0) == mark }
+            if let message = found.first(where: isIt) { return message }
+            moved = moved ?? found.first
         }
-        return nil
+        return moved
     }
 
     /// The message's text, and the message as it is now: Mail may have moved
@@ -151,11 +157,10 @@ final class MailShelf: Sendable {
     func read(_ message: MailMessageSummary) async throws -> (message: MailMessageSummary, body: MailBody) {
         do { return (message, try await source.body(of: message)) } catch MailSourceError.messageNotFound {
             await source.reload()
-            guard let now = try await first(where: {
-                $0.messageID == message.messageID && $0.senderAddress == message.senderAddress
-                    && $0.mailbox.accountKey == message.mailbox.accountKey
-                    && ($0.rowID, $0.mailbox) != (message.rowID, message.mailbox)
-            }) else { throw MailSourceError.messageNotFound }
+            let elsewhere = { (now: MailMessageSummary) in (now.rowID, now.mailbox) != (message.rowID, message.mailbox) }
+            guard let now = try await first(marked: Self.mark(of: message), where: elsewhere), elsewhere(now) else {
+                throw MailSourceError.messageNotFound
+            }
             let body = try await source.body(of: now)
             state.withLock { $0.listed[Self.id(of: message)] = now }
             return (now, body)
@@ -169,12 +174,18 @@ final class MailShelf: Sendable {
         }
     }
 
-    /// Short enough to repeat, the same in every answer and after Mail moves
-    /// the message. The letters come from the message itself, so a row Mail
-    /// gave to another one after rebuilding its index does not pass for it.
+    /// Short enough to repeat, the same in every answer. A row Mail gave to
+    /// another message after rebuilding its index does not pass for this one,
+    /// and the mark finds the message when Mail gave it another row.
     static func id(of message: MailMessageSummary) -> String {
-        let check = SHA256.hash(data: Data(message.occurrence.plannerKey.utf8)).prefix(2)
-        return "\(message.rowID)-" + check.map { String(format: "%02x", $0) }.joined()
+        "\(message.rowID)-" + String(format: "%08x", mark(of: message))
+    }
+
+    /// Made from the message itself, not from where it is.
+    private static func mark(of message: MailMessageSummary) -> UInt32 {
+        let text = [message.mailbox.accountKey, message.messageID, message.senderAddress, message.subject]
+            .map { "\($0.utf8.count):\($0)" }.joined()
+        return SHA256.hash(data: Data(text.utf8)).prefix(4).reduce(0) { $0 << 8 | UInt32($1) }
     }
 
     /// What the model reads when `error` ended a call.
