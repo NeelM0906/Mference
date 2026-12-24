@@ -195,7 +195,8 @@ public struct ToolPipeline: Sendable {
         let plugin = await answer.plugin(for: known)
         guard plugin.isThere else { return await refused(.unavailable) }
         let revision = answer.permissionRevision(for: spec)
-        let grant = known.plugin.grant(for: call, spec: spec, live: plugin.live)
+        let scope = known.plugin.grantScope(for: call)
+        let grant = known.plugin.grant(for: call, spec: spec, scope: scope, live: plugin.live)
         var granted = false
         if let grant, let approvals {
             granted = await approvals.approvalGranted(grant, conversation: answer.request.conversation)
@@ -373,16 +374,17 @@ public struct ToolPipeline: Sendable {
                 return await done(.refused, changed)
             }
             guard revision == answer.permissionRevision(for: spec) else { return await done(.refused, changed) }
-            // A page may have moved to another site since it was asked about.
-            if known.plugin.grant(for: call, spec: spec, live: plugin.live) != grant
-                || leaving != nil && known.plugin.outbound(for: call) != leaving?.content {
+            if answer.toolsClosed { return await done(.closed, ToolOutcome(content: Self.closedMessage)) }
+            // A stopped answer starts nothing new.
+            if Task.isCancelled { return await stopped() }
+            // A page may have moved to another site since the call was allowed.
+            guard known.plugin.grantScope(for: call) == scope,
+                  leaving == nil || known.plugin.outbound(for: call) == leaving?.content else {
                 return await done(.refused, Self.failure(
                     "\(spec.title) was not run because where it goes, or what it would send, has changed since. "
                         + "Look again before you repeat it."))
             }
-            if answer.toolsClosed { return await done(.closed, ToolOutcome(content: Self.closedMessage)) }
-            // A stopped answer starts nothing new.
-            return Task.isCancelled ? await stopped() : nil
+            return nil
         }
         if let result = await overtaken() { return result }
 
@@ -401,6 +403,7 @@ public struct ToolPipeline: Sendable {
         var running = ToolRunContext(conversation: answer.request.conversation) { event in
             open.withLock { isOpen in if isOpen { progress(event) } }
         }
+        running.scope = scope
         if known.plugin is FindToolsPlugin {
             running.bringIn = { FindToolsPlugin.outcome(await answer.bringIn($0), area: $0) }
         }

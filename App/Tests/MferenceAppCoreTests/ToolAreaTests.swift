@@ -425,6 +425,8 @@ extension ToolJSON {
         plugin.onSession = { context in told.withLock { _ = $0.insert(context.isPrivateChat) } }
         let chat = Self.chat(ScriptedEngineService(replies: []), container: try AppModelContainer.inMemory(),
                              plugins: [plugin])
+        // The chat on screen at the start is not a private one.
+        told.withLock { $0 = [] }
         chat.newChat(isPrivate: isPrivate)
         _ = chat.contextUsage
         #expect(told.withLock { $0 } == [isPrivate])

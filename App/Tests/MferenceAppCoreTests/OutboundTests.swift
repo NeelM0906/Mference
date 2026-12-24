@@ -138,6 +138,19 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(outbound.rows.count == (stayed || !whileAsked ? 1 : 0))
     }
 
+    /// A change on a page too, which no grant covers and which may send nothing.
+    @Test(arguments: ["a.example", "b.example"])
+    func aChangeOnAPageThatMovedIsNotRun(site: String) async throws {
+        let open = Mutex("a.example"), ran = Mutex<[String?]>([])
+        var browser = FakeToolPlugin(id: "browser", tools: [FakeToolPlugin.spec("fill", .changes)])
+        browser.siteNow = { open.withLock { $0 } }
+        browser.onRun = { context in ran.withLock { $0.append(context.scope) } }
+        let approver = ScriptedApprover([.approveOnce], whileAsked: { open.withLock { $0 = site } })
+        let result = await ToolPipeline(approvals: approver).run(toolCall("fill"), in: try answer([browser]))
+        #expect(result.status == (site == "a.example" ? .ran : .refused))
+        #expect(ran.withLock { $0 } == (site == "a.example" ? ["a.example"] : []))
+    }
+
     /// The same for what it sends, with nobody asked: midnight on New Year's
     /// Eve changes the year a search adds.
     @Test(arguments: ["2026", "2027"])

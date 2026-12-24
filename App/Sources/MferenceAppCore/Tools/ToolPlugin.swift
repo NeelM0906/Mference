@@ -126,6 +126,7 @@ public struct ToolSessionContext: Sendable, Hashable {
     public var conversation: UUID?
     public var chips: Set<ToolChip>
     /// The chat is private as the answer starts: keep nothing of it on disk.
+    /// It can be made private later in the answer; this does not change then.
     public var isPrivateChat: Bool
 
     public init(conversation: UUID?, chips: Set<ToolChip>, isPrivateChat: Bool = false) {
@@ -138,6 +139,9 @@ public struct ToolSessionContext: Sendable, Hashable {
 /// What a running call may use.
 public struct ToolRunContext: Sendable {
     public var conversation: UUID?
+    /// What `grantScope(for:)` named when the call was allowed: a session
+    /// whose page can still move compares it at the moment it acts.
+    public internal(set) var scope: String?
     /// What the call is doing as it goes (the answer's step list).
     public var progress: @Sendable (ToolProgress) -> Void
     /// Brings an area into the answer; only `find_tools` gets it.
@@ -180,7 +184,8 @@ public protocol ToolPlugin: Sendable {
     /// The plugin for one answer, when what a call acts on depends on the
     /// chat (the page open in its browser). Only its `grantScope`, `outbound`
     /// and `approvalPresentation` may read that; id, tools, revision, area
-    /// and `presentation(of:)` stay as they were. Like `makeSession`, it runs
+    /// and `presentation(of:)` stay as they were. For a look-up, `outbound`
+    /// must say all its card says: only that is read again. Like `makeSession`, it runs
     /// for every answer and context estimate. By default the plugin itself.
     @MainActor func forAnswer(_ context: ToolSessionContext) -> any ToolPlugin
     /// A fresh session for one answer (sources numbered from 1), or nil when
@@ -234,8 +239,8 @@ extension ToolPlugin {
 
     /// The grant that covers `call`; nil when none may (a change inside a
     /// scope: its card has no words for "this tool, on this site only").
-    func grant(for call: ToolCall, spec: ToolSpec, live: LivePlugin?) -> ToolGrant? {
-        guard let scope = grantScope(for: call) else { return .tool(call.name, live: live?.tool(spec)) }
+    func grant(for call: ToolCall, spec: ToolSpec, scope: String?, live: LivePlugin?) -> ToolGrant? {
+        guard let scope else { return .tool(call.name, live: live?.tool(spec)) }
         return spec.effect.isWrite ? nil : .scope(plugin: id, scope, live: live)
     }
 

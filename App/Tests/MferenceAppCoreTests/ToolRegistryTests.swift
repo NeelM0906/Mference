@@ -21,6 +21,8 @@ struct FakeToolPlugin: ToolPlugin {
     var siteNow: (@Sendable () -> String)?
     /// The plugin for one answer; nil: this one.
     var perAnswer: (@Sendable (ToolSessionContext) -> FakeToolPlugin)?
+    /// Told of each call that runs.
+    var onRun: @Sendable (ToolRunContext) -> Void = { _ in }
     /// Told of each session asked for.
     var onSession: @Sendable (ToolSessionContext) -> Void = { _ in }
 
@@ -32,7 +34,7 @@ struct FakeToolPlugin: ToolPlugin {
 
     @MainActor func makeSession(_ context: ToolSessionContext) -> (any ToolSession)? {
         onSession(context)
-        return available ? Session(prompt: prompt, handler: handler) : nil
+        return available ? Session(prompt: prompt, handler: handler, onRun: onRun) : nil
     }
 
     /// False: a tool that leaves the Mac cannot say what it sends.
@@ -58,7 +60,11 @@ struct FakeToolPlugin: ToolPlugin {
         let prompt: String?
         let handler: @Sendable (ToolCall) async -> ToolOutcome
         func systemPrompt(now: Date) -> String? { prompt }
-        func run(_ call: ToolCall, context: ToolRunContext) async -> ToolOutcome { await handler(call) }
+        let onRun: @Sendable (ToolRunContext) -> Void
+        func run(_ call: ToolCall, context: ToolRunContext) async -> ToolOutcome {
+            onRun(context)
+            return await handler(call)
+        }
     }
 
     static func spec(_ name: String, _ effect: ToolEffect, required: [String] = [],
