@@ -1,7 +1,8 @@
 import Foundation
 import Observation
 
-/// A live plugin as one answer found it, with every tool it had.
+/// A live plugin as one answer found it, with the tools it could bring
+/// (`ToolRegistry.registerLive(_:)`).
 public struct LivePlugin: Sendable, Hashable {
     public let id: String
     public let revision: String

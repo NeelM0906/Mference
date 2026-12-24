@@ -519,8 +519,14 @@ public final class ChatViewModel {
     }
 
     /// A live plugin came, went or changed: the next answer offers what is
-    /// there now, and the context on screen counts it.
-    public func pluginsChanged() { estimateContext() }
+    /// there now, and the context on screen counts it. Returns what no chat
+    /// can be offered, and why, as Settings › Tools is now.
+    @discardableResult
+    public func pluginsChanged() -> [ToolLeftOut] {
+        estimateContext()
+        let everything = toolSettings.request(conversation: nil, chips: Set(ToolChip.allCases))
+        return settingsRegistry().leftOut(for: everything)
+    }
 
     /// Loads the sidebar and follows engine status. Call once when the
     /// screen appears.
@@ -1454,7 +1460,7 @@ public final class ChatViewModel {
     /// message is required for that. Leave pending writes intact until the
     /// originating tool reports what happened, including after a stop.
     private func retryPolicy(_ messages: [StoredMessage]) -> ChatAction.Retry {
-        let policy = ChatAction.retry(in: messages, plugins: plugins + livePlugins())
+        let policy = ChatAction.retry(in: messages, tools: settingsRegistry().listing.flatMap { $0.tools })
         if policy == .unknown {
             errorMessage = "A previous change has no confirmed result. Check the destination before asking again."
             canRetryAfterError = false
@@ -1731,7 +1737,7 @@ public final class ChatViewModel {
             _ = try? registry.register(Self.plugin(fileTools, web: false))
         }
         for plugin in plugins { _ = try? registry.register(plugin) }
-        for plugin in livePlugins() { _ = try? registry.register(plugin, isLive: true) }
+        livePlugins().forEach(registry.registerLive)
         var request = toolSettings.request(conversation: conversationID, chips: chips, sources: sources)
         request.areas = conversationID.flatMap { chatRecords[$0]?.toolAreas } ?? ToolAreasInUse()
         if conversationID == nil { request.mode = permissionMode }
@@ -1815,7 +1821,8 @@ public final class ChatViewModel {
             })
         }
         _ = try? registry.register(ToolboxPlugin.files { [weak self] _ in self?.files?.makeFilesToolbox() })
-        for plugin in plugins + livePlugins() { _ = try? registry.register(plugin) }
+        for plugin in plugins { _ = try? registry.register(plugin) }
+        livePlugins().forEach(registry.registerLive)
         return registry
     }
 

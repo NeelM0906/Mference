@@ -432,14 +432,18 @@ public struct ToolPipeline: Sendable {
                         plugin: (any ToolPlugin)?, spec: ToolSpec?, presentation: ToolPresentation,
                         in answer: ToolAnswer, late: Bool = false) async -> ToolCallResult {
         answer.withdraw(outcome.withdrawnTools)
-        let full = outcome.content
+        var full = outcome.content
         if status == .ran, plugin?.returnsPrivateText == true { answer.hold(full) }
-        let (short, leftOut) = plugin?.mayShortenResults == false ? (full, 0) : Self.shorten(full, limits: limits)
+        var (short, leftOut) = plugin?.mayShortenResults == false ? (full, 0) : Self.shorten(full, limits: limits)
         var shortened = outcome
         if late { shortened.savedItemTitle = nil }
-        if status == .ran, !late, !outcome.steps.contains(where: { $0.kind == .failed }),
-           await answer.opened(with: call.name) {
-            shortened.madeProgress = true
+        if status == .ran, !late, !outcome.steps.contains(where: { $0.kind == .failed }) {
+            let opened = await answer.opened(with: call.name)
+            if opened.added { shortened.madeProgress = true }
+            if let note = opened.note {
+                full += "\n\n" + note
+                short += "\n\n" + note
+            }
         }
         shortened.content = short
         var result = ToolCallResult(call: call, status: status, outcome: shortened, fullContent: full,
