@@ -9,12 +9,14 @@ import Foundation
 /// passes over a control token the engine still finds.
 enum ToolEvidenceText {
     /// What follows "<", or "</", in a control token without bars.
-    private static let names = ["s>", "bos>", "eos>", "pad>", "think>", "tool_response>", "tool_call>", "tool_sep>",
-                                "tool_def_sep>", "function", "param"].map { Array($0.utf8) }
+    private static let names = ["s>", "bos>", "eos>", "pad>", "unk>", "think>", "tools>", "arguments>",
+                                "tool_response>", "tool_call>", "tool_sep>", "tool_def_sep>", "function", "param",
+                                "unused_token_"].map { Array($0.utf8) }
 
     static func escapingControls(_ text: String) -> String {
-        let bytes = Array(text.utf8), less = UInt8(ascii: "<"), greater = UInt8(ascii: ">"), bar = UInt8(ascii: "|")
-        guard bytes.contains(less) else { return text }
+        let less = UInt8(ascii: "<"), greater = UInt8(ascii: ">"), bar = UInt8(ascii: "|")
+        guard text.utf8.contains(less) else { return text }
+        let bytes = Array(text.utf8)
         var escaped: [UInt8] = []
         escaped.reserveCapacity(bytes.count + 64)
         for (index, byte) in bytes.enumerated() {
@@ -41,8 +43,8 @@ enum ToolEvidenceText {
 
     /// `replacingOccurrences(of:with:)`, byte for byte.
     static func replacing(_ target: String, with replacement: String, in text: String) -> String {
+        guard let first = target.utf8.first, text.utf8.contains(first) else { return text }
         let target = Array(target.utf8), bytes = Array(text.utf8)
-        guard let first = target.first, bytes.contains(first) else { return text }
         var result: [UInt8] = []
         result.reserveCapacity(bytes.count)
         var index = 0
