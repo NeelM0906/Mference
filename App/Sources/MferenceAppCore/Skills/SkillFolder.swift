@@ -14,12 +14,16 @@ public struct SkillFolder: Sendable, Hashable {
     public let notes: [SkillNote]
 
     static let fileLimit = 200
+    static let entryLimit = 1_000
     static let byteLimit = 5_000_000
 
     /// Files the model may ask for (`read_skill_file`), in order.
-    public var references: [String] { files.keys.filter { $0.hasPrefix("references/") }.sorted() }
+    public var references: [String] { files.keys.filter { Self.isIn("references/", $0) }.sorted() }
     /// Scripts are never run, and never shown to the model.
-    public var hasScripts: Bool { files.keys.contains { $0.hasPrefix("scripts/") } }
+    public var hasScripts: Bool { files.keys.contains { Self.isIn("scripts/", $0) } }
+
+    /// By byte: a mark after "/" makes one character with it.
+    private static func isIn(_ folder: String, _ path: String) -> Bool { path.utf8.starts(with: folder.utf8) }
 
     /// Changes when any file does.
     public var fingerprint: String {
@@ -51,7 +55,7 @@ public struct SkillFolder: Sendable, Hashable {
         problems += faults
         // The card shows only the instructions, so the person would not see
         // it here either. What is not text the model cannot read.
-        for path in files.keys.filter({ $0.hasPrefix("references/") }).sorted() {
+        for path in files.keys.filter({ Self.isIn("references/", $0) }).sorted() {
             guard let text = files[path].flatMap({ String(data: $0, encoding: .utf8) }),
                   let line = SkillDocument.lineWithHiddenCharacters(SkillDocument.withoutWindowsMarks(text))
             else { continue }
@@ -64,7 +68,7 @@ public struct SkillFolder: Sendable, Hashable {
                 case nil:
                     problems.append(SkillProblem(.linkLeavesFolder, "The instructions link to “\(target)”, which is "
                         + "outside the skill's folder."))
-                case let path? where !path.hasPrefix("references/") || files[path] == nil:
+                case let path? where !Self.isIn("references/", path) || files[path] == nil:
                     notes.append(SkillNote(.unreadableLink, "The instructions link to “\(target)”, which Mference "
                         + "can't read. Only files under references/ can be read."))
                 default: break
@@ -73,7 +77,7 @@ public struct SkillFolder: Sendable, Hashable {
             if read.name != folder.lastPathComponent {
                 notes.append(SkillNote(.folderName, "The folder should have the skill's name, “\(read.name)”."))
             }
-            if files.keys.contains(where: { $0.hasPrefix("scripts/") }) {
+            if files.keys.contains(where: { Self.isIn("scripts/", $0) }) {
                 notes.append(SkillNote(.scripts, "Includes scripts. Mference doesn't run them."))
             }
         }
@@ -85,8 +89,19 @@ public struct SkillFolder: Sendable, Hashable {
     /// Where the Markdown links of `text` go, web addresses and places in the
     /// same page aside.
     private static func links(in text: String) -> [String] {
-        text.matches(of: /\]\(\s*<?([^)\s>]+)/).map { String($0.output.1) }.filter { target in
-            guard target.first != "#" else { return false }
+        // [text](place), [text](<a place>), [text]: place, <file:place> and
+        // href="place".
+        let forms = #/
+            \]\(\s*(?:<([^<>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))
+            | (?m:^)[\ ]{0,3}\[[^\]\n]+\]:[\ \t]*<?([^\s>]+)
+            | <([Ff][Ii][Ll][Ee]:[^>\s]*)>
+            | (?:href|src)\s*=\s*["']?([^"'\s>]+)
+            /#
+        return text.matches(of: forms).compactMap { match in
+            let found = match.output
+            return (found.1 ?? found.2 ?? found.3 ?? found.4 ?? found.5).map(String.init)
+        }.filter { target in
+            guard !target.isEmpty, target.first != "#" else { return false }
             guard let scheme = target.prefixMatch(of: /([A-Za-z][A-Za-z0-9+.\-]*):/) else { return true }
             return scheme.output.1.lowercased() == "file"
         }
@@ -95,9 +110,8 @@ public struct SkillFolder: Sendable, Hashable {
     /// The path a link names inside the folder; nil when it leaves it.
     static func path(of link: String) -> String? {
         let bare = String(link.prefix { $0 != "#" && $0 != "?" })
-        let path = bare.removingPercentEncoding ?? bare
-        guard !path.hasPrefix("/"), !path.hasPrefix("~"), !path.lowercased().hasPrefix("file:"),
-              !path.contains("\\") else { return nil }
+        guard let path = bare.removingPercentEncoding, !path.hasPrefix("/"), !path.hasPrefix("~"),
+              !path.lowercased().hasPrefix("file:"), !path.contains("\\") else { return nil }
         var parts: [Substring] = []
         for part in path.split(separator: "/") where part != "." {
             if part != ".." {
@@ -116,6 +130,7 @@ public struct SkillFolder: Sendable, Hashable {
         var files: [String: Data] = [:]
         var problems: [SkillProblem] = []
         private var bytes = 0
+        private var entries = 0
 
         init(root: URL) { self.root = root.resolvingSymlinksInPath() }
 
@@ -124,10 +139,15 @@ public struct SkillFolder: Sendable, Hashable {
         mutating func read(_ folder: String) -> Bool {
             let manager = FileManager.default
             guard let names = try? manager.contentsOfDirectory(atPath: root.appending(path: folder).path) else {
-                if !folder.isEmpty { problems.append(SkillProblem(.notText, "“\(folder)” can't be read.")) }
+                if !folder.isEmpty { problems.append(.unreadable(folder)) }
                 return true
             }
-            for name in names.sorted() where !name.hasPrefix(".") {
+            for name in names.sorted() where name.utf8.first != UInt8(ascii: ".") {
+                entries += 1
+                guard entries <= SkillFolder.entryLimit else {
+                    problems.append(SkillProblem(.tooManyFiles, "The folder has more than 1,000 files and folders."))
+                    return false
+                }
                 // Not shown, and nothing of it is read.
                 guard !SkillDocument.hidesText(inName: name) else {
                     let place = folder.isEmpty ? "the skill's folder" : "“\(folder)”"
@@ -151,6 +171,8 @@ public struct SkillFolder: Sendable, Hashable {
                     guard read(path) else { return false }
                 } else if type == .typeRegular {
                     guard add(url, as: path) else { return false }
+                } else if type == nil {
+                    problems.append(.unreadable(path))
                 }
             }
             return true
@@ -163,11 +185,18 @@ public struct SkillFolder: Sendable, Hashable {
             }
             let room = SkillFolder.byteLimit - bytes
             guard let handle = try? FileHandle(forReadingFrom: url) else {
-                problems.append(SkillProblem(.notText, "“\(path)” can't be read."))
+                problems.append(.unreadable(path))
                 return true
             }
             defer { try? handle.close() }
-            let data = (try? handle.read(upToCount: room + 1)) ?? Data()
+            let data: Data
+            do {
+                // Nil at the end of the file: it is empty.
+                data = try handle.read(upToCount: room + 1) ?? Data()
+            } catch {
+                problems.append(.unreadable(path))
+                return true
+            }
             guard data.count <= room else {
                 problems.append(SkillProblem(.tooLarge, "The folder is larger than 5 MB."))
                 return false

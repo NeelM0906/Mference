@@ -457,6 +457,13 @@ public final class ToolAnswer: Sendable {
         }
     }
 
+    /// Why the limit does not let `tool` run; nil when it does, or there is
+    /// no limit or no such tool.
+    func limitRefusal(of tool: String) -> String? {
+        guard let limit, let spec = known[tool]?.spec, !limit.allows(spec) else { return nil }
+        return limit.refusal(tool: spec.title)
+    }
+
     // MARK: Areas
 
     /// Whether the plugin behind `tool` is still there to run it as it was.

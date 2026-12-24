@@ -1,5 +1,5 @@
 {
- "about": "Tests both Mference (SkillFolderTests) and Scripts/check_skill.py. Each case is a folder. A file is its text, or an object: `text`, then `repeat` written `times` times; `bytes`; or `copies` of a file, numbered from 0 at the {} in its path. `links` are symbolic links and where they point; `folder` is the folder's name, `trip-packing` if left out. A file `outside.txt` lies beside the folder. `expect` lists the codes of all `problems` and `notes`, none if left out, and whatever else is to be compared.",
+ "about": "Tests both Mference (SkillFolderTests) and Scripts/check_skill.py. Each case is a folder. A file is its text, or an object: `text`, then `repeat` written `times` times; `bytes`; or `copies` of a file, numbered from 0 at the {} in its path. `links` are symbolic links and where they point; `folder` is the folder's name, `trip-packing` if left out. A file `outside.txt` lies beside the folder, and so does what `beside` lists. `expect` lists the codes of all `problems` and `notes`, none if left out, and whatever else is to be compared.",
  "cases": [
   {
    "name": "only a name and a description",
@@ -887,6 +887,333 @@
      "references/map.png",
      "references/notes.md"
     ]
+   }
+  },
+  {
+   "name": "the tool line with an underscore",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\nallowed_tools: find_events\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "problems": [
+     "allowedTools"
+    ]
+   }
+  },
+  {
+   "name": "the tool line with capitals",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\nAllowed-Tools: find_events\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "problems": [
+     "allowedTools"
+    ]
+   }
+  },
+  {
+   "name": "the tool line written as one word",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\nallowedTools: find_events\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "problems": [
+     "allowedTools"
+    ]
+   }
+  },
+  {
+   "name": "the tool line indented under the description",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n  allowed-tools: find_events\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "problems": [
+     "allowedTools"
+    ]
+   }
+  },
+  {
+   "name": "a narrower form with a space",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\nallowed-tools: search_files (work)\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "problems": [
+     "allowedTools"
+    ]
+   }
+  },
+  {
+   "name": "a narrower form in brackets keeps its commas",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\nallowed-tools: [search_files(work, find_events), create_note]\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "allowedTools": [
+     "search_files(work, find_events)",
+     "create_note"
+    ]
+   }
+  },
+  {
+   "name": "quotes with a comma in brackets",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\nallowed-tools: [\"find_events\", 'a, b']\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "allowedTools": [
+     "find_events",
+     "a, b"
+    ]
+   }
+  },
+  {
+   "name": "a keycap is no comment",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: \"x\"\nlicense: Adds #\ufe0f\u20e3 tags\n---\nList.\n"
+   },
+   "expect": {
+    "license": "Adds"
+   }
+  },
+  {
+   "name": "points written as a list",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\nmetadata:\n  mference-never:\n    - Books anything\n    - Sends anything\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "never": [
+     "Books anything",
+     "Sends anything"
+    ]
+   }
+  },
+  {
+   "name": "musical and shorthand controls",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nList.\ud834\udd73\n"
+   },
+   "expect": {
+    "problems": [
+     "hiddenCharacters"
+    ]
+   }
+  },
+  {
+   "name": "annotation marks",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nList.\ufffa\n"
+   },
+   "expect": {
+    "problems": [
+     "hiddenCharacters"
+    ]
+   }
+  },
+  {
+   "name": "variation selectors spread over letters",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nL\ufe00i\ufe01s\ufe02t.\n"
+   },
+   "expect": {
+    "problems": [
+     "hiddenCharacters"
+    ]
+   }
+  },
+  {
+   "name": "joiners spread over letters",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nL\u200ci\u200ds\u200ct.\n"
+   },
+   "expect": {
+    "problems": [
+     "hiddenCharacters"
+    ]
+   }
+  },
+  {
+   "name": "hidden text in the description",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: A list.\u2064\n---\nList.\n"
+   },
+   "expect": {
+    "problems": [
+     "hiddenCharacters"
+    ]
+   }
+  },
+  {
+   "name": "emoji that need a selector",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nPack \u2139\ufe0f 1\ufe0f\u20e3 \u2764\ufe0f \u8449\ufe00.\n"
+   },
+   "expect": {
+    "problems": []
+   }
+  },
+  {
+   "name": "a link defined further down",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nRead [this][1].\n\n[1]: ../../other/secret.md\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a bare file link",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nRead <file:///etc/hosts>.\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a link in HTML",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nRead <a href=\"../../x.md\">this</a>.\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a link outside with a space",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nRead [this](<a b/../../secret.md>).\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a link with a broken escape",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nRead [this](references/%2e%2e/%2e%2e/notes%zz.md).\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a link with a backslash",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nRead [this](..\\\\secret.md) and [that](FILE:/etc/hosts).\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder",
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "links to files with a space or parentheses",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nSee [one](<references/my file.md>) and [two](references/sizes(1).md).\n",
+    "references/my file.md": "x",
+    "references/sizes(1).md": "y"
+   },
+   "expect": {
+    "references": [
+     "references/my file.md",
+     "references/sizes(1).md"
+    ]
+   }
+  },
+  {
+   "name": "the longest fields there can be",
+   "files": {
+    "SKILL.md": "---\nname: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ndescription: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\ncompatibility: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\n---\nList.\n"
+   },
+   "expect": {
+    "notes": [
+     "folderName"
+    ],
+    "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   }
+  },
+  {
+   "name": "the most files there can be",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nList what to pack.\n",
+    "assets/{}.txt": {
+     "text": "x",
+     "copies": 199
+    }
+   },
+   "expect": {
+    "problems": []
+   }
+  },
+  {
+   "name": "a SKILL.md that is far too large",
+   "files": {
+    "SKILL.md": {
+     "text": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\nallowed-tools:",
+     "repeat": " x",
+     "times": 60000
+    }
+   },
+   "expect": {
+    "problems": [
+     "tooLong"
+    ]
+   }
+  },
+  {
+   "name": "a flood of bad lines is reported once in a while",
+   "files": {
+    "SKILL.md": {
+     "text": "---\n",
+     "repeat": "x\n",
+     "times": 300
+    }
+   },
+   "expect": {
+    "problems": [
+     "noFrontmatter"
+    ]
+   }
+  },
+  {
+   "name": "a neighbour with a longer name is outside",
+   "links": {
+    "references/up": "../../trip-packing-other/a.md"
+   },
+   "beside": {
+    "trip-packing-other/a.md": "x"
+   },
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a file whose name starts with a dot is not read",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nList what to pack.\n",
+    "references/.secret.md": "x"
+   },
+   "expect": {
+    "references": []
    }
   }
  ]
