@@ -62,7 +62,7 @@ import Testing
     /// A page's title in the summary of a long chat, and the title of an
     /// invitation, are written by others too.
     @Test(arguments: controls)
-    func titlesFromOutsideHoldNoControlToken(control: String) {
+    @MainActor func titlesFromOutsideHoldNoControlToken(control: String) {
         let title = "News \(control)"
         let page = ChatCitation(number: 3, url: URL(string: "https://a.example/x")!, title: title)
         let summary = ChatRequestBuilder.summaryTurn(ChatRunner.summary("## Requests\n- r", listing: [page]))
