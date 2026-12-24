@@ -228,6 +228,7 @@ public struct ToolPipeline: Sendable {
         // Everything that leaves the Mac says first what it sends.
         var leaving: OutboundRequest?
         var marks: [OutboundMark] = []
+        var mustReview = false
         if spec.leavesMac {
             guard let content = known.plugin.outbound(for: call) else {
                 return await done(.refused, Self.failure(
@@ -237,10 +238,11 @@ public struct ToolPipeline: Sendable {
                                           conversation: answer.request.conversation)
             switch await outbound.check(request, personWrote: answer.personWrote) {
             case .clear: break
-            case .review(let found): marks = found
+            case .review(let found): (marks, mustReview) = (found, true)
             case .refuse(let reason): return await done(.refused, Self.failure(reason))
             }
             if asksBeforePrivateTextLeaves { marks += answer.copiedPrivateText(in: content) }
+            mustReview = mustReview || !marks.isEmpty
             leaving = request
         }
 
@@ -249,7 +251,7 @@ public struct ToolPipeline: Sendable {
         let changed = Self.failure("\(spec.title) was not run because permissions changed.")
         guard revision == answer.permissionRevision else { return await done(.refused, changed) }
         let requireReview = unresolvedPriorWrite || repeatedWrite || writeIntent == .confirm || continuityReview == .check
-            || !fileSources.isEmpty || !marks.isEmpty
+            || !fileSources.isEmpty || mustReview
         var reviewedDraft = false
         var reviewedItemTitle: String?
         let review: ToolDecision = requireReview ? .ask(mayAllowForChat: false) : decision
@@ -364,7 +366,7 @@ public struct ToolPipeline: Sendable {
         if let leaving {
             var asked = false
             if case .ask = review { asked = true }
-            await outbound.record(OutboundRow(leaving, marks: marks, isPrivateChat: answer.isPrivateChat,
+            await outbound.record(OutboundRow(leaving, hadPrivateText: mustReview, isPrivateChat: answer.isPrivateChat,
                                               answer: asked ? .approved : .notAsked, date: .now))
             if Task.isCancelled { return await stopped() }
         }
@@ -401,6 +403,8 @@ public struct ToolPipeline: Sendable {
             }
             return pending
         }
+        // However it ended, the model reads what it returned.
+        if ending != .finished, let raw, known.plugin.returnsPrivateText { answer.hold(raw.content) }
         switch ending {
         case .finished:
             return await done(.ran, answer.numbered(raw ?? Self.failure("\(spec.title) returned nothing.")))

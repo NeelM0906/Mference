@@ -312,7 +312,7 @@ where, in `ToolPlugin.outbound(for:)`; a call that cannot is refused.
 `ToolPipeline` shows it to an `OutboundChecking` before it asks or runs
 anything. The check can clear it, ask with parts marked, or refuse. It then
 gets one `OutboundRow` per call that runs. The row says where the call went and
-what it sent only when nothing in it was marked. With marked parts it holds the
+what it sent only when nothing in it had to be reviewed. Otherwise it holds the
 tool, the time, the person's answer and that there was private text; from a
 private chat, or one made private while it answers, not even the last. Nothing
 is masked: parts of a text always gave the rest away. The marks below exist only

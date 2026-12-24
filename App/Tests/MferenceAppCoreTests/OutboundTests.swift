@@ -61,6 +61,35 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(await pipeline.run(toolCall("web_search", ["query": "Marta Lindqvist"]), in: answer).status == .declined)
     }
 
+    /// A check that says "review" is asked about even when it marks no part,
+    /// and the row keeps nothing of what it had doubts about.
+    @Test func aReviewWithNoMarkedPartsStillAsks() async throws {
+        let approver = ScriptedApprover([.decline, .approveOnce], granted: [.tool("web_search")])
+        let doubting = ScriptedOutbound(.review([]))
+        let pipeline = ToolPipeline(approvals: approver, outbound: doubting)
+        let call = toolCall("web_search", ["query": "kettle"]), answer = try answer([Self.web])
+        #expect(await pipeline.run(call, in: answer).status == .declined)
+        #expect(await pipeline.run(call, in: answer).status == .ran)
+        #expect(approver.asked.count == 2 && approver.asked.allSatisfy { !$0.mayAllowForChat })
+        #expect(doubting.rows.count == 1 && doubting.rows.allSatisfy { $0.content == nil && $0.answer == .approved })
+    }
+
+    /// A private tool that is cut off can still hand the model what it had.
+    @Test func whatATimedOutToolReturnedIsPrivateToo() async throws {
+        var slow = Self.files
+        slow.handler = { _ in
+            try? await Task.sleep(for: .seconds(30))
+            return ToolOutcome(content: "So far: the flat is at 14 Harbour Lane.")
+        }
+        let approver = ScriptedApprover([.decline])
+        let limits = ToolPipelineLimits(callTimeout: .milliseconds(50), cancelGrace: .seconds(20))
+        let pipeline = ToolPipeline(limits: limits, approvals: approver, asksBeforePrivateTextLeaves: true)
+        let answer = try answer([slow, Self.web])
+        #expect(await pipeline.run(toolCall("search_files"), in: answer).status == .timedOut)
+        #expect(await pipeline.run(toolCall("web_search", ["query": "Harbour"]), in: answer).status == .declined)
+        #expect(approver.asked.first?.presentation.marks?.map(\.text) == ["Harbour"])
+    }
+
     @Test func aToolThatCannotShowWhatItSendsIsRefused() async throws {
         let ran = Mutex(0)
         var silent = Self.web
@@ -82,7 +111,7 @@ final class ScriptedOutbound: OutboundChecking {
     }
 
     /// Whatever the private part is and however the address spells it, the
-    /// row holds nothing of the call. Masking let each of these through.
+    /// row holds nothing of the call. Masking let most of these through.
     @Test(arguments: [
         ("https://lindqvist-clinic.example/booking/8842", "Booked at https://lindqvist-clinic.example/booking/8842"),
         ("https://m\u{FC}ller-praxis.example/termin", "My doctor is M\u{FC}ller of Porto"),
@@ -95,7 +124,7 @@ final class ScriptedOutbound: OutboundChecking {
         let marks = try answer([Self.web], text: ChatText(privateText: [note])).copiedPrivateText(in: content)
         #expect(!marks.isEmpty)
         let request = OutboundRequest(tool: "Open a page", content: content, conversation: UUID())
-        let row = OutboundRow(request, marks: marks, isPrivateChat: false, answer: .approved, date: .now)
+        let row = OutboundRow(request, hadPrivateText: !marks.isEmpty, isPrivateChat: false, answer: .approved, date: .now)
         let kept = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(row)) as? [String: Any])
         #expect(Set(kept.keys) == ["date", "tool", "hadPrivateText", "answer"])
         #expect(kept["tool"] as? String == "Open a page")

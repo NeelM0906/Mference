@@ -58,7 +58,8 @@ public struct OutboundMark: Sendable, Hashable, Codable {
 
 public enum OutboundVerdict: Sendable, Hashable {
     case clear
-    /// Ask, whatever the chat allows, with these parts marked.
+    /// Ask, whatever the chat allows, with these parts marked (none, when the
+    /// doubt is about the whole). The row keeps nothing of the call.
     case review([OutboundMark])
     /// Never send it. The text is for the model.
     case refuse(String)
@@ -83,11 +84,11 @@ public struct OutboundRow: Sendable, Hashable, Codable {
     public var hadPrivateText: Bool
     public var answer: Answer
 
-    init(_ request: OutboundRequest, marks: [OutboundMark], isPrivateChat: Bool, answer: Answer, date: Date) {
+    init(_ request: OutboundRequest, hadPrivateText: Bool, isPrivateChat: Bool, answer: Answer, date: Date) {
         self.date = date
         tool = request.tool
-        content = isPrivateChat || !marks.isEmpty ? nil : request.content
-        hadPrivateText = !isPrivateChat && !marks.isEmpty
+        content = isPrivateChat || hadPrivateText ? nil : request.content
+        self.hadPrivateText = !isPrivateChat && hadPrivateText
         self.answer = answer
     }
 }
