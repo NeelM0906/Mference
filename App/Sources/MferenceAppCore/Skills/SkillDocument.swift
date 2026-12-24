@@ -42,6 +42,8 @@ public struct SkillProblem: Sendable, Hashable {
         case noSkillFile, notText, hiddenCharacters, noFrontmatter, unreadableField
         case name, description, compatibility, allowedTools
         case noInstructions, tooLong, linkLeavesFolder, tooManyFiles, tooLarge
+        /// Another skill in the library has the name.
+        case nameTaken
     }
 
     public var code: Code

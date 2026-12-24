@@ -1,0 +1,330 @@
+import Foundation
+import Observation
+import Synchronization
+
+/// The skills on this Mac: Mference's own, and the folders the person added.
+/// An added skill is off until the person has seen it and turned it on, and
+/// goes off again when any of its files changes. It also keeps which chat
+/// uses which skill, and limits that chat's tools to the skill's.
+@MainActor
+@Observable
+public final class SkillLibrary {
+    public enum State: Sendable, Hashable {
+        case on, off
+        /// Added, and never turned on.
+        case new
+        /// Its files are not the ones the person turned on.
+        case changed
+        /// It cannot be used; `Skill.problems` says why.
+        case unusable
+    }
+
+    public struct Skill: Sendable, Hashable, Identifiable {
+        public let folder: URL
+        public let isBuiltIn: Bool
+        /// Nil when there are problems.
+        public let document: SkillDocument?
+        public let problems: [SkillProblem]
+        public let notes: [SkillNote]
+        public let references: [String]
+        public let fingerprint: String
+        public internal(set) var state: State
+
+        public var id: URL { folder }
+        public var name: String { document?.name ?? folder.lastPathComponent }
+        /// "trip-packing" as "Trip packing".
+        public var title: String { SkillLibrary.title(of: name) }
+    }
+
+    /// What the person decided about a skill, by its name.
+    private struct Choice: Codable {
+        var on: Bool
+        /// The files they saw when they turned it on.
+        var fingerprint: String
+    }
+
+    /// A skill in use in a chat. The tools are kept with it: they hold also
+    /// when the skill is gone, as its instructions are in the chat.
+    struct Use: Codable, Hashable {
+        var skill: String
+        var tools: [String]?
+    }
+
+    enum Key {
+        static let choices = "skillChoices"
+        static let uses = "skillsInChats"
+    }
+
+    /// Mference's own first, then the person's, by name.
+    public private(set) var skills: [Skill] = []
+    /// Called after a skill or its use in a chat changed.
+    @ObservationIgnored public var onChange: @MainActor () -> Void = {}
+    /// Every tool a chat can have (`ChatViewModel.settingsRegistry()`).
+    @ObservationIgnored public var knownTools: @MainActor () -> [ToolSpec] = { [] }
+
+    @ObservationIgnored private let store: any SettingsStore
+    @ObservationIgnored private let personalFolder: URL
+    @ObservationIgnored private let builtInFolder: URL?
+    @ObservationIgnored private var choices: [String: Choice]
+    private var uses: [UUID: Use]
+    private var newChatUse: Use?
+    /// The same for the threads tools run on (`limit(for:)`).
+    @ObservationIgnored private nonisolated let limits = Mutex(Limits())
+
+    private struct Limits: Sendable {
+        var chats: [UUID: ToolLimit] = [:]
+        var newChat: ToolLimit?
+    }
+
+    public init(store: any SettingsStore, personalFolder: URL = SkillLibrary.personalFolder, builtInFolder: URL? = nil) {
+        self.store = store
+        self.personalFolder = personalFolder
+        self.builtInFolder = builtInFolder
+        choices = Self.decode([String: Choice].self, store.object(forKey: Key.choices)) ?? [:]
+        uses = Self.decode([UUID: Use].self, store.object(forKey: Key.uses)) ?? [:]
+        updateLimits()
+    }
+
+    public nonisolated static var personalFolder: URL {
+        AppStorageLocation.applicationSupport.appending(path: "Skills", directoryHint: .isDirectory)
+    }
+
+    // MARK: The list
+
+    /// Reads the folders again. A skill whose files changed goes off here.
+    public func reload() async {
+        let folders = [builtInFolder, personalFolder]
+        let found = await BlockingWork.run { folders.map { $0.map(Self.read) ?? [] } }
+        var names: Set<String> = [], list: [Skill] = []
+        for (index, folders) in found.enumerated() {
+            for (url, read) in folders {
+                var problems = read.problems
+                if problems.isEmpty, let name = read.document?.name, !names.insert(name).inserted {
+                    problems = [SkillProblem(.nameTaken, "There is already a skill named “\(name)”.")]
+                }
+                list.append(Skill(folder: url, isBuiltIn: index == 0, document: problems.isEmpty ? read.document : nil,
+                                  problems: problems, notes: read.notes, references: read.references,
+                                  fingerprint: read.fingerprint, state: .unusable))
+            }
+        }
+        skills = list
+        changed()
+    }
+
+    private nonisolated static func read(_ root: URL) -> [(URL, SkillFolder)] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        return names.sorted().filter { !$0.hasPrefix(".") }.compactMap { name in
+            let folder = root.appending(path: name, directoryHint: .isDirectory)
+            var isFolder: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isFolder), isFolder.boolValue
+            else { return nil }
+            return (folder, SkillFolder(folder))
+        }
+    }
+
+    public func skill(named name: String) -> Skill? { skills.first { $0.document?.name == name } }
+
+    private func state(of skill: Skill) -> State {
+        guard skill.document != nil else { return .unusable }
+        guard let choice = choices[skill.name] else { return skill.isBuiltIn ? .on : .new }
+        // Mference's own change only with the app.
+        guard skill.isBuiltIn || choice.fingerprint == skill.fingerprint else { return .changed }
+        return choice.on ? .on : .off
+    }
+
+    // MARK: On and off
+
+    /// Why the skill cannot be turned on; nil when it can.
+    public func reasonItStaysOff(_ skill: Skill) -> String? {
+        guard let document = skill.document else { return skill.problems.first?.message }
+        let tools = document.tools(known: Set(knownTools().map(\.name)))
+        guard tools.known.isEmpty, !tools.unknown.isEmpty else { return nil }
+        return "Mference has none of the tools it asks for: \(tools.unknown.joined(separator: ", "))."
+    }
+
+    /// Turns on the skill as `skill` shows it. If its files changed since,
+    /// the next look at them finds that.
+    @discardableResult
+    public func turnOn(_ skill: Skill) -> Bool {
+        guard reasonItStaysOff(skill) == nil, skills.contains(where: { $0.id == skill.id }) else { return false }
+        choices[skill.name] = Choice(on: true, fingerprint: skill.fingerprint)
+        changed()
+        return true
+    }
+
+    /// Also ends its use in every chat.
+    public func turnOff(_ skill: Skill) {
+        guard let current = skills.first(where: { $0.id == skill.id }), current.state == .on else { return }
+        choices[skill.name] = Choice(on: false, fingerprint: current.fingerprint)
+        endUse(of: skill.name)
+        changed()
+    }
+
+    public enum AddError: Error, Hashable, Sendable {
+        case problems([SkillProblem])
+        case failed(String)
+    }
+
+    /// Copies the skill in `folder` to the person's skills, off until they
+    /// turn it on.
+    @discardableResult
+    public func add(_ folder: URL) async throws(AddError) -> Skill {
+        let read = await BlockingWork.run { SkillFolder(folder) }
+        guard let name = read.document?.name else { throw .problems(read.problems) }
+        await reload()
+        let root = personalFolder
+        let taken = skills.contains { $0.document?.name == name || $0.folder.lastPathComponent == name }
+        guard !taken else {
+            throw .problems([SkillProblem(.nameTaken, "There is already a skill named “\(name)”. Remove it first.")])
+        }
+        // What was read is what is written. A name that starts with "." is
+        // never listed, so half a skill is not either.
+        let failure = await BlockingWork.run { () -> String? in
+            let manager = FileManager.default, part = root.appending(path: ".adding-" + UUID().uuidString)
+            defer { try? manager.removeItem(at: part) }
+            do {
+                for (path, data) in read.files {
+                    let file = part.appending(path: path)
+                    try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try data.write(to: file)
+                }
+                try manager.moveItem(at: part, to: root.appending(path: name))
+                return nil
+            } catch {
+                return error.localizedDescription
+            }
+        }
+        if let failure { throw .failed(failure) }
+        // Not a decision about an earlier skill of the same name.
+        choices[name] = nil
+        await reload()
+        guard let added = skill(named: name) else { throw .failed("The skill could not be read back.") }
+        return added
+    }
+
+    /// Moves an added skill to the Trash. False when that failed.
+    @discardableResult
+    public func remove(_ skill: Skill) async -> Bool {
+        guard !skill.isBuiltIn else { return false }
+        let folder = skill.folder
+        guard await BlockingWork.run({ (try? FileManager.default.trashItem(at: folder, resultingItemURL: nil)) != nil })
+        else { return false }
+        if skill.document != nil {
+            choices[skill.name] = nil
+            endUse(of: skill.name)
+        }
+        await reload()
+        return true
+    }
+
+    // MARK: Use in a chat
+
+    /// The skill `chat` uses (nil: the new chat on screen), by name.
+    public func skillInUse(in chat: UUID?) -> String? { use(in: chat)?.skill }
+
+    /// The person picked `name` for `chat`, or nil to use none.
+    @discardableResult
+    public func use(_ name: String?, in chat: UUID?) -> Bool {
+        var use: Use?
+        if let name {
+            guard let skill = skill(named: name), skill.state == .on else { return false }
+            use = Use(skill: name, tools: skill.document?.allowedTools)
+        }
+        if let chat { uses[chat] = use } else { newChatUse = use }
+        changed()
+        return true
+    }
+
+    /// The model asked for `name`. It cannot swap the skill in use for one
+    /// with other tools: only the person can.
+    func begin(_ name: String, in chat: UUID?) -> Bool {
+        if let current = use(in: chat) { return current.skill == name }
+        return use(name, in: chat)
+    }
+
+    private func use(in chat: UUID?) -> Use? { chat.map { uses[$0] } ?? newChatUse }
+
+    private func endUse(of name: String) {
+        uses = uses.filter { $0.value.skill != name }
+        if newChatUse?.skill == name { newChatUse = nil }
+    }
+
+    // MARK: Tools
+
+    /// `use_skill` and `read_skill_file`; nil while no skill is on.
+    public var plugin: SkillsPlugin? {
+        let on = skills.filter { $0.state == .on }
+        return on.isEmpty ? nil : SkillsPlugin(skills: on, library: self)
+    }
+
+    /// The skill's files as they are now, if they are the ones the person
+    /// turned on. If not, the skill goes off.
+    func files(of name: String) async -> SkillFolder? {
+        guard let skill = skill(named: name), skill.state == .on else { return nil }
+        let read = await BlockingWork.run { SkillFolder(skill.folder) }
+        guard read.fingerprint == skill.fingerprint else {
+            await reload()
+            return nil
+        }
+        return read
+    }
+
+    // MARK: Keeping it
+
+    private func changed() {
+        for index in skills.indices { skills[index].state = state(of: skills[index]) }
+        store.set(Self.encode(choices), forKey: Key.choices)
+        store.set(Self.encode(uses), forKey: Key.uses)
+        updateLimits()
+        onChange()
+    }
+
+    private func updateLimits() {
+        let chats = uses.mapValues(limit), newChat = newChatUse.map(limit)
+        limits.withLock { $0 = Limits(chats: chats, newChat: newChat) }
+    }
+
+    private func limit(of use: Use) -> ToolLimit {
+        let skill = skill(named: use.skill).flatMap { $0.state == .on ? $0 : nil }
+        return ToolLimit(source: "the skill “\(use.skill)”", tools: use.tools.map(Set.init),
+                         alsoAllowed: skill?.references.isEmpty == false ? [SkillsPlugin.readFile] : [],
+                         instructions: SkillsPlugin.instructions(use.skill, skill))
+    }
+
+    nonisolated static func title(of name: String) -> String {
+        let words = name.replacingOccurrences(of: "-", with: " ")
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
+    private static func encode(_ value: some Encodable) -> String? {
+        (try? JSONEncoder().encode(value)).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    private static func decode<T: Decodable>(_ type: T.Type, _ value: Any?) -> T? {
+        (value as? String).flatMap { try? JSONDecoder().decode(type, from: Data($0.utf8)) }
+    }
+}
+
+extension SkillLibrary: ChatLimiting {
+    public nonisolated func limit(for chat: UUID?) -> ToolLimit? {
+        limits.withLock { limits in chat.map { limits.chats[$0] } ?? limits.newChat }
+    }
+
+    public func savedNewChat(as chat: UUID) {
+        guard let use = newChatUse else { return }
+        newChatUse = nil
+        uses[chat] = use
+        changed()
+    }
+
+    public func startedNewChat() {
+        guard newChatUse != nil else { return }
+        newChatUse = nil
+        changed()
+    }
+
+    public func forgetChat(_ chat: UUID) {
+        guard uses.removeValue(forKey: chat) != nil else { return }
+        changed()
+    }
+}
