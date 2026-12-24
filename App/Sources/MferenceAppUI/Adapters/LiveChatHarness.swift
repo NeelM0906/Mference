@@ -7,7 +7,7 @@ import Observation
 /// pipeline's questions and the busy-chat queue all read `ChatViewModel`.
 @Observable
 public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMetricsSource, ToolApprovalModel,
-    ChatQueueModel {
+    ChatQueueModel, SkillPickerModel {
     @ObservationIgnored let chat: ChatViewModel
     /// Chats where Allow changes was confirmed in this run of the app.
     private var confirmedAllowChanges: Set<UUID> = []
@@ -79,6 +79,15 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
     public func tick(_ choice: String, isOn: Bool, in request: ApprovalCardRequest) {
         chat.toolApprovals.tick(choice, isOn: isOn, in: request.id)
     }
+
+    // MARK: Skills
+
+    /// None until the app has a skill library, so "/" stays a character.
+    public var skillChoices: [SkillChoice] { [] }
+    public var skillInUse: SkillInUse? { nil }
+
+    @discardableResult
+    public func useSkill(_ id: SkillChoice.ID?) -> Bool { false }
 
     // MARK: Metrics
 
@@ -170,13 +179,14 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
         guard let conversation = chat.selectedConversation else { return LongChatLayout() }
         let summary = chat.chatRecords[conversation.id]?.summary
             ?? conversation.recordJSON.flatMap { try? JSONDecoder().decode(ChatRecord.self, from: $0) }?.summary
+        let record = chat.chatRecords[conversation.id]
+            ?? conversation.recordJSON.flatMap { try? JSONDecoder().decode(ChatRecord.self, from: $0) }
         let turns = conversation.orderedMessages.map {
             LongChatLayout.Stored(id: $0.id, index: $0.index, role: $0.role, content: $0.content,
                                   toolCalls: $0.toolCalls, toolCallID: $0.toolCallID, toolName: $0.toolName,
-                                  steps: $0.steps, finish: $0.finish)
+                                  steps: $0.steps, finish: $0.finish, isPending: $0.isPendingAction,
+                                  wasRefused: record?.wasRefused(at: $0.index) == true)
         }
-        let record = chat.chatRecords[conversation.id]
-            ?? conversation.recordJSON.flatMap { try? JSONDecoder().decode(ChatRecord.self, from: $0) }
         var reminders: [Int: Int] = [:]
         var results: [Int: ToolResultMark] = [:]
         for message in conversation.orderedMessages where message.role == .tool {
@@ -202,6 +212,10 @@ struct LongChatLayout: Equatable {
         var toolName: String?
         var steps: [ChatStep] = []
         var finish: ChatFinish?
+        /// `StoredMessage.isPendingAction`.
+        var isPending = false
+        /// `ChatRecord.wasRefused(at:)`.
+        var wasRefused = false
     }
 
     /// Tool steps by the id of the answer they led to.
@@ -244,8 +258,15 @@ struct LongChatLayout: Equatable {
                 let call = message.toolCallID.flatMap { calls[$0] }
                 let name = message.toolName ?? call?.name ?? ""
                 let kind = Self.kind(name)
-                let change = results[message.index].flatMap { Self.change(kind, call: call, result: $0) }
-                let outcome: ToolStepOutcome = if let count = reminders[message.index] {
+                let sends = [.unsubscribe, .sendInBrowser].contains(kind)
+                // A send whose result was never saved is not known either.
+                let mark = results[message.index] ?? (sends && message.isPending ? .notRun : nil)
+                let change = mark.flatMap {
+                    Self.change(kind, call: call, result: $0, isPending: message.isPending, wasRefused: message.wasRefused)
+                }
+                // The reminder stands at the round's last result, which can be
+                // another call: a send keeps its own words.
+                let outcome: ToolStepOutcome = if let count = reminders[message.index], !sends || change == nil {
                     .reminded(repeatCount: count)
                 } else if let change {
                     change.outcome
@@ -280,14 +301,32 @@ struct LongChatLayout: Equatable {
         case "add_reminder": .addReminder
         case "create_note": .createNote
         case "draft_mail": .writeDraft
+        case "find_mail": .searchMail
+        case "read_mail": .readMail
+        case "list_newsletters": .listNewsletters
+        case "unsubscribe": .unsubscribe
+        case "list_recurring_charges": .listCharges
+        case "check_leaks": .checkLeaks
+        case "browser_open": .openInBrowser
+        case "browser_read": .readInBrowser
+        case "browser_scroll": .scrollInBrowser
+        case "browser_back": .backInBrowser
+        case "browser_click": .pressInBrowser
+        case "browser_type": .typeInBrowser
+        case "browser_select": .chooseInBrowser
+        case "browser_submit": .sendInBrowser
+        case "use_skill": .useSkill
+        case "read_skill_file": .readSkillFile
+        case "find_tools": .findTools
         default: .other
         }
     }
 
     /// A change's row: what happened, and where to open it when it worked.
-    /// Nil for tools that change nothing.
-    static func change(_ kind: ToolStepKind, call: ToolCall?,
-                       result: ToolResultMark) -> (outcome: ToolStepOutcome, open: ToolOpenTarget?)? {
+    /// Nil when the row has nothing to say beyond its result.
+    static func change(_ kind: ToolStepKind, call: ToolCall?, result: ToolResultMark,
+                       isPending: Bool = false,
+                       wasRefused: Bool = false) -> (outcome: ToolStepOutcome, open: ToolOpenTarget?)? {
         let (made, missed, target): (String, String, ToolOpenTarget)
         switch kind {
         case .writeDraft:
@@ -309,7 +348,33 @@ struct LongChatLayout: Equatable {
         case .createNote:
             (made, missed, target) = ("Note created", "Not created",
                                       .note(title: argument(call, "title")?.trimmingCharacters(in: .whitespaces) ?? ""))
-        default:
+        case .unsubscribe, .sendInBrowser:
+            // The page or the sender knows what came of it, not the app.
+            switch result {
+            case .done:
+                guard kind == .unsubscribe else { return (.done("You allowed it"), nil) }
+                return (.done(count(call, "ids") > 1 ? "At least one confirmed" : "Request sent"), nil)
+            case .failed where wasRefused: return (.failed("Not run"), nil)
+            case .failed: return (.failed(kind == .unsubscribe ? "No sender confirmed" : "Not confirmed"), nil)
+            case .declined: return (.declined, nil)
+            // It may still be on its way.
+            case .notRun: return (.done(isPending ? "Not confirmed" : "Not run"), nil)
+            }
+        case .searchMail, .readMail, .listNewsletters, .listCharges, .checkLeaks, .openInBrowser, .readInBrowser,
+             .scrollInBrowser, .backInBrowser, .pressInBrowser, .typeInBrowser, .chooseInBrowser, .useSkill,
+             .readSkillFile, .findTools:
+            switch result {
+            case .done: return nil
+            case .failed where wasRefused: return (.failed("Not run"), nil)
+            case .failed:
+                // The step itself can have worked, and only the reading after it not.
+                let acts = [.pressInBrowser, .typeInBrowser, .chooseInBrowser, .scrollInBrowser, .backInBrowser].contains(kind)
+                return (.failed(acts ? "Not confirmed" : "Did not work"), nil)
+            case .declined: return (.declined, nil)
+            // Never started, or stopped halfway.
+            case .notRun: return (.done("Not finished"), nil)
+            }
+        case .webSearch, .readPage, .fileSearch, .readFile, .readCalendar, .findEvents, .searchNotes, .remember, .other:
             return nil
         }
         switch result {
@@ -318,6 +383,12 @@ struct LongChatLayout: Equatable {
         case .declined: return (.declined, nil)
         case .notRun: return (.done("Not run"), nil)
         }
+    }
+
+    /// How many entries a call's list has.
+    static func count(_ call: ToolCall?, _ key: String) -> Int {
+        guard case .object(let arguments)? = call?.arguments, case .array(let values)? = arguments[key] else { return 0 }
+        return values.count
     }
 
     static func argument(_ call: ToolCall?, _ key: String) -> String? {
@@ -356,6 +427,18 @@ struct LongChatLayout: Equatable {
         case "find_events": return argument(call, "text") ?? argument(call, "from") ?? ""
         default: break
         }
+        // What is typed into a page stays out: it can be a code or a password.
+        let key: String? = switch tool {
+        case "browser_open": "url"
+        case "browser_select": "choice"
+        case "browser_submit": "what"
+        case "browser_scroll": "direction"
+        case "use_skill": "name"
+        case "read_skill_file": "file"
+        case "find_tools": "area"
+        default: nil
+        }
+        if let key { return argument(call, key).map { ToolPresentation.line($0, limit: nil) } ?? "" }
         for key in ["query", "url", "path", "title", "subject"] {
             if case .string(let value)? = arguments[key] { return value }
         }
@@ -442,8 +525,12 @@ enum LiveChatMapping {
         case (.reminder, _): ("Add this reminder?", "checklist")
         case (.note, _): ("Create this note?", "note.text")
         case (.mailDraft, _): ("Write this draft in Mail?", "envelope")
-        case (.web, _): ("\(title)?", "globe")
+        // A plugin can ask in its own words.
+        case (.web, _): (title.hasSuffix("?") ? title : "\(title)?", "globe")
         case (.file, _): ("\(title)?", "doc")
+        // A connection can have a tool of the same name.
+        case (.generic, "unsubscribe") where request.pluginID == "mail-tools": ("Ask these senders to stop?", "envelope")
+        case (.generic, _) where request.pluginID == "mail-tools": ("\(title)?", "envelope")
         case (.generic, _): ("\(title)?", "wrench.and.screwdriver")
         }
         return ApprovalCardRequest(id: request.id, question: question, systemImage: image,

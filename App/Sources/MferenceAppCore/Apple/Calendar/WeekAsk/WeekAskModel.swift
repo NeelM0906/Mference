@@ -312,9 +312,10 @@ public final class WeekAskModel {
             + "\n</USER WEEK>"
     }
 
-    /// The questions and answers, oldest first.
+    /// The questions and answers, oldest first. The chat sends each answer to
+    /// its model again, and an event's title in it is someone else's text.
     public var chatTurns: [(question: String, answer: String)] {
-        answers.map { ($0.question, $0.sentence) }
+        answers.map { ($0.question, ToolEvidenceText.escapingControls($0.sentence)) }
     }
 
     // MARK: Calendar changes

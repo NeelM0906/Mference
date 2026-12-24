@@ -46,3 +46,9 @@ enum ChatAction: String {
         return write ? .rewrite : .ordinary
     }
 }
+
+extension StoredMessage {
+    /// A change, send or delete whose result is not known: it was still
+    /// running when its answer stopped, or when the app was closed.
+    public var isPendingAction: Bool { finishRawValue == ChatAction.pending.rawValue }
+}
