@@ -79,6 +79,8 @@ public enum ToolActivity: Sendable, Hashable {
     case reading([URL])
     /// A search of the person's files (Find).
     case searchingFiles(String)
+    /// Messages of the person's mail are being read, so many of so many.
+    case readingMail(done: Int, of: Int)
 }
 
 /// One progress report from a running tool call.

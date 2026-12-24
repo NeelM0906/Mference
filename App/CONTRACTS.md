@@ -90,6 +90,12 @@ Rules that follow from them:
   (no chat model, as in snapshots) Tools stays out of the sidebar and the
   page (`SettingsView.hiddenPanes`), and Settings opened at a hidden pane
   starts at Models.
+- The composer reads skills through `SkillPickerModel` (2026-12-24:
+  `skillChoices`, `skillInUse`, `useSkill(_:)`). "/" opens the menu only while
+  it and the start of a name, or of a later word in one, are the whole message. Return, Tab, a click, or
+  Space after a whole name picks, and only then is the message emptied.
+  Sending never changes the text and never turns a skill on. The live chat has
+  no skills yet, so "/" is a character there.
 - Rich per-feature values (citations, steps, scan fields) are Codable types
   owned by the feature and stored as `Data` in the schema's `*JSON` fields, so
   a feature can evolve them without a schema migration.
@@ -323,6 +329,16 @@ cut: they keep their start and end around "… 1,234 characters left out …". A
 plugin's own preview, and the outgoing text when private text is in it, are
 shown as they are.
 
+A card can hold boxes to tick (`ToolPresentation.choices`). The approval then
+covers the ticked ones alone: the tool reads them in `ToolRunContext.chosen`,
+nothing can be approved with none ticked, and the card has no "Allow for this
+chat". The ticks are kept with the waiting question, so the card shows the same
+ones when it is drawn again. `chosen` is nil when no card with boxes was
+answered, and a tool that offers boxes must then do nothing: offer them only
+from a tool whose effect always asks, each with an id of its own. The outgoing
+check sees every box; the record asks `outbound(for:chosen:)` and names the
+ticked ones.
+
 ## What leaves the Mac (2026-12-23)
 
 Every tool whose `ToolSpec.leavesMac` is true says what a call would send, and
@@ -336,6 +352,12 @@ tool, the time, the person's answer and that there was private text; from a
 private chat, or one made private while it answers, not even the last. Nothing
 is masked: parts of a text always gave the rest away. The marks below exist only
 while that check is on, so no recorder ships before it.
+
+An empty search, or a page address that cannot be read, is refused as a wrong
+argument before all this, so it leaves no row. Right before a call runs, the
+pipeline reads what it sends, and the scope it is allowed for, once more: when
+either changed (the page moved to another site, the year did), the call is
+refused. A call stopped or refused while its row was being saved keeps the row.
 
 The pipeline also compares the outgoing text with the chat's private text
 (`PrivateText`): results of plugins whose `returnsPrivateText` is true,
@@ -369,6 +391,15 @@ keep an area's instructions short). Over that the least recently used area
 leaves, but never one asked for or called in the current answer; when that
 leaves no room, `find_tools` says so. An area over the limit by itself is never
 offered: only its opening tool is listed.
+
+A plugin whose calls act on something each chat has open gives a plugin for one
+answer in `forAnswer(_:)`, with the same id, tools, revision and area. Only its
+`grantScope`, `outbound` and `approvalPresentation` may read what is open, and the
+`outbound` of a look-up that leaves the Mac says all its card says. The session
+compares `ToolRunContext.scope` with what is open at the moment it acts.
+`ToolSessionContext.isPrivateChat` says whether the chat is private as the answer
+starts. `ToolSpec.runsInReadOnly` false keeps a look-up that acts on what it looks
+at out of Read only chats: listed, and refused like a change.
 
 `ChatViewModel(livePlugins:)` reads plugins that come and go (skills,
 connections) for each answer. Its owner calls `pluginsChanged()` after a change,
