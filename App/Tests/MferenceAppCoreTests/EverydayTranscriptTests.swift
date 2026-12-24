@@ -8,7 +8,7 @@ import Testing
         "<|tool_response>", "<tool_response|>", "<|\"|>", "<|im_end|>", "<|im_start|>", "<bos>", "<eos>",
         "<s>", "</s>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>",
         "<think>", "</think>", "<function", "</function>", "<param", "</param>",
-        "<tools>", "</tools>", "<arguments>", "</arguments>", "<unk>", "<unused_token_7>",
+        "<tools>", "</tools>", "<arguments>", "</arguments>", "<unk>", "<unused_token_7>", "<tts_pad>",
     ]
 
     @Test func dataCannotOpenAChannelOrNewToolCall() async {
@@ -73,6 +73,23 @@ import Testing
         let week = WeekContextTests.context(events: CalendarFixtures.events + [event])
         #expect(week.json.contains("\"title\": \"News "))
         #expect(!Self.bytes(of: control, in: week.json))
+    }
+
+    /// So is what a change returned after its answer stopped, and the name of
+    /// a file in a new chat's draft.
+    @Test(arguments: controls)
+    @MainActor func notesAndDraftsHoldNoControlToken(control: String) throws {
+        let late = ToolCallResult(call: toolCall("edit_event"), status: .ran,
+                                  outcome: ToolOutcome(content: "It is called \(control)."), fullContent: "",
+                                  charactersLeftOut: 0, pluginID: "calendar", effect: .changes,
+                                  presentation: ToolPresentation(title: "Edit an event", summary: ""))
+        #expect(!Self.bytes(of: control, in: ToolPipeline.lateNote(for: late)))
+        #expect(!Self.bytes(of: control, in: ChatViewModel.toolsEndedNote(after: control)))
+        // A file's name has no "/".
+        guard !control.contains("/") else { return }
+        let chat = ToolAreaChatTests.chat(ScriptedEngineService(replies: []), container: try AppModelContainer.inMemory())
+        chat.startChat(about: URL(filePath: "/unused/Q3\(control).pdf"))
+        #expect(chat.draft.hasPrefix("About “Q3") && !Self.bytes(of: control, in: chat.draft))
     }
 
     /// So are the sender and the subject a reply starts from.

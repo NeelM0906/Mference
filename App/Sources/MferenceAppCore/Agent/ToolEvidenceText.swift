@@ -11,7 +11,7 @@ enum ToolEvidenceText {
     /// What follows "<", or "</", in a control token without bars.
     private static let names = ["s>", "bos>", "eos>", "pad>", "unk>", "think>", "tools>", "arguments>",
                                 "tool_response>", "tool_call>", "tool_sep>", "tool_def_sep>", "function", "param",
-                                "unused_token_"].map { Array($0.utf8) }
+                                "unused_token_", "tts_"].map { Array($0.utf8) }
 
     static func escapingControls(_ text: String) -> String {
         let less = UInt8(ascii: "<"), greater = UInt8(ascii: ">"), bar = UInt8(ascii: "|")

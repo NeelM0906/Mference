@@ -495,7 +495,7 @@ public struct ToolPipeline: Sendable {
     /// `.stillRunning` call has finished (`ToolPipelineEvent.finishedLater`).
     public static func lateNote(for result: ToolCallResult) -> String {
         "\(result.presentation.title) was still running when an earlier answer stopped. It has finished now "
-            + "(call \(result.call.id)). What it returned:\n\(result.outcome.content)"
+            + "(call \(result.call.id)). What it returned:\n\(ToolEvidenceText.escapingControls(result.outcome.content))"
     }
 
     /// What a call gets once tools are closed for the answer.

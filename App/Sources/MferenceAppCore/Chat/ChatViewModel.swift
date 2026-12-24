@@ -960,7 +960,8 @@ public final class ChatViewModel {
         guard !keepUnsentReview() else { return }
         newChat()
         if filesBlockedReason == nil { filesEnabled = true }
-        draft = "About “\(file.lastPathComponent)”: "
+        // The name may be someone else's, and is sent as the person's words.
+        draft = "About “\(ToolEvidenceText.escapingControls(file.lastPathComponent))”: "
     }
 
     /// A review uses a fresh private draft, never a silent tool call. Preserve
