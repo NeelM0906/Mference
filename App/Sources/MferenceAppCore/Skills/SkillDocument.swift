@@ -185,10 +185,10 @@ extension SkillDocument {
 
     /// The first line with characters the person would not see on the card
     /// but the model would read: control, zero width and direction
-    /// characters, tags, three or more invisible ones in a row, more than any
-    /// emoji or script needs, and those after a letter that never takes one.
+    /// characters, tags, more invisible ones in a row than any emoji or
+    /// script needs, and those after a sign that never takes one.
     static func lineWithHiddenCharacters(_ text: String) -> Int? {
-        var line = 1, joined = 0, previous: UInt32 = 0
+        var line = 1, joined = 0, previous: UInt32 = 0x0A
         for scalar in text.unicodeScalars {
             defer { previous = scalar.value }
             switch scalar.value {
@@ -213,13 +213,15 @@ extension SkillDocument {
     }
 
     /// Whether `mark` after `letter` can only hide something: a joiner after
-    /// a Latin letter, or a variation selector after a letter of a script
-    /// that has no variants.
+    /// a Latin letter, or a variation selector after another one, a plain
+    /// sign or a letter of a script that has no variants. "1", "#" and "*"
+    /// can become emoji.
     private static func takesNone(_ letter: UInt32, _ mark: UInt32) -> Bool {
         let isLatin = (0x41...0x5A).contains(letter) || (0x61...0x7A).contains(letter)
         if (0xFE00...0xFE0F).contains(mark) {
-            return isLatin || letter == 0x20 || (0xC0...0x24F).contains(letter) || (0x370...0xFFF).contains(letter)
-                || (0x10A0...0x1FFF).contains(letter)
+            if letter < 0x7F { return !(0x30...0x39).contains(letter) && letter != 0x23 && letter != 0x2A }
+            return (0xC0...0x24F).contains(letter) || (0x370...0xFFF).contains(letter)
+                || (0x10A0...0x1FFF).contains(letter) || (0xFE00...0xFE0F).contains(letter)
         }
         return isLatin && (mark == 0x034F || mark == 0x200C || mark == 0x200D)
     }

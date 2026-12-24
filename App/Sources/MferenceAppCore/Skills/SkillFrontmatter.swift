@@ -31,7 +31,7 @@ struct SkillFrontmatter {
                 // Read as no list, or another limit that Mference would not
                 // keep, it would give the skill more tools than its author
                 // meant.
-                if key.lowercased().contains("tool"), key != "allowed-tools" { problems.append(.toolLine) }
+                if key != "allowed-tools", key.lowercased().contains(/tools?(?:[-_.]|$)/) { problems.append(.toolLine) }
                 if fields[key] != nil { problems.append(.fieldTwice(key)) }
                 fields[key] = Field(value: value, lines: [])
                 current = key

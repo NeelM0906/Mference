@@ -49,7 +49,7 @@ public struct SkillFolder: Sendable, Hashable {
             if problems.isEmpty {
                 problems = [SkillProblem(.noSkillFile, "There is no file named SKILL.md in this folder.")]
             }
-            (document, self.problems, self.notes) = (nil, problems, [])
+            (document, self.problems, self.notes) = (nil, Array(problems.prefix(20)), [])
             return
         }
         let (read, faults) = SkillDocument.read(file)
@@ -81,6 +81,7 @@ public struct SkillFolder: Sendable, Hashable {
                 default: break
                 }
             }
+            notes = Array(notes.prefix(20))
             if read.name != folder.lastPathComponent {
                 notes.append(SkillNote(.folderName, "The folder should have the skill's name, “\(read.name)”."))
             }
@@ -90,7 +91,7 @@ public struct SkillFolder: Sendable, Hashable {
         }
         document = problems.isEmpty ? read : nil
         self.problems = Array(problems.prefix(20))
-        self.notes = Array(notes.prefix(20))
+        self.notes = notes
     }
 
     /// Where the Markdown links of `text` go, web addresses and places in the

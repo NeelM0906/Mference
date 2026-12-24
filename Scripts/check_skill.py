@@ -49,16 +49,17 @@ LINK = re.compile(r"\]\((?=\s*(?:<([^<>\n]*)>|((?!\[)(?:[^\s()]|\([^\s()]*\))+))
                   r"(?=[ \t]*(?:<([^<>\n]*)>|([^\s<\[]\S*)(?!\S))[ \t]*(?:[\"'(\n]|\Z))"
                   r"|<(?=([Ff][Ii][Ll][Ee]:[^<>\s]*)>)", re.ASCII)
 SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*):")
-# Characters nobody sees on the card but the model would read; three or more
-# in a row of those that emoji and some scripts need one or two of; and those
-# after a letter that never takes one.
+# Characters nobody sees on the card but the model would read; more in a row of
+# those that emoji and some scripts need than any of them takes; and those
+# after a sign that never takes one ("1", "#" and "*" can become emoji).
 HIDDEN = re.compile(
     "[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u2028\u2029"
     "\u200e\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff0-\ufffb\U0001bca0-\U0001bca3\U0001d173-\U0001d17a"
     "\U000e0000-\U000e0fff]"
     "|[\u034f\u200c\u200d\ufe00-\ufe0f]{3}"
     "|[A-Za-z][\u034f\u200c\u200d]"
-    "|[ A-Za-z\u00c0-\u024f\u0370-\u0fff\u10a0-\u1fff][\ufe00-\ufe0f]")
+    "|[\ufe00-\ufe0f]{2}"
+    "|(?:\\A|[\t\n -\"$-)+-/:-~\u00c0-\u024f\u0370-\u0fff\u10a0-\u1fff])[\ufe00-\ufe0f]")
 
 
 class Finding(NamedTuple):
@@ -126,7 +127,7 @@ def split_names(text: str, spaces: bool) -> List[str]:
 
 def is_tool_key(key: str) -> bool:
     """allowed-tools written in another way, or another limit that Mference would not keep."""
-    return "tool" in key.lower()
+    return re.search(r"tools?(?:[-_.]|\Z)", key.lower()) is not None
 
 
 def is_item(line: str) -> bool:
@@ -302,7 +303,7 @@ def read_document(data: bytes) -> Tuple[Optional[Skill], List[Finding]]:
     text = without_windows_marks(text)
     hidden = HIDDEN.search(text)
     if hidden:
-        line = text.count("\n", 0, hidden.start()) + 1
+        line = text.count("\n", 0, hidden.end() - 1) + 1
         return None, [Finding("hiddenCharacters", f"Line {line} of SKILL.md has characters nobody can see. "
                               "They could hide instructions, so remove them.")]
     lines = text.split("\n")
@@ -476,7 +477,7 @@ def check(folder) -> Report:
     files, problems = read_files(root)
     references = sorted(path for path in files if path.startswith("references/"))
     if "SKILL.md" not in files:
-        return Report(None, problems or [Finding("noSkillFile", "There is no file named SKILL.md in this folder.")],
+        return Report(None, problems[:20] or [Finding("noSkillFile", "There is no file named SKILL.md in this folder.")],
                       [], references)
     skill, faults = read_document(files["SKILL.md"])
     problems += faults
@@ -489,7 +490,7 @@ def check(folder) -> Report:
             continue
         hidden = HIDDEN.search(text)
         if hidden:
-            line = text.count("\n", 0, hidden.start()) + 1
+            line = text.count("\n", 0, hidden.end() - 1) + 1
             problems.append(Finding("hiddenCharacters", f"Line {line} of “{path}” has characters nobody can see. "
                                     "They could hide instructions, so remove them."))
         outside = next((link for link in links(text) if link_path(link, path) is None), None) \
@@ -507,11 +508,12 @@ def check(folder) -> Report:
             elif not path.startswith("references/") or path not in files:
                 notes.append(Finding("unreadableLink", f"The instructions link to “{short(target)}”, which Mference "
                                      "can't read. Only files under references/ can be read."))
+        notes = notes[:20]
         if skill.name != Path(os.path.abspath(root)).name:
             notes.append(Finding("folderName", f"The folder should have the skill's name, “{skill.name}”."))
         if any(path.startswith("scripts/") for path in files):
             notes.append(Finding("scripts", "Includes scripts. Mference doesn't run them."))
-    return Report(None if problems else skill, problems[:20], notes[:20], references)
+    return Report(None if problems else skill, problems[:20], notes, references)
 
 
 def describe(folder) -> bool:

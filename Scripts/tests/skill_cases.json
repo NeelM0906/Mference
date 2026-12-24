@@ -1424,6 +1424,87 @@
      "allowedTools"
     ]
    }
+  },
+  {
+   "name": "variation marks after a dash",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nPack -\ufe01 light.\n"
+   },
+   "expect": {
+    "problems": [
+     "hiddenCharacters"
+    ]
+   }
+  },
+  {
+   "name": "variation marks at the start of a line",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nPack.\n\ufe03Light.\n"
+   },
+   "expect": {
+    "problems": [
+     "hiddenCharacters"
+    ]
+   }
+  },
+  {
+   "name": "two variation marks in a row",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nPack \u2708\ufe0f\ufe01 light.\n"
+   },
+   "expect": {
+    "problems": [
+     "hiddenCharacters"
+    ]
+   }
+  },
+  {
+   "name": "emoji with variation marks",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\n1\ufe0f\u20e3 Pack \u2708\ufe0f, #\ufe0f\u20e3 and \u2764\ufe0f\u200d\ud83d\udd25.\n"
+   },
+   "expect": {}
+  },
+  {
+   "name": "scripts beside many links",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\n[0](assets/0.md)\n[1](assets/1.md)\n[2](assets/2.md)\n[3](assets/3.md)\n[4](assets/4.md)\n[5](assets/5.md)\n[6](assets/6.md)\n[7](assets/7.md)\n[8](assets/8.md)\n[9](assets/9.md)\n[10](assets/10.md)\n[11](assets/11.md)\n[12](assets/12.md)\n[13](assets/13.md)\n[14](assets/14.md)\n[15](assets/15.md)\n[16](assets/16.md)\n[17](assets/17.md)\n[18](assets/18.md)\n[19](assets/19.md)\n[20](assets/20.md)\n[21](assets/21.md)\n[22](assets/22.md)\n[23](assets/23.md)\n[24](assets/24.md)\n",
+    "scripts/run.sh": "x"
+   },
+   "expect": {
+    "notes": [
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "scripts"
+    ]
+   }
+  },
+  {
+   "name": "a field that only sounds like tools",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\ntoolchain: swift\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "allowedTools": null
+   }
   }
  ]
 }
