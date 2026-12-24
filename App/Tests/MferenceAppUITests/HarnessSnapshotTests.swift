@@ -31,10 +31,14 @@ import Testing
     }
 
     @Test func theSlashMenuAndTheSkillChipDraw() throws {
-        for (scheme, name) in [(ColorScheme.light, "harness-slash"), (.dark, "harness-slash-dark")] {
-            _ = try Self.render(HarnessChatShowcase(scene: .chat, draft: "/un"), name: name, colorScheme: scheme)
+        func chat(_ name: String, draft: String = "", skills: [SkillChoice] = HarnessPreview.skills,
+                  skill: SkillChoice.ID? = nil, scheme: ColorScheme = .light) throws -> Data {
+            try Data(contentsOf: Self.render(HarnessChatShowcase(scene: .chat, draft: draft, skills: skills, skill: skill),
+                                             name: name, colorScheme: scheme))
         }
-        _ = try Self.render(HarnessChatShowcase(scene: .chat, skill: "weekly-review"), name: "harness-skill-chip")
+        #expect(try chat("harness-slash", draft: "/un") != chat("harness-slash-none", draft: "/un", skills: []))
+        #expect(try chat("harness-skill-chip", skill: "weekly-review") != chat("harness-skill-none"))
+        _ = try chat("harness-slash-dark", draft: "/un", scheme: .dark)
         _ = try Self.render(SkillInUseChip(skill: SkillInUse(title: "Home repairs", needsReview: true)) {},
                             name: "harness-skill-chip-changed", size: CGSize(width: 360, height: 60))
         // The menu is as tall as its rows, not as tall as it may be.

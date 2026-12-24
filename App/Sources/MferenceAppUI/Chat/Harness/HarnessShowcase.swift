@@ -25,7 +25,8 @@ struct HarnessChatShowcase: View {
     @State private var webOn = true
     @State private var filesOn = false
 
-    init(scene: Scene, menu: ComposerMenu? = nil, draft: String = "", skill: SkillChoice.ID? = nil) {
+    init(scene: Scene, menu: ComposerMenu? = nil, draft: String = "", skills: [SkillChoice] = [],
+         skill: SkillChoice.ID? = nil) {
         self.scene = scene
         _draft = State(initialValue: draft)
         _menu = State(initialValue: menu)
@@ -33,7 +34,7 @@ struct HarnessChatShowcase: View {
             isAnswering: scene == .busy,
             queued: scene == .busy ? HarnessPreview.queue : [],
             pendingApprovals: scene == .approval ? [HarnessPreview.eventApproval, HarnessPreview.reminderApproval] : [],
-            skillChoices: draft.hasPrefix("/") || skill != nil ? HarnessPreview.skills : [], skill: skill))
+            skillChoices: skills, skill: skill))
     }
 
     var body: some View {
@@ -46,11 +47,11 @@ struct HarnessChatShowcase: View {
                     .frame(maxWidth: .infinity)
             }
             .overlay {
-                if menu != nil || !slash.rows(for: draft, in: ComposerLayout.offeredSkills(
-                    chat, menu: menu, isAnswering: chat.isAnswering)).isEmpty {
+                if ComposerLayout.closesOnClick(menu: menu, slash: slash, skills: chat, isAnswering: chat.isAnswering,
+                                                draft: draft) {
                     Color.clear
                         .contentShape(Rectangle())
-                        .onTapGesture { menu = nil; slash.close() }
+                        .onTapGesture { ComposerLayout.clickBeside(menu: &menu, slash: &slash) }
                         .accessibilityHidden(true)
                 }
             }

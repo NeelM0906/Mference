@@ -92,7 +92,7 @@ Rules that follow from them:
   starts at Models.
 - The composer reads skills through `SkillPickerModel` (2026-12-24:
   `skillChoices`, `skillInUse`, `useSkill(_:)`). "/" opens the menu only while
-  it and the start of a name are the whole message. Return, Tab, a click, or
+  it and the start of a name, or of a later word in one, are the whole message. Return, Tab, a click, or
   Space after a whole name picks, and only then is the message emptied.
   Sending never changes the text and never turns a skill on. The live chat has
   no skills yet, so "/" is a character there.

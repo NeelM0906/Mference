@@ -1,4 +1,5 @@
 import AppKit
+import MferenceAppCore
 @testable import MferenceAppUI
 import MferenceDesign
 import SwiftUI
@@ -52,6 +53,47 @@ import Testing
         #expect(menu.highlight == 0)
     }
 
+    /// A name that another one starts with, listed after it.
+    @Test func theNameTypedInFullComesFirst() {
+        let skills = ["review-code", "review", "weekly-review"].map {
+            SkillChoice(id: $0, title: $0, detail: "", systemImage: "doc")
+        }
+        var menu = SlashMenu()
+        #expect(menu.rows(for: "/review", in: skills).map(\.id) == ["review", "review-code", "weekly-review"])
+        #expect(menu.handle(.pick, draft: "/review", choices: skills, composing: false) == .pick("review"))
+        #expect(menu.handle(.down, draft: "/review", choices: skills, composing: false) == .handled)
+        #expect(menu.completion(for: "/review", in: skills) == "-code")
+        #expect(menu.handle(.space, draft: "/review", choices: skills, composing: false) == .passThrough,
+                "Space never picks a row other than the highlighted one")
+    }
+
+    /// The click that closes a seat menu once closed the "/" menu as well,
+    /// and the next "/" then went to the model as text.
+    @Test func aClickClosesOnlyWhatIsOpen() {
+        var menu: ComposerMenu? = .model(.root), slash = SlashMenu()
+        ComposerLayout.clickBeside(menu: &menu, slash: &slash)
+        #expect(menu == nil && ids("/un", slash) == ["unsubscribe", "unpay"])
+        ComposerLayout.clickBeside(menu: &menu, slash: &slash)
+        #expect(ids("/un", slash).isEmpty)
+    }
+
+    @Test func withoutSkillsTheMessageIsNotRead() {
+        var reads = 0
+        func draft() -> String { reads += 1; return "/un" }
+        func closes(_ skills: [SkillChoice], menu: ComposerMenu? = nil) -> Bool {
+            ComposerLayout.closesOnClick(menu: menu, slash: SlashMenu(), skills: HarnessPreviewChat(skillChoices: skills),
+                                         isAnswering: false, draft: draft())
+        }
+        #expect(!closes([]) && closes([], menu: .model(.root)) && reads == 0)
+        #expect(closes(skills) && reads == 1)
+    }
+
+    @Test func theLiveChatHasNoSkillsYet() throws {
+        let store = ConversationStore(container: try AppModelContainer.inMemory())
+        let harness = LiveChatHarness(chat: ChatViewModel(service: ScriptedEngineService(), store: store))
+        #expect(harness.skillChoices.isEmpty && harness.skillInUse == nil && !harness.useSkill("unpay"))
+    }
+
     @Test func spacePicksOnlyAWholeName() {
         var menu = SlashMenu()
         #expect(menu.handle(.space, draft: "/un", choices: skills, composing: false) == .passThrough)
@@ -103,7 +145,7 @@ import Testing
         let chat = HarnessPreviewChat(skillChoices: skills)
         #expect(chat.useSkill("unpay"))
         #expect(chat.skillInUse == SkillInUse(title: "Unpay"))
-        #expect(!chat.useSkill("gone"), "the message stays then")
+        #expect(!chat.useSkill("gone"))
         #expect(chat.skillInUse == SkillInUse(title: "Unpay"))
         #expect(chat.useSkill(nil))
         #expect(chat.skillInUse == nil)

@@ -42,8 +42,8 @@ public protocol SkillPickerModel: AnyObject, Observable {
 }
 
 /// The menu "/" opens (board Approval, "Typing / in the composer"). It is
-/// open only while the whole message is "/" and the start of a name, so a
-/// pick can never take other words with it.
+/// open only while the whole message is "/" and the start of a name, or of a
+/// later word in one, so a pick can never take other words with it.
 public struct SlashMenu: Equatable, Sendable {
     public enum Key: Equatable, Sendable { case up, down, pick, space, escape }
     public enum Outcome: Equatable, Sendable { case passThrough, handled, pick(SkillChoice.ID) }
@@ -67,11 +67,13 @@ public struct SlashMenu: Equatable, Sendable {
         return name.lowercased()
     }
 
-    /// Names that start with what is typed, then those with a later word that does.
+    /// The name typed in full, then those that start with it, then those with
+    /// a later word that does.
     public func rows(for draft: String, in choices: [SkillChoice]) -> [SkillChoice] {
         guard !isClosed, !choices.isEmpty, let query = Self.query(in: draft) else { return [] }
-        let first = choices.filter { $0.id.hasPrefix(query) }
-        return first + choices.filter { !$0.id.hasPrefix(query) && $0.id.contains("-" + query) }
+        let starting = choices.filter { $0.id.hasPrefix(query) }
+        return starting.filter { $0.id == query } + starting.filter { $0.id != query }
+            + choices.filter { !$0.id.hasPrefix(query) && $0.id.contains("-" + query) }
     }
 
     /// The highlighted row; a list that got shorter never leaves it outside.
@@ -110,8 +112,8 @@ public struct SlashMenu: Equatable, Sendable {
         case .pick: return .pick(rows[index].id)
         case .space:
             // "/weekly-review what is open" in one go; half a name is only text.
-            guard let row = rows.first(where: { $0.id == Self.query(in: draft) }) else { return .passThrough }
-            return .pick(row.id)
+            guard rows[index].id == Self.query(in: draft) else { return .passThrough }
+            return .pick(rows[index].id)
         }
         return .handled
     }
@@ -153,9 +155,12 @@ struct SlashMenuView: View {
         .background(MFColor.surface, in: RoundedRectangle(cornerRadius: MFRadius.l))
         .overlay(RoundedRectangle(cornerRadius: MFRadius.l).strokeBorder(MFColor.hairline))
         .shadow(color: MFColor.ink.opacity(0.10), radius: MFSpacing.xl, y: MFSpacing.l)
-        .onAppear(perform: announce)
-        .onChange(of: rows) { announce() }
-        .onChange(of: highlight) { announce() }
+        .task(id: rows.indices.contains(highlight) ? rows[highlight].id : nil) {
+            // A letter changes the rows first and the highlight right after.
+            await Task.yield()
+            guard !Task.isCancelled, rows.indices.contains(highlight) else { return }
+            Self.announce("\(rows[highlight].title), skill \(highlight + 1) of \(rows.count)")
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Skills")
     }
@@ -192,11 +197,12 @@ struct SlashMenuView: View {
         .accessibilityAddTraits(isHighlighted ? .isSelected : [])
     }
 
-    /// VoiceOver stays with the field, so it is told what the keys would pick.
-    private func announce() {
-        guard rows.indices.contains(highlight), let window = NSApp?.keyWindow else { return }
+    /// VoiceOver stays with the field, so it is told what the keys would pick
+    /// and what they did.
+    static func announce(_ text: String) {
+        guard let window = NSApp?.keyWindow else { return }
         NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
-            .announcement: "\(rows[highlight].title), skill \(highlight + 1) of \(rows.count)",
+            .announcement: text,
             .priority: NSAccessibilityPriorityLevel.high.rawValue,
         ])
     }

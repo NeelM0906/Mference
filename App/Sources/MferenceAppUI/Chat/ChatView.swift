@@ -138,17 +138,19 @@ struct ChatDetail: View {
             }
             Color.clear.frame(height: 0)
                 .overlay(alignment: .bottom) {
-                    if menu != nil || !slash.rows(for: model.draft, in: ComposerLayout.offeredSkills(
-                        harness, menu: menu, isAnswering: harness.isAnswering)).isEmpty {
+                    if ComposerLayout.closesOnClick(menu: menu, slash: slash, skills: harness,
+                                                    isAnswering: harness.isAnswering, draft: model.draft) {
                         Color.clear.frame(height: detailHeight)
                             .contentShape(Rectangle())
-                            .onTapGesture { menu = nil; slash.close() }
+                            .onTapGesture { ComposerLayout.clickBeside(menu: &menu, slash: &slash) }
                             .accessibilityHidden(true)
                     }
                 }
                 .zIndex(1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // Escape in one chat closes nothing in the next.
+        .onChange(of: model.selectedID) { slash = SlashMenu() }
         .background(alignment: .top) {
             // Keep the horizon in place and soften the art where messages scroll.
             Landscape()

@@ -76,6 +76,21 @@ enum ComposerLayout {
         menu == nil && !isAnswering ? skills?.skillChoices ?? [] : []
     }
 
+    /// Whether a click beside the composer closes something. Without skills
+    /// the message is not read, so typing does not draw the whole chat again.
+    static func closesOnClick(menu: ComposerMenu?, slash: SlashMenu, skills: (any SkillPickerModel)?,
+                              isAnswering: Bool, draft: @autoclosure () -> String) -> Bool {
+        if menu != nil { return true }
+        let offered = offeredSkills(skills, menu: menu, isAnswering: isAnswering)
+        return !offered.isEmpty && !slash.rows(for: draft(), in: offered).isEmpty
+    }
+
+    /// That click closes what is open and nothing else: a "/" menu that was
+    /// not open must still open.
+    static func clickBeside(menu: inout ComposerMenu?, slash: inout SlashMenu) {
+        if menu != nil { menu = nil } else { slash.close() }
+    }
+
     enum QueueAction: Equatable { case edit, steerNow, sendNow, remove }
 
     /// A queued message's buttons: Steer now while an answer runs to steer.
@@ -161,7 +176,7 @@ struct HarnessComposer: View {
                     }
                 } else if !slashRows.isEmpty {
                     SlashMenuView(rows: slashRows, highlight: slash.index(in: slashRows), maxHeight: listMaxHeight,
-                                  onPoint: { slash.point(at: $0) }, onPick: pick)
+                                  onPoint: { slash.point(at: $0) }, onPick: { _ = pick($0) })
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -401,22 +416,31 @@ struct HarnessComposer: View {
         }
     }
 
-    private func pick(_ id: SkillChoice.ID) {
-        // The message is only the command here. It stays when the skill was
-        // turned off in the meantime.
-        if models.skills?.useSkill(id) == true { draft = "" }
+    /// The message is only the command here. It stays, without the menu, when
+    /// the skill was turned off in the meantime.
+    private func pick(_ id: SkillChoice.ID) -> Bool {
         focused = true
+        let title = offeredSkills.first { $0.id == id }?.title ?? id
+        guard models.skills?.useSkill(id) == true else {
+            slash.close()
+            return false
+        }
+        draft = ""
+        SlashMenuView.announce("Skill on: \(title)")
+        return true
     }
 
     /// True when the open "/" menu took the key.
     private func slashKey(_ key: SlashMenu.Key) -> Bool {
-        let composing = (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true
+        let editor = NSApp.keyWindow?.firstResponder as? NSTextView
+        let composing = editor?.hasMarkedText() == true
+        // Space ends a name only behind it: in front or inside, it is text.
+        if key == .space, let editor,
+           editor.selectedRange() != NSRange(location: (editor.string as NSString).length, length: 0) { return false }
         switch slash.handle(key, draft: draft, choices: offeredSkills, composing: composing) {
         case .passThrough: return false
         case .handled: return true
-        case .pick(let id):
-            pick(id)
-            return true
+        case .pick(let id): return pick(id) || key != .space
         }
     }
 
