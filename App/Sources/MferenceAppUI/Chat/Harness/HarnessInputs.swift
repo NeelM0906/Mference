@@ -556,14 +556,17 @@ public struct ApprovalCardRequest: Sendable, Hashable, Identifiable {
         total > 1 ? "\(position) of \(total)" : nil
     }
 
+    /// The scope as the card names it. The name comes from outside the app.
+    private var scopeName: String? { allowScope.map { ToolPresentation.line($0, limit: 60) } }
+
     public var allowTitle: String {
-        allowScope.map { "Allow \($0) for this chat" } ?? "Allow for this chat"
+        scopeName.map { "Allow \($0) for this chat" } ?? "Allow for this chat"
     }
 
     /// Said on the card when the button covers more than this tool.
     public var allowNote: String? {
-        guard mayAllowForChat, let allowScope else { return nil }
-        return "In this chat, Mference won’t ask again before looking something up on \(allowScope). "
+        guard mayAllowForChat, let scopeName else { return nil }
+        return "In this chat, Mference won’t ask again before looking something up on \(scopeName). "
             + "This covers every tool that does."
     }
 }

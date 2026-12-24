@@ -424,6 +424,9 @@ enum LiveChatMapping {
     /// The card for one of the pipeline's questions.
     static func card(_ request: ToolApprovalRequest, position: Int, total: Int) -> ApprovalCardRequest {
         let presentation = request.presentation
+        // Titles and the line about the call may come from outside the app.
+        let title = ToolPresentation.line(presentation.title, limit: 80)
+        let summary = ToolPresentation.line(presentation.summary, limit: 600)
         // Edit and delete share the add tool's kind: the question follows
         // the tool, so a delete never asks "Add this event?".
         let (question, image): (String, String) = switch (presentation.kind, request.toolName) {
@@ -434,12 +437,12 @@ enum LiveChatMapping {
         case (.reminder, _): ("Add this reminder?", "checklist")
         case (.note, _): ("Create this note?", "note.text")
         case (.mailDraft, _): ("Write this draft in Mail?", "envelope")
-        case (.web, _): ("\(presentation.title)?", "globe")
-        case (.file, _): ("\(presentation.title)?", "doc")
-        case (.generic, _): ("\(presentation.title)?", "wrench.and.screwdriver")
+        case (.web, _): ("\(title)?", "globe")
+        case (.file, _): ("\(title)?", "doc")
+        case (.generic, _): ("\(title)?", "wrench.and.screwdriver")
         }
         return ApprovalCardRequest(id: request.id, question: question, systemImage: image,
-                                   previewTitle: presentation.summary.isEmpty ? nil : presentation.summary,
+                                   previewTitle: summary.isEmpty ? nil : summary,
                                    previewDetail: presentation.preview, position: position, total: total,
                                    mayAllowForChat: request.mayAllowForChat, allowScope: scope(of: request.grant))
     }

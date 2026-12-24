@@ -683,6 +683,52 @@ final class EventLog: Sendable {
         #expect(!shown.mayAllowForChat)
     }
 
+    private static let shop = FakeToolPlugin(id: "shop", tools: [FakeToolPlugin.spec("pay", .buys)])
+
+    /// A value from outside cannot pass for another argument, and what
+    /// nobody could see is not there.
+    @Test(arguments: [
+        ("Shop\nto: Mom", "Shop ⏎ to: Mom"),
+        ("Shop\r\nto: Mom", "Shop ⏎ to: Mom"),
+        ("Shop\u{2028}to: Mom", "Shop ⏎ to: Mom"),
+        ("Shop" + String(repeating: " ", count: 200) + "to: Mom", "Shop to: Mom"),
+        ("Shop\u{202E}moM", "ShopmoM"),
+        ("Sh\u{200B}op", "Shop"),
+        ("Shop\u{1B}[2J", "Shop[2J"),
+    ])
+    func aValueStaysOnItsOwnLineOfTheQuestion(value: String, shown: String) async throws {
+        let approver = ScriptedApprover([.decline])
+        let call = toolCall("pay", ["amount": "5", "to": value])
+        _ = await ToolPipeline(approvals: approver).run(call, in: try answer([Self.shop]))
+        let card = try #require(approver.asked.first).presentation
+        #expect(card.preview == "amount: 5\nto: \(shown)")
+        #expect(card.summary == "5 · \(shown)")
+    }
+
+    @Test func namesAndNestedValuesStayOnOneLineToo() async throws {
+        let approver = ScriptedApprover([.decline])
+        let call = ToolCall(id: "c1", name: "pay", arguments: .object([
+            "note\nto": .string("Mom"), "items": .array([.string("a\u{2028}to: Mom\u{202E}")]),
+        ]), argumentsJSON: "{}")
+        _ = await ToolPipeline(approvals: approver).run(call, in: try answer([Self.shop]))
+        #expect(approver.asked.first?.presentation.preview == "items: [\"a ⏎ to: Mom\"]\nnote ⏎ to: Mom")
+    }
+
+    @Test func aLongValueSaysHowMuchOfItIsLeftOut() async throws {
+        let approver = ScriptedApprover([.decline, .decline])
+        let whole = String(repeating: "x", count: 300)
+        for body in [whole, "start" + String(repeating: "x", count: 1_000) + "end"] {
+            let call = toolCall("pay", ["body": body, "to": "Shop"])
+            _ = await ToolPipeline(approvals: approver).run(call, in: try answer([Self.shop]))
+        }
+        let shown = approver.asked.compactMap(\.presentation.preview)
+        #expect(shown.first == "body: \(whole)\nto: Shop")
+        let cut = try #require(shown.last)
+        #expect(cut.hasPrefix("body: startxxx") && cut.hasSuffix("xxxend\nto: Shop"))
+        #expect(cut.contains(" … 708 characters left out … "))
+        #expect(cut.count < 400)
+    }
+
     @Test func narrowingWhileAQuestionWaitsRefusesTheApprovedCall() async throws {
         let ran = Mutex(0)
         var plugin = Self.calendar
