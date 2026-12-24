@@ -59,6 +59,11 @@ public struct SkillProblem: Sendable, Hashable {
         SkillProblem(.unreadableField, "The top of SKILL.md has a line that is not “field: value”: “\(line.prefix(60))”.")
     }
 
+    static func unreadable(_ path: String) -> SkillProblem { SkillProblem(.notText, "“\(path)” can't be read.") }
+
+    static let toolLine = SkillProblem(.allowedTools, "The tools must stand on a line of their own that starts with "
+        + "“allowed-tools:”.")
+
     static func fieldTwice(_ key: String) -> SkillProblem {
         SkillProblem(.unreadableField, "The top of SKILL.md has “\(key)” twice.")
     }
@@ -83,9 +88,14 @@ extension SkillDocument {
     /// The most instructions a skill may have, in estimated tokens: they stay
     /// in the chat for as long as the skill is used.
     public static let instructionTokenLimit = 4_000
+    static let fileLimit = 100_000
 
     /// Reads a `SKILL.md`. The document is nil exactly when there are problems.
     static func read(_ data: Data) -> (document: SkillDocument?, problems: [SkillProblem]) {
+        guard data.count <= fileLimit else {
+            return (nil, [SkillProblem(.tooLong, "SKILL.md is larger than 100 KB. Move details into files under "
+                + "references/.")])
+        }
         guard var text = String(data: data, encoding: .utf8) else {
             return (nil, [SkillProblem(.notText, "SKILL.md is not plain text in UTF-8.")])
         }
@@ -127,8 +137,11 @@ extension SkillDocument {
         var allowedTools: [String]?
         if let field = frontmatter.fields["allowed-tools"] {
             allowedTools = SkillFrontmatter.list(field).map(unique)
-                ?? SkillFrontmatter.text(field).map { unique(toolNames(in: $0)) }
-            if allowedTools == nil {
+                ?? SkillFrontmatter.text(field).map { unique(SkillFrontmatter.names(in: $0, spaces: true)) }
+            // "search_files (work)" is one narrowed tool, not all of
+            // search_files.
+            if allowedTools?.contains(where: { $0.hasPrefix("(") }) ?? true {
+                allowedTools = nil
                 problems.append(SkillProblem(.allowedTools, "“allowed-tools” must be tool names with spaces between."))
             }
         }
@@ -141,7 +154,7 @@ extension SkillDocument {
             problems.append(SkillProblem(.tooLong, "The instructions are about \(count) tokens long. The limit is "
                 + "4,000. Move details into files under references/."))
         }
-        guard problems.isEmpty else { return (nil, problems) }
+        guard problems.isEmpty else { return (nil, Array(problems.prefix(20))) }
         let document = SkillDocument(name: name, description: description, license: license,
                                      compatibility: compatibility,
                                      metadata: frontmatter.fields["metadata"].map(SkillFrontmatter.map) ?? [:],
@@ -153,22 +166,9 @@ extension SkillDocument {
         line.hasPrefix("---") && SkillFrontmatter.trimmed(String(line.dropFirst(3))).isEmpty
     }
 
-    /// "a b,c d(e f)" has the four names a, b, c and d(e f).
-    private static func toolNames(in text: String) -> [String] {
-        var names = [""], depth = 0
-        for character in text {
-            if depth == 0, character.isWhitespace || character == "," {
-                names.append("")
-                continue
-            }
-            if character == "(" { depth += 1 } else if character == ")" { depth = max(0, depth - 1) }
-            names[names.count - 1].append(character)
-        }
-        return names.filter { !$0.isEmpty }
-    }
-
     private static func unique(_ names: [String]) -> [String] {
-        names.reduce(into: []) { list, name in if !name.isEmpty, !list.contains(name) { list.append(name) } }
+        var seen: Set<String> = []
+        return names.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
     /// Without the byte order mark and the line ends Windows programs write.
@@ -185,23 +185,37 @@ extension SkillDocument {
 
     /// The first line with characters the person would not see on the card
     /// but the model would read: control, zero width and direction
-    /// characters, tags, and three or more invisible ones in a row, more than
-    /// any emoji or script needs.
+    /// characters, tags, three or more invisible ones in a row, more than any
+    /// emoji or script needs, and those after a letter that never takes one.
     static func lineWithHiddenCharacters(_ text: String) -> Int? {
-        var line = 1, joined = 0
+        var line = 1, joined = 0, previous: UInt32 = 0
         for scalar in text.unicodeScalars {
+            defer { previous = scalar.value }
             switch scalar.value {
             case 0x0A: (line, joined) = (line + 1, 0)
             case 0x09: joined = 0
             case 0x00...0x1F, 0x7F...0x9F, 0xAD, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180F, 0x200B,
-                 0x2028, 0x2029, 0x202A...0x202E, 0x2060...0x206F, 0x3164, 0xFEFF, 0xFFA0, 0xE0000...0xE0FFF:
+                 0x2028, 0x2029, 0x202A...0x202E, 0x2060...0x206F, 0x3164, 0xFEFF, 0xFFA0, 0xFFF9...0xFFFB,
+                 0x1BCA0...0x1BCA3, 0x1D173...0x1D17A, 0xE0000...0xE0FFF:
                 return line
             case 0x034F, 0x200C...0x200F, 0xFE00...0xFE0F:
                 joined += 1
-                if joined == 3 { return line }
+                if joined == 3 || takesNone(previous, scalar.value) { return line }
             default: joined = 0
             }
         }
         return nil
+    }
+
+    /// Whether `mark` after `letter` can only hide something: a joiner after
+    /// a Latin letter, or a variation selector after a letter of a script
+    /// that has no variants.
+    private static func takesNone(_ letter: UInt32, _ mark: UInt32) -> Bool {
+        let isLatin = (0x41...0x5A).contains(letter) || (0x61...0x7A).contains(letter)
+        if (0xFE00...0xFE0F).contains(mark) {
+            return isLatin || letter == 0x20 || (0xC0...0x24F).contains(letter) || (0x370...0xFFF).contains(letter)
+                || (0x10A0...0x1FFF).contains(letter)
+        }
+        return isLatin && (mark == 0x034F || mark == 0x200C || mark == 0x200D)
     }
 }

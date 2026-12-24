@@ -13,6 +13,7 @@ import Testing
         var folder: String?
         var files: [String: ToolJSON]
         var links: [String: String]?
+        var beside: [String: String]?
         var expect: [String: ToolJSON]
         var testDescription: String { name }
     }
@@ -68,6 +69,11 @@ import Testing
     @Test(arguments: cases) func readsLikeTheChecker(_ given: Case) throws {
         try Self.temporary { parent in
             let folder = parent.appending(path: given.folder ?? "trip-packing")
+            for (path, text) in given.beside ?? [:] {
+                let url = parent.appending(path: path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(text.utf8).write(to: url)
+            }
             try Self.write(given.files, links: given.links ?? [:], to: folder)
             let read = SkillFolder(folder)
             var expect = given.expect

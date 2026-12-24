@@ -31,21 +31,31 @@ TOOLS = {
 }
 
 FILE_LIMIT = 200
+ENTRY_LIMIT = 1_000
 BYTE_LIMIT = 5_000_000
+SKILL_FILE_LIMIT = 100_000
 TOKEN_LIMIT = 4_000
 
 SPACE = " \t"
 FENCE = re.compile(r"---[ \t]*\Z")
 KEY = re.compile(r"([A-Za-z0-9_.-]+)[ \t]*:(?:[ \t](.*))?\Z")
 NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*\Z")
-LINK = re.compile(r"\]\(\s*<?([^)\s>]+)")
+# [text](place), [text](<a place>), [text]: place, <file:place>, href="place"
+LINK = re.compile(r"\]\(\s*(?:<([^<>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))"
+                  r"|(?m:^)[ ]{0,3}\[[^\]\n]+\]:[ \t]*<?([^\s>]+)"
+                  r"|<([Ff][Ii][Ll][Ee]:[^>\s]*)>"
+                  r"|(?:href|src)\s*=\s*[\"']?([^\"'\s>]+)")
 SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*):")
-# Characters nobody sees on the card but the model would read; and three or
-# more of those that emoji and some scripts need one or two of.
+# Characters nobody sees on the card but the model would read; three or more
+# in a row of those that emoji and some scripts need one or two of; and those
+# after a letter that never takes one.
 HIDDEN = re.compile(
     "[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u2028\u2029"
-    "\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0\U000e0000-\U000e0fff]"
-    "|[\u034f\u200c-\u200f\ufe00-\ufe0f]{3}")
+    "\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\U0001bca0-\U0001bca3\U0001d173-\U0001d17a"
+    "\U000e0000-\U000e0fff]"
+    "|[\u034f\u200c-\u200f\ufe00-\ufe0f]{3}"
+    "|[A-Za-z][\u034f\u200c\u200d]"
+    "|[ A-Za-z\u00c0-\u024f\u0370-\u0fff\u10a0-\u1fff][\ufe00-\ufe0f]")
 
 
 class Finding(NamedTuple):
@@ -90,6 +100,30 @@ def without_comment(text: str) -> str:
     if text.startswith("#"):
         return ""
     return re.split(r"[ \t]#", text, maxsplit=1)[0].strip(SPACE)
+
+
+def split_names(text: str, spaces: bool) -> List[str]:
+    """Splits at commas, and at spaces if `spaces`, outside quotes and parentheses."""
+    parts, depth, quote = [""], 0, ""
+    for character in text:
+        if quote:
+            quote = "" if character == quote else quote
+        elif character in "\"'" and not parts[-1].strip(SPACE):
+            quote = character
+        elif depth == 0 and (character == "," or spaces and character.isspace()):
+            parts.append("")
+            continue
+        elif character == "(":
+            depth += 1
+        elif character == ")":
+            depth = max(0, depth - 1)
+        parts[-1] += character
+    return [part for part in parts if part.strip(SPACE)]
+
+
+def is_tool_key(key: str) -> bool:
+    """Any way to write allowed-tools."""
+    return key.lower().replace("-", "").replace("_", "").replace(".", "") == "allowedtools"
 
 
 def is_item(line: str) -> bool:
@@ -172,7 +206,7 @@ def field_list(field: Field) -> Optional[List[str]]:
         if not (whole.startswith("[") and whole.endswith("]") and len(whole) > 1):
             return None
         inside = whole[1:-1]
-        items = [item.strip(SPACE) for item in inside.split(",") if item] if inside.strip(SPACE) else []
+        items = [item.strip(SPACE) for item in split_names(inside, spaces=False)]
     texts = [field_text(Field(item, [])) for item in items]
     return None if None in texts else [text for text in texts if text is not None]
 
@@ -196,9 +230,11 @@ def field_map(field: Field) -> Dict[str, str]:
             entries[-1][1].lines.append(line)
     texts = {}
     for key, entry in entries:
-        text = field_text(entry)
+        text, items = field_text(entry), field_list(entry)
         if text is not None:
             texts[key] = text
+        elif items is not None:
+            texts[key] = "\n".join(items)
     return texts
 
 
@@ -210,9 +246,14 @@ def frontmatter(lines: List[str]) -> Tuple[Dict[str, Field], List[Finding]]:
         problems.append(Finding("unreadableField",
                                 f"The top of SKILL.md has a line that is not “field: value”: “{line[:60]}”."))
 
+    # Read as no list, it would give the skill more tools than its author meant.
+    misplaced = Finding("allowedTools", "The tools must stand on a line of their own that starts with “allowed-tools:”.")
     current = None
     for line in lines:
         if line[:1] in (" ", "\t") or is_item(line):
+            nested = pair(line.strip(SPACE))
+            if nested and is_tool_key(nested[0]):
+                problems.append(misplaced)
             if current is None:
                 unreadable(line)
             else:
@@ -224,6 +265,8 @@ def frontmatter(lines: List[str]) -> Tuple[Dict[str, Field], List[Finding]]:
             found = pair(line)
             if found:
                 current = found[0]
+                if is_tool_key(current) and current != "allowed-tools":
+                    problems.append(misplaced)
                 if current in fields:
                     problems.append(Finding("unreadableField", f"The top of SKILL.md has “{current}” twice."))
                 fields[current] = Field(found[1], [])
@@ -241,27 +284,14 @@ def points(text: Optional[str]) -> List[str]:
     return [part for part in parts if part]
 
 
-def tool_names(text: str) -> List[str]:
-    """"a b,c d(e f)" has the four names a, b, c and d(e f)."""
-    names, depth = [""], 0
-    for character in text:
-        if depth == 0 and (character.isspace() or character == ","):
-            names.append("")
-            continue
-        if character == "(":
-            depth += 1
-        elif character == ")":
-            depth = max(0, depth - 1)
-        names[-1] += character
-    return [name for name in names if name]
-
-
 def without_windows_marks(text: str) -> str:
     text = text.replace("\r\n", "\n")
     return text[1:] if text.startswith("\ufeff") else text
 
 
 def read_document(data: bytes) -> Tuple[Optional[Skill], List[Finding]]:
+    if len(data) > SKILL_FILE_LIMIT:
+        return None, [Finding("tooLong", "SKILL.md is larger than 100 KB. Move details into files under references/.")]
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -303,8 +333,10 @@ def read_document(data: bytes) -> Tuple[Optional[Skill], List[Finding]]:
         allowed = field_list(fields["allowed-tools"])
         if allowed is None:
             written = field_text(fields["allowed-tools"])
-            allowed = None if written is None else tool_names(written)
-        if allowed is None:
+            allowed = None if written is None else split_names(written, spaces=True)
+        # "search_files (work)" is one narrowed tool, not all of search_files.
+        if allowed is None or any(name.startswith("(") for name in allowed):
+            allowed = None
             problems.append(Finding("allowedTools", "“allowed-tools” must be tool names with spaces between."))
         else:
             allowed = [name for name in dict.fromkeys(allowed) if name]
@@ -316,7 +348,7 @@ def read_document(data: bytes) -> Tuple[Optional[Skill], List[Finding]]:
         problems.append(Finding("tooLong", f"The instructions are about {tokens:,} tokens long. The limit is "
                                 "4,000. Move details into files under references/."))
     if problems:
-        return None, problems
+        return None, problems[:20]
     metadata = field_map(fields["metadata"]) if "metadata" in fields else {}
     return Skill(name, description, license_text, compatibility, metadata, allowed, instructions), []
 
@@ -328,19 +360,26 @@ def read_files(root: Path) -> Tuple[Dict[str, bytes], List[Finding]]:
     root = root.resolve()
     files: Dict[str, bytes] = {}
     problems: List[Finding] = []
-    room = BYTE_LIMIT
+    room, entries = BYTE_LIMIT, 0
+
+    def unreadable(path: str):
+        problems.append(Finding("notText", f"“{path}” can't be read."))
 
     def walk(folder: str) -> bool:
-        nonlocal room
+        nonlocal room, entries
         try:
             names = sorted(os.listdir(root / folder))
         except OSError:
             if folder:
-                problems.append(Finding("notText", f"“{folder}” can't be read."))
+                unreadable(folder)
             return True
         for name in names:
             if name.startswith("."):
                 continue
+            entries += 1
+            if entries > ENTRY_LIMIT:
+                problems.append(Finding("tooManyFiles", "The folder has more than 1,000 files and folders."))
+                return False
             if HIDDEN.search(name) or "\n" in name or "\t" in name:
                 # Not printed, and nothing of it is read.
                 place = f"“{folder}”" if folder else "the skill's folder"
@@ -349,13 +388,18 @@ def read_files(root: Path) -> Tuple[Dict[str, bytes], List[Finding]]:
                 continue
             path = f"{folder}/{name}" if folder else name
             place = root / path
-            if place.is_symlink():
-                place = Path(os.path.realpath(place))
-                if not place.is_file() or root not in place.parents:
+            try:
+                is_link = place.is_symlink()
+                place = Path(os.path.realpath(place)) if is_link else place
+                mode = place.stat().st_mode if not is_link or place.exists() else 0
+            except OSError:
+                unreadable(path)
+                continue
+            if is_link:
+                if not stat.S_ISREG(mode) or root not in place.parents:
                     problems.append(Finding("linkLeavesFolder", f"“{path}” is a link to something outside the "
                                             "skill's folder, or to another folder. Put the file itself there."))
                     continue
-            mode = place.stat().st_mode
             if stat.S_ISDIR(mode):
                 if not walk(path):
                     return False
@@ -367,7 +411,7 @@ def read_files(root: Path) -> Tuple[Dict[str, bytes], List[Finding]]:
                     with place.open("rb") as handle:
                         data = handle.read(room + 1)
                 except OSError:
-                    problems.append(Finding("notText", f"“{path}” can't be read."))
+                    unreadable(path)
                     continue
                 if len(data) > room:
                     problems.append(Finding("tooLarge", "The folder is larger than 5 MB."))
@@ -382,7 +426,12 @@ def read_files(root: Path) -> Tuple[Dict[str, bytes], List[Finding]]:
 
 def link_path(link: str) -> Optional[str]:
     """The path a link names inside the folder; None when it leaves it."""
-    path = urllib.parse.unquote(re.split(r"[#?]", link, maxsplit=1)[0])
+    try:
+        path = urllib.parse.unquote(re.split(r"[#?]", link, maxsplit=1)[0], errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if re.search(r"%(?![0-9A-Fa-f]{2})", link):
+        return None
     if path.startswith(("/", "~")) or path.lower().startswith("file:") or "\\" in path:
         return None
     parts: List[str] = []
@@ -400,9 +449,10 @@ def link_path(link: str) -> Optional[str]:
 
 def links(text: str) -> List[str]:
     found = []
-    for target in LINK.findall(text):
+    for groups in LINK.findall(text):
+        target = "".join(groups)
         scheme = SCHEME.match(target)
-        if not target.startswith("#") and (scheme is None or scheme[1].lower() == "file"):
+        if target and not target.startswith("#") and (scheme is None or scheme[1].lower() == "file"):
             found.append(target)
     return found
 
@@ -456,7 +506,7 @@ def describe(folder) -> bool:
         if len(unknown) == len(skill.allowed_tools):
             problems.append(Finding("noKnownTool", "Mference has none of the tools it asks for: "
                                     + ", ".join(unknown) + "."))
-    print(f"{folder}: " + ("cannot be used" if problems else "ready to add"))
+    print(HIDDEN.sub("?", str(folder)) + ": " + ("cannot be used" if problems else "ready to add"))
     for finding in problems:
         print(f"  Problem: {finding.message}")
     if skill and not problems:
