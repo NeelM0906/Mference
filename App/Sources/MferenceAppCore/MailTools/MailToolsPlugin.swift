@@ -25,8 +25,8 @@ public struct MailToolsPlugin: ToolPlugin {
     public static let findMail = ToolSpec(
         definition: ToolDefinition(
             name: "find_mail",
-            description: "Find emails in Apple Mail on this Mac, newest first. Looks at people, subjects and "
-                + "first lines, not whole messages.",
+            description: "Find emails in Apple Mail on this Mac, newest first. Looks at senders, subjects "
+                + "and first lines, not whole messages.",
             parameters: AppleChangeTools.schema([
                 "query": AppleChangeTools.property("A few words: a name, an address, words of the subject. Omit "
                     + "for the newest."),
@@ -182,16 +182,18 @@ final class MailToolsSession: ToolSession {
         if !listing.isComplete, let oldest = listing.messages.last?.date, from.map({ $0 < oldest }) ?? true {
             limits.append("Only mail since \(AppleChangeTools.spoken(oldest, time: false)) was searched.")
         }
-        if result.messages.isEmpty || !result.hasEveryWord {
-            limits.append("Whole messages were not searched, only people, subjects and first lines.")
+        let hasEveryWord = result.wordsFound == search.words.count
+        if result.messages.isEmpty || !hasEveryWord {
+            limits.append("Whole messages were not searched, only senders, subjects and first lines.")
             if mailbox == nil { limits.append("Drafts, Junk and Trash were not searched.") }
         }
         guard !result.messages.isEmpty else {
             return ToolOutcome(content: (["No email matches."] + limits).joined(separator: " "), madeProgress: false)
         }
         let shown = Array(result.messages.prefix(Self.listed))
-        var heading = result.hasEveryWord ? "\(result.messages.count) found"
-            : "No email has all of these words. \(result.messages.count) have some of them"
+        let number = result.messages.count
+        var heading = hasEveryWord ? "\(number) found" : "No email has all of these words. \(number) "
+            + "\(number == 1 ? "has" : "have") \(result.wordsFound) of the \(search.words.count)"
         heading += shown.count < result.messages.count ? ", the newest \(shown.count) are listed." : "."
         let text = MailText.fenced([shown.map(Self.entry).joined(separator: "\n\n")])
         return ToolOutcome(content: ([heading] + limits).joined(separator: " ") + "\n" + text,
@@ -211,7 +213,7 @@ final class MailToolsSession: ToolSession {
         let sender = MailText.person(name: message.senderName, address: message.senderAddress)
         guard message.isOutgoing else { return ["From: \(sender)"] }
         let recipients = message.recipients.prefix(5).map { MailText.person(name: $0.name, address: $0.address) }
-        return ["From: \(sender), written by the person"]
+        return ["Written by the person", "From: \(sender)"]
             + (recipients.isEmpty ? [] : ["To: \(recipients.joined(separator: ", "))"
                 + (message.recipients.count > 5 ? " and \(message.recipients.count - 5) more" : "")])
     }
@@ -233,13 +235,9 @@ final class MailToolsSession: ToolSession {
             return ToolOutcome(content: parts.count == 1 ? "This email has only one part."
                 : "This email has only \(parts.count) parts.", madeProgress: false)
         }
-        var heading = "Email \(id)"
-        if parts.count > 1 {
-            heading += ", part \(part) of \(parts.count)."
-            if part < parts.count { heading += " Call read_mail with part \(part + 1) for more." }
-        } else {
-            heading += ", the whole text."
-        }
+        var heading = "Email \(id)" + (parts.count > 1 ? ", part \(part) of \(parts.count)." : ".")
+        if part < parts.count { heading += " Call read_mail with part \(part + 1) for more." }
+        heading += " Attachments and pictures are not included."
         var lines = Self.people(message)
         if !message.isOutgoing, let to = body.headers["to"], !to.isEmpty {
             lines.append("To: \(MailText.line(MailMessageParser.decodeHeader(to)))")

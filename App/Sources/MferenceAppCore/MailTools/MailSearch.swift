@@ -23,8 +23,8 @@ struct MailSearch: Sendable, Hashable {
     struct Result {
         /// In the order given (newest first).
         var messages: [MailMessageSummary]
-        /// False: no message has every word, and these have the most of them.
-        var hasEveryWord: Bool
+        /// How many of the words each has: the most any message does.
+        var wordsFound: Int
     }
 
     func run(over messages: [MailMessageSummary]) -> Result {
@@ -32,15 +32,14 @@ struct MailSearch: Sendable, Hashable {
             (from.map { message.date >= $0 } ?? true) && (until.map { message.date < $0 } ?? true)
                 && !(unreadOnly && message.isRead)
         }
-        guard !words.isEmpty else { return Result(messages: inRange, hasEveryWord: true) }
+        guard !words.isEmpty else { return Result(messages: inRange, wordsFound: 0) }
         let counts = inRange.map { message in
             let text = Self.text(of: message)
             return words.count { text.contains($0) }
         }
         let most = counts.max() ?? 0
-        guard most > 0 else { return Result(messages: [], hasEveryWord: true) }
-        return Result(messages: zip(inRange, counts).filter { $0.1 == most }.map(\.0),
-                      hasEveryWord: most == words.count)
+        guard most > 0 else { return Result(messages: [], wordsFound: 0) }
+        return Result(messages: zip(inRange, counts).filter { $0.1 == most }.map(\.0), wordsFound: most)
     }
 
     private static func text(of message: MailMessageSummary) -> String {

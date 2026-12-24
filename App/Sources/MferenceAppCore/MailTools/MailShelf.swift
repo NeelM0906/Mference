@@ -82,11 +82,19 @@ final class MailShelf: Sendable {
         try await open()
         let found = try await source.messages(in: kind.map { [$0] } ?? Self.everyday, limit: Self.depth)
         try Task.checkCancellation()
-        guard kind == nil else { return Listing(messages: found, isComplete: found.count < Self.depth) }
-        // Gmail keeps drafts in All Mail too, under a label.
-        let others = Set(MailboxRef.Kind.allCases).subtracting(Self.everyday)
-        let left = Set(try await source.messages(in: others, limit: Self.depth).map(\.occurrence))
-        return Listing(messages: found.filter { !left.contains($0.occurrence) }, isComplete: found.count < Self.depth)
+        let aside = Set(MailboxRef.Kind.allCases).subtracting(Self.everyday)
+        if let kind, aside.contains(kind) {
+            // Only one folder of an account has the role; a second "Spam" is
+            // listed with the person's own folders.
+            let more = try await source.messages(in: [.other], limit: Self.depth)
+            return Listing(messages: (found + more.filter { $0.mailbox.kind == kind }).sorted { $0.date > $1.date },
+                           isComplete: max(found.count, more.count) < Self.depth)
+        }
+        // By the folder's name for the same reason, and by its row, as Gmail
+        // keeps drafts in All Mail too, under a label.
+        let left = Set(try await source.messages(in: aside, limit: Self.depth).map(\.occurrence))
+        return Listing(messages: found.filter { !aside.contains($0.mailbox.kind) && !left.contains($0.occurrence) },
+                       isComplete: found.count < Self.depth)
     }
 
     /// The message `id` names, from this answer or an earlier one; nil when
