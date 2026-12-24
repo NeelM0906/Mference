@@ -140,7 +140,7 @@ extension SkillDocument {
                 ?? SkillFrontmatter.text(field).map { unique(SkillFrontmatter.names(in: $0, spaces: true)) }
             // "search_files (work)" is one narrowed tool, not all of
             // search_files.
-            if allowedTools?.contains(where: { $0.hasPrefix("(") }) ?? true {
+            if !(allowedTools?.allSatisfy(startsAsAName) ?? false) {
                 allowedTools = nil
                 problems.append(SkillProblem(.allowedTools, "“allowed-tools” must be tool names with spaces between."))
             }
@@ -185,20 +185,20 @@ extension SkillDocument {
 
     /// The first line with characters the person would not see on the card
     /// but the model would read: control, zero width and direction
-    /// characters, tags, three or more invisible ones in a row, more than any
-    /// emoji or script needs, and those after a letter that never takes one.
+    /// characters, tags, more invisible ones in a row than any emoji or
+    /// script needs, and those after a sign that never takes one.
     static func lineWithHiddenCharacters(_ text: String) -> Int? {
-        var line = 1, joined = 0, previous: UInt32 = 0
+        var line = 1, joined = 0, previous: UInt32 = 0x0A
         for scalar in text.unicodeScalars {
             defer { previous = scalar.value }
             switch scalar.value {
             case 0x0A: (line, joined) = (line + 1, 0)
             case 0x09: joined = 0
             case 0x00...0x1F, 0x7F...0x9F, 0xAD, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180F, 0x200B,
-                 0x2028, 0x2029, 0x202A...0x202E, 0x2060...0x206F, 0x3164, 0xFEFF, 0xFFA0, 0xFFF0...0xFFFB,
+                 0x200E, 0x200F, 0x2028, 0x2029, 0x202A...0x202E, 0x2060...0x206F, 0x3164, 0xFEFF, 0xFFA0, 0xFFF0...0xFFFB,
                  0x1BCA0...0x1BCA3, 0x1D173...0x1D17A, 0xE0000...0xE0FFF:
                 return line
-            case 0x034F, 0x200C...0x200F, 0xFE00...0xFE0F:
+            case 0x034F, 0x200C, 0x200D, 0xFE00...0xFE0F:
                 joined += 1
                 if joined == 3 || takesNone(previous, scalar.value) { return line }
             default: joined = 0
@@ -207,14 +207,21 @@ extension SkillDocument {
         return nil
     }
 
+    private static func startsAsAName(_ tool: String) -> Bool {
+        guard let first = tool.utf8.first else { return true }
+        return (0x61...0x7A).contains(first | 0x20) || (0x30...0x39).contains(first) || first == UInt8(ascii: "_")
+    }
+
     /// Whether `mark` after `letter` can only hide something: a joiner after
-    /// a Latin letter, or a variation selector after a letter of a script
-    /// that has no variants.
+    /// a Latin letter, or a variation selector after another one, a plain
+    /// sign or a letter of a script that has no variants. "1", "#" and "*"
+    /// can become emoji.
     private static func takesNone(_ letter: UInt32, _ mark: UInt32) -> Bool {
         let isLatin = (0x41...0x5A).contains(letter) || (0x61...0x7A).contains(letter)
         if (0xFE00...0xFE0F).contains(mark) {
-            return isLatin || letter == 0x20 || (0xC0...0x24F).contains(letter) || (0x370...0xFFF).contains(letter)
-                || (0x10A0...0x1FFF).contains(letter)
+            if letter < 0x7F { return !(0x30...0x39).contains(letter) && letter != 0x23 && letter != 0x2A }
+            return (0xC0...0x24F).contains(letter) || (0x370...0xFFF).contains(letter)
+                || (0x10A0...0x1FFF).contains(letter) || (0xFE00...0xFE0F).contains(letter)
         }
         return isLatin && (mark == 0x034F || mark == 0x200C || mark == 0x200D)
     }

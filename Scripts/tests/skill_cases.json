@@ -1087,17 +1087,6 @@
    }
   },
   {
-   "name": "a link in HTML",
-   "files": {
-    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nRead <a href=\"../../x.md\">this</a>.\n"
-   },
-   "expect": {
-    "problems": [
-     "linkLeavesFolder"
-    ]
-   }
-  },
-  {
    "name": "a link outside with a space",
    "files": {
     "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nRead [this](<a b/../../secret.md>).\n"
@@ -1114,8 +1103,8 @@
     "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nRead [this](references/%2e%2e/%2e%2e/notes%zz.md).\n"
    },
    "expect": {
-    "problems": [
-     "linkLeavesFolder"
+    "notes": [
+     "unreadableLink"
     ]
    }
   },
@@ -1326,15 +1315,195 @@
    "expect": {}
   },
   {
-   "name": "links in HTML with capitals",
+   "name": "links outside in footnotes and definitions",
    "files": {
-    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nSee <A HREF=\"/etc/hosts\">this</A> and <img Src = '../x.png'>.\n"
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nSee [^1] and [a]([b](../c.md)).\n\n[^1]: [guide](../shared/guide.md)\n[^2]: **[guide](../x.md)**\n[Source]: [hosts](/etc/hosts)\n",
+    "references/a.md": "[^1]: [guide](../../x.md)\n"
    },
    "expect": {
     "problems": [
      "linkLeavesFolder",
+     "linkLeavesFolder",
+     "linkLeavesFolder",
+     "linkLeavesFolder",
      "linkLeavesFolder"
     ]
+   }
+  },
+  {
+   "name": "text that only looks like a link",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\n[^1]: Prices are from 2024.\n[^2]: ~20% of people\n[Time]: ~10 minutes\n[Discount]: 100% off\n[^3]: [My Site](https://example.com)\n<script src=\"/static/app.js\"></script>\nimg.src = \"/logo.png\"\n",
+    "references/a.md": "Use `[A-Z](\\w+)` or $f[x](\\alpha)$.\n"
+   },
+   "expect": {}
+  },
+  {
+   "name": "definitions with a title or spaces",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\n[a]: references/a.md \"A title\"\n[b]: <references/b c.md> (Another)\n[c]: <My Files/../../secret.md>\n",
+    "references/a.md": "x",
+    "references/b c.md": "x"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a percent sign in a file's name",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nRead [this](references/100%.md).\n",
+    "references/100%.md": "x"
+   },
+   "expect": {}
+  },
+  {
+   "name": "direction marks",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nPack\u200e light.\n"
+   },
+   "expect": {
+    "problems": [
+     "hiddenCharacters"
+    ]
+   }
+  },
+  {
+   "name": "the tool line in the singular",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\nallowed-tool: web_search\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "problems": [
+     "allowedTools"
+    ]
+   }
+  },
+  {
+   "name": "tools that are not allowed",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\ndisallowed-tools: create_note\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "problems": [
+     "allowedTools"
+    ]
+   }
+  },
+  {
+   "name": "a narrower form in square brackets",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\nallowed-tools: search_files [work]\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "problems": [
+     "allowedTools"
+    ]
+   }
+  },
+  {
+   "name": "a narrower form with other signs",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\nallowed-tools: search_files \uff08work\uff09\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "problems": [
+     "allowedTools"
+    ]
+   }
+  },
+  {
+   "name": "a narrower form behind an accent",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\nallowed-tools: search_files (\u0301work)\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "problems": [
+     "allowedTools"
+    ]
+   }
+  },
+  {
+   "name": "variation marks after a dash",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nPack -\ufe01 light.\n"
+   },
+   "expect": {
+    "problems": [
+     "hiddenCharacters"
+    ]
+   }
+  },
+  {
+   "name": "variation marks at the start of a line",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nPack.\n\ufe03Light.\n"
+   },
+   "expect": {
+    "problems": [
+     "hiddenCharacters"
+    ]
+   }
+  },
+  {
+   "name": "two variation marks in a row",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nPack \u2708\ufe0f\ufe01 light.\n"
+   },
+   "expect": {
+    "problems": [
+     "hiddenCharacters"
+    ]
+   }
+  },
+  {
+   "name": "emoji with variation marks",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\n1\ufe0f\u20e3 Pack \u2708\ufe0f, #\ufe0f\u20e3 and \u2764\ufe0f\u200d\ud83d\udd25.\n"
+   },
+   "expect": {}
+  },
+  {
+   "name": "scripts beside many links",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\n[0](assets/0.md)\n[1](assets/1.md)\n[2](assets/2.md)\n[3](assets/3.md)\n[4](assets/4.md)\n[5](assets/5.md)\n[6](assets/6.md)\n[7](assets/7.md)\n[8](assets/8.md)\n[9](assets/9.md)\n[10](assets/10.md)\n[11](assets/11.md)\n[12](assets/12.md)\n[13](assets/13.md)\n[14](assets/14.md)\n[15](assets/15.md)\n[16](assets/16.md)\n[17](assets/17.md)\n[18](assets/18.md)\n[19](assets/19.md)\n[20](assets/20.md)\n[21](assets/21.md)\n[22](assets/22.md)\n[23](assets/23.md)\n[24](assets/24.md)\n",
+    "scripts/run.sh": "x"
+   },
+   "expect": {
+    "notes": [
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "unreadableLink",
+     "scripts"
+    ]
+   }
+  },
+  {
+   "name": "a field that only sounds like tools",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\ntoolchain: swift\n---\nList what to pack.\n"
+   },
+   "expect": {
+    "allowedTools": null
    }
   }
  ]
