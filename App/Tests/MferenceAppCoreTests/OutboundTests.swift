@@ -45,12 +45,13 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(outbound.rows.isEmpty, "a declined search left nothing")
 
         #expect(await pipeline.run(search, in: answer).status == .ran)
-        #expect(outbound.rows.map(\.fields) == [[OutboundField("query", "plumber [hidden] [hidden]")]])
-        #expect(outbound.rows.first?.answer == .approved)
+        let kept = try #require(outbound.rows.first)
+        #expect(outbound.rows.count == 1 && kept.content == nil && kept.hadPrivateText && kept.answer == .approved)
 
         #expect(await pipeline.run(toolCall("web_search", ["query": "plumber"]), in: answer).status == .ran)
         #expect(approver.asked.count == 2, "an ordinary search asks nothing")
-        #expect(outbound.rows.last?.answer == .notAsked)
+        #expect(outbound.rows.last?.answer == .notAsked && outbound.rows.last?.hadPrivateText == false)
+        #expect(outbound.rows.last?.content?.fields == [OutboundField("query", "plumber")])
     }
 
     @Test func aChatGrantDoesNotCoverPrivateText() async throws {
@@ -77,26 +78,27 @@ final class ScriptedOutbound: OutboundChecking {
         let recording = ScriptedOutbound()
         let secret = try answer([Self.web], text: ChatText(isPrivateChat: true))
         #expect(await ToolPipeline(outbound: recording).run(call, in: secret).status == .ran)
-        #expect(recording.rows.count == 1 && recording.rows.allSatisfy(\.fields.isEmpty))
-        #expect(recording.rows.first?.destination.isEmpty == true, "a site's name is text too")
+        #expect(recording.rows.count == 1 && recording.rows.allSatisfy { $0.content == nil && !$0.hadPrivateText })
     }
 
-    /// A site's name can hold the private word, or be part of a longer
-    /// private address: the row then keeps no part of the name.
-    @Test(arguments: ["Booked at https://lindqvist-clinic.example/booking/8842", "My doctor is Lindqvist of Porto"])
-    func aPrivateSiteNameLeavesNoTraceInTheRow(note: String) throws {
+    /// Whatever the private part is and however the address spells it, the
+    /// row holds nothing of the call. Masking let each of these through.
+    @Test(arguments: [
+        ("https://lindqvist-clinic.example/booking/8842", "Booked at https://lindqvist-clinic.example/booking/8842"),
+        ("https://m\u{FC}ller-praxis.example/termin", "My doctor is M\u{FC}ller of Porto"),
+        ("https://www.ucl.example/patient/8842/results", "See www.ucl.example/patient/8842/results"),
+        ("https://www.lindqvist.example/?u=anna@lindqvist.example", "Write to anna@lindqvist.example"),
+    ])
+    func aRowWithPrivateTextHoldsNothingOfTheCall(address: String, note: String) throws {
         let web = ToolboxPlugin.web(spec: try WebAnswersSpec.load()) { _ in nil }
-        let call = toolCall("open_page", ["url": "https://lindqvist-clinic.example/booking/8842"])
-        let content = try #require(web.outbound(for: call))
+        let content = try #require(web.outbound(for: toolCall("open_page", ["url": address])))
         let marks = try answer([Self.web], text: ChatText(privateText: [note])).copiedPrivateText(in: content)
         #expect(!marks.isEmpty)
-        let request = OutboundRequest(tool: "Open a page", content: content, conversation: nil)
+        let request = OutboundRequest(tool: "Open a page", content: content, conversation: UUID())
         let row = OutboundRow(request, marks: marks, isPrivateChat: false, answer: .approved, date: .now)
-        #expect(row.destination == "[hidden]")
-        #expect(!row.fields.contains { $0.text.localizedCaseInsensitiveContains("lindqvist") })
-        let other = OutboundRow(request, marks: [OutboundMark("8842", reason: "x")], isPrivateChat: false,
-                                answer: .approved, date: .now)
-        #expect(other.destination == "lindqvist-clinic.example", "an unrelated mark keeps the site's name")
+        let kept = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(row)) as? [String: Any])
+        #expect(Set(kept.keys) == ["date", "tool", "hadPrivateText", "answer"])
+        #expect(kept["tool"] as? String == "Open a page")
     }
 
     /// Making a chat private while it answers holds from the next call on.
@@ -119,7 +121,7 @@ final class ScriptedOutbound: OutboundChecking {
         chat.toolApprovals.answer(try #require(chat.toolApprovals.current(for: id)).id, with: .approveOnce)
         await chat.waitUntilIdle()
         #expect(outbound.rows.count == 1)
-        #expect(outbound.rows.allSatisfy { $0.fields.isEmpty && $0.destination.isEmpty })
+        #expect(outbound.rows.allSatisfy { $0.content == nil && !$0.hadPrivateText })
     }
 
     /// Continue in Chat stores Calendar's answer basis as a hidden row. It is
@@ -207,7 +209,7 @@ final class ScriptedOutbound: OutboundChecking {
         await chat.waitUntilIdle()
         #expect(chat.toolApprovals.pending.isEmpty)
         #expect(outbound.rows.map(\.answer) == [typed ? .notAsked : .approved])
-        #expect(outbound.rows.first?.fields.first?.text == (typed ? "first Lindqvist" : "first [hidden]"))
+        #expect(outbound.rows.first?.content?.fields.first?.text == (typed ? "first Lindqvist" : nil))
     }
 
     /// Review in Chat puts note excerpts inside the person's own message:

@@ -64,8 +64,11 @@ public enum OutboundVerdict: Sendable, Hashable {
     case refuse(String)
 }
 
-/// One call that left, for "What Mference sent". Marked parts are already
-/// hidden, and a private chat's row holds only the tool and the time.
+/// One call that left, for "What Mference sent". A row says what was sent
+/// only when none of it was private. A call that carried private text, and
+/// any call from a private chat, keeps the time, the tool and the person's
+/// answer (owner, 2026-12-23: masking parts of a text always let some
+/// through).
 public struct OutboundRow: Sendable, Hashable, Codable {
     public enum Answer: String, Sendable, Hashable, Codable {
         case notAsked, approved
@@ -73,45 +76,19 @@ public struct OutboundRow: Sendable, Hashable, Codable {
 
     public var date: Date
     public var tool: String
-    /// Empty for a private chat: a site's name can say what it was about.
-    public var destination: String
-    public var fields: [OutboundField]
+    /// Where it went and what it sent; nil when that is not kept.
+    public var content: OutboundContent?
+    /// Why `content` is missing. False in a private chat, whose rows do not
+    /// say even that.
+    public var hadPrivateText: Bool
     public var answer: Answer
 
-    public init(date: Date, tool: String, destination: String, fields: [OutboundField], answer: Answer) {
-        self.date = date
-        self.tool = tool
-        self.destination = destination
-        self.fields = fields
-        self.answer = answer
-    }
-
-    static let hidden = "[hidden]"
-
     init(_ request: OutboundRequest, marks: [OutboundMark], isPrivateChat: Bool, answer: Answer, date: Date) {
-        let parts = marks.map(\.text).sorted { $0.count > $1.count }
-        func hiding(_ text: String) -> String {
-            parts.reduce(text) { $0.replacingOccurrences(of: $1, with: Self.hidden) }
-        }
-        let content = request.content
-        let site = Self.isNamed(content.destination, in: parts) ? Self.hidden : content.destination
-        self.init(date: date, tool: request.tool, destination: isPrivateChat ? "" : site,
-                  fields: isPrivateChat ? [] : content.fields.map { OutboundField($0.label, hiding($0.text)) },
-                  answer: answer)
-    }
-}
-
-extension OutboundRow {
-    /// Whether a marked part names `destination` or shares a word with it: a
-    /// mark can be one word of a site's name, or an address around it.
-    private static func isNamed(_ destination: String, in parts: [String]) -> Bool {
-        func words(_ text: String) -> Set<String> {
-            Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.filter { $0.count >= 4 }.map(String.init))
-        }
-        let name = words(destination)
-        return parts.contains { part in
-            part.localizedCaseInsensitiveContains(destination) || !words(part).isDisjoint(with: name)
-        }
+        self.date = date
+        tool = request.tool
+        content = isPrivateChat || !marks.isEmpty ? nil : request.content
+        hadPrivateText = !isPrivateChat && !marks.isEmpty
+        self.answer = answer
     }
 }
 
