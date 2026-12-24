@@ -15,7 +15,7 @@ public final class LiveToolSettings: ToolSettingsPage {
     /// Lines under a plugin's tools, by plugin id.
     static let footnotes = [
         "mail": "Chats never send mail. You send drafts from Mail.",
-        "mail-tools": "Unsubscribing always asks first. Only the senders you tick are contacted.",
+        "mail-tools": "Unsubscribing always asks first. Only senders you approve on the card are contacted.",
     ]
 
     /// Every tool any chat can have, with the chat's saved choices. Build it

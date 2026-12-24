@@ -1124,7 +1124,7 @@ public struct ToolStepGroup: Sendable, Hashable, Identifiable {
             // Also when the person said no, or nobody confirmed.
             case .unsubscribing: "tried to unsubscribe"
             case .charges: "looked for charges"
-            case .leaks: "checked for leaks"
+            case .leaks: "looked for leaks"
             // Its rows say what was opened, pressed or sent.
             case .browser: "used the browser"
             case .skills: "used " + (count == 1 ? "a skill" : "\(count) skills")
