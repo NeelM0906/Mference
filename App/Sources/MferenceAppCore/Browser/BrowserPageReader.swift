@@ -8,6 +8,10 @@ import WebKit
 /// given out twice, so "press 12" can only ever mean one control, also after
 /// the page changed or another opened.
 ///
+/// What is typed in a password, code, card or ID field never leaves the page,
+/// also not where the page shows it as it was typed or draws the card. A copy
+/// the page rewrote in another way is not recognised.
+///
 /// It reads the page and same-origin frames, open shadow trees included. What
 /// it cannot read: frames from other sites (named in the reading), closed
 /// shadow trees, and text drawn as a picture. Text a person cannot see

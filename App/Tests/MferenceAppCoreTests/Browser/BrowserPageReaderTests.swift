@@ -205,8 +205,11 @@ import WebKit
         <label>Expiry <input autocomplete="cc-exp" value="12/34"></label><label>CVC <input name="cvc" value="737"></label>
         \(pieces("4242 4242 4242 4242"))<p>Ada Lovelace</p><p>12/34</p><p>737</p><p>Total 7370 for 12 items</p>
         """)
-        for typed in ["4242", "Ada Lovelace", "12/34", "\n737"] { #expect(!"\(drawn)\(drawn.text)".contains(typed), "\(typed)") }
+        for typed in ["4242", "12/34", "\n737"] { #expect(!"\(drawn)\(drawn.text)".contains(typed), "\(typed)") }
         #expect(drawn.text.hasSuffix("[hidden]\nTotal 7370 for 12 items"))
+
+        // Whose card it is says nothing secret: the name stands all over a shop.
+        #expect(drawn.text.contains("Ada Lovelace"))
 
         let saved = try await reading("<p>Saved</p>\(pieces("4000 0566 5566 5556"))<p>2027</p>")
         #expect(saved.text == "Saved\n[hidden]\n[hidden]\n[hidden]\n[hidden]\n2027")
@@ -215,10 +218,62 @@ import WebKit
     @Test func charactersNobodySeesDoNotHideASecret() async throws {
         let reading = try await reading("""
         <input type="password" aria-label="First" value="hunter2"><input type="password" aria-label="Second" value="hunter2secret">
-        <p>hunter2&#8205;secret, 4242&#8203;4242&#8203;4242&#8203;4242 and 4242.4242.4242.4242</p>
+        <p>hunter2&#8205;secret, 4242&#8203;4242&#8203;4242&#8203;4242</p>
         """)
         // The longer one first, or "secret" would be left over.
-        #expect(reading.text == "[hidden], [hidden] and [hidden]")
+        #expect(reading.text == "[hidden], [hidden]")
+    }
+
+    /// The words in front of a field name it when it has no label, and then
+    /// they also decide whether it is secret.
+    @Test func aFieldWithNoLabelIsJudgedByTheWordsBeforeIt() async throws {
+        let reading = try await reading("""
+        <p>Enter your verification code</p><div contenteditable="true">884213</div><div>CVC</div><input value="737"><p>737</p><p>Thanks</p>
+        """)
+        #expect(reading.controls.map(\.name) == ["Enter your verification code", "CVC"])
+        #expect(reading.controls.map(\.secret) == [.code, .card])
+        #expect(reading.text == "Enter your verification code\nCVC\n[hidden]\nThanks")
+    }
+
+    @Test(arguments: ["3782 822463 10005", "3782.822463.10005", "378282246310005"])
+    func everyWayOfWritingATypedCardIsHidden(_ written: String) async throws {
+        let reading = try await reading(#"<label>Card number <input value="378282246310005"></label><p>\#(written)</p><p>Order 5512</p>"#)
+        for part in ["3782", "822463", "10005"] { #expect(!"\(reading)".contains(part)) }
+        #expect(reading.text.hasSuffix("Order 5512"))
+    }
+
+    @Test func ordinaryFieldsKeepTheirValues() async throws {
+        let reading = try await reading("""
+        <label>10-digit mobile number <input value="5551234567"></label><label>Mobile <input title="10 digits" value="5551234568"></label>
+        <label>ZIP code (5 digits) <input value="94107"></label>
+        <fieldset><legend>Traveller details (as shown on passport)</legend><label>First name (as shown on passport) <input value="Ada"></label>
+        <label>Surname <input value="Lovelace"></label></fieldset><label>Passport country <input value="Norway"></label>
+        <label>Name on card <input value="Ada Lovelace"></label><label>Full name <input value="Ada Lovelace"></label>
+        """)
+        #expect(reading.controls.map(\.value) == ["5551234567", "5551234568", "94107", "Ada", "Lovelace", "Norway", nil, "Ada Lovelace"])
+    }
+
+    @Test func ordinaryNumbersStayInTheText() async throws {
+        func grid(_ numbers: ClosedRange<Int>) -> String { "<div style='display:grid'>" + numbers.map { "<div>\($0)</div>" }.joined() + "</div>" }
+        let reading = try await reading("""
+        \(grid(1...31))<p>Sizes</p>\(grid(36...45))<p>Years</p>\(grid(2020...2026))<p>24.12.2026–31.12.2026, 2026-12-24 2026-12-31, +44 7700 900123</p>
+        """)
+        #expect(!reading.text.contains("[hidden]"))
+        #expect(reading.text.hasSuffix("2026\n24.12.2026–31.12.2026, 2026-12-24 2026-12-31, +44 7700 900123"))
+    }
+
+    @Test func whatAPersonSeesInARichTextFieldIsItsValue() async throws {
+        let reading = try await reading("""
+        <div contenteditable="true" aria-label="Message"><div>Dear Ada</div><div>See you</div><span style="display:none">planted</span></div>
+        """)
+        #expect(reading.controls.map(\.value) == ["Dear Ada See you"])
+    }
+
+    @Test func aSecretIsNotLeftOverInTheNameOfAnotherField() async throws {
+        let reading = try await reading("""
+        <input type="password" aria-label="Password" value="hunter2secret"><p>\(String(repeating: "x ", count: 20))hunter2secret \(String(repeating: "y ", count: 36))</p><input>
+        """)
+        #expect(!"\(reading)".contains("r2secret"))
     }
 
     // MARK: Text
@@ -303,6 +358,23 @@ import WebKit
         let reading = try await BrowserPageReader().read(page.webView)
         #expect(reading.text.hasPrefix("Paragraph 10"))
         #expect(reading.startsLater)
+    }
+
+    /// Many apps on the web scroll a part of a page that itself stands still.
+    @Test func aPageInsideAPartThatScrollsIsReadFromThere() async throws {
+        let paragraphs = (1...400).map { "<p style='margin:0;height:50px'>Paragraph \($0) of the long story.</p>" }.joined()
+        let page = try await BrowserTestPage.showing("""
+        <div style="position:fixed;top:0;height:40px">Shop</div>
+        <div id="part" style="position:fixed;top:40px;left:0;right:0;bottom:0;overflow:auto">\(paragraphs)</div>
+        """)
+        let reader = BrowserPageReader()
+        let top = try await reader.read(page.webView)
+        #expect(top.text.hasPrefix("Shop\nParagraph 1 of"))
+        #expect(!top.startsLater && top.endsEarlier)
+        try await page.asPage("document.getElementById('part').scrollTop = 50 * 100")
+        let later = try await reader.read(page.webView)
+        #expect(later.text.hasPrefix("Paragraph 101 of"))
+        #expect(later.startsLater && later.endsEarlier)
     }
 
     /// Half an emoji is not text, and the app could not read any of the page.
