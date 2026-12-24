@@ -17,7 +17,7 @@ enum BrowserCommonScript {
     const contains = call(Node, 'contains'), rootOf = call(Node, 'getRootNode');
     const localName = get(Element, 'localName'), shadowRoot = get(Element, 'shadowRoot');
     const attribute = call(Element, 'getAttribute'), has = call(Element, 'hasAttribute'), matches = call(Element, 'matches');
-    const box = call(Element, 'getBoundingClientRect'), findIn = call(Element, 'querySelectorAll');
+    const box = call(Element, 'getBoundingClientRect'), closest = call(Element, 'closest'), findIn = call(Element, 'querySelectorAll');
     const bodyOf = get(Document, 'body'), titleOf = get(Document, 'title'), viewOf = get(Document, 'defaultView');
     const scroller = get(Document, 'scrollingElement'), findInDocument = call(Document, 'querySelectorAll'), findInShadow = call(DocumentFragment, 'querySelectorAll');
     const frameDocument = get(HTMLIFrameElement, 'contentDocument'), frameAddress = get(HTMLIFrameElement, 'src');
@@ -28,7 +28,10 @@ enum BrowserCommonScript {
     const selectOptions = get(HTMLSelectElement, 'options'), selectLabels = get(HTMLSelectElement, 'labels');
     const linkAddress = get(HTMLAnchorElement, 'href'), assigned = call(HTMLSlotElement, 'assignedNodes');
 
-    const squash = text => String(text ?? '').replace(/\s+/g, ' ').trim();
+    /** One line, without characters nobody sees: "4242\u200B4242" must not pass for something else than 42424242. */
+    const squash = text => String(text ?? '').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/g, ' ').trim();
+    /** At most `limit` long, never cut through the middle of an emoji. */
+    const cut = (text, limit) => text.length > limit ? text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + '…' : text;
     const isElement = node => !!node && nodeType(node) === 1;
     const up = node => { const parent = parentNode(node); return parent && nodeType(parent) === 11 ? (parent.host ?? null) : parent; };
     const children = node => {
@@ -44,7 +47,7 @@ enum BrowserCommonScript {
 
     const SECRET_WORDS = [
       ['card', /\bcc ?(?:num|number|no|exp|csc|cvc|cvv|name|month|year)|card ?(?:num|number|no\b|holder|code)|name on card|\bcvv2?\b|\bcvc2?\b|\bcsc\b|(?:credit|debit) ?card|\bexpir|\bexp (?:date|month|year)|security code|kartennummer|num[ée]ro de (?:la )?(?:carte|tarjeta)/],
-      ['code', /one[ -]?time|\bt?otp\b|\b2 ?fa\b|\bmfa\b|two[ -]?factor|(?:verification|verify|authentication|authenticator|sms|login) code/],
+      ['code', /one[ -]?time|\bt?otp\b|\b2 ?fa\b|\bmfa\b|two[ -]?factor|(?:verification|verify|authentication|authenticator|sms|login) code|(?:\d|four|five|six|eight)[ -]?digits?\b(?! (?:zip|post))|\bcode\b.* (?:sent|texted|emailed)\b|(?:sent|texted|emailed) .*\bcode\b/],
       ['password', /passw|passcode|passphrase|\bpwd\b|\bpin\b|(?:^|\n)pass(?:$|\n)|kennwort|contrase|mot de passe|\bsenha\b|wachtwoord|salasana|hasło|lösenord|adgangskode|пароль|密码|密碼|パスワード|暗証|비밀번호/],
       ['identity', /social security|\bssn\b|passport|national (?:id|insurance|identity)|identity (?:card|number)|\bid (?:card|number)\b|driver'?s? ?licen[cs]e|licen[cs]e number|tax(?:payer)? (?:id|number)|\bitin\b|government id|aadhaar|personnummer/],
     ];
@@ -58,9 +61,9 @@ enum BrowserCommonScript {
       return digits.length >= 13 && digits.length <= 19 && /[1-9]/.test(digits) && sum % 10 === 0;
     };
     /** `text` without card numbers, also when other digits follow one ("4242 4242 4242 4242 12/34"). */
-    const withoutCards = text => text.replace(/\d+(?:[ -]\d+)*/g, run => {
+    const withoutCards = text => text.replace(/\d+(?:[ .·–-]\d+)*/g, run => {
       if (run.length < 13) return run;
-      const parts = run.split(/([ -])/);
+      const parts = run.split(/([ .·–-])/);
       for (let i = 0; i < parts.length; i += 2) {
         let digits = '';
         for (let j = i; j < parts.length && digits.length < 19; j += 2) {
@@ -79,11 +82,15 @@ enum BrowserCommonScript {
       if (/\bcc-/.test(purpose)) return 'card';
       if (/\bone-time-code\b/.test(purpose)) return 'code';
       if (/\b(?:current|new)-password\b/.test(purpose)) return 'password';
-      const words = [name, ...['name', 'id', 'aria-label', 'placeholder', 'title'].map(key => attribute(field, key))]
-        .map(word => squash(word).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_\-.\[\]]+/g, ' ').trim().toLowerCase()).join('\n');
+      const plain = word => squash(word).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Za-z]{3})(\d)/g, '$1 $2').replace(/[_\-.\[\]]+/g, ' ').trim().toLowerCase();
+      const words = [name, ...['name', 'id', 'aria-label', 'placeholder', 'title'].map(key => attribute(field, key))].map(plain).join('\n');
       for (const [kind, pattern] of SECRET_WORDS) if (pattern.test(words)) return kind;
-      // Once a password field, always one, also after "Show password".
-      if (state.secrets.has(field)) return 'password';
+      // "Social Security number" can stand above three boxes that only say "First three digits".
+      const group = closest(field, 'fieldset, [role="group"]');
+      const legend = group && findIn(group, 'legend')[0], heading = group ? plain(attribute(group, 'aria-label') ?? (legend ? wordsIn(legend, field, 120) : '')) : '';
+      for (const [kind, pattern] of SECRET_WORDS) if ((kind === 'code' || kind === 'identity') && pattern.test(heading)) return kind;
+      // Once a password field, always one, also after "Show password"; and what a page shows as dots is one.
+      if (state.secrets.has(field) || !['none', '', undefined].includes(getComputedStyle(field).webkitTextSecurity)) return 'password';
       if (tag === 'input' && attribute(field, 'maxlength') === '1') {
         let near = field;
         for (let i = 0; i < 3 && near; i++) {
@@ -93,23 +100,41 @@ enum BrowserCommonScript {
       }
       return null;
     };
-    const hidden = new Set();
     const TYPED = new Set(['text', 'password', 'tel', 'number', 'email', 'search', 'url']);
-    /** Remembers what is typed in secret fields, shown or not: pages copy it into other fields and texts. */
+    const isEditable = element => has(element, 'contenteditable') && attribute(element, 'contenteditable').toLowerCase() !== 'false';
+    /** What a field holds now, as text. */
+    const contentOf = field => {
+      const tag = localName(field);
+      return tag === 'input' ? inputValue(field) : tag === 'textarea' ? areaValue(field) : tag === 'select' ? selectedLabel(field) : textContent(field);
+    };
+    const selectedLabel = menu => [...selectOptions(menu)].find(one => one.selected)?.label ?? '';
+
+    /** What is typed in secret fields, shown or not: pages copy it into other fields, texts and drawings of a card. */
+    const hidden = new Set();
     const noteSecrets = root => {
-      for (const field of nodeType(root) === 9 ? findInDocument(root, 'input') : findInShadow(root, 'input')) {
-        if (!TYPED.has(inputType(field))) continue;
-        const kind = secretKind(field, ''), value = squash(inputValue(field));
-        if ((kind === 'password' || kind === 'code') && value.length >= 4 || kind === 'identity' && /(?:\d.*){4}/.test(value)) hidden.add(value);
+      const all = 'input, textarea, [contenteditable]';
+      for (const field of nodeType(root) === 9 ? findInDocument(root, all) : findInShadow(root, all)) {
+        const tag = localName(field);
+        if (!(tag === 'input' ? TYPED.has(inputType(field)) : tag === 'textarea' || isEditable(field))) continue;
+        const kind = secretKind(field, labelled(field)), value = squash(contentOf(field));
+        if (!kind || value.length < 3) continue;
+        hidden.add(value);
+        // A card is often drawn beside its field in groups of four.
+        if (kind === 'card') for (const group of value.replace(/\D/g, '').match(/^\d{13,19}$/)?.[0].match(/\d{4}/g) ?? []) hidden.add(group);
       }
     };
-    /** One line of page text, without anything typed into a secret field and without card numbers. */
-    const clean = (text, limit) => {
-      let line = squash(text);
-      for (const value of hidden) line = line.split(value).join('[hidden]');
-      line = withoutCards(line);
-      return line.length > limit ? line.slice(0, limit).trimEnd() + '…' : line;
+    /** `text` without what is typed in a secret field and without card numbers. */
+    const withoutSecrets = text => {
+      for (const value of [...hidden].sort((a, b) => b.length - a.length)) {
+        if (value.length >= 6) { text = text.split(value).join('[hidden]'); continue; }
+        // A short one only as a word of its own: a CVC of 737 is not in "7370".
+        const exact = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${exact}(?![\\p{L}\\p{N}])`, 'gu'), '[hidden]');
+      }
+      return withoutCards(text);
     };
+    /** One line of page text that may leave the page. */
+    const clean = (text, limit) => cut(withoutSecrets(squash(text)), limit);
 
     // MARK: Names
 

@@ -13,7 +13,6 @@ enum BrowserReaderScript {
     };
     const BUTTONS = new Set(['button', 'submit', 'reset', 'image']);
     const roleOf = element => squash(attribute(element, 'role')).toLowerCase().split(' ')[0];
-    const isEditable = element => has(element, 'contenteditable') && attribute(element, 'contenteditable').toLowerCase() !== 'false';
     /** What a control is, or null. 'clickable' is a guess: something the page only styles or scripts as one. */
     const kindOf = (element, style, parentCursor) => {
       const tag = localName(element), role = ROLES[roleOf(element)];
@@ -54,9 +53,9 @@ enum BrowserReaderScript {
     let line = null, visited = 0, isCut = false;
     const started = performance.now();
     const endLine = () => { if (line && line.text.trim()) lines.push(line); line = null; };
-    const addText = (text, top, region) => {
-      if (line && line.region !== region) endLine();
-      line ??= { text: '', top, region };
+    const addText = (text, top, at) => {
+      if (line && line.region !== at.region) endLine();
+      line ??= { text: '', top, region: at.region, isPinned: at.isPinned };
       line.text += text;
     };
     const isThin = style => parseFloat(style.fontSize) < 4 || /^rgba\(.*, 0(?:\.0\d*)?\)$/.test(style.color);
@@ -70,7 +69,7 @@ enum BrowserReaderScript {
       const place = range.getBoundingClientRect();
       if (!place.width || !place.height || place.right + at.view.scrollX <= 0 || place.bottom + at.view.scrollY <= 0) return;
       const parts = /^(?:pre|break-spaces)/.test(at.style.whiteSpace) ? text.split('\n') : [text];
-      parts.forEach((part, index) => { if (index) endLine(); addText(part.replace(/\s+/g, ' '), place.top + at.top, at.region); });
+      parts.forEach((part, index) => { if (index) endLine(); addText(part.replace(/\s+/g, ' '), place.top + at.top, at); });
     };
     const visit = (node, at) => {
       if (isCut) return;
@@ -87,6 +86,7 @@ enum BrowserReaderScript {
       const inner = {
         ...at, style, depth: at.depth + 1, region: regionOf(node, tag, at.region),
         isFaint: at.isFaint || parseFloat(style.opacity) < 0.1 || isClipped, isInert: at.isInert || has(node, 'inert'),
+        isPinned: at.isPinned || style.position === 'fixed' || style.position === 'sticky',
       };
       if (tag === 'iframe') {
         if (inner.isFaint || style.visibility !== 'visible' || place.width < 40 || place.height < 20) return;
@@ -106,11 +106,13 @@ enum BrowserReaderScript {
 
       const kind = inner.isInert ? null : kindOf(node, style, at.style?.cursor);
       if (kind && !(kind === 'clickable' && (at.control || textContent(node).length > 300))) {
-        const before = kind === 'field' || kind === 'menu' || kind === 'slider' ? squash(line?.text || (lines.at(-1)?.region === inner.region ? lines.at(-1).text : '')).slice(-80) : '';
+        const before = kind === 'field' || kind === 'menu' || kind === 'slider' ? line?.text || (lines.at(-1)?.region === inner.region ? lines.at(-1).text : '') : '';
         inner.control = { element: node, kind, before, style, place, top: at.top + place.top, view: at.view, isFaint: inner.isFaint, region: inner.region, outer: at.control };
         found.push(inner.control);
       }
       if (tag === 'select' || tag === 'textarea') return;
+      // Its words are its contents, and this field's contents stay in the page.
+      if (isEditable(node) && secretKind(node, labelled(node))) return;
 
       const isCell = style.display === 'table-cell';
       if (isCell) { inner.isShortCell = textContent(node).length < 200; if (line?.text.trim()) line.text += ' | '; }
@@ -134,7 +136,7 @@ enum BrowserReaderScript {
 
     noteSecrets(document);
     const body = bodyOf(document);
-    if (body) visit(body, { view: window, top: 0, depth: 0, region: 'page', style: null, isFaint: false, isInert: false, control: null, isShortCell: false });
+    if (body) visit(body, { view: window, top: 0, depth: 0, region: 'page', style: null, isFaint: false, isInert: false, isPinned: false, control: null, isShortCell: false });
     endLine();
 
     // MARK: What to report
@@ -163,7 +165,7 @@ enum BrowserReaderScript {
       const hint = squash(attribute(element, 'placeholder'));
       const parent = up(element), isBox = type === 'checkbox' || type === 'radio';
       const beside = isBox && isElement(parent) && findIn(parent, 'input').length === 1 ? wordsIn(parent) : '';
-      const name = label || words || squash(attribute(element, 'title')) || hint || beside || control.before || squash(attribute(element, 'name'));
+      const name = label || words || squash(attribute(element, 'title')) || hint || beside || clean(control.before, Infinity).slice(-80) || squash(attribute(element, 'name'));
       const report = { kind, name: clean(name, 160) };
       const plain = text => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
       // The label a page gives its scripts and the words the person sees can disagree.
@@ -171,10 +173,9 @@ enum BrowserReaderScript {
 
       const takesText = kind === 'field' || (kind === 'menu' && tag === 'input'), choices = tag === 'select' ? [...selectOptions(element)] : [];
       if (takesText || tag === 'select') {
-        const value = tag === 'input' ? inputValue(element) : tag === 'textarea' ? areaValue(element) : tag === 'select' ? squash(choices.find(one => one.selected)?.label) : wordsIn(element);
-        const text = squash(value);
+        const text = squash(contentOf(element));
         report.isFilled = text !== '';
-        const secret = secretKind(element, name) ?? (withoutCards(text) !== text ? 'card' : [...hidden].some(one => text.includes(one)) ? 'password' : null);
+        const secret = secretKind(element, name) ?? (withoutCards(text) !== text ? 'card' : withoutSecrets(text) !== text ? 'password' : null);
         if (secret) report.secret = secret;
         else if (text) report.value = clean(text, 200);
         if (hint && hint !== name && !text) report.hint = clean(hint, 80);
@@ -216,19 +217,28 @@ enum BrowserReaderScript {
       }
     }
 
+    // A card number drawn in pieces is a line of digits after another.
+    for (let i = 0; i < lines.length; i++) {
+      let end = i;
+      while (end < lines.length && /^\s*\d{2,7}\s*$/.test(lines[end].text)) end++;
+      const pieces = lines.slice(i, end);
+      if (pieces.length > 1 && withoutCards(pieces.map(one => one.text.trim()).join(' ')).includes('[hidden]')) for (const one of pieces) one.text = '[hidden]';
+      if (end > i) i = end;
+    }
     const size = list => list.reduce((sum, one) => sum + one.text.length, 0);
     const from = (...regions) => lines.filter(one => regions.includes(one.region));
     let text = from('main');
     if (size(text) < 200) text = from('main', 'page');
     if (size(text) < 200) text = from('main', 'page', 'around');
     // A long paragraph in pieces, so the part that fits is read instead of none of it.
-    text = text.flatMap(one => (clean(one.text, Infinity).match(/.{1,1000}(?:\s|$)|.{1,1000}/g) ?? []).map(piece => ({ text: piece.trim(), top: one.top })));
-    const urgent = from('dialog', 'notice').map(one => clean(one.text, 500)).filter(Boolean).join('\n').slice(0, 2000);
+    text = text.flatMap(one => (clean(one.text, Infinity).match(/.{1,1000}(?:\s|$)|.{1,1000}/gu) ?? []).map(piece => ({ text: piece.trim(), top: one.top, isPinned: one.isPinned })));
+    const urgent = from('dialog', 'notice').map(one => clean(one.text, 500)).filter(Boolean).join('\n');
     // A long page is read from where it is scrolled to, and its last part whole.
     const length = part => part.reduce((sum, one) => sum + one.text.length + 1, 0);
     let start = 0;
     if (length(text) > maxText) {
-      start = text.findIndex(one => one.top >= 0);
+      // A bar that stays in view while the page scrolls says nothing about where that is.
+      start = text.findIndex(one => one.top >= 0 && !one.isPinned);
       if (start < 0) start = text.length;
       let rest = length(text.slice(start));
       while (start > 0 && rest + text[start - 1].text.length + 1 <= maxText) rest += text[--start].text.length + 1;
@@ -241,9 +251,10 @@ enum BrowserReaderScript {
       address: /^https?:$/.test(location.protocol) ? clean(location.origin + location.pathname, 300) : location.protocol,
       title: clean(titleOf(document), 200),
       controls, controlCount: shown.length, embedded: [...embedded],
-      urgent, text: text.slice(start, end).map(one => one.text).join('\n'),
+      urgent: cut(urgent, 2000), text: text.slice(start, end).map(one => one.text).join('\n'),
       startsLater: start > 0, endsEarlier: end < text.length, isCut,
       isAtTop: scrollY <= 1, isAtBottom: scrollY + innerHeight >= height - 1,
-    });
+    // Half an emoji is not text: the app could not read the answer.
+    }, (key, value) => typeof value === 'string' ? value.toWellFormed() : value);
     """#
 }

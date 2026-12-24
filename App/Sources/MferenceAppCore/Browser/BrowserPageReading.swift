@@ -108,10 +108,15 @@ extension BrowserPageReading {
         text.split(separator: "\n").map { line(String($0)) }.filter { !$0.isEmpty }
     }
 
+    /// By unicode scalar: to a search by character, a bracket or a quote with
+    /// an accent after it is another character.
+    private static var footnote: Regex<(Substring, Substring)> { /\[(\d{1,4})\]/.matchingSemantics(.unicodeScalar) }
+    fileprivate static var quote: Regex<Substring> { /["“”]/.matchingSemantics(.unicodeScalar) }
+
     /// Page text as one line that cannot close the markers, hide characters or
     /// pass for one of the chat's source numbers ("[2]").
     fileprivate static func line(_ text: String) -> String {
-        WebToolbox.neutralize(ToolPresentation.line(text, limit: nil).replacing(/\[(\d{1,4})\]/) { "(\($0.1))" })
+        WebToolbox.neutralize(ToolPresentation.line(text, limit: nil).replacing(footnote) { "(\($0.1))" })
     }
 }
 
@@ -144,7 +149,7 @@ extension BrowserControl {
 
     /// A name cannot end its own quotes and add words of its own after them.
     private static func quoted(_ text: String) -> String {
-        let inside = BrowserPageReading.line(text).replacing(/["“”]/, with: "'")
+        let inside = BrowserPageReading.line(text).replacing(BrowserPageReading.quote, with: "'")
         return "\"\(inside)\""
     }
 }

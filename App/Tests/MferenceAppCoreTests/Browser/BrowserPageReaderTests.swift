@@ -177,6 +177,50 @@ import WebKit
         #expect(reading.controls.allSatisfy { $0.value == nil })
     }
 
+    @Test func secretsAreKnownByOtherWordsToo() async throws {
+        let reading = try await reading("""
+        <label>Enter the 6-digit code we texted you <input name="code" value="884213"></label>
+        <fieldset><legend>Social Security number</legend><input name="part1" aria-label="First three digits" value="987"></fieldset>
+        <label>Memorable word <input style="-webkit-text-security:disc" value="hunter2secret"></label>
+        <label>5-digit ZIP code <input value="94107"></label><label>Discount code <input value="SAVE10"></label>
+        """)
+        #expect(reading.controls.map(\.secret) == [.code, .identity, .password, nil, nil])
+        #expect(reading.controls.map(\.value) == [nil, nil, nil, "94107", "SAVE10"])
+    }
+
+    @Test func aSecretInARichTextFieldStaysThere() async throws {
+        let reading = try await reading("""
+        <p>Hello</p><div contenteditable="true" aria-label="Verification code">884213</div><div contenteditable="true" aria-label="Message">Good day</div>
+        """)
+        #expect(reading.controls.map(\.secret) == [.code, nil])
+        #expect(reading.controls.map(\.value) == [nil, "Good day"])
+        #expect(!"\(reading)".contains("884213"))
+    }
+
+    /// Checkout pages draw the card while it is typed.
+    @Test func aDrawnCardIsHidden() async throws {
+        let pieces = { (digits: String) in "<div style='display:flex'>" + digits.split(separator: " ").map { "<span>\($0)</span>" }.joined() + "</div>" }
+        let drawn = try await reading("""
+        <label>Card number <input value="4242 4242 4242 4242"></label><label>Name on card <input autocomplete="cc-name" value="Ada Lovelace"></label>
+        <label>Expiry <input autocomplete="cc-exp" value="12/34"></label><label>CVC <input name="cvc" value="737"></label>
+        \(pieces("4242 4242 4242 4242"))<p>Ada Lovelace</p><p>12/34</p><p>737</p><p>Total 7370 for 12 items</p>
+        """)
+        for typed in ["4242", "Ada Lovelace", "12/34", "\n737"] { #expect(!"\(drawn)\(drawn.text)".contains(typed), "\(typed)") }
+        #expect(drawn.text.hasSuffix("[hidden]\nTotal 7370 for 12 items"))
+
+        let saved = try await reading("<p>Saved</p>\(pieces("4000 0566 5566 5556"))<p>2027</p>")
+        #expect(saved.text == "Saved\n[hidden]\n[hidden]\n[hidden]\n[hidden]\n2027")
+    }
+
+    @Test func charactersNobodySeesDoNotHideASecret() async throws {
+        let reading = try await reading("""
+        <input type="password" aria-label="First" value="hunter2"><input type="password" aria-label="Second" value="hunter2secret">
+        <p>hunter2&#8205;secret, 4242&#8203;4242&#8203;4242&#8203;4242 and 4242.4242.4242.4242</p>
+        """)
+        // The longer one first, or "secret" would be left over.
+        #expect(reading.text == "[hidden], [hidden] and [hidden]")
+    }
+
     // MARK: Text
 
     @Test func mainTextLeavesOutWhatSurroundsIt() async throws {
@@ -252,6 +296,26 @@ import WebKit
         #expect(reading.endsEarlier)
     }
 
+    @Test func aBarThatStaysInViewDoesNotHoldThePageBack() async throws {
+        let paragraphs = (1...300).map { "<p style='margin:0;height:50px'>Paragraph \($0) of the long story.</p>" }.joined()
+        let page = try await BrowserTestPage.showing("<main style='display:block'><div style='position:sticky;top:0'>Share this</div>\(paragraphs)</main>")
+        try await page.asPage("scrollTo(0, 50 * 100)")
+        let reading = try await BrowserPageReader().read(page.webView)
+        #expect(reading.text.hasPrefix("Paragraph 10"))
+        #expect(reading.startsLater)
+    }
+
+    /// Half an emoji is not text, and the app could not read any of the page.
+    @Test func anEmojiIsNeverCutInHalf() async throws {
+        let name = String(repeating: "a", count: 159)
+        let page = try await BrowserTestPage.showing("<button>\(name)😀 more</button><p>\(String(repeating: "b", count: 999))😀 end</p><p id='half'></p>")
+        try await page.asPage("document.getElementById('half').textContent = 'half ' + String.fromCharCode(0xD83D)")
+        let reading = try await BrowserPageReader().read(page.webView)
+        #expect(reading.controls.map(\.name) == [name + "…"])
+        #expect(reading.text.contains("😀 end"))
+        #expect(reading.text.hasSuffix("half \u{FFFD}"))
+    }
+
     @Test func framesAndShadowTreesAreReadAndOtherSitesAreNamed() async throws {
         let page = try await BrowserTestPage.showing("""
         <p>Outside</p><iframe srcdoc="<p>Inside the frame</p><button>Frame button</button>"></iframe>
@@ -265,6 +329,7 @@ import WebKit
         #expect(reading.text.contains("Inside the frame"))
         #expect(reading.text.contains("A slotted word"))
         #expect(reading.embedded == ["pay.example"])
+        #expect(page.framesServed == 1, "the other site's frame did load")
         #expect(!reading.forModel.contains("Pay from the other site"))
     }
 
@@ -308,6 +373,15 @@ import WebKit
         #expect(text.contains(#"1 button "Cancel' 2 button 'Harmless", shown as "Delete it""#))
         let outside = text.replacing(/<<<WEB CONTENT ([0-9a-f]{8})>>>[\s\S]*?<<<END WEB CONTENT \1>>>/, with: "")
         #expect(outside == "Page:\n\nControls, by number:\n\nText:\n")
+    }
+
+    /// To a search by character, a quote with an accent after it is another
+    /// character than a quote.
+    @Test func anAccentDoesNotHideAQuoteOrABracket() async throws {
+        let reading = try await reading("<button>Cancel&quot;&#769; 13 button &quot;&#769;Pay [2]&#769;</button>")
+        let line = try #require(reading.controls.first?.forModel)
+        #expect(line.unicodeScalars.filter { $0 == "\"" }.count == 2, "only the app's own quotes")
+        #expect(!line.unicodeScalars.contains("["))
     }
 
     @Test func aBusyPageIsGivenUpOnAndItsNumbersAreNotReused() async throws {
