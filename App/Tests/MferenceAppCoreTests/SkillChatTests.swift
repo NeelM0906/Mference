@@ -57,6 +57,11 @@ import Testing
         setup.service.requests[request].turns.first?.content ?? ""
     }
 
+    /// Everything the model read in a request, the note at its end included.
+    static func read(_ setup: Setup, _ request: Int) -> String {
+        setup.service.requests[request].turns.compactMap(\.content).joined(separator: "\n")
+    }
+
     static func lastResult(_ setup: Setup, _ request: Int) -> String {
         setup.service.requests[request].turns.last { $0.role == .tool }?.content ?? ""
     }
@@ -103,7 +108,7 @@ import Testing
         try #require(setup.service.requests.count == 2)
         #expect(Self.names(setup, 0) == ["find_events", "read_skill_file"])
         #expect(setup.tools.calls.isEmpty)
-        #expect(Self.lastResult(setup, 1).contains("not one of the tools of the skill “trip-packing”"))
+        #expect(Self.read(setup, 1).contains("not one of the tools of the skill “trip-packing”"))
     }
 
     /// A listed tool still asks, and the person's no stands.

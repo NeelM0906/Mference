@@ -594,7 +594,7 @@ public final class ChatRunner {
                         // One this chat can still bring in: the model hears how.
                         (offerTools ? tools?.waitingArea(of: name) : nil)
                             .map { FindToolsPlugin.waitingNote(tool: name, area: $0) }
-                            ?? Self.toolUnavailableNote(named: name)
+                            ?? tools?.limitRefusal(of: name) ?? Self.toolUnavailableNote(named: name)
                     }
                     discardRound()
                     continue

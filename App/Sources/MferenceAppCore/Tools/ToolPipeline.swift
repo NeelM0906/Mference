@@ -194,9 +194,7 @@ public struct ToolPipeline: Sendable {
         // invitation to fix the arguments of a call that would be refused.
         let plugin = await answer.plugin(for: known)
         guard plugin.isThere else { return await refused(.unavailable) }
-        if let limit = answer.limit, !limit.allows(spec) {
-            return await done(.refused, Self.failure(limit.refusal(tool: spec.title)))
-        }
+        if let refusal = answer.limitRefusal(of: call.name) { return await done(.refused, Self.failure(refusal)) }
         let revision = answer.permissionRevision(for: spec)
         let scope = known.plugin.grantScope(for: call)
         let grant = known.plugin.grant(for: call, spec: spec, scope: scope, live: plugin.live)
@@ -371,9 +369,7 @@ public struct ToolPipeline: Sendable {
             if let refusal = await answer.webRefusal(for: spec) { return await refused(refusal) }
             let latest = await answer.plugin(for: known)
             guard latest.isThere else { return await refused(.unavailable) }
-            if let limit = answer.limit, !limit.allows(spec) {
-                return await done(.refused, Self.failure(limit.refusal(tool: spec.title)))
-            }
+            if let refusal = answer.limitRefusal(of: call.name) { return await done(.refused, Self.failure(refusal)) }
             // A scope the call relies on ended if its plugin changed meanwhile.
             if case .scope? = grant, review == .run, latest.live != plugin.live,
                answer.decision(for: spec, grantedForChat: false) != .run {
