@@ -89,9 +89,20 @@ final class BrowserPageLid: NSView {
         view.registeredDraggedTypes + view.subviews.flatMap(allDraggedTypes)
     }
 
+    /// Also the press that first brings the window forward says why nothing happens.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { onPress() }
     override func rightMouseDown(with event: NSEvent) { onPress() }
     override func otherMouseDown(with event: NSEvent) { onPress() }
+    // What a view leaves alone goes to the one below it, and that is the page.
+    override func mouseUp(with event: NSEvent) {}
+    override func mouseDragged(with event: NSEvent) {}
+    override func rightMouseUp(with event: NSEvent) {}
+    override func rightMouseDragged(with event: NSEvent) {}
+    override func otherMouseUp(with event: NSEvent) {}
+    override func otherMouseDragged(with event: NSEvent) {}
+    override func pressureChange(with event: NSEvent) {}
+    override func tabletPoint(with event: NSEvent) {}
     override func scrollWheel(with event: NSEvent) { page?.scrollWheel(with: event) }
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { [] }
     override func isAccessibilityElement() -> Bool { false }

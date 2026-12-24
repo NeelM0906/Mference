@@ -116,6 +116,45 @@ import Testing
         #expect(container.subviews == [page, container.lid])
     }
 
+    /// Not only the press: the page must not see the end of a click either, or
+    /// a menu that acts on the release is chosen. Real events, because AppKit
+    /// gives what a view leaves alone to the view below it.
+    @Test func aLockedPageSeesNoPartOfAClick() throws {
+        final class ListeningPage: NSView {
+            var heard: Set<NSEvent.EventType> = []
+            override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+            private func hear(_ event: NSEvent) { heard.insert(event.type) }
+            override func mouseDown(with event: NSEvent) { hear(event) }
+            override func mouseDragged(with event: NSEvent) { hear(event) }
+            override func mouseUp(with event: NSEvent) { hear(event) }
+            override func rightMouseDown(with event: NSEvent) { hear(event) }
+            override func rightMouseDragged(with event: NSEvent) { hear(event) }
+            override func rightMouseUp(with event: NSEvent) { hear(event) }
+            override func otherMouseDown(with event: NSEvent) { hear(event) }
+            override func otherMouseDragged(with event: NSEvent) { hear(event) }
+            override func otherMouseUp(with event: NSEvent) { hear(event) }
+        }
+        let click: [NSEvent.EventType] = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .rightMouseDragged, .rightMouseUp,
+                                          .otherMouseDown, .otherMouseDragged, .otherMouseUp]
+        let page = ListeningPage(frame: CGRect(x: 0, y: 0, width: 400, height: 300)), container = BrowserPageContainer(frame: page.frame)
+        let window = NSWindow(contentRect: page.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(container)
+        container.show(page)
+        // Events go only to a window that is in front; nobody sees this one.
+        window.alphaValue = 0
+        window.orderFront(nil)
+        defer { window.close() }
+        for isLocked in [true, false] {
+            container.isLocked = isLocked
+            for type in click {
+                window.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: CGPoint(x: 100, y: 100), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+            }
+            #expect(page.heard == (isLocked ? [] : Set(click)))
+        }
+    }
+
     // MARK: The window
 
     @Test func closingTheWindowEndsTheErrand() throws {
