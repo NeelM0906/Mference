@@ -283,12 +283,11 @@ extension ToolPresentation {
 
     /// Every argument of a call, one per line in key order and whole, so a
     /// question never hides a number, a nested value or the middle of a long
-    /// one. Nil when `summary` already says it all and is short enough that
-    /// no card cuts it.
+    /// one. Nil when `summary` already says it all.
     static func argumentDetails(_ arguments: ToolJSON, besides summary: String) -> String? {
         guard case .object(let object) = arguments, !object.isEmpty else { return nil }
         if object.count == 1, case .string(let value)? = object.values.first,
-           line(value, limit: nil) == summary, line(value) == summary { return nil }
+           line(value, limit: nil) == summary { return nil }
         return object.keys.sorted().map { key in
             let value = if case .string(let text)? = object[key] { text } else { (object[key] ?? .null).canonicalText }
             return "\(line(key, limit: nil)): \(line(value, limit: nil))"

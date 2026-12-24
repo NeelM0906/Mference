@@ -425,8 +425,9 @@ enum LiveChatMapping {
     static func card(_ request: ToolApprovalRequest, position: Int, total: Int) -> ApprovalCardRequest {
         let presentation = request.presentation
         // Titles and the line about the call may come from outside the app.
+        // The line stays whole: on some cards an argument is nowhere else.
         let title = ToolPresentation.line(presentation.title, limit: 80)
-        let summary = ToolPresentation.line(presentation.summary, limit: 600)
+        let summary = ToolPresentation.line(presentation.summary, limit: nil)
         // Edit and delete share the add tool's kind: the question follows
         // the tool, so a delete never asks "Add this event?".
         let (question, image): (String, String) = switch (presentation.kind, request.toolName) {

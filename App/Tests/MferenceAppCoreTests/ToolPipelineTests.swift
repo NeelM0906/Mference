@@ -728,18 +728,6 @@ final class EventLog: Sendable {
         #expect(shown.allSatisfy { $0.summary.count < 400 && $0.summary.contains(" characters left out … ") })
     }
 
-    /// A plugin that writes the line itself does not say how long it may be.
-    @Test func aLongAddressIsShownWhole() async throws {
-        let approver = ScriptedApprover([.decline, .decline])
-        let addresses = ["https://a.example/short", "https://a.example/" + String(repeating: "x", count: 1_000) + "/end"]
-        var plugin = Self.shop
-        for address in addresses {
-            plugin.shown = ToolPresentation(title: "Open a page", summary: address)
-            _ = await ToolPipeline(approvals: approver).run(toolCall("pay", ["url": address]), in: try answer([plugin]))
-        }
-        #expect(approver.asked.map(\.presentation.preview) == [nil, "url: \(addresses[1])"])
-    }
-
     @Test func narrowingWhileAQuestionWaitsRefusesTheApprovedCall() async throws {
         let ran = Mutex(0)
         var plugin = Self.calendar

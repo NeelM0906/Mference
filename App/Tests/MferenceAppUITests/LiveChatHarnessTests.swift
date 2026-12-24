@@ -296,6 +296,17 @@ import Testing
         #expect(long.allowTitle.count < 130)
     }
 
+    /// A reminder's title is on its card only in this line.
+    @Test func theLineAboutTheCallIsShownWhole() {
+        let title = "start " + String(repeating: "x", count: 1_000) + " to: Mom " + String(repeating: "x", count: 1_000) + " end"
+        let card = LiveChatMapping.card(ToolApprovalRequest(
+            conversation: UUID(), toolName: "add_reminder", pluginID: "calendar_changes", effect: .changes,
+            presentation: ToolPresentation(title: "Add a reminder", summary: title, kind: .reminder),
+            mayAllowForChat: true), position: 1, total: 1)
+        #expect(card.previewTitle == title)
+        #expect(card.previewDetail == nil)
+    }
+
     /// So do a connection's titles and the line about the call. A preview is
     /// the plugin's own and keeps its lines.
     @Test func theCardsOwnLinesStayOneLineEach() {

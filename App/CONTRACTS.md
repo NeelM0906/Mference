@@ -317,7 +317,8 @@ person needs to see. What comes from outside the app is one line each
 (`ToolPresentation.line`): argument names and values, a scope's name, the title
 and the line about the call. A line break shows as "⏎", characters nobody sees
 or that change the direction of text are dropped. Argument names and values are
-always whole. Only the title, the line about the call and a scope's name can be
+always whole there, and so is the line a plugin writes about the call. Only the
+title, a scope's name and the usual line, which repeats the arguments, can be
 cut: they keep their start and end around "… 1,234 characters left out …". A
 plugin's own preview, and the outgoing text when private text is in it, are
 shown as they are.
