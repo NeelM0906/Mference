@@ -10,20 +10,162 @@ import Testing
 /// says why in Settings › Models and offers Reinstall.
 @MainActor
 @Suite struct ModelsFirstRunUITests {
+    /// A notification stream that ends immediately must not leave Send disabled.
+    private struct QuietEngine: EngineServicing {
+        let available: Bool
+        var status: EngineServiceStatus { .empty }
+        func statusUpdates() -> AsyncStream<EngineServiceStatus> { AsyncStream { $0.finish() } }
+        func models() async -> [ModelOption] {
+            await Task.yield()
+            return [ModelOption(model: .gemma4_12b,
+                                availability: available ? .ready : .notInstalled(reason: "Incomplete installation"))]
+        }
+        func refreshCatalog() async {}
+        func load(_ model: AppModel) async throws { Issue.record("First run unexpectedly loaded a model") }
+        func unload() async throws {}
+        func cancelActiveGeneration() async {}
+        func shutdown() async {}
+        func generate(model: AppModel, turns: [ChatTurn], options: GenerationOptions) -> GenerationStream {
+            GenerationStream { channel in Task { channel.finish() } }
+        }
+    }
+
+    @Test(arguments: [UInt64(8), 16, 32])
+    func pickerWaitsForPhysicalEligibility(_ gib: UInt64) async throws {
+        let engine = AppServices.fakeEngine(physicalMemory: gib << 30)
+        let chat = ChatViewModel(service: engine,
+                                 store: ConversationStore(container: try AppModelContainer.inMemory()))
+        let seat = LiveChatHarness(chat: chat)
+        chat.start()
+        defer { chat.stopObserving() }
+        // Before yielding the main actor, every row is still a placeholder.
+        #expect(chat.isReadingFirstModelList)
+        #expect(seat.offeredModels == AppModel.engineModels)
+        for model in seat.offeredModels {
+            let fact = seat.fact(for: model)
+            #expect(!fact.opensLibrary && !fact.isPickable)
+        }
+        await waitUntil { !chat.isReadingFirstModelList }
+        for model in seat.offeredModels {
+            let floor: UInt64 = model == .swiftQwen4 ? 32 : 16
+            let fact = seat.fact(for: model)
+            #expect(fact.isPickable == (gib >= floor))
+            #expect(!fact.opensLibrary)
+        }
+        await engine.shutdown()
+    }
+
+    @Test(arguments: [true, false])
+    func aQuietEngineStillEndsTheFirstCatalogCheck(available: Bool) async throws {
+        let chat = ChatViewModel(service: QuietEngine(available: available),
+                                 store: ConversationStore(container: try AppModelContainer.inMemory()))
+        chat.start()
+        defer { chat.stopObserving() }
+        chat.draft = "Draft while checking"
+        #expect(chat.isReadingFirstModelList && !chat.canSend)
+        await waitUntil { !chat.isReadingFirstModelList }
+        #expect(chat.needsFirstModel == !available)
+        #expect(chat.canSend == available)
+        #expect(chat.draft == "Draft while checking")
+    }
+
+    @Test func criticalPressureDoesNotTriggerASecondInstall() async throws {
+        let issue = "Memory pressure while loading /Users/example/private"
+        let status = EngineServiceStatus(lastLoadFailure: issue, lastLoadFailureModel: .gemma4_12b)
+        let service = ScriptedEngineService(options: [ModelOption(model: .gemma4_12b, availability: .ready)],
+                                            status: status)
+        let settings = AppSettings(store: InMemorySettingsStore())
+        let library = ModelLibrary(engine: service, downloads: nil, settings: settings,
+                                   memoryFit: MemoryFit(physicalMemory: 16 << 30))
+        await library.refresh()
+        let model = LiveModelLibraryModel(library: library, settings: settings, downloads: nil)
+        let firstRun = OnboardingView(library: model, onFinish: {})
+        #expect(firstRun.status.retryID == AppModel.gemma4_12b.modelID)
+        #expect(firstRun.status.detail.contains("memory"))
+        #expect(!firstRun.status.detail.contains("/Users/"))
+        #expect(firstRun.status.readyID == nil)
+        #expect(service.requests.isEmpty)
+    }
+
+    @Test func firstChatShowsTheDownloadAndRecoveryOptions() async throws {
+        let progress = TransferProgress(completedBytes: 1, totalBytes: 4)
+        #expect(ChatGreetingView.setupText(for: .minicpm5_15b, state: .downloading(progress)).contains("25%"))
+        #expect(ChatGreetingView.setupText(for: .minicpm5_15b, state: .paused(progress)).contains("Resume"))
+        #expect(ChatGreetingView.setupText(for: .minicpm5_15b, state: .downloadFailed("Network")).contains("Retry"))
+        let complete = TransferProgress(completedBytes: 4, totalBytes: 4)
+        #expect(ChatGreetingView.setupText(for: .minicpm5_15b, state: .downloading(complete)).contains("Checking"))
+
+        let service = ScriptedEngineService(options: [
+            ModelOption(model: .gemma4_12b, availability: .notInstalled(reason: "Open “Install Mference”.")),
+            ModelOption(model: .apple, availability: .ready),
+        ])
+        let chat = ChatViewModel(service: service,
+                                 store: ConversationStore(container: try AppModelContainer.inMemory()))
+        chat.start()
+        defer { chat.stopObserving() }
+        #expect(chat.isReadingFirstModelList)
+        await waitUntil { chat.needsFirstModel }
+        #expect(!chat.isReadingFirstModelList)
+        let library = FixtureModelLibrary()
+        let missing = "Open “Install Mference”."
+        let gemma = ModelLibraryRow(model: .gemma4_12b, state: .notInstalled(reason: missing),
+                                     sizeBytes: 7_381_377_792, isDefault: true, fit: .fits,
+                                     availability: .notInstalled(reason: missing))
+        library.entries = [LiveModelLibraryModel.entry(gemma)]
+        library.defaultModelID = AppModel.gemma4_12b.modelID
+        chat.draft = "Help me plan my week"
+        let view = ChatView(model: chat).environment(ScreenModels(library: library))
+        try HarnessSnapshotTests.render(view, name: "first-chat-recovery",
+                                        size: CGSize(width: 760, height: 640))
+        #expect(!chat.canSend)
+        #expect(chat.model == .gemma4_12b)
+        #expect(ChatGreetingView.setupText(for: .gemma4_12b, state: .notInstalled).contains("Install Mference"))
+        #expect(library.downloads.isEmpty && service.requests.isEmpty)
+    }
+
+    @Test func offlineRecoveryDoesNotPromiseToKeepAnUnsentDraftAcrossQuit() {
+        let text = ChatGreetingView.setupText(for: .gemma4_12b, state: .notInstalled)
+        #expect(text.contains("installed model"))
+        #expect(text.contains("“Install Mference”"))
+        #expect(text.lowercased().contains("copy your draft before quitting"))
+        #expect(!text.contains("stay here"))
+    }
+
+    @Test func firstChatPreservesMemoryAndLocalRepairAdvice() {
+        let limited = ModelOption(model: .gemma4_12b,
+                                  availability: .notInstalled(reason: "Needs a Mac with 16 GB of memory or more."),
+                                  isMemoryLimited: true)
+        let text = ChatGreetingView.setupText(for: .gemma4_12b, state: .notInstalled, option: limited)
+        #expect(text.contains("16 GB"))
+        #expect(!text.contains("Install Mference"))
+        #expect(!text.contains("ownload"))
+        let bad = ModelOption(model: .gemma4_12b,
+                              availability: .notInstalled(reason: UnusableInstall.prefix + "/Users/example/file"))
+        let recovery = ChatGreetingView.setupText(for: .gemma4_12b, state: .notInstalled, option: bad)
+        #expect(recovery.contains("Models"))
+        #expect(!recovery.contains("/Users/"))
+        let interrupted = TransferProgress(completedBytes: 1, totalBytes: 4)
+        for state in [ModelEntryState.downloadFailed("/Users/example/file"), .paused(interrupted)] {
+            let message = ChatGreetingView.setupText(for: .gemma4_12b, state: state)
+            #expect(message.contains("Install Mference"))
+            #expect(!message.contains("ownload") && !message.contains("/Users/"))
+        }
+    }
+
     @Test func pickerRowsCarryTheSize() {
-        #expect(ModelRow.detailLine(.quick, sizeBytes: 0) == AppModel.quick.detail)
-        let line = ModelRow.detailLine(.qwen4, sizeBytes: 15_000_000_000)
-        #expect(line.hasPrefix(AppModel.qwen4.detail + " · "))
+        #expect(ModelRow.detailLine(.gemma4_12b, sizeBytes: 0) == AppModel.gemma4_12b.detail)
+        let line = ModelRow.detailLine(.swiftQwen4, sizeBytes: 15_000_000_000)
+        #expect(line.hasPrefix(AppModel.swiftQwen4.detail + " · "))
         #expect(line.contains("GB"))
         #expect(ModelPicker.footnote.contains("picked last"))
     }
 
     @Test func theLoadCardNamesTheModelAndSize() {
-        let load = ModelLoadProgress(model: .qwen4, sizeBytes: 15_000_000_000, startedAt: .now, expectedSeconds: 45, isMeasured: true)
+        let load = ModelLoadProgress(model: .swiftQwen4, sizeBytes: 15_000_000_000, startedAt: .now, expectedSeconds: 45, isMeasured: true)
         let title = ModelLoadCard.title(load)
-        #expect(title.hasPrefix("Loading Qwen 4 · "))
-        let unsized = ModelLoadProgress(model: .bonsai27b, sizeBytes: 0, startedAt: .now, expectedSeconds: 40, isMeasured: true)
-        #expect(ModelLoadCard.title(unsized) == "Loading \(AppModel.bonsai27b.shortName)")
+        #expect(title.hasPrefix("Loading Swift-Qwen4 35B · "))
+        let unsized = ModelLoadProgress(model: .gemma4_12b, sizeBytes: 0, startedAt: .now, expectedSeconds: 40, isMeasured: true)
+        #expect(ModelLoadCard.title(unsized) == "Loading \(AppModel.gemma4_12b.shortName)")
         #expect(ModelLoadCard.detail(waiting: true).contains("sends as soon as it is ready"))
         #expect(ModelLoadCard.detail(waiting: false).contains("You can write now"))
     }
@@ -58,7 +200,7 @@ import Testing
 
     @Test(arguments: [ColorScheme.light, .dark])
     func theLoadCardRenders(colorScheme: ColorScheme) throws {
-        let load = ModelLoadProgress(model: .qwen4, sizeBytes: 15_000_000_000, startedAt: .now, expectedSeconds: 45, isMeasured: true)
+        let load = ModelLoadProgress(model: .swiftQwen4, sizeBytes: 15_000_000_000, startedAt: .now, expectedSeconds: 45, isMeasured: true)
         let chat = ChatViewModel(service: ScriptedEngineService(),
                                  store: ConversationStore(container: try AppModelContainer.inMemory()))
         try Snapshot.render(ModelLoadCard(model: chat, load: load).padding(MFSpacing.l),
@@ -73,10 +215,8 @@ import Testing
         #expect(subtitle.contains("mail drafts") && subtitle.contains("picked last"))
     }
 
-    /// Review R4-2: after "Use Quick instead" the card stays while Quick
-    /// waits behind the load, and says so.
-    @Test func theCardSaysQuickIsWaitingBehindTheLoad() {
-        #expect(ModelLoadCard.detail(waiting: true, behind: .quick).contains("\(AppModel.quick.shortName) answers once this load ends"))
+    @Test func theCardSaysGemmaIsWaitingBehindTheLoad() {
+        #expect(ModelLoadCard.detail(waiting: true, behind: .gemma4_12b).contains("\(AppModel.gemma4_12b.shortName) answers once this load ends"))
         #expect(ModelLoadCard.detail(waiting: true, behind: nil).contains("Your message sends"))
     }
 
@@ -96,13 +236,13 @@ import Testing
     }
 
     @Test func anUnusableInstallThatCannotBeReinstalledHereOnlyExplains() {
-        let reason = UnusableInstall.prefix + "the install at ~/llm-models/maple.gturbo is incomplete or from an older version. Remove that folder to install it again."
-        let row = ModelLibraryRow(model: .maple, state: .notInstalled(reason: reason), sizeBytes: 0, isDefault: false,
+        let reason = UnusableInstall.prefix + "Gemma could not be verified. Open “Install Mference”."
+        let row = ModelLibraryRow(model: .gemma4_12b, state: .notInstalled(reason: reason), sizeBytes: 0, isDefault: false,
                                   fit: .fits, availability: .notInstalled(reason: reason))
         let entry = LiveModelLibraryModel.entry(row)
         #expect(entry.unusableReason == reason)
         #expect(!entry.offersReinstall)
-        let plain = ModelLibraryRow(model: .maple, state: .notInstalled(reason: "Not installed."), sizeBytes: 0,
+        let plain = ModelLibraryRow(model: .gemma4_12b, state: .notInstalled(reason: "Not installed."), sizeBytes: 0,
                                     isDefault: false, fit: .fits, availability: .notInstalled(reason: "Not installed."))
         #expect(LiveModelLibraryModel.entry(plain).unusableReason == nil)
     }

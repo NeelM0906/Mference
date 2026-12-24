@@ -4,90 +4,100 @@ import MferenceEngine
 import Testing
 
 @Suite struct ModelsPickerTests {
-    @Test @MainActor func rowsAreGroupedAndShowInstallState() async {
-        let engine = AppServices.fakeEngine(installed: [.quick, .maple])
+    @Test @MainActor func staleInjectedRowsCannotBeWarmed() async {
+        let engine = ScriptedEngineService(options: [
+            ModelOption(model: .quick, availability: .ready),
+            ModelOption(model: .gemma4_12b, availability: .ready)
+        ])
         let picker = ModelPickerModel(engine: engine, selected: .quick, physicalMemory: 32 << 30)
         await picker.refresh()
-        #expect(picker.recommended.map(\.model) == [.quick, .deep])
-        #expect(picker.alsoOnThisMac.map(\.model) == [.bonsai27b, .inkling2Mini, .qwen4, .minicpm5_15b,
-                                                       .minicpm5, .minicpm5_1b, .maple])
-        #expect(picker.row(for: .bonsai27b)?.statusText == "Not installed")
+        #expect(picker.selected == .gemma4_12b)
+        #expect(picker.row(for: .quick) == nil)
+        #expect(!picker.select(.quick))
+    }
+
+    @Test @MainActor func rowsAreGroupedAndShowInstallState() async {
+        let engine = AppServices.fakeEngine(installed: [.gemma4_12b])
+        let picker = ModelPickerModel(engine: engine, selected: .gemma4_12b, physicalMemory: 32 << 30)
+        await picker.refresh()
+        #expect(picker.recommended.map(\.model) == [.gemma4_12b])
+        #expect(picker.alsoOnThisMac.map(\.model) == [.minicpm5_15b, .swiftQwen4])
+        #expect(picker.row(for: .quick) == nil)
         #expect(picker.row(for: .minicpm5_15b)?.statusText == "Not installed")
-        #expect(picker.row(for: .quick)?.statusText == "Ready")
-        #expect(picker.row(for: .quick)?.isSelected == true)
-        #expect(picker.row(for: .deep)?.statusText == "Not installed")
-        #expect(picker.row(for: .deep)?.isSelectable == false)
-        #expect(ModelPickerModel.autoDetail.hasPrefix("Coming later"))
+        #expect(picker.row(for: .gemma4_12b)?.statusText == "Ready")
+        #expect(picker.row(for: .gemma4_12b)?.isSelected == true)
+        #expect(picker.row(for: .swiftQwen4)?.statusText == "Not installed")
+        #expect(picker.row(for: .swiftQwen4)?.isSelectable == false)
     }
 
     @Test @MainActor func pickingWarmsTheModelAndRowsFollowTheEngine() async throws {
         let started = FakeEngineLatch()
         let gate = FakeEngineLatch()
-        let engine = AppServices.fakeEngine(scripts: [AppModel.deep.modelID: FakeEngineScript(loadStarted: started,
+        let engine = AppServices.fakeEngine(scripts: [AppModel.swiftQwen4.modelID: FakeEngineScript(loadStarted: started,
                                                                                                loadGate: gate)])
-        let picker = ModelPickerModel(engine: engine, selected: .quick, physicalMemory: 32 << 30)
+        let picker = ModelPickerModel(engine: engine, selected: .gemma4_12b, physicalMemory: 32 << 30)
         await picker.refresh()
         let follow = Task { await picker.run() }
         defer { follow.cancel() }
-        #expect(picker.select(.deep))
+        #expect(picker.select(.swiftQwen4))
         try await started.wait()
-        await waitUntil { picker.row(for: .deep)?.state == .loading }
+        await waitUntil { picker.row(for: .swiftQwen4)?.state == .loading }
         #expect(picker.isSelectedModelLoading)
         gate.open()
-        await waitUntil { picker.row(for: .deep)?.state == .loaded }
-        #expect(picker.row(for: .deep)?.isSelected == true)
-        #expect(picker.row(for: .quick)?.isSelected == false)
+        await waitUntil { picker.row(for: .swiftQwen4)?.state == .loaded }
+        #expect(picker.row(for: .swiftQwen4)?.isSelected == true)
+        #expect(picker.row(for: .gemma4_12b)?.isSelected == false)
         #expect(picker.isSelectedModelLoading == false)
     }
 
     @Test @MainActor func notInstalledCannotBePicked() async {
-        let picker = ModelPickerModel(engine: AppServices.fakeEngine(installed: [.quick]), selected: .quick)
+        let picker = ModelPickerModel(engine: AppServices.fakeEngine(installed: [.gemma4_12b]), selected: .gemma4_12b, physicalMemory: 32 << 30)
         await picker.refresh()
-        #expect(picker.select(.deep) == false)
-        #expect(picker.selected == .quick)
+        #expect(picker.select(.swiftQwen4) == false)
+        #expect(picker.selected == .gemma4_12b)
     }
 
     @Test @MainActor func nothingIsPickedBeforeTheRowsAreKnown() {
-        let picker = ModelPickerModel(engine: AppServices.fakeEngine(), selected: .quick)
-        #expect(picker.select(.maple) == false)
-        #expect(picker.selected == .quick)
+        let picker = ModelPickerModel(engine: AppServices.fakeEngine(), selected: .gemma4_12b, physicalMemory: 32 << 30)
+        #expect(picker.select(.swiftQwen4) == false)
+        #expect(picker.selected == .gemma4_12b)
     }
 
     @Test @MainActor func supersededPicksAreNotLoaded() async throws {
         let started = FakeEngineLatch()
         let gate = FakeEngineLatch()
         let journal = FakeEngineJournal()
-        let engine = AppServices.fakeEngine(scripts: [AppModel.minicpm5_1b.modelID: FakeEngineScript(loadStarted: started,
+        let engine = AppServices.fakeEngine(scripts: [AppModel.minicpm5_15b.modelID: FakeEngineScript(loadStarted: started,
                                                                                                      loadGate: gate)],
                                             journal: journal)
-        let picker = ModelPickerModel(engine: engine, selected: .quick)
+        let picker = ModelPickerModel(engine: engine, selected: .gemma4_12b, physicalMemory: 32 << 30)
         await picker.refresh()
-        picker.select(.minicpm5_1b)
+        picker.select(.minicpm5_15b)
         try await started.wait()
-        // Two more picks while MiniCPM5 1B loads; only the last one matters.
-        picker.select(.maple)
-        picker.select(.minicpm5)
+        // Two picks while MiniCPM5 loads. Only the last one matters.
+        picker.select(.swiftQwen4)
+        picker.select(.gemma4_12b)
         gate.open()
-        await waitUntil { engine.status.residentModel == .minicpm5 }
-        #expect(!journal.entries.contains(.loadStarted(AppModel.maple.modelID)))
+        await waitUntil { engine.status.residentModel == .gemma4_12b }
+        #expect(!journal.entries.contains(.loadStarted(AppModel.swiftQwen4.modelID)))
         #expect(journal.maxLiveModels == 1)
     }
 
-    @Test @MainActor func deepNeedsMoreThanSixteenGigabytes() async {
+    @Test @MainActor func swiftNeedsThirtyTwoGigabytes() async {
         let engine = AppServices.fakeEngine()
-        let picker = ModelPickerModel(engine: engine, selected: .quick, physicalMemory: 16 << 30)
+        let picker = ModelPickerModel(engine: engine, selected: .gemma4_12b, physicalMemory: 16 << 30)
         await picker.refresh()
-        #expect(picker.row(for: .deep)?.statusText == "Needs more than 16 GB")
-        #expect(picker.select(.deep) == false)
-        #expect(picker.row(for: .quick)?.isSelectable == true)
+        #expect(picker.row(for: .swiftQwen4)?.statusText == "Needs 32 GB or more")
+        #expect(picker.select(.swiftQwen4) == false)
+        #expect(picker.row(for: .gemma4_12b)?.isSelectable == true)
     }
 
     @Test @MainActor func failedWarmUpShowsTheMessage() async {
         struct Boom: Error, CustomStringConvertible { var description: String { "no memory" } }
-        let engine = AppServices.fakeEngine(scripts: [AppModel.maple.modelID: FakeEngineScript(loadError: Boom())])
-        let picker = ModelPickerModel(engine: engine, selected: .quick)
+        let engine = AppServices.fakeEngine(scripts: [AppModel.swiftQwen4.modelID: FakeEngineScript(loadError: Boom())])
+        let picker = ModelPickerModel(engine: engine, selected: .gemma4_12b, physicalMemory: 32 << 30)
         await picker.refresh()
-        picker.select(.maple)
+        picker.select(.swiftQwen4)
         await waitUntil { picker.loadError != nil }
         #expect(picker.loadError == EngineServiceError.loadFailed("no memory").userMessage)
     }

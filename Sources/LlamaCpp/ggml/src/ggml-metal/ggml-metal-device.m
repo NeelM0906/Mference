@@ -519,13 +519,31 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
         NSURL * libURL = [NSURL fileURLWithPath:path_lib];
         GGML_LOG_INFO("%s: loading '%s'\n", __func__, [path_lib UTF8String]);
 
-        res->objs[0]        = [device newLibraryWithURL:libURL error:&error];
-        res->single_library = true;
+        res->objs[0] = [device newLibraryWithURL:libURL error:&error];
         if (!res->objs[0]) {
-            GGML_LOG_ERROR("%s: error: %s\n", __func__, [[error description] UTF8String]);
-            ggml_metal_library_free(res);
-            return NULL;
+            GGML_LOG_WARN("%s: could not load default.metallib, loading kernel sources (%s)\n", __func__,
+                          error ? [[error description] UTF8String] : "unknown error");
+        } else if (![[res->objs[0] functionNames] containsObject:@"kernel_moe_reduce_f32_ordered"] ||
+                   ![[res->objs[0] functionNames] containsObject:@"kernel_swift_gdn_prepare"] ||
+                   ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_short_8_q4_K"] ||
+                   ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_short_8_q6_K"] ||
+                   ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mv_id_iq2_s_f32_swift"] ||
+                   ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_id_iq2_s_swift_up_k64_paired"]) {
+            // The earlier K64 experiment used twice as many x groups and
+            // cannot supply both 32-column slabs to this host.
+            // An older library can load yet give the wrong F32 reduction
+            // order for 16 routes. Its packed MM also expects four SIMD
+            // groups. Rebuild all pipelines from the bundled sources.
+            GGML_LOG_WARN("%s: incompatible default.metallib, loading kernel sources\n", __func__);
+            [res->objs[0] release];
+            res->objs[0] = nil;
         }
+    } else {
+        GGML_LOG_INFO("%s: default.metallib not found, loading kernel sources\n", __func__);
+    }
+
+    if (res->objs[0]) {
+        res->single_library = true;
 
         // the tensor API kernels are built into a separate metallib
         if (ggml_metal_device_get_props(dev)->has_tensor) {
@@ -555,9 +573,7 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
         return res;
     }
 
-    // no pre-compiled metallib: fall back to compiling each kernel source separately
-    GGML_LOG_INFO("%s: default.metallib not found, loading kernel sources\n", __func__);
-
+    // No usable combined library. Keep the per-kind lookup used with source builds.
     NSString * path_resource = [[NSProcessInfo processInfo].environment objectForKey:@"GGML_METAL_PATH_RESOURCES"];
     if (path_resource) {
         GGML_LOG_INFO("%s: GGML_METAL_PATH_RESOURCES = %s\n", __func__, [path_resource UTF8String]);

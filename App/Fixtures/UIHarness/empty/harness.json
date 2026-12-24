@@ -1,10 +1,6 @@
 {
-  "models": [
-    {
-      "model": "quick"
-    }
-  ],
-  "defaultModel": "quick",
+  "models": [],
+  "defaultModel": "gemma4_12b",
   "calendar": "empty",
   "mail": "empty",
   "firstRunDone": true,

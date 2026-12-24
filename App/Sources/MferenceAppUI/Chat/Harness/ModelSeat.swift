@@ -35,7 +35,7 @@ enum HarnessMetrics {
     static let disabledOpacity: Double = 0.5
 }
 
-/// The model seat's trigger: "Qwen 4 Thinking ⌄" (board 2).
+/// The model trigger shows the active model and optional thinking level.
 struct ModelSeatButton: View {
     let model: any ModelSeatModel
     let isOpen: Bool
@@ -310,12 +310,12 @@ struct ModelSeatMenu: View {
             .background(isHighlighted(index) || isCurrent ? MFColor.fill : .clear,
                         in: RoundedRectangle(cornerRadius: MFRadius.m))
             .contentShape(RoundedRectangle(cornerRadius: MFRadius.m))
-            .opacity(fact.isPickable || fact == .download ? 1 : HarnessMetrics.disabledOpacity)
+            .opacity(fact.isPickable || fact.opensLibrary ? 1 : HarnessMetrics.disabledOpacity)
         }
         .buttonStyle(.plain)
-        .disabled(!fact.isPickable && fact != .download)
+        .disabled(!fact.isPickable && !fact.opensLibrary)
         .onHover { if $0 { navigation.highlight = index } }
-        .help(fact == .download ? "Opens the model library to download \(item.name)" : item.summary)
+        .help(fact.opensLibrary ? "Open Models to manage \(item.name)" : item.summary)
         .accessibilityLabel("\(item.shortName)\(item.isPreview ? ", preview" : "")")
         .accessibilityValue(fact.title)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
@@ -324,7 +324,7 @@ struct ModelSeatMenu: View {
     static func factColor(_ fact: ModelSeatFact) -> Color {
         switch fact {
         case .loaded: MFColor.success
-        case .download: MFColor.accent
+        case .download, .manage: MFColor.accent
         case .unavailable: MFColor.danger
         case .onThisMac, .loading, .unloading: MFColor.tertiary
         }
@@ -445,7 +445,7 @@ struct ModelSeatMenu: View {
 
     private func pick(_ item: AppModel) {
         let fact = model.fact(for: item)
-        if fact == .download {
+        if fact.opensLibrary {
             onClose()
             onManageModels()
             return

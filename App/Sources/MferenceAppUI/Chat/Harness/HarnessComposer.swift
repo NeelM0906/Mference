@@ -286,9 +286,9 @@ struct HarnessComposer: View {
             } label: {
                 Image(systemName: "arrow.up")
                     .font(MFFont.bodyEmphasis)
-                    .foregroundStyle(MFColor.onInk)
+                    .foregroundStyle(canSend ? MFColor.onInk : MFColor.ink)
                     .frame(width: ChatMetrics.sendSize, height: ChatMetrics.sendSize)
-                    .background(MFColor.accentStrong.opacity(canSend ? 1 : 0.35), in: Circle())
+                    .background(canSend ? MFColor.accentStrong : MFColor.hairlineStrong, in: Circle())
             }
             .buttonStyle(.plain)
             .disabled(!canSend)

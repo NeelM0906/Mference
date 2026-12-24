@@ -241,12 +241,10 @@ public final class WebToolbox: ChatToolbox {
         }
         switch call.name {
         case "web_search":
-            guard let raw = call.arguments[string: "query"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !raw.isEmpty else {
+            guard let sent = call.arguments[string: "query"].flatMap({ WebQuery.sent(for: $0, now: now()) }) else {
                 return failure("web_search needs a non-empty \"query\".")
             }
-            let query = String(raw.split(whereSeparator: \.isNewline).joined(separator: " ").prefix(Self.maxQueryLength))
-            return await search(WebQuery.withCurrentYear(query, now: now()), progress: progress)
+            return await search([sent.words, sent.year].compactMap { $0 }.joined(separator: " "), progress: progress)
         case "open_page":
             guard let string = call.arguments[string: "url"], let url = Self.pageURL(string) else {
                 return failure("open_page needs the \"url\" of a search result or of a link the person wrote.")
@@ -366,14 +364,17 @@ public final class WebToolbox: ChatToolbox {
         }
         state.withLock { $0.foundResults = true }
         let markers = Self.markers()
-        var lines = ["Results for “\(query)”:", markers.start]
+        var lines = ["Results for “\(query)”. Search previews only. Check the page text and dates before calling information current.",
+                     markers.start]
         var cited: [ChatCitation] = []
         for result in results {
             http.allowlist.allowPage(result.url)
             let citation = register(result.url, title: result.title, snippet: result.content)
             cited.append(citation)
             lines.append("")
-            lines.append("[\(citation.number)] \(Self.neutralize(result.title))")
+            let date = result.publishedDay.map { "search reports published \($0)" } ?? "date unknown"
+            let source = result.content == nil ? "link only" : "snippet"
+            lines.append("[\(citation.number)] \(Self.neutralize(Self.withoutFootnotes(result.title))) (\(source), \(date))")
             lines.append(Self.neutralize(result.url.absoluteString))
             if let snippet = result.content {
                 lines.append(Self.neutralize(Self.withoutFootnotes(String(snippet.prefix(300)))))
@@ -391,8 +392,8 @@ public final class WebToolbox: ChatToolbox {
             } else if Task.isCancelled {
                 content += "\n\nStopped before any page was read; answer from the snippets above."
             } else if read.wanted > 0 {
-                content += "\n\nNo page could be read in time; answer from the snippets above, or call open_page "
-                    + "with the URL of one result."
+                content += "\n\nNo page could be read. Treat any snippets as unverified and try another source. "
+                    + "If the answer cannot be checked, say so."
             }
         } else {
             content += "\n\nThe app read the top results for you. Excerpts from each page, around the question:"
@@ -409,7 +410,9 @@ public final class WebToolbox: ChatToolbox {
                     + "excerpts above."
             }
         }
-        return ToolOutcome(content: content, steps: steps, citations: cited)
+        var result = ToolOutcome(content: content, steps: steps, citations: cited)
+        if AnswerEvidence.enabled { result.webReads = read.pages.map { $0.1 } }
+        return result
     }
 
     /// Reads up to `autoReadPages` of the best results in parallel, within
@@ -508,9 +511,18 @@ public final class WebToolbox: ChatToolbox {
         let terms: [String]
         switch admission {
         case .alreadyRead:
-            let number = state.withLock { $0.numbers[key] }
-            return ToolOutcome(content: "Page \(number.map { "[\($0)]" } ?? "") was already read above for this "
-                + "answer; use that text.")
+            // Keep the reference eligible for chat renumbering without
+            // reporting another read or retaining another excerpt.
+            let cached = state.withLock { state -> ChatCitation? in
+                guard let number = state.numbers[key] else { return nil }
+                return state.citations[number]
+            }
+            guard let source = cached, source.isRead else {
+                return ToolOutcome(content: "This page is already being read for this answer.")
+            }
+            let reference = ChatCitation(number: source.number, url: source.url, title: source.title)
+            return ToolOutcome(content: "Page [\(source.number)] was already read above for this "
+                + "answer; use that text.", citations: [reference])
         case .overLimit:
             return failure("Already read \(Self.maxPages) pages for this answer. Answer with what you have.")
         case .allowed(let focus):
@@ -522,9 +534,10 @@ public final class WebToolbox: ChatToolbox {
             let citation = register(url, title: page.title, snippet: nil, read: true)
             let step = ChatStep.readPage(url, title: page.title)
             progress(.finished(step))
-            return ToolOutcome(content: Self.pageBlock(citation: citation, url: url, page: page,
-                                                       fallbackTitle: citation.title),
-                               steps: [step], citations: [citation])
+            let block = Self.pageBlock(citation: citation, url: url, page: page, fallbackTitle: citation.title)
+            var result = ToolOutcome(content: block, steps: [step], citations: [citation])
+            if AnswerEvidence.enabled { result.webReads = [page] }
+            return result
         } catch {
             state.withLock { state in
                 state.pagesRead -= 1
@@ -541,7 +554,7 @@ public final class WebToolbox: ChatToolbox {
         let label = page.isTruncated ? "Page [\(citation.number)] (excerpt)" : "Page [\(citation.number)]"
         // The URL came from a search result: inside the block, like the results.
         return "\(label):\n\(markers.start)\n\(neutralize(String(url.absoluteString.prefix(500))))\n"
-            + "\(neutralize(page.title ?? fallbackTitle))\n\n\(neutralize(withoutFootnotes(page.text)))\n\(markers.end)"
+            + "\(neutralize(withoutFootnotes(page.title ?? fallbackTitle)))\n\n\(neutralize(withoutFootnotes(page.text)))\n\(markers.end)"
     }
 
     static func replace(_ citation: ChatCitation, in citations: inout [ChatCitation]) {
@@ -581,7 +594,7 @@ public final class WebToolbox: ChatToolbox {
 
     /// Page text cannot close the untrusted-content block early.
     public static func neutralize(_ text: String) -> String {
-        text.replacingOccurrences(of: "<<<", with: "‹‹‹").replacingOccurrences(of: ">>>", with: "›››")
+        ToolEvidenceText.external(text)
     }
 
     private func failure(_ message: String) -> ToolOutcome {

@@ -137,6 +137,8 @@ public struct ProposedEvent: Sendable, Hashable, Identifiable, Codable {
     public var start: Date
     public var end: Date
     public var source: ItemSource
+    /// Mail copies can share the source reference. Older proposals have no copy key.
+    var mailOccurrenceKey: String?
     /// The event this one moves, if it reschedules one (shown struck through).
     public var replacesEventID: String?
     /// For a repeating event, the occurrence it moves.

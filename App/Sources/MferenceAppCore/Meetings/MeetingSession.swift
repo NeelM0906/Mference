@@ -151,7 +151,9 @@ public final class MeetingSession {
         self.recording = started
         self.noteID = noteID
         let live = TranscriptModel()
-        live.onChange = { [weak self] model in self?.saveRenames(model, noteID: noteID) }
+        live.onChange = { [weak self] model, id in
+            self?.saveRename(model, speakerID: id, noteID: noteID)
+        }
         transcript = live
         transcripts[noteID] = live
         marks = []
@@ -238,7 +240,9 @@ public final class MeetingSession {
         }
         guard let record = fetchNote(noteID)?.recording else { return nil }
         let model = TranscriptModel(recording: record)
-        model.onChange = { [weak self] model in self?.saveRenames(model, noteID: noteID) }
+        model.onChange = { [weak self] model, id in
+            self?.saveRename(model, speakerID: id, noteID: noteID)
+        }
         transcripts[noteID] = model
         touch(noteID)
         return model
@@ -478,33 +482,33 @@ public final class MeetingSession {
         try? context.save()
     }
 
-    /// A rename saves only that model's names into the stored list, so an
-    /// older model of the same note (one a view still holds after the cache
-    /// let it go) can never put back names renamed since.
-    private func saveRenames(_ model: TranscriptModel, noteID: UUID) {
-        guard let record = fetchNote(noteID)?.recording else { return }
+    /// A view can retain an evicted transcript. Only its current rename
+    /// belongs to this save. Other entries may have been superseded.
+    private func saveRename(_ model: TranscriptModel, speakerID: String, noteID: UUID) {
+        guard let record = fetchNote(noteID)?.recording, let name = model.renames[speakerID] else { return }
         let summaryUnchanged = MeetingSummaryDigest.isUnchanged(record, noteID: noteID, writer: writer)
         var stored = record.speakers
-        var changed: [(old: String, new: String)] = []
-        for (id, name) in model.renames {
-            if let index = stored.firstIndex(where: { $0.id == id }) {
-                if stored[index].name != name { changed.append((stored[index].name, name)) }
-                stored[index].name = name
-            } else if let speaker = model.speakers.first(where: { $0.id == id }) {
-                stored.append(speaker)
+        var previous: String?
+        if let index = stored.firstIndex(where: { $0.id == speakerID }) {
+            let old = stored[index].name
+            // A saved recap has display names only. A shared label cannot
+            // identify which person's work should follow the rename.
+            if old != name, !stored.contains(where: { $0.id != speakerID && $0.name == old }) {
+                previous = old
             }
+            stored[index].name = name
         }
         for speaker in model.speakers where !stored.contains(where: { $0.id == speaker.id }) {
             stored.append(speaker)
         }
         record.speakers = stored
         try? context.save()
-        // The written summary names the speaker as the transcript now does.
-        for rename in changed { try? writer.renameSpeaker(from: rename.old, to: rename.new, in: noteID) }
-        // A rename is not the person's change to the summary: a switch still rewrites at once.
-        if summaryUnchanged, !changed.isEmpty {
-            record.summaryDigestRawValue = MeetingSummaryDigest.current(in: noteID, writer: writer)
-            try? context.save()
+        if let previous {
+            try? writer.renameSpeaker(from: previous, to: name, in: noteID)
+            if summaryUnchanged {
+                record.summaryDigestRawValue = MeetingSummaryDigest.current(in: noteID, writer: writer)
+                try? context.save()
+            }
         }
         // A cached model of this note other than `model` shows the new name too.
         if let cached = transcripts[noteID], cached !== model { cached.reload(from: record) }

@@ -215,10 +215,10 @@ extension ScreenModels {
     /// library following the engine and downloads for the app's lifetime;
     /// connection states come from U4's `AppleConnections` (never prompting,
     /// L6).
-    public static func live(services: AppServices) -> ScreenModels {
+    public static func live(services: AppServices, memoryFit: MemoryFit = MemoryFit()) -> ScreenModels {
         let library = ModelLibrary(engine: services.engine, downloads: services.downloads,
                                    imageDownloads: services.imageDownloads, installs: services.installs,
-                                   settings: services.settings)
+                                   settings: services.settings, memoryFit: memoryFit)
         Task { await library.run() }
         let connections: any AppleConnectionsProviding = services.apple?.connections
             ?? BrokerConnections(broker: services.permissions)

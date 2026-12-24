@@ -1,22 +1,21 @@
 import Foundation
 
-// The small text jobs of decision L12 (titles, short summaries, mail sorting,
-// scan field filling) run on a text model behind this protocol: Apple's
-// on-device model first, Quick through `EngineServicing` when Apple
-// Intelligence is off. Tests use `ScriptedAssistantTextModel`.
-
 /// Which model did a job, for the small label under its result.
 public enum AssistantModelKind: String, Sendable, Hashable, Codable {
     /// Apple's on-device model (FoundationModels).
     case appleOnDevice
     /// Quick 4B through the in-process engine.
     case quick
+    case gemma4_12b, minicpm5_15b, swiftQwen4
 
     /// The label shown with the result ("Apple on-device", "Quick 4B").
     public var label: String {
         switch self {
         case .appleOnDevice: "Apple on-device"
         case .quick: AppModel.quick.shortName
+        case .gemma4_12b: AppModel.gemma4_12b.shortName
+        case .minicpm5_15b: AppModel.minicpm5_15b.shortName
+        case .swiftQwen4: AppModel.swiftQwen4.shortName
         }
     }
 }

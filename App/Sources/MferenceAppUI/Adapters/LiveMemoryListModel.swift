@@ -33,36 +33,32 @@ public final class LiveMemoryListModel: MemoryListModel {
     }
 
     public func update(_ id: UUID, text: String) {
-        perform {
-            guard let item = try item(id) else { return }
-            try store.edit(item, text: text)
-        }
+        perform { try store.edit(item(id), text: text) }
     }
 
     public func setEnabled(_ id: UUID, _ enabled: Bool) {
-        perform {
-            guard let item = try item(id) else { return }
-            try store.setEnabled(item, enabled)
-        }
+        perform { try store.setEnabled(item(id), enabled) }
     }
 
     public func delete(_ id: UUID) {
-        perform {
-            guard let item = try item(id) else { return }
-            try store.delete(item)
-        }
+        perform { try store.delete(item(id)) }
     }
 
     // MARK: Helpers
 
-    private func item(_ id: UUID) throws -> MemoryItem? {
-        try store.items().first { $0.id == id }
+    private func item(_ id: UUID) throws -> MemoryItem {
+        guard let item = try store.items().first(where: { $0.id == id }) else {
+            throw MemoryStore.EditError.unavailable
+        }
+        return item
     }
 
     private func perform(_ change: () throws -> Void) {
         do {
             try change()
             lastError = nil
+        } catch let error as MemoryStore.EditError {
+            lastError = error.localizedDescription
         } catch {
             lastError = "Memory could not be saved: \(error.localizedDescription)"
         }
@@ -72,9 +68,10 @@ public final class LiveMemoryListModel: MemoryListModel {
     func reload() {
         do {
             memories = try store.items().map {
-                MemoryEntry(id: $0.id, text: $0.text, source: MemoryStore.whereLearned($0), isEnabled: $0.isEnabled)
+                MemoryEntry(id: $0.id, text: $0.text, source: MemoryStore.provenance($0), isEnabled: $0.isEnabled)
             }
         } catch {
+            memories = []
             lastError = "Memory could not be read: \(error.localizedDescription)"
         }
     }

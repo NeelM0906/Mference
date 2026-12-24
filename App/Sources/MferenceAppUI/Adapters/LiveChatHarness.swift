@@ -20,10 +20,11 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
 
     public var currentModel: AppModel { chat.model }
 
-    public var offeredModels: [AppModel] { chat.modelOptions.map(\.model) }
+    public var offeredModels: [AppModel] { chat.modelOptions.map(\.model).filter(\.isCurrent) }
 
     public func fact(for model: AppModel) -> ModelSeatFact {
-        LiveChatMapping.fact(chat.option(for: model))
+        if chat.isReadingFirstModelList { return .unavailable("Checking models…") }
+        return LiveChatMapping.fact(chat.option(for: model), for: model)
     }
 
     /// On / Off for models with a thinking switch; none for the rest (D5).
@@ -32,7 +33,7 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
     public var thinking: ThinkingLevel { LiveChatMapping.thinking(chat.thinking, model: chat.model) }
 
     public func selectModel(_ model: AppModel) {
-        guard model != chat.model else { return }
+        guard model.isCurrent, model != chat.model, fact(for: model).isPickable else { return }
         chat.selectModel(model)
     }
 
@@ -110,20 +111,30 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
     /// answer runs, attachments included.
     @discardableResult
     public func enqueue(_ text: String) -> Bool {
-        guard chat.canQueue else { return false }
-        let before = chat.queuedMessages.count
+        guard chat.canQueue, let owner = chat.selectedID else { return false }
+        // Sending can park another chat's rows and restore this chat's queue.
+        // The count can stay the same even when a new message was appended.
+        let previous = chat.queuedMessages.last?.id
         chat.send()
-        return chat.queuedMessages.count > before
+        guard chat.queueConversationID == owner, let last = chat.queuedMessages.last else { return false }
+        return last.id != previous
+    }
+
+    // A row action can arrive after selection changes or its queue is parked.
+    private func visibleMessage(_ id: QueuedChatMessage.ID) -> QueuedMessage? {
+        guard let owner = chat.queueConversationID, owner == chat.selectedID else { return nil }
+        return chat.queuedMessages.first { $0.id == id }
     }
 
     public func edit(_ id: QueuedChatMessage.ID) -> String? {
-        guard let message = chat.queuedMessages.first(where: { $0.id == id }),
+        guard let message = visibleMessage(id),
               LiveChatMapping.isEditable(message) else { return nil }
         chat.removeQueued(id)
         return message.text
     }
 
     public func steerNow(_ id: QueuedChatMessage.ID) {
+        guard isAnswering || canSendQueuedNow, visibleMessage(id) != nil else { return }
         chat.steer(id)
     }
 
@@ -135,6 +146,7 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
     }
 
     public func remove(_ id: QueuedChatMessage.ID) {
+        guard visibleMessage(id) != nil else { return }
         chat.removeQueued(id)
     }
 
@@ -373,11 +385,10 @@ enum LiveChatMapping {
         model.supportsThinking ? ThinkingLevel.switchChoices : []
     }
 
-    /// nil is the model's default: a model with a thinking switch thinks
-    /// unless told not to.
+    /// Keep the visible switch in sync with the model's actual default.
     static func thinking(_ value: Bool?, model: AppModel) -> ThinkingLevel {
         guard model.supportsThinking else { return .off }
-        return value == false ? .off : .on
+        return (value ?? model.defaultThinking) == false ? .off : .on
     }
 
     static func mode(_ mode: ToolPermissionMode) -> ComposerPermissionMode {
@@ -404,30 +415,47 @@ enum LiveChatMapping {
         }
     }
 
+    /// What a grant covers, when that is not just the tool.
+    static func scope(of grant: ToolGrant) -> String? {
+        if case .scope(_, let name, _) = grant { return name }
+        return nil
+    }
+
     /// The card for one of the pipeline's questions.
     static func card(_ request: ToolApprovalRequest, position: Int, total: Int) -> ApprovalCardRequest {
         let presentation = request.presentation
+        // Titles and the line about the call may come from outside the app.
+        // The line stays whole: on some cards an argument is nowhere else.
+        let title = ToolPresentation.line(presentation.title, limit: 80)
+        let summary = ToolPresentation.line(presentation.summary, limit: nil)
         // Edit and delete share the add tool's kind: the question follows
         // the tool, so a delete never asks "Add this event?".
         let (question, image): (String, String) = switch (presentation.kind, request.toolName) {
+        case (.event, "find_events"): ("Check your calendar?", "calendar")
         case (.event, "edit_event"): ("Change this event?", "calendar")
         case (.event, "delete_event"): ("Delete this event?", "calendar.badge.minus")
         case (.event, _): ("Add this event to Calendar?", "calendar")
         case (.reminder, _): ("Add this reminder?", "checklist")
         case (.note, _): ("Create this note?", "note.text")
         case (.mailDraft, _): ("Write this draft in Mail?", "envelope")
-        case (.web, _): ("\(presentation.title)?", "globe")
-        case (.file, _): ("\(presentation.title)?", "doc")
-        case (.generic, _): ("\(presentation.title)?", "wrench.and.screwdriver")
+        case (.web, _): ("\(title)?", "globe")
+        case (.file, _): ("\(title)?", "doc")
+        case (.generic, _): ("\(title)?", "wrench.and.screwdriver")
         }
         return ApprovalCardRequest(id: request.id, question: question, systemImage: image,
-                                   previewTitle: presentation.summary.isEmpty ? nil : presentation.summary,
+                                   previewTitle: summary.isEmpty ? nil : summary,
                                    previewDetail: presentation.preview, position: position, total: total,
-                                   mayAllowForChat: request.mayAllowForChat)
+                                   mayAllowForChat: request.mayAllowForChat, allowScope: scope(of: request.grant))
     }
 
-    static func fact(_ option: ModelOption?) -> ModelSeatFact {
-        option.map { ModelSeatFact($0.availability) } ?? .download
+    static func fact(_ option: ModelOption?, for model: AppModel? = nil) -> ModelSeatFact {
+        if option?.isMemoryLimited == true { return .unavailable("Needs more memory") }
+        if case .notInstalled(let reason) = option?.availability, UnusableInstall.isUnusable(reason) {
+            return .manage
+        }
+        let fact = option.map { ModelSeatFact($0.availability) } ?? .download
+        if fact == .download, (option?.model ?? model) == .gemma4_12b { return .manage }
+        return fact
     }
 
     static func isAnswering(isGenerating: Bool, selected: UUID?, generating: UUID?) -> Bool {

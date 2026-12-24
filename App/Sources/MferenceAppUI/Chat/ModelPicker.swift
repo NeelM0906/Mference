@@ -2,22 +2,15 @@ import MferenceAppCore
 import MferenceDesign
 import SwiftUI
 
-/// The per-chat model picker: Auto ("Coming later") on top, then the models
-/// grouped by size (Small, Large, Mixture of experts) or by family, as the
-/// switch at the top says (`ModelPickerGrouping`, remembered). Quick and Deep
-/// carry a Recommended tag in their group. Apple's on-device model shows only
-/// while Settings > Models > Apple Intelligence model is on and this Mac can
-/// run it. Each row has its live state and, small under it, the engine.
+/// Three assistant models, with installation and memory state.
 struct ModelPicker: View {
     @Bindable var model: ChatViewModel
     @Binding var isOpen: Bool
     let actions: ChatActions
-    @Environment(\.openURL) private var openURL
     @AppStorage(ModelPickerGrouping.storageKey) private var grouping: ModelPickerGrouping = .size
 
-    /// Every model the picker lists: Apple's only while it is offered.
     private var offeredModels: [AppModel] {
-        AppModel.allCases.filter { $0 != .apple || model.option(for: .apple) != nil }
+        AppModel.engineModels
     }
 
     var body: some View {
@@ -33,16 +26,11 @@ struct ModelPicker: View {
                 .padding(.horizontal, MFSpacing.s + MFSpacing.xxs)
                 .padding(.top, MFSpacing.s)
                 .padding(.bottom, MFSpacing.xxs)
-                AutoRow()
                 ForEach(grouping.sections(for: offeredModels)) { section in
                     divider
                     header(section.title, hint: section.hint)
                     ForEach(section.models) { item in
-                        if item == .apple, let apple = model.option(for: .apple) {
-                            appleRow(apple)
-                        } else {
-                            row(item)
-                        }
+                        row(item)
                     }
                 }
                 divider
@@ -75,33 +63,7 @@ struct ModelPicker: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Model")
         .accessibilityAddTraits(.isModal)
-        // Apple Intelligence may have been turned on or finished preparing
-        // since the list was read.
         .task { model.refreshModels() }
-    }
-
-    /// Apple's row: dimmed with its reason while Apple Intelligence is off or
-    /// getting ready, with a way to the System Settings pane when off.
-    @ViewBuilder
-    private func appleRow(_ option: ModelOption) -> some View {
-        let unavailableReason: String? = if case .notInstalled(let reason) = option.availability { reason } else { nil }
-        ModelRow(model: .apple, availability: option.availability, isSelected: model.model == .apple,
-                 statusOverride: unavailableReason.map(AppleChatRouting.status(forUnavailable:)),
-                 summaryOverride: unavailableReason) {
-            model.selectModel(.apple)
-            isOpen = false
-        }
-        if unavailableReason == AppleChatRouting.turnedOffReason {
-            Button("Open System Settings") {
-                openURL(AppleChatRouting.systemSettingsURL)
-            }
-            .buttonStyle(.plain)
-            .font(MFFont.caption.weight(.medium))
-            .foregroundStyle(MFColor.accent)
-            .padding(.leading, ChatMetrics.radioSize + 2 * (MFSpacing.s + MFSpacing.xxs))
-            .padding(.bottom, MFSpacing.s)
-            .accessibilityHint("Opens Apple Intelligence & Siri in System Settings")
-        }
     }
 
     private func header(_ title: String, hint: String? = nil) -> some View {
@@ -160,7 +122,7 @@ struct ModelRow: View {
     let onPick: () -> Void
     @State private var isHovered = false
 
-    /// Quick and Deep: tagged in their group instead of a section of their own.
+    /// Gemma is tagged in their group instead of a section of their own.
     private var isRecommended: Bool { model.group == .recommended }
 
     private var isInstalled: Bool {
@@ -246,33 +208,6 @@ struct ModelRow: View {
     static func detailLine(_ model: AppModel, sizeBytes: UInt64) -> String {
         guard sizeBytes > 0 else { return model.detail }
         return "\(model.detail) · \(ModelFormat.bytes(Int64(clamping: sizeBytes)))"
-    }
-}
-
-/// Auto: shown, not choosable yet (decision L3).
-struct AutoRow: View {
-    var body: some View {
-        HStack(alignment: .top, spacing: MFSpacing.s + MFSpacing.xxs) {
-            RadioDot(isOn: false)
-            VStack(alignment: .leading, spacing: MFSpacing.xxs) {
-                HStack(alignment: .firstTextBaseline, spacing: MFSpacing.xs) {
-                    Text("Auto")
-                        .font(MFFont.rowTitle)
-                        .foregroundStyle(MFColor.ink)
-                    Text("Preview")
-                        .font(MFFont.chip)
-                        .foregroundStyle(MFColor.preview)
-                }
-                Text("Coming later. For now you choose the model yourself.")
-                    .font(MFFont.caption)
-                    .foregroundStyle(MFColor.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(MFSpacing.s + MFSpacing.xxs)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Auto, preview. Coming later. For now you choose the model yourself.")
-        .accessibilityAddTraits(.isStaticText)
     }
 }
 

@@ -8,26 +8,25 @@ import Foundation
 
 /// Which picker group a model belongs to (decision L2).
 public enum ModelGroup: String, Sendable, Hashable, Codable, CaseIterable {
-    /// Quick, Deep, Auto.
     case recommended
-    /// Bonsai 2.5 27B, Inkling 2 Mini, Qwen 4, MiniCPM5, Maple.
     case alsoOnThisMac
-    /// Apple's on-device model (FoundationModels), shown only while
-    /// Settings > Models > Apple Intelligence model is on.
     case builtIntoMacOS
 }
 
-/// The product models the app offers (decision L1), in picker order.
+/// Stable identities for current models and the authors of saved answers.
 public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identifiable {
-    case quick, deep, bonsai27b, inkling2Mini, qwen4, minicpm5_15b, minicpm5, minicpm5_1b, maple
-    /// Apple's on-device model. Not an engine model: chat routes it to
-    /// FoundationModels (`AppleChatRouting`), and the engine, the model
-    /// library and downloads never list it (`engineModels`).
+    case gemma4_12b, minicpm5_15b, swiftQwen4
+
+    // Keep the authors of older messages decodable after an upgrade.
+    case quick, deep, bonsai27b, inkling2Mini, qwen4, minicpm5, minicpm5_1b, maple
+    /// Apple Foundation Models was also available in earlier chats.
     case apple
 
     /// The engine's model identifier (`EngineProductSlot.modelID`).
     public var modelID: String {
         switch self {
+        case .gemma4_12b: "gemma4-12b-mference-v2-r4-q4_k_m"
+        case .swiftQwen4: "swift-qwen4-35b-a3b-iq2_s"
         case .quick: "qwen3.5-4b"
         case .deep: "qwen3.8-27b"
         case .bonsai27b: "bonsai-2.5-27b-q2_0"
@@ -47,7 +46,20 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     public var isEngineModel: Bool { self != .apple }
 
     /// The models the engine, the model library and downloads list.
-    public static let engineModels: [AppModel] = allCases.filter(\.isEngineModel)
+    public static let engineModels: [AppModel] = [.gemma4_12b, .minicpm5_15b, .swiftQwen4]
+
+    public var isCurrent: Bool { Self.engineModels.contains(self) }
+
+    /// R4's template opens a thought channel unless explicitly switched off.
+    /// Match the direct-answer default in the composer and the engine.
+    public var defaultThinking: Bool? { self == .gemma4_12b ? false : nil }
+
+    /// An old preference can name a retired model. Keep that identity on the
+    /// original answer, but never select it when starting a new conversation.
+    static func currentSelection(_ value: Any?) -> AppModel? {
+        guard let raw = value as? String, let model = AppModel(rawValue: raw), model.isCurrent else { return nil }
+        return model
+    }
 
     public init?(modelID: String) {
         guard let model = Self.allCases.first(where: { $0.modelID == modelID }) else { return nil }
@@ -56,7 +68,8 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
 
     public var group: ModelGroup {
         switch self {
-        case .quick, .deep: .recommended
+        case .gemma4_12b: .recommended
+        case .quick, .deep, .swiftQwen4: .alsoOnThisMac
         case .bonsai27b, .inkling2Mini, .qwen4, .minicpm5_15b, .minicpm5, .minicpm5_1b, .maple: .alsoOnThisMac
         case .apple: .builtIntoMacOS
         }
@@ -65,6 +78,8 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     /// Picker name ("Quick"), mockup 02b.
     public var name: String {
         switch self {
+        case .gemma4_12b: "Gemma 4"
+        case .swiftQwen4: "Swift-Qwen4"
         case .quick: "Quick"
         case .deep: "Deep"
         case .bonsai27b: "Bonsai 2.5"
@@ -81,6 +96,8 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     /// Short name on the composer button and under answers ("Quick 4B").
     public var shortName: String {
         switch self {
+        case .gemma4_12b: "Gemma 4 12B"
+        case .swiftQwen4: "Swift-Qwen4 35B"
         case .quick: "Quick 4B"
         case .deep: "Deep 27B"
         case .bonsai27b: "Bonsai 27B"
@@ -94,10 +111,12 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         }
     }
 
-    /// The detail after the name in the picker ("Qwen3.5 4B · default").
+    /// The detail after the name in the picker ("12B · Mference R4").
     public var detail: String {
         switch self {
-        case .quick: "Qwen3.5 4B · default"
+        case .gemma4_12b: "12B · Mference R4"
+        case .swiftQwen4: "35B-A3B · IQ2_S"
+        case .quick: "Qwen3.5 4B"
         case .deep: "Qwen3.8 27B · MTP"
         case .bonsai27b: "Ternary Qwen3.8 27B · MTP"
         case .inkling2Mini: "Looped MoE"
@@ -113,6 +132,8 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     /// One-line description in the picker.
     public var summary: String {
         switch self {
+        case .gemma4_12b: "Everyday chat, email, search and working with files. Included with Mference."
+        case .swiftQwen4: "A larger model for research, planning and complex text tasks."
         case .quick: "Everyday chat, mail and web answers. Runs on every Mac and iPhone."
         case .deep: "Harder reasoning and long documents. Drafts several tokens at once."
         case .bonsai27b: "Deep-tier model in ternary weights, tuned for tool use. A third smaller than Deep."
@@ -129,7 +150,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     /// Engine label shown small in the picker and in Settings > Details only.
     public var engineLabel: String {
         switch self {
-        case .quick, .deep, .bonsai27b, .qwen4, .minicpm5_15b: "llama.cpp"
+        case .gemma4_12b, .swiftQwen4, .quick, .deep, .bonsai27b, .qwen4, .minicpm5_15b: "llama.cpp"
         case .inkling2Mini, .minicpm5, .minicpm5_1b, .maple: "Mference"
         case .apple: "Apple"
         }
@@ -140,11 +161,12 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
 
     /// Whether the model can see images once its image-understanding add-on
     /// (the vision projector, `DownloadSource.imageUnderstanding`) is
-    /// installed: Quick, Deep and Bonsai. Whether it is installed is
+    /// installed. Whether it is installed is
     /// `ModelOption.seesImages`.
     public var supportsImageUnderstanding: Bool {
         switch self {
-        case .quick, .deep, .bonsai27b: true
+        case .gemma4_12b, .quick, .deep, .bonsai27b: true
+        case .swiftQwen4: false
         case .inkling2Mini, .qwen4, .minicpm5_15b, .minicpm5, .minicpm5_1b, .maple, .apple: false
         }
     }
@@ -152,7 +174,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     /// Whether the model reasons before answering by default (steps disclosure).
     public var supportsThinking: Bool {
         switch self {
-        case .quick, .deep, .bonsai27b, .inkling2Mini, .qwen4, .minicpm5_15b: true
+        case .gemma4_12b, .swiftQwen4, .quick, .deep, .bonsai27b, .inkling2Mini, .qwen4, .minicpm5_15b: true
         case .minicpm5, .minicpm5_1b, .maple, .apple: false
         }
     }
@@ -177,6 +199,9 @@ public enum ModelAvailability: Sendable, Hashable {
 public struct ModelOption: Sendable, Hashable, Identifiable {
     public let model: AppModel
     public var availability: ModelAvailability
+    /// A missing or already installed model that this Mac cannot offer.
+    /// The picker must never suggest a download to solve this.
+    public var isMemoryLimited: Bool
     /// Size on disk, 0 when not installed.
     public var sizeBytes: UInt64
     /// Context the engine resolves for this model, 0 when not installed.
@@ -197,13 +222,14 @@ public struct ModelOption: Sendable, Hashable, Identifiable {
 
     public var id: String { model.modelID }
 
-    public init(model: AppModel, availability: ModelAvailability,
+    public init(model: AppModel, availability: ModelAvailability, isMemoryLimited: Bool = false,
                 sizeBytes: UInt64 = 0, contextLength: Int = 0, textContextCeiling: Int? = nil,
                 location: URL? = nil,
                 seesImages: Bool = false, imageUnderstandingBytes: UInt64 = 0,
                 imageUnderstandingLocation: URL? = nil) {
         self.model = model
         self.availability = availability
+        self.isMemoryLimited = isMemoryLimited
         self.sizeBytes = sizeBytes
         self.contextLength = contextLength
         self.textContextCeiling = textContextCeiling
@@ -323,6 +349,8 @@ public struct ChatTurn: Sendable, Hashable {
     /// For `role == .user`: pictures, placed before the text. Sent only to a
     /// model that sees images (`ModelOption.seesImages`); dropped otherwise.
     public var images: [ChatImage]
+    /// Local display metadata. The model receives the same content and images.
+    var hasPartialFileText = false
 
     public init(role: Role, content: String?, reasoning: String? = nil, toolCalls: [ToolCall] = [],
                 toolCallID: String? = nil, toolName: String? = nil, images: [ChatImage] = []) {
@@ -339,6 +367,8 @@ public struct ChatTurn: Sendable, Hashable {
 /// Per-request options. Sampling uses the model's own defaults unless
 /// `temperature` is set.
 public struct GenerationOptions: Sendable, Hashable {
+    /// In-memory GGUF prefix ownership, separate from both disk features.
+    var privatePrefixScope: UUID?
     var documentTicket: DocumentCache.Ticket?
     var qwenPagingScope: UUID?
     /// Thinking on maps to reasoning effort `.xhigh`, off to `.off`; nil

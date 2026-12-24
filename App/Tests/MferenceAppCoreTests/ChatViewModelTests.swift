@@ -85,7 +85,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
     @Test @MainActor func sourceReviewUsesAnUnsentPrivateDraft() throws {
         let container = try AppModelContainer.inMemory()
         let store = ConversationStore(container: container)
-        let chat = ChatViewModel(service: ScriptedEngineService(status: WeekAnswererTests.deepResident,
+        let chat = ChatViewModel(service: ScriptedEngineService(status: WeekAnswererTests.miniCPMResident,
                                                                 fallback: .init(content: "Unused")), store: store)
         chat.draft = "Preserve this"
         #expect(!chat.prepareReview(goal: "Review", sources: ["Email"]))
@@ -95,7 +95,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.prepareReview(goal: "Review", sources: ["Email", "Transcript"]))
         #expect(chat.isPrivate && !chat.webEnabled && !chat.filesEnabled)
         #expect(chat.permissionMode == .readOnly)
-        #expect(chat.draft.contains("[1] Email") && chat.draft.contains("[2] Transcript"))
+        #expect(chat.draft.contains("[Source 1] Email") && chat.draft.contains("[Source 2] Transcript"))
         #expect(try store.conversations().isEmpty)
     }
 
@@ -114,7 +114,7 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(chat.errorMessage == nil)
         #expect(chat.messages.map(\.content) == ["Say hello", "Hello world"])
         #expect(chat.messages.last?.reasoning == "Let me think.")
-        #expect(chat.messages.last?.model == .quick)
+        #expect(chat.messages.last?.model == .gemma4_12b)
         #expect(chat.messages.last?.finish == .stop)
         let stored = try Self.storedMessages(container)
         #expect(stored.map(\.role) == [.user, .assistant])
@@ -466,23 +466,22 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
     @Test func newChatsStartWithTheDefaultModel() async throws {
         let service = ScriptedEngineService(replies: [.init(content: "Hi.")])
         let container = try AppModelContainer.inMemory()
-        let preferred = DefaultModelBox(.deep)
+        let preferred = DefaultModelBox(.minicpm5_15b)
         let chat = ChatViewModel(service: service, store: ConversationStore(container: container),
                                  defaultModel: { preferred.model })
-        #expect(chat.model == .deep)
+        #expect(chat.model == .minicpm5_15b)
         chat.start()
-        for _ in 0..<200 where chat.option(for: .maple)?.availability != .ready { await Task.yield() }
-        try #require(chat.option(for: .maple)?.availability == .ready)
+        try await ChatPipelineTests.waitUntil { chat.option(for: .swiftQwen4)?.availability == .ready }
 
         chat.draft = "Hello"
         chat.send()
         await chat.waitUntilIdle()
-        #expect(service.requests[0].model == .deep)
+        #expect(service.requests[0].model == .minicpm5_15b)
 
         // Settings changes the default; the next new chat uses it.
-        preferred.model = .maple
+        preferred.model = .swiftQwen4
         chat.newChat()
-        #expect(chat.model == .maple)
+        #expect(chat.model == .swiftQwen4)
         chat.stopObserving()
     }
 
@@ -883,30 +882,30 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
 
     @Test func modelChoiceIsPerChatAndNotInstalledIsRefused() async throws {
         let service = ScriptedEngineService(options: [
-            ModelOption(model: .quick, availability: .ready),
-            ModelOption(model: .deep, availability: .notInstalled(reason: "Not downloaded.")),
-            ModelOption(model: .maple, availability: .ready),
+            ModelOption(model: .gemma4_12b, availability: .ready),
+            ModelOption(model: .minicpm5_15b, availability: .notInstalled(reason: "Not downloaded.")),
+            ModelOption(model: .swiftQwen4, availability: .ready),
         ])
         let (chat, _) = try Self.viewModel(service)
         chat.start()
-        while chat.option(for: .maple)?.availability != .ready { await Task.yield() }
-        chat.selectModel(.deep)
-        #expect(chat.model == .quick)
-        chat.selectModel(.maple)
-        #expect(chat.model == .maple)
+        try await ChatPipelineTests.waitUntil { chat.option(for: .swiftQwen4)?.availability == .ready }
+        chat.selectModel(.minicpm5_15b)
+        #expect(chat.model == .gemma4_12b)
+        chat.selectModel(.swiftQwen4)
+        #expect(chat.model == .swiftQwen4)
         chat.draft = "Hi"
         chat.send()
         await chat.waitUntilIdle()
-        #expect(service.requests.last?.model == .maple)
+        #expect(service.requests.last?.model == .swiftQwen4)
         let first = try #require(chat.selectedID)
 
         chat.newChat()
-        chat.selectModel(.quick)
+        chat.selectModel(.gemma4_12b)
         chat.draft = "Second"
         chat.send()
         await chat.waitUntilIdle()
         chat.select(first)
-        #expect(chat.model == .maple)
+        #expect(chat.model == .swiftQwen4)
         #expect(chat.messages.map(\.content) == ["Hi", "Hello from a scripted model."])
         chat.stopObserving()
     }

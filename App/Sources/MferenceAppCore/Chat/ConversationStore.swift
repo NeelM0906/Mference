@@ -45,30 +45,182 @@ public final class ConversationStore {
     }
 
     public func update(_ conversation: Conversation, _ change: (Conversation) -> Void) throws {
-        let wasPrivate = conversation.isPrivate
-        change(conversation)
-        if conversation.isPrivate && !wasPrivate {
-            DocumentCache.clear()
-            try MemoryStore(context: context).forget(learnedFrom: conversation.id)
-        } else {
-            try context.save()
+        // Older private chats may still have hidden facts. Remove them in the
+        // same save as either privacy transition so they cannot become visible.
+        try commitChatChange(conversation) {
+            let wasPrivate = conversation.isPrivate
+            change(conversation)
+            if conversation.isPrivate != wasPrivate {
+                try saveRemovingSources(chatID: conversation.id, messageIDs: Set(conversation.messages.map(\.id)))
+            } else {
+                try context.save()
+            }
+        }
+    }
+
+    /// Memory cleanup can change several records or throw during the initial
+    /// fetch. Keep earlier edits outside the rollback, as in appendReply.
+    private func commitChatChange<Value>(_ conversation: Conversation, insertingMessage: Bool = false,
+                                         _ change: () throws -> Value) throws -> Value {
+        guard conversation.modelContext === context, !conversation.isDeleted else {
+            throw ConversationStoreError.conversationDeleted
+        }
+        if context.hasChanges { try context.save() }
+        let id = conversation.id
+        let previousMessages = insertingMessage ? conversation.messages : nil
+        do {
+            return try change()
+        } catch {
+            // On macOS 26 a failed insert can leave the inverse pointing
+            // at an invalid temporary ID. Restore the parent from the
+            // committed rows without reading or deleting the failed child.
+            if let previousMessages {
+                conversation.messages = previousMessages
+                context.processPendingChanges()
+            }
+            context.rollback()
+            // After a failed disk save, the in-memory relationship can look
+            // restored while the writer still holds an uncommitted message.
+            // Re-read on this context before it can save a partial reply.
+            _ = try? self.conversation(id: id)
+            throw error
+        }
+    }
+
+    /// An uncommitted question must never be saved by the next chat edit.
+    /// Reply retries own a separate transaction that rewinds a saved branch.
+    func appendQuestion(to conversation: Conversation, content: String, now: Date,
+                        configure: (StoredMessage) throws -> Void) throws -> StoredMessage {
+        try append(to: conversation, role: .user, content: content, now: now, configure: configure)
+    }
+
+    func setPrivacy(_ value: Bool, in conversation: Conversation, replacingRecord: Data?) throws {
+        try update(conversation) {
+            if let replacingRecord { $0.recordJSON = replacingRecord }
+            $0.isPrivate = value
         }
     }
 
     public func delete(_ conversation: Conversation) throws {
-        DocumentCache.clear()
-        let id = conversation.id
-        context.delete(conversation)
-        try MemoryStore(context: context).forget(learnedFrom: id)
+        try commitChatChange(conversation) {
+            let id = conversation.id
+            let messageIDs = Set(conversation.messages.map(\.id))
+            context.delete(conversation)
+            try saveRemovingSources(chatID: id, messageIDs: messageIDs)
+        }
+    }
+
+    // MemoryStore saves the source change together with any linked facts and
+    // rewritten records. It clears the document cache itself when facts existed.
+    private func saveRemovingSources(chatID: UUID? = nil, messageIDs: Set<UUID>,
+                                     change: MemoryStore.Change = .invalidation,
+                                     afterCommit: () -> Void = {}) throws {
+        let removed = try MemoryStore(context: context).forget(
+            learnedFrom: chatID, includingMessages: messageIDs, change: change, afterCommit: afterCommit)
+        if removed == 0 { DocumentCache.clear() }
     }
 
     // MARK: Messages
+
+    /// The old suffix stays on disk while a retry runs. Only this chat's
+    /// runner sees the shortened history and can commit the replacement.
+    private struct Retry {
+        let first: Int
+        let ids: [UUID]
+        let resumingGathered: Bool
+    }
+    private var retries: [UUID: Retry] = [:]
+
+    func beginRetry(in conversation: Conversation, from index: Int, resumingGathered: Bool = false) {
+        let rows = conversation.orderedMessages
+        guard rows.last.map({ $0.index >= index }) == true else { return }
+        retries[conversation.id] = Retry(first: index, ids: rows.map(\.id), resumingGathered: resumingGathered)
+    }
+
+    func isRetrying(_ id: UUID) -> Bool { retries[id] != nil }
+
+    /// Regenerating can replace several tool turns as well as the final
+    /// answer. Keep that whole suffix if no new answer was written.
+    func retryHasAnswer(in conversation: Conversation) -> Bool {
+        guard let retry = retries[conversation.id] else { return false }
+        return conversation.messages.contains {
+            $0.index >= retry.first && $0.role == .assistant && $0.toolCalls.isEmpty
+                && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    /// Only "Answer from what it read" can move an empty stopped row to
+    /// "Answer now". Never discard a saved answer or a longer retry suffix.
+    func resumedSearch(in conversation: Conversation) -> StoredMessage? {
+        guard let retry = retries[conversation.id], retry.resumingGathered,
+              let last = conversation.orderedMessages.last, last.index == retry.first,
+              last.role == .assistant, last.finish == .cancelled, last.toolCalls.isEmpty,
+              last.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              last.steps.contains(where: { $0.kind != .elapsed }) else { return nil }
+        return last
+    }
+
+    func history(in conversation: Conversation) -> [StoredMessage] {
+        let rows = conversation.orderedMessages
+        guard let retry = retries[conversation.id] else { return rows }
+        return rows.filter { $0.index < retry.first }
+    }
+
+    func abandonRetry(_ id: UUID) -> Bool {
+        retries.removeValue(forKey: id) != nil
+    }
+
+    /// A saved stream fragment, tool call or steered message starts a new
+    /// branch. Replace the old suffix and rewind its record in one save.
+    @discardableResult
+    func appendReply(to conversation: Conversation, role: ChatTurn.Role, content: String,
+                     reasoning: String? = nil, model: AppModel? = nil, now: Date,
+                     records: ChatRecordBook, configure: (StoredMessage) -> Void = { _ in }) throws -> StoredMessage {
+        guard let retry = retries[conversation.id] else {
+            return try append(to: conversation, role: role, content: content, reasoning: reasoning,
+                              model: model, now: now, configure: configure)
+        }
+        let rows = conversation.orderedMessages
+        guard conversation.modelContext != nil, !conversation.isDeleted, rows.map(\.id) == retry.ids else {
+            throw ConversationStoreError.conversationDeleted
+        }
+        let record = try records[conversation.id].map { try JSONEncoder().encode($0) }
+        let removed = rows.filter { $0.index >= retry.first }
+        let messageIDs = Set(removed.map(\.id))
+        return try commitChatChange(conversation, insertingMessage: true) {
+            for row in removed { context.delete(row) }
+            conversation.recordJSON = record
+            let saved = try stageMessage(to: conversation, role: role, content: content, reasoning: reasoning,
+                                         model: model, now: now) {
+                $0.index = retry.first
+                configure($0)
+            }
+            let id = conversation.id
+            try saveRemovingSources(messageIDs: messageIDs,
+                                    change: .replacement(book: ObjectIdentifier(records), chat: id)) {
+                // Synchronous observers must see the committed branch.
+                retries[id] = nil
+            }
+            return saved
+        }
+    }
 
     /// Appends a final message and saves at once.
     @discardableResult
     public func append(to conversation: Conversation, role: ChatTurn.Role, content: String,
                        reasoning: String? = nil, model: AppModel? = nil, now: Date = .now,
-                       configure: (StoredMessage) -> Void = { _ in }) throws -> StoredMessage {
+                       configure: (StoredMessage) throws -> Void = { _ in }) throws -> StoredMessage {
+        try commitChatChange(conversation, insertingMessage: true) {
+            let message = try stageMessage(to: conversation, role: role, content: content, reasoning: reasoning,
+                                           model: model, now: now, configure: configure)
+            try context.save()
+            return message
+        }
+    }
+
+    private func stageMessage(to conversation: Conversation, role: ChatTurn.Role, content: String,
+                              reasoning: String?, model: AppModel?, now: Date,
+                              configure: (StoredMessage) throws -> Void) throws -> StoredMessage {
         guard conversation.modelContext != nil, !conversation.isDeleted else {
             throw ConversationStoreError.conversationDeleted
         }
@@ -76,9 +228,9 @@ public final class ConversationStore {
         let message = StoredMessage(index: next, role: role, content: content,
                                     reasoning: reasoning?.isEmpty == true ? nil : reasoning,
                                     modelRawValue: model?.rawValue, createdAt: now)
-        configure(message)
+        try configure(message)
         context.insert(message)
-        message.conversation = conversation
+        conversation.messages.append(message)
         conversation.updatedAt = now
         if role == .user, conversation.title == Conversation.defaultTitle {
             conversation.title = Self.title(from: content)
@@ -87,17 +239,17 @@ public final class ConversationStore {
                 conversation.title = Self.title(from: file.filename)
             }
         }
-        try context.save()
         return message
     }
 
-    /// Deletes every message at or after `index` (regenerate).
+    /// Permanent removal only. A staged retry keeps the committed source rows.
     public func deleteMessages(in conversation: Conversation, from index: Int) throws {
-        DocumentCache.clear()
-        for message in conversation.messages where message.index >= index {
-            context.delete(message)
+        try commitChatChange(conversation) {
+            let removed = conversation.messages.filter { $0.index >= index }
+            let messageIDs = Set(removed.map(\.id))
+            for message in removed { context.delete(message) }
+            try saveRemovingSources(messageIDs: messageIDs)
         }
-        try context.save()
     }
 
     /// The history sent to the model, in order, reasoning included (engine
@@ -112,7 +264,7 @@ public final class ConversationStore {
     /// message's pictures also go along as pixels, in every turn, so prompt
     /// reuse holds across the chat; their text stays in the turn too.
     public func turns(for conversation: Conversation, seesImages: Bool = false) -> [ChatTurn] {
-        let ordered = conversation.orderedMessages
+        let ordered = history(in: conversation)
         let lastUser = ordered.lastIndex { $0.role == .user } ?? -1
         let model = conversation.model
         return ordered.enumerated().compactMap { offset, message in
@@ -121,8 +273,10 @@ public final class ConversationStore {
                 let budget = offset == lastUser ? ChatAttachment.characterBudget(for: model)
                                                 : ChatAttachment.earlierCharacterBudget(for: model)
                 let attachments = message.attachments
-                turn.content = ChatAttachment.modelContent(message: message.content, attachments: attachments,
-                                                           budget: budget, seesImages: seesImages)
+                let rendered = ChatAttachment.renderedContent(
+                    message: message.content, attachments: attachments, budget: budget, seesImages: seesImages)
+                turn.content = rendered.content
+                turn.hasPartialFileText = rendered.partial
                 if seesImages { turn.images = ChatAttachment.images(of: attachments) }
                 return turn
             }
@@ -155,7 +309,7 @@ public final class ConversationStore {
     }
 
     public func rememberedCount() -> Int {
-        (try? context.fetchCount(FetchDescriptor<MemoryItem>(predicate: #Predicate { $0.isEnabled == true }))) ?? 0
+        rememberedFacts().count
     }
 
     // MARK: Titles

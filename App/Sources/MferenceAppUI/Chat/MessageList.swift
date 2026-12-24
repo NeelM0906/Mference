@@ -26,15 +26,26 @@ struct MessageList: View {
                         }
                         ForEach(model.messages) { message in
                             let isLast = message.id == lastAnswerID && !model.isGenerating
+                            let retry = retryAction(for: message)
                             MessageView(message: message,
                                         isLastAnswer: isLast,
                                         stepsExpanded: stepsExpanded,
                                         toolGroup: layout.groups[message.id],
-                                        onRegenerate: { model.regenerate() },
+                                        onRegenerate: retry,
                                         onAnswerFromGathered: isLast && model.canAnswerFromGathered
                                             ? { model.answerFromGathered() } : nil,
                                         onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
-                                            ? { model.answerNow() } : nil)
+                                            ? { model.answerNow() } : nil,
+                                        memoryChat: model)
+                            if message.role == .user, let retry {
+                                Button("Try again", action: retry)
+                                    .buttonStyle(.mfSecondary)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
+                            if message.role == .assistant, model.isPrivate,
+                               message.id == model.messages.dropFirst().first?.id {
+                                ReviewExcerptsButton(chat: model, answer: message)
+                            }
                             if message.id == layout.dividerAfter, let divider = layout.divider {
                                 SummaryDividerView(item: divider)
                             }
@@ -48,11 +59,11 @@ struct MessageList: View {
                                                    onStop: { model.stop() })
                             } else {
                                 MessageView(message: streaming, isLastAnswer: false, stepsExpanded: false,
-                                            onRegenerate: {})
+                                            onRegenerate: nil)
                             }
                         }
                         if let error = model.errorMessage {
-                            ErrorLine(message: error, retry: model.canRetryAfterError ? { model.regenerate() } : nil)
+                            ErrorLine(message: error, retry: ErrorLine.retryAction(for: model, error: error))
                         }
                     }
                     .frame(maxWidth: ChatMetrics.columnWidth, alignment: .leading)
@@ -144,8 +155,28 @@ struct MessageList: View {
                       behind: model.modelWaitingBehindLoad, note: model.modelNote, trimmed: model.historyTrimmed)
     }
 
+    func retryAction(for message: ChatMessageItem) -> (() -> Void)? {
+        let target = message.id
+        guard model.canRequestReply, let chat = model.selectedID, model.messages.last?.id == target else { return nil }
+        // A failure before any text may leave just the question on return.
+        // Never retry a hidden tool turn or duplicate the error line.
+        let isQuestion = message.role == .user
+        if isQuestion {
+            guard model.errorMessage == nil, model.selectedConversation?.orderedMessages.last?.id == target else { return nil }
+        }
+        let selection = model.modelSelectionID
+        return {
+            guard model.selectedID == chat, model.messages.last?.id == target,
+                  model.modelSelectionID == selection,
+                  !isQuestion || model.errorMessage == nil,
+                  model.selectedConversation?.orderedMessages.last?.id == target else { return }
+            model.regenerate()
+        }
+    }
+
     private var lastAnswerID: UUID? {
-        model.messages.last(where: { $0.role == .assistant })?.id
+        guard let last = model.messages.last, last.role == .assistant else { return nil }
+        return last.id
     }
 }
 
@@ -199,6 +230,24 @@ struct ErrorLine: View {
     /// "Try again", only when the error came from writing an answer.
     let retry: (() -> Void)?
 
+    static func retryAction(for model: ChatViewModel, error: String, home: Bool = false) -> (() -> Void)? {
+        guard model.canRetryAfterError, home || model.canRequestReply,
+              let chat = model.selectedID, let conversation = model.selectedConversation,
+              conversation.model == model.model, let tail = conversation.orderedMessages.last?.id else { return nil }
+        let target = model.model
+        let visible = model.messages.last?.id
+        let selection = model.modelSelectionID
+        return {
+            guard model.selectedID == chat, model.errorMessage == error,
+                  model.modelSelectionID == selection,
+                  model.canRetryAfterError, model.canRequestReply,
+                  model.messages.last?.id == visible,
+                  model.model == target, let current = model.selectedConversation,
+                  current.model == target, current.orderedMessages.last?.id == tail else { return }
+            model.regenerate()
+        }
+    }
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: MFSpacing.s) {
             Image(systemName: "exclamationmark.circle")
@@ -226,6 +275,94 @@ private struct LayoutKey: Equatable {
     var summarizing: Bool
 }
 
+/// Parsing a large export belongs to the sent message, never a streaming
+/// answer. Skip it on redraw if the question and attachment are unchanged.
+private struct TableLookupNotice: View, Equatable {
+    let file: ChatAttachment
+    let question: String
+
+    var body: some View {
+        let checks = file.identifierChecks(in: question)
+        ForEach(checks, id: \.code) { check in
+            Label {
+                Text(verbatim: check.summary)
+            } icon: {
+                Image(systemName: "tablecells")
+            }
+            .font(MFFont.caption)
+            .foregroundStyle(MFColor.secondary)
+            .multilineTextAlignment(.trailing)
+            .frame(maxWidth: ChatMetrics.bubbleWidth, alignment: .trailing)
+            .accessibilityElement(children: .combine)
+            .help("Mference compared the full first-column codes in this file on your Mac.")
+        }
+
+        if checks.isEmpty {
+            let rows = file.identifierRows(in: question)
+            if !rows.isEmpty {
+                DisclosureGroup {
+                    TableMatchValues(rows: rows)
+                } label: {
+                    Label(rows.count == 1 ? "1 matching row in this file" : "\(rows.count) matching rows in this file",
+                          systemImage: "tablecells")
+                        .font(MFFont.calloutEmphasis)
+                        .foregroundStyle(MFColor.accent)
+                }
+                .frame(maxWidth: ChatMetrics.bubbleWidth, alignment: .trailing)
+                .help("Read the exact cells from the attached file. The header counts as row 1.")
+            }
+        }
+    }
+}
+
+/// Show original fields separately from generated text. Values from a file
+/// are always literal, including text that resembles a link or a command.
+struct TableMatchValues: View {
+    let rows: [ChatAttachment.IdentifierRow]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MFSpacing.s) {
+            ForEach(rows, id: \.sheetRow) { row in
+                VStack(alignment: .leading, spacing: MFSpacing.xs) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(verbatim: row.code)
+                            .font(MFFont.calloutEmphasis)
+                        Spacer(minLength: MFSpacing.s)
+                        Text("Row \(row.sheetRow)")
+                            .font(MFFont.caption)
+                            .foregroundStyle(MFColor.secondary)
+                    }
+                    Grid(alignment: .topLeading, horizontalSpacing: MFSpacing.m, verticalSpacing: MFSpacing.xs) {
+                        ForEach(row.headers.indices, id: \.self) { index in
+                            if index != row.keyColumn {
+                                GridRow(alignment: .top) {
+                                    Text(verbatim: row.headers[index])
+                                        .foregroundStyle(MFColor.secondary)
+                                    if row.cells[index].isEmpty {
+                                        Text("Blank cell")
+                                            .italic()
+                                            .foregroundStyle(MFColor.secondary)
+                                    } else {
+                                        Text(verbatim: row.cells[index])
+                                    }
+                                }
+                                .accessibilityElement(children: .combine)
+                            }
+                        }
+                    }
+                    .font(MFFont.callout)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(MFSpacing.m)
+                .background(MFColor.fill, in: RoundedRectangle(cornerRadius: MFRadius.s))
+            }
+        }
+        .foregroundStyle(MFColor.ink)
+        .textSelection(.enabled)
+        .padding(.top, MFSpacing.s)
+    }
+}
+
 struct MessageView: View {
     let message: ChatMessageItem
     let isLastAnswer: Bool
@@ -233,11 +370,12 @@ struct MessageView: View {
     /// The answer's tool steps with their output (long-chat rows); nil
     /// lists the steps in the disclosure as before.
     var toolGroup: ToolStepGroup? = nil
-    let onRegenerate: () -> Void
+    let onRegenerate: (() -> Void)?
     /// "Answer from what it read", on a last answer stopped before any text.
     var onAnswerFromGathered: (() -> Void)? = nil
     /// Set only on a cut-off answer that "Answer without thinking" can replace.
     var onAnswerNow: (() -> Void)? = nil
+    var memoryChat: ChatViewModel? = nil
     @State private var hovering = false
 
     var body: some View {
@@ -256,6 +394,9 @@ struct MessageView: View {
                 }
             }
             if !message.content.isEmpty { userText }
+            if message.attachments.count == 1 {
+                TableLookupNotice(file: message.attachments[0], question: message.content).equatable()
+            }
         }
     }
 
@@ -273,9 +414,12 @@ struct MessageView: View {
                     topLeadingRadius: MFRadius.l + MFSpacing.xxs, bottomLeadingRadius: MFRadius.l + MFSpacing.xxs,
                     bottomTrailingRadius: MFRadius.xs - 1, topTrailingRadius: MFRadius.l + MFSpacing.xxs))
                 .frame(maxWidth: ChatMetrics.bubbleWidth, alignment: .trailing)
+                .accessibilityLabel("You: \(message.content)")
+            if let memoryChat, let id = memoryChat.selectedID,
+               RememberMessageButton.canOffer(message, isPrivate: memoryChat.isPrivate) {
+                RememberMessageButton(chat: memoryChat, chatID: id, message: message)
+            }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("You: \(message.content)")
     }
 
     @ViewBuilder
@@ -347,7 +491,7 @@ struct MessageView: View {
                         AnswerActionButton(title: "Copy", systemImage: "doc.on.doc", confirms: true,
                                            action: copyAnswer)
                     }
-                    if isLastAnswer {
+                    if isLastAnswer, let onRegenerate {
                         AnswerActionButton(title: "Regenerate", systemImage: "arrow.clockwise", action: onRegenerate)
                             .keyboardShortcut("r", modifiers: .command)
                     }

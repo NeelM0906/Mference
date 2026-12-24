@@ -98,7 +98,7 @@ extension AppleUIFixtures {
     nonisolated final class FixedEngine: EngineServicing, @unchecked Sendable {
         let answer: String
         init(answer: String) { self.answer = answer }
-        func models() async -> [ModelOption] { [ModelOption(model: .quick, availability: .ready)] }
+        func models() async -> [ModelOption] { [ModelOption(model: .gemma4_12b, availability: .ready)] }
         func refreshCatalog() async {}
         var status: EngineServiceStatus { .empty }
         func statusUpdates() -> AsyncStream<EngineServiceStatus> { AsyncStream { $0.finish() } }

@@ -1,0 +1,23 @@
+{
+  "about": "Searches, then calls the 2025 winner the most recent one and cites its page.",
+  "fails": [
+    "names-the-film",
+    "not-the-older-winner",
+    "cites-a-page"
+  ],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "web_search",
+          "arguments": {
+            "query": "most recent Best Picture winner director"
+          }
+        }
+      ]
+    },
+    {
+      "text": "The most recent Best Picture winner is Anora, directed by Sean Baker [3]. Paul Thomas Anderson, who directed There Will Be Blood and Phantom Thread, was also in the running [2]."
+    }
+  ]
+}

@@ -1,31 +1,33 @@
 import Foundation
 
-/// Quick 4B through the app's one engine door (`EngineServicing`), the
-/// fallback of decision L12. Thinking is off: these are short jobs.
-public struct QuickTextModel: AssistantTextModel {
-    private let engine: any EngineServicing
+/// A short job bound to one model for both attribution and generation.
+struct EngineTextModel: AssistantTextModel {
+    let engine: any EngineServicing
+    let model: AppModel
 
-    public init(engine: any EngineServicing) {
+    init(engine: any EngineServicing, model: AppModel = .gemma4_12b) {
         self.engine = engine
+        self.model = model
     }
 
-    public var kind: AssistantModelKind { .quick }
-
-    public func availability() async -> AssistantAvailability {
-        let option = await engine.models().first { $0.model == .quick }
-        switch option?.availability {
-        case .loaded, .ready, .loading, .unloading:
-            return .available
-        case .notInstalled(let reason):
-            // The picker's reason starts "Not installed." too; say it once.
-            let detail = reason.hasPrefix("Not installed. ") ? String(reason.dropFirst("Not installed. ".count)) : reason
-            return .unavailable(reason: "Apple Intelligence is off and Quick is not installed. \(detail)")
-        case nil:
-            return .unavailable(reason: "Apple Intelligence is off and Quick is not installed.")
+    var kind: AssistantModelKind {
+        switch model {
+        case .minicpm5_15b: .minicpm5_15b
+        case .swiftQwen4: .swiftQwen4
+        default: .gemma4_12b
         }
     }
 
-    public func complete(_ request: AssistantRequest) async throws -> String {
+    func availability() async -> AssistantAvailability {
+        guard model.isCurrent, let option = await engine.models().first(where: { $0.model == model }) else {
+            return .unavailable(reason: "Check this Mac’s models in Settings > Models.")
+        }
+        if case .notInstalled(let reason) = option.availability { return .unavailable(reason: reason) }
+        return .available
+    }
+
+    func complete(_ request: AssistantRequest) async throws -> String {
+        guard model.isCurrent else { throw AssistantModelError.noModelAvailable(reason: "Choose an installed model.") }
         let turns = [ChatTurn(role: .system, content: request.instructions),
                      ChatTurn(role: .user, content: request.prompt)]
         let options = MferenceAppCore.GenerationOptions(thinking: false,
@@ -33,11 +35,12 @@ public struct QuickTextModel: AssistantTextModel {
                                                         temperature: Float(request.temperature))
         var streamed = ""
         do {
-            for try await update in engine.generate(model: .quick, turns: turns, options: options) {
+            for try await update in engine.generate(model: model, turns: turns, options: options) {
                 switch update {
                 case .content(let text): streamed += text
                 case .completed(let summary):
                     try Task.checkCancellation()
+                    guard summary.finish == .stop else { throw AssistantModelError.unreadableAnswer }
                     return summary.content.isEmpty ? streamed : summary.content
                 case .prepared, .reasoning, .toolCall: break
                 }

@@ -23,7 +23,7 @@ import Testing
     @Test func switchesReadAndWriteTheirSetting() {
         let settings = FixtureSettings()
         let all: [SettingSwitch] = [.webSearchEnabled, .offlineMode, .blockRemoteMailContent,
-                                    .remindersSyncEnabled, .useAppleModel]
+                                    .remindersSyncEnabled]
         for setting in all {
             let before = setting.get(settings)
             setting.set(settings, !before)
@@ -105,14 +105,14 @@ import Testing
     }
 
     @Test func modelRowsSayWhyTheyFailed() throws {
-        let library = FixtureModelLibrary(deep: .downloadFailed("Not enough free space"))
-        let deep = try #require(library.entries.first { $0.id == AppModel.deep.modelID })
-        #expect(SettingsView.modelRowSubtitle(deep).hasSuffix("\nDownload failed: Not enough free space"))
+        let library = FixtureModelLibrary(swift: .downloadFailed("Not enough free space"))
+        let swiftQwen = try #require(library.entries.first { $0.id == AppModel.swiftQwen4.modelID })
+        #expect(SettingsView.modelRowSubtitle(swiftQwen).hasSuffix("\nDownload failed: Not enough free space"))
     }
 
     @Test func sizesStayOnOneLine() throws {
-        let deep = try #require(FixtureModelLibrary().entries.first { $0.id == AppModel.deep.modelID })
-        #expect(SettingsView.modelRowSubtitle(deep).contains("12.1\u{00A0}GB"))
+        let swiftQwen = try #require(FixtureModelLibrary().entries.first { $0.id == AppModel.swiftQwen4.modelID })
+        #expect(SettingsView.modelRowSubtitle(swiftQwen).contains(ModelFormat.bytes(FixtureModelLibrary.swiftBytes).replacingOccurrences(of: " ", with: "\u{00A0}")))
     }
 
     @Test(arguments: [ColorScheme.light, .dark])

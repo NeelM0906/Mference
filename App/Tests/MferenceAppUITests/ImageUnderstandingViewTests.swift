@@ -1,27 +1,75 @@
 import Foundation
 @testable import MferenceAppCore
 @testable import MferenceAppUI
+import SwiftUI
 import Testing
 
 /// The library's "Image understanding" line: its approval, its labels, and
 /// the adapter's mapping from the core library row.
 @Suite @MainActor struct ImageUnderstandingViewTests {
-    static func library(quick: ModelEntryState = .ready, addOn: ModelEntryState,
+    static func library(model: ModelEntryState = .ready, addOn: ModelEntryState,
                         freeDiskGB: Int64 = 582) -> (FixtureModelLibrary, ModelEntry) {
-        let library = FixtureModelLibrary(freeDiskGB: freeDiskGB, quick: quick, deep: .notInstalled)
-        var quickEntry = library.entries[0]
-        quickEntry.imageUnderstanding = ImageUnderstandingEntry(state: addOn, sizeBytes: 672_423_616)
-        return (library, quickEntry)
+        let library = FixtureModelLibrary(freeDiskGB: freeDiskGB)
+        var entry = library.entries[0]
+        entry.id = "optional-encoder-fixture"
+        entry.productName = "Fixture"
+        entry.state = model
+        entry.imageUnderstanding = ImageUnderstandingEntry(state: addOn, sizeBytes: 672_423_616)
+        return (library, entry)
+    }
+
+    @Test func aMissingOrUnpairedGemmaEncoderCannotBeDownloaded() {
+        let library = FixtureModelLibrary()
+        var entry = LiveModelLibraryModel.entry(ModelLibraryRow(
+            model: .gemma4_12b, state: .installed, sizeBytes: DownloadSource.gemma4_12b.sizeBytes,
+            isDefault: true, fit: .fits, availability: .ready))
+        #expect(entry.isIncluded)
+        #expect(!ModelLibraryView.approveImageUnderstanding(entry, in: library))
+        entry.imageUnderstanding = ImageUnderstandingEntry(
+            state: .notInstalled, sizeBytes: Int64(DownloadSource.gemmaImageUnderstanding.sizeBytes))
+        #expect(!ModelLibraryView.approveImageUnderstanding(entry, in: library))
+        #expect(library.imageDownloads.isEmpty)
+    }
+
+    @Test func settingsExplainsTextOnlyRecoveryAndCountsVerifiedFiles() throws {
+        var entry = LiveModelLibraryModel.entry(ModelLibraryRow(
+            model: .gemma4_12b, state: .installed, sizeBytes: DownloadSource.gemma4_12b.sizeBytes,
+            isDefault: true, fit: .fits, availability: .ready))
+        let text = Int64(DownloadSource.gemma4_12b.sizeBytes)
+        let image = Int64(DownloadSource.gemmaImageUnderstanding.sizeBytes)
+        func subtitle() -> String { SettingsView.modelRowSubtitle(entry).replacingOccurrences(of: "\u{00A0}", with: " ") }
+        #expect(subtitle().contains("Text only") && subtitle().contains("Install Mference"))
+        #expect(subtitle().contains(ModelFormat.bytes(text)))
+        entry.imageUnderstanding = ImageUnderstandingEntry(state: .notInstalled, sizeBytes: image)
+        #expect(subtitle().contains("Text only"))
+        let library = FixtureModelLibrary()
+        library.defaultModelID = entry.id
+        library.entries = [entry] + [AppModel.minicpm5_15b, .swiftQwen4].map { model in
+            LiveModelLibraryModel.entry(ModelLibraryRow(
+                model: model, state: .downloadable, sizeBytes: DownloadSource.product[model]?.totalBytes ?? 0,
+                isDefault: false, fit: .fits))
+        }
+        try Snapshot.render(ModelLibraryView(library: library), name: "library-image-recovery")
+        try Snapshot.render(SettingsView(library: library), name: "settings-image-recovery")
+        #expect(library.downloads.isEmpty && library.imageDownloads.isEmpty && library.imageRemovals.isEmpty)
+        entry.imageUnderstanding?.state = .ready
+        #expect(subtitle().contains("Image support installed"))
+        #expect(subtitle().contains(ModelFormat.bytes(text + image)))
+        entry.state = .notInstalled
+        #expect(!subtitle().contains("download") && !subtitle().contains("Image support installed"))
+        #expect(subtitle().contains(ModelFormat.bytes(text)))
+        entry.imageUnderstanding?.state = .notInstalled
+        #expect(subtitle().contains(ModelFormat.bytes(text + image)))
     }
 
     @Test func downloadingNeedsTheModelAndRoomAndStartsOnlyOnce() {
         let (library, entry) = Self.library(addOn: .notInstalled)
         #expect(ModelLibraryView.approveImageUnderstanding(entry, in: library))
-        #expect(library.imageDownloads == [AppModel.quick.modelID])
+        #expect(library.imageDownloads == [entry.id])
 
         let (installed, installedEntry) = Self.library(addOn: .ready)
         #expect(!ModelLibraryView.approveImageUnderstanding(installedEntry, in: installed))
-        let (noModel, noModelEntry) = Self.library(quick: .notInstalled, addOn: .notInstalled)
+        let (noModel, noModelEntry) = Self.library(model: .notInstalled, addOn: .notInstalled)
         #expect(!ModelLibraryView.approveImageUnderstanding(noModelEntry, in: noModel))
         let (full, fullEntry) = Self.library(addOn: .notInstalled, freeDiskGB: 1)
         #expect(!ModelLibraryView.approveImageUnderstanding(fullEntry, in: full))
@@ -35,7 +83,7 @@ import Testing
     @Test func theLineSaysWhatItDoesAndWhatItCosts() {
         let (_, entry) = Self.library(addOn: .notInstalled)
         let message = ModelLibraryView.imageUnderstandingApprovalMessage(for: entry)
-        #expect(message.hasPrefix("Quick’s image understanding downloads (672"))
+        #expect(message.hasPrefix("Fixture’s image understanding downloads (672"))
         #expect(ImageUnderstandingLine.downloadTitle(.notInstalled) == "Download…")
         #expect(ImageUnderstandingLine.downloadTitle(.paused(TransferProgress(completedBytes: 1, totalBytes: 2)))
             == "Resume…")
@@ -44,7 +92,8 @@ import Testing
     }
 
     @Test func theAdapterMapsTheCoreRow() {
-        var row = ModelLibraryRow(model: .quick, state: .installed, sizeBytes: 2_912_109_728, isDefault: true,
+        var row = ModelLibraryRow(model: .gemma4_12b, state: .installed,
+                                  sizeBytes: DownloadSource.gemma4_12b.sizeBytes, isDefault: true,
                                   fit: .fits, availability: .ready)
         row.imageUnderstanding = ImageUnderstandingRow(
             state: .downloading(fraction: 0.5, receivedBytes: 336, totalBytes: 672), sizeBytes: 672)

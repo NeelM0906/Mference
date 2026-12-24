@@ -84,7 +84,7 @@ struct MetricsRow: View {
             HStack(spacing: MFSpacing.xs + 1) {
                 ContextRing(fraction: context.usedFraction)
                     .frame(width: HarnessMetrics.metricIcon, height: HarnessMetrics.metricIcon)
-                Text(MetricsFormat.percent(context.usedFraction))
+                Text(MetricsFormat.contextPercent(context))
                     .font(MFFont.caption.monospacedDigit())
             }
             .foregroundStyle(MFColor.tertiary)
@@ -94,7 +94,7 @@ struct MetricsRow: View {
             .contentShape(RoundedRectangle(cornerRadius: MFRadius.s))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(MetricsFormat.percent(context.usedFraction)) of context used")
+        .accessibilityLabel("\(MetricsFormat.contextPercent(context)) of context used")
         .accessibilityValue(MetricsFormat.contextUsed(context) + " tokens")
         .accessibilityHint("Shows what fills the context")
         .popover(isPresented: binding(.context), arrowEdge: .top) {
@@ -197,8 +197,8 @@ struct SpeedPanel: View {
 
     static func rows(_ speed: ChatMetricsSnapshot.Speed) -> [(String, String)] {
         var rows: [(String, String)] = []
-        if let value = speed.firstTokenLast { rows.append(("First word, last message", MetricsFormat.duration(value))) }
-        if let value = speed.firstTokenAverage { rows.append(("First word, average", MetricsFormat.duration(value))) }
+        if let value = speed.firstTokenLast { rows.append(("First output, latest turn", MetricsFormat.duration(value))) }
+        if let value = speed.firstTokenAverage { rows.append(("First output, average", MetricsFormat.duration(value))) }
         if let value = speed.readingTokensPerSecond { rows.append(("Reading the prompt", MetricsFormat.tokensPerSecond(value))) }
         rows.append(("Writing the answer", MetricsFormat.tokensPerSecond(speed.writingTokensPerSecond)))
         if let value = speed.modelTime { rows.append(("Model time", MetricsFormat.duration(value))) }
@@ -214,6 +214,12 @@ struct SpeedPanel: View {
                         detail: "\(MetricsFormat.plural(speed.turns, "turn")) · \(MetricsFormat.plural(speed.steps, "step"))")
             PanelDivider()
             ReadingList(rows: Self.rows(speed))
+            if speed.firstTokenLast != nil || speed.firstTokenAverage != nil {
+                Text("First output can be text, reasoning or a tool call. The visible reply may come later.")
+                    .font(MFFont.caption)
+                    .foregroundStyle(MFColor.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Speed")
@@ -279,7 +285,7 @@ struct ContextPanel: View {
         let parts = Self.parts(context)
         VStack(alignment: .leading, spacing: MFSpacing.m) {
             HStack(alignment: .firstTextBaseline, spacing: MFSpacing.snug) {
-                Text(MetricsFormat.percent(context.usedFraction)).font(MFFont.calloutSemibold)
+                Text(MetricsFormat.contextPercent(context)).font(MFFont.calloutSemibold)
                 Text("of context used").font(MFFont.callout).foregroundStyle(MFColor.secondary)
                 Spacer(minLength: MFSpacing.s)
                 Text(MetricsFormat.contextUsed(context))

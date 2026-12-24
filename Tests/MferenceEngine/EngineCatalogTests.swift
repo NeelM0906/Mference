@@ -33,12 +33,14 @@ struct EngineCatalogTests {
     }
 
     @Test func productSlotsHaveStableIdentifiersAndEngines() {
+        #expect(EngineProductSlot.shipping == [.gemma4_12b, .minicpm5_15b, .swiftQwen4])
         #expect(EngineProductSlot.allCases.map(\.modelID) == [
+            "gemma4-12b-mference-v2-r4-q4_k_m", "swift-qwen4-35b-a3b-iq2_s",
             "qwen3.5-4b", "qwen3.8-27b", "bonsai-2.5-27b-q2_0", "minicpm5-15b-a2.5b-q4_k_m", "qwen3.6-35b-a3b", "minicpm5-2b-int4g64",
             "minicpm5-1b-mlx-4bit", "maple-preview-2bit-mlx", "inkling-2-mini-ud-q4_k_xl", "qwen4-35b-a3b",
         ])
         #expect(Set(EngineProductSlot.allCases.map(\.modelID)).count == EngineProductSlot.allCases.count)
-        #expect(EngineProductSlot.allCases.filter { $0.engine == .llamaCpp } == [.quick, .deep, .bonsai27b, .minicpm5_15b, .qwen4])
+        #expect(EngineProductSlot.allCases.filter { $0.engine == .llamaCpp } == [.gemma4_12b, .swiftQwen4, .quick, .deep, .bonsai27b, .minicpm5_15b, .qwen4])
         for slot in EngineProductSlot.allCases {
             #expect(EngineProductSlot(modelID: slot.modelID) == slot)
         }

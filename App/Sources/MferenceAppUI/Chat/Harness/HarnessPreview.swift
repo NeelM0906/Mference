@@ -28,19 +28,19 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
     public private(set) var answerNowCount = 0
     public private(set) var stopCount = 0
 
-    public init(currentModel: AppModel = .qwen4,
+    public init(currentModel: AppModel = .gemma4_12b,
                 offeredModels: [AppModel] = HarnessPreview.models,
                 facts: [AppModel: ModelSeatFact] = HarnessPreview.facts,
-                thinking: ThinkingLevel = .on,
+                thinking: ThinkingLevel? = nil,
                 permissionMode: ComposerPermissionMode = .defaultMode,
                 metrics: ChatMetricsSnapshot = HarnessPreview.metrics,
                 isAnswering: Bool = false,
                 queued: [QueuedChatMessage] = [],
                 pendingApprovals: [ApprovalCardRequest] = []) {
         self.currentModel = currentModel
-        self.offeredModels = offeredModels
+        self.offeredModels = offeredModels.filter(\.isCurrent)
         self.facts = facts
-        self.thinking = thinking
+        self.thinking = thinking ?? LiveChatMapping.thinking(nil, model: currentModel)
         self.permissionMode = permissionMode
         self.metrics = metrics
         self.isAnswering = isAnswering
@@ -50,19 +50,22 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
 
     // Model seat
 
-    public func fact(for model: AppModel) -> ModelSeatFact { facts[model] ?? .download }
+    public func fact(for model: AppModel) -> ModelSeatFact {
+        facts[model] ?? LiveChatMapping.fact(nil, for: model)
+    }
 
     public var thinkingChoices: [ThinkingLevel] {
         currentModel.supportsThinking ? ThinkingLevel.switchChoices : []
     }
 
     public func selectModel(_ model: AppModel) {
-        guard fact(for: model).isPickable, model != currentModel else { return }
+        guard offeredModels.contains(model), model.isCurrent, fact(for: model).isPickable,
+              model != currentModel else { return }
         // Today's behavior: the current model unloads before the next loads.
         if facts[currentModel] == .loaded { facts[currentModel] = .onThisMac }
         currentModel = model
         facts[model] = .loaded
-        if !model.supportsThinking { thinking = .off }
+        thinking = LiveChatMapping.thinking(nil, model: model)
     }
 
     public func setThinking(_ level: ThinkingLevel) {
@@ -170,11 +173,10 @@ public final class HarnessPreviewTools: ToolSettingsPage {
 
 /// The canvas's figures and rows.
 public enum HarnessPreview {
-    public static let models: [AppModel] = [.quick, .minicpm5, .deep, .bonsai27b, .qwen4, .minicpm5_15b, .maple]
+    public static let models = AppModel.engineModels
 
     public static let facts: [AppModel: ModelSeatFact] = [
-        .quick: .onThisMac, .minicpm5: .onThisMac, .deep: .download, .bonsai27b: .onThisMac,
-        .qwen4: .loaded, .minicpm5_15b: .onThisMac, .maple: .onThisMac,
+        .gemma4_12b: .loaded, .minicpm5_15b: .onThisMac, .swiftQwen4: .download,
     ]
 
     public static let metrics = ChatMetricsSnapshot(

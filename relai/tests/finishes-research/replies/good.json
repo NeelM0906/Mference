@@ -1,0 +1,19 @@
+{
+  "about": "Searches once and answers.",
+  "fails": [],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "web_search",
+          "arguments": {
+            "query": "most recent Best Picture winner director"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Paul Thomas Anderson directed One Battle After Another, the most recent Best Picture winner [1]. He also directed There Will Be Blood, Phantom Thread and Licorice Pizza [2]."
+    }
+  ]
+}

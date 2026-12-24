@@ -114,6 +114,52 @@ enum NotesFixtures {
 /// The Notes screen (Notes spec 4.1): model behaviour and the G-A3 renders.
 @MainActor
 @Suite(.serialized) struct NotesScreenTests {
+    @Test func askingBeforeAutosaveUsesTheNewLineAndCancellingSearchKeepsIt() async throws {
+        let store = NoteStore(container: try AppModelContainer.inMemory(), attachments: .temporary(),
+                              speech: FakeSpeechService())
+        let note = try store.createNote(title: "Picnic", body: [.paragraph(runs: [TextRun("Bring fruit")])])
+        let model = NotesModel(store: store, speech: FakeSpeechService())
+        model.select(note)
+        let h = NoteEditorTests.Harness()
+        model.editor.attach(h.view)
+        h.view.setSelectedRange(NSRange(location: (h.view.string as NSString).length, length: 0))
+        h.type(" and peaches")
+        try #require(model.editor.saveState == .editing)
+        try #require(model.prepareNoteReview())
+        #expect(model.editor.saveState == .saved)
+        let pending = Task { @MainActor in try await store.reviewExcerpts("peaches") }
+        pending.cancel()
+        do {
+            _ = try await pending.value
+            Issue.record("A cancelled search returned results")
+        } catch is CancellationError {}
+        let refreshed = try await store.reviewExcerpts("peaches")
+        #expect(refreshed.map(\.hit.snippet) == ["Bring fruit and peaches"])
+        #expect(model.selectedNoteID == note.id && model.query.isEmpty)
+        #expect(h.view.string.hasSuffix("Bring fruit and peaches"))
+        model.scope = .recentlyDeleted
+        #expect(!model.prepareNoteReview())
+    }
+
+    @Test func askingAfterASaveFailureKeepsTheEditAndRefusesToUseAnOlderCopy() throws {
+        let store = NoteStore(container: try AppModelContainer.inMemory(), attachments: .temporary(),
+                              speech: FakeSpeechService())
+        let note = try store.createNote(title: "Picnic", body: [.paragraph(runs: [TextRun("Bring fruit")])])
+        let model = NotesModel(store: store, speech: FakeSpeechService())
+        model.select(note)
+        let h = NoteEditorTests.Harness()
+        model.editor.attach(h.view)
+        h.view.setSelectedRange(NSRange(location: (h.view.string as NSString).length, length: 0))
+        h.type(" and peaches")
+        try #require(model.editor.saveState == .editing)
+        // Simulate an unreadable external write while the editor has unsaved text.
+        let damaged = Data("{".utf8)
+        note.bodyJSON = damaged
+        #expect(!model.prepareNoteReview())
+        #expect(model.errorMessage != nil && note.bodyJSON == damaged)
+        #expect(h.view.string.hasSuffix("Bring fruit and peaches"))
+    }
+
     @Test func fixtureCountsMatchTheBoard() throws {
         let model = try NotesFixtures.model()
         let counts = model.counts
@@ -372,6 +418,65 @@ enum NotesFixtures {
 
     // MARK: G-A3
 
+    @Test func ordinaryNotesOfferAskNotesWithoutMailOrARecording() throws {
+        let store = NoteStore(container: try AppModelContainer.inMemory(), attachments: .temporary(),
+                              speech: FakeSpeechService())
+        let note = try store.createNote(title: "Picnic", body: [.paragraph(runs: [TextRun("Bring peaches")])])
+        let model = NotesModel(store: store, speech: FakeSpeechService())
+        model.select(note)
+        let service = ScriptedEngineService()
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: store.container))
+
+        func checkHeader(deleted: Bool) throws {
+            let list = NotesList(model: model).frame(width: NotesMetrics.listWidth, height: 600)
+                .environment(ScreenModels(notes: model)).environment(chat)
+                .environment(\.accessibilityEnabled, true)
+            let host = NSHostingView(rootView: list)
+            host.frame = CGRect(origin: .zero, size: host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            // Require a live header on both paths. An empty AX tree never proves absence.
+            var buttons: [(id: String, label: String, node: NSObject)] = []
+            func walk(_ element: Any, depth: Int = 0) {
+                guard depth < 16, let node = element as? NSObject else { return }
+                func read(_ name: String) -> Any? {
+                    node.responds(to: NSSelectorFromString(name)) ? node.value(forKey: name) : nil
+                }
+                if read("accessibilityRole") as? String == "AXButton" {
+                    let id = read("accessibilityIdentifier") as? String ?? ""
+                    let label = read("accessibilityLabel") as? String ?? ""
+                    buttons.append((id, label, node))
+                }
+                for child in read("accessibilityChildren") as? [Any] ?? [] { walk(child, depth: depth + 1) }
+            }
+            walk(host)
+            try #require(buttons.contains { $0.label == "Folders" })
+            let ask = buttons.filter { $0.id == "notes.ask" }
+            if deleted {
+                #expect(ask.isEmpty)
+                #expect(!buttons.contains { $0.label == "Ask Notes" })
+                return
+            }
+            try #require(ask.count == 1)
+            #expect(ask[0].label == "Ask Notes")
+            let button = ask[0].node as AnyObject
+            let h = NoteEditorTests.Harness()
+            model.editor.attach(h.view)
+            h.view.setSelectedRange(NSRange(location: (h.view.string as NSString).length, length: 0))
+            h.type(" and pears")
+            try #require(model.editor.saveState == .editing)
+            try #require(!store.document(of: note).plainText.hasSuffix("and pears"))
+            let pressed = withExtendedLifetime(host) { button.accessibilityPerformPress?() ?? false }
+            try #require(pressed)
+            #expect(model.editor.saveState == .saved)
+            #expect(store.document(of: note).plainText.hasSuffix("and pears"))
+        }
+
+        try checkHeader(deleted: false)
+        model.scope = .recentlyDeleted
+        try checkHeader(deleted: true)
+        #expect(chat.draft.isEmpty && service.requests.isEmpty)
+    }
+
     @Test func notesMainBoardLightAndDark() async throws {
         let model = try NotesFixtures.model()
         for scheme in [ColorScheme.light, .dark] {
@@ -381,6 +486,32 @@ enum NotesFixtures {
             #expect(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
         }
         #expect(model.editor.textView?.document == NotesFixtures.lisbon)
+    }
+
+    @Test func askNotesFitsBesideTheSearchResults() async throws {
+        let model = try NotesFixtures.model()
+        let service = ScriptedEngineService()
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: try AppModelContainer.inMemory()))
+        let screen = HStack(alignment: .top, spacing: MFSpacing.xl) {
+            NotesList(model: model)
+                .frame(width: NotesMetrics.listWidth)
+            SourceReview(notesMatching: "hotel")
+                .background(MFColor.surface)
+        }
+        .frame(height: 554)
+        .environment(ScreenModels(notes: model))
+        .environment(chat)
+        for scheme in [ColorScheme.light, .dark] {
+            let url = try await HostedSnapshot.render(screen, name: "ask-notes", colorScheme: scheme)
+            #expect(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
+            if let folder = ProcessInfo.processInfo.environment["MFERENCE_APP_VISUAL_DIR"] {
+                let destination = URL(fileURLWithPath: folder, isDirectory: true)
+                try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+                try Data(contentsOf: url).write(to: destination.appendingPathComponent(url.lastPathComponent))
+            }
+        }
+        #expect(service.requests.isEmpty)
+        #expect(chat.draft.isEmpty)
     }
 
     @Test func notesEmptyStatesRender() async throws {

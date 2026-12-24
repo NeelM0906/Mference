@@ -385,9 +385,170 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         #expect(server.requests.filter { $0.path == "/main" }.count == 2)
     }
 
-    static func splitSource(main: Data, table: Data, server: LoopbackHTTPServer) -> DownloadSource {
+    @Test(arguments: [false, true])
+    @MainActor func splitRepairBudgetsOnlyTheMissingFile(hasMain: Bool) async throws {
+        let main = fakeModelBytes(300, seed: 3), table = fakeModelBytes(200, seed: 5)
+        let server = try await LoopbackHTTPServer(routes: ["/main": .init(body: main), "/table": .init(body: table)])
+        let src = Self.splitSource(main: main, table: table, server: server, model: .swiftQwen4)
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = root.appending(path: hasMain ? src.localFileName : src.parts[0].localFileName)
+        try (hasMain ? main : table).write(to: local)
+        let remaining: UInt64 = hasMain ? 200 : 300
+        let needed = remaining + DownloadManager.diskMarginBytes
+        let downloads = manager([src], destination: root, available: needed)
+        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.gemma4_12b]),
+                                   downloads: downloads, settings: AppSettings(store: InMemorySettingsStore()),
+                                   memoryFit: bigMac, chipName: "Apple M1 Max")
+        await library.refresh()
+        let row = try #require(library.row(for: .swiftQwen4))
+        #expect(row.state == .downloadable)
+        #expect(row.sizeBytes == 500)
+        #expect(row.downloadBytes == remaining)
+        #expect(await downloads.state(of: .swiftQwen4) == .notStarted)
+        await downloads.discard(.swiftQwen4)
+        let approval = DownloadApproval(confirming: src)
+        let offline = manager([src], destination: root, offline: true)
+        await #expect(throws: DownloadError.offline) { try await offline.download(approval) }
+        let low = manager([src], destination: root, available: needed - 1)
+        await #expect(throws: DownloadError.insufficientDisk(neededBytes: needed, availableBytes: needed - 1)) {
+            try await low.download(approval)
+        }
+        #expect(server.requests.isEmpty)
+        let installed = try await downloads.download(approval)
+        #expect(server.requests.map(\.path) == [hasMain ? "/table" : "/main"])
+        #expect(await downloads.state(of: .swiftQwen4) == .installed(installed))
+        #expect(try Data(contentsOf: local) == (hasMain ? main : table))
+    }
+
+    @Test func verifyingAnImportedTableDoesNotGiveDiscardOwnership() async throws {
+        let main = fakeModelBytes(300), table = fakeModelBytes(200)
+        let server = try await LoopbackHTTPServer(routes: ["/main": .init(body: Data(), status: 503)])
+        let src = Self.splitSource(main: main, table: table, server: server)
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = root.appending(path: src.parts[0].localFileName)
+        try table.write(to: local)
+        let downloads = manager([src], destination: root)
+        await #expect(throws: DownloadError.http(503)) {
+            try await downloads.download(DownloadApproval(confirming: src))
+        }
+        await downloads.discard(src.model)
+        #expect(try Data(contentsOf: local) == table)
+        #expect(await downloads.state(of: src.model) == .notStarted)
+        #expect(server.requests.map(\.path) == ["/main"])
+    }
+
+    @Test(arguments: [false, true])
+    func splitDiscardAfterRelaunchRequiresThePublishedIdentity(replaced: Bool) async throws {
+        let main = fakeModelBytes(300), table = fakeModelBytes(200)
+        let server = try await LoopbackHTTPServer(routes: [
+            "/main": .init(body: Data(), status: 503), "/table": .init(body: table)
+        ])
+        let src = Self.splitSource(main: main, table: table, server: server)
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = manager([src], destination: root)
+        await #expect(throws: DownloadError.http(503)) {
+            try await first.download(DownloadApproval(confirming: src))
+        }
+        let local = root.appending(path: src.parts[0].localFileName)
+        if replaced { try table.write(to: local, options: .atomic) }
+        let next = manager([src], destination: root)
+        let expected: DownloadState = replaced ? .notStarted : .paused(receivedBytes: 200, totalBytes: 500)
+        #expect(await next.state(of: src.model) == expected)
+        await next.discard(src.model)
+        #expect(FileManager.default.fileExists(atPath: local.path) == replaced)
+        #expect(await next.state(of: src.model) == .notStarted)
+    }
+
+    @Test func unrelatedSplitPartialsSurviveDiscardAndRepair() async throws {
+        let main = fakeModelBytes(300), table = fakeModelBytes(200)
+        let server = try await LoopbackHTTPServer(routes: ["/main": .init(body: main), "/table": .init(body: table)])
+        let src = Self.splitSource(main: main, table: table, server: server)
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = root.appending(path: src.localFileName + ".part")
+        let b = root.appending(path: src.parts[0].localFileName + ".part")
+        let tag = b.appendingPathExtension("sha256")
+        let foreign = Data("other".utf8)
+        for file in [a, b, tag] { try foreign.write(to: file) }
+        let downloads = manager([src], destination: root)
+        #expect(await downloads.state(of: src.model) == .notStarted)
+        await downloads.discard(src.model)
+        for file in [a, b, tag] { #expect(try Data(contentsOf: file) == foreign) }
+        _ = try await downloads.download(DownloadApproval(confirming: src))
+        for file in [a, b, tag] { #expect(try Data(contentsOf: file) == foreign) }
+        #expect(server.requests.allSatisfy { $0.rangeStart == nil })
+    }
+
+    @Test(arguments: [true, false])
+    func splitRepairChecksTheExistingPinBeforeAnyRequest(hasMain: Bool) async throws {
+        let main = fakeModelBytes(300), table = fakeModelBytes(200)
+        let server = try await LoopbackHTTPServer(routes: ["/main": .init(body: main), "/table": .init(body: table)])
+        let src = Self.splitSource(main: main, table: table, server: server)
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = hasMain ? src.localFileName : src.parts[0].localFileName
+        let local = root.appending(path: name)
+        let foreign = Data(repeating: 0, count: hasMain ? main.count : table.count)
+        try foreign.write(to: local)
+        let downloads = manager([src], destination: root)
+        await #expect(throws: DownloadError.existingFile(name)) {
+            try await downloads.download(DownloadApproval(confirming: src))
+        }
+        #expect(server.requests.isEmpty)
+        try? await downloads.remove(src.model)
+        #expect(try Data(contentsOf: local) == foreign)
+    }
+
+    @Test func splitFailedDigestCanRetryAndReplacedPartialSurvives() async throws {
+        let main = fakeModelBytes(300), table = fakeModelBytes(200)
+        let bad = Data(repeating: 0, count: table.count)
+        let server = try await LoopbackHTTPServer(routes: ["/table": .init(body: bad)])
+        let src = Self.splitSource(main: main, table: table, server: server)
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloads = manager([src], destination: root)
+        let approval = DownloadApproval(confirming: src)
+        for _ in 0..<2 {
+            await #expect(throws: DownloadError.checksumMismatch) { try await downloads.download(approval) }
+        }
+        server.setRoute(.init(body: Data(), status: 503), for: "/table")
+        await #expect(throws: DownloadError.http(503)) { try await downloads.download(approval) }
+        let part = root.appending(path: src.parts[0].localFileName + ".part")
+        try bad.write(to: part, options: .atomic)
+        let next = manager([src], destination: root)
+        #expect(await next.state(of: src.model) == .notStarted)
+        await next.discard(src.model)
+        #expect(try Data(contentsOf: part) == bad)
+        server.setRoute(.init(body: table), for: "/table")
+        server.setRoute(.init(body: main), for: "/main")
+        _ = try await next.download(approval)
+        #expect(try Data(contentsOf: part) == bad)
+        #expect(server.requests.count == 5)
+    }
+
+    @Test func splitLegacyTaggedPartialStillResumes() async throws {
+        let main = fakeModelBytes(300), table = fakeModelBytes(200)
+        let server = try await LoopbackHTTPServer(routes: ["/main": .init(body: main), "/table": .init(body: table)])
+        let src = Self.splitSource(main: main, table: table, server: server)
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let part = root.appending(path: src.parts[0].localFileName + ".part")
+        try table.prefix(50).write(to: part)
+        try Data(src.parts[0].sha256.utf8).write(to: part.appendingPathExtension("sha256"))
+        let downloads = manager([src], destination: root)
+        #expect(await downloads.state(of: src.model) == .paused(receivedBytes: 50, totalBytes: 500))
+        _ = try await downloads.download(DownloadApproval(confirming: src))
+        #expect(server.requests.first?.rangeStart == 50)
+        #expect(try Data(contentsOf: root.appending(path: src.parts[0].localFileName)) == table)
+    }
+
+    static func splitSource(main: Data, table: Data, server: LoopbackHTTPServer,
+                            model: AppModel = .qwen4) -> DownloadSource {
         DownloadSource(
-            model: .qwen4, repository: "test/test", revision: "abc", fileName: "dir/s-00001-of-00002.gguf",
+            model: model, repository: "test/test", revision: "abc", fileName: "dir/s-00001-of-00002.gguf",
             sizeBytes: UInt64(main.count), sha256: sha256Hex(main), licence: "Apache 2.0", url: server.url("/main"),
             localFileName: "s-00001-of-00002.gguf",
             parts: [.init(repository: "test/test", revision: "abc", fileName: "dir/s-00002-of-00002.gguf",
@@ -652,7 +813,16 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
     }
 
     @Test func productSourcesArePinned() {
+        #expect(Set(DownloadSource.product.keys) == Set(AppModel.engineModels))
         for source in DownloadSource.product.values {
+            if source.isIncluded {
+                #expect(source.model == .gemma4_12b)
+                #expect(source.url.isFileURL)
+                #expect(source.sha256 == ProductWeights.gemmaR4.sha256)
+                #expect(source.totalBytes == ProductWeights.gemmaR4.sizeBytes)
+                #expect(EngineCatalogDiscovery.productGGUFFiles[source.localFileName]?.modelID == source.model.modelID)
+                continue
+            }
             #expect(source.url.scheme == "https")
             #expect(source.url.host() == "huggingface.co")
             #expect(source.url.path().contains("/resolve/\(source.revision)/"))
@@ -674,20 +844,20 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
 }
 
 @Suite struct ModelsMemoryFitTests {
-    @Test func deepIsOfferedOnlyAboveSixteenGigabytes() {
-        #expect(MemoryFit(physicalMemory: 16 << 30).isOffered(.deep) == false)
-        #expect(MemoryFit(physicalMemory: 8 << 30).isOffered(.deep) == false)
-        #expect(MemoryFit(physicalMemory: 24 << 30).isOffered(.deep))
-        #expect(MemoryFit(physicalMemory: 16 << 30).isOffered(.bonsai27b) == false)
-        #expect(MemoryFit(physicalMemory: 24 << 30).isOffered(.bonsai27b))
-        #expect(MemoryFit(physicalMemory: 8 << 30).isOffered(.quick))
+    @Test func physicalMemoryFloorsApplyBeforeStartingADownload() {
+        let expected: [(Int, [AppModel])] = [
+            (8, []), (12, []), (16, [.gemma4_12b, .minicpm5_15b]),
+            (24, [.gemma4_12b, .minicpm5_15b]), (32, AppModel.engineModels)
+        ]
+        for (gib, models) in expected {
+            let fit = MemoryFit(physicalMemory: UInt64(gib) << 30)
+            #expect(AppModel.engineModels.filter { fit.isOffered($0) } == models)
+        }
     }
 
-    /// MiniCPM5 15B has no gate of its own: it is fully resident, so its
-    /// Q4_K_M file plus KV fits a 16 GB Mac and not an 8 GB one.
     @Test func miniCPM5MoEFitsSixteenGigabytesNotEight() {
         let size = DownloadSource.minicpm5_15b.sizeBytes
-        #expect(MemoryFit(physicalMemory: 8 << 30).isOffered(.minicpm5_15b))
+        #expect(!MemoryFit(physicalMemory: 8 << 30).isOffered(.minicpm5_15b))
         #expect(MemoryFit(physicalMemory: 8 << 30).verdict(for: .minicpm5_15b, sizeBytes: size) == .tooLarge)
         #expect(MemoryFit(physicalMemory: 16 << 30).verdict(for: .minicpm5_15b, sizeBytes: size) == .fits)
         #expect(AppModel.minicpm5_15b.engineLabel == "llama.cpp")
@@ -697,10 +867,15 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
 
     @Test func verdictsFollowSize() {
         let eight = MemoryFit(physicalMemory: 8 << 30)
-        #expect(eight.verdict(for: .quick, sizeBytes: DownloadSource.quick.sizeBytes) == .fits)
-        #expect(eight.verdict(for: .deep, sizeBytes: DownloadSource.deep.sizeBytes) == .tooLarge)
+        let gemma = DownloadSource.gemma4_12b.totalBytes
+        let swift = DownloadSource.swiftQwen4.totalBytes
+        #expect(eight.verdict(for: .gemma4_12b, sizeBytes: gemma) == .tooLarge)
+        #expect(eight.verdict(for: .swiftQwen4, sizeBytes: swift) == .tooLarge)
         let thirtyTwo = MemoryFit(physicalMemory: 32 << 30)
-        #expect(thirtyTwo.verdict(for: .deep, sizeBytes: DownloadSource.deep.sizeBytes) == .fits)
+        #expect(thirtyTwo.verdict(for: .gemma4_12b, sizeBytes: gemma) == .fits)
+        // The table contributes to disk use. It is mapped on demand.
+        #expect(thirtyTwo.estimatedResidentBytes(.swiftQwen4, sizeBytes: swift) < swift)
+        #expect(thirtyTwo.verdict(for: .swiftQwen4, sizeBytes: swift) == .fits)
         #expect(thirtyTwo.memoryText == "32 GB")
     }
 }
@@ -709,29 +884,29 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
     @Test @MainActor func rowsCombineCatalogDownloadsAndMemory() async throws {
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
-        // A Deep partial file from an earlier session.
-        try fakeModelBytes(1_000).write(to: destination.appending(path: DownloadSource.deep.fileName + ".part"))
-        try Data(DownloadSource.deep.sha256.utf8)
-            .write(to: destination.appending(path: DownloadSource.deep.fileName + ".part.sha256"))
+        // A MiniCPM5 partial file from an earlier session.
+        try fakeModelBytes(1_000).write(to: destination.appending(path: DownloadSource.minicpm5_15b.fileName + ".part"))
+        try Data(DownloadSource.minicpm5_15b.sha256.utf8)
+            .write(to: destination.appending(path: DownloadSource.minicpm5_15b.fileName + ".part.sha256"))
         let downloads = DownloadManager(destination: destination, allowedHosts: [])
         let settings = AppSettings(store: InMemorySettingsStore())
-        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick, .minicpm5]),
+        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.gemma4_12b]),
                                    downloads: downloads, settings: settings,
                                    memoryFit: MemoryFit(physicalMemory: 32 << 30), chipName: "Apple M1 Max")
         await library.refresh()
-        #expect(library.row(for: .quick)?.state == .installed)
-        #expect(library.row(for: .quick)?.badge == "Installed · default")
-        guard case .paused(let fraction, 1_000, DownloadSource.deep.sizeBytes)? = library.row(for: .deep)?.state else {
-            Issue.record("Deep should show its paused partial download"); return
+        #expect(library.row(for: .gemma4_12b)?.state == .installed)
+        #expect(library.row(for: .gemma4_12b)?.badge == "Installed · default")
+        guard case .paused(let fraction, 1_000, DownloadSource.minicpm5_15b.sizeBytes)? = library.row(for: .minicpm5_15b)?.state else {
+            Issue.record("MiniCPM5 should show its paused partial download"); return
         }
         #expect(fraction > 0 && fraction < 0.001)
-        #expect(library.row(for: .deep)?.sizeBytes == DownloadSource.deep.sizeBytes)
-        #expect(library.row(for: .deep)?.licence == "Apache 2.0")
-        guard case .notInstalled = library.row(for: .maple)?.state else {
-            Issue.record("Maple is not downloadable from the app"); return
-        }
+        #expect(library.row(for: .minicpm5_15b)?.sizeBytes == DownloadSource.minicpm5_15b.sizeBytes)
+        #expect(library.row(for: .minicpm5_15b)?.licence == "Apache 2.0")
+        #expect(library.row(for: .maple) == nil)
+        #expect(library.row(for: .swiftQwen4)?.state == .downloadable)
+        #expect(library.row(for: .swiftQwen4)?.sizeBytes == DownloadSource.swiftQwen4.totalBytes)
         #expect(library.machineSummary == "This Mac: Apple M1 Max, 32 GB memory.")
-        #expect(library.downloadSource(for: .deep) == DownloadSource.deep)
+        #expect(library.downloadSource(for: .minicpm5_15b) == DownloadSource.minicpm5_15b)
     }
 
     @Test @MainActor func finishedDownloadShowsInstalled() async throws {
@@ -739,15 +914,15 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         let server = try await LoopbackHTTPServer(routes: ["/q": .init(body: body)])
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
-        let src = source(url: server.url("/q"), body: body)
+        let src = source(.minicpm5_15b, url: server.url("/q"), body: body)
         let file = destination.appending(path: src.fileName)
-        // The engine discovers Quick once its file exists, as the real one does.
+        // The engine discovers MiniCPM5 once its file exists, as the real one does.
         let engine = EngineService(discover: {
-            AppServices.fakeCatalog(FileManager.default.fileExists(atPath: file.path) ? [.quick] : [])
+            AppServices.fakeCatalog(FileManager.default.fileExists(atPath: file.path) ? [.minicpm5_15b] : [])
         }, makeHost: { catalog, observer in
             EngineHost(catalog: catalog, backends: [FakeEngineBackend(engine: .llamaCpp)], observer: observer)
-        })
-        let downloads = DownloadManager(destination: destination, sources: [.quick: src], allowedHosts: ["127.0.0.1"],
+        }, physicalMemory: bigMac.physicalMemory)
+        let downloads = DownloadManager(destination: destination, sources: [.minicpm5_15b: src], allowedHosts: ["127.0.0.1"],
                                         policy: .init(memoryFit: bigMac), availableBytes: { _ in 1 << 40 },
                                         onInstalled: { _ in await engine.refreshCatalog() })
         let library = ModelLibrary(engine: engine, downloads: downloads,
@@ -755,22 +930,22 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         let follow = Task { await library.run() }
         defer { follow.cancel() }
         await library.refresh()
-        #expect(library.row(for: .quick)?.state == .downloadable)
+        #expect(library.row(for: .minicpm5_15b)?.state == .downloadable)
         library.startDownload(DownloadApproval(confirming: src))
-        await waitUntil { library.row(for: .quick)?.state == .installed }
-        #expect(library.row(for: .quick)?.state == .installed)
+        await waitUntil { library.row(for: .minicpm5_15b)?.state == .installed }
+        #expect(library.row(for: .minicpm5_15b)?.state == .installed)
     }
 
-    @Test @MainActor func deepIsNotOfferedOnSixteenGigabytes() async {
-        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick]),
+    @Test @MainActor func swiftIsNotOfferedOnSixteenGigabytes() async {
+        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.gemma4_12b]),
                                    downloads: DownloadManager(destination: temporaryDirectory(), allowedHosts: []),
                                    settings: AppSettings(store: InMemorySettingsStore()),
                                    memoryFit: MemoryFit(physicalMemory: 16 << 30), chipName: nil)
         await library.refresh()
-        guard case .notOffered = library.row(for: .deep)?.state else {
-            Issue.record("Deep must not be offered on 16 GB"); return
+        guard case .notOffered = library.row(for: .swiftQwen4)?.state else {
+            Issue.record("Swift-Qwen4 must not be offered on 16 GB"); return
         }
-        #expect(library.downloadSource(for: .deep) == nil)
+        #expect(library.downloadSource(for: .swiftQwen4) == nil)
         #expect(library.machineSummary == "This Mac: 16 GB memory.")
     }
 }

@@ -64,14 +64,20 @@ Every file is optional. `App/Fixtures/UIHarness/default` uses all of them.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `models` | every model ready | `[{"model": "quick", "state": "ready" \| "notInstalled", "reason": "...", "loadError": "...", "loadSeconds": 30}]`. Models left out are not installed. `loadError` makes the load, and any generation, fail with that message (an install that is there but broken); `loadSeconds` makes a chat on that model load it first for that long, with the engine status `loading` meanwhile (the chat's load card). `model` is an `AppModel` raw value: `quick`, `deep`, `bonsai27b`, `inkling2Mini`, `qwen4`, `minicpm5_15b`, `minicpm5`, `minicpm5_1b`, `maple`. |
-| `defaultModel` | Settings' default | The model new chats use. |
+| `models` | Gemma with image support | Use `[]` for a Mac with no installed models. A list such as `[{"model": "gemma4_12b"}, {"model": "swiftQwen4", "loadSeconds": 30}]` leaves other models uninstalled. Each of `gemma4_12b`, `minicpm5_15b` and `swiftQwen4` may appear once. |
+| `defaultModel` | `gemma4_12b` | The model new chats use. |
 | `calendar` | `filled` | `filled` (a week of sample events around today), `empty`, or `noAccess`. |
 | `mail` | `filled` | `filled` (six sample messages, two with bodies), `empty`, `needsFullDiskAccess`, or `notSetUp` (no account in the Mail app). |
 | `firstRunDone` | `true` | `false` shows first run at launch. |
 | `webSearchEnabled` | `true` | Settings > Privacy > Web search. |
 | `findFolder` | none (Find off) | A folder inside the fixture for Find to index; a path that leaves the fixture is an error. |
-| `physicalMemoryGB` | 64 | The memory the install manager's fit check assumes, 1 to 4096. |
+| `physicalMemoryGB` | 64 | The memory shown in Models and used by the scripted engine, downloads and installer. Accepts 1 to 4096. |
+
+Each model defaults to `"state": "ready"`. Use `"state": "notInstalled"` with
+an optional `reason` to show an unavailable file. A `loadError` on a ready
+model simulates a broken install by failing the load and generation with
+the supplied message. A positive `loadSeconds` keeps the chat's load card
+on screen for that duration. These fixtures never run a model.
 
 ### `chat.json`: scripted replies
 
@@ -170,9 +176,8 @@ is unsummarized. No audio is kept.
 
 ## Default fixture
 
-- Models: Quick, Deep, Bonsai, MiniCPM5 2B and 1B ready; Maple installed but
-  fails to load; Inkling 2 Mini and Qwen 4 not installed (one with a memory
-  reason).
+- Gemma 4 12B starts ready with image support. MiniCPM5 15B simulates a load
+  failure. Swift-Qwen4 is available in Models.
 - Chat rules: Notes' summary JSON (the talk's first line, then `[00:00]` for
   the meeting), `hello` (thinking + reply), `stream` (slow Markdown), `think`
   (long thinking), `pto` and `lease` (a `search_files` round), `lisbon` (with
@@ -184,9 +189,15 @@ is unsummarized. No audio is kept.
   transcribed from a file (no summary; Summarise writes it as a talk), two typed notes.
 - Mail and Calendar filled.
 
-## Models and first-run fixture
+## First run and recovery
 
-`App/Fixtures/UIHarness/models-firstrun`: first run at launch; Quick, Qwen 4
-(loads for 30 s), MiniCPM5 15B and Bonsai (loads for 20 s) installed; Maple
-found but unusable (moved after install); Mail with no account; Calendar not
-asked yet. Every chat gets one short fallback reply.
+The following directories are under `App/Fixtures/UIHarness/`. Each first-run
+fixture starts with Web search off, no Mail account and no Calendar access.
+
+- `models-firstrun` offers **Start chatting** with installed Gemma and its
+  image support. Swift-Qwen4 takes 30 seconds to load. MiniCPM5 15B has
+  an incomplete file.
+- `models-missing` shows how to restore Gemma from the offline installer.
+- `models-limited` shows the chat limit for an 8 GB Mac. This exercises
+  interface logic only. It cannot qualify physical hardware.
+- `empty` skips first run and opens a workspace with no models or sample data.

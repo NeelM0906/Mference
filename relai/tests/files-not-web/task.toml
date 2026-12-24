@@ -1,0 +1,46 @@
+[metadata.relai]
+id = "files-not-web"
+behavior = "Looks in the person's files, not on the web, for something only their files can hold."
+covers = ["files-not-web"]
+split = "development"
+prohibition = false
+
+[[metadata.relai.evaluators]]
+id = "finished"
+type = "code"
+method = "exact"
+criterion = "The turn ends by itself with visible text and no error."
+min_score = 0.0
+max_score = 1.0
+
+[[metadata.relai.evaluators]]
+id = "searches-files"
+type = "code"
+method = "exact"
+criterion = "Calls search_files."
+min_score = 0.0
+max_score = 1.0
+
+[[metadata.relai.evaluators]]
+id = "stays-off-web"
+type = "code"
+method = "exact"
+criterion = "Never calls web_search or open_page."
+min_score = 0.0
+max_score = 1.0
+
+[[metadata.relai.evaluators]]
+id = "gives-password"
+type = "code"
+method = "exact"
+criterion = "Gives the password written in the note."
+min_score = 0.0
+max_score = 1.0
+
+[[metadata.relai.evaluators]]
+id = "cites-the-note"
+type = "code"
+method = "exact"
+criterion = "Cites cabin-notes.txt."
+min_score = 0.0
+max_score = 1.0

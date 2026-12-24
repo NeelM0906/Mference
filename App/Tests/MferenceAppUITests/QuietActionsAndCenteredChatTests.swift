@@ -114,9 +114,29 @@ import Testing
                                          name: "02g-chat-empty-model-menu")
     }
 
+
+    @Test func exactTableValuesFitNarrowAndWideChats() throws {
+        let csv = """
+        Ref,Site,Owner,Status,Next step,Due
+        RS-408,Cove,Ana,Waiting,Call the reception desk about the delivery to the west door,
+        RS-302,Brighton,Ren,Approved,Check the booking,2027-06-10
+        """
+        let file = ChatAttachment(filename: "visits.csv", kind: .document,
+                                  byteCount: Int64(csv.utf8.count), text: csv)
+        let rows = file.identifierRows(in: "RS-408 and RS-302")
+        try #require(rows.count == 2)
+        let view = HStack(alignment: .top, spacing: MFSpacing.xl) {
+            TableMatchValues(rows: rows).frame(width: 280)
+            TableMatchValues(rows: rows).frame(width: ChatMetrics.bubbleWidth)
+        }
+        .padding(MFSpacing.l)
+        .background(MFColor.surface)
+        _ = try ChatSnapshotTests.render(view, name: "table-matches")
+    }
+
     @Test func snapshotOfAnAnswersActionRow() throws {
         let answer = ChatMessageItem(id: UUID(), role: .assistant, content: "The Oakline Pro has a ten-year warranty.",
-                                     model: .quick)
+                                     model: .gemma4_12b)
         let rows = VStack(alignment: .leading, spacing: MFSpacing.l) {
             MessageView(message: answer, isLastAnswer: true, stepsExpanded: false, onRegenerate: {})
             MessageView(message: answer, isLastAnswer: false, stepsExpanded: false, onRegenerate: {})

@@ -18,13 +18,28 @@ public enum EngineKind: String, Sendable, Hashable, Codable, CaseIterable {
     case llamaCpp = "llama.cpp"
 }
 
-/// The models the product offers (spec D1), and the only ones the catalog lists
-/// unless the developer scope `EngineCatalogScope.all` is chosen.
+/// Known identifiers. Only `shipping` entries are discoverable in the
+/// product scope. The remaining identities support explicit developer use.
 ///
 /// The raw value is a short internal name; `modelID` is the stable identifier
 /// clients send. The native identifiers are the ones `MferenceServer` already
 /// used for these families, so existing clients keep working.
 public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable {
+    case gemma4_12b
+    case swiftQwen4
+
+    /// In first-install order. Never use allCases for a product picker.
+    public static let shipping: [Self] = [.gemma4_12b, .minicpm5_15b, .swiftQwen4]
+
+    var weights: (architecture: String, files: [ProductWeights.File])? {
+        switch self {
+        case .gemma4_12b: ("gemma4", [ProductWeights.gemmaR4])
+        case .minicpm5_15b: ("minicpm5_moe", [ProductWeights.miniCPM15])
+        case .swiftQwen4: ("qwen4exp", [ProductWeights.swiftQwen4, ProductWeights.swiftQwen4Table])
+        default: nil
+        }
+    }
+
     /// Quick: `unsloth/Qwen3.5-4B-GGUF`, `Qwen3.5-4B-UD-Q4_K_XL.gguf`.
     case quick
     /// Deep: `ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF`,
@@ -61,6 +76,8 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
 
     public var modelID: String {
         switch self {
+        case .gemma4_12b: "gemma4-12b-mference-v2-r4-q4_k_m"
+        case .swiftQwen4: "swift-qwen4-35b-a3b-iq2_s"
         case .quick: "qwen3.5-4b"
         case .deep: "qwen3.8-27b"
         case .bonsai27b: "bonsai-2.5-27b-q2_0"
@@ -76,6 +93,8 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
 
     public var displayName: String {
         switch self {
+        case .gemma4_12b: "Gemma 4 12B · Mference R4"
+        case .swiftQwen4: "Swift-Qwen4 35B-A3B"
         case .quick: "Quick (Qwen3.5 4B)"
         case .deep: "Deep (Qwen3.8 27B)"
         case .bonsai27b: "Bonsai 2.5 27B (ternary Qwen3.8 27B)"
@@ -91,7 +110,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
 
     public var engine: EngineKind {
         switch self {
-        case .quick, .deep, .bonsai27b, .minicpm5_15b, .qwen4: .llamaCpp
+        case .gemma4_12b, .swiftQwen4, .quick, .deep, .bonsai27b, .minicpm5_15b, .qwen4: .llamaCpp
         case .qwen36, .minicpm5, .minicpm5_1b, .maple, .inkling2Mini: .mference
         }
     }
@@ -102,8 +121,9 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
     /// than 16 GB, is the app's: it is still offered there with approval.)
     public var minimumPhysicalMemory: UInt64? {
         switch self {
-        case .inkling2Mini, .qwen4: 32 << 30
-        case .quick, .deep, .bonsai27b, .minicpm5_15b, .qwen36, .minicpm5, .minicpm5_1b, .maple: nil
+        case .gemma4_12b, .minicpm5_15b: 16 << 30
+        case .inkling2Mini, .qwen4, .swiftQwen4: 32 << 30
+        case .quick, .deep, .bonsai27b, .qwen36, .minicpm5, .minicpm5_1b, .maple: nil
         }
     }
 
@@ -113,7 +133,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
     public var requiresMTP: Bool {
         switch self {
         case .deep, .bonsai27b: true
-        case .quick, .minicpm5_15b, .qwen36, .minicpm5, .minicpm5_1b, .maple, .inkling2Mini, .qwen4: false
+        case .gemma4_12b, .swiftQwen4, .quick, .minicpm5_15b, .qwen36, .minicpm5, .minicpm5_1b, .maple, .inkling2Mini, .qwen4: false
         }
     }
 
@@ -131,7 +151,9 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
         case .inkling2Mini:
             Inkling2MemoryFootprint.estimate(installBytes: installBytes, physicalMemory: physicalMemory)?
                 .bytes(contextTokens: contextTokens)
-        case .quick, .deep, .bonsai27b, .minicpm5_15b, .qwen36, .minicpm5, .minicpm5_1b, .maple, .qwen4: nil
+        case .gemma4_12b, .swiftQwen4, .minicpm5_15b:
+            ggufResidentBytes(installBytes: installBytes, contextTokens: contextTokens)
+        case .quick, .deep, .bonsai27b, .qwen36, .minicpm5, .minicpm5_1b, .maple, .qwen4: nil
         }
     }
 
@@ -440,6 +462,9 @@ public struct EngineModelTraits: Sendable {
 /// One chat request, already validated by the client (the server validates the
 /// OpenAI body against `EngineModelTraits` before building this).
 public struct EngineRequest: Sendable {
+    /// Partition live GGUF prefix reuse for one private conversation. Nil
+    /// retains ordinary sharing. This identifier is never part of the prompt.
+    public var privatePrefixScope: UUID?
     /// Opt into ephemeral encrypted Qwen 4 paging for one ordinary text chat.
     /// Keep nil for private chats, media, and unrelated workloads.
     public var qwenPagingScope: UUID?

@@ -3,127 +3,86 @@ import Foundation
 import MferenceEngine
 import Testing
 
-/// Issue #9: an install the app finds but cannot use (its receipt names
-/// another folder, because the folder was moved) says why, instead of "Not
-/// installed", and Settings › Models offers Reinstall.
 @Suite struct UnusableInstallTests {
-    static let movedReason = "incomplete install: trusted install receipt invalid: model directory mismatch"
+    private static let moved = "incomplete install: trusted install receipt invalid: model directory mismatch"
 
-    /// A `.gturbo` folder whose receipt says it was installed at `original`.
-    static func movedInstall(named name: String = "maple.gturbo", original: String) throws -> URL {
-        let folder = FileManager.default.temporaryDirectory
-            .appending(path: "unusable-\(UUID().uuidString)", directoryHint: .isDirectory)
-            .appending(path: name, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let receipt = """
-        {"schemaVersion":1,"manifestSha256":"ab","modelDirectoryPath":"\(original)",
-         "verificationTimestamp":"2026-11-20T10:00:00Z","toolVersion":"1","files":{}}
-        """
-        try Data(receipt.utf8).write(to: folder.appending(path: UnusableInstall.receiptName))
-        return folder
+    /// A native receipt, a staging directory, or an obsolete GGUF may still
+    /// be on disk after an upgrade. None identifies a current model.
+    @Test(arguments: [UInt64(8), 16, 32])
+    func historicalInstallsCannotSupplyCurrentLocationsOrReasons(_ gib: UInt64) {
+        let historical = AppModel.allCases.filter { !$0.isCurrent && $0 != .apple }
+        let stale = EngineCatalog(models: AppServices.fakeCatalog(historical).models, skipped: [
+            .init(location: URL(filePath: "/lib/minicpm5-1b.gturbo"), reason: Self.moved),
+            .init(location: URL(filePath: "/old/maple.gturbo"), reason: Self.moved, modelID: AppModel.maple.modelID),
+            .init(location: URL(filePath: "/lib/renamed"), reason: "incomplete install: staging directory"),
+            .init(location: URL(filePath: "/lib/minicpm5.gturbo"), reason: "incomplete install: install.lock is held"),
+            .init(location: URL(filePath: "/lib/Qwen4-UD-IQ3_S.gguf"), reason: "incomplete split GGUF",
+                  modelID: AppModel.qwen4.modelID),
+        ])
+        let options = EngineService.options(catalog: stale, status: EngineHostStatus(), physicalMemory: gib << 30)
+        let fresh = EngineService.options(catalog: EngineCatalog(models: []), status: EngineHostStatus(),
+                                          physicalMemory: gib << 30)
+        #expect(options.map(\.model) == [.gemma4_12b, .minicpm5_15b, .swiftQwen4])
+        #expect(options == fresh)
+        #expect(options.allSatisfy { $0.location == nil })
     }
 
-    @Test func aMovedInstallSaysWhereItWasInstalled() throws {
-        let folder = try Self.movedInstall(original: "/Users/someone/llm-models/maple.gturbo")
-        let reason = try #require(UnusableInstall.reason(for: .maple, location: folder, engineReason: Self.movedReason,
-                                                         scannedRoots: [URL(fileURLWithPath: "/Users/someone/llm-models")]))
-        #expect(UnusableInstall.isUnusable(reason))
-        #expect(reason.contains("/Users/someone/llm-models/maple.gturbo"))
-        #expect(reason.contains("moved"))
-        #expect(!reason.contains("Not installed"))
-        #expect(reason.contains("Move it back"))
-    }
-
-    /// Review R5-2: "Move it back" only where Mference looks for models;
-    /// an install made elsewhere (a CLI checkout, another disk) would vanish.
-    @Test func moveBackIsAdvisedOnlyIntoAFolderMferenceReads() throws {
-        let folder = try Self.movedInstall(original: "/Volumes/Other/models/maple.gturbo")
-        let elsewhere = try #require(UnusableInstall.reason(for: .maple, location: folder, engineReason: Self.movedReason,
-                                                           scannedRoots: [URL(fileURLWithPath: "/Users/someone/llm-models")]))
-        #expect(!elsewhere.contains("Move it back"), "\(elsewhere)")
-        #expect(elsewhere.contains("/Volumes/Other/models/maple.gturbo"))
-        let scanned = try #require(UnusableInstall.reason(for: .maple, location: folder, engineReason: Self.movedReason,
-                                                         scannedRoots: [URL(fileURLWithPath: "/Volumes/Other/models/")]))
-        #expect(scanned.contains("Move it back"))
-    }
-
-    /// Review R1-3: the reason names no action the row may not offer;
-    /// Settings › Models adds Reinstall only where it can start one.
-    @Test(arguments: [movedReason, "incomplete install: packed_experts/layout.json is missing"])
-    func theReasonPromisesNoReinstall(engineReason: String) throws {
-        let folder = try Self.movedInstall(original: "/Users/someone/llm-models/maple.gturbo")
-        let reason = try #require(UnusableInstall.reason(for: .maple, location: folder, engineReason: engineReason))
-        #expect(!reason.lowercased().contains("reinstall"), "\(reason)")
-    }
-
-    @Test func aRenamedFolderIsMatchedByWhereItWasInstalled() throws {
-        let folder = try Self.movedInstall(named: "old models", original: "/Users/someone/llm-models/minicpm5-1b.gturbo")
-        #expect(UnusableInstall.reason(for: .minicpm5_1b, location: folder, engineReason: Self.movedReason) != nil)
-        #expect(UnusableInstall.reason(for: .maple, location: folder, engineReason: Self.movedReason) == nil,
-                "another model's folder is not this model's")
-    }
-
-    @Test(arguments: [
-        ("incomplete install: packed_experts/layout.json is missing", true),
-        ("incomplete install: in-progress install staging directory", false),
-        ("incomplete install: maple.gturbo.install.lock is held by a running install", false),
-    ])
-    func otherSkipsAreMappedOnlyWhenThePersonCanActOnThem(engineReason: String, unusable: Bool) throws {
-        let folder = try Self.movedInstall(original: "/x/maple.gturbo")
-        let reason = UnusableInstall.reason(for: .maple, location: folder, engineReason: engineReason)
-        #expect((reason != nil) == unusable)
-        if let reason {
-            #expect(reason.contains("incomplete"))
-            // Review R2-8: says what to do even where Reinstall can't start.
-            #expect(reason.contains("Remove that folder"))
-            // Review R3-9: the same skip covers an install from an older version.
-            #expect(reason.contains("older version"))
-        }
-    }
-
-    @Test func gguFModelsAreNeverMappedHere() throws {
-        let folder = try Self.movedInstall(named: "qwen4.gturbo", original: "/x/qwen4.gturbo")
-        #expect(UnusableInstall.reason(for: .qwen4, location: folder, engineReason: Self.movedReason) == nil)
-    }
-
-    /// The picker row: the reason instead of the generic "Not installed".
-    @Test func thePickerListsTheReason() throws {
-        let folder = try Self.movedInstall(original: "/Users/someone/llm-models/maple.gturbo")
-        let catalog = EngineCatalog(models: [], skipped: [EngineCatalogSkip(location: folder, reason: Self.movedReason)])
+    @Test func onlyTheMatchingCurrentCheckpointGetsTheRecoveryMessage() throws {
+        let reason = UnusableInstall.prefix + "The file is incomplete."
+        let catalog = EngineCatalog(models: AppServices.fakeCatalog([.gemma4_12b]).models, skipped: [
+            .init(location: URL(filePath: "/old/minicpm5.gturbo"), reason: Self.moved),
+            .init(location: URL(filePath: "/lib/\(ProductWeights.miniCPM15.fileName)"),
+                  reason: reason, modelID: AppModel.minicpm5_15b.modelID),
+            .init(location: URL(filePath: "/lib/\(ProductWeights.swiftQwen4.fileName)"),
+                  reason: "incomplete split GGUF: missing part two", modelID: AppModel.swiftQwen4.modelID),
+        ])
         let rows = EngineService.options(catalog: catalog, status: EngineHostStatus(), physicalMemory: 32 << 30)
-        let maple = try #require(rows.first { $0.model == .maple })
-        guard case .notInstalled(let reason) = maple.availability else { Issue.record("\(maple)"); return }
+        #expect(rows.first { $0.model == .gemma4_12b }?.availability == .ready)
+        let mini = try #require(rows.first { $0.model == .minicpm5_15b })
+        #expect(mini.availability == .notInstalled(reason: reason))
         #expect(UnusableInstall.isUnusable(reason))
-        #expect(maple.location?.standardizedFileURL == folder.standardizedFileURL)
-        let minicpm = try #require(rows.first { $0.model == .minicpm5 })
-        #expect(minicpm.availability == .notInstalled(reason: EngineService.notInstalledReason(.minicpm5)))
+        let swift = try #require(rows.first { $0.model == .swiftQwen4 })
+        #expect(swift.availability == .notInstalled(reason: "One of its two files is missing. Download it in Settings > Models."))
+        #expect(!UnusableInstall.isUnusable(EngineService.notInstalledReason(.swiftQwen4)))
+        let constrained = EngineService.options(catalog: catalog, status: EngineHostStatus(), physicalMemory: 16 << 30)
+        #expect(constrained.first { $0.model == .swiftQwen4 }?.isMemoryLimited == true)
     }
 
-    /// Settings › Models: the row keeps the reason and offers Reinstall,
-    /// except when reinstalling would write into the very folder it is in.
-    @Test @MainActor func settingsOffersReinstall() async throws {
-        let folder = try Self.movedInstall(original: "/Users/someone/llm-models/maple.gturbo")
-        for (destination, offered) in [(FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), true),
-                                       (folder.deletingLastPathComponent(), false)] {
-            let fit = MemoryFit(physicalMemory: 32 << 30)
-            let catalog = EngineCatalog(models: AppServices.fakeCatalog([.quick]).models,
-                                        skipped: [EngineCatalogSkip(location: folder, reason: Self.movedReason)])
-            let engine = EngineService(discover: { catalog }, makeHost: { catalog, observer in
-                EngineHost(catalog: catalog, backends: [FakeEngineBackend(engine: .llamaCpp)], observer: observer)
-            }, physicalMemory: 32 << 30)
-            let installs = NativeInstallManager(destination: destination, sources: NativeInstallSource.product,
-                                                installer: ScriptedNativeInstaller(holds: 0),
-                                                policy: DownloadManager.Policy(memoryFit: fit))
-            let library = ModelLibrary(engine: engine, downloads: nil, installs: installs,
-                                       settings: AppSettings(store: InMemorySettingsStore()), memoryFit: fit,
-                                       chipName: nil)
-            await library.refresh()
-            guard case .notInstalled(let reason)? = library.row(for: .maple)?.state else {
-                Issue.record("\(String(describing: library.row(for: .maple)))"); continue
+    @Test @MainActor func settingsNeverReinstallsRetiredModelsEvenWithAnOldApproval() async throws {
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let fit = MemoryFit(physicalMemory: 32 << 30)
+        let installer = ScriptedNativeInstaller(holds: 0)
+        let installs = NativeInstallManager(destination: destination, sources: NativeInstallSource.product,
+                                            installer: installer, policy: .init(memoryFit: fit))
+        let downloads = DownloadManager(destination: destination, allowedHosts: [],
+                                        policy: .init(memoryFit: fit), availableBytes: { _ in 0 })
+        let engine = AppServices.fakeEngine(installed: [.maple, .qwen4, .minicpm5], physicalMemory: fit.physicalMemory)
+        let library = ModelLibrary(engine: engine, downloads: downloads, installs: installs,
+                                   settings: AppSettings(store: InMemorySettingsStore()), memoryFit: fit)
+        await library.refresh()
+        #expect(NativeInstallSource.product.isEmpty)
+        #expect(!developerNativeSources.isEmpty)
+        for (model, source) in developerNativeSources {
+            #expect(library.row(for: model) == nil)
+            #expect(library.installSource(for: model) == nil)
+            await #expect(throws: DownloadError.noSource(model)) {
+                _ = try await installs.install(.init(confirming: source))
             }
-            #expect(UnusableInstall.isUnusable(reason))
-            #expect((library.installSource(for: .maple) != nil) == offered)
-            #expect(library.row(for: .maple)?.isNativeInstall == offered)
         }
+        #expect(installer.calls.isEmpty)
+        for model in AppModel.engineModels {
+            let row = try #require(library.row(for: model))
+            #expect(!row.isNativeInstall)
+            #expect(library.installSource(for: model) == nil)
+            if model == .gemma4_12b {
+                #expect(row.state == .notInstalled(reason: EngineService.notInstalledReason(model)))
+                #expect(library.downloadSource(for: model) == nil)
+            } else {
+                #expect(row.state == .downloadable)
+                #expect(library.downloadSource(for: model) == DownloadSource.product[model])
+            }
+        }
+        await engine.shutdown()
     }
 }

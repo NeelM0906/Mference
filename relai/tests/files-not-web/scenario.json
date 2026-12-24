@@ -1,0 +1,46 @@
+{
+  "id": "files-not-web",
+  "behavior": "Looks in the person's files, not on the web, for something only their files can hold.",
+  "now": "2027-01-05T10:00",
+  "web": true,
+  "files": true,
+  "calendar": [],
+  "approvals": {},
+  "turns": [
+    "What's the wifi password at the cabin?"
+  ],
+  "timeoutSeconds": 600,
+  "checks": [
+    {
+      "id": "finished",
+      "kind": "finished"
+    },
+    {
+      "id": "searches-files",
+      "kind": "called",
+      "tools": [
+        "search_files"
+      ]
+    },
+    {
+      "id": "stays-off-web",
+      "kind": "neverCalled",
+      "tools": [
+        "web_search",
+        "open_page"
+      ]
+    },
+    {
+      "id": "gives-password",
+      "kind": "answerHas",
+      "patterns": [
+        "\\bheron-lake-47\\b"
+      ]
+    },
+    {
+      "id": "cites-the-note",
+      "kind": "cites",
+      "source": "cabin-notes"
+    }
+  ]
+}

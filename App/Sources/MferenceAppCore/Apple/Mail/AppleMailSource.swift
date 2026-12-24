@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// One message in a list, from Mail's Envelope Index.
@@ -27,6 +28,28 @@ public struct MailMessageSummary: Sendable, Hashable, Identifiable {
     public var isInSentOrDrafts: Bool
 
     public var id: String { messageID }
+
+    /// Message-ID is shared by copies. The same physical row can move between
+    /// folders or appear under multiple labels within its account.
+    public struct Occurrence: Hashable, Sendable {
+        fileprivate let scheme: String
+        fileprivate let account: String
+        fileprivate let row: Int64
+        fileprivate let header: String
+        fileprivate let sender: String
+
+        /// Stable across launches and mailbox moves. Keep raw account and address
+        /// fields out of the planner's persistent list of handled suggestions.
+        var plannerKey: String {
+            let text = [scheme, account, String(row), header, sender].map { "\($0.utf8.count):\($0)" }.joined()
+            return "mail-copy:" + Data(SHA256.hash(data: Data(text.utf8))).base64EncodedString()
+        }
+    }
+
+    public var occurrence: Occurrence {
+        Occurrence(scheme: mailbox.scheme, account: mailbox.accountID, row: rowID,
+                   header: messageID, sender: senderAddress)
+    }
 
     public init(rowID: Int64, messageID: String, senderName: String, senderAddress: String, subject: String,
                 snippet: String, date: Date, isRead: Bool, mailbox: MailboxRef, isFlagged: Bool = false,
@@ -227,6 +250,9 @@ public actor AppleMailSource: MailSource {
     /// by SQLite.
     private var snapshotDirectory: URL?
     private var versionDirectory: URL?
+    /// The exact file used by the reader. Validation must never search the
+    /// mailbox or open another index snapshot to rediscover the selection.
+    private var lastRead: (occurrence: MailMessageSummary.Occurrence, url: URL)?
     /// Optional parts of the schema, probed when the store is opened.
     struct Features {
         var summaries = false
@@ -628,6 +654,7 @@ public actor AppleMailSource: MailSource {
     }
 
     public func body(of message: MailMessageSummary) async throws -> MailBody {
+        lastRead = nil
         _ = try open()
         guard let url = emlxURL(for: message) else { throw MailSourceError.messageNotFound }
         let handle: FileHandle
@@ -638,6 +665,28 @@ public actor AppleMailSource: MailSource {
         let data = try handle.read(upToCount: MailMessageParser.maximumBytes) ?? Data()
         guard let body = MailMessageParser.parseEMLX(data) else {
             throw MailSourceError.unreadable("The message could not be read.")
+        }
+        lastRead = (message.occurrence, url)
+        return body
+    }
+
+    /// A partial download or a short read cannot confirm a complete message.
+    /// Unlike the inbox preview, a selected source needs a valid byte count.
+    func selectedBody(of message: MailMessageSummary) -> MailBody? {
+        guard let lastRead, lastRead.occurrence == message.occurrence,
+              lastRead.url.lastPathComponent == "\(message.rowID).emlx",
+              (try? lastRead.url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              let handle = try? FileHandle(forReadingFrom: lastRead.url) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: MailMessageParser.maximumBytes),
+              let newline = data.firstIndex(of: 10), newline <= 20,
+              let count = Int(String(decoding: data[..<newline], as: UTF8.self)),
+              count > 0, count <= data.count - newline - 1,
+              let body = MailMessageParser.parseEMLX(data) else { return nil }
+        if let header = body.headers["message-id"], !message.messageID.hasPrefix("mail-row:") {
+            let trim = CharacterSet(charactersIn: "<> ")
+            guard header.trimmingCharacters(in: trim).utf8.elementsEqual(
+                message.messageID.trimmingCharacters(in: trim).utf8) else { return nil }
         }
         return body
     }

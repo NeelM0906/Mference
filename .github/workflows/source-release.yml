@@ -40,6 +40,9 @@ jobs:
           verify_root=$(mktemp -d "$RUNNER_TEMP/mference-source-verify.XXXXXX")
           tar -xzf "mference-$version.tar.gz" -C "$verify_root"
           cd "$verify_root/mference-$version"
+          python3 -B Scripts/check_engine_source.py
+          python3 -B Scripts/tests/test_gguf_pair.py
+          python3 -B -m unittest discover -s Scripts/tests -p test_stage_gguf.py
           swift build -c release --force-resolved-versions
           Scripts/test.sh
           .build/release/MferenceCLI --help

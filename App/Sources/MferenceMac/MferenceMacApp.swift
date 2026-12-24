@@ -24,62 +24,78 @@ struct MferenceMacApp: App {
 
     var body: some Scene {
         Window("Mference", id: "main") {
-            RootView(model: shell)
-                .defaultAppStorage(AppRuntime.shellDefaults)
-                // ScreenModels, U4's Scan, Calendar and Mail models and the
-                // model container, in one call (U2's helper).
-                .mferenceEnvironment(services: delegate.runtime.services,
-                                     screens: delegate.runtime.screenModels)
-                .environment(delegate.runtime.services)
-                .environment(delegate.runtime.chat)
-                .environment(delegate.runtime.voice)
-                .environment(delegate.runtime.usage)
-                // ⌘W closes the window: a dictation stops (the microphone is
-                // released, its last phrase lands); a meeting keeps going (D7).
-                .onDisappear {
-                    let voice = delegate.runtime.voice
-                    Task { await voice.stopDictation() }
-                }
-                .onAppear {
-                    // Leaving Notes mid-dictation: the last phrase lands first.
-                    let voice = delegate.runtime.voice
-                    shell.finishBeforeLeaving = { section in
-                        VoiceModels.finishBeforeLeaving(section, voice: voice)
+            if let runtime = delegate.runtime {
+                RootView(model: shell)
+                    .defaultAppStorage(AppRuntime.shellDefaults)
+                    // ScreenModels, U4's Scan, Calendar and Mail models and the
+                    // model container, in one call (U2's helper).
+                    .mferenceEnvironment(services: runtime.services,
+                                         screens: runtime.screenModels)
+                    .environment(runtime.services)
+                    .environment(runtime.chat)
+                    .environment(runtime.voice)
+                    .environment(runtime.usage)
+                    // ⌘W closes the window: a dictation stops (the microphone is
+                    // released, its last phrase lands); a meeting keeps going (D7).
+                    .onDisappear {
+                        let voice = runtime.voice
+                        Task { await voice.stopDictation() }
                     }
-                    // Calendar's "Open Settings" goes to Settings > Connections.
-                    let shell = shell
-                    delegate.runtime.services.apple?.calendar.openSettings = {
-                        shell.openSettings(.connections)
+                    .onAppear {
+                        // Leaving Notes mid-dictation: the last phrase lands first.
+                        let voice = runtime.voice
+                        shell.finishBeforeLeaving = { section in
+                            VoiceModels.finishBeforeLeaving(section, voice: voice)
+                        }
+                        // Calendar's "Open Settings" goes to Settings > Connections.
+                        let shell = shell
+                        runtime.services.apple?.calendar.openSettings = {
+                            shell.openSettings(.connections)
+                        }
+                        // Find's quick panel on ⌥Space, from any app.
+                        if AppRuntime.globalShortcuts, let find = runtime.services.find {
+                            let chat = runtime.chat
+                            let review: (AskSelection) -> Void = { [weak runtime = runtime] selection in
+                                guard let runtime else { return }
+                                runtime.review.enqueue(selection, services: runtime.services, chat: runtime.chat)
+                            }
+                            SelectionService.shared.install(review: review)
+                            FindPanelController.shared.install(
+                                find: find,
+                                isPrivate: { chat.isPrivate },
+                                askAbout: { url in
+                                    chat.startChat(about: url)
+                                    shell.show(.chat)
+                                },
+                                openFind: { shell.show(.find) }, review: review)
+                        }
                     }
-                    // Find's quick panel on ⌥Space, from any app.
-                    if AppRuntime.globalShortcuts, let find = delegate.runtime.services.find {
-                        let chat = delegate.runtime.chat
-                        FindPanelController.shared.install(
-                            find: find,
-                            askAbout: { url in
-                                chat.startChat(about: url)
-                                shell.show(.chat)
-                            },
-                            openFind: { shell.show(.find) })
+                    .task {
+                        if let path = WindowCapture.requestedPath {
+                            await WindowCapture.captureAndQuit(to: path)
+                        }
                     }
-                }
-                .task {
-                    if let path = WindowCapture.requestedPath {
-                        await WindowCapture.captureAndQuit(to: path)
-                    }
-                }
+            } else {
+                StoreRecoveryView()
+            }
         }
         .defaultSize(MFLayout.defaultWindow)
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
-            ShellCommands(model: shell, updates: delegate.runtime.services.updates)
-            VoiceCommands(voice: delegate.runtime.voice, shell: shell)
+            if let runtime = delegate.runtime {
+                ShellCommands(model: shell, updates: runtime.services.updates)
+                CommandGroup(after: .newItem) {
+                    Button("Ask About Sources…") {
+                        runtime.review.enqueue(.empty, services: runtime.services, chat: runtime.chat)
+                    }
+                }
+                VoiceCommands(voice: runtime.voice, shell: shell)
+            }
         }
 
         // While a meeting records: the time, Open, Pause or Resume, Stop (D7).
-        MenuBarExtra(isInserted: Binding(get: { delegate.runtime.voice.liveMeeting != nil }, set: { _ in })) {
-            if let live = delegate.runtime.voice.liveMeeting {
-                let voice = delegate.runtime.voice
+        MenuBarExtra(isInserted: Binding(get: { delegate.runtime?.voice.liveMeeting != nil }, set: { _ in })) {
+            if let voice = delegate.runtime?.voice, let live = voice.liveMeeting {
                 RecordingMenuContent(live: live, controls: voice.recordingControls,
                                      callAudioHint: voice.callAudioHint.map { message in
                                          .init(message: message, openSettings: { voice.openCallAudioSettings() },
@@ -88,23 +104,50 @@ struct MferenceMacApp: App {
                     openWindow(id: "main")
                     NSApp.activate()
                     shell.show(.notes)
-                    delegate.runtime.voice.openLiveMeeting()
+                    voice.openLiveMeeting()
                 }
             }
         } label: {
-            if let live = delegate.runtime.voice.liveMeeting {
+            if let live = delegate.runtime?.voice.liveMeeting {
                 RecordingMenuLabel(live: live, clock: recordingClock)
             }
         }
 
         // The menu-bar extra: engine state at a glance and quick actions,
         // over the same AppServices as the window.
-        MenuBarExtra {
-            MenuBarContent(runtime: delegate.runtime, shell: shell)
+        MenuBarExtra(isInserted: .constant(delegate.runtime != nil)) {
+            if let runtime = delegate.runtime {
+                MenuBarContent(runtime: runtime, shell: shell)
+            }
         } label: {
-            MenuBarLabel(model: delegate.runtime.menuBar)
+            if let runtime = delegate.runtime {
+                MenuBarLabel(model: runtime.menuBar)
+            }
         }
         .menuBarExtraStyle(.menu)
+    }
+}
+
+/// A failed database open creates no app services, menu extras or shortcuts.
+/// The next launch retries the original store without deleting or replacing it.
+struct StoreRecoveryView: View {
+    static let title = "Mference couldn’t open your local data"
+    static let detail = "To protect your chats and notes, Mference stopped before opening the workspace. Quit Mference, check free disk space and access to your home folder, then reopen the app. If this continues, keep your data in place and contact support."
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(Self.title, systemImage: "externaldrive.badge.exclamationmark")
+        } description: {
+            Text(Self.detail)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 440)
+                .textSelection(.enabled)
+        } actions: {
+            Button("Quit Mference") { NSApp.terminate(nil) }
+                .keyboardShortcut(.defaultAction)
+        }
+        .padding()
+        .frame(minWidth: 460, minHeight: 350)
     }
 }
 
@@ -121,12 +164,12 @@ private struct MenuBarContent: View {
                     actions: MenuBarActions(
                         openWindow: showWindow,
                         newChat: {
-                            runtime.chat.newChat()
+                            if !runtime.chat.keepUnsentReview() { runtime.chat.newChat() }
                             shell.show(.chat)
                             showWindow()
                         },
                         newPrivateChat: {
-                            runtime.chat.newChat(isPrivate: true)
+                            if !runtime.chat.keepUnsentReview() { runtime.chat.newChat(isPrivate: true) }
                             shell.show(.chat)
                             showWindow()
                         },

@@ -43,7 +43,8 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
     public var defaultModelID: String {
         get { settings.defaultModel.modelID }
         set {
-            guard let model = AppModel(modelID: newValue) else { return }
+            guard let model = AppModel(modelID: newValue), model.isCurrent,
+                  library.memoryFit.isOffered(model) else { return }
             settings.defaultModel = model
         }
     }
@@ -130,6 +131,8 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
                    fit: fit(row),
                    imageUnderstanding: row.imageUnderstanding.map(imageUnderstanding),
                    downloadBytes: row.downloadBytes.map { Int64(clamping: $0) },
+                   checkingSplit: row.model == .swiftQwen4 && row.state == .verifying,
+                   hasSplitTransfer: row.hasSplitTransfer,
                    installsNatively: row.isNativeInstall,
                    hasSavedInstall: row.hasSavedInstall,
                    unusableReason: unusableReason(row))
@@ -142,7 +145,7 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
     }
 
     static func imageUnderstanding(_ addOn: ImageUnderstandingRow) -> ImageUnderstandingEntry {
-        let row = ModelLibraryRow(model: .quick, state: addOn.state, sizeBytes: addOn.sizeBytes,
+        let row = ModelLibraryRow(model: .gemma4_12b, state: addOn.state, sizeBytes: addOn.sizeBytes,
                                   isDefault: false, fit: .fits)
         return ImageUnderstandingEntry(state: state(row), sizeBytes: Int64(clamping: addOn.sizeBytes),
                                        externalLocation: addOn.isRemovable ? nil : addOn.location?.path)
@@ -176,14 +179,14 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         // found but skipped): not offered, so no row shows a Download button
         // that could not start anything. The chat picker keeps the reason.
         // One it cannot use but may install again keeps the usual offer.
-        if case .notInstalled(let reason) = row.state, !(UnusableInstall.isUnusable(reason) && row.isNativeInstall) {
+        if case .notInstalled(let reason) = row.state, !row.model.isCurrent,
+           !(UnusableInstall.isUnusable(reason) && row.isNativeInstall) {
             return .tooLarge(reason)
         }
         switch row.fit {
         case .tooLarge: return .tooLarge(MemoryFit.tooLargeReason)
         case .fits, .tight:
-            // Deep and Bonsai are offered only above 16 GB and only after approval (L4).
-            return (row.model == .deep || row.model == .bonsai27b) && row.state != .installed
+            return row.model.isCurrent && row.model != .gemma4_12b && row.state != .installed
                 ? .offerWithApproval : .fits
         }
     }
@@ -194,7 +197,8 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         case .deep: "Qwen3.8 27B"
         case .bonsai27b: "Ternary Qwen3.8 27B"
         case .inkling2Mini: "Looped MoE"
-        case .qwen4: "35B-A3B"
+        case .gemma4_12b: "12B"
+        case .qwen4, .swiftQwen4: "35B-A3B"
         case .minicpm5: "2B"
         case .minicpm5_1b: "1B"
         case .minicpm5_15b: "15B-A2.5B"
@@ -208,6 +212,8 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         case .deep: "ISTA GSQ-RCO IQ3_S with MTP"
         case .bonsai27b: "PrismML ternary Q2_0 with MTP"
         case .inkling2Mini: "Mference install of Unsloth UD-Q4_K_XL"
+        case .gemma4_12b: "Mference v2 R4 · Q4_K_M"
+        case .swiftQwen4: "Swift IQ2_S, two files"
         case .qwen4: "Unsloth UD-IQ3_S with MTP, two files"
         case .minicpm5: "Mference install, 4-bit"
         case .minicpm5_1b: "Mference install, 4-bit"

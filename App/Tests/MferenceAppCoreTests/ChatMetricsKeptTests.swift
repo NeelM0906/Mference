@@ -25,11 +25,14 @@ import Testing
     }
 
     @Test func switchingTheModelEstimatesTheContextAgain() async throws {
-        let service = ScriptedEngineService()
+        let service = ScriptedEngineService(options: [
+            .init(model: .gemma4_12b, availability: .ready, contextLength: 32_768),
+            .init(model: .minicpm5_15b, availability: .ready, contextLength: 16_384),
+        ])
         let (chat, _) = try await ChatBudgetTests.chat(service)
         #expect(chat.contextUsage?.window == 32_768)
-        chat.selectModel(.minicpm5)
-        #expect(chat.model == .minicpm5)
+        chat.selectModel(.minicpm5_15b)
+        #expect(chat.model == .minicpm5_15b)
         #expect(chat.contextUsage?.window == 16_384)
         #expect(service.requests.isEmpty)
     }

@@ -85,7 +85,7 @@ public struct FindSearcher: Sendable {
         let files = try await index.files(ids: Array(candidates))
         let earliest = query.modified.earliest(now: now)
         candidates = candidates.filter { id in
-            guard let file = files[id] else { return false }
+            guard let file = files[id], file.state != .pending else { return false }
             if !query.kind.includes(file.kind) { return false }
             if let earliest, file.modified < earliest { return false }
             if let folder = query.folder.map({ FindPaths.normalize($0.resolvingSymlinksInPath().path) }),
@@ -203,6 +203,7 @@ public struct FindSearcher: Sendable {
                                       isWeak: item.score < topScore * Self.weakFraction, passage: text,
                                       time: modality == .text ? nil : chunk?.start,
                                       matches: found.matches, bestMatch: found.best))
+            results[results.count - 1].fileVersion = FindFileVersion(file)
         }
         if otherPassages > 0, !words.isEmpty, !Task.isCancelled {
             // Text results only (a picture's OCR text is not another page).

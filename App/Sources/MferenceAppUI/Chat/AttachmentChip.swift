@@ -10,7 +10,7 @@ struct AttachmentChip: View {
 
     var body: some View {
         HStack(spacing: MFSpacing.xs + 1) {
-            icon
+            icon.accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
                 Text(pending.filename)
                     .font(MFFont.chip)
@@ -19,9 +19,12 @@ struct AttachmentChip: View {
                     .truncationMode(.middle)
                 Text(detail)
                     .font(MFFont.preview)
-                    .foregroundStyle(isFailed ? MFColor.danger : MFColor.tertiary)
+                    .foregroundStyle(pending.isFailed ? MFColor.danger : MFColor.tertiary)
                     .lineLimit(1)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(pending.filename), \(detail)")
+            .help("\(pending.filename) — \(detail)")
             Button(action: onRemove) {
                 Image(systemName: "xmark")
                     .imageScale(.small)
@@ -38,8 +41,7 @@ struct AttachmentChip: View {
         .padding(.vertical, MFSpacing.xs)
         .frame(maxWidth: ChatMetrics.attachmentChipWidth, alignment: .leading)
         .background(MFColor.fill, in: RoundedRectangle(cornerRadius: MFRadius.m))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(pending.filename), \(detail)")
+        .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder
@@ -56,11 +58,6 @@ struct AttachmentChip: View {
             Image(systemName: pending.kind == .image ? "photo" : "doc.text")
                 .foregroundStyle(MFColor.secondary)
         }
-    }
-
-    private var isFailed: Bool {
-        if case .failed = pending.state { return true }
-        return false
     }
 
     private var detail: String {

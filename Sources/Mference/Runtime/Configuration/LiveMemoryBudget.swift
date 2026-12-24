@@ -28,7 +28,7 @@ public struct LiveMemorySnapshot: Sendable, Equatable {
     /// speculative page in both). Inactive pages also include anonymous
     /// memory, which can only be reclaimed by compressing or swapping it.
     public let external: UInt64
-    /// Diagnostics only; never part of an available view.
+    /// Hard exclusions for a mapped-context allowance.
     public let wired: UInt64
     public let compressed: UInt64
     public let swapUsed: UInt64
@@ -370,8 +370,10 @@ public final class LiveMemoryBudget: @unchecked Sendable {
     /// Substitution for the initial allocation only. No other context can
     /// exist, and this provision cannot exceed its original byte envelope.
     /// Debit the full amount against competing reservations until release.
+    /// An explicit mapped-context profile may use the smallest
+    /// of that limit, the baseline and 2 GiB. Other callers retain 1,600 MiB.
     public func reserveInitialContext(_ bytes: UInt64, baseline: UInt64,
-                                      mappedGGUF: Bool = false) -> Reservation? {
+                                      mappedGGUF: Bool = false, mappedLimit: UInt64 = 1_600 << 20) -> Reservation? {
         lock.lock()
         defer { lock.unlock() }
         let snap = snapshotProvider()
@@ -381,7 +383,7 @@ public final class LiveMemoryBudget: @unchecked Sendable {
         // reclaimable, including clean mapped pages on the active queue.
         // This is an estimate, never a guarantee of free memory.
         var available = snap.availableIncludingFileCache
-        if mappedGGUF, snap.physical >= 32 << 30, bytes <= 1_600 << 20 {
+        if mappedGGUF, snap.physical >= 32 << 30, bytes <= min(mappedLimit, baseline, 2 << 30) {
             let file = Self.subtract(snap.external, snap.speculative)
             let estimate = file / 2
             let unused = Self.subtract(snap.physical, snap.wired, snap.compressed)
@@ -394,6 +396,45 @@ public final class LiveMemoryBudget: @unchecked Sendable {
                                      snap.gpuCurrentAllocated ?? 0, pendingGPUBytes),
               bytes <= Self.subtract(available, pendingBytes,
                                      Self.gpuWorkingSetMargin) else { return nil }
+        return holdContextLocked(bytes)
+    }
+
+    /// A bounded handoff for a known, resident mmap model. The normal
+    /// inactive-file lower bound can be zero even with GiBs of file pages.
+    /// Count at most half the system's file-backed pages, capped by the
+    /// mapped file size. This estimates reclaimable pages and does not
+    /// identify them as model pages. No purgeable or speculative pages are
+    /// added separately because they can already be in the file count.
+    ///
+    /// The old model, graph and KV remain live in the device and system
+    /// counters. Also count them explicitly in the physical memory plan.
+    /// The caller supplies a fresh kernel pressure read independent of
+    /// this budget, since the final check runs under the lock.
+    package func reserveMappedReplacement(_ bytes: UInt64, baseline: UInt64, currentKV: UInt64,
+                                          residentBase: UInt64, mappedBytes: UInt64,
+                                          normalPressure: () -> Bool) -> Reservation? {
+        lock.lock()
+        defer { lock.unlock() }
+        let snap = snapshotProvider()
+        guard snap.physical >= 32 << 30, level == .normal, snap.pressure == .normal,
+              bytes > 0, bytes <= baseline, baseline <= 2 << 30,
+              mappedBytes > 0, residentBase > mappedBytes, currentKV > 0,
+              let ceiling = snap.gpuRecommendedMaxWorkingSet,
+              let allocated = snap.gpuCurrentAllocated, allocated >= currentKV else { return nil }
+        let file = min(snap.external, mappedBytes)
+        let margin = Self.gpuWorkingSetMargin
+        let reserve = max(headroom(snap.physical), Self.defaultHeadroom(physical: snap.physical))
+        let planning = max(snap.physical / 4, reserve)
+        guard bytes <= Self.subtract(snap.physical, planning, residentBase, currentKV, pendingBytes),
+              bytes <= Self.subtract(snap.physical, snap.wired, snap.compressed, reserve, pendingBytes),
+              bytes <= Self.subtract(LiveMemorySnapshot.sum(snap.free, file), reserve, pendingBytes),
+              bytes <= Self.subtract(LiveMemorySnapshot.sum(snap.free, file / 2), margin, pendingBytes),
+              bytes <= Self.subtract(ceiling, allocated, margin, pendingGPUBytes),
+              normalPressure() else { return nil }
+        return holdContextLocked(bytes)
+    }
+
+    private func holdContextLocked(_ bytes: UInt64) -> Reservation {
         pendingBytes += bytes
         pendingGPUBytes += bytes
         ownerBytes[.prefixCache, default: 0] += bytes

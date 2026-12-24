@@ -4,18 +4,17 @@
 the models the product offers, keeps exactly one of them loaded, and runs
 chat requests on it, whatever runs the model underneath: Mference's own
 runtime for `.gturbo` installs, or llama.cpp linked in-process for `.gguf`
-files. `MferenceServer`'s library mode is moving onto it, and the SwiftUI app
-will later use the same API.
+files. Both the SwiftUI app and the library server use this API.
 
 ```
-MferenceServer (OpenAI API)   ·   app (later)
+MferenceServer (OpenAI API)   ·   SwiftUI app
         │                          │
         └────────── MferenceEngine ┘
    EngineCatalog   which models exist, by stable ID
    EngineHost      one resident model, one request at a time
    EngineModel     prepare (render) → generate (stream) → completion
      ├─ NativeBackend   Model + ForwardRunnerFactory + runRawCompletion
-     └─ LlamaBackend    libllama (+ llama.cpp's draft-mtp for Deep)
+     └─ LlamaBackend    libllama (the three Mac app checkpoints)
 ```
 
 This page covers the public API, the identifiers, and the lifecycle. Server
@@ -23,106 +22,341 @@ behaviour is in [OPENAI_SERVER.md](OPENAI_SERVER.md).
 
 ## Models and identifiers
 
-The product catalog has ten models and lists only these by default. The app
-offers nine of them: Qwen 4 replaced Qwen 3.6 there, which the engine and
-`MferenceServer --library` still serve. The app downloads both of Qwen4's GGUF
-parts into `~/llm-models/gguf`, the second part first.
+The Mac app and `MferenceServer --library` share
+[`EngineProductSlot.shipping`](../Sources/MferenceEngine/EngineTypes.swift).
+Only these checkpoints are product models. Each uses the in-process GGUF
+backend and the chat template stored in its main file.
 
-| Slot | ID | Engine | On disk |
+| Public ID | Architecture | Files | Memory floor |
 | --- | --- | --- | --- |
-| Quick | `qwen3.5-4b` | `llama.cpp` | `~/llm-models/gguf/Qwen3.5-4B-UD-Q4_K_XL.gguf` |
-| Deep | `qwen3.8-27b` | `llama.cpp` | `~/llm-models/gguf/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf` (carries MTP tensors) |
-| Bonsai | `bonsai-2.5-27b-q2_0` | `llama.cpp` | `~/llm-models/gguf/Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf` (carries MTP tensors) |
-| MiniCPM5 15B | `minicpm5-15b-a2.5b-q4_k_m` | `llama.cpp` | `~/llm-models/gguf/MiniCPM5-15B-A2.5B-Q4_K_M.gguf` |
-| Qwen 3.6 | `qwen3.6-35b-a3b` | `mference` | `qwen36.gturbo` |
-| MiniCPM5 | `minicpm5-2b-int4g64` | `mference` | `minicpm5.gturbo` |
-| MiniCPM5 1B | `minicpm5-1b-mlx-4bit` | `mference` | `minicpm5-1b.gturbo` |
-| Maple | `maple-preview-2bit-mlx` | `mference` | `maple.gturbo` |
-| Inkling 2 Mini | `inkling-2-mini-ud-q4_k_xl` | `mference` | `inkling2mini.gturbo` (32 GB of memory and up) |
-| Qwen4 | `qwen4-35b-a3b` | `llama.cpp` | `~/llm-models/gguf/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf` and its `-00002-of-00002` part (carries MTP tensors; 32 GB of memory and up) |
+| `gemma4-12b-mference-v2-r4-q4_k_m` | `gemma4` | Q4_K_M plus the matching F16 image encoder | 16 GiB |
+| `minicpm5-15b-a2.5b-q4_k_m` | `minicpm5_moe` | Q4_K_M | 16 GiB |
+| `swift-qwen4-35b-a3b-iq2_s` | `qwen4exp` | IQ2_S weights and the companion table | 32 GiB |
 
-Bonsai is PrismML's ternary Qwen3.8-27B in llama.cpp's stock `Q2_0` type,
-stored in a blockwise Hadamard basis (`prism.hadamard` metadata); the vendored
-llama.cpp applies the matching activation transform (FWHT). PrismML's
-`PTQ1_0` and `PQ2_0` packings need their fork and are not supported. Bonsai
-follows Deep in everything below: MTP, the catalog's MTP check, vision.
+[ProductWeights.swift](../Sources/MferenceEngine/ProductWeights.swift) pins
+the exact names, byte counts and SHA-256 digests. The installer includes
+the first model and encoder. For the second and third, the app downloads
+only after approval. The decoder retains historical IDs so earlier
+transcripts can still describe what generated them.
 
-MiniCPM5 15B is OpenBMB's sparse mixture of experts (15B, 2.5B active: 160
-routed experts, 16 per token, one shared), llama.cpp's `minicpm5_moe`
-architecture from the `74e7f446` pin on. llama.cpp keeps every expert
-resident; there is no SSD streaming on this path. It has no MTP head and no
-vision projector. Its tokenizer carries MiniCPM's `<function` token, so it
-uses the `minicpm` chat dialect and the same XML tool-call parsing as the
-native MiniCPM5 installs; its template thinks unless `enable_thinking` is
-false. Like the native MiniCPM5 installs, it reports that thinking as
-reasoning, apart from the answer.
-
-Deep decodes with its MTP head: `LlamaBackend` loads the GGUF's nextn
-layer and drafts with llama.cpp's own `draft-mtp` (`common_speculative`, up
-to three drafted tokens per step, verified by the target). Greedy output
-with MTP on is equivalent to MTP off but not guaranteed byte-identical: the
-target verifies the drafted tokens as one batch, which differs numerically
-from single-token decode, so a near-tied token can come out differently. It
-was token-identical on all 7 engine trace cases. Through the server, 8 of 10
-outputs (5 requests, each streamed and not) matched; the other two, one
-prompt in both modes, differ from one phrase on. The catalog requires the file's MTP tensors, and the server
-serves Deep only with MTP.
-
-Deep, Bonsai and Qwen 4 can reuse a matching text prefix with MTP on.
-Only a completed request can supply tokens. The target and draft must
-agree on the sequence position. One optional in-memory checkpoint holds
-recurrent state and the drafter’s carry row (up to 256 MiB). Qwen 4 resumes
-only at a matching prefill batch boundary. An incompatible prefix, failed
-restore, cancellation or media request forces fresh prefill on this path.
-
-Quick can keep one recurrent checkpoint before the thinking header for
-text prompts of at least 512 tokens, subject to memory admission (up to
-52 MiB). This lets the next turn reuse the document even when the chat
-template rewrites the header. The checkpoint is released under memory
-pressure. In-memory caches last until unload or context replacement.
-`promptCacheMode: .off` disables reuse.
+Gemma uses its own turn, reasoning and function-call delimiters. The
+app defaults to a direct reply and the user may enable thinking. The
+API's `xhigh` maps to the R4 template's `high` level. A tool call must name
+an offered tool and have a complete, unambiguous argument object. The
+client decides whether to execute it. The server never executes tools.
 
 ### Adaptive text windows in Mference
 
-Mference uses `EngineLoadOptions.standardApp` for both discovery and
-loading. It requests 65,536 positions including output for all nine
-local models. Native limits and host caps win. In particular, staged
-Inkling 2 Mini is limited to 16,384. Apple's system model runs separately.
-The library and server retain their defaults.
+The app uses `EngineLoadOptions.standardApp` for discovery and loading.
+It plans for up to 65,536 tokens including the reply. The actual window
+is available as `EnginePreparedPrompt.contextLimit`. Growth checks live
+RAM, memory pressure and the Metal working set. It keeps the old context
+until the replacement succeeds. The next prompt must then be prefilled
+again. A fixed context never grows.
 
-Quick, Qwen 4, Deep, Bonsai and MiniCPM5 15B use Q8 K and V on their
-pinned GGUF text paths on Metal. The app has no precision preference.
-The first text request tries the planned window to avoid a later replay.
-Pressure, live RAM and the Metal working set can reduce it. If admission
-fails, a short request can still start at 32,768. A resize replaces target
-and draft together, preserves the existing pair on failure and requires
-a new prefill on success. Media cannot request growth and a media-first
-load starts in FP16. `EnginePreparedPrompt.contextLimit` gives the actual
-window for budgeting. The token target does not guarantee a latency bound.
+If the first context cannot be admitted and the model has no usable
+context, the host releases its weights before handing a retry to the
+engine. A failed expansion retains a working context.
 
-On 32 GiB Macs an adaptive Qwen 4 load omits the MTP head and draft
-context. The memory planner counts ten attention layers for that path.
-Fixed-window clients keep the original draft policy. Quick uses a 1,024-token
-physical batch through 65,536 positions on that memory tier. Both models
-reserve a single output row when running without drafts. On the M1 Max
-the prefill kernels also use the [local Metal changes](../Sources/LlamaCpp/vendoring/VENDORING.md).
+On a 32 GiB Mac the Swift-Qwen4 app profile starts at 8,192 positions
+for a short request. It rounds longer first requests up to the next
+multiple of 4,096 and leaves room for embedding pages read on demand.
+The 65,536-token ceiling and subsequent growth checks still apply.
 
-Quick can use up to 52 MiB for a recurrent checkpoint when admitted.
-Quantizing K and V can change answers. Qwen 4 keeps its index in FP16.
-Its optional rolling mode can move older rows to encrypted temporary
-storage for a single text chat when resident growth fails. Unload,
-scope changes and failed generation release the paged context.
+Gemma 4 R4 keeps keys and values in FP16. A short first text request
+in the app asks for 12,288 positions on Macs with at least 32 GiB and
+8,192 on smaller Macs. The extra 64 MiB of KV can fit an attachment
+after a short first turn without allocating a second context. For longer
+requests the engine adds 1,024 positions to the prompt and planned reply,
+then rounds up in blocks of 4,096 within the cap. Under tighter memory
+limits it can start smaller if the request fits. [Image requests](#images) use a
+separate growth limit.
 
-Quick and MiniCPM5 15B can optionally save one encrypted prefix across
-restarts. Matching tokens, model, conversation, format and a device key
-are required. A miss replays the document. Neither disk path is enabled
-by default or offered for private chats or media requests. The live
-context still has to fit. See [context planning](../Sources/MferenceEngine/LlamaKVCapacity.swift)
-and [installed checks](../Tests/MferenceEngine/LlamaLongTextInstalledTests.swift).
+The eight global layers retain the whole context. The forty local layers
+retain 1,024 positions plus a physical batch of 512, capped by the context
+size. This gives **608 MiB at 8,192 tokens** and **992 MiB at 32,768 tokens**
+of raw KV storage. At 32,768 positions the previous full local allocation
+required 10,752 MiB. These calculations exclude the checkpoint, graph,
+allocator overhead and other processes. They do not establish throughput
+or hardware qualification. The engine checks the retained position range
+before using a prefix. If an edit needs an evicted key, it replays from
+the beginning or restores a valid encrypted prefix.
 
-`EngineProductSlot` holds this table in code. The IDs are stable: a client
-stores them, and the native ones are the IDs `MferenceServer` already used for
-those families. Flash-Next and the other installed families are not offered.
+MiniCPM5 15B and Swift-Qwen4 use Q8 K and V for adaptive text on Metal.
+When the preferred window is unavailable, the engine checks the actual
+precision and memory cost of a smaller allocation before proceeding.
+Swift-Qwen4 keeps its index in FP16. On 32 GiB Macs its adaptive path
+omits the draft head and counts ten attention layers. Fixed-window
+clients retain the configured draft policy. The optional rolling cache
+can page older rows to encrypted temporary storage for a single text chat.
+Unload, a scope change or failed generation releases the paged context.
+Quantizing K and V can change answers.
+
+Without drafting, Swift-Qwen4 can keep one recurrent checkpoint in
+memory for edited text. The engine requests a 64 MiB reservation before
+mapping the weights. If the first context cannot fit alongside it,
+the context takes priority. A snapshot is written only at a completed
+2,048-token batch boundary. An edit must share every token up to that
+point, and the original attention keys and values must still be live.
+Ordinary appends reuse the live prefix. Disabling prompt caching, rolling
+storage, cancellation, memory pressure or a context reset prevents
+reusing the saved state. This snapshot never goes to disk.
+
+Gemma 4 R4 and MiniCPM5 15B can optionally save one encrypted text prefix
+across restarts. Tokens, model, conversation, cache format and device key
+must match. The live context must still fit. After a detour into another
+chat, the engine can use a saved prefix when it covers at least twice as
+many tokens as the current one. It checks the first chunk before clearing
+the live sequence. A failure during transfer discards partial state and
+replays the prompt. The app excludes private chats and requires the user
+to enable document caching.
+
+See [context planning](../Sources/MferenceEngine/LlamaKVCapacity.swift)
+and the [model-free layout and cache tests](../Tests/MferenceEngine/GemmaMemoryTests.swift).
+
+### Check the engine from a source archive
+
+From the extracted directory, run this with Git and Python 3.9 or later.
+It needs no network, Git checkout, Apple account, GPU or model files.
+
+```sh
+python3 -B Scripts/check_engine_source.py
+```
+
+The checker reverses the [ordered patches](../Sources/LlamaCpp/vendoring/patches.txt)
+in a temporary directory, compares every input with the
+[upstream manifest](../Sources/LlamaCpp/vendoring/UPSTREAM.sha256), then
+reapplies the patches and compares the bytes with the shipped sources.
+The JSON result includes the upstream commit, patch hashes and the
+`source_manifest` to compare with the packaged Metal check below. For
+independent verification of the manifest, use the
+[upstream checkout procedure](../Sources/LlamaCpp/vendoring/VENDORING.md).
+
+### Metal prefill and memory checks
+
+The app and the library server link the same `LlamaCpp` target. The
+[Metal patch](../Sources/LlamaCpp/vendoring/assistant-metal.patch)
+specializes operations on the GGUF blocks already present in the model.
+It requires no converted checkpoint. The [paired measurement
+guide](GGUF_BENCHMARKS.md) explains how to separate fresh prefill, decode,
+time to first visible text and total time.
+
+**Dense prefill.** On supported M1 through M4 GPUs, eligible projections
+convert FP32 activations to FP16 once per operation. The staging path
+requires contiguous inputs, compatible precision and alignment, and at
+least 1,024 output rows. Most paths start at 256 tokens. For selected
+Gemma projections with 33–64 tokens, one SIMD group reads packed
+activations and dequantizes 16 weight rows at a time. On M1 Max, the
+Q4_K gate and up projections also use this path at 17–32 tokens.
+On that chip the 2,048-output attention projections at 17–64 tokens
+and the FFN down projection at 17–32 tokens dequantize eight rows
+at a time. Other chips retain the original 2,048-output path at
+these lengths. The 8,192-output path is unchanged on all chips.
+Activation staging is bounded at 32 MiB plus alignment.
+
+For selected Gemma Q4_K and Q6_K shapes at 65–1,024 tokens, Swift-Qwen4
+Q4_K and Q6_K shapes at 256–512 tokens, and MiniCPM5 Q8_0 shapes at
+512–2,048 tokens, the encoder can also stage the weights
+as FP16. Gemma uses independent 32-row strips below 256 tokens. A 32-row strip stores K in the order consumed by Metal SIMD
+matrix multiplication. Short tails skip empty groups and compute only
+the required eight-token fragments. The largest Gemma weight tile costs
+112.5 MiB. Devices with a recommended working set below 20 GiB cap weight
+staging at 32 MiB and those below 8 GiB skip it. Both conversions share
+the lifetime of the operation's output. The allocator accounts for the
+padded tail, the encoder orders every conversion before use and no
+pointer crosses projections.
+
+**Attention.** Grouped queries share keys and values. On Apple GPU
+family 7 the prefill path can reuse space set aside for partial decode
+sums to lay out K and V for SIMD loads. The limits are 8,192 global and
+2,048 local keys for Gemma, and 16,384 keys for MiniCPM5. Interleaved
+FP16 and dequantized head-major MiniCPM5 data use different strides.
+The dispatch checks the mask layout, dimensions, alignment, available
+space and both pipelines before choosing the packed route.
+
+**Routed experts.** The route histogram groups indices by expert.
+Each result goes back to its original token and slot. Swift-Qwen4 selects
+8 of 256 experts. Its IQ2_S, IQ3_XXS and IQ3_S projections stage at most
+4 MiB of activations at 128–512 tokens, starting at 32 tokens on M1 Max.
+Experts with few routes use 8- or 16-entry strips inside the 32-entry
+tile. On M1 GPUs, eligible IQ2_S gate and up projections through 384
+tokens can process those strips in two 32-column passes. Each pass
+loads 64 weights along K and preserves the accumulation order. Other
+tiles retain the original 64-column pass.
+
+MiniCPM5 selects 16 of 160 experts. Its Q4_K projections use 32- and 64-entry
+tiles from 512 tokens. All four formats use their original dequantizers
+and FP32 accumulation order.
+
+MiniCPM5 reductions keep the 16 products in their original FP32 order.
+The larger 2,048-token physical batch at up to 32K requires
+at least 32 GiB RAM and a 20 GiB recommended working set. The engine
+retains the 512-token batch on smaller machines. If the wider graph
+cannot be allocated for a window up to 32K, the app can retry once at
+512 under the same reservation. It checks cancellation and memory
+pressure first. The context length, logical batch, cache precision and
+expert count stay unchanged. Above 32K the app's
+MiniCPM5 Q8_0 context on eligible devices uses 1,024 tokens per batch
+unless it can reserve an additional 512 MiB of RAM and Metal headroom
+for 2,048. The original context reservation stays in place during the
+attempt.
+
+MiniCPM5 uses vector products for fewer than 32 fresh rows and grouped
+matrix products from 32 rows. If a wider batch would absorb a final group
+of 1–31 rows from the 512-token reference schedule, the engine submits
+that group separately. It counts from the live or restored prefix to the
+next checkpoint or end of the logical batch, using the physical width
+the allocator actually granted. The [boundary test](GGUF_BENCHMARKS.md#check-minicpm5-batch-boundaries)
+compares complete replies around these transitions.
+
+Gemma retains its 512-token batch so wrapping the sliding cache preserves
+the original order of attention inputs.
+
+**Decode.** Single-token projections specialize the actual dense Gemma
+Q4_K and Q6_K shapes, Swift-Qwen4's Q4_K, Q6_K and Q5_K projections,
+and MiniCPM5's dense Q8_0 and routed weights. On M1 GPUs, four SIMD
+groups can share the 8 KiB IQ2_S lookup table for a Swift-Qwen4 routed
+gate or up projection. This requires 2,048 inputs, 512 outputs, aligned
+buffers and the full eight selected experts. The loader rebuilds from
+bundled sources if the default Metal library fails to load or lacks any
+of six compatibility markers. The app build separately checks the full
+set of required functions. A library can pass the marker check and still
+be missing another function, so run both checks when replacing kernels.
+
+The Gemma RMS and residual fusion writes both the skip row and the
+next normalized row while they are live. On M1, the single-token
+Swift-Qwen4 graph can combine the four-tap convolution, history update
+and query and key normalization. The kernel preserves the value vector
+and updated state. Unsupported layouts, overlapping live buffers and
+extra graph consumers use the original operations. Metal tensor dispatch
+and CPU execution retain their original paths. The shared Swift sampler handles
+eligible greedy and bounded top-k requests without constructing a full
+vocabulary of candidate records for each token. Sampling tests compare
+fixed-seed sequences against the original chain.
+
+Use an Apple silicon Mac with macOS 26 or later, full Xcode and Swift 6.2
+or later. SwiftPM needs access to the pinned packages on first use.
+Run these checks from the repository root with no model test gates set.
+They require no model download or personal data.
+
+```sh
+Scripts/test.sh -j 4 --filter 'LlamaCppTests|LlamaSelectionTests|GemmaMemoryTests|LlamaKVCapacityTests|EngineColdAdmissionTests'
+python3 -B -m unittest discover -s Scripts/tests -p 'test_simulate_mac_memory.py' -v
+python3 -B Scripts/simulate_mac_memory.py --output scratch/three-model-release/simulation
+```
+
+On a supported Metal device, [PrefillTileTests](../Tests/LlamaCpp/PrefillTileTests.swift)
+compares wide projections against unstaged slices on identical quantized
+blocks. It covers shared inputs, a second graph execution with new data,
+partial tiles, offset views and allocation limits. The [attention
+tests](../Tests/LlamaCpp/GemmaAttentionTests.swift) compare grouped paths
+with generic attention. See [vendoring](../Sources/LlamaCpp/vendoring/VENDORING.md)
+to reproduce the local patches against the upstream pin.
+
+[SwiftQwenProjectionTests](../Tests/LlamaCpp/SwiftQwenProjectionTests.swift)
+compares synthetic IQ2_S expert projections with reference columns during
+single-token and batched execution. It also checks CPU gathers of 16
+IQ4_NL table rows. These operator checks cannot establish the performance
+or accuracy of an entire checkpoint.
+
+After the filtered tests, verify packaged Metal on a physical Apple GPU.
+Install Apple's Metal Toolchain component for the active Xcode.
+`MFERENCE_METAL_TOOLS` should name the directory containing both
+`metal` and `metallib`. The example discovers it through Xcode and
+stages a new release server directory without launching the server.
+
+```bash
+metal=$(xcrun --sdk macosx --find metal)
+export MFERENCE_METAL_TOOLS="$(dirname "$metal")"
+test -x "$MFERENCE_METAL_TOOLS/metal" && test -x "$MFERENCE_METAL_TOOLS/metallib"
+swift build -j 4 -c release --force-resolved-versions --product MferenceServer
+python3 -B Scripts/stage_gguf.py --metal-tools "$MFERENCE_METAL_TOOLS" \
+  --out scratch/contributor-metal
+python3 -B Scripts/verify_precompiled_metal.py \
+  scratch/contributor-metal/Mference_LlamaCpp.bundle/Contents/Resources \
+  scratch/metal-equivalence
+```
+
+To test the packaged app instead, pass its
+`Contents/Resources/Mference_LlamaCpp.bundle/Contents/Resources` directory
+as the first argument. The app bundle must contain `default.metallib` and
+`ggml-tensor.metallib`. With `MFERENCE_METAL_TOOLS` unset, `bundle.sh`
+keeps only the shader sources.
+
+The script copies the built test fixture to a temporary directory and
+checks three launches. The first compiles from source. The second must
+load the packaged binary without compiling kernel sources. The third
+truncates only the temporary copy of the default library and verifies
+that the loader recovers using source. `parity.json` records the two input
+library hashes, tensor API status and digests of the synthetic outputs.
+Add `--previous-library /path/to/beta.1/default.metallib` for a fourth
+test. A previously valid library can load with incompatible kernels.
+The loader checks for the ordered expert reduction and recurrent
+preparation kernels and recompiles from source if either is missing. The test requires identical bytes in every
+run. Only a tensor-capable GPU exercises the separate tensor library.
+
+### Memory simulation and live admission
+
+The [simulator](../Scripts/simulate_mac_memory.py) checks file sizes and digests from
+[`ProductWeights.swift`](../Sources/MferenceEngine/ProductWeights.swift)
+against the audited pins. It accounts for the tensor types in both
+Swift-Qwen4 shards, including the 16 independently indexed head ranges.
+The script writes `inputs.json`, `scenarios.csv`,
+`routing.csv` and `summary.md`. The grid covers 8, 16, 24 and 32 GiB,
+three pressure levels, three assumed SSD rates and seven prompt/reply sizes
+for each of the three checkpoints. The 756 text scenarios leave the larger
+of 4 GiB or a quarter of RAM free for macOS and other apps.
+
+For a 3,584-token prompt and a 512-token reply, the simulator gives these
+estimates. They include the weights, KV and graph allowance. They exclude
+the image encoder and Swift's on-demand table pages.
+
+| Model | Minimum at 4K | First window requested | First window estimate |
+| --- | ---: | ---: | ---: |
+| Gemma 4 R4 on 16 and 24 GiB Macs | 8.91 GiB | 8,192 | 8.97 GiB |
+| Gemma 4 R4 on a 32 GiB Mac | 8.91 GiB | 12,288 | 9.03 GiB |
+| MiniCPM5 15B | 10.66 GiB | 65,536 | 11.53 GiB |
+| Swift-Qwen4 on a 32 GiB Mac | 15.62 GiB | 8,192 | 15.68 GiB |
+
+**8 GiB remains unsupported.** Gemma alone needs 7.41 GiB for weights
+and 4K KV before the 1.5 GiB graph allowance. With 4 GiB available to
+the engine, the dense-matrix lower bound is 5.25 GB of SSD reads per
+serial decode step. Even allowing 6 GiB for the engine leaves 3.10 GB
+per step. Both sparse models use synthetic expert choices. Swift-Qwen4's
+40 target layers select 358.1 MB of expert weights per step. Even with
+ideal reuse it needs at least 561.0 MB of main-shard reads per serial
+step under the 4 GiB budget, before embedding pages. Uniform independent
+requests would touch about 0.96 GiB of table pages at 4K and 5.65 GiB
+at 32K. Repeated rows and real prompts can change those figures.
+The SSD figures omit computation and contention. They cannot establish
+speed, accuracy or hardware qualification.
+
+The [live memory budget](../Sources/Mference/Runtime/Configuration/LiveMemoryBudget.swift)
+also checks available RAM, pending allocations, system pressure and a
+512 MiB Metal margin. Normal pressure alone cannot guarantee a load.
+On a 16 GiB Mac an initial 8K Gemma context needs 1,632 MiB for KV and
+scratch after mapping weights, plus a 512 MiB margin. On Macs with at least
+32 GiB, a cold mapped load can count a bounded share of file-backed pages.
+
+For a resize, the engine first tries its normal live budget. macOS can
+report no provably inactive file pages even under normal pressure. If
+that check declines, the app's pinned FP16 R4 model on a Mac with at
+least 32 GiB can request the smallest sufficient 4K-aligned replacement,
+up to the compact 32K baseline of 2,016 MiB including scratch.
+
+- The physical plan charges the mapped weights, image encoder, old KV
+  and graph allowance, and the full new KV and scratch at the same time.
+- File-backed pages count at most up to the checkpoint size. Free bytes
+  plus this pool must cover the request and the larger of 4 GiB or one
+  eighth of RAM. The same amount must fit outside wired and compressed
+  memory. Free bytes plus half the pool must independently cover the
+  replacement and 512 MiB. This assumes some file pages are reclaimable.
+  The counters cannot identify individual model pages.
+- The engine checks pressure again, debits pending allocations and
+  requires Metal room for the full replacement plus 512 MiB. The original
+  context stays live until the replacement succeeds.
+
+### Model descriptors
 
 The engine name (`mference` or `llama.cpp`, `EngineKind`) is metadata. The UI
 shows it only in the model picker, and the API carries it as a plain field.
@@ -170,25 +404,31 @@ carries no image decoders.
   is not a user message, fails in `prepare` with `unsupported_content`.
 - The prompt is what llama.cpp's server builds at the pin: a message with
   images reaches the chat template as one string, a media marker per image
-  and then the text, with no newline beside a marker. `mtmd_tokenize` turns
-  each marker into `<|vision_start|>`, the image's tokens and
-  `<|vision_end|>`. The marker is random per load, so typed text never
-  matches it.
+  and then the text. `mtmd_tokenize` inserts the delimiters and image tokens
+  for the checkpoint's vision architecture. The marker is random per load.
 - Prefill follows llama.cpp's `mtmd-helper`: text at one position per token,
   and each image encoded by the projector and decoded as embeddings at its
-  M-RoPE positions, after which the position moves on by the image's `n_pos`.
+  model-specific positions. The image consumes the chunk's reported `n_pos`.
   In `EnginePreparedPrompt.promptTokens` each vision token is
   `EngineMedia.placeholderToken` (-1), so the count is the context the prompt
-  fills. Images are never drafted: a request with images on Deep decodes
-  plainly, without MTP, and the next request starts from an empty memory.
-- Prefix reuse keys the cache by position, with an image's positions keyed
-  by its hash, and the cache checks each image's full SHA-256 before it
-  reuses through it. A later turn that resends the same images reuses the KV
-  through them; a changed image is where reuse stops.
-- The projector loads (`mtmd_init_from_file`) on the first request that
-  carries an image and stays until the model unloads, so a text-only session
-  never holds it. A request without images takes exactly the text-only path,
-  with byte-identical output.
+  fills. Image requests use ordinary decoding without MTP.
+- Gemma sets the projector's image token limit to the physical batch size,
+  512 tokens. Each noncausal image chunk must fit in one batch. The first
+  projector load rechecks pressure and the remaining Metal working set.
+- In the adaptive app a first image request asks for 32,768 positions and
+  can start at 8,192. For a later image in a compact session the engine counts
+  the tokenized text and image placeholders, adds the requested reply and
+  rounds up to a 4,096-position boundary. Growth for this request stops at
+  32,768 positions. A larger existing text window stays available. If the
+  replacement cannot fit alongside the original, the engine keeps the
+  original window and checks whether it can serve the request.
+- Prefix reuse checks each image's full SHA-256 and the retained attention
+  range. A changed image stops reuse at its start. Missing local keys force
+  a fresh prefill.
+- The projector loads on the first request with an image. A Gemma image
+  resize keeps the projector and binds a fresh batch to the new KV cache.
+  A text resize releases it until another image arrives. A text-only
+  session never holds the projector.
 
 ## The host
 
@@ -261,16 +501,18 @@ backend per kind and calls `load` only with no other model resident.
   lowers either: Inkling 2 Mini runs at most 16,384 tokens (the tested
   maximum on 32 GB) on a Mac under 48 GB, where its expert residency plan
   stages layers.
-- `ggufMaxContext`: the context of GGUF models. Nil starts at 32,768 tokens.
-  An explicit value disables adaptive growth. GGUFs stay within native limits.
+- `ggufMaxContext` sets a fixed GGUF context and disables adaptive growth.
+  A fixed window defaults to 32,768 tokens and respects the native maximum.
+  The server's numeric `--max-context` can lower that default. Padding
+  inside llama.cpp never increases the caller's usable token count.
 - `growTextContext` defaults to false in the engine. When enabled on a
   supported layout, `traits.maxContext` is the planning ceiling.
   `kvCacheType` defaults to FP16 in the library.
 - `EngineModelDescriptor.resolvedContext(options:)` gives the value before
-  loading, for `/v1/models`. A backend may run with less where memory
-  requires, and reports the effective value in `traits.maxContext`.
-- `draftDecoding`: MTP is on for a GGUF with an MTP head (Deep) unless this
-  is `.off`, which loads and decodes it plainly. `traits.usesDraftDecoding`
+  loading for `/v1/models`. Adaptive clients should read
+  `EnginePreparedPrompt.contextLimit` after preparing each request.
+- `draftDecoding` can permit MTP when the file contains a supported draft
+  head and the memory plan allows it. `.off` disables it. `traits.usesDraftDecoding`
   reports which, and `EngineTimings` carries drafted and accepted tokens.
 - The native runtime controls already documented in
   [RUNTIME_CONTROLS.md](RUNTIME_CONTROLS.md): prompt-cache mode and bytes,
@@ -322,8 +564,9 @@ as text.
 ## Discovery
 
 `EngineCatalogDiscovery.discover` builds the catalog from what is on disk.
-It reads manifests, install receipts, and GGUF headers only, and never opens
-a weight file or a tensor.
+Discovery reads metadata, file sizes, manifests, receipts and GGUF
+headers. It does not run inference. The Mac app separately verifies
+product digests and excludes non-product checkpoints.
 
 - **Library roots**, in order: the `Mference.libraryRoot` default (or
   `MFERENCE_LIBRARY_ROOT`), `~/llm-models`, the package checkout's
@@ -345,42 +588,19 @@ a weight file or a tensor.
   when every other part is in the same directory (llama.cpp opens them by
   name), and its size is the parts' sum; its later parts are not listed.
   Other split GGUFs are skipped.
-- **Vision projectors** are the `.gguf` files with `mmproj` in their name.
-  They are never listed as models. Each GGUF model is paired with a projector
-  in its own directory whose header has a vision encoder and a
-  `clip.vision.projection_dim` equal to the model's `embedding_length`; a
-  product model prefers its own file names (Quick:
-  `Qwen3.5-4B-mmproj-F16.gguf`, then `mmproj-F16.gguf`; Deep:
-  `mmproj-Qwen3.8-27B-BF16.gguf`; Bonsai:
-  `Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf`, then its BF16 file), then path
-  order. With none beside it, a
-  product model also takes one of those pinned files from the other GGUF
-  directories (the app downloads into `~/llm-models/gguf`, while the model
-  may sit in another library root). The pairing is
-  `EngineModelDescriptor.visionProjector`.
+- **Vision projectors** attach to a descriptor via
+  `EngineModelDescriptor.visionProjector`. The product catalog pairs
+  only the matching R4 encoder. A missing or incompatible encoder leaves
+  text generation available. An encoder never gets a model ID of its own.
 
 ### Product allowlist
 
-With the default scope (`EngineCatalogScope.product`), only the nine
-product models are listed:
-
-- A native product model is the install whose family identifier is the
-  slot's ID. When several are found, the one in the earliest root wins,
-  then the one labelled `qwen36`, `minicpm5`, `minicpm5-1b`, `maple`, or
-  `inkling2mini`,
-  then path order. The others are skipped, and the skip names the winner.
-- A product model with a memory floor
-  (`EngineProductSlot.minimumPhysicalMemory`, 32 GB for Inkling 2 Mini and
-  Qwen4), native or GGUF, is
-  skipped in either scope on a Mac with less physical memory, with the reason
-  under its identifier ("Needs a Mac with 32 GB of memory or more.").
-  `discover` takes the memory as a parameter, for tests.
-- A product GGUF is recognized by its exact file name from D1. It needs a
-  readable header with a context length. Deep and Bonsai also need their MTP
-  tensors (`EngineProductSlot.requiresMTP`), so a renamed non-MTP file is
-  refused.
-- Everything else found is skipped with "not in the product model list". A
-  request for its ID gets that reason rather than "unknown model".
+`EngineCatalogScope.product` matches exact product filenames, checks
+the physical memory floor, verifies the architecture and part sizes and
+requires a context length in the GGUF header. The two Swift-Qwen4 files
+must be in the same directory. A missing shard, a different quantization
+or a renamed checkpoint with incompatible metadata is skipped.
+The server reports why a requested but skipped model cannot run.
 
 The developer scope `.all` (the server's `--catalog all`) also lists every
 other runnable model. Native installs keep the server's identifier rules:

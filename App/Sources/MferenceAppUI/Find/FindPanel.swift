@@ -3,6 +3,7 @@ import Carbon.HIToolbox
 import MferenceAppCore
 import MferenceDesign
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The quick find panel (canvas board 1): a floating panel over any app,
 /// opened with ⌥Space. Word matches show as you type; meaning matches merge
@@ -17,12 +18,18 @@ public final class FindPanelController {
     private var model: FindViewModel?
     private var askAbout: (URL) -> Void = { _ in }
     private var openFind: () -> Void = {}
+    private var isPrivate: () -> Bool = { true }
+    private var review: ((AskSelection) -> Void)?
 
     /// Wires the panel to Find and registers ⌥Space. Call once at launch.
-    public func install(find: FindService, askAbout: @escaping (URL) -> Void, openFind: @escaping () -> Void) {
+    public func install(find: FindService, isPrivate: @escaping () -> Bool = { true },
+                        askAbout: @escaping (URL) -> Void, openFind: @escaping () -> Void,
+                        review: ((AskSelection) -> Void)? = nil) {
         self.find = find
+        self.isPrivate = isPrivate
         self.askAbout = askAbout
         self.openFind = openFind
+        self.review = review
         guard hotKey == nil else { return }
         hotKey = GlobalHotKey(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey)) { [weak self] in
             self?.toggle()
@@ -43,11 +50,17 @@ public final class FindPanelController {
         self.panel = panel
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         if let frame = screen?.visibleFrame {
-            let size = FindMetrics.panelSize
-            panel.setFrame(NSRect(x: frame.midX - size.width / 2, y: frame.maxY - size.height - frame.height * 0.12,
-                                  width: size.width, height: size.height), display: true)
+            panel.setFrame(Self.panelFrame(in: frame), display: true)
         }
         panel.makeKeyAndOrderFront(nil)
+    }
+
+    static func panelFrame(in frame: NSRect) -> NSRect {
+        let width = min(frame.width, FindMetrics.panelSize.width)
+        let height = min(frame.height, FindMetrics.panelSize.height)
+        return NSRect(x: frame.midX - width / 2,
+                      y: max(frame.minY, frame.maxY - height - frame.height * 0.12),
+                      width: width, height: height)
     }
 
     public func close() {
@@ -58,7 +71,10 @@ public final class FindPanelController {
         let model = FindViewModel(find: find)
         self.model = model
         let panel = FindFloatingPanel(contentRect: NSRect(origin: .zero, size: FindMetrics.panelSize))
-        let view = FindPanelView(model: model,
+        let session = PricingPanelSession()
+        panel.onHide = { session.leave() }
+        let view = FindPanelView(model: model, session: session,
+                                 isPrivate: { [weak self] in self?.isPrivate() ?? true },
                                  askAbout: { [weak self] url in
                                      self?.close()
                                      NSApp.activate()
@@ -69,9 +85,34 @@ public final class FindPanelController {
                                      NSApp.activate()
                                      self?.openFind()
                                  },
-                                 close: { [weak self] in self?.close() })
+                                 close: { [weak self] in self?.close() },
+                                 review: review.map { _ in
+                                     { [weak self] selection in
+                                         self?.close()
+                                         self?.review?(selection)
+                                     }
+                                 },
+                                 chooseFiles: { [weak self] in self?.chooseFiles() })
         panel.contentView = NSHostingView(rootView: view)
         return panel
+    }
+
+    private func chooseFiles() -> [URL]? {
+        // Find hides on resignKey. Hide it deliberately before the open
+        // panel takes focus and bring it back if the user cancels.
+        close()
+        NSApp.activate()
+        let picker = NSOpenPanel()
+        picker.title = "Choose sources"
+        picker.prompt = "Review"
+        picker.canChooseDirectories = false
+        picker.allowsMultipleSelection = true
+        picker.allowedContentTypes = Composer.contentTypes(for: .document) + Composer.contentTypes(for: .image)
+        guard picker.runModal() == .OK else {
+            show()
+            return nil
+        }
+        return picker.urls
     }
 }
 
@@ -95,6 +136,13 @@ final class FindFloatingPanel: NSPanel {
     }
 
     override var canBecomeKey: Bool { true }
+
+    var onHide: () -> Void = {}
+
+    override func orderOut(_ sender: Any?) {
+        onHide()
+        super.orderOut(sender)
+    }
 
     override func resignKey() {
         super.resignKey()
@@ -133,18 +181,73 @@ final class GlobalHotKey {
     }
 }
 
+/// The floating panel survives dismissal. Keep an ordinary work in progress
+/// while switching back to Find, but never resume it in a private session.
+@Observable final class PricingPanelSession {
+    private(set) var active: PricingFlow?
+    private var ordinary: PricingFlow?
+
+    private let store: PricingDraftStore
+
+    init(store: PricingDraftStore = .standard) { self.store = store }
+
+    func open(isPrivate: Bool) {
+        if !isPrivate {
+            if ordinary == nil { ordinary = PricingFlow(store: store) }
+            active = ordinary
+        } else {
+            active = PricingFlow(store: .privateSession)
+        }
+    }
+
+    func leave() {
+        if active?.isPrivate == true { active?.cancel() }
+        active = nil
+    }
+}
+
 /// The panel's content.
 struct FindPanelView: View {
     @Bindable var model: FindViewModel
+    let session: PricingPanelSession
+    let isPrivate: () -> Bool
     let askAbout: (URL) -> Void
     let openFind: () -> Void
     let close: () -> Void
+    var review: ((AskSelection) -> Void)? = nil
+    var chooseFiles: () -> [URL]? = { nil }
     @FocusState private var focused: Bool
 
+    func openExample() {
+        session.open(isPrivate: isPrivate())
+    }
+
+    func reviewFile(_ url: URL) {
+        guard model.selected?.url == url, !FindPhotos.isLibraryItem(url),
+              let input = AskSelection.localFiles([url]) else { return }
+        review?(input)
+    }
+
     var body: some View {
+        Group {
+            if let flow = session.active {
+                PricingReviewView(model: flow, back: session.leave)
+            } else {
+                search
+            }
+        }
+        .background(MFColor.surface)
+        .clipShape(RoundedRectangle(cornerRadius: MFRadius.xl))
+    }
+
+    private var search: some View {
         VStack(spacing: 0) {
             searchBar
             Rectangle().fill(MFColor.chromeDivider).frame(height: MFLayout.hairline)
+            if let review {
+                AskSelectionBar(review: review, chooseFiles: chooseFiles)
+                Rectangle().fill(MFColor.chromeDivider).frame(height: MFLayout.hairline)
+            }
             if model.find.settings.enabled {
                 tabs
                 Rectangle().fill(MFColor.chromeDivider).frame(height: MFLayout.hairline)
@@ -160,8 +263,6 @@ struct FindPanelView: View {
             Rectangle().fill(MFColor.chromeDivider).frame(height: MFLayout.hairline)
             footer
         }
-        .background(MFColor.surface)
-        .clipShape(RoundedRectangle(cornerRadius: MFRadius.xl))
         .onAppear { focused = true }
         .onKeyPress(.escape) {
             close()
@@ -182,8 +283,18 @@ struct FindPanelView: View {
                 .onKeyPress(.upArrow) { model.moveSelection(by: -1); return .handled }
                 .accessibilityLabel("Find files by what is in them")
             if model.isSearching { ProgressView().controlSize(.small) }
-            MFChip("On this Mac", systemImage: "lock", tone: .success)
-            MFKeycap("esc")
+            #if DEBUG
+            Button("Pricing fixture", systemImage: "text.quote", action: openExample)
+                .buttonStyle(.mfSecondary)
+                .accessibilityHint("Compare a fictional meeting and pricing sheet without a model.")
+            #endif
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    MFChip("On this Mac", systemImage: "lock", tone: .success)
+                    MFKeycap("esc")
+                }
+                EmptyView()
+            }
         }
         .padding(.horizontal, MFSpacing.l + MFSpacing.xxs)
         .padding(.vertical, MFSpacing.comfortable)
@@ -196,6 +307,14 @@ struct FindPanelView: View {
                        isSelected: model.kind == filter) { model.kind = filter }
             }
             Spacer()
+            if review != nil, let file = model.selected?.url, !FindPhotos.isLibraryItem(file),
+               ChatAttachmentReader.kind(of: file) != nil {
+                Button("Review file") { reviewFile(file) }
+                    .buttonStyle(.mfSecondary)
+                    .keyboardShortcut("j", modifiers: [.command, .shift])
+                    .help("Review selected file (⇧⌘J)")
+                    .accessibilityLabel("Review \(file.lastPathComponent) as a source")
+            }
             Text(model.summary).font(MFFont.caption).foregroundStyle(MFColor.tertiary)
         }
         .padding(.horizontal, MFSpacing.comfortable)

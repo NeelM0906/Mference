@@ -27,12 +27,12 @@ import Testing
                         argumentsJSON: "{\"query\":\"\(query)\"}")
     }
 
-    /// A chat whose model list says Quick runs with `context` tokens.
+    /// A chat whose model list says Gemma runs with `context` tokens.
     static func chat(_ service: ScriptedEngineService, tools: (any ChatToolboxProvider)? = nil)
         async throws -> (ChatViewModel, ModelContainer) {
         let (chat, container) = try ChatViewModelTests.viewModel(service, tools: tools)
         chat.refreshModels()
-        for _ in 0..<500 where chat.option(for: .quick)?.availability != .ready {
+        for _ in 0..<500 where chat.option(for: .gemma4_12b)?.availability != .ready {
             try await Task.sleep(for: .milliseconds(2))
         }
         return (chat, container)
@@ -41,7 +41,7 @@ import Testing
     static func service(context: Int, replies: [ScriptedEngineService.Reply] = [],
                         fallback: ScriptedEngineService.Reply = .init(content: "Sure."),
                         contextCharacters: Int? = nil) -> ScriptedEngineService {
-        ScriptedEngineService(options: [ModelOption(model: .quick, availability: .ready, contextLength: context)],
+        ScriptedEngineService(options: [ModelOption(model: .gemma4_12b, availability: .ready, contextLength: context)],
                               replies: replies, fallback: fallback, contextCharacters: contextCharacters,
                               chooser: summarizer)
     }
@@ -73,14 +73,14 @@ import Testing
     // MARK: The budget
 
     @Test func theBudgetFollowsTheWindow() {
-        let quick = ContextBudget(model: .quick, listed: 0)
-        #expect(quick.window == 32_768)
-        #expect(quick.output == 4_096)
-        #expect(quick.headroom == 2_048)
+        let gemma = ContextBudget(model: .gemma4_12b, listed: 0)
+        #expect(gemma.window == 32_768)
+        #expect(gemma.output == 4_096)
+        #expect(gemma.headroom == 2_048)
         // floor(min(W x 0.8, W - O - headroom))
-        #expect(quick.trigger == 26_214)
-        #expect(quick.verbatimTail == (32_768 - 4_096) * 16 / 100)
-        let small = ContextBudget(model: .quick, listed: 8_192)
+        #expect(gemma.trigger == 26_214)
+        #expect(gemma.verbatimTail == (32_768 - 4_096) * 16 / 100)
+        let small = ContextBudget(model: .gemma4_12b, listed: 8_192)
         #expect(small.window == 8_192)
         #expect(small.output == 2_048)
         #expect(small.trigger == 8_192 - 2_048 - 512)
@@ -209,9 +209,9 @@ import Testing
     /// window, never split a call from its result, and each request extends
     /// the one before unless a summary (or note) was logged.
     @Test func aThirtyTurnChatStaysWithinItsContext() async throws {
-        let budget = ContextBudget(model: .quick, listed: 8_192)
+        let budget = ContextBudget(model: .gemma4_12b, listed: 8_192)
         let service = ScriptedEngineService(
-            options: [ModelOption(model: .quick, availability: .ready, contextLength: 8_192)],
+            options: [ModelOption(model: .gemma4_12b, availability: .ready, contextLength: 8_192)],
             chooser: { turns, _ in
                 if Self.isSummaryRequest(turns) { return .init(content: Self.summaryText) }
                 // Every third question searches once, then answers.
@@ -262,7 +262,7 @@ import Testing
     @Test func aRequestTheEngineRefusesIsSummarizedOnceAndTriedAgain() async throws {
         let answer = String(repeating: "b", count: 4_000)
         // Two answers fit; the third question's request does not.
-        let limit = ChatSystemPrompt.base(model: .quick).count + 7_000
+        let limit = ChatSystemPrompt.base(model: .gemma4_12b).count + 7_000
         // The refused request takes its scripted reply with it: the retry
         // gets the fallback.
         let service = Self.service(context: 0, replies: [.init(content: answer), .init(content: answer)],
@@ -294,7 +294,7 @@ import Testing
         let refusals = Refusals()
         let tooLarge = ScriptedEngineService.Reply(content: "", error: .requestTooLarge("Too long for the model."))
         let service = ScriptedEngineService(
-            options: [ModelOption(model: .quick, availability: .ready, contextLength: 8_192)],
+            options: [ModelOption(model: .gemma4_12b, availability: .ready, contextLength: 8_192)],
             fallback: .init(content: answer),
             chooser: { turns, _ in
                 if Self.isSummaryRequest(turns) {
@@ -359,7 +359,7 @@ import Testing
     @Test func deletingAChatStopsItsSummarizeNowFirst() async throws {
         let answer = String(repeating: "e", count: 2_000)
         let service = ScriptedEngineService(
-            options: [ModelOption(model: .quick, availability: .ready, contextLength: 0)],
+            options: [ModelOption(model: .gemma4_12b, availability: .ready, contextLength: 0)],
             fallback: .init(content: answer),
             chooser: { turns, _ in
                 Self.isSummaryRequest(turns) ? .init(content: Self.summaryText, delay: .seconds(5)) : nil
@@ -508,7 +508,7 @@ import Testing
         let note = "\n\n" + ChatViewModel.answerOnlyNote
         #expect(sent.hasSuffix(note))
         let result = String(sent.dropLast(note.count))
-        let limit = ContextBudget.characters(tokens: ContextBudget(model: .quick, listed: 0).toolResultTokens)
+        let limit = ContextBudget.characters(tokens: ContextBudget(model: .gemma4_12b, listed: 0).toolResultTokens)
         #expect(result.count < limit + 100)
         #expect(result.contains("characters left out"))
         #expect(result.hasSuffix("<<<END WEB CONTENT 0a1b2c3d>>>"))
@@ -517,15 +517,15 @@ import Testing
         #expect((stored?.content.count ?? 0) > 40_000)
     }
 
-    /// A head-and-tail cut never splits a marker: one the head would cut is
-    /// left out, and a closing marker the tail would start inside stays whole.
+    /// A head-and-tail cut never splits a marker. When the head would cut
+    /// the opener, the retained tail still has to be fenced as page data.
     @Test func aHeadAndTailCutKeepsMarkersWhole() {
         let content = String(repeating: "x", count: 64) + "<<<WEB CONTENT ab12>>>" + String(repeating: "y", count: 500)
             + "<<<END WEB CONTENT ab12>>>"
         let cut = ChatRequestBuilder.headAndTail(content, limit: 105)
         #expect(cut.hasPrefix(String(repeating: "x", count: 64) + "\n\u{2026}"))
         #expect(cut.hasSuffix("<<<END WEB CONTENT ab12>>>"))
-        #expect(!cut.contains("<<<WEB CONTENT"))
+        #expect(cut.contains("<<<WEB CONTENT ab12>>>"))
         #expect(cut.contains("characters left out"))
         #expect(ChatRequestBuilder.headAndTail("short", limit: 105) == "short")
     }
@@ -898,7 +898,7 @@ import Testing
 }
 
 /// `web_search` with a schema: `query` is a required string.
-/// "long" gives a result over a quarter of Quick's prompt (cut to head and
+/// "long" gives a result over a quarter of Gemma's prompt (cut to head and
 /// tail in requests); anything else a short one.
 struct LongThenShortToolbox: ChatToolbox, ChatToolboxProvider {
     func systemPrompt(now: Date) -> String? { nil }

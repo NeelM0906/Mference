@@ -28,19 +28,19 @@ import Testing
         let store = ConversationStore(container: container)
         let now = Date.now
         for (offset, title) in ["Summarize Q3 board deck", "Lisbon trip, 4 days"].enumerated() {
-            let other = try store.createConversation(model: .quick, now: now.addingTimeInterval(-Double(offset + 2) * 600))
+            let other = try store.createConversation(model: .gemma4_12b, now: now.addingTimeInterval(-Double(offset + 2) * 600))
             try store.update(other) { $0.title = title }
         }
         for title in ["Tax documents 2026", "Lab results questions"] {
-            let other = try store.createConversation(model: .quick, isPrivate: true, now: now.addingTimeInterval(-86_400 * 3))
+            let other = try store.createConversation(model: .gemma4_12b, isPrivate: true, now: now.addingTimeInterval(-86_400 * 3))
             try store.update(other) { $0.title = title }
         }
-        let conversation = try store.createConversation(model: .quick, webEnabled: true, now: now)
+        let conversation = try store.createConversation(model: .gemma4_12b, webEnabled: true, now: now)
         try store.append(to: conversation, role: .user,
                          content: "Which standing desk under $600 has the best warranty right now? Check current prices.",
                          now: now)
         try store.update(conversation) { $0.title = "Standing desk warranties" }
-        try store.append(to: conversation, role: .assistant, content: answer, model: .quick, now: now) {
+        try store.append(to: conversation, role: .assistant, content: answer, model: .gemma4_12b, now: now) {
             $0.steps = [.search("standing desk under 600 warranty 2026", results: 5),
                         .search("oakline duo sale", results: 3),
                         .search("stride e2 motor warranty", results: 4)]
@@ -55,12 +55,12 @@ import Testing
         for index in 0..<12 { container.mainContext.insert(MemoryItem(text: "Fact \(index)")) }
         try container.mainContext.save()
 
-        let service = ScriptedEngineService(status: EngineServiceStatus(phase: .ready, residentModel: .quick))
+        let service = ScriptedEngineService(status: EngineServiceStatus(phase: .ready, residentModel: .gemma4_12b))
         let model = ChatViewModel(service: service, store: store)
         model.start()
         model.select(conversation.id)
         model.setWebEnabled(true)
-        for _ in 0..<200 where model.option(for: .quick)?.availability != .loaded {
+        for _ in 0..<200 where model.option(for: .gemma4_12b)?.availability != .loaded {
             try await Task.sleep(for: .milliseconds(5))
         }
         return (model, container)
@@ -128,12 +128,12 @@ import Testing
     @Test @MainActor func chatThinkingCutOff() async throws {
         let (model, container) = try await Self.fixture()
         let store = ConversationStore(container: container)
-        let conversation = try store.createConversation(model: .quick, now: .now)
+        let conversation = try store.createConversation(model: .gemma4_12b, now: .now)
         try store.update(conversation) { $0.title = "Streaming parser" }
         try store.append(to: conversation, role: .user, content: "Rewrite the parser so it streams.", now: .now)
         try store.append(to: conversation, role: .assistant, content: "",
                          reasoning: String(repeating: "Consider the tokenizer state. ", count: 300),
-                         model: .quick, now: .now) {
+                         model: .gemma4_12b, now: .now) {
             $0.finishRawValue = ChatFinish.length.rawValue
         }
         model.select(conversation.id)
@@ -159,7 +159,7 @@ import Testing
     @Test @MainActor func chatWithAttachments() async throws {
         let container = try AppModelContainer.inMemory()
         let store = ConversationStore(container: container)
-        let conversation = try store.createConversation(model: .quick, isPrivate: true)
+        let conversation = try store.createConversation(model: .gemma4_12b, isPrivate: true)
         try store.append(to: conversation, role: .user, content: "What does the lease say about pets?") {
             $0.attachments = [
                 ChatAttachment(filename: "Lease agreement 2026.pdf", kind: .document, byteCount: 482_000,
@@ -167,7 +167,7 @@ import Testing
                 ChatAttachment(filename: "IMG_2041.HEIC", kind: .image, byteCount: 2_100_000, text: ""),
             ]
         }
-        try store.append(to: conversation, role: .assistant, content: "One cat, with a deposit.", model: .quick) {
+        try store.append(to: conversation, role: .assistant, content: "One cat, with a deposit.", model: .gemma4_12b) {
             $0.finishRawValue = ChatFinish.stop.rawValue
         }
         let folder = FileManager.default.temporaryDirectory.appending(path: "chat-snapshot-\(UUID().uuidString)")

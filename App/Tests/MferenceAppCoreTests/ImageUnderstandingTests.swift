@@ -6,10 +6,8 @@ import SwiftData
 import Testing
 import UniformTypeIdentifiers
 
-/// Image understanding (Phase 2), model-free: pictures reach a model that
-/// sees them as pixels through the engine contract, every other model reads
-/// their text as before; the add-on downloads, pairs and removes; the chat
-/// offers it once.
+/// Image handling through the model-free engine contract. Gemma ships
+/// with a paired image encoder. If it is missing, OCR remains available.
 @Suite(.serialized) struct ImageUnderstandingTests {
     static func png(width: Int = 64, height: Int = 48) throws -> Data {
         let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
@@ -29,7 +27,7 @@ import UniformTypeIdentifiers
     /// engine grows by `FakeEngineModel.imageTokens` per picture it gets.
     static func promptTokens(_ engine: EngineService, images: [ChatImage]) async throws -> Int {
         let turn = ChatTurn(role: .user, content: "What is this?", images: images)
-        for try await update in engine.generate(model: .quick, turns: [turn], options: GenerationOptions()) {
+        for try await update in engine.generate(model: .gemma4_12b, turns: [turn], options: GenerationOptions()) {
             if case .prepared(let tokens, _) = update { return tokens }
         }
         Issue.record("no prepared update")
@@ -40,10 +38,10 @@ import UniformTypeIdentifiers
 
     @Test func picturesReachOnlyAModelThatSeesThem() async throws {
         let picture = ChatImage(data: try Self.png())
-        let seeing = AppServices.fakeEngine(installed: [.quick], seeing: [.quick])
-        let option = try #require(await seeing.models().first { $0.model == .quick })
+        let seeing = AppServices.fakeEngine(installed: [.gemma4_12b], seeing: [.gemma4_12b])
+        let option = try #require(await seeing.models().first { $0.model == .gemma4_12b })
         #expect(option.seesImages)
-        #expect(option.imageUnderstandingBytes == DownloadSource.quickImageUnderstanding.sizeBytes)
+        #expect(option.imageUnderstandingBytes == DownloadSource.gemmaImageUnderstanding.sizeBytes)
         let textOnly = try await Self.promptTokens(seeing, images: [])
         #expect(try await Self.promptTokens(seeing, images: [picture]) == textOnly + FakeEngineModel.imageTokens)
         #expect(try await Self.promptTokens(seeing, images: [picture, picture])
@@ -52,18 +50,20 @@ import UniformTypeIdentifiers
         #expect(try await Self.promptTokens(seeing, images: [ChatImage(data: Data("not a picture".utf8))]) == textOnly)
         await seeing.shutdown()
 
-        let blind = AppServices.fakeEngine(installed: [.quick])
-        #expect(await blind.models().first { $0.model == .quick }?.seesImages == false)
+        let blind = AppServices.fakeEngine(installed: [.gemma4_12b])
+        #expect(await blind.models().first { $0.model == .gemma4_12b }?.seesImages == false)
         #expect(try await Self.promptTokens(blind, images: [picture]) == textOnly)
         await blind.shutdown()
     }
 
-    @Test func onlyQuickAndDeepHaveImageUnderstanding() {
-        #expect(AppModel.allCases.filter(\.supportsImageUnderstanding) == [.quick, .deep, .bonsai27b])
-        // A native model is never reported as seeing, whatever its catalog says.
-        let options = EngineService.options(catalog: AppServices.fakeCatalog([.maple], seeing: [.maple]),
+    @Test func onlyGemmaUsesTheIncludedImageEncoder() {
+        #expect(AppModel.engineModels.filter(\.supportsImageUnderstanding) == [.gemma4_12b])
+        // A spurious pairing in the catalog cannot give other models vision.
+        let options = EngineService.options(catalog: AppServices.fakeCatalog(AppModel.engineModels,
+                                                                            seeing: AppModel.engineModels),
                                             status: EngineHostStatus(), physicalMemory: 64 << 30)
-        #expect(options.first { $0.model == .maple }?.seesImages == false)
+        #expect(options.filter(\.seesImages).map(\.model) == [.gemma4_12b])
+        #expect(options.filter { !$0.seesImages }.allSatisfy { $0.imageUnderstandingLocation == nil })
     }
 
     // MARK: What the model reads
@@ -101,7 +101,7 @@ import UniformTypeIdentifiers
     @Test @MainActor func historyTurnsCarryTheirPicturesOnlyForASeeingModel() throws {
         let container = try AppModelContainer.inMemory()
         let store = ConversationStore(container: container)
-        let chat = try store.createConversation(model: .quick, webEnabled: false, isPrivate: false, now: .now)
+        let chat = try store.createConversation(model: .gemma4_12b, webEnabled: false, isPrivate: false, now: .now)
         _ = try store.append(to: chat, role: .user, content: "What is this?", now: .now) {
             $0.attachments = [Self.picture]
         }
@@ -150,32 +150,29 @@ import UniformTypeIdentifiers
         return chat
     }
 
-    @Test @MainActor func theFirstPictureOnQuickOffersImageUnderstandingOnce() async throws {
+    @Test @MainActor func aMissingIncludedEncoderExplainsTextRecognitionAndNeverOffersADownload() async throws {
         let folder = try FindTempFolder()
         let sign = try FindSpeedTests.textImage(folder.url.appending(path: "sign.png"), lines: ["STOP"])
         let notes = try folder.write("notes.txt", "text")
         let offering = FakeOffering()
-        let chat = try Self.chat(options: [ModelOption(model: .quick, availability: .ready)], offering: offering)
-        await waitUntil { chat.option(for: .quick) != nil && chat.modelOptions.count == 1 }
+        let chat = try Self.chat(options: [ModelOption(model: .gemma4_12b, availability: .ready)], offering: offering)
+        defer { chat.stopObserving() }
+        await waitUntil { chat.option(for: .gemma4_12b) != nil }
         #expect(!chat.seesImages)
         #expect(chat.imageCaption == "Images are read as text on this Mac")
-
         chat.attach([notes])
-        #expect(chat.imageUnderstandingOffer == nil)
+        #expect(chat.modelNote == nil)
         chat.attach([sign])
-        let offer = try #require(chat.imageUnderstandingOffer)
-        #expect(offer.model == .quick)
-        #expect(offer.sizeBytes == DownloadSource.quickImageUnderstanding.sizeBytes)
-        #expect(offer.message.contains("672"))
-        #expect(offering.hasOffered)
-        chat.acceptImageUnderstandingOffer()
-        #expect(offering.downloads == [.quick])
-        #expect(chat.imageUnderstandingOffer == nil)
-
-        // Never again, accepted or not.
-        chat.attach([sign])
-        #expect(chat.imageUnderstandingOffer == nil)
         await chat.waitForAttachments()
+        #expect(chat.imageUnderstandingOffer == nil)
+        #expect(chat.modelNote?.contains("text") == true)
+        #expect(chat.modelNote?.contains("installer") == true)
+        let chip = try #require(chat.pendingAttachments.first { $0.kind == .image })
+        #expect(chip.attachment?.text.contains("STOP") == true)
+        chat.acceptImageUnderstandingOffer()
+        #expect(!offering.hasOffered && offering.downloads.isEmpty)
+        chat.removeAttachment(chip.id)
+        #expect(chat.modelNote == nil)
     }
 
     @Test @MainActor func noOfferWhenTheModelSeesOrNeverCan() async throws {
@@ -183,31 +180,31 @@ import UniformTypeIdentifiers
         let sign = try FindSpeedTests.textImage(folder.url.appending(path: "sign.png"), lines: ["STOP"])
 
         let seeingOffering = FakeOffering()
-        let seeing = try Self.chat(options: [ModelOption(model: .quick, availability: .ready, seesImages: true)],
+        let seeing = try Self.chat(options: [ModelOption(model: .gemma4_12b, availability: .ready, seesImages: true)],
                                    offering: seeingOffering)
         await waitUntil { seeing.seesImages }
-        #expect(seeing.imageCaption == "Quick 4B can see images")
+        #expect(seeing.imageCaption == "Gemma 4 12B can see images")
         seeing.attach([sign])
         #expect(seeing.imageUnderstandingOffer == nil)
         #expect(!seeingOffering.hasOffered)
 
-        let mapleOffering = FakeOffering()
-        let maple = try Self.chat(options: [ModelOption(model: .quick, availability: .ready),
-                                            ModelOption(model: .maple, availability: .ready)],
-                                  offering: mapleOffering)
-        await waitUntil { maple.option(for: .maple) != nil }
-        maple.selectModel(.maple)
-        maple.attach([sign])
-        #expect(maple.imageUnderstandingOffer == nil)
+        let miniOffering = FakeOffering()
+        let mini = try Self.chat(options: [ModelOption(model: .gemma4_12b, availability: .ready),
+                                            ModelOption(model: .minicpm5_15b, availability: .ready)],
+                                  offering: miniOffering)
+        await waitUntil { mini.option(for: .minicpm5_15b) != nil }
+        mini.selectModel(.minicpm5_15b)
+        mini.attach([sign])
+        #expect(mini.imageUnderstandingOffer == nil)
 
-        // Quick not installed yet: nothing to add image understanding to.
-        let missing = try Self.chat(options: [ModelOption(model: .quick, availability: .notInstalled(reason: "x"))],
+        // Gemma not installed yet: nothing to add image understanding to.
+        let missing = try Self.chat(options: [ModelOption(model: .gemma4_12b, availability: .notInstalled(reason: "x"))],
                                     offering: FakeOffering())
         await waitUntil { missing.modelOptions.count == 1 }
         missing.attach([sign])
         #expect(missing.imageUnderstandingOffer == nil)
         await seeing.waitForAttachments()
-        await maple.waitForAttachments()
+        await mini.waitForAttachments()
         await missing.waitForAttachments()
     }
 
@@ -215,7 +212,7 @@ import UniformTypeIdentifiers
         let folder = try FindTempFolder()
         let sign = try FindSpeedTests.textImage(folder.url.appending(path: "sign.png"), lines: ["STOP"])
         let service = ScriptedEngineService(
-            options: [ModelOption(model: .quick, availability: .ready, seesImages: true)],
+            options: [ModelOption(model: .gemma4_12b, availability: .ready, seesImages: true)],
             replies: [.init(content: "A stop sign."), .init(content: "Red.")])
         let chat = ChatViewModel(service: service,
                                  store: ConversationStore(container: try AppModelContainer.inMemory()),
@@ -241,21 +238,18 @@ import UniformTypeIdentifiers
 
     // MARK: Downloads and the library
 
-    @Test func theAddOnsArePinnedBesideTheirModels() throws {
-        for (model, addOn) in DownloadSource.imageUnderstanding {
-            let product = try #require(DownloadSource.product[model])
-            #expect(addOn.model == model)
-            #expect(addOn.repository == product.repository)
-            #expect(addOn.revision == product.revision)
-            #expect(addOn.sha256.count == 64)
-            #expect(addOn.url.path().contains("/resolve/\(addOn.revision)/\(addOn.fileName)"))
-            #expect(EngineCatalogDiscovery.isProjectorFileName(addOn.localFileName))
-            #expect(EngineCatalogDiscovery.productProjectorFiles[EngineProductSlot(modelID: model.modelID)!]?
-                .first == addOn.localFileName)
-        }
-        #expect(DownloadSource.quickImageUnderstanding.localFileName == "Qwen3.5-4B-mmproj-F16.gguf")
-        #expect(DownloadSource.quickImageUnderstanding.sizeBytes == 672_423_616)
-        #expect(DownloadSource.deepImageUnderstanding.sizeBytes == 931_146_528)
+    @Test func theImageEncoderIsPinnedBesideGemmaWithoutAnExternalURL() throws {
+        #expect(DownloadSource.imageUnderstanding.keys.sorted(by: { $0.modelID < $1.modelID }) == [.gemma4_12b])
+        let product = try #require(DownloadSource.product[.gemma4_12b])
+        let encoder = try #require(DownloadSource.imageUnderstanding[.gemma4_12b])
+        #expect(encoder.model == product.model)
+        #expect(encoder.repository == product.repository && encoder.revision == product.revision)
+        #expect(encoder.url.isFileURL && encoder.isIncluded)
+        #expect(encoder.localFileName == ProductWeights.gemmaR4Vision.fileName)
+        #expect(encoder.sha256 == ProductWeights.gemmaR4Vision.sha256)
+        #expect(encoder.sizeBytes == ProductWeights.gemmaR4Vision.sizeBytes)
+        #expect(EngineCatalogDiscovery.isProjectorFileName(encoder.localFileName))
+        #expect(EngineCatalogDiscovery.productProjectorFiles[.gemma4_12b] == [encoder.localFileName])
     }
 
     @Test func anAddOnDownloadsUnderItsOwnNameAndCanBeRemoved() async throws {
@@ -263,78 +257,107 @@ import UniformTypeIdentifiers
         let server = try await LoopbackHTTPServer(routes: ["/p": .init(body: body)])
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
-        let addOn = DownloadSource(model: .quick, repository: "t/t", revision: "abc", fileName: "mmproj-F16.gguf",
+        let addOn = DownloadSource(model: .gemma4_12b, repository: "t/t", revision: "abc", fileName: "mmproj-F16.gguf",
                                    sizeBytes: UInt64(body.count), sha256: sha256Hex(body), licence: "Apache 2.0",
-                                   url: server.url("/p"), localFileName: "Qwen3.5-4B-mmproj-F16.gguf")
+                                   url: server.url("/p"), localFileName: "fixture-mmproj-F16.gguf")
         let installed = InstalledLog()
         let downloads = manager([addOn], destination: destination, installed: installed)
         let url = try await downloads.download(DownloadApproval(confirming: addOn))
-        #expect(url.lastPathComponent == "Qwen3.5-4B-mmproj-F16.gguf")
-        #expect(await downloads.state(of: .quick) == .installed(url))
+        #expect(url.lastPathComponent == "fixture-mmproj-F16.gguf")
+        #expect(await downloads.state(of: .gemma4_12b) == .installed(url))
 
-        try await downloads.remove(.quick)
+        try await downloads.remove(.gemma4_12b)
         #expect(!FileManager.default.fileExists(atPath: url.path))
-        #expect(await downloads.state(of: .quick) == .notStarted)
+        #expect(await downloads.state(of: .gemma4_12b) == .notStarted)
         // The engine is told twice: after the install and after the removal.
-        #expect(installed.models == [.quick, .quick])
+        #expect(installed.models == [.gemma4_12b, .gemma4_12b])
     }
 
-    @Test @MainActor func theLibraryShowsImageUnderstandingUnderQuickAndDeep() async throws {
+    @Test @MainActor func libraryReportsAnUnpairedIncludedEncoderWithoutOfferingDownloads() async throws {
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
-        let images = DownloadManager(destination: destination, sources: DownloadSource.imageUnderstanding,
-                                     allowedHosts: [])
-        let library = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick, .deep, .maple], seeing: [.deep]),
-                                   downloads: DownloadManager(destination: destination, allowedHosts: []),
-                                   imageDownloads: images, settings: AppSettings(store: InMemorySettingsStore()),
-                                   memoryFit: MemoryFit(physicalMemory: 32 << 30), chipName: nil)
-        await library.refresh()
-        #expect(library.row(for: .quick)?.imageUnderstanding
-            == ImageUnderstandingRow(state: .downloadable, sizeBytes: DownloadSource.quickImageUnderstanding.sizeBytes))
-        #expect(library.row(for: .deep)?.imageUnderstanding?.isInstalled == true)
-        #expect(library.row(for: .maple)?.imageUnderstanding == nil)
-        #expect(library.imageUnderstandingSource(for: .quick) == DownloadSource.quickImageUnderstanding)
-        #expect(library.imageUnderstandingSource(for: .maple) == nil)
-
-        // Deep is not offered on 16 GB, and neither is its add-on.
-        let small = ModelLibrary(engine: AppServices.fakeEngine(installed: [.quick]),
-                                 downloads: DownloadManager(destination: destination, allowedHosts: []),
-                                 imageDownloads: images, settings: AppSettings(store: InMemorySettingsStore()),
-                                 memoryFit: MemoryFit(physicalMemory: 16 << 30), chipName: nil)
-        await small.refresh()
-        #expect(small.row(for: .deep)?.imageUnderstanding == nil)
-        #expect(small.imageUnderstandingSource(for: .deep) == nil)
+        for paired in [true, false] {
+            let images = DownloadManager(destination: destination, sources: DownloadSource.imageUnderstanding,
+                                         allowedHosts: [])
+            let engine = AppServices.fakeEngine(installed: AppModel.engineModels, seeing: paired ? [.gemma4_12b] : [])
+            let library = ModelLibrary(engine: engine, downloads: DownloadManager(destination: destination, allowedHosts: []),
+                                       imageDownloads: images, settings: AppSettings(store: InMemorySettingsStore()),
+                                       memoryFit: MemoryFit(physicalMemory: 32 << 30), chipName: nil)
+            await library.refresh()
+            let entry = try #require(library.row(for: .gemma4_12b)?.imageUnderstanding)
+            #expect(entry.isInstalled == paired)
+            #expect(!entry.isRemovable)
+            #expect(entry.sizeBytes == DownloadSource.gemmaImageUnderstanding.sizeBytes)
+            if !paired {
+                guard case .notInstalled(let reason) = entry.state else {
+                    Issue.record("An included encoder cannot be downloaded")
+                    return
+                }
+                #expect(reason.contains("Install Mference"))
+            }
+            for model in AppModel.engineModels {
+                #expect(library.imageUnderstandingSource(for: model) == nil)
+                if model != .gemma4_12b { #expect(library.row(for: model)?.imageUnderstanding == nil) }
+            }
+            await engine.shutdown()
+        }
     }
 
-    /// An engine whose catalog pairs Quick with `projector`.
+    @Test @MainActor func aVerifiedLocalEncoderSavesSpaceButDoesNotImplyPairing() async throws {
+        let destination = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let file = destination.appending(path: "fixture-mmproj.gguf")
+        let bytes = fakeModelBytes(256)
+        try bytes.write(to: file)
+        let pin = DownloadSource(model: .gemma4_12b, repository: "fixture", revision: "local",
+                                 fileName: file.lastPathComponent, sizeBytes: UInt64(bytes.count),
+                                 sha256: sha256Hex(bytes), licence: "Apache 2.0", url: file)
+        #expect(DownloadManager.discoveryProblem(pin, at: file, in: destination) == nil)
+        for present in [false, true] {
+            let engine = AppServices.fakeEngine(installed: present ? [.gemma4_12b] : [], seeing: [])
+            let images = DownloadManager(destination: destination, sources: [.gemma4_12b: pin], allowedHosts: [])
+            let library = ModelLibrary(engine: engine, downloads: DownloadManager(destination: destination, allowedHosts: []),
+                                       imageDownloads: images, settings: AppSettings(store: InMemorySettingsStore()),
+                                       memoryFit: MemoryFit(physicalMemory: 16 << 30), chipName: nil)
+            await library.refresh()
+            let image = try #require(library.row(for: .gemma4_12b)?.imageUnderstanding)
+            // If Gemma is absent we can reuse the verified bytes. If Gemma
+            // is installed, only the engine can confirm a working pairing.
+            #expect(image.isInstalled == !present)
+            #expect(!image.isRemovable && library.imageUnderstandingSource(for: .gemma4_12b) == nil)
+            await engine.shutdown()
+        }
+    }
+
+    /// An engine whose catalog pairs Gemma with `projector`.
     static func engine(pairing projector: URL) -> EngineService {
-        let base = AppServices.fakeCatalog([.quick]).models[0]
+        let base = AppServices.fakeCatalog([.gemma4_12b]).models[0]
         let catalog = EngineCatalog(models: [base.pairing(EngineVisionProjector(location: projector, sizeBytes: 5))])
         return EngineService(discover: { catalog }, makeHost: { catalog, observer in
             EngineHost(catalog: catalog, backends: [FakeEngineBackend(engine: .llamaCpp)], observer: observer)
-        })
+        }, physicalMemory: 32 << 30)
     }
 
-    @Test @MainActor func removeDeletesTheProjectorTheEnginePaired() async throws {
+    @Test @MainActor func anIncludedEncoderCannotBeDeletedAsAnOptionalDownload() async throws {
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
         // The repository's own name, not the name the app downloads to.
         let paired = destination.appending(path: "mmproj-F16.gguf")
         try Data([1, 2, 3, 4, 5]).write(to: paired)
         let engine = Self.engine(pairing: paired)
-        #expect(await engine.models().first { $0.model == .quick }?.imageUnderstandingLocation == paired)
+        #expect(await engine.models().first { $0.model == .gemma4_12b }?.imageUnderstandingLocation == paired)
         let images = DownloadManager(destination: destination, sources: DownloadSource.imageUnderstanding,
                                      allowedHosts: [])
         let library = ModelLibrary(engine: engine, downloads: DownloadManager(destination: destination, allowedHosts: []),
                                    imageDownloads: images, settings: AppSettings(store: InMemorySettingsStore()),
                                    memoryFit: MemoryFit(physicalMemory: 32 << 30), chipName: nil)
         await library.refresh()
-        let addOn = try #require(library.row(for: .quick)?.imageUnderstanding)
-        #expect(addOn.isInstalled && addOn.isRemovable)
+        let addOn = try #require(library.row(for: .gemma4_12b)?.imageUnderstanding)
+        #expect(addOn.isInstalled && !addOn.isRemovable)
         #expect(addOn.location == paired)
-        library.removeImageUnderstanding(.quick)
-        await waitUntil { !FileManager.default.fileExists(atPath: paired.path) }
-        #expect(!FileManager.default.fileExists(atPath: paired.path))
+        library.removeImageUnderstanding(.gemma4_12b)
+        await Task.yield()
+        #expect(FileManager.default.fileExists(atPath: paired.path))
         await engine.shutdown()
     }
 
@@ -353,25 +376,26 @@ import UniformTypeIdentifiers
                                    imageDownloads: images, settings: AppSettings(store: InMemorySettingsStore()),
                                    memoryFit: MemoryFit(physicalMemory: 32 << 30), chipName: nil)
         await library.refresh()
-        let addOn = try #require(library.row(for: .quick)?.imageUnderstanding)
+        let addOn = try #require(library.row(for: .gemma4_12b)?.imageUnderstanding)
         #expect(addOn.isInstalled && !addOn.isRemovable)
-        library.removeImageUnderstanding(.quick)
-        await #expect(throws: DownloadError.self) { try await images.remove(.quick, file: external) }
+        library.removeImageUnderstanding(.gemma4_12b)
+        await #expect(throws: DownloadError.self) { try await images.remove(.gemma4_12b, file: external) }
         try await Task.sleep(for: .milliseconds(50))
         #expect(FileManager.default.fileExists(atPath: external.path))
         await engine.shutdown()
     }
 
-    @Test @MainActor func theOfflineSwitchStopsAddOnDownloadsAndTheLiveOfferingRemembers() async throws {
+    @Test @MainActor func includedImageSupportNeverOffersTheLiveDownloader() async throws {
         let settings = AppSettings(store: InMemorySettingsStore())
-        let downloads = DownloadManager(destination: temporaryDirectory(), sources: DownloadSource.imageUnderstanding,
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let downloads = DownloadManager(destination: directory, sources: DownloadSource.imageUnderstanding,
                                         allowedHosts: [])
         let offering = ImageUnderstandingDownloads(settings: settings, downloads: downloads,
                                                    memoryFit: MemoryFit(physicalMemory: 16 << 30))
         #expect(!offering.hasOffered)
         offering.hasOffered = true
         #expect(settings.hasOfferedImageUnderstanding)
-        #expect(offering.downloadBytes(for: .quick) == DownloadSource.quickImageUnderstanding.sizeBytes)
-        #expect(offering.downloadBytes(for: .deep) == nil)
+        for model in AppModel.engineModels { #expect(offering.downloadBytes(for: model) == nil) }
     }
 }

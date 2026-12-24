@@ -26,7 +26,7 @@ set -euo pipefail
 
 # Paths whose files the test job executes or reads. .github is left out: a
 # change there is always full, and the docs job runs on every pull request.
-reference_roots=(Tests Scripts Sources Vendor Package.swift bringup-check.sh)
+reference_roots=(Tests Scripts Sources App/Scripts App/Tests App/Sources Vendor Package.swift bringup-check.sh)
 
 # True when CI code names the path, or one of its parent directories below the
 # top level (docs/ alone is named everywhere and says nothing). A failed search
@@ -50,7 +50,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   [[ -z "$path" ]] && continue
   seen=1
   case "$path" in
-    Sources/*|Tests/*|Vendor/*|Scripts/*)
+    Sources/*|Tests/*|Vendor/*|Scripts/*|App/Sources/*|App/Tests/*|App/Scripts/*|THIRD_PARTY_NOTICES.md)
       kind=code ;;
     *.md|.github/ISSUE_TEMPLATE/*)
       kind=docs ;;

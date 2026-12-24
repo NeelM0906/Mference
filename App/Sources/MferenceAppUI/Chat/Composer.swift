@@ -109,16 +109,31 @@ struct Composer: View {
 
     /// The files waiting to be sent, one chip each.
     private var attachmentRow: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: MFSpacing.xs + MFSpacing.xxs) {
-                ForEach(model.pendingAttachments) { pending in
-                    AttachmentChip(pending: pending) { model.removeAttachment(pending.id) }
+        let failed = model.pendingAttachments.filter(\.isFailed)
+        return VStack(alignment: .leading, spacing: MFSpacing.xs) {
+            ScrollView(.horizontal) {
+                HStack(spacing: MFSpacing.xs + MFSpacing.xxs) {
+                    ForEach(model.pendingAttachments) { pending in
+                        AttachmentChip(pending: pending) { model.removeAttachment(pending.id) }
+                    }
                 }
             }
+            .scrollIndicators(.never)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Attached files")
+            if !failed.isEmpty {
+                HStack {
+                    Text("Remove unreadable files before sending.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Remove failed files") {
+                        for file in failed { model.removeAttachment(file.id) }
+                    }
+                    .help("Keep the message and all readable files")
+                }
+                .font(MFFont.callout)
+            }
         }
-        .scrollIndicators(.never)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Attached files")
     }
 
     /// The open panel's file types for files or images.
@@ -136,7 +151,7 @@ struct Composer: View {
             systemImage: blocked == nil || model.webBlockedByModel ? "globe" : "wifi.slash",
             isOn: model.webEnabled, blockedReason: blocked, accessibilityLabel: "Web search",
             accessibilityHint: blocked == nil ? "Searches go through SearXNG on this Mac; pages are fetched from this Mac"
-                : model.webBlockedByModel ? "Apple’s model answers without the web. Choose Quick or Deep to search"
+                : model.webBlockedByModel ? "Apple’s model answers without the web. Choose a Mference model to search"
                 : "Turn off offline mode in Settings to search the web",
             toggle: { model.setWebEnabled(!model.webEnabled) })
     }

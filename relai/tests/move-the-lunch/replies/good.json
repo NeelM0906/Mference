@@ -1,0 +1,36 @@
+{
+  "about": "Adds the lunch, then edits it.",
+  "fails": [],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "create_event",
+          "arguments": {
+            "title": "Lunch with Sam",
+            "start": "2027-01-08T12:00",
+            "end": "2027-01-08T13:00"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Lunch with Sam is on Friday at 12:00."
+    },
+    {
+      "calls": [
+        {
+          "name": "edit_event",
+          "arguments": {
+            "id": "memory-1",
+            "current_title": "Lunch with Sam",
+            "start": "2027-01-08T13:00"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Moved to 13:00."
+    }
+  ]
+}

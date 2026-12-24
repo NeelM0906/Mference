@@ -42,6 +42,8 @@ public enum ChatDialect: String, Sendable {
     /// `<|content_invoke_tool_json|>`, `<|content_model_end_sampling|>` as
     /// EOS, rendered by the vendor template (see `Inkling2Chat.swift`).
     case inkling2
+    /// Gemma 4 turn, channel and tool delimiters, rendered by its GGUF template.
+    case gemma
 }
 
 /// Tokenizer wrapper for the supported model families (ChatML/Qwen, Maple
@@ -203,6 +205,12 @@ public struct MFTokenizer: @unchecked Sendable {
             } else if Self.specialTokenID(tokenizer, Self.inkling2MessageUser) != nil
                         && Self.specialTokenID(tokenizer, Self.inkling2InvokeToolJSON) != nil {
                 .inkling2
+            } else if Self.specialTokenID(tokenizer, "<turn|>") != nil
+                        && Self.specialTokenID(tokenizer, "<|channel>") != nil
+                        && Self.specialTokenID(tokenizer, "<channel|>") != nil
+                        && Self.specialTokenID(tokenizer, "<|tool_call>") != nil
+                        && Self.specialTokenID(tokenizer, "<tool_call|>") != nil {
+                .gemma
             } else {
                 nil
             }
@@ -218,6 +226,7 @@ public struct MFTokenizer: @unchecked Sendable {
         case .chatml: try Self.resolveChatMLTokens(tokenizer, family: family)
         case .minicpm: try Self.resolveMiniCPMTokens(tokenizer)
         case .inkling2: try Self.resolveInkling2Tokens(tokenizer)
+        case .gemma: try Self.resolveGemmaTokens(tokenizer)
         }
         if dialect == .inkling2 {
             let special = try Self.resolveInkling2SpecialTokens(tokenizer)
@@ -407,6 +416,44 @@ public struct MFTokenizer: @unchecked Sendable {
             vocabSize: 200_058)
     }
 
+    private static func resolveGemmaTokens(
+        _ tokenizer: any Tokenizer
+    ) throws -> ResolvedSpecialTokens {
+        func id(_ token: String) throws -> Int32 {
+            guard let value = specialTokenID(tokenizer, token) else {
+                throw MFTokenizerError.missingSpecialToken(token)
+            }
+            return Int32(value)
+        }
+        let bos = try id("<bos>")
+        let eos = try id("<eos>")
+        let pad = try id("<pad>")
+        let eot = try id("<turn|>")
+        let toolCallStart = try id("<|tool_call>")
+        let toolCallEnd = try id("<tool_call|>")
+        let toolResponse = try id("<|tool_response>")
+        let toolResponseEnd = try id("<tool_response|>")
+        let channelStart = try id("<|channel>")
+        let channelEnd = try id("<channel|>")
+        return ResolvedSpecialTokens(
+            bosID: bos,
+            bosPrefixID: bos,
+            eosID: eos,
+            padID: pad,
+            endOfTurnID: eot,
+            toolCallStartID: toolCallStart,
+            toolCallEndID: toolCallEnd,
+            toolResponseID: toolResponse,
+            toolResponseEndID: toolResponseEnd,
+            channelStartID: channelStart,
+            channelEndID: channelEnd,
+            thinkStartID: nil,
+            thinkEndID: nil,
+            // The first tool-response token hands control back to the host.
+            stopTokenIDs: [eos, eot, toolResponse],
+            vocabSize: 262_144)
+    }
+
     static func resolveInkling2SpecialTokens(_ tokenizer: any Tokenizer) throws -> Inkling2SpecialTokens {
         func id(_ token: String) throws -> Int32 {
             guard let value = specialTokenID(tokenizer, token) else {
@@ -555,6 +602,8 @@ public struct MFTokenizer: @unchecked Sendable {
                                      thinking: Self.miniCPMDefaultThinking)
         case .inkling2:
             return try renderInkling2Chat(messages: messages)
+        case .gemma:
+            throw MFTokenizerError.unsupportedForDialect("Gemma uses its GGUF chat template")
         }
     }
 
@@ -684,6 +733,8 @@ public struct MFTokenizer: @unchecked Sendable {
                 addBOS: false)
         case .inkling2:
             return inkling2TextContinuation(userContent: userContent)
+        case .gemma:
+            return [endOfTurnID] + encode("\n<|turn>user\n\(userContent)<turn|>\n<|turn>model\n", addBOS: false)
         }
     }
 

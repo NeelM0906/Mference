@@ -36,7 +36,8 @@ public struct ModelPickerRow: Sendable, Hashable, Identifiable {
         case .needsMoreMemory:
             switch model {
             case .deep, .bonsai27b: "Needs more than 16 GB"
-            case .inkling2Mini, .qwen4: "Needs 32 GB or more"
+            case .gemma4_12b, .minicpm5_15b: "Needs 16 GB or more"
+            case .inkling2Mini, .qwen4, .swiftQwen4: "Needs 32 GB or more"
             default: "Needs more memory"
             }
         }
@@ -93,10 +94,6 @@ public final class ModelPickerModel {
     /// next pick.
     public private(set) var loadError: String?
 
-    /// L3: Auto is shown, but does not pick a model yet.
-    public static let autoTitle = "Auto"
-    public static let autoDetail = "Coming later. For now you choose the model yourself."
-
     @ObservationIgnored private let engine: any EngineServicing
     @ObservationIgnored private let physicalMemory: UInt64
     @ObservationIgnored private var warmUp: Task<Void, Never>?
@@ -105,7 +102,7 @@ public final class ModelPickerModel {
                 physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) {
         self.engine = engine
         self.physicalMemory = physicalMemory
-        self.selected = selected
+        self.selected = selected.isCurrent ? selected : .gemma4_12b
         self.status = engine.status
     }
 
@@ -136,7 +133,9 @@ public final class ModelPickerModel {
         let options = await engine.models()
         // Read together, so the rows and the status never disagree.
         status = engine.status
-        rows = options.map { ModelPickerRow($0, selected: selected, physicalMemory: physicalMemory) }
+        rows = options.filter(\.model.isCurrent).map {
+            ModelPickerRow($0, selected: selected, physicalMemory: physicalMemory)
+        }
     }
 
     /// Chooses `model` for this chat and warms it up. Models not listed yet

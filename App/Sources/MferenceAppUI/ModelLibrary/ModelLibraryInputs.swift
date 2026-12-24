@@ -7,7 +7,7 @@ import Observation
 // `ModelLibraryModel` (adapter owned by U2); views never see engine types.
 // Proposal recorded in $APP/notes/shell.md.
 
-/// This Mac, for the "This Mac: ..." line and the Deep offer (L4).
+/// Memory and disk capacity for the Mac hosting the library.
 nonisolated public struct MachineSummary: Sendable, Hashable {
     /// "Apple M1 Max". Empty when unknown (the line then omits it).
     public var chipName: String
@@ -20,9 +20,6 @@ nonisolated public struct MachineSummary: Sendable, Hashable {
         self.physicalMemoryBytes = physicalMemoryBytes
         self.freeDiskBytes = freeDiskBytes
     }
-
-    /// More than 16 GB of memory: Deep may be offered, after approval (L4).
-    public var canOfferDeep: Bool { physicalMemoryBytes > 16 * 1_073_741_824 }
 
     /// Head room kept free beyond a download's size.
     public static let diskMarginBytes: Int64 = 2_000_000_000
@@ -85,14 +82,13 @@ nonisolated public enum ModelEntryState: Sendable, Hashable {
 /// Whether a model fits this Mac (MemoryFit).
 nonisolated public enum MemoryFitVerdict: Sendable, Hashable {
     case fits
-    /// Offer it, download only after the person approves (Deep above 16 GB).
+    /// Offer the model for download after approval.
     case offerWithApproval
     /// Do not offer; the reason is shown.
     case tooLarge(String)
 }
 
-/// Quick's and Deep's optional "Image understanding" add-on, shown under the
-/// model's row. Installed is `.ready`.
+/// The state of the model's image encoder. Installed is `.ready`.
 nonisolated public struct ImageUnderstandingEntry: Sendable, Hashable {
     public var state: ModelEntryState
     /// Installed size, or the download size before install.
@@ -114,33 +110,34 @@ nonisolated public struct ImageUnderstandingEntry: Sendable, Hashable {
 
 /// One model: a row of the library, a choice in onboarding.
 nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
-    /// The engine catalog id (`qwen3.5-4b`, `qwen3.8-27b`, ...).
+    /// The exact engine catalog ID.
     public var id: String
-    /// "Quick", "Deep", "Inkling 2 Mini", "Qwen 4", "MiniCPM5", "Maple".
+    /// The model family name.
     public var productName: String
-    /// "Qwen3.5 4B", "Qwen3.8 27B", "35B-A3B", "2B"; empty when the product name says it all.
+    /// The size or variant, if separate from the product name.
     public var variantName: String
     /// One line on what it is for.
     public var summary: String
     /// "llama.cpp" or "Mference". Shown only under Details (L2).
     public var engineName: String
-    /// "Unsloth UD-Q4_K_XL", "ISTA GSQ-RCO IQ3_S with MTP".
+    /// The format and quantization in this build.
     public var formatDetail: String
     public var licence: String?
     /// Installed size, or the download size before install.
     public var sizeBytes: Int64?
     /// Where the files are; nil before install.
     public var location: String?
-    /// In the "Recommended" group (Quick, Deep).
+    /// In the recommended group.
     public var isRecommended: Bool
     public var state: ModelEntryState
     public var fit: MemoryFitVerdict
-    /// The image-understanding add-on (Quick, Deep); nil for other models.
+    /// Image support for this model, when available on the current Mac.
     public var imageUnderstanding: ImageUnderstandingEntry?
-    /// What installing reads from Hugging Face, when that differs from
-    /// `sizeBytes` (the native models, installed by Mference's installer);
-    /// nil when the download is the file itself.
+    /// Expected transfer for a split download or native install.
+    /// The size on disk after installation stays in sizeBytes.
     public var downloadBytes: Int64?
+    public var checkingSplit: Bool
+    public var hasSplitTransfer: Bool
     /// Installed by Mference's installer (a native model): a failed install
     /// resumes from what it saved, and the install checks the space it needs.
     public var installsNatively: Bool
@@ -155,6 +152,7 @@ nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
                 sizeBytes: Int64?, location: String? = nil, isRecommended: Bool,
                 state: ModelEntryState, fit: MemoryFitVerdict,
                 imageUnderstanding: ImageUnderstandingEntry? = nil, downloadBytes: Int64? = nil,
+                checkingSplit: Bool = false, hasSplitTransfer: Bool = false,
                 installsNatively: Bool = false, hasSavedInstall: Bool = false, unusableReason: String? = nil) {
         self.id = id
         self.productName = productName
@@ -170,6 +168,8 @@ nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
         self.fit = fit
         self.imageUnderstanding = imageUnderstanding
         self.downloadBytes = downloadBytes
+        self.checkingSplit = checkingSplit
+        self.hasSplitTransfer = hasSplitTransfer
         self.installsNatively = installsNatively
         self.hasSavedInstall = hasSavedInstall
         self.unusableReason = unusableReason
@@ -179,22 +179,67 @@ nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
     /// a fresh one can be made (`ModelLibrary.installSource`).
     public var offersReinstall: Bool { unusableReason != nil && installsNatively && state == .notInstalled }
 
-    /// "Quick · Qwen3.5 4B", or "Maple" alone.
+    /// The product name with its optional variant.
     public var title: String {
         variantName.isEmpty ? productName : "\(productName) · \(variantName)"
     }
 
-    /// Quick installs on every Mac without asking (L4); every other download
-    /// needs the person's approval first.
-    public var installsWithoutApproval: Bool { id == AppModel.quick.modelID }
+    /// Gemma and its image encoder are provided by the signed installer.
+    public var isIncluded: Bool { id == AppModel.gemma4_12b.modelID }
 
-    /// L4 in one place: whether this model may be offered for download on
-    /// `machine`. Deep and Bonsai only on Macs with more than 16 GB; nothing MemoryFit
-    /// rules out.
+    static let restoreGemmaInstructions = "To restore Gemma, quit Mference and open “Install Mference” from the disk image."
+
+    /// An installed row counts files in use. Recovery counts only the files
+    /// still needed. Optional models keep their own download sizes.
+    var displayedFileBytes: Int64? {
+        if !state.isInstalled, !isIncluded, !installsNatively, let downloadBytes { return downloadBytes }
+        guard isIncluded, let sizeBytes else { return sizeBytes }
+        let imageInstalled = imageUnderstanding?.state.isInstalled == true
+        guard state.isInstalled == imageInstalled else { return sizeBytes }
+        return sizeBytes + (imageUnderstanding?.sizeBytes ?? Int64(DownloadSource.gemmaImageUnderstanding.sizeBytes))
+    }
+
+    var includedImageStatus: String? {
+        guard isIncluded, state.isInstalled else { return nil }
+        let image = imageUnderstanding?.state
+        return image == .ready || image == .loaded
+            ? "Image support installed" : "Text only. " + ImageUnderstandingRow.restoreInstructions
+    }
+
+    var isSplit: Bool { id == AppModel.swiftQwen4.modelID && !installsNatively && downloadBytes != nil }
+
+    var canDiscardSplit: Bool {
+        guard isSplit, !checkingSplit else { return false }
+        switch state {
+        case .downloading, .paused: return true
+        case .downloadFailed: return hasSplitTransfer
+        default: return false
+        }
+    }
+
+    /// A lone file reduces the quote. It still needs a full hash check.
+    var splitStatus: String? {
+        if checkingSplit { return "Checking local files…" }
+        guard isSplit, let remaining = downloadBytes, !state.isInstalled, state.transfer == nil else { return nil }
+        if remaining == 0 { return "Local files need verification." }
+        if case .downloadFailed = state { return "Download incomplete." }
+        guard state == .notInstalled, let source = DownloadSource.product[.swiftQwen4],
+              let companion = source.parts.first else { return nil }
+        if remaining == Int64(companion.sizeBytes) { return "Main file found. The companion file is missing." }
+        if remaining == Int64(source.sizeBytes) { return "Companion file found. The main file is missing." }
+        return nil
+    }
+
+    /// Every optional model still requires an explicit confirmation.
+    public var installsWithoutApproval: Bool { false }
+
+    /// Old IDs can still identify past replies in saved conversations.
+    var isCurrent: Bool { AppModel(modelID: id)?.isCurrent == true }
+
     public func isOffered(on machine: MachineSummary) -> Bool {
+        guard let model = AppModel(modelID: id), model.isCurrent else { return false }
         if case .tooLarge = fit { return false }
-        if id == AppModel.deep.modelID || id == AppModel.bonsai27b.modelID { return machine.canOfferDeep }
-        return true
+        return MemoryFit(physicalMemory: machine.physicalMemoryBytes).isOffered(model)
     }
 }
 
@@ -213,8 +258,7 @@ public protocol ModelLibraryModel: AnyObject, Observable {
     var defaultModelID: String { get set }
     /// Idle unload after this many minutes (L13: 10).
     var idleUnloadMinutes: Int { get set }
-    /// Starts a download: Quick on first run, or any model after the person
-    /// approved it in the UI.
+    /// Starts an optional download after the person approves it.
     func download(_ id: String)
     func pause(_ id: String)
     func resume(_ id: String)

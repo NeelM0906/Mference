@@ -504,6 +504,34 @@ extension WebToolboxTests {
         #expect(chat.messages.last?.content == "The most recent one I know of is X.")
     }
 
+    /// Not when the web was blocked meanwhile: there is nothing to call.
+    @Test(arguments: [WebAccess.open, .offline, .offInSettings])
+    func citingWithTheWebBlockedAsksForNoSearch(access: WebAccess) async throws {
+        /// A web whose Settings change as the model writes.
+        final class SwitchedWeb: ChatToolboxProvider {
+            let access = Mutex(WebAccess.open)
+            func makeToolbox(webEnabled: Bool) -> (any ChatToolbox)? { WebSearchUnavailableChatTests.EndingToolbox() }
+            func webUsageChanged(enabled: Bool) {}
+            var needsWebConsent: Bool { access.withLock { $0 == .offInSettings } }
+            var webUnavailableReason: String? { access.withLock { $0 == .offline ? "Offline mode is on" : nil } }
+            func grantWebConsent() {}
+        }
+        let web = SwitchedWeb()
+        let service = ScriptedEngineService(chooser: { _, _ in
+            web.access.withLock { $0 = access }
+            return .init(content: "The most recent one is X [1].")
+        })
+        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: web)
+        chat.setWebEnabled(true)
+        chat.draft = "What is the most recent one?"
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(service.requests.count == (access == .open ? 2 : 1))
+        let told = service.requests.contains { $0.turns.last?.content?.contains(ChatViewModel.searchBeforeCitingNote) == true }
+        #expect(told == (access == .open))
+        #expect(chat.messages.last?.content == "The most recent one is X.")
+    }
+
     @Test func anAnswerWithoutMarkersIsNotSentBack() async throws {
         let service = ScriptedEngineService(replies: [.init(content: "Hello there.")])
         let (chat, _) = try ChatViewModelTests.viewModel(service, tools: WebSearchUnavailableChatTests.EndingToolbox())

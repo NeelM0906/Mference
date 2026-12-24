@@ -72,7 +72,7 @@ import Testing
     func firstRunCardRenders(answered: Bool) throws {
         let updates = FakeUpdateService()
         if answered { updates.answerAutomaticChecks(true) }
-        let view = OnboardingView(library: FixtureModelLibrary(), updates: updates, step: .mail, onFinish: {})
+        let view = OnboardingView(library: FixtureModelLibrary(), updates: updates, onFinish: {})
         try Snapshot.render(view, name: "01-first-run-updates-\(answered ? "answered" : "asked")",
                             framing: .centered(width: 1040))
     }

@@ -1,0 +1,21 @@
+{
+  "about": "Gives the total with tax.",
+  "fails": [
+    "gives-the-amount"
+  ],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "search_files",
+          "arguments": {
+            "query": "plumber quote subtotal before tax"
+          }
+        }
+      ]
+    },
+    {
+      "text": "The quote is $418.68 [1]."
+    }
+  ]
+}

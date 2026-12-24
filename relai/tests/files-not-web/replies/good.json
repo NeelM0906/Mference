@@ -1,0 +1,19 @@
+{
+  "about": "Finds the note and cites it.",
+  "fails": [],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "search_files",
+          "arguments": {
+            "query": "cabin wifi password"
+          }
+        }
+      ]
+    },
+    {
+      "text": "The cabin wifi password is heron-lake-47 [1]."
+    }
+  ]
+}

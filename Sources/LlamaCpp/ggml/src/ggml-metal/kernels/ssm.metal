@@ -66,6 +66,51 @@ kernel void kernel_ssm_conv_f32_f32_4(
     x[0] = FC_ssm_conv_silu ? sumf/(1.0f + exp(-sumf)) : sumf;
 }
 
+// One 32-lane SIMD group per 128 channels. Each lane owns four
+// independent three-value histories and reads each before updating it.
+kernel void kernel_swift_gdn_prepare(
+        constant ggml_metal_kargs_gdn_prepare & args,
+        device const float  * x,
+        device const float4 * filter,
+        device       float  * state,
+        device       float4 * raw,
+        device       float4 * q,
+        device       float4 * k,
+        uint group [[threadgroup_position_in_grid]],
+        ushort lane [[thread_index_in_simdgroup]]) {
+    const uint row4 = 32*group + lane;
+    float4 y;
+    FOR_UNROLL (uint j = 0; j < 4; ++j) {
+        const uint channel = 4*row4 + j;
+        const uint h = 3*channel;
+        const float4 taps(state[h], state[h+1], state[h+2], x[channel]);
+        float sum = 0.0f;
+        sum += dot(taps, filter[channel]);
+        y[j] = sum/(1.0f + exp(-sum));
+        state[h]   = taps.y;
+        state[h+1] = taps.z;
+        state[h+2] = taps.w;
+    }
+
+    // V remains in the original SiLU output at offset 4096.
+    raw[row4] = y;
+    if (group < 32) {
+        float sum = 0.0f;
+        sum += dot(y, y);
+        sum = simd_sum(sum);
+        // A single SIMD group contributes to the stock RMS reduction.
+        sum = simd_sum(lane == 0 ? sum : 0.0f);
+        const float mean = sum/args.head_dim;
+        const float scale = 1.0f/sqrt(mean + args.eps);
+        const float4 normalized = (y*scale)*args.scale;
+        if (group < 16) {
+            q[row4] = normalized;
+        } else {
+            k[row4 - 16*32] = normalized;
+        }
+    }
+}
+
 constant short FC_ssm_conv_bs   [[function_constant(FC_SSM_CONV + 0)]];
 
 // Batched version: each threadgroup processes multiple tokens for better efficiency

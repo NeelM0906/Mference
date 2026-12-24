@@ -1,0 +1,16 @@
+Mference Gemma 4 12B, revision R4
+
+Based on Google DeepMind’s Gemma 4 12B IT
+https://huggingface.co/google/gemma-4-12B-it
+
+Google publishes the upstream checkpoint under the Apache License, Version 2.0.
+The complete terms accompany this notice in LICENSE-APACHE.
+
+Mference contributors modified the weights with reinforcement learning and
+supervised replay. Mference packages the resulting language model as a Q4_K_M
+GGUF and the associated image projector as an F16 GGUF. The installed app
+records file names, byte counts and SHA-256 hashes in Resources/Gemma.json.
+The offline installer includes both files. App-only updates keep installed
+weights separate.
+
+Gemma is a trademark of Google LLC. Google does not sponsor or endorse Mference.

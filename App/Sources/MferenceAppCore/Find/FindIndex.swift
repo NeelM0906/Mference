@@ -260,8 +260,10 @@ public actor FindIndex {
     public func upsertFile(path: String, root: String, kind: FindKind, size: Int64, modified: Date, inode: Int64,
                            device: Int64, lastUsed: Date?) throws -> Int64 {
         if let existing = try file(path: path) {
-            let changed = existing.size != size || abs(existing.modified.timeIntervalSince1970
-                - modified.timeIntervalSince1970) > 0.5
+            // A same-size rewrite can happen inside one second. An atomic
+            // replacement can even keep the old modification date.
+            let changed = existing.size != size || existing.inode != inode || existing.device != device
+                || existing.kind != kind || existing.modified.timeIntervalSince1970 != modified.timeIntervalSince1970
             try db.run("""
                 UPDATE files SET root=?, kind=?, size=?, mtime=?, inode=?, device=?, last_used=?,
                 state = CASE WHEN ? THEN 'pending' ELSE state END,
@@ -332,7 +334,9 @@ public actor FindIndex {
     /// Stores a file's text: its name and passages become searchable by
     /// words at once; prose passages and media pieces wait for meaning. A
     /// file with no text still gets a name-only row.
-    public func storeText(fileID: Int64, name: String, chunks: [ChunkInput], contentHash: String?) throws {
+    public func storeText(fileID: Int64, name: String, chunks: [ChunkInput], contentHash: String?,
+                          ifCurrent original: FileRecord? = nil) throws {
+        if let original, try !canPublish(original) { return }
         try db.transaction {
             try deleteChunks(fileID: fileID)
             let rows = chunks.isEmpty ? [ChunkInput(location: nil, text: "")] : chunks
@@ -367,7 +371,16 @@ public actor FindIndex {
             .replacingOccurrences(of: ".", with: " ")
     }
 
-    public func markSkipped(fileID: Int64, reason: String) throws {
+    /// Run on the index actor immediately before publishing an extraction.
+    /// A watcher update while the reader ran leaves the new version pending.
+    private func canPublish(_ original: FileRecord) throws -> Bool {
+        guard let current = try file(path: original.path), current.state == .pending else { return false }
+        return current.id == original.id && current.modified == original.modified && current.size == original.size
+            && current.inode == original.inode && current.device == original.device && current.kind == original.kind
+    }
+
+    public func markSkipped(fileID: Int64, reason: String, ifCurrent original: FileRecord? = nil) throws {
+        if let original, try !canPublish(original) { return }
         try db.transaction {
             try deleteChunks(fileID: fileID)
             try db.run("UPDATE files SET state='skipped', reason=? WHERE id=?", [.text(reason), .int(fileID)])

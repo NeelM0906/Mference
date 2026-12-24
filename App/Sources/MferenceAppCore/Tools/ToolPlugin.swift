@@ -14,8 +14,10 @@ public enum ToolEffect: String, Sendable, Hashable, Codable, CaseIterable {
     case sends
     /// Deletes something. Always asks, like `sends`.
     case deletes
+    /// Spends the person's money. Always asks, like `sends`.
+    case buys
 
-    var isWrite: Bool { self == .changes || self == .sends || self == .deletes }
+    var isWrite: Bool { self != .reads && self != .leavesMac }
 
     /// The label Settings › Tools shows beside the tool.
     public var label: String {
@@ -25,11 +27,12 @@ public enum ToolEffect: String, Sendable, Hashable, Codable, CaseIterable {
         case .changes: "Changes"
         case .sends: "Sends"
         case .deletes: "Deletes"
+        case .buys: "Buys"
         }
     }
 
-    /// Sends and deletes ask every time, in every mode that allows them.
-    public var alwaysAsks: Bool { self == .sends || self == .deletes }
+    /// Sending, deleting and buying ask every time, in every mode that allows them.
+    public var alwaysAsks: Bool { self == .sends || self == .deletes || self == .buys }
 }
 
 /// A per-chat switch beside the composer's permission seat (D4). A plugin
@@ -51,17 +54,34 @@ public struct ToolSpec: Sendable, Hashable {
     public var note: String?
     /// The setting before the person picks one; nil follows the chat's mode.
     public var defaultSetting: ToolSetting?
+    /// Whether the person may set the tool to Allow. False for a tool that
+    /// asks per site or per connection: only "Allow for this chat" covers it.
+    public var mayBeAllowed: Bool
+    private var sendsOut: Bool
 
+    /// - Parameter leavesMac: the call sends something out of this Mac as
+    ///   well as its effect (a message, an order, a connection's tool).
     public init(definition: ToolDefinition, effect: ToolEffect, title: String, note: String? = nil,
-                defaultSetting: ToolSetting? = nil) {
+                defaultSetting: ToolSetting? = nil, leavesMac: Bool = false, mayBeAllowed: Bool = true) {
         self.definition = definition
         self.effect = effect
         self.title = title
         self.note = note
         self.defaultSetting = defaultSetting
+        self.mayBeAllowed = mayBeAllowed
+        sendsOut = leavesMac
     }
 
     public var name: String { definition.name }
+
+    /// A call sends something out of this Mac, whatever else it does. It runs
+    /// only while Web is on in the chat and the app is not offline.
+    public var leavesMac: Bool { sendsOut || effect == .leavesMac }
+
+    /// What the person can choose for this tool in Settings › Tools.
+    public var choices: [ToolSetting] {
+        effect.alwaysAsks || !mayBeAllowed ? [.ask, .off] : [.ask, .allow, .off]
+    }
 }
 
 /// What a tool row, a transcript line or an approval request shows for one
@@ -84,6 +104,8 @@ public struct ToolPresentation: Sendable, Hashable, Codable {
     public var kind: ToolCardKind
     /// A longer preview for an approval request (the note's text, the draft).
     public var preview: String?
+    /// Parts of the preview to point out: private text that would leave.
+    public var marks: [OutboundMark]?
 
     public init(title: String, summary: String, kind: ToolCardKind = .generic, preview: String? = nil) {
         self.title = title
@@ -110,6 +132,8 @@ public struct ToolRunContext: Sendable {
     public var conversation: UUID?
     /// What the call is doing as it goes (the answer's step list).
     public var progress: @Sendable (ToolProgress) -> Void
+    /// Brings an area into the answer; only `find_tools` gets it.
+    var bringIn: (@Sendable (_ area: String) async -> ToolOutcome)?
 
     public init(conversation: UUID?, progress: @escaping @Sendable (ToolProgress) -> Void = { _ in }) {
         self.conversation = conversation
@@ -128,8 +152,19 @@ public protocol ToolPlugin: Sendable {
     var symbol: String { get }
     /// The tools, in the order Settings and the model see them.
     var tools: [ToolSpec] { get }
+    /// Changes when the same tools would act on something else (a connection
+    /// signed in to another account). Used only for a live plugin, and
+    /// compared before each of its calls (`LiveTool`).
+    var revision: String { get }
     /// The chip that must be on for these tools; nil when none.
     var chip: ToolChip? { get }
+    /// The area the tools belong to: a chat lists them, and reads their
+    /// session's instructions, once the model asks for the area with
+    /// `find_tools`. Several plugins may share one. Nil: always listed.
+    var area: ToolArea? { get }
+    /// The one tool of an area plugin that is always listed. A call to it
+    /// that works brings in the rest of the area.
+    var openingTool: String? { get }
     /// Whether the pipeline may cut long results to head and tail. False for
     /// tools whose results are fenced (web and file text between paired
     /// markers) and already bounded by the tool: a cut could split a fence.
@@ -140,17 +175,56 @@ public protocol ToolPlugin: Sendable {
     /// How a call shows. Must be pure: no I/O, no clock, the same call always
     /// gives the same presentation.
     func presentation(of call: ToolCall) -> ToolPresentation
+    /// Check constraints between otherwise valid fields before asking for approval.
+    func argumentProblem(_ call: ToolCall) -> String?
     /// The card the person answers when the call asks first: by default the
     /// pure `presentation(of:)`. A plugin may read what the call would act
     /// on (an event's day and time, say) so the person knows exactly what
     /// they allow. Must never ask for a permission or change anything.
     func approvalPresentation(of call: ToolCall) async -> ToolPresentation
+    /// What "Allow for this chat" covers when it is narrower than the tool
+    /// (one site, say), in words the card can show. The plugin's tools that
+    /// only look things up share the grant; a call that changes something
+    /// there is never allowed for the whole chat. Nil: the grant covers this
+    /// tool.
+    func grantScope(for call: ToolCall) -> String?
+    /// The exact text a call that leaves the Mac would send, and where, after
+    /// anything the tool does to its arguments first. Pure, but for today's
+    /// date. A call whose tool leaves the Mac and has none is refused.
+    func outbound(for call: ToolCall) -> OutboundContent?
+    /// Whether the tools' results are the person's own data (files, mail,
+    /// events). True unless the plugin reads only public pages.
+    var returnsPrivateText: Bool { get }
 }
 
 extension ToolPlugin {
-    public func approvalPresentation(of call: ToolCall) async -> ToolPresentation { presentation(of: call) }
+    public func argumentProblem(_ call: ToolCall) -> String? { nil }
 
+    /// The row's presentation, with every argument of the call when the
+    /// plugin gives no preview of its own.
+    public func approvalPresentation(of call: ToolCall) async -> ToolPresentation {
+        var shown = presentation(of: call)
+        if shown.preview == nil {
+            shown.preview = ToolPresentation.argumentDetails(call.arguments, besides: shown.summary)
+        }
+        return shown
+    }
+
+    public func grantScope(for call: ToolCall) -> String? { nil }
+    public func outbound(for call: ToolCall) -> OutboundContent? { nil }
+    public var returnsPrivateText: Bool { true }
+
+    /// The grant that covers `call`; nil when none may (a change inside a
+    /// scope: its card has no words for "this tool, on this site only").
+    func grant(for call: ToolCall, spec: ToolSpec, live: LivePlugin?) -> ToolGrant? {
+        guard let scope = grantScope(for: call) else { return .tool(call.name, live: live?.tool(spec)) }
+        return spec.effect.isWrite ? nil : .scope(plugin: id, scope, live: live)
+    }
+
+    public var revision: String { "" }
     public var chip: ToolChip? { nil }
+    public var area: ToolArea? { nil }
+    public var openingTool: String? { nil }
     public var mayShortenResults: Bool { true }
 
     public func presentation(of call: ToolCall) -> ToolPresentation {
@@ -172,12 +246,52 @@ public protocol ToolSession: Sendable {
 }
 
 extension ToolPresentation {
+    /// Text from outside the app as one line of a question, so it cannot pass
+    /// for another line of it, hide what follows or turn it around. Line
+    /// breaks show as "⏎", a run of blanks as one space, and characters
+    /// nobody sees (control, direction, zero width) are dropped. A text longer
+    /// than `limit` keeps its start and end around the number of characters
+    /// left out; nil keeps it whole.
+    public static func line(_ text: String, limit: Int? = 300) -> String {
+        var visible = String.UnicodeScalarView()
+        for scalar in text.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars {
+            if CharacterSet.newlines.contains(scalar) {
+                visible.append(contentsOf: " ⏎ ".unicodeScalars)
+            } else if scalar.properties.isWhitespace {
+                visible.append(" ")
+            } else if scalar.properties.generalCategory != .control, !scalar.properties.isDefaultIgnorableCodePoint {
+                visible.append(scalar)
+            }
+        }
+        // By scalar: one character can carry any number of marks.
+        let line = Array(visible.split(separator: " ").joined(separator: " ".unicodeScalars))
+        guard let limit, line.count > limit else { return String(String.UnicodeScalarView(line)) }
+        let head = limit * 2 / 3, leftOut = line.count - limit
+        let number = leftOut.formatted(.number.locale(Locale(identifier: "en_US")))
+        return String(String.UnicodeScalarView(line.prefix(head)))
+            + " … \(number) \(leftOut == 1 ? "character" : "characters") left out … "
+            + String(String.UnicodeScalarView(line.suffix(limit - head)))
+    }
+
     /// The string arguments of a call in key order, for a generic summary.
     static func argumentSummary(_ arguments: ToolJSON) -> String {
         guard case .object(let object) = arguments else { return "" }
-        return object.keys.sorted().compactMap { key -> String? in
+        return line(object.keys.sorted().compactMap { key -> String? in
             guard case .string(let value)? = object[key] else { return nil }
             return value
-        }.joined(separator: " · ")
+        }.joined(separator: " · "))
+    }
+
+    /// Every argument of a call, one per line in key order and whole, so a
+    /// question never hides a number, a nested value or the middle of a long
+    /// one. Nil when `summary` already says it all.
+    static func argumentDetails(_ arguments: ToolJSON, besides summary: String) -> String? {
+        guard case .object(let object) = arguments, !object.isEmpty else { return nil }
+        if object.count == 1, case .string(let value)? = object.values.first,
+           line(value, limit: nil) == summary { return nil }
+        return object.keys.sorted().map { key in
+            let value = if case .string(let text)? = object[key] { text } else { (object[key] ?? .null).canonicalText }
+            return "\(line(key, limit: nil)): \(line(value, limit: nil))"
+        }.joined(separator: "\n")
     }
 }

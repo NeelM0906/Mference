@@ -64,7 +64,7 @@ public protocol ModelLoadTimes: AnyObject {
 
 extension ChatViewModel {
     /// The load to show in this chat: its own model's while it loads, or
-    /// whichever load holds up this chat's answer (Quick waiting behind
+    /// whichever load holds up this chat's answer (Gemma waiting behind
     /// the load it was switched away from).
     public var visibleLoad: ModelLoadProgress? {
         guard let loadProgress else { return nil }
@@ -84,43 +84,46 @@ extension ChatViewModel {
     }
 
     /// The model of this chat's answer when it waits behind another
-    /// model's load ("Quick answers once this load ends"), else nil.
+    /// model's load ("Gemma answers once this load ends"), else nil.
     public var modelWaitingBehindLoad: AppModel? {
         guard isAnswerWaiting, let load = loadProgress, let waiting = streaming?.model,
               waiting != load.model else { return nil }
         return waiting
     }
 
-    /// "Use Quick instead" is offered: another model is loading for this
-    /// chat and Quick is installed.
-    public var canUseQuickInstead: Bool {
-        guard let load = visibleLoad, load.model != .quick, modelWaitingBehindLoad == nil,
-              let quick = option(for: .quick)?.availability else { return false }
-        if case .notInstalled = quick { return false }
+    /// "Use Gemma instead" is offered: another model is loading for this
+    /// chat and Gemma is installed.
+    public var canUseGemmaInstead: Bool {
+        guard let load = visibleLoad, load.model != .gemma4_12b, modelWaitingBehindLoad == nil,
+              let gemma = option(for: .gemma4_12b)?.availability else { return false }
+        if case .notInstalled = gemma { return false }
         return true
     }
 
-    /// "Use Quick instead": the chat moves to Quick, and a message waiting
-    /// for the load is answered by Quick. A load in progress cannot be
-    /// interrupted, so Quick answers once the engine is free.
-    public func useQuickInstead() {
-        guard canUseQuickInstead else { return }
+    /// "Use Gemma instead": the chat moves to Gemma, and a message waiting
+    /// for the load is answered by Gemma. A load in progress cannot be
+    /// interrupted, so Gemma answers once the engine is free.
+    public func useGemmaInstead() {
+        guard canUseGemmaInstead else { return }
         let waiting = isGenerating && generatingConversationID == selectedID
             && (streaming?.content.isEmpty ?? true)
         guard waiting else {
-            selectModel(.quick)
+            selectModel(.gemma4_12b)
             return
         }
-        // Switch now, so the chat says Quick at once; answer once the
+        // Switch now, so the chat says Gemma at once; answer once the
         // cancelled request has finished saving, and only in this chat:
         // the person may have moved to another one meanwhile.
         let conversationID = selectedID
+        guard selectModelWhileStopping(.gemma4_12b) else { return }
+        let selection = modelSelectionID
         stop()
-        selectModelWhileStopping(.quick)
-        quickRetryTask = Task { [weak self] in
+        gemmaRetryTask = Task { [weak self] in
             await self?.waitUntilIdle()
             guard !Task.isCancelled, let self, self.selectedID == conversationID else { return }
-            self.quickRetryTask = nil
+            self.gemmaRetryTask = nil
+            guard self.modelSelectionID == selection, self.model == .gemma4_12b,
+                  self.selectedConversation?.model == .gemma4_12b else { return }
             self.regenerate()
         }
     }

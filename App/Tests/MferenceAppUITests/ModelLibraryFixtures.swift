@@ -3,46 +3,42 @@ import MferenceAppCore
 @testable import MferenceAppUI
 import Observation
 
-/// Fixture models for the A3/A4 view tests and G-A3 snapshots. Values follow
-/// the mockup boards (sizes as in 08b); nothing here ships in the app.
+/// Use the live catalog metadata and pinned sizes with scripted UI states.
 @Observable
 final class FixtureModelLibrary: ModelLibraryModel {
     var machine: MachineSummary
     var entries: [ModelEntry]
-    var defaultModelID = AppModel.quick.modelID
+    var defaultModelID = AppModel.gemma4_12b.modelID
     var idleUnloadMinutes = 10
     private(set) var downloads: [String] = []
     private(set) var paused: [String] = []
 
     static let gigabyte: Int64 = 1_000_000_000
 
-    init(memoryGB: UInt64 = 32, freeDiskGB: Int64 = 582, quick: ModelEntryState = .loaded, deep: ModelEntryState = .downloading(
-        TransferProgress(completedBytes: 4_600_000_000, totalBytes: 12_100_000_000))) {
-        machine = MachineSummary(chipName: "Apple M1 Max", physicalMemoryBytes: memoryGB * 1_073_741_824,
+    static let swiftBytes = Int64(DownloadSource.product[.swiftQwen4]!.totalBytes)
+    static let miniBytes = Int64(DownloadSource.product[.minicpm5_15b]!.totalBytes)
+
+    init(memoryGB: UInt64 = 32, freeDiskGB: Int64 = 582, gemma: ModelEntryState = .loaded,
+         mini: ModelEntryState = .ready,
+         swift: ModelEntryState = .downloading(TransferProgress(completedBytes: 4_600_000_000,
+                                                               totalBytes: FixtureModelLibrary.swiftBytes))) {
+        let bytes = memoryGB << 30
+        machine = MachineSummary(chipName: "Apple M1 Max", physicalMemoryBytes: bytes,
                                  freeDiskBytes: freeDiskGB * Self.gigabyte)
-        let deepFit: MemoryFitVerdict = memoryGB > 16 ? .offerWithApproval : .tooLarge("Needs more than 16 GB")
-        entries = [
-            ModelEntry(id: AppModel.quick.modelID, productName: "Quick", variantName: "Qwen3.5 4B",
-                       summary: "Default for everyday work. Unsloth UD-Q4_K_XL.", engineName: "llama.cpp",
-                       formatDetail: "Unsloth UD-Q4_K_XL GGUF", licence: "Apache 2.0",
-                       sizeBytes: 2_900_000_000, location: "~/llm-models/qwen3.5-4b", isRecommended: true,
-                       state: quick, fit: .fits),
-            ModelEntry(id: AppModel.deep.modelID, productName: "Deep", variantName: "Qwen3.8 27B",
-                       summary: "Hard tasks and long documents. Slower than Quick; drafts several words at once.",
-                       engineName: "llama.cpp",
-                       formatDetail: "ISTA GSQ-RCO IQ3_S with MTP, near-lossless on AIME25, GPQA and LiveCodeBench",
-                       sizeBytes: 12_100_000_000, isRecommended: true, state: deep, fit: deepFit),
-            ModelEntry(id: AppModel.qwen4.modelID, productName: "Qwen 4", variantName: "35B-A3B",
-                       summary: "Mixture-of-experts model. Drafts several tokens at once.", engineName: "llama.cpp",
-                       formatDetail: "Unsloth UD-IQ3_S with MTP, two files", sizeBytes: 30 * Self.gigabyte,
-                       isRecommended: false, state: .ready, fit: .fits),
-            ModelEntry(id: AppModel.minicpm5.modelID, productName: "MiniCPM5", variantName: "2B",
-                       summary: "Very small and quick.", engineName: "Mference", formatDetail: "gturbo int4 g64",
-                       sizeBytes: 1_300_000_000, isRecommended: false, state: .ready, fit: .fits),
-            ModelEntry(id: AppModel.maple.modelID, productName: "Maple", variantName: "",
-                       summary: "Experimental.", engineName: "Mference", formatDetail: "2-bit MLX",
-                       sizeBytes: 6_100_000_000, isRecommended: false, state: .ready, fit: .fits),
-        ]
+        let memory = MemoryFit(physicalMemory: bytes)
+        func row(_ model: AppModel, state: ModelEntryState) -> ModelEntry {
+            let size = DownloadSource.product[model]!.totalBytes
+            var row = LiveModelLibraryModel.entry(ModelLibraryRow(
+                model: model, state: .downloadable, sizeBytes: size,
+                isDefault: model == .gemma4_12b, fit: memory.verdict(for: model, sizeBytes: size)))
+            row.state = state
+            if model == .gemma4_12b, state.isInstalled {
+                row.imageUnderstanding = ImageUnderstandingEntry(state: .ready,
+                    sizeBytes: Int64(DownloadSource.gemmaImageUnderstanding.sizeBytes))
+            }
+            return row
+        }
+        entries = [row(.gemma4_12b, state: gemma), row(.minicpm5_15b, state: mini), row(.swiftQwen4, state: swift)]
     }
 
     private(set) var imageDownloads: [String] = []

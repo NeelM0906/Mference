@@ -19,6 +19,7 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
     public var payloadTokenCounts: PayloadTokenCounts? { payloadCounts }
     private enum Channel {
         case thought
+        case label
         case visible
     }
 
@@ -27,6 +28,7 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
     private let toolSchemas: [String: JSONValue]
     private let idGenerator: @Sendable () -> String
     private var channel: Channel = .visible
+    private var label = ""
     private var toolTokens: [Int32]?
     /// The source template frames a turn as `</think>\n\n{content}`. When
     /// reasoning is reported separately those newlines are framing, not
@@ -134,9 +136,23 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
         if tokenizer.dialect == .inkling2 {
             return try consumeInkling2(tokenID: tokenID, delta: delta)
         }
-        if payloadTokenCounts != nil, tokenID >= 0,
+        // Inside a call only the two tool delimiters affect parser state.
+        // Skip payload accounting and stop-set lookups for its body.
+        if toolTokens != nil, tokenID != tokenizer.toolCallStartID, tokenID != tokenizer.toolCallEndID {
+            let limit: Int
+            switch tokenizer.dialect {
+            case .chatml: limit = chatMLToolCallMaximumBytes
+            case .minicpm: limit = MiniCPMToolCallParser.maximumBytes
+            case .gemma: limit = GemmaToolCallParser.maximumBytes
+            case .inkling2: limit = Inkling2ToolCallParser.maximumBytes
+            }
+            try appendToolToken(tokenID, maximumBytes: limit)
+            return []
+        }
+        if tokenID >= 0,
            !tokenizer.stopTokenIDs.contains(tokenID),
            tokenID != tokenizer.thinkStartID, tokenID != tokenizer.thinkEndID,
+           tokenID != tokenizer.channelStartID, tokenID != tokenizer.channelEndID,
            tokenID != tokenizer.toolCallStartID, tokenID != tokenizer.toolCallEndID,
            tokenID != tokenizer.toolResponseID, tokenID != tokenizer.toolResponseEndID,
            toolTokens == nil {
@@ -147,7 +163,19 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
         case .chatml: return try consumeChatML(tokenID: tokenID, delta: delta)
         case .minicpm: return try consumeMiniCPM(tokenID: tokenID, delta: delta)
         case .inkling2: return try consumeInkling2(tokenID: tokenID, delta: delta)
+        case .gemma: return try consumeGemma(tokenID: tokenID, delta: delta)
         }
+    }
+
+    // A local copy of the optional array would force a full copy on
+    // every append. Only the closing marker needs a snapshot.
+    private func appendToolToken(_ id: Int32, maximumBytes: Int) throws {
+        guard let count = toolTokens?.count else { throw ToolCallParserError.malformed }
+        guard count < maximumBytes / MemoryLayout<Int32>.stride else {
+            failed = true
+            throw ToolCallParserError.oversized
+        }
+        toolTokens?.append(id)
     }
 
     /// ChatML transitions: `<think>`…`</think>` suppress thought text, and
@@ -196,15 +224,6 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
                 throw error
             }
         }
-        if var tokens = toolTokens {
-            tokens.append(tokenID)
-            guard tokens.count * MemoryLayout<Int32>.size <= chatMLToolCallMaximumBytes else {
-                failed = true
-                throw ToolCallParserError.oversized
-            }
-            toolTokens = tokens
-            return []
-        }
         return visibleContent(delta)
     }
 
@@ -250,6 +269,21 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
     /// `MiniCPMToolCallParser`. The `<param` special token inside the body
     /// decodes to its text and is parsed as part of the XML.
     private func consumeMiniCPM(tokenID: Int32, delta: String) throws -> [StructuredAssistantEvent] {
+        // The MiniCPM template closes thought before emitting function calls.
+        // An open public call already owns its payload in consume(tokenID:delta:).
+        if tokenID == tokenizer.thinkStartID {
+            channel = .thought
+            return []
+        }
+        if tokenID == tokenizer.thinkEndID {
+            channel = .visible
+            afterThoughtFraming = onReasoning != nil
+            return []
+        }
+        if channel == .thought {
+            if !delta.isEmpty { onReasoning?(delta) }
+            return []
+        }
         if tokenID == tokenizer.toolCallStartID {
             guard toolTokens == nil else {
                 failed = true
@@ -274,28 +308,6 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
                 failed = true
                 throw error
             }
-        }
-        if var tokens = toolTokens {
-            tokens.append(tokenID)
-            guard tokens.count * MemoryLayout<Int32>.size <= MiniCPMToolCallParser.maximumBytes else {
-                failed = true
-                throw ToolCallParserError.oversized
-            }
-            toolTokens = tokens
-            return []
-        }
-        if tokenID == tokenizer.thinkStartID {
-            channel = .thought
-            return []
-        }
-        if tokenID == tokenizer.thinkEndID {
-            channel = .visible
-            afterThoughtFraming = onReasoning != nil
-            return []
-        }
-        if channel == .thought {
-            if !delta.isEmpty { onReasoning?(delta) }
-            return []
         }
         return visibleContent(delta)
     }
@@ -335,19 +347,15 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
                     throw error
                 }
             }
-            var tokens = toolTokens ?? []
             if tokenID >= 0 {
-                tokens.append(tokenID)
+                try appendToolToken(tokenID, maximumBytes: Inkling2ToolCallParser.maximumBytes)
             } else if !delta.isEmpty, !inkling2MalformedToolCallsAsText {
                 // Flushed text at the end: its bytes are already in `tokens`
                 // by id, so the text fallback must not add them twice.
-                tokens += tokenizer.encode(delta, addBOS: false)
+                for id in tokenizer.encode(delta, addBOS: false) {
+                    try appendToolToken(id, maximumBytes: Inkling2ToolCallParser.maximumBytes)
+                }
             }
-            guard tokens.count * MemoryLayout<Int32>.size <= Inkling2ToolCallParser.maximumBytes else {
-                failed = true
-                throw ToolCallParserError.oversized
-            }
-            toolTokens = tokens
             return []
         }
         switch tokenID {
@@ -390,6 +398,69 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
         case .toolCall:
             return []
         }
+    }
+
+    private func consumeGemma(tokenID: Int32, delta: String) throws -> [StructuredAssistantEvent] {
+        if toolTokens == nil {
+            if tokenID == tokenizer.channelStartID {
+                channel = .label
+                label = ""
+                return []
+            }
+            if tokenID == tokenizer.channelEndID {
+                channel = .visible
+                label = ""
+                return []
+            }
+            if channel == .label {
+                label += delta
+                guard let newline = label.firstIndex(of: "\n") else { return [] }
+                let name = label[..<newline].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let rest = String(label[label.index(after: newline)...])
+                label = ""
+                if name == "final" || name == "answer" {
+                    channel = .visible
+                    return rest.isEmpty ? [] : [.content(rest)]
+                }
+                channel = .thought
+                if !rest.isEmpty { onReasoning?(rest) }
+                return []
+            }
+            if channel == .thought && tokenID != tokenizer.toolCallStartID {
+                if !delta.isEmpty { onReasoning?(delta) }
+                return []
+            }
+        }
+        if tokenID == tokenizer.toolCallStartID {
+            guard toolTokens == nil else {
+                failed = true
+                throw ToolCallParserError.malformed
+            }
+            channel = .visible
+            toolTokens = []
+            return []
+        }
+        if tokenID == tokenizer.toolCallEndID {
+            guard let tokens = toolTokens else {
+                failed = true
+                throw ToolCallParserError.malformed
+            }
+            toolTokens = nil
+            let text = tokenizer.decode(tokens, skipSpecialTokens: false)
+            do {
+                let call = try GemmaToolCallParser().parse(
+                    text, allowedTools: allowedTools, id: idGenerator())
+                emittedCalls += 1
+                return [.toolCall(call)]
+            } catch {
+                failed = true
+                throw error
+            }
+        }
+        if tokenID == tokenizer.toolResponseID || tokenID == tokenizer.toolResponseEndID {
+            return []
+        }
+        return delta.isEmpty ? [] : [.content(delta)]
     }
 
     /// Release any withheld text. Every supported dialect frames tool calls

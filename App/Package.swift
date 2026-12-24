@@ -89,6 +89,20 @@ let package = Package(
             name: "MferenceSmoke",
             dependencies: ["MferenceAppCore", "MferenceWeekAskFixtures"],
             swiftSettings: appSwiftSettings),
+        // Behavior evals (docs/EVALS.md): the chat over fake data, graded by
+        // code. The app links neither.
+        .target(
+            name: "MferenceEvals",
+            dependencies: ["MferenceAppCore"],
+            swiftSettings: appSwiftSettings),
+        .executableTarget(
+            name: "MferenceEval",
+            dependencies: ["MferenceAppCore", "MferenceEvals"],
+            swiftSettings: appSwiftSettings),
+        .testTarget(
+            name: "MferenceEvalsTests",
+            dependencies: ["MferenceAppCore", "MferenceEvals"],
+            swiftSettings: appSwiftSettings),
         .executableTarget(
             name: "MferenceMac",
             dependencies: ["MferenceAppUI", "MferenceAppCore", "MferenceDesign"],
@@ -107,5 +121,14 @@ let package = Package(
             name: "MferenceAppUITests",
             dependencies: ["MferenceAppUI", "MferenceAppCore", "MferenceDesign", "MferenceMac"],
             swiftSettings: uiSwiftSettings),
+        // Compile the actual installer with the app's receipt reader only
+        // for this opt-in integration test. Neither executable links it.
+        .testTarget(
+            name: "OfflineImageTests",
+            dependencies: ["MferenceAppCore"],
+            path: "Scripts/OfflineInstaller",
+            exclude: ["Package.swift", "Gemma.txt", "Tests", "Sources/MferenceInstaller/InstallerApp.swift"],
+            sources: ["Sources/MferenceInstaller/Installer.swift", "ImageTests/OfflineImageInstallTests.swift"],
+            swiftSettings: appSwiftSettings),
     ]
 )

@@ -1,6 +1,11 @@
 import Foundation
 import Observation
 
+extension CalendarEvent {
+    /// Chat and the calendar's conflict check use the same availability.
+    var blocksTime: Bool { !isFree && (!isAllDay || isUserCalendar) }
+}
+
 /// The Calendar screen's state: the day, week, month or year shown, its
 /// events, proposals waiting for one click, and the dated to-do list kept in
 /// step with Apple Reminders.
@@ -339,8 +344,12 @@ public final class CalendarWeekModel {
     /// A new suggestion (from Mail, say). Ignored if this source was already
     /// handled, so a dismissed proposal does not come back.
     public func propose(_ proposal: ProposedEvent) {
-        let key = proposal.source.reference.map { "\(proposal.source.kind.rawValue):\($0)" }
-        guard key.map({ !store.snapshot.handledSources.contains($0) }) ?? true else { return }
+        let legacy = proposal.source.reference.map { "\(proposal.source.kind.rawValue):\($0)" }
+        // Old dismissals cannot distinguish copies. Keep honoring them.
+        let handled = store.snapshot.handledSources
+        if let legacy, handled.contains(legacy) { return }
+        let key = proposal.source.kind == .mail ? (proposal.mailOccurrenceKey ?? legacy) : legacy
+        if let key, handled.contains(key) { return }
         persist {
             $0.proposals.append(proposal)
             if let key { $0.handledSources.insert(key) }
@@ -379,7 +388,7 @@ public final class CalendarWeekModel {
         do {
             let fresh = try await events(in: DateInterval(start: start, end: end))
             if let conflict = fresh.first(where: {
-                !$0.isFree && (!$0.isAllDay || $0.isUserCalendar) && $0.start < end && $0.end > start
+                $0.blocksTime && $0.start < end && $0.end > start
             }) {
                 errorMessage = "This overlaps “\(conflict.title)”. Choose another time."
                 return nil
@@ -551,18 +560,59 @@ public final class CalendarWeekModel {
         if dueChosen || parsed.due == nil { parsed.due = due.map(calendar.startOfDay) }
         guard !parsed.title.isEmpty else { return nil }
         let todo = TodoItem(title: parsed.title, due: parsed.due, createdAt: now())
-        addTodo(todo)
-        return todo
+        return storeTodo(todo) ? todo : nil
     }
 
     public func addTodo(_ todo: TodoItem) {
+        _ = storeTodo(todo)
+    }
+
+    /// Retain the receipt even if the person completed, edited or deleted
+    /// a to-do after import. Legacy references identify only task text.
+    public func importedMeetingReferences(for noteID: UUID) -> Set<String>? {
+        let prefix = "todo-meeting:note-v2:\(noteID.uuidString):"
+        let matches = store.snapshot.handledSources.compactMap { key in
+            key.hasPrefix(prefix) ? String(key.dropFirst("todo-meeting:".count)) : nil
+        }
+        return matches.isEmpty ? nil : Set(matches)
+    }
+
+    /// Commit the user's whole selection before publishing it or starting
+    /// the normal optional Reminders sync. No partial import on save failure.
+    public func addMeetingTodos(_ batch: [(todo: TodoItem, legacyReference: String)]) -> Int? {
+        var inserted = 0
+        let saved = persist { contents in
+            // Plans saved before handledSources can still contain the
+            // original imported row, including a title edited since then.
+            let existing = Set(contents.todos.compactMap { $0.source.kind == .meeting ? $0.source.reference : nil })
+            for (todo, legacy) in batch {
+                guard let reference = todo.source.reference,
+                      contents.handledSources.insert("todo-meeting:" + reference).inserted,
+                      !existing.contains(reference) else { continue }
+                // Old versions handled at most one row per task text. Count
+                // that row once, keeping its original ID, edits and state.
+                if existing.contains(legacy) || contents.handledSources.contains("todo-meeting:" + legacy),
+                   contents.handledSources.insert("todo-meeting-matched:" + legacy).inserted { continue }
+                contents.todos.append(todo)
+                inserted += 1
+            }
+        }
+        guard saved else { return nil }
+        if inserted > 0 { changedLocally() }
+        return inserted
+    }
+
+    /// The local write is authoritative. Sync runs separately and cannot
+    /// be inferred from the person's preference or from a successful save.
+    func storeTodo(_ todo: TodoItem) -> Bool {
         let key = todo.source.reference.map { "todo-\(todo.source.kind.rawValue):\($0)" }
-        guard key.map({ !store.snapshot.handledSources.contains($0) }) ?? true else { return }
-        persist {
+        guard key.map({ !store.snapshot.handledSources.contains($0) }) ?? true else { return false }
+        let saved = persist {
             $0.todos.append(todo)
             if let key { $0.handledSources.insert(key) }
         }
-        changedLocally()
+        if saved { changedLocally() }
+        return saved
     }
 
     public func setDone(_ done: Bool, for id: UUID) {
@@ -772,15 +822,18 @@ public final class CalendarWeekModel {
 
     public func clearError() { errorMessage = nil }
 
-    private func persist(_ change: (inout PlannerStore.Contents) -> Void) {
+    @discardableResult
+    private func persist(_ change: (inout PlannerStore.Contents) -> Void) -> Bool {
         do {
             try store.update(change)
         } catch {
             errorMessage = "Mference could not save your to-dos: \(error.localizedDescription)"
+            return false
         }
         let contents = store.snapshot
         todos = contents.todos
         proposals = contents.proposals
         lastReminderSync = contents.lastReminderSync
+        return true
     }
 }

@@ -13,12 +13,17 @@ public enum EngineCatalogDiscovery {
     /// Environment equivalent, for a shell that cannot reach user defaults.
     public static let libraryRootEnvironmentKey = "MFERENCE_LIBRARY_ROOT"
 
-    /// The product GGUF files, by exact file name (spec D1, D2).
-    public static let productGGUFFiles: [String: EngineProductSlot] = [
+    /// Only the shipping files can appear in the default catalog. Keep
+    /// stock Qwen distinct from Swift even when the table bytes match.
+    public static let productGGUFFiles = Dictionary(uniqueKeysWithValues:
+        EngineProductSlot.shipping.compactMap { slot in
+            slot.weights?.files.first.map { ($0.fileName, slot) }
+        })
+
+    private static let developerGGUFFiles: [String: EngineProductSlot] = [
         "Qwen3.5-4B-UD-Q4_K_XL.gguf": .quick,
         "Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf": .deep,
         "Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf": .bonsai27b,
-        "MiniCPM5-15B-A2.5B-Q4_K_M.gguf": .minicpm5_15b,
         // A split file, named by its first part; its other parts must sit beside it.
         "Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf": .qwen4,
     ]
@@ -27,6 +32,7 @@ public enum EngineCatalogDiscovery {
     /// they are preferred under when a directory holds several that fit: the
     /// name the app downloads to first, then the repository's own.
     public static let productProjectorFiles: [EngineProductSlot: [String]] = [
+        .gemma4_12b: [ProductWeights.gemmaR4Vision.fileName],
         .quick: ["Qwen3.5-4B-mmproj-F16.gguf", "mmproj-F16.gguf"],
         .deep: ["mmproj-Qwen3.8-27B-BF16.gguf"],
         .bonsai27b: ["Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf", "Ternary-Bonsai-2.5-27B-mmproj-BF16.gguf"],
@@ -49,7 +55,7 @@ public enum EngineCatalogDiscovery {
         case .minicpm5_1b: "minicpm5-1b"
         case .maple: "maple"
         case .inkling2Mini: "inkling2mini"
-        case .quick, .deep, .bonsai27b, .minicpm5_15b, .qwen4: nil
+        case .gemma4_12b, .swiftQwen4, .quick, .deep, .bonsai27b, .minicpm5_15b, .qwen4: nil
         }
     }
 
@@ -222,7 +228,8 @@ public enum EngineCatalogDiscovery {
         skipped = floorSkips + skipped
 
         var winners: [String: NativeInstall] = [:]
-        for slot in EngineProductSlot.allCases where slot.engine == .mference {
+        let offered = scope == .all ? EngineProductSlot.allCases : EngineProductSlot.shipping
+        for slot in offered where slot.engine == .mference {
             let contenders = found.filter { $0.identifier == slot.modelID }
             guard let winner = contenders.min(by: { left, right in
                 let label = installLabel(slot)
@@ -277,24 +284,25 @@ public enum EngineCatalogDiscovery {
         // identifier: `Inkling-2-Mini-UD-Q4_K_XL.gguf` is the native slot's
         // source file, which llama.cpp does not run.
         let productIDs = Set(EngineProductSlot.allCases.map(\.modelID))
+        let slotsByName = productGGUFFiles.merging(developerGGUFFiles, uniquingKeysWith: { current, _ in current })
         var usedIDs = Set(models.map(\.id)).union(productIDs)
         var ggufWinners: [EngineProductSlot: URL] = [:]
         for (file, _) in files {
             let name = file.lastPathComponent
             // A projector is paired with the model beside it below.
-            if isProjectorFileName(name), productGGUFFiles[name] == nil { continue }
+            if isProjectorFileName(name), slotsByName[name] == nil { continue }
             // A later part of a product split file is served with its first part.
             if let shard = splitShard(name), shard.index > 1,
-               productGGUFFiles[splitShardName(prefix: shard.prefix, index: 1, count: shard.count)] != nil {
+               slotsByName[splitShardName(prefix: shard.prefix, index: 1, count: shard.count)] != nil {
                 continue
             }
-            let slot = productGGUFFiles[name]
+            let slot = slotsByName[name]
             let id = slot?.modelID ?? ggufModelID(fileName: name)
-            if slot == nil, scope == .product {
+            if scope == .product, productGGUFFiles[name] == nil {
                 // Keep the identifier, so a request for it gets this reason
                 // rather than "unknown model", unless it would shadow a
                 // product model's own identifier.
-                let reserved = productIDs.contains(id)
+                let reserved = slot == nil && productIDs.contains(id)
                 skipped.append(EngineCatalogSkip(
                     location: file,
                     reason: "\(name) is not in the product model list; the developer catalog scope lists it",
@@ -360,13 +368,24 @@ public enum EngineCatalogDiscovery {
                     modelID: id))
                 continue
             }
+            let partSizes = parts.map(fileSystem.size)
+            if let required = slot?.weights {
+                guard metadata.architecture == required.architecture,
+                      parts.map(\.lastPathComponent) == required.files.map(\.fileName),
+                      partSizes == required.files.map(\.sizeBytes) else {
+                    skipped.append(EngineCatalogSkip(location: file,
+                        reason: "The model files don't match the required architecture or size. Verify the installation.",
+                        modelID: id))
+                    continue
+                }
+            }
             models.append(EngineModelDescriptor(
                 id: id,
                 displayName: slot?.displayName ?? metadata.name ?? name,
                 engine: .llamaCpp,
                 format: .gguf(metadata),
                 location: file,
-                sizeBytes: parts.reduce(0) { $0 + fileSystem.size($1) },
+                sizeBytes: partSizes.reduce(0, +),
                 contextLength: context,
                 product: slot))
             usedIDs.insert(id)
@@ -419,6 +438,18 @@ public enum EngineCatalogDiscovery {
                                 metadata: EngineGGUFMetadata) -> EngineVisionProjector? {
             let directory = model.location.deletingLastPathComponent().standardizedFileURL
             let preferred = model.product.flatMap { productProjectorFiles[$0] } ?? []
+            // A matching width alone cannot establish projector compatibility.
+            if let slot = model.product, EngineProductSlot.shipping.contains(slot) {
+                guard slot == .gemma4_12b else { return nil }
+                let pin = ProductWeights.gemmaR4Vision
+                for root in [directory] + otherDirectories.filter({ $0.path != directory.path }) {
+                    let matching = projectorFiles(in: root).filter {
+                        $0.lastPathComponent == pin.fileName && fileSystem.size($0) == pin.sizeBytes
+                    }
+                    if let found = firstFitting(matching, metadata: metadata) { return found }
+                }
+                return nil
+            }
             let beside = projectorFiles(in: directory).sorted { left, right in
                 let leftRank = preferred.firstIndex(of: left.lastPathComponent) ?? preferred.count
                 let rightRank = preferred.firstIndex(of: right.lastPathComponent) ?? preferred.count

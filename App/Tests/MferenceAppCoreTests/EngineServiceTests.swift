@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Synchronization
 import Mference
 @testable import MferenceAppCore
@@ -8,13 +9,15 @@ import Testing
 @Suite struct EngineServiceTests {
     static func service(scripts: [String: FakeEngineScript] = [:],
                         installed: [AppModel] = AppModel.allCases,
-                        idleUnloadAfter: Duration? = nil) -> (EngineService, FakeEngineJournal) {
+                        idleUnloadAfter: Duration? = nil,
+                        contextLength: Int = 4_096) -> (EngineService, FakeEngineJournal) {
         let journal = FakeEngineJournal()
         let native = FakeEngineBackend(engine: .mference, journal: journal, scripts: scripts)
         let llama = FakeEngineBackend(engine: .llamaCpp, journal: journal, scripts: scripts)
         let catalog = EngineCatalog(models: installed.map { model in
             FakeEngineBackend.descriptor(id: model.modelID,
                                          engine: model.engineLabel == "llama.cpp" ? .llamaCpp : .mference,
+                                         contextLength: contextLength,
                                          product: EngineProductSlot(modelID: model.modelID))
         })
         let service = EngineService(discover: { catalog }, makeHost: { catalog, observer in
@@ -57,17 +60,13 @@ import Testing
             let expected: EngineKind = model.engineLabel == "llama.cpp" ? .llamaCpp : .mference
             #expect(slot?.engine == expected)
         }
-        // Every engine slot has an app model, except Qwen 3.6: Qwen 4 replaced
-        // it in the app, and only the engine and `MferenceServer --library`
-        // still serve it.
-        let engineOnly: Set<EngineProductSlot> = [.qwen36]
         let offered = Set(AppModel.engineModels.compactMap { EngineProductSlot(modelID: $0.modelID) })
-        #expect(offered == Set(EngineProductSlot.allCases).subtracting(engineOnly))
+        #expect(offered == Set(EngineProductSlot.shipping))
         #expect(AppModel.engineModels.count == offered.count)
     }
 
     /// The two MiniCPM5 sizes are separate models the picker tells apart.
-    @Test func bothMiniCPM5SizesAreOfferedApart() {
+    @Test func bothRetiredMiniCPM5SizesRemainDistinctInHistory() {
         #expect(EngineProductSlot(modelID: AppModel.minicpm5_1b.modelID) == .minicpm5_1b)
         #expect(EngineProductSlot(modelID: AppModel.minicpm5.modelID) == .minicpm5)
         #expect(AppModel.minicpm5_1b.group == .alsoOnThisMac)
@@ -78,13 +77,79 @@ import Testing
     }
 
     @Test func pickerRowsShowInstalledAndMissingModels() async {
-        let (service, _) = Self.service(installed: [.quick, .maple])
+        let (service, _) = Self.service(installed: [.gemma4_12b, .minicpm5_15b])
         let rows = await service.models()
         #expect(rows.map(\.model) == AppModel.engineModels)
-        #expect(rows.first { $0.model == .quick }?.availability == .ready)
-        if case .notInstalled = rows.first(where: { $0.model == .deep })?.availability {} else {
-            Issue.record("Deep should be not installed")
+        #expect(rows.first { $0.model == .gemma4_12b }?.availability == .ready)
+        if case .notInstalled = rows.first(where: { $0.model == .swiftQwen4 })?.availability {} else {
+            Issue.record("Swift-Qwen4 should be not installed")
         }
+    }
+
+    @Test func documentSlotIsUntouchedWhenPreparationCannotUseIt() async throws {
+        func prompt(_ count: Int) -> EnginePreparedPrompt {
+            var value = EnginePreparedPrompt(
+                request: EngineRequest(messages: [.init(role: .user, content: "Dispatch")],
+                                       maximumCompletionTokens: 4096, preserveThinking: true),
+                promptTokens: (0..<count).map { Int32($0) }, needsToolTemplate: true)
+            value.contextLimit = 4096
+            return value
+        }
+        var opens = 0
+        func checkpoint() -> EnginePrefixFile? { opens += 1; return nil }
+        // A long UTF-8 input can still fit in one token batch.
+        let short = prompt(LlamaBackend.logicalBatch)
+        _ = try EngineService.admit(short, window: 4096, reserve: 1024, checkpoint: checkpoint)
+        do {
+            _ = try EngineService.admit(prompt(3073), window: 4096, reserve: 1024, checkpoint: checkpoint)
+            Issue.record("Exceeded the prepared context's answer reserve.")
+        } catch EngineServiceError.requestTooLarge {}
+        #expect(opens == 0)
+        let valid = prompt(3072)
+        _ = try EngineService.admit(valid, window: 4096, reserve: 1024, checkpoint: checkpoint)
+        #expect(opens == 1)
+        let admitted = try EngineService.admit(valid, window: 4096, reserve: 1024) {
+            EnginePrefixFile(directory: FileManager.default.temporaryDirectory, conversation: UUID(),
+                             key: .init(size: .bits256), verifiedModelSHA256: Data(repeating: 7, count: 32),
+                             byteLimit: 4096)
+        }
+        #expect(admitted.request.prefixFile != nil)
+        #expect(admitted.promptTokens == valid.promptTokens)
+        #expect(admitted.needsToolTemplate && admitted.contextLimit == 4096)
+        #expect(admitted.request.preserveThinking && admitted.request.messages.count == 1)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try EngineService.admit(valid, window: 4096, reserve: 1024) {
+                Issue.record("A cancelled request opened the document cache.")
+                return nil
+            }
+        }
+        do {
+            _ = try await cancelled.value
+            Issue.record("A cancelled request was admitted.")
+        } catch is CancellationError {}
+    }
+
+    @Test(arguments: [false, true])
+    func stopWhileOpeningTheSlotCannotReachGeneration(_ returnedSlot: Bool) async throws {
+        let original = EnginePreparedPrompt(
+            request: EngineRequest(messages: [], maximumCompletionTokens: 32),
+            promptTokens: Array(repeating: 7, count: LlamaBackend.logicalBatch + 1),
+            needsToolTemplate: false)
+        let inert = try #require(EnginePrefixFile(directory: FileManager.default.temporaryDirectory,
+            conversation: UUID(), key: .init(size: .bits256),
+            verifiedModelSHA256: Data(repeating: 9, count: 32), byteLimit: 4096))
+        let operation = Task {
+            try EngineService.admit(original, window: 4096, reserve: 1024) {
+                // Stop can arrive during synchronous key lookup or directory work.
+                withUnsafeCurrentTask { $0?.cancel() }
+                return returnedSlot ? inert : nil
+            }
+        }
+        do {
+            _ = try await operation.value
+            Issue.record("A request cancelled inside checkpoint() still reached the generation handoff.")
+        } catch is CancellationError {}
     }
 
     @Test func answerReserveIsCheckedAfterPreparationBeforeAnyGeneration() async throws {
@@ -93,7 +158,7 @@ import Testing
         options.reservedAnswerTokens = 4_096
         var prepared = false
         do {
-            for try await event in service.generate(model: .quick, turns: [.init(role: .user, content: String(repeating: "x ", count: 3_500))],
+            for try await event in service.generate(model: .gemma4_12b, turns: [.init(role: .user, content: String(repeating: "x ", count: 3_500))],
                                                      options: options) {
                 if case .prepared = event { prepared = true }
             }
@@ -106,9 +171,9 @@ import Testing
 
     @Test func streamsContentReasoningAndCompletion() async throws {
         let script = FakeEngineScript(events: [.reasoning("think"), .content("Hello"), .content(" world")])
-        let (service, _) = Self.service(scripts: [AppModel.quick.modelID: script])
+        let (service, _) = Self.service(scripts: [AppModel.gemma4_12b.modelID: script])
         var updates: [GenerationUpdate] = []
-        for try await update in service.generate(model: .quick, turns: [ChatTurn(role: .user, content: "hi")],
+        for try await update in service.generate(model: .gemma4_12b, turns: [ChatTurn(role: .user, content: "hi")],
                                                  options: GenerationOptions()) {
             updates.append(update)
         }
@@ -117,23 +182,23 @@ import Testing
         #expect(updates.contains(.content("Hello")))
         guard case .completed(let summary) = updates.last else { Issue.record("no completion"); return }
         #expect(summary.content == "Hello world")
-        #expect(service.status.residentModel == .quick)
+        #expect(service.status.residentModel == .gemma4_12b)
         #expect(service.status.phase == .ready)
     }
 
     @Test func loadReportsLoadedAndSwapReleasesFirst() async throws {
         let (service, journal) = Self.service()
-        try await service.load(.quick)
-        #expect(await service.models().first { $0.model == .quick }?.availability == .loaded)
-        try await service.load(.maple)
-        #expect(service.status.residentModel == .maple)
+        try await service.load(.gemma4_12b)
+        #expect(await service.models().first { $0.model == .gemma4_12b }?.availability == .loaded)
+        try await service.load(.minicpm5_15b)
+        #expect(service.status.residentModel == .minicpm5_15b)
         #expect(journal.maxLiveModels == 1)
     }
 
     @Test func unknownModelMapsToUserMessage() async {
-        let (service, _) = Self.service(installed: [.quick])
+        let (service, _) = Self.service(installed: [.gemma4_12b])
         await #expect(throws: EngineServiceError.self) {
-            try await service.load(.deep)
+            try await service.load(.swiftQwen4)
         }
     }
 
@@ -166,21 +231,106 @@ import Testing
 
     /// A fake engine stands for a Mac with room for every product model, so a
     /// test's gating never depends on the memory of the host it runs on (CI
-    /// runners have 16 GB, where the real gate refuses Deep and Bonsai).
+    /// runners have 16 GB, where the real gate refuses Swift-Qwen4 and Bonsai).
     @Test func fakeEnginesDoNotDependOnTheHostsMemory() async {
         let options = await AppServices.fakeEngine().models()
-        #expect(options.first { $0.model == .deep }?.availability == .ready)
-        #expect(options.first { $0.model == .bonsai27b }?.availability == .ready)
+        #expect(options.first { $0.model == .swiftQwen4 }?.availability == .ready)
+        #expect(options.first { $0.model == .minicpm5_15b }?.availability == .ready)
         // The gate itself still applies when a test asks for a small Mac.
         let small = await AppServices.fakeEngine(physicalMemory: 16 << 30).models()
-        #expect(small.first { $0.model == .deep }?.availability
-            == .notInstalled(reason: "Needs a Mac with more than 16 GB of memory."))
+        #expect(small.first { $0.model == .swiftQwen4 }?.availability
+            == .notInstalled(reason: "Needs a Mac with 32 GB of memory or more."))
+    }
+
+    @MainActor @Test(arguments: AppModel.engineModels)
+    func eightGiBExplainsSelectionDenialBeforeHostAccess(_ model: AppModel) async throws {
+        let hosts = Mutex(0)
+        let catalog = EngineCatalog(models: [
+            FakeEngineBackend.descriptor(id: model.modelID, engine: .llamaCpp,
+                                         product: EngineProductSlot(modelID: model.modelID))
+        ])
+        let engine = EngineService(discover: { catalog }, makeHost: { catalog, observer in
+            hosts.withLock { $0 += 1 }
+            return EngineHost(catalog: catalog, backends: [FakeEngineBackend(engine: .llamaCpp)], observer: observer)
+        }, physicalMemory: 8 << 30)
+        let floor = model == .swiftQwen4 ? 32 : 16
+        let expected = "\(model.shortName) is unavailable. Needs a Mac with \(floor) GB of memory or more."
+
+        let review = SelectedReview(engine: engine, model: model,
+                                    store: .init(url: URL.temporaryDirectory.appending(path: UUID().uuidString)))
+        review.addText("North pier")
+        let selected = review.sources
+        review.question = "Which pier?"
+        try #require(review.canAsk)
+        await review.ask()
+        #expect(review.message == expected)
+        #expect(!review.running && review.answer.isEmpty && review.warnings.isEmpty)
+        #expect(review.sources == selected && review.question == "Which pier?")
+        review.close()
+        await engine.shutdown()
+        #expect(hosts.withLock { $0 } == 0)
+    }
+
+    @Test(arguments: [UInt64(8), 16, 32])
+    func chatCanDistinguishMissingFilesFromLimitedMemory(_ gigabytes: UInt64) {
+        let installed = EngineCatalog(models: AppModel.engineModels.map { model in
+            FakeEngineBackend.descriptor(id: model.modelID, engine: .llamaCpp,
+                                         product: EngineProductSlot(modelID: model.modelID))
+        })
+        for catalog in [EngineCatalog.empty, installed] {
+            let rows = EngineService.options(catalog: catalog, status: EngineHostStatus(),
+                                             physicalMemory: gigabytes << 30)
+            #expect(rows.count == 3)
+            for row in rows {
+                let floor: UInt64 = row.model == .swiftQwen4 ? 32 : 16
+                #expect(row.isMemoryLimited == (gigabytes < floor))
+            }
+        }
+    }
+
+    @MainActor @Test func firstDraftWaitsForGemmaToFinishInstalling() async throws {
+        let installed = Mutex(false)
+        let journal = FakeEngineJournal()
+        let backend = FakeEngineBackend(engine: .llamaCpp, journal: journal)
+        let service = EngineService(discover: {
+            guard installed.withLock({ $0 }) else { return .empty }
+            return EngineCatalog(models: [
+                FakeEngineBackend.descriptor(id: AppModel.gemma4_12b.modelID, engine: .llamaCpp, product: .gemma4_12b),
+            ])
+        }, makeHost: { catalog, observer in
+            EngineHost(catalog: catalog, backends: [backend], observer: observer)
+        }, physicalMemory: AppServices.fakePhysicalMemory)
+        let store = try ConversationStore(container: AppModelContainer.inMemory())
+        let chat = ChatViewModel(service: service, store: store)
+        chat.start()
+        defer { chat.stopObserving() }
+        await waitUntil("Gemma to be reported missing") { chat.needsFirstModel }
+        chat.draft = "Help me plan my week"
+        #expect(!chat.canSend)
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(chat.draft == "Help me plan my week")
+        #expect(chat.selectedID == nil)
+        #expect(try store.conversations().isEmpty)
+        #expect(journal.entries.isEmpty)
+
+        installed.withLock { $0 = true }
+        await service.refreshCatalog()
+        await waitUntil("Gemma to finish installing") { chat.option(for: .gemma4_12b)?.availability == .ready }
+        #expect(chat.canSend)
+        #expect(chat.selectedID == nil, "installing a model never submits a draft")
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(chat.errorMessage == nil)
+        #expect(try store.conversations().count == 1)
+        #expect(chat.messages.last?.role == .assistant)
+        await service.shutdown()
     }
 
     @Test func refreshPicksUpANewInstallWhileAModelIsLoaded() async throws {
         let journal = FakeEngineJournal()
         let backend = FakeEngineBackend(engine: .llamaCpp, journal: journal)
-        let installed = Mutex<[AppModel]>([.quick])
+        let installed = Mutex<[AppModel]>([.gemma4_12b])
         let service = EngineService(discover: {
             EngineCatalog(models: installed.withLock { $0 }.map {
                 FakeEngineBackend.descriptor(id: $0.modelID, engine: .llamaCpp)
@@ -188,13 +338,13 @@ import Testing
         }, makeHost: { catalog, observer in
             EngineHost(catalog: catalog, backends: [backend], observer: observer)
         }, physicalMemory: AppServices.fakePhysicalMemory)
-        try await service.load(.quick)
-        installed.withLock { $0.append(.deep) }
+        try await service.load(.gemma4_12b)
+        installed.withLock { $0.append(.swiftQwen4) }
         await service.refreshCatalog()
-        #expect(await service.models().first { $0.model == .deep }?.availability == .ready)
+        #expect(await service.models().first { $0.model == .swiftQwen4 }?.availability == .ready)
         #expect(journal.maxLiveModels == 1)
-        try await service.load(.deep)
-        #expect(service.status.residentModel == .deep)
+        try await service.load(.swiftQwen4)
+        #expect(service.status.residentModel == .swiftQwen4)
     }
 
     @Test func droppingTheIteratorCancelsAndFreesTheEngine() async throws {
@@ -202,8 +352,8 @@ import Testing
         let gate = FakeEngineLatch()
         let held = FakeEngineScript(events: [.content("a"), .content("b")], holdAfterEvents: 1,
                                     holdReached: reached, holdGate: gate)
-        let (service, journal) = Self.service(scripts: [AppModel.quick.modelID: held])
-        let stream = service.generate(model: .quick, turns: [ChatTurn(role: .user, content: "hi")],
+        let (service, journal) = Self.service(scripts: [AppModel.gemma4_12b.modelID: held])
+        let stream = service.generate(model: .gemma4_12b, turns: [ChatTurn(role: .user, content: "hi")],
                                       options: GenerationOptions())
         // Iterate in a scope and break; `stream` itself stays alive.
         do {
@@ -214,12 +364,12 @@ import Testing
         try await reached.wait()
         // The request was cancelled, so a second one gets the engine.
         var finished = false
-        for try await update in service.generate(model: .maple, turns: [ChatTurn(role: .user, content: "x")],
+        for try await update in service.generate(model: .minicpm5_15b, turns: [ChatTurn(role: .user, content: "x")],
                                                  options: GenerationOptions()) {
             if case .completed = update { finished = true }
         }
         #expect(finished)
-        #expect(journal.entries.contains(.generationCancelled(AppModel.quick.modelID)))
+        #expect(journal.entries.contains(.generationCancelled(AppModel.gemma4_12b.modelID)))
         withExtendedLifetime(stream) {}
     }
 
@@ -229,15 +379,15 @@ import Testing
     @Test func idleUnloadPublishesEmpty() async throws {
         let sleeper = TestSleeper()
         let harness = Harness(idleUnload: IdleUnloadControl(delay: .seconds(600), sleep: sleeper.sleep))
-        try await harness.service.load(.quick)
-        #expect(await waitForStatus(harness.service) { $0.phase == .ready && $0.residentModel == .quick } != nil)
+        try await harness.service.load(.gemma4_12b)
+        #expect(await waitForStatus(harness.service) { $0.phase == .ready && $0.residentModel == .gemma4_12b } != nil)
         // The idle timer is armed; nothing unloads until it fires.
         while sleeper.calls == 0 { await Task.yield() }
-        #expect(!harness.journal.entries.contains(.unloaded(AppModel.quick.modelID)))
+        #expect(!harness.journal.entries.contains(.unloaded(AppModel.gemma4_12b.modelID)))
         sleeper.fire()
         let empty = await waitForStatus(harness.service) { $0.phase == .empty }
         #expect(empty?.residentModel == nil)
         #expect(empty?.targetModel == nil)
-        #expect(harness.journal.entries.contains(.unloaded(AppModel.quick.modelID)))
+        #expect(harness.journal.entries.contains(.unloaded(AppModel.gemma4_12b.modelID)))
     }
 }

@@ -979,6 +979,12 @@ typedef struct {
 } ggml_metal_kargs_ssm_conv;
 
 typedef struct {
+    float eps;
+    float scale;
+    int32_t head_dim;
+} ggml_metal_kargs_gdn_prepare;
+
+typedef struct {
     int64_t  d_state;
     int64_t  d_inner;
     int64_t  n_head;

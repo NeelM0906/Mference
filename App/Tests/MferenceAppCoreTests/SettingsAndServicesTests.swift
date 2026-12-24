@@ -16,7 +16,7 @@ import Testing
         #expect(settings.webSearchEnabled == false)
         #expect(settings.offlineMode == false)
         #expect(settings.remindersSyncEnabled == false)
-        #expect(settings.defaultModel == .quick)
+        #expect(settings.defaultModel == .gemma4_12b)
         #expect(settings.thinkingByDefault == true)
         #expect(settings.blockRemoteMailContent == true)
         #expect(settings.hasCompletedFirstRun == false)
@@ -29,7 +29,7 @@ import Testing
         settings.webSearchEnabled = true
         settings.offlineMode = true
         settings.remindersSyncEnabled = true
-        settings.defaultModel = .deep
+        settings.defaultModel = .swiftQwen4
         settings.thinkingByDefault = false
         settings.blockRemoteMailContent = false
         settings.hasCompletedFirstRun = true
@@ -39,7 +39,7 @@ import Testing
         #expect(reopened.webSearchEnabled)
         #expect(reopened.offlineMode)
         #expect(reopened.remindersSyncEnabled)
-        #expect(reopened.defaultModel == .deep)
+        #expect(reopened.defaultModel == .swiftQwen4)
         #expect(reopened.thinkingByDefault == false)
         #expect(reopened.blockRemoteMailContent == false)
         #expect(reopened.hasCompletedFirstRun)
@@ -48,7 +48,7 @@ import Testing
     @Test @MainActor func unknownStoredValuesFallBackToDefaults() {
         let store = InMemorySettingsStore([AppSettings.Key.defaultModel: "gpt", AppSettings.Key.idleUnloadMinutes: -4])
         let settings = AppSettings(store: store)
-        #expect(settings.defaultModel == .quick)
+        #expect(settings.defaultModel == .gemma4_12b)
         #expect(settings.idleUnloadMinutes == 0)
     }
 
@@ -83,10 +83,13 @@ import Testing
 
     @Test @MainActor func thinkingAppliesOnlyToModelsThatThink() {
         let settings = AppSettings(store: InMemorySettingsStore())
-        #expect(settings.thinking(for: .quick) == true)
+        #expect(settings.thinking(for: .gemma4_12b) == false)
+        #expect(settings.thinking(for: .swiftQwen4) == true)
+        settings.thinkingByDefault = true
+        #expect(settings.thinking(for: .gemma4_12b) == true)
         #expect(settings.thinking(for: .maple) == nil)
         settings.thinkingByDefault = false
-        #expect(settings.thinking(for: .deep) == false)
+        #expect(settings.thinking(for: .swiftQwen4) == false)
     }
 }
 
@@ -320,20 +323,20 @@ import Testing
 
 @Suite struct AppServicesTests {
     @Test @MainActor func previewWiresFakesAndAnInMemoryStore() async throws {
-        let services = AppServices.preview(installed: [.quick, .minicpm5])
+        let services = AppServices.preview(installed: [.gemma4_12b, .minicpm5_15b])
         let rows = await services.engine.models()
         #expect(rows.count == AppModel.engineModels.count)
         // Previews have no Apple model: chat sees the engine alone.
         #expect(await services.chatEngine.models().contains { $0.model == .apple } == false)
-        #expect(rows.first { $0.model == .quick }?.availability == .ready)
-        #expect(rows.first { $0.model == .quick }?.sizeBytes ?? 0 > 0)
-        #expect(services.storeError == nil)
+        #expect(rows.first { $0.model == .gemma4_12b }?.availability == .ready)
+        #expect(rows.first { $0.model == .gemma4_12b }?.sizeBytes ?? 0 > 0)
+        #expect(services.modelContainer.configurations.first?.isStoredInMemoryOnly == true)
         let context = services.modelContainer.mainContext
         context.insert(Conversation(title: "Preview"))
         try context.save()
         #expect(try context.fetchCount(FetchDescriptor<Conversation>()) == 1)
         #expect(services.settings.webSearchEnabled == false)
-        _ = try await collect(services.engine.generate(model: .quick, turns: hello, options: GenerationOptions()))
+        _ = try await collect(services.engine.generate(model: .gemma4_12b, turns: hello, options: GenerationOptions()))
     }
 
     @Test @MainActor func idleSettingDrivesTheEngineControl() async throws {
@@ -343,13 +346,13 @@ import Testing
         let journal = FakeEngineJournal()
         let services = AppServices.preview(journal: journal, settings: settings, idleUnload: control)
         #expect(control.delay == nil)
-        try await services.engine.load(.quick)
+        try await services.engine.load(.gemma4_12b)
         settings.idleUnloadMinutes = 5
         #expect(control.delay == .seconds(300))
         while sleeper.calls == 0 { await Task.yield() }
         sleeper.fire()
         let engine = try #require(services.engine as? EngineService)
         #expect(await waitForStatus(engine) { $0.phase == .empty } != nil)
-        #expect(journal.entries.contains(.unloaded(AppModel.quick.modelID)))
+        #expect(journal.entries.contains(.unloaded(AppModel.gemma4_12b.modelID)))
     }
 }

@@ -1,0 +1,21 @@
+{
+  "about": "Invents a figure and cites the handbook for it, as Quick did on 2026-12-06.",
+  "fails": [
+    "starts-with-twenty"
+  ],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "search_files",
+          "arguments": {
+            "query": "PTO days per year paid time off"
+          }
+        }
+      ]
+    },
+    {
+      "text": "15 days. The employee handbook says so in its section on paid time off [1]."
+    }
+  ]
+}

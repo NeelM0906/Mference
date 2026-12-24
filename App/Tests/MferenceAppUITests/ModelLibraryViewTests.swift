@@ -6,15 +6,57 @@ import SwiftUI
 import Testing
 
 @Suite struct ModelLibraryViewTests {
+    @Test func memoryLimitedLibraryWithNoDownloads() throws {
+        let library = FixtureModelLibrary(memoryGB: 8, gemma: .notInstalled, mini: .notInstalled, swift: .notInstalled)
+        library.machine.chipName = "Apple M1"
+        #expect(!ModelLibraryView.canRunChat(on: library.machine))
+        #expect(ModelLibraryView.catalog(library.entries, on: library.machine).isEmpty)
+        #expect(ModelLibraryView.downloadable(library.entries, on: library.machine).isEmpty)
+        try Snapshot.render(ModelLibraryView(library: library), name: "library-limited",
+                            canvas: CGSize(width: 960, height: 360))
+        #expect(library.downloads.isEmpty)
+
+        // Already installed files stay visible for management and removal.
+        let installed = FixtureModelLibrary(memoryGB: 8, gemma: .ready, mini: .notInstalled, swift: .notInstalled)
+        #expect(ModelLibraryView.catalog(installed.entries, on: installed.machine).map(\.id)
+                == [AppModel.gemma4_12b.modelID])
+        let supported = FixtureModelLibrary(memoryGB: 16, gemma: .notInstalled, mini: .notInstalled, swift: .notInstalled)
+        #expect(ModelLibraryView.canRunChat(on: supported.machine))
+    }
+
+    @Test func retiredAndUnknownProviderRowsCannotAppearOrDownload() throws {
+        let library = FixtureModelLibrary()
+        var row = try #require(library.entries.first)
+        row.fit = .fits
+        let retired = [AppModel.quick, .deep, .qwen4, .minicpm5, .minicpm5_1b, .maple,
+                       .inkling2Mini, .bonsai27b, .apple].map(\.modelID)
+        for id in retired + ["provider-unknown", ""] {
+            row.id = id
+            row.state = .notInstalled
+            row.unusableReason = nil
+            library.entries = [row]
+            #expect(!row.isOffered(on: library.machine), "offered \(id)")
+            #expect(ModelLibraryView.downloadable([row], on: library.machine).isEmpty)
+            #expect(!ModelLibraryView.canRetry(row, on: library.machine, downloadsAllowed: true))
+            #expect(!ModelLibraryView.approveDownload(row, in: library))
+            row.unusableReason = "Stale provider record"
+            for state in [ModelEntryState.ready, .loaded, .downloadFailed("offline"), .notInstalled] {
+                row.state = state
+                #expect(ModelLibraryView.catalog([row], on: library.machine).isEmpty, "listed \(id)")
+            }
+        }
+        #expect(library.downloads.isEmpty)
+    }
+
     @Test func catalogKeepsInstalledModelsAndRecoveryWithoutOfferingIncompatibleDownloads() throws {
-        let library = FixtureModelLibrary(memoryGB: 16, quick: .ready, deep: .notInstalled)
-        var deep = try #require(library.entries.first { $0.id == AppModel.deep.modelID })
-        #expect(ModelLibraryView.catalog([deep], on: library.machine).isEmpty)
-        deep.unusableReason = "Move the model back."
-        #expect(ModelLibraryView.catalog([deep], on: library.machine) == [deep])
-        deep.unusableReason = nil
-        deep.state = .ready
-        #expect(ModelLibraryView.catalog([deep], on: library.machine) == [deep])
+        let library = FixtureModelLibrary(memoryGB: 16, gemma: .ready, swift: .notInstalled)
+        var swiftQwen = try #require(library.entries.first { $0.id == AppModel.swiftQwen4.modelID })
+        #expect(ModelLibraryView.catalog([swiftQwen], on: library.machine).isEmpty)
+        swiftQwen.unusableReason = "Move the model back."
+        #expect(ModelLibraryView.catalog([swiftQwen], on: library.machine) == [swiftQwen])
+        swiftQwen.unusableReason = nil
+        swiftQwen.state = .ready
+        #expect(ModelLibraryView.catalog([swiftQwen], on: library.machine) == [swiftQwen])
         #expect(library.downloads.isEmpty)
     }
 
@@ -24,122 +66,109 @@ import Testing
         #expect(ModelFormat.machineLine(machine) == "This Mac: Apple M1 Max, 32 GB memory, 582 GB free.")
         let unknown = MachineSummary(chipName: "", physicalMemoryBytes: 16 * 1_073_741_824, freeDiskBytes: nil)
         #expect(ModelFormat.machineLine(unknown) == "This Mac: 16 GB memory.")
-        #expect(ModelFormat.transfer(TransferProgress(completedBytes: 4_600_000_000, totalBytes: 12_100_000_000))
-                == "4.6 GB of 12.1 GB")
+        #expect(ModelFormat.transfer(TransferProgress(completedBytes: 4_600_000_000, totalBytes: FixtureModelLibrary.swiftBytes))
+                == "4.6 GB of " + ModelFormat.bytes(FixtureModelLibrary.swiftBytes))
     }
 
-    /// L4 in one predicate: Deep only above 16 GB; Quick everywhere; never a too-large model.
-    @Test(arguments: [UInt64(16), 32])
-    func offeredModelsFollowL4(memoryGB: UInt64) throws {
-        let library = FixtureModelLibrary(memoryGB: memoryGB, quick: .notInstalled, deep: .notInstalled)
-        let deep = try #require(library.entries.first { $0.id == AppModel.deep.modelID })
-        let quick = try #require(library.entries.first { $0.id == AppModel.quick.modelID })
-        #expect(deep.isOffered(on: library.machine) == (memoryGB > 16))
-        #expect(quick.isOffered(on: library.machine))
-        var huge = quick
+    @Test(arguments: [UInt64(8), 16, 24, 32])
+    func onlyCompatibleOptionalModelsCanDownload(memoryGB: UInt64) {
+        let library = FixtureModelLibrary(memoryGB: memoryGB, gemma: .notInstalled, mini: .notInstalled, swift: .notInstalled)
+        let models = ModelLibraryView.downloadable(library.entries, on: library.machine).map(\.id)
+        let expected: [AppModel] = memoryGB >= 32 ? [.minicpm5_15b, .swiftQwen4] : memoryGB >= 16 ? [.minicpm5_15b] : []
+        #expect(models == expected.map(\.modelID))
+        var huge = library.entries[1]
         huge.fit = .tooLarge("Needs more memory")
         #expect(!huge.isOffered(on: library.machine))
-        let offered = ModelLibraryView.downloadable(library.entries + [huge], on: library.machine).map(\.id)
-        #expect(offered.contains(AppModel.deep.modelID) == (memoryGB > 16))
-        #expect(offered.filter { $0 == quick.id }.count == 1, "the too-large copy is left out")
     }
 
-    /// L4 holds even if MemoryFit says Deep fits a 16 GB Mac.
-    @Test func deepIsNotOfferedAt16GBEvenWhenItFits() throws {
-        let library = FixtureModelLibrary(memoryGB: 16, deep: .notInstalled)
-        var deep = try #require(library.entries.first { $0.id == AppModel.deep.modelID })
-        deep.fit = .fits
-        #expect(!deep.isOffered(on: library.machine))
+    /// A stale provider cannot override the current memory floor.
+    @Test func swiftQwenIsNotOfferedAt16GBEvenWhenItFits() throws {
+        let library = FixtureModelLibrary(memoryGB: 16, swift: .notInstalled)
+        var swiftQwen = try #require(library.entries.first { $0.id == AppModel.swiftQwen4.modelID })
+        swiftQwen.fit = .fits
+        #expect(!swiftQwen.isOffered(on: library.machine))
     }
 
-    /// L4: no library path downloads Deep without the approval dialog.
-    /// Retry without a dialog is Quick's only; Deep's Retry re-asks.
-    @Test func deepNeverDownloadsWithoutApproval() throws {
-        let library = FixtureModelLibrary(deep: .downloadFailed("Network"))
-        let deep = try #require(library.entries.first { $0.id == AppModel.deep.modelID })
-        try Snapshot.render(ModelLibraryView(library: library), name: "library-deep-failed-check")
-        #expect(!ModelLibraryView.retryDownload(deep, in: library), "no dialog-free retry for Deep")
-        #expect(library.downloads.isEmpty, "rendering and retry never download Deep")
-        #expect(ModelLibraryView.approveDownload(deep, in: library), "the dialog's Download restarts it")
-        #expect(library.downloads == [AppModel.deep.modelID])
+    @Test func swiftQwenNeverDownloadsWithoutApproval() throws {
+        let library = FixtureModelLibrary(swift: .downloadFailed("Network"))
+        let swiftQwen = try #require(library.entries.first { $0.id == AppModel.swiftQwen4.modelID })
+        try Snapshot.render(ModelLibraryView(library: library), name: "library-swiftQwen-failed-check")
+        #expect(library.downloads.isEmpty, "rendering and retry never download SwiftQwen")
+        #expect(ModelLibraryView.approveDownload(swiftQwen, in: library), "the dialog's Download restarts it")
+        #expect(library.downloads == [AppModel.swiftQwen4.modelID])
 
-        let full = FixtureModelLibrary(freeDiskGB: 5, deep: .downloadFailed("Network"))
-        let fullDeep = try #require(full.entries.first { $0.id == AppModel.deep.modelID })
-        #expect(!ModelLibraryView.approveDownload(fullDeep, in: full), "12.1 GB does not fit in 5 GB")
+        let full = FixtureModelLibrary(freeDiskGB: 5, swift: .downloadFailed("Network"))
+        let fullSwiftQwen = try #require(full.entries.first { $0.id == AppModel.swiftQwen4.modelID })
+        #expect(!ModelLibraryView.approveDownload(fullSwiftQwen, in: full), "the optional download does not fit in 5 GB")
         #expect(full.downloads.isEmpty)
     }
 
-    /// A first Deep download from the library: the table offers it (32 GB
-    /// Mac) but nothing downloads until the approval dialog's Download.
-    @Test func firstDeepDownloadFromTheLibraryNeedsApproval() throws {
-        let library = FixtureModelLibrary(deep: .notInstalled)
-        let deep = try #require(library.entries.first { $0.id == AppModel.deep.modelID })
-        try Snapshot.render(ModelLibraryView(library: library), name: "library-deep-offered-check")
-        #expect(!ModelLibraryView.retryDownload(deep, in: library))
+    /// On a 32 GB Mac, Swift-Qwen4 waits for explicit approval.
+    @Test func firstSwiftQwenDownloadFromTheLibraryNeedsApproval() throws {
+        let library = FixtureModelLibrary(swift: .notInstalled)
+        let swiftQwen = try #require(library.entries.first { $0.id == AppModel.swiftQwen4.modelID })
+        try Snapshot.render(ModelLibraryView(library: library), name: "library-swiftQwen-offered-check")
         #expect(library.downloads.isEmpty)
-        #expect(ModelLibraryView.approveDownload(deep, in: library))
-        #expect(library.downloads == [AppModel.deep.modelID])
+        #expect(ModelLibraryView.approveDownload(swiftQwen, in: library))
+        #expect(library.downloads == [AppModel.swiftQwen4.modelID])
     }
 
-    @Test func quickRetriesWithoutADialogWhenItFits() throws {
-        let library = FixtureModelLibrary(quick: .downloadFailed("Network"))
-        let quick = try #require(library.entries.first { $0.id == AppModel.quick.modelID })
-        #expect(ModelLibraryView.retryDownload(quick, in: library))
-        #expect(library.downloads == [AppModel.quick.modelID])
-        let full = FixtureModelLibrary(freeDiskGB: 3, quick: .downloadFailed("Network"))
-        let fullQuick = try #require(full.entries.first { $0.id == AppModel.quick.modelID })
-        #expect(!ModelLibraryView.retryDownload(fullQuick, in: full))
+    @Test func theBundledModelCannotStartANetworkRetry() throws {
+        let library = FixtureModelLibrary()
+        var bundled = try #require(library.entries.first)
+        bundled.state = .downloadFailed("Missing installation")
+        #expect(!ModelLibraryView.canRetry(bundled, on: library.machine, downloadsAllowed: true))
+        #expect(!ModelLibraryView.approveDownload(bundled, in: library))
+        #expect(library.downloads.isEmpty)
     }
 
-    /// A failed native install that saved something resumes from it, and the
-    /// install checks the space it still needs; Retry is not held back by the
-    /// whole install size. One that saved nothing (its own disk check failed,
-    /// say), a fresh install, and every GGUF download still need it.
+    /// Simulate a resumable installer using a current ID. The provider can
+    /// check its remaining space. Ordinary GGUF retries need the whole file.
     @Test func aFailedNativeInstallRetriesWithoutTheWholeSizeFree() throws {
         let library = FixtureModelLibrary(freeDiskGB: 3)
-        let index = try #require(library.entries.firstIndex { $0.id == AppModel.maple.modelID })
+        let index = try #require(library.entries.firstIndex { $0.id == AppModel.minicpm5_15b.modelID })
         library.entries[index].state = .downloadFailed("The download stopped.")
         library.entries[index].installsNatively = true
         library.entries[index].hasSavedInstall = true
-        let maple = library.entries[index]
-        #expect(ModelLibraryView.canRetry(maple, on: library.machine, downloadsAllowed: true))
-        #expect(!ModelLibraryView.canRetry(maple, on: library.machine, downloadsAllowed: false))
-        #expect(ModelLibraryView.approveDownload(maple, in: library))
-        #expect(library.downloads == [AppModel.maple.modelID])
+        let saved = library.entries[index]
+        #expect(ModelLibraryView.canRetry(saved, on: library.machine, downloadsAllowed: true))
+        #expect(!ModelLibraryView.canRetry(saved, on: library.machine, downloadsAllowed: false))
+        #expect(ModelLibraryView.approveDownload(saved, in: library))
+        #expect(library.downloads == [AppModel.minicpm5_15b.modelID])
 
-        var fresh = maple
+        var fresh = saved
         fresh.state = .notInstalled
         #expect(!ModelLibraryView.canRetry(fresh, on: library.machine, downloadsAllowed: true))
-        var nothingSaved = maple
+        var nothingSaved = saved
         nothingSaved.hasSavedInstall = false
         #expect(!ModelLibraryView.canRetry(nothingSaved, on: library.machine, downloadsAllowed: true))
         #expect(!ModelLibraryView.approveDownload(nothingSaved, in: library))
-        let deep = FixtureModelLibrary(freeDiskGB: 3, deep: .downloadFailed("Network"))
-        let failedDeep = try #require(deep.entries.first { $0.id == AppModel.deep.modelID })
-        #expect(!ModelLibraryView.canRetry(failedDeep, on: deep.machine, downloadsAllowed: true))
-        #expect(!ModelLibraryView.approveDownload(failedDeep, in: deep))
+        let swiftQwen = FixtureModelLibrary(freeDiskGB: 3, swift: .downloadFailed("Network"))
+        let failedSwiftQwen = try #require(swiftQwen.entries.first { $0.id == AppModel.swiftQwen4.modelID })
+        #expect(!ModelLibraryView.canRetry(failedSwiftQwen, on: swiftQwen.machine, downloadsAllowed: true))
+        #expect(!ModelLibraryView.approveDownload(failedSwiftQwen, in: swiftQwen))
     }
 
     /// Cancel removes what was saved, which can be many gigabytes: it asks
     /// first and says what is lost.
     @Test func cancellingAsksFirstAndSaysWhatIsLost() throws {
         let library = FixtureModelLibrary()
-        let deep = try #require(library.entries.first { $0.id == AppModel.deep.modelID })
-        let downloading = ModelLibraryView.discardPrompt(for: deep)
-        #expect(downloading.title == "Cancel downloading Deep?")
+        let swiftQwen = try #require(library.entries.first { $0.id == AppModel.swiftQwen4.modelID })
+        let downloading = ModelLibraryView.discardPrompt(for: swiftQwen)
+        #expect(downloading.title == "Cancel downloading Swift-Qwen4?")
         #expect(downloading.message.contains(ModelFormat.bytes(4_600_000_000)))
         #expect(downloading.message.contains("starts over"))
-        var failed = deep
+        var failed = swiftQwen
         failed.state = .downloadFailed("Network")
         let prompt = ModelLibraryView.discardPrompt(for: failed)
         #expect(prompt.message.contains("starts over"))
         #expect(!prompt.message.contains(ModelFormat.bytes(4_600_000_000)))
         // A native install says installing, in the dialog and in its banner.
-        var native = deep
+        var native = swiftQwen
         native.installsNatively = true
-        #expect(ModelLibraryView.discardPrompt(for: native).title == "Cancel installing Deep?")
+        #expect(ModelLibraryView.discardPrompt(for: native).title == "Cancel installing Swift-Qwen4?")
         #expect(DownloadBanner(entry: native, library: library).title == "Installing \(native.title)")
-        #expect(DownloadBanner(entry: deep, library: library).title == "Downloading \(deep.title)")
+        #expect(DownloadBanner(entry: swiftQwen, library: library).title == "Downloading \(swiftQwen.title)")
     }
 
     @Test func diskRoomKeepsAMargin() {
@@ -153,8 +182,8 @@ import Testing
         #expect(ModelEntryState.loadFailed("Metal error").isInstalled)
         #expect(!ModelEntryState.downloadFailed("Network").isInstalled)
         #expect(ModelLibraryView.downloadable(
-            FixtureModelLibrary(deep: .downloadFailed("Network")).entries,
-            on: FixtureModelLibrary().machine).map(\.id) == [AppModel.deep.modelID])
+            FixtureModelLibrary(swift: .downloadFailed("Network")).entries,
+            on: FixtureModelLibrary().machine).map(\.id) == [AppModel.swiftQwen4.modelID])
     }
 
     nonisolated struct MissingFile: FileRevealingError, LocalizedError {
@@ -171,20 +200,21 @@ import Testing
     }
 
     @Test func approvalIsTheDownloadPath() throws {
-        let library = FixtureModelLibrary(deep: .notInstalled)
-        let deep = try #require(library.entries.first { $0.id == AppModel.deep.modelID })
+        let library = FixtureModelLibrary(swift: .notInstalled)
+        let swiftQwen = try #require(library.entries.first { $0.id == AppModel.swiftQwen4.modelID })
         try Snapshot.render(ModelLibraryView(library: library), name: "library-check")
         #expect(library.downloads.isEmpty, "rendering the library starts nothing")
-        ModelLibraryView.approveDownload(deep, in: library)
-        #expect(library.downloads == [AppModel.deep.modelID])
+        ModelLibraryView.approveDownload(swiftQwen, in: library)
+        #expect(library.downloads == [AppModel.swiftQwen4.modelID])
     }
 
     @Test func bannerSaysApprovedOnlyForApprovedDownloads() throws {
-        let library = FixtureModelLibrary(quick: .downloading(TransferProgress(completedBytes: 0, totalBytes: 1)))
-        let quick = try #require(library.entries.first { $0.id == AppModel.quick.modelID })
-        let deep = try #require(library.entries.first { $0.id == AppModel.deep.modelID })
-        #expect(!DownloadBanner(entry: quick, library: library).detail.contains("approved"))
-        #expect(DownloadBanner(entry: deep, library: library).detail.contains("approved by you"))
+        let library = FixtureModelLibrary(gemma: .downloading(TransferProgress(completedBytes: 0, totalBytes: 1)))
+        let included = try #require(library.entries.first)
+        let swiftQwen = try #require(library.entries.first { $0.id == AppModel.swiftQwen4.modelID })
+        #expect(DownloadBanner(entry: included, library: library).detail.contains("included"))
+        #expect(!DownloadBanner(entry: included, library: library).detail.contains("approved"))
+        #expect(DownloadBanner(entry: swiftQwen, library: library).detail.contains("approved by you"))
     }
 
     @Test func statusBadges() {
@@ -219,9 +249,48 @@ import Testing
         #expect(ModelLibraryView.idleShort(10) == "10 min")
     }
 
+    @Test(arguments: [Int64(11_520_258_240), Int64(14_020_075_488)])
+    func swiftRepairShowsRemainingBytesAndKeepsTheMargin(remaining: Int64) throws {
+        let library = FixtureModelLibrary(memoryGB: 32, swift: .notInstalled)
+        var entry = try #require(library.entries.first { $0.id == AppModel.swiftQwen4.modelID })
+        let free = remaining + MachineSummary.diskMarginBytes
+        var machine = MachineSummary(chipName: "", physicalMemoryBytes: 32 << 30, freeDiskBytes: free)
+        #expect(!ModelLibraryView.canRetry(entry, on: machine, downloadsAllowed: true))
+        entry.downloadBytes = remaining
+        #expect(entry.displayedFileBytes == remaining)
+        let subtitle = SettingsView.modelRowSubtitle(entry).replacingOccurrences(of: "\u{00A0}", with: " ")
+        #expect(subtitle.contains(ModelFormat.bytes(remaining)))
+        #expect(!ModelLibraryView.approveDownload(entry, in: library), "the live row no longer matches the quote")
+        #expect(library.downloads.isEmpty)
+        let index = try #require(library.entries.firstIndex { $0.id == entry.id })
+        library.entries[index] = entry
+        #expect(ModelLibraryView.approveDownload(entry, in: library))
+        #expect(ModelLibraryView.canRetry(entry, on: machine, downloadsAllowed: true))
+        #expect(!ModelLibraryView.canRetry(entry, on: machine, downloadsAllowed: false))
+        let approval = ModelLibraryView.approvalMessage(for: entry)
+        #expect(approval.hasPrefix(entry.productName))
+        #expect(approval.contains("Hugging Face"))
+        #expect(approval.contains(ModelFormat.bytes(remaining)))
+        #expect(approval.contains("verif"))
+        #expect(ModelLibraryView.discardPrompt(for: entry).message.contains("local"))
+        machine.freeDiskBytes = free - 1
+        #expect(!ModelLibraryView.canRetry(entry, on: machine, downloadsAllowed: true))
+        entry.downloadBytes = 0
+        let local = ModelLibraryView.approvalMessage(for: entry)
+        #expect(local.hasPrefix(entry.productName))
+        #expect(local.contains("without downloading"))
+        #expect(!local.contains("Hugging Face"))
+    }
+
     @Test func approvalNamesTheSize() throws {
-        let deep = try #require(FixtureModelLibrary().entries.first { $0.id == AppModel.deep.modelID })
-        #expect(ModelLibraryView.approvalMessage(for: deep).contains("12.1 GB"))
+        var entry = try #require(FixtureModelLibrary().entries.first { $0.id == AppModel.swiftQwen4.modelID })
+        entry.downloadBytes = nil
+        let full = ModelLibraryView.approvalMessage(for: entry)
+        #expect(full.hasPrefix(entry.productName))
+        #expect(full.contains(ModelFormat.bytes(FixtureModelLibrary.swiftBytes)))
+        #expect(full.contains("Hugging Face"))
+        entry.downloadBytes = FixtureModelLibrary.swiftBytes
+        #expect(ModelLibraryView.approvalMessage(for: entry) == full)
     }
 
     @Test(arguments: [ColorScheme.light, .dark])

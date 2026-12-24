@@ -10,7 +10,7 @@ full GPU offload. Nothing in this directory (`vendoring/`) is compiled.
 |---|---|
 | Upstream | `ggml-org/llama.cpp` |
 | Commit | `74e7f44650e264c311e777cd894e24f9847dc050` (2026-12-03, "model: qwen4 (#33626)") |
-| Why this commit | The first commit that loads Qwen4-35B-A3B GGUFs: it maps their `tokenizer.ggml.pre = qwen4` onto the Qwen3.5 pre-tokenizer (with `ignore_merges`), which the previous pin rejects. It keeps `LLM_ARCH_QWEN35`, the nextn (MTP) tensors and `common/speculative.cpp`'s `draft-mtp`. |
+| Why this commit | The model loader maps `qwen4exp` to `LLM_ARCH_QWEN4EXP`. Its tokenizer maps `tokenizer.ggml.pre = qwen4` to the Qwen3.5 pre-tokenizer with `ignore_merges`. The previous pin rejects it. This pin also supports optional nextn (MTP) tensors and the `draft-mtp` decoder. |
 
 Moving the pin needs a recorded reason in the table below and a fresh G6
 token-identity run for every GGUF product model.
@@ -50,11 +50,13 @@ Mference also owns these files.
   llama.cpp (MIT, identical to the repository's `LICENSE-GGML`) and
   nlohmann/json (MIT) licences.
 
-The Metal kernel sources (`ggml/src/ggml-metal/kernels`) and the two headers
-they include from outside that directory (`ggml-metal-impl.h`,
-`ggml-common.h`) are SwiftPM resources; ggml finds them through
-`SWIFTPM_MODULE_BUNDLE` and compiles them when the Metal backend first
-initialises.
+The Metal kernel sources (`ggml/src/ggml-metal/kernels`) and two headers
+(`ggml-metal-impl.h`, `ggml-common.h`) are SwiftPM resources.
+[The app build](../../../App/Scripts/compile_metal.py) can add
+`default.metallib` and `ggml-tensor.metallib` to that same bundle before
+signing. The loader resolves the bundle through `SWIFTPM_MODULE_BUNDLE`.
+Preserve the source files for runtime compilation if the default library
+is absent or Metal cannot load it.
 
 The design decisions (vendoring rather than a prebuilt framework, Metal kernels
 as a resource, compile settings, CI cost) are recorded in the engine program's
@@ -80,13 +82,42 @@ The vendor script also applies these patches to the pinned upstream tree.
   eligible quantized matrix tiles to 64 tokens and groups expert work by
   token tile. Keep grid dimensions, function constants, shared memory and
   pipeline keys in sync. Other devices retain their existing dispatch.
+- [prefill-staging.patch](prefill-staging.patch) applies after the tile
+  patch. On M1 through M4, large contiguous Q4_K, Q5_K and Q6_K matrix
+  projections stage the existing conversion of FP32 activations to FP16
+  once per operation. The Metal buffer planner accounts for the temporary
+  space (at most 32 MiB plus alignment) in the output allocation. The
+  encoder tracks that entire range and orders the cast before its use.
+  The tile sizes and accumulation precision stay unchanged. See the
+  [allocation and bit parity tests](../../../Tests/LlamaCpp/PrefillTileTests.swift).
+- [metallib-fallback.patch](metallib-fallback.patch) selects the combined
+  library only after Metal loads it successfully. A failed load keeps
+  per-kernel lookup and compiles the bundled sources. The separate tensor
+  library retains its device-specific path. The [packaging check](../../../Scripts/verify_precompiled_metal.py)
+  compares synthetic outputs from the source, binary and recovery paths.
 - [sparse-scratch.patch](sparse-scratch.patch) removes the unused dense
   FP16 staging buffer only when the Metal vector dispatch can gather
   finite mask entries and dequantize inline. Dense and explicit row lists
   keep their original scratch allocation. See
   [sparse tests](../../../Tests/LlamaCpp/SparseScratchTests.swift).
 
+- [assistant-metal.patch](assistant-metal.patch) contains the GGUF
+  assistant kernels and their dispatch, graph sizing, ordering and
+  fallback checks. Gemma R4 uses packed matrix tiles, vector projections,
+  grouped attention and a residual RMS fusion. MiniCPM5 uses its own
+  expert projections and reduction, plus dense Q8_0 tiles and attention.
+  The expert histogram also serves Swift-Qwen4. Keep the matching
+  [entry point inventory](../../../App/Scripts/VerifyMetalLibrary.swift)
+  and [GPU parity fixtures](../../../Scripts/verify_precompiled_metal.py)
+  with any changes to this patch.
+
 ## Re-vendoring and checking
+
+[patches.txt](patches.txt) is the ordered list used by the vendor script.
+Run `python3 -B Scripts/check_engine_source.py` to verify the local engine
+without an upstream checkout. It checks the patch chain against the pinned
+source digests. The [GGUF guide](../../../docs/GGUF_BENCHMARKS.md) covers
+comparing release binaries.
 
 From the repository root, with a llama.cpp checkout at the pin:
 
@@ -95,6 +126,6 @@ Sources/LlamaCpp/vendoring/vendor.sh /path/to/llama.cpp --check
 ```
 
 prints `vendored llama.cpp matches …` and exits 0 when every vendored file
-equals the pin plus the declared patch. Without `--check` it rewrites the vendored files and the
+equals the pin plus the declared patches. Without `--check` it rewrites the vendored files and the
 manifest (and leaves our own files alone). The script refuses a checkout at any
 other commit.

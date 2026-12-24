@@ -144,6 +144,30 @@ import Testing
         #expect(!chat.toolApprovals.isAllowedForChat("create_note", in: id))
     }
 
+    /// The composer's Web switch reaches the answer being written, and binds
+    /// a tool that sends as much as a web search.
+    @Test func turningWebOffWhileACardWaitsSendsNothing() async throws {
+        let sent = NotesLog()
+        let plugin = FakeToolPlugin(id: "post", tools: [
+            ToolSpec(definition: ToolDefinition(name: Self.note("n1").name, description: "Posts", parameters: .object([:])), effect: .sends, title: "Post it", leavesMac: true),
+        ], handler: { _ in sent.add("sent"); return ToolOutcome(content: "sent") })
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.note("n1")]),
+            .init(content: "Not posted."),
+        ])
+        let (chat, _) = try Self.viewModel(service, tools: PagesToolbox(), plugins: [plugin])
+        chat.setWebEnabled(true)
+        chat.draft = "Post groceries"
+        chat.send()
+        try await Self.waitUntil { chat.toolApprovals.current(for: chat.selectedID) != nil }
+        let request = try #require(chat.toolApprovals.current(for: chat.selectedID))
+        chat.setWebEnabled(false)
+        chat.toolApprovals.answer(request.id, with: .approveOnce)
+        await chat.waitUntilIdle()
+        #expect(sent.titles.isEmpty)
+        #expect(service.requests.last?.turns.last?.content?.contains("web search is off") == true)
+    }
+
     @Test func readOnlyRefusesAChangeWithoutAsking() async throws {
         let log = NotesLog()
         let service = ScriptedEngineService(replies: [
@@ -245,8 +269,12 @@ import Testing
     }
 
     @Test func modelsWithoutAThinkingSwitchKeepTheirDefault() async throws {
-        let (chat, _) = try Self.viewModel(ScriptedEngineService(replies: []))
-        let model = try #require(AppModel.engineModels.first { !$0.supportsThinking })
+        #expect(AppModel.engineModels.allSatisfy { $0.supportsThinking })
+        // The app no longer offers a switchless chat model. Exercise the
+        // separate injected Apple route without invoking the system model.
+        let (routing, _, _, _) = AppleChatTests.routing()
+        let (chat, _) = try Self.viewModel(routing)
+        let model = AppModel.apple
         chat.refreshModels()
         for _ in 0..<500 where chat.option(for: model)?.availability != .ready {
             try await Task.sleep(for: .milliseconds(2))
@@ -258,6 +286,76 @@ import Testing
     }
 
     // MARK: A write still running when the answer stopped
+
+    @Test(arguments: [false, true])
+    func aRetryDoesNotLoseTheOutcomeOfAnEarlierWrite(_ settlesDuringRetry: Bool) async throws {
+        var refusal = ScriptedEngineService.Reply(content: "", error: .loadFailed("Synthetic refusal"))
+        refusal.updates = []
+        let paused = ScriptedEngineService.Reply(content: "Unused", delay: .seconds(30))
+        let service = ScriptedEngineService(replies: [
+            settlesDuringRetry ? paused : refusal, .init(content: "Replacement")
+        ])
+        let (chat, container) = try Self.viewModel(service)
+        let store = chat.store
+        let saved = try store.createConversation(model: .gemma4_12b, isPrivate: true)
+        let other = try store.createConversation(model: .gemma4_12b)
+        let call = Self.note("earlier")
+        try store.append(to: saved, role: .user, content: "Save groceries")
+        try store.append(to: saved, role: .assistant, content: "") { $0.toolCalls = [call] }
+        let receipt = try store.append(to: saved, role: .tool, content: "Pending") {
+            $0.toolCallID = call.id
+            $0.toolName = call.name
+            $0.finishRawValue = ChatAction.pending.rawValue
+        }
+        let stopped = try store.append(to: saved, role: .assistant, content: "") {
+            $0.finishRawValue = ChatFinish.cancelled.rawValue
+            $0.steps = [.elapsed(seconds: 1)]
+        }
+        let question = try store.append(to: saved, role: .user, content: "Which day?")
+        let old = try store.append(to: saved, role: .assistant, content: "Friday")
+        let oldID = old.id
+        var record = ChatRecord()
+        record.markToolResult(.notRun, at: receipt.index)
+        record.add("Belongs to Friday", after: old.index)
+        try store.update(saved) { $0.recordJSON = record.saved }
+        chat.select(saved.id)
+        let text = "Saved the note Groceries."
+        var result = ToolCallResult(call: call, status: .ran,
+                                    outcome: ToolOutcome(content: text, steps: [.search("Groceries", results: 1)]),
+                                    fullContent: text, presentation: .init(title: "Save a note", summary: "Groceries"))
+        result.writeReceiptID = receipt.id
+        if !settlesDuringRetry { chat.toolFinishedLater(result, conversationID: saved.id) }
+        chat.regenerate()
+        if settlesDuringRetry {
+            try await Self.waitUntil { service.requests.count == 1 }
+            chat.toolFinishedLater(result, conversationID: saved.id)
+            #expect(chat.messages.first { $0.id == stopped.id }?.steps.first?.query == "Groceries")
+            chat.select(other.id)
+            #expect(chat.messages.isEmpty)
+            chat.select(saved.id)
+            #expect(chat.messages.last?.id == question.id)
+            chat.stop()
+        }
+        await chat.waitUntilIdle()
+        try #require(service.requests.count == 1 && chat.messages.last?.id == oldID)
+        let reader = ConversationStore(context: ModelContext(container))
+        let reopened = try #require(try reader.conversation(id: saved.id))
+        let bytes = try #require(reopened.recordJSON)
+        let durable = try JSONDecoder().decode(ChatRecord.self, from: bytes)
+        #expect(durable.notes[old.index] == ["Belongs to Friday"])
+        #expect(reopened.orderedMessages.first { $0.id == receipt.id }?.finishRawValue == ChatAction.settled.rawValue)
+        #expect(durable.toolResult(at: receipt.index) == .done)
+        #expect(ChatWriteIntent.repeated(call, in: reopened.orderedMessages, record: durable))
+        #expect(chat.chatRecords[saved.id]?.toolResult(at: receipt.index) == .done)
+        chat.regenerate()
+        await chat.waitUntilIdle()
+        try #require(service.requests.count == 2)
+        let prompt = service.requests[1].turns.compactMap(\.content).joined(separator: "\n")
+        #expect(prompt.contains("was still running when an earlier answer stopped"))
+        #expect(!prompt.contains("Belongs to Friday"))
+        #expect(chat.messages.last?.content == "Replacement")
+        #expect(chat.takeLateNotes(conversationID: saved.id).isEmpty)
+    }
 
     @Test func aWriteThatFinishesAfterStopIsReportedBeforeTheNextRequest() async throws {
         let log = NotesLog()

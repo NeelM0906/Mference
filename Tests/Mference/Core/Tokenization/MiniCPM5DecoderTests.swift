@@ -119,6 +119,59 @@ struct MiniCPM5DecoderTests {
         #expect((reporting.payloadTokenCounts?.reasoning ?? 0) > 0)
     }
 
+    @Test(arguments: [true, false])
+    func privateExamplesAcrossEveryTokenSplit(_ startsInThought: Bool) throws {
+        func ids(_ text: String) -> [Int32] { tok.encode(text, addBOS: false) }
+        let example = startsInThought
+            ? #"Quote "<function name="get_weather"><param name="city">secret</param></function>"."#
+            : #"</function> secret <function name="unlisted"><param name="x">unterminated"#
+        let hidden = ids(example)
+        try #require(hidden.contains(tok.toolCallStartID) && hidden.contains(tok.toolCallEndID))
+        let before = (startsInThought ? [] : ids("A<think>")) + hidden + ids("</think>\n\nBé")
+        let real = ids(#"<function name="get_weather"><param name="city">Rome</param></function>"#)
+        let end = before.count + real.count
+        let tokens = before + real + ids("<think>private tail</think>\n\nC")
+        let visible = startsInThought ? "BéC" : "ABéC"
+        try #require(real.first == tok.toolCallStartID && real.last == tok.toolCallEndID)
+        var detok = MFDetokenizer(tokenizer: tok)
+        let deltas = tokens.map { detok.push($0) }
+        let tail = detok.flush()
+        let expected = ParsedToolCall(id: "call_fixed", name: "get_weather",
+                                      arguments: .object(["city": .string("Rome")]),
+                                      argumentsJSON: #"{"city":"Rome"}"#)
+
+        // A chunk boundary is neither an end of stream nor another prompt.
+        func replay(_ cut: Int) throws -> ([StructuredAssistantEvent], [UInt8],
+                                          StructuredAssistantDecoder.PayloadTokenCounts?) {
+            let d = decoder(startsInThought: startsInThought)
+            var reasoning = ""
+            d.onReasoning = { reasoning += $0 }
+            var events: [StructuredAssistantEvent] = []
+            func consume(_ range: Range<Int>) throws {
+                for i in range { events += try d.consume(tokenID: tokens[i], delta: deltas[i]) }
+            }
+            try consume(0..<cut)
+            #expect(visible.utf8.starts(with: visibleText(events).utf8))
+            #expect(d.hasToolCalls == (cut >= end))
+            #expect(calls(events) == (cut >= end ? [expected] : []))
+            try consume(cut..<tokens.count)
+            events += try d.consumeFlushedText(tail)
+            events += try d.finish()
+            return (events, Array(reasoning.utf8), d.payloadTokenCounts)
+        }
+
+        let whole = try replay(tokens.count)
+        #expect(Array(visibleText(whole.0).utf8) == Array(visible.utf8))
+        #expect(whole.1 == Array((tok.decode(hidden) + "private tail").utf8))
+        #expect(calls(whole.0) == [expected])
+        for cut in tokens.indices {
+            let split = try replay(cut)
+            #expect(split.0 == whole.0)
+            #expect(split.1 == whole.1)
+            #expect(split.2 == whole.2)
+        }
+    }
+
     @Test("An XML function call buffers and emits a parsed call")
     func toolCall() throws {
         let d = decoder()

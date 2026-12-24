@@ -92,9 +92,13 @@ SWAP_TRIP=90
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "$script_dir/.." && pwd)"
-# scratch/ exists only in the main checkout, not in worktrees: find it through
-# git's common directory, which every worktree shares.
-main_checkout=$(cd -- "$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || echo "$repo_root/.git")/.." && pwd)
+# Worktrees share the main checkout's lock. Extracted archives have no
+# Git metadata and must not inherit a parent checkout's lock or identity.
+main_checkout=$repo_root
+if [ -e "$repo_root/.git" ]; then
+  common_dir=$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)
+  main_checkout=$(cd -- "$common_dir/.." && pwd)
+fi
 PROGRAM=${ENGINE_VALIDATE_PROGRAM:-$main_checkout/scratch/engine-program}
 LOCK=${ENGINE_VALIDATE_LOCK:-$main_checkout/scratch/program/lock.sh}
 checker=(python3 "$script_dir/engine_validate.py")
@@ -527,7 +531,10 @@ fi
 # checkout that owns its .build directory, else this script's checkout.
 server_repo=$repo_root
 case "$SERVER" in */.build/*) server_repo=${SERVER%%/.build/*} ;; esac
-sha=$(git -C "$server_repo" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
+sha=unknown
+if [ -e "$server_repo/.git" ]; then
+  sha=$(git -C "$server_repo" rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
+fi
 if [ -z "$RESULTS" ]; then
   RESULTS="$RESULTS_ROOT/$(date +%Y-%m-%d)-$sha"
   if [ "$DRY_RUN" = 0 ] && [ -e "$RESULTS" ]; then

@@ -732,12 +732,33 @@ public final class FindService: ChatFilesProviding {
     }
 
     public func makeFilesToolbox() -> (any ChatToolbox)? {
-        guard let index else { return nil }
+        guard settings.enabled, let index else { return nil }
         let embedder = self.embedder
-        return FilesToolbox { text in
-            try await FindSearcher(index: index, embedder: embedder, meaningFocus: FilesToolbox.resultsPerSearch,
-                                   otherPassages: FilesToolbox.otherPassagesPerSearch)
+        let current: @MainActor @Sendable () -> FindChatScope? = { [weak self] in
+            guard let self, self.index === index, settings.enabled else { return nil }
+            return FindChatScope(roots: settings.roots, rules: settings.rules,
+                                 photos: settings.photosLibrary && photosAccess == .granted)
+        }
+        return FilesToolbox(validate: { sources in
+            guard let scope = await current() else { return false }
+            for source in sources {
+                guard !Task.isCancelled, await scope.contains(source.url, version: source.fileVersion, in: index)
+                else { return false }
+            }
+            return await current() == scope
+        }) { text in
+            guard let scope = await current() else { throw CancellationError() }
+            var hits = try await FindSearcher(index: index, embedder: embedder, meaningFocus: FilesToolbox.resultsPerSearch,
+                                             otherPassages: FilesToolbox.otherPassagesPerSearch)
                 .search(FindQuery(text, limit: 10))
+            var valid: [FindResult] = []
+            for hit in hits.strong {
+                try Task.checkCancellation()
+                if await scope.contains(hit.url, version: hit.fileVersion, in: index) { valid.append(hit) }
+            }
+            guard await current() == scope else { throw CancellationError() }
+            hits.results = valid
+            return hits
         }
     }
 }

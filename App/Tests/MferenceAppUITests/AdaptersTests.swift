@@ -23,37 +23,37 @@ func eventually(_ condition: () -> Bool) async -> Bool {
     }
 
     @Test func libraryEntriesCarryValuesOnly() async throws {
-        let services = AppServices.preview(installed: [.quick, .maple])
+        let services = AppServices.preview(installed: [.gemma4_12b, .minicpm5_15b])
         let library = Self.library(services)
         await library.refresh()
         let model = LiveModelLibraryModel(library: library, settings: services.settings,
                                           downloads: services.downloads, freeDisk: { 500_000_000_000 })
-        let quick = try #require(model.entries.first { $0.id == AppModel.quick.modelID })
-        #expect(quick.title == "Quick · Qwen3.5 4B")
+        let quick = try #require(model.entries.first { $0.id == AppModel.gemma4_12b.modelID })
+        #expect(quick.title == "Gemma 4 · 12B")
         #expect(quick.state == .ready)
         #expect(quick.isRecommended)
         #expect(quick.engineName == "llama.cpp")
         #expect(quick.fit == .fits)
-        let deep = try #require(model.entries.first { $0.id == AppModel.deep.modelID })
+        let deep = try #require(model.entries.first { $0.id == AppModel.swiftQwen4.modelID })
         #expect(deep.state == .notInstalled)
         #expect(deep.fit == .offerWithApproval)
-        #expect(deep.sizeBytes == Int64(DownloadSource.deep.sizeBytes))
+        #expect(deep.sizeBytes == Int64(DownloadSource.swiftQwen4.totalBytes))
         #expect(deep.licence == "Apache 2.0")
-        let maple = try #require(model.entries.first { $0.id == AppModel.maple.modelID })
-        #expect(maple.title == "Maple")
+        let maple = try #require(model.entries.first { $0.id == AppModel.minicpm5_15b.modelID })
+        #expect(maple.title == "MiniCPM5 · 15B-A2.5B")
         #expect(maple.isRecommended == false)
         #expect(model.machine.chipName == "Apple M1 Max")
-        #expect(model.machine.canOfferDeep)
+        #expect(model.machine.physicalMemoryBytes == 32 << 30)
         #expect(model.machine.freeDiskBytes == 500_000_000_000)
     }
 
     @Test func loadedStateComesFromTheEngine() async throws {
-        let services = AppServices.preview(installed: [.quick])
+        let services = AppServices.preview(installed: [.gemma4_12b])
         let library = Self.library(services)
-        try await services.engine.load(.quick)
+        try await services.engine.load(.gemma4_12b)
         await library.refresh()
         let model = LiveModelLibraryModel(library: library, settings: services.settings, downloads: nil)
-        #expect(model.entries.first { $0.id == AppModel.quick.modelID }?.state == .loaded)
+        #expect(model.entries.first { $0.id == AppModel.gemma4_12b.modelID }?.state == .loaded)
     }
 
     /// A row the app can neither download nor install (an install the engine
@@ -66,12 +66,12 @@ func eventually(_ condition: () -> Bool) async -> Bool {
         #expect(entry.fit == .tooLarge("not runnable (minicpm5): arch mismatch"))
         #expect(!entry.isOffered(on: MachineSummary(chipName: "", physicalMemoryBytes: 32 << 30, freeDiskBytes: nil)))
         // A model the app can fetch stays offered.
-        let maple = ModelLibraryRow(model: .maple, state: .downloadable, sizeBytes: 6, isDefault: false, fit: .fits)
-        #expect(LiveModelLibraryModel.entry(maple).fit == .fits)
+        let maple = ModelLibraryRow(model: .minicpm5_15b, state: .downloadable, sizeBytes: 6, isDefault: false, fit: .fits)
+        #expect(LiveModelLibraryModel.entry(maple).fit == .offerWithApproval)
     }
 
     @Test func loadFailureShowsAsFailedUntilLoaded() {
-        var row = ModelLibraryRow(model: .quick, state: .installed, sizeBytes: 1, isDefault: true, fit: .fits,
+        var row = ModelLibraryRow(model: .gemma4_12b, state: .installed, sizeBytes: 1, isDefault: true, fit: .fits,
                                   availability: .ready)
         row.loadFailure = "The model could not be loaded: out of memory"
         #expect(LiveModelLibraryModel.state(row) == .loadFailed("The model could not be loaded: out of memory"))
@@ -79,26 +79,26 @@ func eventually(_ condition: () -> Bool) async -> Bool {
         #expect(LiveModelLibraryModel.state(row) == .loading)
     }
 
-    @Test func deepIsTooLargeOnSixteenGigabytes() async throws {
-        let services = AppServices.preview(installed: [.quick])
+    @Test func swiftIsTooLargeOnSixteenGigabytes() async throws {
+        let services = AppServices.preview(installed: [.gemma4_12b])
         let library = Self.library(services, memory: 16 << 30)
         await library.refresh()
         let model = LiveModelLibraryModel(library: library, settings: services.settings, downloads: nil)
-        guard case .tooLarge? = model.entries.first(where: { $0.id == AppModel.deep.modelID })?.fit else {
-            Issue.record("Deep must not be offered on 16 GB"); return
+        guard case .tooLarge? = model.entries.first(where: { $0.id == AppModel.swiftQwen4.modelID })?.fit else {
+            Issue.record("Swift-Qwen4 must not be offered on 16 GB"); return
         }
         // Without an offer there is nothing to download.
-        model.download(AppModel.deep.modelID)
-        #expect(model.entries.first { $0.id == AppModel.deep.modelID }?.state == .notInstalled)
+        model.download(AppModel.swiftQwen4.modelID)
+        #expect(model.entries.first { $0.id == AppModel.swiftQwen4.modelID }?.state == .notInstalled)
     }
 
     @Test func defaultModelAndIdleUnloadWriteSettings() async {
         let services = AppServices.preview()
         let model = LiveModelLibraryModel(library: Self.library(services), settings: services.settings, downloads: nil)
-        model.defaultModelID = AppModel.deep.modelID
-        #expect(services.settings.defaultModel == .deep)
+        model.defaultModelID = AppModel.swiftQwen4.modelID
+        #expect(services.settings.defaultModel == .swiftQwen4)
         model.defaultModelID = "not-a-model"
-        #expect(services.settings.defaultModel == .deep)
+        #expect(services.settings.defaultModel == .swiftQwen4)
         model.idleUnloadMinutes = 30
         #expect(services.settings.idleUnloadMinutes == 30)
     }
@@ -106,27 +106,23 @@ func eventually(_ condition: () -> Bool) async -> Bool {
     @Test func approvedDownloadGoesThroughTheManagerAndItsHostCheck() async throws {
         // The preview's download manager allows no host, so this proves the
         // approval path reaches DownloadManager without touching the network.
-        let services = AppServices.preview(installed: [.quick])
+        let services = AppServices.preview(installed: [.gemma4_12b])
         let library = Self.library(services)
         let follow = Task { await library.run() }
         defer { follow.cancel() }
         await library.refresh()
         let model = LiveModelLibraryModel(library: library, settings: services.settings,
                                           downloads: services.downloads)
-        model.download(AppModel.deep.modelID)
+        model.download(AppModel.swiftQwen4.modelID)
         let failed = await eventually {
-            if case .downloadFailed? = model.entries.first(where: { $0.id == AppModel.deep.modelID })?.state { true } else { false }
+            if case .downloadFailed? = model.entries.first(where: { $0.id == AppModel.swiftQwen4.modelID })?.state { true } else { false }
         }
         #expect(failed)
     }
 
-    /// A row with a "Download…" button (an offered, not-installed entry) must
-    /// start something when the person approves it. The four native models
-    /// have no `DownloadSource`, so this holds for them only once the app can
-    /// install them, or once their rows stop offering a download.
-    @Test(arguments: [AppModel.minicpm5, .minicpm5_1b, .maple, .inkling2Mini])
+    @Test(arguments: [AppModel.minicpm5_15b, .swiftQwen4])
     func approvingAnOfferedDownloadStartsIt(_ native: AppModel) async throws {
-        let services = AppServices.preview(installed: [.quick])
+        let services = AppServices.preview(installed: [.gemma4_12b])
         let library = Self.library(services)
         let follow = Task { await library.run() }
         defer { follow.cancel() }
@@ -134,7 +130,6 @@ func eventually(_ condition: () -> Bool) async -> Bool {
         let model = LiveModelLibraryModel(library: library, settings: services.settings,
                                           downloads: services.downloads, freeDisk: { 500_000_000_000 })
         let entry = try #require(model.entries.first { $0.id == native.modelID })
-        // On this 32 GB Mac every native row is offered and shows "Download…".
         try #require(entry.state == .notInstalled && entry.isOffered(on: model.machine))
         // Its dialog's "Download" calls this.
         try #require(ModelLibraryView.approveDownload(entry, in: model))
@@ -146,34 +141,31 @@ func eventually(_ condition: () -> Bool) async -> Bool {
 
     /// The adapter carries the native-install and resumable flags to the view.
     @Test func entriesCarryTheNativeInstallFlags() {
-        var row = ModelLibraryRow(model: .maple, state: .failed(message: "x"), sizeBytes: 6, isDefault: false, fit: .fits)
+        var row = ModelLibraryRow(model: .minicpm5_15b, state: .failed(message: "x"), sizeBytes: 6, isDefault: false, fit: .fits)
         row.isNativeInstall = true
         row.hasSavedInstall = true
         let entry = LiveModelLibraryModel.entry(row)
         #expect(entry.installsNatively && entry.hasSavedInstall)
-        let deep = LiveModelLibraryModel.entry(ModelLibraryRow(model: .deep, state: .downloadable, sizeBytes: 12,
+        let deep = LiveModelLibraryModel.entry(ModelLibraryRow(model: .swiftQwen4, state: .downloadable, sizeBytes: 12,
                                                                isDefault: false, fit: .fits))
         #expect(!deep.installsNatively && !deep.hasSavedInstall)
     }
 
-    /// A native install reads more (or less) than it keeps; its dialog says both.
-    @Test func aNativeInstallsDialogNamesWhatItDownloadsAndWhatItKeeps() async throws {
-        let services = AppServices.preview(installed: [.quick])
+    @Test func theOptionalModelDialogsNameTheFullDownloadAndItsHost() async throws {
+        let services = AppServices.preview(installed: [.gemma4_12b])
         let library = Self.library(services)
         await library.refresh()
-        let model = LiveModelLibraryModel(library: library, settings: services.settings,
-                                          downloads: services.downloads, freeDisk: { 500_000_000_000 })
-        let minicpm = try #require(model.entries.first { $0.id == AppModel.minicpm5.modelID })
-        let source = try #require(NativeInstallSource.product[.minicpm5])
-        #expect(minicpm.downloadBytes == Int64(source.downloadBytes))
-        #expect(minicpm.sizeBytes == Int64(source.installedBytes))
-        let message = ModelLibraryView.approvalMessage(for: minicpm)
-        #expect(message.contains(ModelFormat.bytes(Int64(source.downloadBytes))))
-        #expect(message.contains(ModelFormat.bytes(Int64(source.installedBytes))))
-        #expect(message.contains("Hugging Face"))
-        let deep = try #require(model.entries.first { $0.id == AppModel.deep.modelID })
-        #expect(deep.downloadBytes == nil)
-        #expect(ModelLibraryView.approvalMessage(for: deep).hasPrefix("Deep downloads ("))
+        let model = LiveModelLibraryModel(library: library, settings: services.settings, downloads: services.downloads)
+        for source in [DownloadSource.minicpm5_15b, DownloadSource.swiftQwen4] {
+            let entry = try #require(model.entries.first { $0.id == source.model.modelID })
+            #expect(!entry.installsNatively)
+            #expect(entry.sizeBytes == Int64(source.totalBytes))
+            let message = ModelLibraryView.approvalMessage(for: entry)
+            #expect(message.contains(ModelFormat.bytes(Int64(source.totalBytes))))
+            #expect(message.contains("Hugging Face"))
+            #expect(message.hasPrefix(entry.productName))
+        }
+        #expect(!model.entries.contains { $0.installsNatively })
     }
 
     @Test func memoryListAddsEditsDeletes() async throws {

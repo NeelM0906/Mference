@@ -13,14 +13,14 @@ import Testing
             .init(content: "", reasoning: "Need current facts.", toolCalls: [Self.call]),
             .init(content: "It is on sale through Sunday [1]."),
         ])
-        let outcome = await WebCheckpoint.run(question: "Q?", model: .quick, service: service, tools: StubToolbox())
+        let outcome = await WebCheckpoint.run(question: "Q?", model: .gemma4_12b, service: service, tools: StubToolbox())
         #expect(outcome.passed, "\(outcome)")
         #expect(outcome.error == nil)
         #expect(outcome.searches == ["oakline duo sale"])
         #expect(outcome.sources.map(\.number) == [1])
         #expect(outcome.sources.first?.url == "https://oakline.example/sale")
         #expect(outcome.finish == "stop")
-        #expect(outcome.model == "Quick")
+        #expect(outcome.model == "Gemma 4")
         // The question went through the chat with the web tools offered.
         #expect(service.requests.first?.options.tools.map(\.name) == ["web_search"])
         #expect(service.requests.first?.turns.last?.content?.hasPrefix("Q?\n\n(Today is ") == true)
@@ -28,7 +28,7 @@ import Testing
 
     @Test func answeringWithoutSearchingFails() async {
         let service = ScriptedEngineService(replies: [.init(content: "From memory: 6.0.")])
-        let outcome = await WebCheckpoint.run(question: "Q?", model: .deep, service: service, tools: StubToolbox())
+        let outcome = await WebCheckpoint.run(question: "Q?", model: .minicpm5_15b, service: service, tools: StubToolbox())
         #expect(!outcome.passed)
         #expect(outcome.error == "the model did not search")
         #expect(outcome.answer == "From memory: 6.0.")
@@ -39,7 +39,7 @@ import Testing
             .init(content: "", toolCalls: [Self.call]),
             .init(content: "No citations here."),
         ])
-        let outcome = await WebCheckpoint.run(question: "Q?", model: .quick, service: service, tools: StubToolbox())
+        let outcome = await WebCheckpoint.run(question: "Q?", model: .gemma4_12b, service: service, tools: StubToolbox())
         #expect(!outcome.passed)
         #expect(outcome.error == "the answer cites no sources")
         #expect(outcome.searches.count == 1)
@@ -47,7 +47,7 @@ import Testing
 
     @Test func engineErrorsAreReported() async {
         let service = ScriptedEngineService(replies: [.init(content: "", error: .busy)])
-        let outcome = await WebCheckpoint.run(question: "Q?", model: .quick, service: service, tools: StubToolbox())
+        let outcome = await WebCheckpoint.run(question: "Q?", model: .gemma4_12b, service: service, tools: StubToolbox())
         #expect(!outcome.passed)
         #expect(outcome.error == EngineServiceError.busy.userMessage)
     }

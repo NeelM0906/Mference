@@ -14,7 +14,7 @@ import Testing
 
     /// A resident model that answers every question with `reply`.
     static func engine(_ reply: String = fridayAnswer, delay: Duration = .zero) -> ScriptedEngineService {
-        ScriptedEngineService(status: WeekAnswererTests.deepResident,
+        ScriptedEngineService(status: WeekAnswererTests.miniCPMResident,
                               fallback: .init(content: reply, chunk: delay == .zero ? 6 : 2, delay: delay))
     }
 
@@ -35,7 +35,7 @@ import Testing
         await ask.ask()
         #expect(ask.draft.isEmpty)
         #expect(ask.answers.count == 1)
-        #expect(ask.answers[0].source == .calendar(askedBy: "Deep 27B"))
+        #expect(ask.answers[0].source == .calendar(askedBy: "MiniCPM5 15B"))
         #expect(ask.highlightedOpenTimes == Self.fridayOpenings)
         await ask.ask("only mornings")
         await ask.ask("and on Friday?")
@@ -376,7 +376,7 @@ import Testing
 
         let container = try AppModelContainer.inMemory()
         let store = ConversationStore(container: container)
-        let chatEngine = ScriptedEngineService(status: WeekAnswererTests.deepResident,
+        let chatEngine = ScriptedEngineService(status: WeekAnswererTests.miniCPMResident,
                                                fallback: .init(content: "Friday is open after 1:30 PM."))
         let chat = ChatViewModel(service: chatEngine, store: store)
         chat.continueChat(title: ask.chatTitle, context: ask.chatContext, turns: ask.chatTurns)
@@ -435,7 +435,7 @@ import Testing
                                  (.init(content: "", error: .busy), EngineServiceError.busy.userMessage),
                                  (.init(content: "", error: .requestTooLarge("Shorten it.")),
                                   EngineServiceError.requestTooLarge("Shorten it.").userMessage)] {
-            let engine = ScriptedEngineService(status: WeekAnswererTests.deepResident, replies: [reply])
+            let engine = ScriptedEngineService(status: WeekAnswererTests.miniCPMResident, replies: [reply])
             let (_, ask) = await Self.setUp(engine: engine)
             await ask.ask("When am I free for 2 hours?")
             #expect(ask.answers.isEmpty)

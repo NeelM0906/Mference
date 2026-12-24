@@ -71,7 +71,7 @@ final class EndingStatusService: EngineServicing {
     }
 
     static func waitForOptions(_ chat: ChatViewModel) async {
-        for _ in 0..<500 where chat.option(for: .quick)?.availability == .notInstalled(reason: "Looking for models…") {
+        for _ in 0..<500 where chat.option(for: .gemma4_12b)?.availability == .notInstalled(reason: "Looking for models…") {
             await Task.yield()
         }
     }
@@ -83,7 +83,7 @@ final class EndingStatusService: EngineServicing {
         chat.start()
         await Self.waitForOptions(chat)
 
-        chat.selectModel(.qwen4)
+        chat.selectModel(.swiftQwen4)
         chat.setFilesEnabled(true)
         chat.setWebEnabled(true)
         chat.draft = "Plan a week in Lisbon"
@@ -91,7 +91,7 @@ final class EndingStatusService: EngineServicing {
         await chat.waitUntilIdle()
 
         chat.newChat()
-        #expect(chat.model == .qwen4, "the model picked last carries over")
+        #expect(chat.model == .swiftQwen4, "the model picked last carries over")
         #expect(chat.filesEnabled, "Files carries over")
         #expect(!chat.webEnabled, "Web stays per chat (L7)")
         #expect(chat.modelNote == nil)
@@ -99,7 +99,7 @@ final class EndingStatusService: EngineServicing {
         chat.draft = "And Porto?"
         chat.send()
         await chat.waitUntilIdle()
-        #expect(service.requests.last?.model == .qwen4, "the next send does not swap models")
+        #expect(service.requests.last?.model == .swiftQwen4, "the next send does not swap models")
 
         chat.setFilesEnabled(false)
         chat.newChat()
@@ -113,15 +113,15 @@ final class EndingStatusService: EngineServicing {
         let chat = try Self.chat(ScriptedEngineService(), settings: settings)
         chat.start()
         await Self.waitForOptions(chat)
-        chat.selectModel(.bonsai27b)
+        chat.selectModel(.minicpm5_15b)
         chat.setFilesEnabled(true)
         chat.stopObserving()
 
         let reopened = AppSettings(store: store)
-        #expect(reopened.lastChatModel == .bonsai27b)
+        #expect(reopened.lastChatModel == .minicpm5_15b)
         #expect(reopened.filesInNewChats)
         let next = try Self.chat(ScriptedEngineService(), settings: reopened)
-        #expect(next.model == .bonsai27b, "a relaunch starts on the last model")
+        #expect(next.model == .minicpm5_15b, "a relaunch starts on the last model")
         #expect(next.filesEnabled)
     }
 
@@ -136,58 +136,56 @@ final class EndingStatusService: EngineServicing {
     }
 
     @Test func aRememberedModelThatIsGoneFallsBackWithANote() async throws {
-        let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.lastChatModel: AppModel.qwen4.rawValue]))
+        let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.lastChatModel: AppModel.swiftQwen4.rawValue]))
         let service = ScriptedEngineService(options: [
-            ModelOption(model: .quick, availability: .ready),
-            ModelOption(model: .qwen4, availability: .notInstalled(reason: "Not installed.")),
+            ModelOption(model: .gemma4_12b, availability: .ready),
+            ModelOption(model: .swiftQwen4, availability: .notInstalled(reason: "Not installed.")),
         ])
         let chat = try Self.chat(service, settings: settings)
         chat.start()
-        for _ in 0..<500 where chat.model != .quick { await Task.yield() }
-        #expect(chat.model == .quick, "falls back to the default once the list says Qwen 4 is gone")
+        for _ in 0..<500 where chat.model != .gemma4_12b { await Task.yield() }
+        #expect(chat.model == .gemma4_12b, "falls back to the default once the list says Swift-Qwen4 is gone")
         let note = try #require(chat.modelNote)
-        #expect(note.contains("Qwen 4") && note.contains("Quick"))
+        #expect(note.contains("Swift-Qwen4") && note.contains("Gemma"))
 
         chat.newChat()
-        #expect(chat.model == .quick)
-        #expect(chat.modelNote != nil, "each new chat says why it is not on Qwen 4")
+        #expect(chat.model == .gemma4_12b)
+        #expect(chat.modelNote != nil, "each new chat says why it is not on Swift-Qwen4")
 
-        chat.selectModel(.quick)
+        chat.selectModel(.gemma4_12b)
         #expect(chat.modelNote == nil, "picking a model clears the note")
         chat.newChat()
         #expect(chat.modelNote == nil)
         chat.stopObserving()
     }
 
-    /// Review R1-6: Files needs Quick or Deep, so a new chat on Apple's
-    /// model starts with it off; the saved choice is kept.
-    @Test func filesStayOffForANewChatOnApplesModel() throws {
+    @Test func retiredApplePreferenceMigratesAndPreservesFiles() throws {
         let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.filesInNewChats: true,
                                                                  AppSettings.Key.lastChatModel: AppModel.apple.rawValue]))
         let chat = try Self.chat(ScriptedEngineService(), settings: settings)
         chat.newChat()
-        #expect(chat.model == .apple)
-        #expect(!chat.filesEnabled)
+        #expect(chat.model == .gemma4_12b)
+        #expect(chat.filesEnabled)
         #expect(settings.filesInNewChats)
     }
 
     /// Review R1-5: the note says why the model is not used: Apple's model
     /// is not "installed", and an install that cannot be used is still there.
     @Test func theNoteSaysWhyTheModelIsNotUsed() async throws {
-        let apple = ChatViewModel.modelGoneNote(.apple, fallback: .quick)
+        let apple = ChatViewModel.modelGoneNote(.apple, fallback: .gemma4_12b)
         #expect(!apple.contains("installed"))
-        #expect(apple.contains("Quick"))
-        #expect(ChatViewModel.modelGoneNote(.qwen4, fallback: .quick).contains("isn’t installed"))
+        #expect(apple.contains("Gemma"))
+        #expect(ChatViewModel.modelGoneNote(.swiftQwen4, fallback: .gemma4_12b).contains("isn’t installed"))
 
         let reason = UnusableInstall.prefix + "it was installed at /a/maple.gturbo, then moved to /b/maple.gturbo."
-        let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.lastChatModel: AppModel.maple.rawValue]))
+        let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.lastChatModel: AppModel.minicpm5_15b.rawValue]))
         let service = ScriptedEngineService(options: [
-            ModelOption(model: .quick, availability: .ready),
-            ModelOption(model: .maple, availability: .notInstalled(reason: reason)),
+            ModelOption(model: .gemma4_12b, availability: .ready),
+            ModelOption(model: .minicpm5_15b, availability: .notInstalled(reason: reason)),
         ])
         let chat = try Self.chat(service, settings: settings)
         chat.start()
-        for _ in 0..<500 where chat.model != .quick { await Task.yield() }
+        for _ in 0..<500 where chat.model != .gemma4_12b { await Task.yield() }
         let note = try #require(chat.modelNote)
         #expect(!note.contains("isn’t installed"), "\(note)")
         #expect(note.contains("Settings › Models"), "\(note)")
@@ -262,14 +260,14 @@ final class EndingStatusService: EngineServicing {
         let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.filesInNewChats: true,
                                                                  AppSettings.Key.lastChatModel: AppModel.apple.rawValue]))
         let service = ScriptedEngineService(options: [
-            ModelOption(model: .quick, availability: .ready),
+            ModelOption(model: .gemma4_12b, availability: .ready),
             ModelOption(model: .apple, availability: .notInstalled(reason: "Turned off")),
         ])
         let chat = try Self.chat(service, settings: settings)
-        #expect(!chat.filesEnabled, "Files needs Quick or Deep")
+        #expect(chat.filesEnabled, "Files are available on the replacement model")
         chat.start()
-        for _ in 0..<500 where chat.model != .quick { await Task.yield() }
-        #expect(chat.model == .quick)
+        for _ in 0..<500 where chat.model != .gemma4_12b { await Task.yield() }
+        #expect(chat.model == .gemma4_12b)
         #expect(chat.filesEnabled)
         chat.stopObserving()
     }
@@ -279,10 +277,10 @@ final class EndingStatusService: EngineServicing {
         let chat = try Self.chat(ScriptedEngineService(), settings: settings)
         chat.start()
         await Self.waitForOptions(chat)
-        chat.selectModel(.qwen4)
-        settings.defaultModel = .bonsai27b
+        chat.selectModel(.swiftQwen4)
+        settings.defaultModel = .minicpm5_15b
         chat.newChat()
-        #expect(chat.model == .bonsai27b, "choosing a default in Settings is the latest pick")
+        #expect(chat.model == .minicpm5_15b, "choosing a default in Settings is the latest pick")
         chat.stopObserving()
     }
 
@@ -290,60 +288,61 @@ final class EndingStatusService: EngineServicing {
     /// model picked last may be gone; Send waits for the list, so a chat is
     /// never stored on a model that cannot answer.
     @Test func sendWaitsForTheModelList() async throws {
-        let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.lastChatModel: AppModel.qwen4.rawValue]))
+        let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.lastChatModel: AppModel.swiftQwen4.rawValue]))
         let service = ScriptedEngineService(options: [
-            ModelOption(model: .quick, availability: .ready),
-            ModelOption(model: .qwen4, availability: .notInstalled(reason: "Not installed.")),
+            ModelOption(model: .gemma4_12b, availability: .ready),
+            ModelOption(model: .swiftQwen4, availability: .notInstalled(reason: "Not installed.")),
         ])
         let chat = try Self.chat(service, settings: settings)
         chat.draft = "Hello"
         chat.start()
-        #expect(chat.model == .qwen4, "the list is not read yet")
+        #expect(chat.model == .swiftQwen4, "the list is not read yet")
         #expect(!chat.canSend, "Send waits for the model list")
         chat.send()
         #expect(chat.selectedID == nil, "no chat stored on a model that is gone")
         await chat.waitUntilIdle()
         #expect(service.requests.isEmpty)
 
-        for _ in 0..<500 where chat.model != .quick { await Task.yield() }
-        #expect(chat.model == .quick)
+        for _ in 0..<500 where chat.model != .gemma4_12b { await Task.yield() }
+        #expect(chat.model == .gemma4_12b)
         #expect(chat.canSend)
         chat.send()
         await chat.waitUntilIdle()
-        #expect(service.requests.last?.model == .quick)
+        #expect(service.requests.last?.model == .gemma4_12b)
         chat.stopObserving()
     }
 
-    /// Send is never left off for good: the first model list is read on its
-    /// own, whatever the status stream does, so Send turns on when it
-    /// arrives, even empty: (a) a first update without a model list and an
-    /// empty list, (b) an engine reporting an error with no catalog, (c) a
-    /// stream that ends at once.
+    /// An empty list or a finished status stream must never lose a draft.
     @Test(arguments: [
         (rows: [ModelOption](), statuses: [EngineServiceStatus.empty]),
         (rows: [ModelOption](), statuses: [EngineServiceStatus(lastLoadFailure: "The model could not be loaded.",
-                                                               lastLoadFailureModel: .quick)]),
-        (rows: [ModelOption(model: .quick, availability: .ready)], statuses: [EngineServiceStatus]()),
+                                                               lastLoadFailureModel: .gemma4_12b)]),
+        (rows: [ModelOption(model: .gemma4_12b, availability: .ready)], statuses: [EngineServiceStatus]()),
     ])
-    func sendIsNeverLeftOff(rows: [ModelOption], statuses: [EngineServiceStatus]) async throws {
+    func sendRequiresAnInstalledModelAndKeepsTheDraft(rows: [ModelOption], statuses: [EngineServiceStatus]) async throws {
         let settings = AppSettings(store: InMemorySettingsStore())
         let chat = try Self.chat(EndingStatusService(rows: rows, statuses: statuses), settings: settings)
         chat.draft = "Hello"
         chat.start()
         #expect(!chat.canSend, "the list is not read yet")
         for _ in 0..<2_000 where !chat.canSend { await Task.yield() }
-        #expect(chat.canSend, "Send turns on once the list is read")
+        #expect(chat.canSend == !rows.isEmpty)
+        if rows.isEmpty {
+            chat.send()
+            #expect(chat.draft == "Hello")
+            #expect(chat.selectedID == nil)
+        }
         chat.stopObserving()
     }
 
     /// Codex review on PR 298: with the model picked last and the default
-    /// both gone, a new chat goes to an installed model (Deep, then Quick,
-    /// then any other), never to a Quick that is not installed.
+    /// both gone, a new chat goes to an installed model (Deep, then Gemma,
+    /// then any other), never to a Gemma that is not installed.
     @Test func theFallbackIsAnInstalledModel() async throws {
         func fallback(installed: [AppModel]) async throws -> AppModel {
             let settings = AppSettings(store: InMemorySettingsStore([
-                AppSettings.Key.lastChatModel: AppModel.qwen4.rawValue,
-                AppSettings.Key.defaultModel: AppModel.quick.rawValue,
+                AppSettings.Key.lastChatModel: AppModel.swiftQwen4.rawValue,
+                AppSettings.Key.defaultModel: AppModel.gemma4_12b.rawValue,
             ]))
             let rows = AppModel.engineModels.map { model in
                 ModelOption(model: model, availability: installed.contains(model)
@@ -351,26 +350,26 @@ final class EndingStatusService: EngineServicing {
             }
             let chat = try Self.chat(ScriptedEngineService(options: rows), settings: settings)
             chat.start()
-            for _ in 0..<500 where chat.model == .qwen4 { await Task.yield() }
+            for _ in 0..<500 where chat.model == .swiftQwen4 { await Task.yield() }
             chat.newChat()
             defer { chat.stopObserving() }
             return chat.model
         }
-        #expect(try await fallback(installed: [.deep, .bonsai27b]) == .deep)
-        #expect(try await fallback(installed: [.bonsai27b]) == .bonsai27b, "Quick is not installed")
-        #expect(try await fallback(installed: [.quick, .deep]) == .quick, "the default first")
-        #expect(try await fallback(installed: []) == .quick, "nothing usable: as before")
+        #expect(try await fallback(installed: [.swiftQwen4, .minicpm5_15b]) == .swiftQwen4, "keep the selected model when available")
+        #expect(try await fallback(installed: [.minicpm5_15b]) == .minicpm5_15b, "Gemma is not installed")
+        #expect(try await fallback(installed: [.gemma4_12b, .minicpm5_15b]) == .gemma4_12b, "the default first")
+        #expect(try await fallback(installed: []) == .gemma4_12b, "nothing usable: as before")
     }
 
     @Test func withoutSavedDefaultsNewChatsUseTheDefaultModel() async throws {
         let container = try AppModelContainer.inMemory()
         let chat = ChatViewModel(service: ScriptedEngineService(), store: ConversationStore(container: container),
-                                 defaultModel: { .deep })
+                                 defaultModel: { .minicpm5_15b })
         chat.start()
         await Self.waitForOptions(chat)
-        chat.selectModel(.maple)
+        chat.selectModel(.swiftQwen4)
         chat.newChat()
-        #expect(chat.model == .deep)
+        #expect(chat.model == .minicpm5_15b)
         chat.stopObserving()
     }
 }

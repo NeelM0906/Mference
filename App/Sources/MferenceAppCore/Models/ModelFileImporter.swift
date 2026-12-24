@@ -126,6 +126,11 @@ public struct ModelFileImporter: Sendable {
         if manager.fileExists(atPath: final.path) {
             // Already there and identical: nothing to publish.
             if (try? Self.size(of: final)) == size, (try? Self.sha256(of: final, length: size)) == digest {
+                if let split = sources.first(where: { item in
+                    item.model == source.model && item.parts.contains { $0.localFileName == source.localFileName && $0.sha256 == digest }
+                }) {
+                    try DownloadManager.adoptImportedCompanion(final, from: split, in: destination)
+                }
                 return source.model
             }
             // Anything else under that name is never replaced.

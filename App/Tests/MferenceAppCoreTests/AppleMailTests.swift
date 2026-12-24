@@ -57,7 +57,7 @@ final class GatedEngine: EngineServicing, @unchecked Sendable {
         self.answer = answer
     }
 
-    func models() async -> [ModelOption] { [ModelOption(model: .quick, availability: .ready)] }
+    func models() async -> [ModelOption] { [ModelOption(model: .gemma4_12b, availability: .ready)] }
     func refreshCatalog() async {}
     var status: EngineServiceStatus { .empty }
     func statusUpdates() -> AsyncStream<EngineServiceStatus> { AsyncStream { $0.finish() } }
@@ -491,19 +491,19 @@ final class GatedEngine: EngineServicing, @unchecked Sendable {
         #expect(model.draftState == .sent)
     }
 
-    /// Loading Mail asks no model to sort it: Quick is never loaded over
+    /// Loading Mail asks no model to sort it: Gemma is never loaded over
     /// the chat model just by opening the screen.
     @Test @MainActor func loadingAsksNoModelToSortMail() async throws {
         let fixture = try MailStoreFixture.make()
         defer { fixture.remove() }
         let apple = ScriptedAssistantTextModel(kind: .appleOnDevice, availability: .unavailable(reason: "off"), answer: "")
-        let quick = ScriptedAssistantTextModel(kind: .quick, answer: "{}")
+        let gemma = ScriptedAssistantTextModel(kind: .gemma4_12b, answer: "{}")
         let model = MailInboxModel(source: AppleMailSource(mailRoot: fixture.root),
-                                   assistant: AppleModelService(primary: apple, fallback: quick), drafter: nil,
+                                   assistant: AppleModelService(primary: apple, fallback: gemma), drafter: nil,
                                    sender: RecordingMailSender(), broker: RecordingPermissionBroker())
         await model.load()
         #expect(model.messages.count == 3)
-        #expect(quick.requests.isEmpty)
+        #expect(gemma.requests.isEmpty)
     }
 
     @Test func bodiesComeFromEMLXAsTextWithTrackersCounted() async throws {
@@ -587,7 +587,7 @@ final class GatedEngine: EngineServicing, @unchecked Sendable {
         let sorter = ScriptedAssistantTextModel(kind: .appleOnDevice, answers: [
             .success(#"{"title": "Design review", "start": "2026-09-16T11:00", "end": "2026-09-16T11:45"}"#),
         ])
-        let engine = AppleModelServiceTests.quickEngine(answer: "Hi Priya, 11 works. See you Wednesday!")
+        let engine = AppleModelServiceTests.gemmaEngine(answer: "Hi Priya, 11 works. See you Wednesday!")
         let sender = RecordingMailSender()
         var proposed: [ProposedEvent] = []
         let model = MailInboxModel(source: AppleMailSource(mailRoot: fixture.root), assistant: AppleModelService(primary: sorter, fallback: nil),
@@ -609,7 +609,7 @@ final class GatedEngine: EngineServicing, @unchecked Sendable {
         await model.writeDraft()
         #expect(model.draftState == .ready)
         #expect(model.draft == "Hi Priya, 11 works. See you Wednesday!")
-        #expect(model.draftModelLabel == "Quick 4B")
+        #expect(model.draftModelLabel == "Gemma 4 12B")
         #expect(await sender.sent.isEmpty)
 
         model.draft = "Hi Priya, 11 works."
@@ -640,7 +640,7 @@ final class GatedEngine: EngineServicing, @unchecked Sendable {
         let index = unreadable.root.appending(path: "V10/MailData/Envelope Index")
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: index.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: index.path) }
-        let model = MailInboxModel(source: AppleMailSource(mailRoot: unreadable.root), assistant: AppleModelService(primary: ScriptedAssistantTextModel(kind: .quick, answer: "{}"),
+        let model = MailInboxModel(source: AppleMailSource(mailRoot: unreadable.root), assistant: AppleModelService(primary: ScriptedAssistantTextModel(kind: .gemma4_12b, answer: "{}"),
                                                                 fallback: nil),
                                    drafter: nil, sender: RecordingMailSender(), broker: broker)
         await model.load()

@@ -432,7 +432,10 @@ import Testing
                                                Self.segment("b", 1, 2, speaker: "spk1", track: .call)],
                                     speakers: [SpeakerInfo(id: "spk1", name: "Speaker 2", colorIndex: 2)])
         var saved = 0
-        model.onChange = { _ in saved += 1 }
+        model.onChange = { _, id in
+            #expect(id == "spk1")
+            saved += 1
+        }
         model.rename(speakerID: "spk1", to: "  Sam ")
         #expect(model.segments.allSatisfy { model.speaker(for: $0).name == "Sam" })
         model.rename(speakerID: "spk1", to: "   ")
@@ -602,6 +605,12 @@ import Testing
         h.note(id)?.recording = record
         try h.context.save()
         let older = try #require(h.session.transcript(for: id))
+        // This model has already persisted one rename. It must not replay
+        // that edit when the user later renames a different speaker.
+        older.rename(speakerID: "s2", to: "Eden")
+        #expect(h.recording(id)?.speakers.first?.name == "Eden")
+        try h.writer.replaceMeetingSections(MeetingSections(
+            actionItems: [MeetingActionItem(text: "Test microphone", owner: "Eden")]), in: id)
         // The cache let it go (a view still holds it); a newer model is made.
         h.session.forgetTranscript(for: id)
         let newer = try #require(h.session.transcript(for: id))
@@ -610,6 +619,8 @@ import Testing
         older.rename(speakerID: "s3", to: "Sam")
         #expect(h.recording(id)?.speakers.map(\.name) == ["Priya", "Sam"])
         #expect(newer.speaker(id: "s3").name == "Sam")
+        #expect(newer.speaker(id: "s2").name == "Priya")
+        #expect(h.writer.actionItems(in: id).first?.item.owner == "Priya")
     }
 
     @Test func quitWhileFinishingDoesNotWaitForTheSpeakerPass() async throws {

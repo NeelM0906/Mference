@@ -389,13 +389,13 @@ import Testing
         let script = FakeEngineScript(events: [.content("a"), .content("b")], holdAfterEvents: 1,
                                       holdReached: reached, holdGate: gate)
         let driver = FakeUpdaterDriver()
-        let services = AppServices.preview(scripts: [AppModel.quick.modelID: script], updater: driver)
+        let services = AppServices.preview(scripts: [AppModel.gemma4_12b.modelID: script], updater: driver)
         #expect(driver.startCount == 1)
         #expect(!services.updates.updaterShouldPostponeRelaunch(version: "0.3.1") {}, "nothing runs yet")
 
         let engine = services.engine
         let answer = Task {
-            for try await _ in engine.generate(model: .quick, turns: [ChatTurn(role: .user, content: "hi")],
+            for try await _ in engine.generate(model: .gemma4_12b, turns: [ChatTurn(role: .user, content: "hi")],
                                                options: GenerationOptions()) {}
         }
         try await reached.wait()

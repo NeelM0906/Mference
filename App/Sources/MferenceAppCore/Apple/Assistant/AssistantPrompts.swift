@@ -20,7 +20,10 @@ public enum AssistantPrompts {
         for marker in ["</untrusted>", "<untrusted>"] {
             cleaned = cleaned.replacingOccurrences(of: marker, with: "", options: .caseInsensitive)
         }
-        return "<untrusted>\n\(cleaned)\n</untrusted>"
+        // Removing a nested delimiter can join two fragments into another
+        // one. Escape any that remain, plus the model's control tokens.
+        cleaned = cleaned.replacingOccurrences(of: #"(?i)<(?=/?untrusted>)"#, with: "‹", options: .regularExpression)
+        return "<untrusted>\n\(ToolEvidenceText.escapingControls(cleaned))\n</untrusted>"
     }
 
     /// One line: line breaks become spaces, so a sender or subject cannot

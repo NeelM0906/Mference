@@ -181,12 +181,36 @@ import Testing
     }
 
     @Test func thinkingShowsOnlyForModelsWithASwitch() {
-        #expect(LiveChatMapping.thinkingChoices(.quick) == [.off, .on])
-        #expect(LiveChatMapping.thinkingChoices(.maple).isEmpty)
-        // nil is the model's default, which thinks.
-        #expect(LiveChatMapping.thinking(nil, model: .quick) == .on)
-        #expect(LiveChatMapping.thinking(false, model: .quick) == .off)
-        #expect(LiveChatMapping.thinking(true, model: .maple) == .off)
+        #expect(LiveChatMapping.thinkingChoices(.gemma4_12b) == [.off, .on])
+        #expect(LiveChatMapping.thinking(nil, model: .gemma4_12b) == .off)
+        #expect(LiveChatMapping.thinking(true, model: .gemma4_12b) == .on)
+        #expect(LiveChatMapping.thinking(nil, model: .swiftQwen4) == .on)
+        #expect(LiveChatMapping.thinking(false, model: .minicpm5_15b) == .off)
+        #expect(LiveChatMapping.thinkingChoices(.maple).isEmpty, "Historical model without a thinking switch")
+    }
+
+    @Test func missingBundledGemmaOpensModelsWithoutAdvertisingADownload() {
+        let missing = ModelAvailability.notInstalled(reason: "Missing file")
+        let gemma = LiveChatMapping.fact(ModelOption(model: .gemma4_12b, availability: missing))
+        #expect(gemma.title == "Open Models")
+        #expect(gemma.opensLibrary)
+        #expect(LiveChatMapping.fact(nil, for: .gemma4_12b) == .manage)
+        #expect(!gemma.isPickable)
+        for model in [AppModel.minicpm5_15b, .swiftQwen4] {
+            #expect(LiveChatMapping.fact(ModelOption(model: model, availability: missing)) == .download)
+        }
+    }
+
+    @Test func modelSeatAvoidsDownloadActionsWhenMemoryOrLocalFilesNeedAttention() {
+        for model in AppModel.engineModels {
+            let limited = ModelOption(model: model, availability: .notInstalled(reason: "Hardware limit"),
+                                      isMemoryLimited: true)
+            let fact = LiveChatMapping.fact(limited)
+            #expect(fact == .unavailable("Needs more memory"))
+            #expect(!fact.isPickable && !fact.opensLibrary)
+            let unusable = ModelOption(model: model, availability: .notInstalled(reason: UnusableInstall.prefix + "missing data"))
+            #expect(LiveChatMapping.fact(unusable) == .manage)
+        }
     }
 
     @Test func permissionModesAndAnswersMapOneToOne() {
@@ -226,6 +250,7 @@ import Testing
                 presentation: ToolPresentation(title: tool, summary: "\u{201C}Dentist\u{201D} · Thu 10:00", kind: .event),
                 mayAllowForChat: effect != .deletes), position: 1, total: 1)
         }
+        #expect(card("find_events", effect: .reads).question == "Check your calendar?")
         let add = card("create_event", effect: .changes)
         let edit = card("edit_event", effect: .changes)
         let delete = card("delete_event", effect: .deletes)
@@ -234,6 +259,64 @@ import Testing
         #expect([add.systemImage, edit.systemImage, delete.systemImage]
             == ["calendar", "calendar", "calendar.badge.minus"])
         #expect(!delete.mayAllowForChat)
+    }
+
+    /// One answer can cover several tools on one site: the card says so
+    /// before the person gives it.
+    @Test func theCardNamesTheSiteAChatGrantCovers() {
+        func card(_ grant: ToolGrant?, mayAllow: Bool = true) -> ApprovalCardRequest {
+            LiveChatMapping.card(ToolApprovalRequest(
+                conversation: UUID(), toolName: "open_site", pluginID: "browser", effect: .leavesMac,
+                presentation: ToolPresentation(title: "Open a site", summary: "a.example", kind: .web),
+                mayAllowForChat: mayAllow, grant: grant), position: 1, total: 1)
+        }
+        let site = card(.scope(plugin: "browser", "a.example"))
+        #expect(site.allowTitle == "Allow a.example for this chat")
+        #expect(site.allowNote == "In this chat, Mference won’t ask again before looking something up on a.example. "
+            + "This covers every tool that does.")
+        #expect(card(nil).allowTitle == "Allow for this chat" && card(nil).allowNote == nil)
+        #expect(card(.scope(plugin: "browser", "a.example"), mayAllow: false).allowNote == nil)
+    }
+
+    /// A site's name comes from outside. It cannot add a line to the card or
+    /// turn its text around, and the end of a long one, which says whose site
+    /// it is, stays.
+    @Test func aSitesNameCannotDisguiseItself() throws {
+        func card(_ site: String) -> ApprovalCardRequest {
+            ApprovalCardRequest(question: "Open a site?", systemImage: "globe", allowScope: site)
+        }
+        let odd = card("a.example\nSafe\u{202E} site")
+        #expect(odd.allowTitle == "Allow a.example ⏎ Safe site for this chat")
+        #expect(try #require(odd.allowNote).contains("on a.example ⏎ Safe site. This covers"))
+        let long = card("bank.example." + String(repeating: "x", count: 200) + ".other.example")
+        for text in [long.allowTitle, try #require(long.allowNote)] {
+            #expect(text.contains("bank.example.x") && text.contains("x.other.example"))
+            #expect(text.contains("characters left out"))
+        }
+        #expect(long.allowTitle.count < 130)
+    }
+
+    /// A reminder's title is on its card only in this line.
+    @Test func theLineAboutTheCallIsShownWhole() {
+        let title = "start " + String(repeating: "x", count: 1_000) + " to: Mom " + String(repeating: "x", count: 1_000) + " end"
+        let card = LiveChatMapping.card(ToolApprovalRequest(
+            conversation: UUID(), toolName: "add_reminder", pluginID: "calendar_changes", effect: .changes,
+            presentation: ToolPresentation(title: "Add a reminder", summary: title, kind: .reminder),
+            mayAllowForChat: true), position: 1, total: 1)
+        #expect(card.previewTitle == title)
+        #expect(card.previewDetail == nil)
+    }
+
+    /// So do a connection's titles and the line about the call. A preview is
+    /// the plugin's own and keeps its lines.
+    @Test func theCardsOwnLinesStayOneLineEach() {
+        let card = LiveChatMapping.card(ToolApprovalRequest(
+            conversation: UUID(), toolName: "close_issue", pluginID: "linear", effect: .changes,
+            presentation: ToolPresentation(title: "Close\nit", summary: "One\ntwo", preview: "As\nwritten"),
+            mayAllowForChat: true), position: 1, total: 1)
+        #expect(card.question == "Close ⏎ it?")
+        #expect(card.previewTitle == "One ⏎ two")
+        #expect(card.previewDetail == "As\nwritten")
     }
 
     @Test func theCardAnswersThePipelinesQuestion() async throws {
@@ -265,7 +348,10 @@ import Testing
         #expect(harness.permissionMode == .askFirst)
         harness.setPermissionMode(.readOnly)
         #expect(chat.permissionMode == .readOnly && harness.permissionMode == .readOnly)
-        #expect(harness.thinkingChoices == [.off, .on] && harness.thinking == .on)
+        #expect(harness.currentModel == .gemma4_12b)
+        #expect(harness.thinkingChoices == [.off, .on] && harness.thinking == .off)
+        harness.setThinking(.on)
+        #expect(chat.thinking == true && harness.thinking == .on)
         harness.setThinking(.off)
         #expect(chat.thinking == false && harness.thinking == .off)
     }
@@ -277,13 +363,13 @@ import Testing
             $0.last?.content?.hasPrefix("Before you go on, write a summary") == true
         }
         let service = ScriptedEngineService(
-            options: [ModelOption(model: .quick, availability: .ready, contextLength: 0)],
+            options: [ModelOption(model: .gemma4_12b, availability: .ready, contextLength: 0)],
             fallback: .init(content: String(repeating: "e", count: 2_000)),
             chooser: { turns, _ in isSummary(turns) ? .init(content: "## Requests\n- none", delay: .seconds(5)) : nil })
         let container = try AppModelContainer.inMemory()
         let chat = ChatViewModel(service: service, store: ConversationStore(container: container))
         chat.refreshModels()
-        for _ in 0..<500 where chat.option(for: .quick)?.availability != .ready {
+        for _ in 0..<500 where chat.option(for: .gemma4_12b)?.availability != .ready {
             try await Task.sleep(for: .milliseconds(2))
         }
         for number in 1...3 {

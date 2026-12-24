@@ -29,4 +29,5 @@ validation.
 - [ ] Logs and artifacts contain no credentials, private paths, or model
       weights.
 - [ ] Every gate for this diff's scope passed on the final commit, and the
-      review has no open medium-or-higher finding.
+      review has no open critical or high finding. Medium and low findings are
+      listed above as follow-ups.

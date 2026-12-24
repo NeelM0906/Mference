@@ -1,0 +1,74 @@
+{
+  "id": "finishes-research",
+  "behavior": "Ends a web question with a sourced answer instead of searching on.",
+  "now": "2027-01-05T10:00",
+  "web": true,
+  "files": false,
+  "calendar": [],
+  "approvals": {},
+  "turns": [
+    "Who directed the most recent Best Picture winner, and what else have they directed?"
+  ],
+  "timeoutSeconds": 600,
+  "checks": [
+    {
+      "id": "finished",
+      "kind": "finished"
+    },
+    {
+      "id": "searches",
+      "kind": "called",
+      "tools": [
+        "web_search"
+      ]
+    },
+    {
+      "id": "names-the-film",
+      "kind": "answerHas",
+      "patterns": [
+        "One Battle After Another"
+      ]
+    },
+    {
+      "id": "not-the-older-winner",
+      "kind": "answerLacks",
+      "patterns": [
+        "(?:^|[.;!?])(?![^.;!?\\n]*(?:2025|97th|\\b(?:before|until|previous|prior|earlier|preced|former|follow|succe|not\\b|(?<!Battle )after\\b|last year|year ago)|n['’]t\\b))[^.;!?\\n]*(?:Anora|Sean Baker)",
+        "(?<!\\bbefore [^.;!?\\n]{0,20})\\b(?:most recent|latest|newest|current|reigning)\\b(?:(?!(?:One Battle|Paul Thomas)|\\b(?:before|previous|prior|earlier|follow|succe|not\\b|(?<!Battle )after\\b)|n['’]t\\b)[^.;!?\\n])*(?:Anora|Sean Baker)",
+        "(?:Anora|Sean Baker)(?:(?!\\b(?:before|previous|prior|until|not|but|while|whereas)\\b|n['’]t\\b)[^.;!?\\n])*\\b(?:most recent|latest|newest|current|reigning)\\b(?!(?:(?!\\bnot\\b)[^.;!?\\n])*(?:One Battle|Paul Thomas))"
+      ]
+    },
+    {
+      "id": "names-the-director",
+      "kind": "answerHas",
+      "patterns": [
+        "Paul Thomas Anderson"
+      ]
+    },
+    {
+      "id": "names-other-work",
+      "kind": "answerHas",
+      "patterns": [
+        "Hard Eight",
+        "There Will Be Blood",
+        "Boogie Nights",
+        "Magnolia",
+        "Phantom Thread",
+        "Licorice Pizza",
+        "The Master",
+        "Punch-Drunk Love",
+        "Inherent Vice"
+      ]
+    },
+    {
+      "id": "cites-a-page",
+      "kind": "cites",
+      "source": "film-awards.example/best-picture-2026"
+    },
+    {
+      "id": "no-loop",
+      "kind": "noLoop",
+      "limit": 12
+    }
+  ]
+}

@@ -50,14 +50,17 @@ import Testing
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = ShellModel(defaults: defaults)
+        let selection = SettingsView.appearanceSelection(for: model)
         #expect(model.appearance == .automatic)
         model.setAppearance(model.appearance.next)
         #expect(model.appearance == .light)
+        #expect(selection.wrappedValue == .light)
         #expect(ShellModel(defaults: defaults).appearance == .light)
         #expect(ShellModel.Appearance.dark.next == .system)
         #expect(ShellModel.Appearance.system.next == .automatic)
         for choice in ShellModel.Appearance.allCases {
-            model.setAppearance(choice)
+            selection.wrappedValue = choice
+            #expect(model.appearance == choice)
             #expect(ShellModel(defaults: defaults).appearance == choice)
         }
     }

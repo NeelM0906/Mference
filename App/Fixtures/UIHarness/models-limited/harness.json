@@ -1,0 +1,9 @@
+{
+  "models": [],
+  "defaultModel": "gemma4_12b",
+  "calendar": "noAccess",
+  "mail": "notSetUp",
+  "firstRunDone": false,
+  "webSearchEnabled": false,
+  "physicalMemoryGB": 8
+}

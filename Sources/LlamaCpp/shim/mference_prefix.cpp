@@ -66,13 +66,14 @@ struct mference_sequence_stream final : llama_io_write_i, llama_io_read_i {
     void read_tensor(ggml_tensor * t, size_t offset, size_t size) override {
         consume(nullptr, t, offset, size);
     }
+    void refill() {
+        cursor = 0;
+        limit = callback(user, buffer.data(), buffer.size());
+        if (!limit || limit > buffer.size()) { throw std::runtime_error("checkpoint read failed"); }
+    }
     void consume(void * dst, ggml_tensor * t, size_t offset, size_t size) {
         while (size) {
-            if (cursor == limit) {
-                cursor = 0;
-                limit = callback(user, buffer.data(), buffer.size());
-                if (!limit || limit > buffer.size()) { throw std::runtime_error("checkpoint read failed"); }
-            }
+            if (cursor == limit) { refill(); }
             const size_t n = std::min(size, limit - cursor);
             if (t) {
                 ggml_backend_tensor_set(t, buffer.data() + cursor, offset, n);
@@ -88,6 +89,13 @@ struct mference_sequence_stream final : llama_io_write_i, llama_io_read_i {
     size_t transfer(llama_context * ctx, bool restore) {
         llama_synchronize(ctx);
         if (restore) {
+            // A different document or key will reject the first chunk.
+            // Keep a live prefix usable until the callback accepts it.
+            refill();
+            auto * memory = llama_get_memory(ctx);
+            if (memory && llama_memory_seq_pos_max(memory, 0) >= 0) {
+                llama_memory_clear(memory, true);
+            }
             ctx->state_seq_read_data(*this, 0, 0);
             return cursor == limit ? count : 0;
         }

@@ -178,12 +178,14 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
             // Stopped while it waits: its first update would come after 30 s.
             .init(content: "Late.", delay: .seconds(30)),
         ])
-        let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox())
+        let (chat, container) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox())
         Self.start(chat, "Find it")
         try await ChatProgressTests.eventually { service.requests.count == 2 }
         chat.stop()
         await chat.waitUntilIdle()
         try #require(chat.canAnswerFromGathered)
+        let stopped = try #require(chat.messages.last)
+        try #require(stopped.citations.first?.title == "q1")
 
         chat.setWebEnabled(false)
         for _ in 0..<3 { service.enqueue(.init(content: "", toolCalls: [Self.search("q2")])) }
@@ -192,6 +194,13 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
 
         #expect(chat.errorMessage == nil)
         #expect(service.requests.last?.options.tools.isEmpty == true)
+        let rows = try ChatViewModelTests.storedMessages(container)
+        #expect(rows.filter { $0.role == .tool }.count == 1)
+        #expect(rows.last?.finish == .stop)
+        #expect(rows.last?.id == chat.messages.last?.id)
+        #expect(rows.last?.steps.filter { $0.kind != .elapsed } == stopped.steps.filter { $0.kind != .elapsed })
+        #expect(rows.last?.citations == stopped.citations)
+        #expect(!chat.canAnswerFromGathered)
         #expect(chat.messages.last?.endedWithoutAnswer == true)
         try #require(chat.canAnswerNow)
 
@@ -204,6 +213,93 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(final.options.tools.isEmpty)
         #expect(final.turns.contains { $0.content?.contains(ChatViewModel.toolsWithdrawnNote) == true })
         #expect(chat.messages.last?.content == "From what it read [1].")
+        #expect(chat.messages.last?.citations == stopped.citations)
+        #expect(try ChatViewModelTests.storedMessages(container).filter { $0.role == .tool }.count == 1)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func answerNowAfterReopeningAStoppedSearchDoesNotRunAnotherSearch(
+        toggleWeb: Bool, exhausted: Bool
+    ) async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [Self.search("first")]),
+            .init(content: "Late.", delay: .seconds(30)),
+        ])
+        let (chat, container) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox())
+        Self.start(chat, "Find it")
+        try await ChatProgressTests.eventually { service.requests.count == 2 }
+        chat.stop()
+        await chat.waitUntilIdle()
+        let id = try #require(chat.selectedID)
+        try #require(chat.canAnswerFromGathered)
+        if toggleWeb { chat.setWebEnabled(false) }
+        if exhausted {
+            let missing = ToolCall(id: "x", name: "lookup", arguments: .object([:]), argumentsJSON: "{}")
+            let call = toggleWeb ? Self.search("unavailable") : missing
+            for _ in 0..<3 { service.enqueue(.init(content: "", toolCalls: [call])) }
+        } else {
+            for _ in 0..<2 { service.enqueue(.init(content: "", reasoning: "Still thinking.")) }
+        }
+        chat.answerFromGathered()
+        await chat.waitUntilIdle()
+        try #require(chat.canAnswerNow)
+
+        // A fresh controller has no in-memory record of the tool withdrawal.
+        let reopened = ChatViewModel(service: service, store: ConversationStore(container: container),
+                                     tools: GrowingToolbox())
+        reopened.select(id)
+        if toggleWeb { reopened.setWebEnabled(true) }
+        try #require(reopened.webEnabled && reopened.canAnswerNow)
+        service.enqueue(.init(content: "", toolCalls: [Self.search("unexpected")]))
+        service.enqueue(.init(content: "The first result [1]."))
+        reopened.answerNow()
+        await reopened.waitUntilIdle()
+        let results = try ChatViewModelTests.storedMessages(container).filter { $0.role == .tool }
+        try #require(results.count == 2)
+        #expect(results.first?.toolCallID == "call-first")
+        #expect(results.last?.content == ChatViewModel.notRunNote)
+        #expect(reopened.messages.last?.content == "The first result [1].")
+        #expect(reopened.messages.last?.citations.map(\.title) == ["first"])
+    }
+
+    @Test(arguments: ["", " \n"])
+    func twoEmptyGenerationsDoNotEraseASavedAnswer(_ text: String) async throws {
+        let empty = ScriptedEngineService.Reply(content: text, reasoning: "Thinking briefly.")
+        let service = ScriptedEngineService(replies: [.init(content: "Keep this."), empty, empty])
+        let (chat, container) = try ChatViewModelTests.viewModel(service)
+        chat.draft = "Which option?"
+        chat.send()
+        await chat.waitUntilIdle()
+        let original = try #require(chat.messages.last)
+        try #require(original.content == "Keep this.")
+        chat.regenerate()
+        await chat.waitUntilIdle()
+        #expect(service.requests.count == 3)
+        let rows = try ChatViewModelTests.storedMessages(container)
+        #expect(rows.last?.id == original.id)
+        #expect(rows.last?.content == original.content)
+        #expect(chat.messages.last?.id == original.id)
+        #expect(chat.canRetryAfterError)
+        #expect(!chat.canAnswerNow)
+    }
+
+    @Test func exhaustedCallsDuringRegenerationDoNotEraseAnExistingAnswer() async throws {
+        let service = ScriptedEngineService(replies: [.init(content: "Keep this answer.")])
+        let (chat, container) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox())
+        Self.start(chat, "Find it")
+        await chat.waitUntilIdle()
+        let original = try #require(chat.messages.last)
+        let unknown = ToolCall(id: "call-x", name: "lookup", arguments: .object([:]), argumentsJSON: "{}")
+        for _ in 0..<3 { service.enqueue(.init(content: "", toolCalls: [unknown])) }
+        chat.regenerate()
+        await chat.waitUntilIdle()
+        #expect(service.requests.count == 4)
+        #expect(chat.messages.last?.id == original.id)
+        #expect(chat.messages.last?.content == "Keep this answer.")
+        #expect(!chat.canAnswerNow)
+        let rows = try ChatViewModelTests.storedMessages(container)
+        #expect(rows.map(\.content) == ["Find it", "Keep this answer."])
+        #expect(rows.last?.id == original.id)
     }
 
     /// Rounds that bring nothing new (the same source each time) end tool
@@ -228,7 +324,7 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(service.requests[4].turns.last?.content?.contains(ChatViewModel.shortAnswerNote) == false)
     }
 
-    /// Many rounds of long results: every request fits Quick's context
+    /// Many rounds of long results: every request fits Gemma's context
     /// (32,768 tokens at about 3.5 characters a token, with room for a
     /// 4,096-token answer). Each result is sent as its head and tail, and
     /// near the context's end the older rounds are summarized; the newest
@@ -241,7 +337,7 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
             chooser: ChatBudgetTests.summarizer)
         // Each result is longer than a quarter of the prompt (about 25,000 characters).
         let (chat, _) = try ChatViewModelTests.viewModel(service, tools: GrowingToolbox(size: 28_000))
-        try #require(chat.model == .quick)
+        try #require(chat.model == .gemma4_12b)
         Self.start(chat, "Read them all")
         await chat.waitUntilIdle()
 
@@ -379,7 +475,7 @@ struct GrowingToolbox: ChatToolbox, ChatToolboxProvider {
                      ChatTurn(role: .assistant, content: String(repeating: "a", count: 8_500)),
                      ChatTurn(role: .user, content: "And today?"),
                      Self.caller("a"), Self.result("a", String(repeating: "r", count: 10_000))]
-        let budget = ToolResultBudget.characters(for: .minicpm5, listed: 0, maximumCompletionTokens: 4_096)
+        let budget = ToolResultBudget.characters(for: .minicpm5_15b, listed: 16_384, maximumCompletionTokens: 4_096)
         #expect(ToolResultBudget.fit(turns, characters: budget).last?.content == turns.last?.content)
     }
 

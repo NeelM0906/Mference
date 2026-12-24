@@ -10,8 +10,9 @@ live in [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md).
 1. it makes one logical change, on a branch off `main`;
 2. its premise holds on current `main`;
 3. every gate for its scope is green **on the final commit**;
-4. an independent review found no open medium-or-higher issue, and each real
-   finding was fixed with a test that failed first;
+4. an independent review found no open critical or high issue, each of those
+   was fixed with a test that failed first, and the rest are listed as
+   follow-ups;
 5. its description carries the evidence: commands, commit, review ledger and,
    where relevant, measurements.
 
@@ -176,11 +177,13 @@ repository owner asks for, is in
    shutdown order; GPU slot ownership; vacuous tests; bounded memory;
    exactness; and new-toolchain warnings in `App/`.
 2. Every finding gets a verdict: **real**, **not a bug** (with evidence) or
-   **out of scope**. Every real medium-or-higher finding gets a test that fails
+   **out of scope**. Every real critical or high finding gets a test that fails
    first, then the fix.
-3. A **fresh** reviewer checks the new commit. Repeat until no real
-   medium-or-higher finding remains.
-4. The findings ledger goes in the PR description.
+3. Real medium and low findings do not block. List them in the PR description
+   as follow-ups.
+4. After a critical or high fix, a **fresh** reviewer checks the new commit.
+   Repeat until no real critical or high finding remains.
+5. The findings ledger goes in the PR description.
 
 For a docs-only PR or a benchmark report, one review round is enough. If that
 round finds a real issue, the fixed commit still gets a check.

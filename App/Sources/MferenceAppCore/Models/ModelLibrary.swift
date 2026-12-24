@@ -22,10 +22,10 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
     public var state: State
     /// On disk when installed, the download's size otherwise; 0 when unknown.
     public var sizeBytes: UInt64
-    /// What an install reads from Hugging Face when that differs from
-    /// `sizeBytes` (a native install, which re-lays-out or quantizes what it
-    /// reads); nil otherwise.
+    /// Expected remaining transfer for split files, or a native install's
+    /// download size. The installed footprint stays in sizeBytes.
     public var downloadBytes: UInt64?
+    public var hasSplitTransfer = false
     /// Installed by Mference's installer (a native model) rather than
     /// downloaded as one file. A failed install resumes from what it saved.
     public var isNativeInstall = false
@@ -43,9 +43,8 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
     /// The engine's message when the last load of this installed model
     /// failed; cleared by the next successful load.
     public var loadFailure: String?
-    /// Quick's and Deep's optional image understanding (the vision
-    /// projector): nil for the other models, and while the model itself is
-    /// not offered on this Mac.
+    /// Included Gemma image support. Nil for text-only products and on Macs
+    /// where the corresponding model is unavailable due to memory.
     public var imageUnderstanding: ImageUnderstandingRow?
 
     public var id: String { model.modelID }
@@ -57,6 +56,8 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
         case .deep: "Deep · Qwen3.8 27B"
         case .bonsai27b: "Bonsai 2.5 · 27B"
         case .inkling2Mini: "Inkling 2 · Mini"
+        case .gemma4_12b: "Gemma 4 · 12B · Mference R4"
+        case .swiftQwen4: "Swift-Qwen4 · 35B-A3B"
         case .qwen4: "Qwen 4 · 35B-A3B"
         case .minicpm5: "MiniCPM5 · 2B"
         case .minicpm5_1b: "MiniCPM5 · 1B"
@@ -94,9 +95,8 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
     }
 }
 
-/// The "Image understanding" line under Quick and Deep: an optional add-on
-/// that lets the model see pictures. Until it is installed, pictures reach
-/// the model as the text read from them.
+/// The encoder lets the model see pictures. Without it, the model receives
+/// only the text recognized in each picture.
 public struct ImageUnderstandingRow: Sendable, Hashable {
     /// `.installed`, `.downloadable`, a download's progress, or `.failed`.
     public var state: ModelLibraryRow.State
@@ -104,8 +104,7 @@ public struct ImageUnderstandingRow: Sendable, Hashable {
     public var sizeBytes: UInt64
     /// The installed projector the engine paired, when installed.
     public var location: URL?
-    /// The library may delete it: it is in the Mference models folder. One
-    /// the person put elsewhere stays theirs to remove.
+    /// Only an optional download in the models folder is removable.
     public var isRemovable: Bool
 
     public init(state: ModelLibraryRow.State, sizeBytes: UInt64, location: URL? = nil, isRemovable: Bool = true) {
@@ -116,6 +115,7 @@ public struct ImageUnderstandingRow: Sendable, Hashable {
     }
 
     public static let title = "Image understanding"
+    public static let restoreInstructions = "Quit Mference and open “Install Mference” again to restore image support."
 
     public var isInstalled: Bool { state == .installed }
 }
@@ -140,6 +140,9 @@ public final class ModelLibrary {
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private var options: [ModelOption] = []
     @ObservationIgnored private var engineStatus = EngineServiceStatus.empty
+    @ObservationIgnored private var disconnectedGemma: URL?
+    @ObservationIgnored private var splitTransfers: [AppModel: Bool] = [:]
+    @ObservationIgnored private var splitBytes: [AppModel: UInt64] = [:]
     @ObservationIgnored private var downloadStates: [AppModel: DownloadState] = [:]
     @ObservationIgnored private var imageDownloadStates: [AppModel: DownloadState] = [:]
     @ObservationIgnored private var installStates: [AppModel: DownloadState] = [:]
@@ -214,6 +217,17 @@ public final class ModelLibrary {
     private func followDownloads(_ updates: AsyncStream<[AppModel: DownloadState]>?) async {
         guard let updates else { return }
         for await states in updates {
+            for (model, state) in states where downloads?.source(for: model)?.parts.isEmpty == false {
+                switch state {
+                case .downloading(let received, let total), .paused(let received, let total):
+                    splitBytes[model] = total - min(received, total)
+                case .verifying: break
+                case .installed: splitBytes[model] = nil
+                case .notStarted, .failed:
+                    splitBytes[model] = await downloads?.remainingSplitBytes(for: model)
+                    splitTransfers[model] = await downloads?.hasSplitTransfer(model)
+                }
+            }
             downloadStates = states
             // A finished download: the engine's catalog has it now.
             let newlyInstalled = states.contains { model, state in
@@ -228,6 +242,8 @@ public final class ModelLibrary {
         if let downloads {
             for model in AppModel.engineModels where downloads.source(for: model) != nil {
                 downloadStates[model] = await downloads.state(of: model)
+                splitBytes[model] = await downloads.remainingSplitBytes(for: model)
+                splitTransfers[model] = await downloads.hasSplitTransfer(model)
             }
         }
         if let imageDownloads {
@@ -266,6 +282,12 @@ public final class ModelLibrary {
                 state = .installed
             } else if let reason = memoryFit.notOfferedReason(model) {
                 state = .notOffered(reason: reason)
+            } else if source?.isIncluded == true {
+                if case .notInstalled(let reason) = option?.availability {
+                    state = .notInstalled(reason: reason)
+                } else {
+                    state = .notInstalled(reason: EngineService.notInstalledReason(model))
+                }
             } else if source != nil {
                 state = Self.state(downloadStates[model] ?? .notStarted)
             } else if install != nil, let reason = unusableReason(model, option: option),
@@ -281,13 +303,17 @@ public final class ModelLibrary {
             }
             let imageRow = imageUnderstandingRow(model, option: option)
             // The projector stays resident beside the model once it is used.
-            let fitSize = size + ((imageRow?.isInstalled ?? false) ? (imageRow?.sizeBytes ?? 0) : 0)
+            let projector = (imageRow?.isInstalled ?? false) ? (imageRow?.sizeBytes ?? 0) : 0
             var row = ModelLibraryRow(model: model, state: state, sizeBytes: size,
                                    isDefault: settings.defaultModel == model,
-                                   fit: memoryFit.verdict(for: model, sizeBytes: fitSize),
+                                   fit: memoryFit.verdict(for: model, sizeBytes: size, additionalBytes: projector),
                                    licence: source?.licence,
                                    availability: isInstalled ? option?.availability : nil,
                                    location: isInstalled ? option?.location : nil)
+            if !isInstalled, let remaining = splitBytes[model] {
+                row.downloadBytes = remaining
+                row.hasSplitTransfer = splitTransfers[model] == true
+            }
             if !isInstalled, let install {
                 row.isNativeInstall = true
                 // Only Retry on a failed row reads it.
@@ -296,6 +322,11 @@ public final class ModelLibrary {
             }
             if isInstalled, engineStatus.lastLoadFailureModel == model, option?.availability == .ready {
                 row.loadFailure = engineStatus.lastLoadFailure
+                if model == .gemma4_12b, let disconnectedGemma, option?.location == disconnectedGemma {
+                    row.loadFailure = "Gemma’s files are unavailable. Reconnect the drive or restore Gemma, then retry."
+                }
+            } else if model == .gemma4_12b {
+                disconnectedGemma = nil
             }
             row.imageUnderstanding = imageRow
             return row
@@ -309,10 +340,23 @@ public final class ModelLibrary {
               let source = imageDownloads?.source(for: model) else { return nil }
         if option?.seesImages == true {
             let location = option?.imageUnderstandingLocation
+            let inDestination = location.map { imageDownloads?.isInDestination($0) ?? false } ?? false
             return ImageUnderstandingRow(state: .installed,
                                          sizeBytes: option?.imageUnderstandingBytes ?? source.sizeBytes,
                                          location: location,
-                                         isRemovable: location.map { imageDownloads?.isInDestination($0) ?? false } ?? true)
+                                         isRemovable: !source.isIncluded && inDestination)
+        }
+        if source.isIncluded {
+            // If the main file is absent, the installer can still reuse a
+            // verified projector. Once Gemma is present, a receipt alone
+            // cannot say that the engine paired the two files.
+            if case .notInstalled? = option?.availability,
+               case .installed(let url)? = imageDownloadStates[model] {
+                return ImageUnderstandingRow(state: .installed, sizeBytes: source.sizeBytes,
+                                             location: url, isRemovable: false)
+            }
+            return ImageUnderstandingRow(state: .notInstalled(reason: ImageUnderstandingRow.restoreInstructions),
+                                         sizeBytes: source.sizeBytes, isRemovable: false)
         }
         let download = imageDownloadStates[model] ?? .notStarted
         if case .installed = download {
@@ -338,13 +382,17 @@ public final class ModelLibrary {
     /// The approval dialog's facts for `model`: nil when it cannot download.
     public func downloadSource(for model: AppModel) -> DownloadSource? {
         guard memoryFit.isOffered(model) else { return nil }
-        return downloads?.source(for: model)
+        guard let source = downloads?.source(for: model), !source.isIncluded else { return nil }
+        return source
     }
 
     /// Starts or continues an approved download; errors land in the row.
     public func startDownload(_ approval: DownloadApproval) {
         guard let downloads else { return }
-        Task { try? await downloads.download(approval) }
+        let quote = splitBytes[approval.source.model]
+        let resuming: Bool
+        if case .paused? = downloadStates[approval.source.model] { resuming = true } else { resuming = false }
+        Task { try? await downloads.download(approval, quotedBytes: quote, resuming: resuming) }
     }
 
     /// The approval dialog's facts for a native `model`: nil when the app
@@ -403,12 +451,19 @@ public final class ModelLibrary {
         guard let downloads else { throw ModelImportError.file("model files cannot be added here") }
         let destination = downloads.destination
         let sources = AppModel.engineModels.compactMap { downloads.source(for: $0) }
+            + AppModel.engineModels.compactMap { imageDownloads?.source(for: $0) }
         // A model Settings > Models does not offer here is refused before
         // anything is copied: no row would show the file, or remove it.
         let fit = memoryFit
         let model = try await ModelFileImporter(destination: destination, sources: sources,
                                                 notOffered: { fit.missingModelReason($0) }).importFile(at: url)
+        await downloads.refreshAfterSplitImport(model)
         await engine.refreshCatalog()
+        if downloads.source(for: model)?.parts.isEmpty == false {
+            splitTransfers[model] = await downloads.hasSplitTransfer(model)
+            downloadStates[model] = await downloads.state(of: model)
+            splitBytes[model] = await downloads.remainingSplitBytes(for: model)
+        }
         await refreshOptions()
         return model
     }
@@ -420,8 +475,28 @@ public final class ModelLibrary {
     /// second way to fetch Deep (L4). For anything not installed it does
     /// nothing.
     public func retryLoad(_ model: AppModel) {
-        guard memoryFit.isOffered(model), row(for: model)?.state == .installed else { return }
+        guard memoryFit.isOffered(model), let target = row(for: model), target.state == .installed else { return }
         let engine = self.engine
+        if model == .gemma4_12b, target.loadFailure != nil, let file = target.location,
+           let service = engine as? EngineService {
+            let retry = Task {
+                switch await service.retryGemma(at: file) {
+                case .ready:
+                    disconnectedGemma = nil
+                case .missing:
+                    disconnectedGemma = file
+                    rebuild()
+                    return
+                case .superseded:
+                    break
+                }
+                await refreshOptions()
+            }
+            // Watch only a later model choice. The requested load may legitimately
+            // differ from the preference or the model that is already resident.
+            withObservationTracking { _ = settings.lastChatModel } onChange: { retry.cancel() }
+            return
+        }
         Task {
             try? await engine.load(model)
             await refreshOptions()
@@ -434,7 +509,8 @@ public final class ModelLibrary {
     /// when it has none on this Mac.
     public func imageUnderstandingSource(for model: AppModel) -> DownloadSource? {
         guard model.supportsImageUnderstanding, memoryFit.isOffered(model) else { return nil }
-        return imageDownloads?.source(for: model)
+        guard let source = imageDownloads?.source(for: model), !source.isIncluded else { return nil }
+        return source
     }
 
     /// Starts or continues an approved image-understanding download.
@@ -453,10 +529,9 @@ public final class ModelLibrary {
     /// keeps seeing until it is unloaded. A projector outside the Mference
     /// models folder is never deleted (`isRemovable` is false).
     public func removeImageUnderstanding(_ model: AppModel) {
-        guard let imageDownloads else { return }
-        let addOn = row(for: model)?.imageUnderstanding
-        guard addOn?.isRemovable ?? true else { return }
-        let paired = addOn?.location
+        guard let imageDownloads, imageDownloads.source(for: model)?.isIncluded == false,
+              let addOn = row(for: model)?.imageUnderstanding, addOn.isRemovable else { return }
+        let paired = addOn.location
         Task { try? await imageDownloads.remove(model, file: paired) }
     }
 

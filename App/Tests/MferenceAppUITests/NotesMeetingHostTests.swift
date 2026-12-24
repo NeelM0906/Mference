@@ -215,7 +215,7 @@ import Testing
         #expect(model.finishedRecording(for: note)?.audio?.tracks.count == 2, "audio kept: the player shows")
         // One "Summary" label only: the note's own heading; the line above it says who wrote it.
         #expect(NoteRecordingHeader.summaryState(.written) == .written(MeetingSummaries.writtenLabel))
-        #expect(NoteRecordingHeader.writtenLine(MeetingSummaries.writtenLabel) == "Summary written by Quick on this Mac")
+        #expect(NoteRecordingHeader.writtenLine(MeetingSummaries.writtenLabel) == "Summary written by Mference on this Mac")
         #expect(NoteRecordingHeader.summaryState(.none) == nil)
         for scheme in [ColorScheme.light, .dark] {
             let root = RootView(model: ShellModel(selection: .notes, defaults: nil), chrome: .inline)

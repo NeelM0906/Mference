@@ -18,12 +18,7 @@ extension NativeInstallSource {
     ]
 
     /// The native models Settings > Models installs.
-    public static let product: [AppModel: NativeInstallSource] = Dictionary(
-        uniqueKeysWithValues: installerSources.map { model, supported in
-            (model, NativeInstallSource(model: model, installerName: supported.name,
-                                        downloadBytes: supported.approximateDownloadBytes,
-                                        installedBytes: supported.installedBytes))
-        })
+    public static let product: [AppModel: NativeInstallSource] = [:]
 }
 
 /// `NativeInstalling` over `RemoteStreamingRepacker`, the installer

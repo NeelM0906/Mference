@@ -23,37 +23,42 @@ extension DownloadManager {
             self.sha256 = sha256.lowercased()
         }
 
-        public var partURL: URL { destination.appendingPathExtension("part") }
+        // Split GGUF transfers can reserve a separate name when a foreign
+        // file occupies the default partial. Other pinned packages use the default.
+        var splitStage: SplitStage?
+        public var partURL: URL { splitStage?.body ?? destination.appendingPathExtension("part") }
 
         /// Bind a successful hash to the actual file and pin. A replacement,
         /// truncation or in-place write invalidates the status cache.
         func stamp() throws -> FileStamp {
-            var info = stat()
-            guard lstat(destination.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-                  info.st_size == size else {
+            guard let info = LocalModelFile(destination), info.size == size else {
                 throw DownloadError.existingFile(destination.lastPathComponent)
             }
-            return FileStamp(pin: sha256, device: info.st_dev, inode: info.st_ino,
-                             seconds: info.st_ctimespec.tv_sec, nanos: info.st_ctimespec.tv_nsec)
+            return FileStamp(pin: sha256, device: info.device, inode: info.inode,
+                             seconds: info.seconds, nanos: info.nanos)
         }
 
-        func verifyExisting() async throws -> FileStamp {
+        /// Called from catalog discovery's blocking worker, or the detached
+        /// task below. Validate the same file before and after the read.
+        func verifyBytes() throws -> FileStamp {
             let before = try stamp()
-            let hashing = Task.detached {
-                var hasher = SHA256()
-                try DownloadManager.hash(file: destination, length: size, into: &hasher)
-                return hasher.finalize().map { String(format: "%02x", $0) }.joined()
-            }
-            let digest = try await withTaskCancellationHandler {
-                try await hashing.value
-            } onCancel: {
-                hashing.cancel()
-            }
+            var hasher = SHA256()
+            try DownloadManager.hash(file: destination, length: size, into: &hasher)
             try Task.checkCancellation()
+            let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
             guard digest == sha256, try stamp() == before else {
                 throw DownloadError.existingFile(destination.lastPathComponent)
             }
             return before
+        }
+
+        func verifyExisting() async throws -> FileStamp {
+            let hashing = Task.detached { try verifyBytes() }
+            return try await withTaskCancellationHandler {
+                try await hashing.value
+            } onCancel: {
+                hashing.cancel()
+            }
         }
     }
 
@@ -91,6 +96,10 @@ extension DownloadManager {
             }
         }
         let part = file.partURL
+        let staged = file.splitStage?.owned
+        if file.splitStage != nil {
+            guard let staged, staged.size <= file.size else { throw DownloadError.existingFile(part.lastPathComponent) }
+        }
         do {
             try manager.createDirectory(at: part.deletingLastPathComponent(), withIntermediateDirectories: true)
             if !manager.fileExists(atPath: part.path) {
@@ -104,6 +113,7 @@ extension DownloadManager {
             throw DownloadError.file(error.localizedDescription)
         }
         var existing = fileSize(part)
+        if let staged, existing != staged.size { throw DownloadError.existingFile(part.lastPathComponent) }
         if existing > file.size {
             try? manager.removeItem(at: part)
             _ = manager.createFile(atPath: part.path, contents: nil)
@@ -123,6 +133,7 @@ extension DownloadManager {
             hashing.cancel()
         }
         try Task.checkCancellation()
+        if let staged, file.splitStage?.owned != staged { throw DownloadError.existingFile(part.lastPathComponent) }
         let outcome: RangeDownload.Outcome
         if existing == file.size {
             outcome = RangeDownload.Outcome(length: existing,
@@ -131,6 +142,12 @@ extension DownloadManager {
             outcome = try await RangeDownload.run(url: file.url, file: part, offset: existing, hasher: hasher,
                                                   allowedHosts: allowedHosts, configuration: configuration,
                                                   progress: progress)
+        }
+        if let staged {
+            guard let current = file.splitStage?.owned, current.device == staged.device,
+                  current.inode == staged.inode, current.size == outcome.length else {
+                throw DownloadError.existingFile(part.lastPathComponent)
+            }
         }
         guard outcome.length == file.size else {
             try? manager.removeItem(at: part)

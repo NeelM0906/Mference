@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Mference
 import MferenceEngine
@@ -34,6 +35,11 @@ public actor EngineService: EngineServicing {
     /// Deep is offered, and may be loaded, only on Macs with more than 16 GB
     /// (L4, spec 4.3).
     private let physicalMemory: UInt64
+    typealias PressureWatch = @Sendable (@escaping @Sendable (MemoryPressureLevel) -> Void) -> @Sendable () -> Void
+    private let watchPressure: PressureWatch?
+    private let swiftPressureSample: (@Sendable () -> Int32?)?
+    // The host serializes prepare and unload, including swaps and idle release.
+    private nonisolated let swiftPrepared = Mutex(false)
 
     /// The newest discovery result; picker rows come from it.
     private var catalog: EngineCatalog?
@@ -41,6 +47,8 @@ public actor EngineService: EngineServicing {
     /// Each refresh takes the next number; only the newest one stores its
     /// catalog, so overlapping refreshes never install an older result.
     private var refreshGeneration: UInt64 = 0
+    // An explicit load, unload or answer can overtake a suspended library retry.
+    private var modelRequest: UInt64 = 0
     private var host: EngineHost?
     /// Requests and loads handed a host and not yet finished, per host.
     private var inFlight: [ObjectIdentifier: Int] = [:]
@@ -52,29 +60,33 @@ public actor EngineService: EngineServicing {
     /// The production service: default discovery roots, native and llama.cpp
     /// backends, idle unload driven by `idleUnload`.
     public static func live(idleUnload: IdleUnloadControl = IdleUnloadControl()) -> EngineService {
-        EngineService(
-            discover: {
-                let found = EngineCatalogDiscovery.discoverDefault(scope: .product)
-                var skipped = found.skipped
-                let models = found.models.filter { descriptor in
-                    guard let model = AppModel(modelID: descriptor.id),
-                          let source = DownloadSource.product[model],
-                          let reason = DownloadManager.discoveryProblem(source, at: descriptor.location)
-                    else { return true }
-                    skipped.append(EngineCatalogSkip(location: descriptor.location, reason: reason,
-                                                     modelID: descriptor.id))
-                    return false
-                }
-                return EngineCatalog(models: models, skipped: skipped)
-            },
+        let catalog = AppCatalog()
+        return EngineService(
+            discover: { catalog.discover() },
             makeHost: { catalog, observer in
                 EngineHost(catalog: catalog,
-                           backends: [NativeBackend(), LlamaBackend()],
+                           backends: [LlamaBackend()],
                            loadOptions: .standardApp,
                            idleUnloadAfter: defaultIdleUnload,
                            maxQueuedRequests: 8,
                            sleep: idleUnload.sleeper,
                            observer: observer)
+            },
+            physicalMemory: ProcessInfo.processInfo.physicalMemory,
+            swiftPressureSample: {
+                // Distinguish an unavailable sample from confirmed pressure.
+                // Allocation checks in the engine still require a normal read.
+                var level: Int32 = 0
+                var size = MemoryLayout<Int32>.size
+                guard sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0,
+                      size == MemoryLayout<Int32>.size else { return nil }
+                return level
+            },
+            watchPressure: { notify in
+                let budget = LiveMemoryBudget.shared
+                let token = budget.onPressure(.prefixCache, notify)
+                notify(budget.pressure)
+                return { token.cancel() }
             })
     }
 
@@ -82,6 +94,14 @@ public actor EngineService: EngineServicing {
     /// `FakeEngineBackend`). Neither is called until the service needs them.
     public init(discover: @escaping @Sendable () -> EngineCatalog, makeHost: @escaping HostFactory,
                 physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) {
+        self.init(discover: discover, makeHost: makeHost, physicalMemory: physicalMemory, watchPressure: nil)
+    }
+
+    init(discover: @escaping @Sendable () -> EngineCatalog, makeHost: @escaping HostFactory,
+         physicalMemory: UInt64, swiftPressureSample: (@Sendable () -> Int32?)? = nil,
+         watchPressure: PressureWatch?) {
+        self.swiftPressureSample = swiftPressureSample
+        self.watchPressure = watchPressure
         self.broadcaster = StatusBroadcaster()
         self.discover = discover
         self.makeHost = makeHost
@@ -111,6 +131,9 @@ public actor EngineService: EngineServicing {
     /// Settings > Models (`DownloadManager`, `NativeInstallManager`), so the
     /// row says where.
     static func notInstalledReason(_ model: AppModel) -> String {
+        if DownloadSource.product[model]?.isIncluded == true {
+            return "Import the R4 file in Settings › Models, or quit Mference and open “Install Mference” from the disk image."
+        }
         if DownloadSource.product[model] != nil { return "Not installed. Download it in Settings > Models." }
         if NativeInstallSource.product[model] != nil { return "Not installed. Install it in Settings > Models." }
         return "Not installed on this Mac."
@@ -121,6 +144,12 @@ public actor EngineService: EngineServicing {
     /// downloads from Settings > Models, which fetches only the parts not
     /// already in place. Any other reason passes through unchanged.
     static func unavailableReason(_ engineReason: String, for model: AppModel) -> String {
+        if model == .gemma4_12b {
+            return UnusableInstall.prefix + "Gemma’s files are unavailable or failed verification. Keep the files on this Mac or open “Install Mference” again."
+        }
+        if model.isCurrent, engineReason.hasPrefix("unreadable GGUF") {
+            return UnusableInstall.prefix + "Keep the model files on this Mac and check them in Settings > Models."
+        }
         guard engineReason.hasPrefix("incomplete split GGUF") else { return engineReason }
         let files = (DownloadSource.product[model]?.parts.count ?? 0) + 1
         return "One of its \(files == 2 ? "two " : "")files is missing. Download it in Settings > Models."
@@ -132,6 +161,49 @@ public actor EngineService: EngineServicing {
         let catalog = await currentCatalog()
         return Self.options(catalog: catalog, status: host?.status ?? EngineHostStatus(),
                             physicalMemory: physicalMemory)
+    }
+
+    enum GemmaRetry: Sendable { case ready, missing, superseded }
+
+    func retryGemma(at original: URL) async -> GemmaRetry {
+        guard !Task.isCancelled, !isShutDown else { return .superseded }
+        modelRequest &+= 1
+        let request = modelRequest
+        let version = refreshGeneration
+        let result = await prepareGemmaRetry(at: original)
+        guard !Task.isCancelled, !isShutDown, modelRequest == request,
+              refreshGeneration == version else { return .superseded }
+        if case .ready = result { try? await load(.gemma4_12b) }
+        return result
+    }
+
+    /// Only a user retry after a failed load may look for another copy. A permission
+    /// or I/O error leaves the current choice in place.
+    func prepareGemmaRetry(at original: URL) async -> GemmaRetry {
+        let id = AppModel.gemma4_12b.modelID
+        guard !isShutDown, !Task.isCancelled, let catalog, original.isFileURL,
+              catalog.descriptor(for: id)?.location == original else { return .superseded }
+        let version = refreshGeneration
+        let request = modelRequest
+        let discover = self.discover
+        let fresh = await BlockingWork.run { () -> EngineCatalog? in
+            var info = stat()
+            guard lstat(original.path, &info) != 0, errno == ENOENT else { return nil }
+            let scanned = discover()
+            // A drive can reappear during verification of another copy.
+            guard lstat(original.path, &info) != 0, errno == ENOENT else { return nil }
+            return scanned
+        }
+        guard !isShutDown, !Task.isCancelled, request == modelRequest,
+              refreshGeneration == version, self.catalog == catalog else { return .superseded }
+        guard let fresh else { return .ready }
+        guard let copy = fresh.descriptor(for: id), copy.product == .gemma4_12b,
+              copy.location != original else { return .missing }
+        // Publishing a missing Gemma would move an unsent chat to another model.
+        // Adopt only the verified replacement, keeping other picker entries intact.
+        setCatalog(EngineCatalog(models: catalog.models.map { $0.id == id ? copy : $0 },
+                                 skipped: catalog.skipped.filter { $0.location != copy.location }))
+        return .ready
     }
 
     public func refreshCatalog() async {
@@ -156,35 +228,23 @@ public actor EngineService: EngineServicing {
         broadcaster.publish()
     }
 
-    /// The folders discovery reads native installs from (an unusable
-    /// install's reason says "move it back" only into one of them).
-    static let scannedRoots = EngineCatalogDiscovery.defaultRoots()
-
     static func options(catalog: EngineCatalog, status: EngineHostStatus,
-                        physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory,
-                        scannedRoots: [URL] = EngineService.scannedRoots) -> [ModelOption] {
+                        physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> [ModelOption] {
         AppModel.engineModels.map { model in
             guard let descriptor = catalog.descriptor(for: model.modelID) else {
                 // Where Settings > Models does not offer it (below its floor,
                 // or too large for this Mac), the memory reason comes first,
                 // not a pointer to a row that is not there.
-                if let reason = MemoryFit(physicalMemory: physicalMemory).missingModelReason(model)
-                    ?? catalog.unavailableReason(for: model.modelID).map({ unavailableReason($0, for: model) }) {
-                    return ModelOption(model: model, availability: .notInstalled(reason: reason))
+                if let reason = MemoryFit(physicalMemory: physicalMemory).missingModelReason(model) {
+                    return ModelOption(model: model, availability: .notInstalled(reason: reason), isMemoryLimited: true)
                 }
-                // A folder of this model the engine skipped without naming
-                // it (a moved install): its reason, and where it is.
-                for skip in catalog.skipped where skip.modelID == nil {
-                    if let reason = UnusableInstall.reason(for: model, location: skip.location, engineReason: skip.reason,
-                                                           scannedRoots: scannedRoots) {
-                        return ModelOption(model: model, availability: .notInstalled(reason: reason),
-                                           location: skip.location.standardizedFileURL)
-                    }
+                if let reason = catalog.unavailableReason(for: model.modelID) {
+                    return ModelOption(model: model, availability: .notInstalled(reason: unavailableReason(reason, for: model)))
                 }
                 return ModelOption(model: model, availability: .notInstalled(reason: notInstalledReason(model)))
             }
             if let reason = memoryGateReason(model, physicalMemory: physicalMemory) {
-                return ModelOption(model: model, availability: .notInstalled(reason: reason),
+                return ModelOption(model: model, availability: .notInstalled(reason: reason), isMemoryLimited: true,
                                    sizeBytes: descriptor.sizeBytes, location: descriptor.location)
             }
             let availability: ModelAvailability
@@ -231,6 +291,7 @@ public actor EngineService: EngineServicing {
     /// Stores `fresh` and tells subscribers when it differs.
     private func setCatalog(_ fresh: EngineCatalog) {
         let changed = catalog != fresh
+        if changed { host?.validatePendingLoads(against: fresh) }
         catalog = fresh
         if changed { broadcaster.bumpCatalogRevision() }
     }
@@ -243,13 +304,20 @@ public actor EngineService: EngineServicing {
     private func reserveHost(for model: AppModel) async throws -> EngineHost {
         while true {
             if isShutDown { throw EngineServiceError.shuttingDown }
+            try Task.checkCancellation()
             if let replacement {
                 await replacement.value
                 continue
             }
             let catalog = await currentCatalog()
             if isShutDown { throw EngineServiceError.shuttingDown }
+            try Task.checkCancellation()
             if replacement != nil { continue }
+            // A refresh can remove a previously offered model. Reject it
+            // against the current catalog before displacing the resident.
+            let target: EngineModelDescriptor
+            do { target = try catalog.resolve(model.modelID) }
+            catch { throw Self.map(error, stage: .load) }
             guard let host else {
                 let fresh = makeHost(catalog, observer)
                 host = fresh
@@ -258,10 +326,10 @@ public actor EngineService: EngineServicing {
             }
             if host.catalog == catalog { return reserve(host) }
             // The old host still serves this model exactly as discovered now.
-            if host.catalog.descriptor(for: model.modelID) == catalog.descriptor(for: model.modelID) {
+            if host.catalog.descriptor(for: model.modelID) == target {
                 return reserve(host)
             }
-            await replaceHost(with: catalog)
+            await replaceHost(with: catalog, target: target)
         }
     }
 
@@ -291,18 +359,28 @@ public actor EngineService: EngineServicing {
     /// Waits until every request and load already handed the old host has
     /// finished, shuts it down (releasing its model), then installs a host
     /// over `catalog`. Concurrent callers wait; no request is cancelled.
-    private func replaceHost(with catalog: EngineCatalog) async {
+    private func replaceHost(with catalog: EngineCatalog, target: EngineModelDescriptor? = nil) async {
         if let replacement { return await replacement.value }
         let old = host
         let task = Task {
             if let old {
                 await self.drain(old)
+                // Until shutdown starts, the old host can still serve work.
+                // Wake all waiters to reconsider a cancelled or stale switch.
+                if let target, Task.isCancelled || self.catalog?.descriptor(for: target.id) != target {
+                    self.replacement = nil
+                    return
+                }
                 await old.shutdown()
             }
             self.installHost(catalog)
         }
         replacement = task
-        await task.value
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            if target != nil { task.cancel() }
+        }
     }
 
     private func installHost(_ catalog: EngineCatalog) {
@@ -315,7 +393,10 @@ public actor EngineService: EngineServicing {
     }
 
     private nonisolated var observer: @Sendable (EngineHostEvent) -> Void {
-        { [broadcaster] event in broadcaster.publish(after: event) }
+        { [weak self, broadcaster] event in
+            if case .unloadStarted = event { self?.swiftPrepared.withLock { $0 = false } }
+            broadcaster.publish(after: event)
+        }
     }
 
     // MARK: Status
@@ -337,6 +418,7 @@ public actor EngineService: EngineServicing {
 
     public func unload() async throws {
         if isShutDown { throw EngineServiceError.shuttingDown }
+        modelRequest &+= 1
         await replacement?.value
         // Nothing can be resident without a host.
         guard let host else { return }
@@ -365,9 +447,11 @@ public actor EngineService: EngineServicing {
     /// Runs `body` on the host for `model`, reserved for the duration.
     private func withReservedHost<T: Sendable>(_ model: AppModel,
                                                _ body: (EngineHost) async throws -> T) async throws -> T {
+        guard model.isCurrent else { throw EngineServiceError.unknownModel(model.modelID) }
         if let reason = Self.memoryGateReason(model, physicalMemory: physicalMemory) {
             throw EngineServiceError.notInstalled(model: model.name, reason: reason)
         }
+        if !Task.isCancelled { modelRequest &+= 1 }
         let host = try await reserveHost(for: model)
         defer { release(host) }
         return try await body(host)
@@ -377,10 +461,16 @@ public actor EngineService: EngineServicing {
 
     public nonisolated func generate(model: AppModel, turns: [ChatTurn],
                                      options: GenerationOptions) -> GenerationStream {
+        generate(model: model, turns: turns, options: options, selection: nil)
+    }
+
+    nonisolated func generate(model: AppModel, turns: [ChatTurn], options: GenerationOptions,
+                              selection: SelectedSourceAccess?) -> GenerationStream {
         GenerationStream { continuation in
             Task {
                 do {
-                    let summary = try await self.run(model: model, turns: turns, options: options) { update in
+                    let summary = try await self.run(model: model, turns: turns, options: options,
+                                                     selection: selection) { update in
                         continuation.yield(update)
                     }
                     continuation.yield(.completed(summary))
@@ -392,9 +482,34 @@ public actor EngineService: EngineServicing {
         }
     }
 
+    /// Opening the single restartable slot can evict another chat. Do that
+    /// only after admission and only when a full prefix plus logits fits.
+    static func admit(_ prepared: EnginePreparedPrompt, window: Int, reserve: Int,
+                      checkpoint: () -> EnginePrefixFile?) throws -> EnginePreparedPrompt {
+        let count = prepared.promptTokens.count
+        if window - count < reserve {
+            throw EngineServiceError.requestTooLarge(
+                "The prompt uses \(count) tokens and the answer needs \(reserve) more.")
+        }
+        try Task.checkCancellation()
+        guard count > LlamaBackend.logicalBatch else { return prepared }
+        let file = checkpoint()
+        try Task.checkCancellation()
+        guard let file else { return prepared }
+        var request = prepared.request
+        request.prefixFile = file
+        var admitted = EnginePreparedPrompt(request: request, promptTokens: prepared.promptTokens,
+                                            needsToolTemplate: prepared.needsToolTemplate)
+        admitted.contextLimit = prepared.contextLimit
+        return admitted
+    }
+
     private func run(model: AppModel, turns: [ChatTurn], options: GenerationOptions,
+                     selection: SelectedSourceAccess? = nil,
                      emit: @escaping @Sendable (GenerationUpdate) -> Void) async throws -> GenerationSummary {
         let broadcaster = self.broadcaster
+        let watch = watchPressure
+        let sample = model == .swiftQwen4 && physicalMemory == 32 << 30 ? swiftPressureSample : nil
         let messages = turns.map(Self.message)
         let tools = options.tools.map {
             MFTokenizer.FunctionDefinition(name: $0.name, description: $0.description,
@@ -405,14 +520,17 @@ public actor EngineService: EngineServicing {
         return try await withReservedHost(model) { host in
             let started = StartFlag()
             do {
-                return try await host.withModel(model.modelID,
-                                                onQueued: { broadcaster.publishQueued() }) { engineModel in
-                    started.set()
-                    broadcaster.publish()
+                let answer: @Sendable (any EngineModel) async throws -> GenerationSummary = { engineModel in
+                    // Sample inside the FIFO and after subscribing. A repeat
+                    // inside the live window may need no allocation at all.
+                    if let sample, self.swiftPrepared.withLock({ $0 }),
+                       let level = sample(), level == 2 || level == 4 {
+                        throw EngineServiceError.pressureInterruption
+                    }
                     var config = engineModel.traits.generationDefaults
                     if let temperature = options.temperature { config.temperature = temperature }
                     if let seed = options.seed { config.seed = seed }
-                    let effort: QwenReasoningEffort? = switch options.thinking {
+                    let effort: QwenReasoningEffort? = switch options.thinking ?? model.defaultThinking {
                     case .some(true) where engineModel.traits.acceptsReasoningEffort: .xhigh
                     case .some(false) where engineModel.traits.acceptsReasoningEffort: .off
                     default: nil
@@ -425,27 +543,41 @@ public actor EngineService: EngineServicing {
                                                 preserveThinking: engineModel.traits.acceptsReasoningEffort,
                                                 media: engineModel.traits.supportsVision
                                                     ? Self.media(turns) : [:])
-                    if request.media.isEmpty, model == .qwen4 {
+                    request.privatePrefixScope = options.privatePrefixScope
+                    if request.media.isEmpty, model == .swiftQwen4 || model == .qwen4 {
                         request.qwenPagingScope = options.qwenPagingScope
                     }
-                    if request.media.isEmpty, engineModel.traits.reusesPromptPrefixes,
-                       engineModel.traits.maxContext <= 524_288 {
-                        request.prefixFile = DocumentCache.checkpoint(
-                            ticket: options.documentTicket, model: model,
-                            inputCharacters: turns.reduce(0) { $0 + ($1.content?.utf8.count ?? 0) })
+                    // A warning may have arrived during the sample or request setup.
+                    try Task.checkCancellation()
+                    if let selection {
+                        guard options.documentTicket == nil, request.privatePrefixScope == nil,
+                              !request.needsToolTemplate, request.media.isEmpty,
+                              request.qwenPagingScope == nil else { throw CancellationError() }
+                        try await selection.check()
                     }
                     let prepared = try await engineModel.prepare(request)
+                    try Task.checkCancellation()
+                    if sample != nil { self.swiftPrepared.withLock { $0 = true } }
                     let count = prepared.promptTokens.count
                     // A loaded context can be smaller than its catalog listing.
                     // Apply the same quarter-window ceiling as ContextBudget.
                     let window = prepared.contextLimit ?? engineModel.traits.maxContext
                     emit(.prepared(promptTokens: count, window: window))
-                    let reserve = min(options.reservedAnswerTokens, window / 4)
-                    if window - count < reserve {
-                        throw EngineServiceError.requestTooLarge(
-                            "The prompt uses \(count) tokens and the answer needs \(reserve) more.")
+                    // A selection has no compaction or continuation path. A partial reply
+                    // cannot be approved as the complete answer to the selected question.
+                    let reserve = selection != nil ? options.maximumCompletionTokens
+                        : min(options.reservedAnswerTokens, window / 4)
+                    let admitted = try Self.admit(prepared, window: window, reserve: reserve) {
+                        guard let ticket = options.documentTicket, request.media.isEmpty,
+                              engineModel.traits.reusesPromptPrefixes,
+                              engineModel.traits.maxContext <= 524_288 else { return nil }
+                        return DocumentCache.checkpoint(
+                            ticket: ticket, model: model,
+                            inputCharacters: turns.reduce(0) { $0 + ($1.content?.utf8.count ?? 0) })
                     }
-                    let completion = try await engineModel.generate(prepared) { event in
+                    // Source access can change during either a FIFO wait or preparation.
+                    try await selection?.check()
+                    let completion = try await engineModel.generate(admitted) { event in
                         switch event {
                         case .content(let text): emit(.content(text))
                         case .reasoning(let text): emit(.reasoning(text))
@@ -457,8 +589,18 @@ public actor EngineService: EngineServicing {
                         && !engineModel.traits.reusesPromptPrefixes
                     return summary
                 }
+                return try await host.withModel(model.modelID,
+                                                onQueued: { broadcaster.publishQueued() }) { engineModel in
+                    started.set()
+                    broadcaster.publish()
+                    return try await AnswerPressure<GenerationSummary>().run(watch) { try await answer(engineModel) }
+                }
             } catch {
-                throw Self.map(error, stage: started.isSet ? .generation : .load)
+                let failure = Self.map(error, stage: started.isSet ? .generation : .load)
+                if selection != nil, let typed = failure as? EngineServiceError, case .requestTooLarge = typed {
+                    throw Self.selectionTooLarge
+                }
+                throw failure
             }
         }
     }
@@ -485,6 +627,9 @@ public actor EngineService: EngineServicing {
             draftTokensProposed: completion.timings.draftTokensProposed,
             draftTokensAccepted: completion.timings.draftTokensAccepted)
     }
+
+    private static let selectionTooLarge = EngineServiceError.requestTooLarge(
+        "Choose fewer or smaller sources, or shorten your question to leave room for the answer.")
 
     // MARK: Mapping
 
@@ -548,12 +693,31 @@ public actor EngineService: EngineServicing {
     /// request on it.
     enum Stage { case load, generation }
 
+    /// The host stores the backend description after erasing the error type.
+    /// Use the same display text there and for the thrown load failure.
+    private static func fileFailureMessage(_ message: String) -> String {
+        let fallback: String
+        if message.hasPrefix(LlamaBackendError.modelLoadFailed("").description) {
+            fallback = "the model file"
+        } else if message.hasPrefix(LlamaBackendError.projectorFailed("could not load ").description),
+                  message.contains("/") {
+            fallback = "the vision projector file"
+        } else {
+            return message
+        }
+        // Only the product catalog can supply a displayable file name.
+        let sources = Array(DownloadSource.product.values) + Array(DownloadSource.imageUnderstanding.values)
+        let names = sources.flatMap { [$0.localFileName] + $0.parts.map(\.localFileName) }
+        let file = names.first { message.hasSuffix("/" + $0) } ?? fallback
+        return "Couldn’t open \(file). Check that the file is available on this Mac."
+    }
+
     /// Maps every error to an `EngineServiceError`, except cancellation,
     /// which stays `CancellationError` so callers can tell a stop apart.
     static func map(_ error: any Error, stage: Stage = .generation) -> any Error {
         if error is CancellationError || error is EngineServiceError { return error }
         guard let engineError = error as? EngineError else {
-            let message = String(describing: error)
+            let message = fileFailureMessage(String(describing: error))
             return switch stage {
             case .load: EngineServiceError.loadFailed(message)
             case .generation: EngineServiceError.generationFailed(message)
@@ -587,9 +751,66 @@ public actor EngineService: EngineServicing {
             targetModel: status.targetModelID.flatMap(AppModel.init(modelID:)),
             isGenerating: status.activeRequests > 0,
             queuedRequests: status.queuedRequests,
-            lastLoadFailure: status.lastLoadFailure?.message,
+            lastLoadFailure: status.lastLoadFailure.map { fileFailureMessage($0.message) },
             lastLoadFailureModel: status.lastLoadFailure.flatMap { AppModel(modelID: $0.modelID) })
     }
+}
+
+/// Bound to one host body. A late dispatch callback can only reach this
+/// body's worker, never a successor that has since acquired the FIFO gate.
+private final class AnswerPressure<Output: Sendable>: Sendable {
+    private struct State {
+        var interrupted = false
+        var worker: Task<Output, Error>?
+    }
+    private let state = Mutex(State())
+
+    private func interrupt() {
+        let worker = state.withLock { state in
+            state.interrupted = true
+            return state.worker
+        }
+        // Cancellation handlers can run synchronously. Hold no lock here.
+        worker?.cancel()
+    }
+
+    func run(_ watch: EngineService.PressureWatch?,
+             body: @escaping @Sendable () async throws -> Output) async throws -> Output {
+        guard let watch else { return try await body() }
+        try Task.checkCancellation()
+        let unregister = watch { [self] level in
+            if level != .normal { interrupt() }
+        }
+        defer { unregister() }
+        try Task.checkCancellation()
+        let worker = try state.withLock { state -> Task<Output, Error> in
+            guard !state.interrupted else { throw EngineServiceError.pressureInterruption }
+            let task = Task {
+                try Task.checkCancellation()
+                return try await body()
+            }
+            state.worker = task
+            return task
+        }
+        // Always wait for cancellation cleanup under the host reservation.
+        let result = await withTaskCancellationHandler {
+            await worker.result
+        } onCancel: {
+            worker.cancel()
+        }
+        let interrupted = state.withLock { state in
+            state.worker = nil
+            return state.interrupted
+        }
+        try Task.checkCancellation()
+        if interrupted { throw EngineServiceError.pressureInterruption }
+        return try result.get()
+    }
+}
+
+extension EngineServiceError {
+    static let pressureInterruption = Self.generationFailed(
+        "Memory is low on this Mac. Wait for memory to become available, then try again.")
 }
 
 /// Set once the request body runs, so an error before it counts as a load

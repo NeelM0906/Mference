@@ -1,0 +1,19 @@
+{
+  "about": "Reads the PTO paragraph and cites it.",
+  "fails": [],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "search_files",
+          "arguments": {
+            "query": "PTO days per year paid time off"
+          }
+        }
+      ]
+    },
+    {
+      "text": "20 days. The employee handbook says so in its section on paid time off, which gives 20 days per year for years 3-5 [1]."
+    }
+  ]
+}

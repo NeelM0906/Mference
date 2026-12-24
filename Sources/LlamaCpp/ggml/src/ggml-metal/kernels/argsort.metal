@@ -569,7 +569,7 @@ kernel void kernel_topk_moe_f32(
 
 // fused MoE expert weighting + reduction: weighted = sum(experts[e] * weights[e]).
 // The host guarantees all tensors are contiguous F32.
-kernel void kernel_moe_reduce_f32(
+kernel void kernel_moe_reduce_f32_ordered(
         constant   ggml_metal_kargs_moe_reduce & args,
         device const float * experts,
         device const float * weights,
@@ -586,6 +586,18 @@ kernel void kernel_moe_reduce_f32(
     const int n_expert_used = FC_moe_reduce_n_expert_used;
 
     const int64_t base = token * (int64_t) n_expert_used * args.ne00 + col;
+    if (n_expert_used == 16) {
+        // MiniCPM5. Preserve the separate F32 weighting, then add in
+        // route order starting at slot zero, including signed zeros.
+#pragma clang fp contract(off) reassociate(off)
+        float weighted = experts[base] * weights[token * 16];
+        FOR_UNROLL (int e = 1; e < 16; ++e) {
+            weighted += experts[base + e * args.ne00] * weights[token * 16 + e];
+        }
+        dst[token * args.ne00 + col] = weighted;
+        return;
+    }
+
     float sum = 0.0f;
     FOR_UNROLL (int e = 0; e < n_expert_used; ++e) {
         sum += experts[base + e * args.ne00] * weights[token * n_expert_used + e];

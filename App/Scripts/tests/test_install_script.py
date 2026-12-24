@@ -3,7 +3,7 @@ prerequisite checks of App/Scripts/release_unsigned.sh, and for
 App/Scripts/publish_release_assets.sh.
 
 Model-free and offline: each installer test builds a fake Mference.app, puts
-it in a disk image with hdiutil, serves it through a file:// base URL, and
+it in a disk image, serves it through a file:// base URL, and
 installs into a temporary directory. The old copy goes to a fake Trash under a
 temporary HOME through MFERENCE_INSTALL_TRASH_CMD, never the real one. The
 publish tests put a fake `gh` first on PATH and read the calls it logged. Run
@@ -20,10 +20,14 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "App/Scripts"))
+from offline_installer import create_image  # noqa: E402
+
 INSTALL = REPO / "install.sh"
 
 # Stands in for /usr/bin/trash: moves each argument into $HOME/.Trash, adding
@@ -93,8 +97,7 @@ esac
     def publish_folder(self, folder: pathlib.Path, checksum: str | None = None) -> None:
         dmg_path = self.release / "Mference.dmg"
         dmg_path.unlink(missing_ok=True)
-        subprocess.run(["hdiutil", "create", "-quiet", "-volname", "Mference", "-srcfolder", str(folder),
-                        "-fs", "APFS", "-format", "ULFO", "-ov", str(dmg_path)], check=True)
+        create_image(folder, dmg_path, "Mference")
         digest = checksum or hashlib.sha256(dmg_path.read_bytes()).hexdigest()
         (self.release / "Mference.dmg.sha256").write_text(f"{digest}  Mference.dmg\n")
 

@@ -4,6 +4,44 @@ import Testing
 @testable import MferenceEngine
 
 @Suite struct EnginePrefixFileTests {
+    @Test func aDiskRestoreMustSaveAtLeastHalfAPrefix() {
+        #expect(EnginePrefixFile.worthRestoring(2_048, replacing: 0))
+        #expect(EnginePrefixFile.worthRestoring(4_096, replacing: 93))
+        #expect(EnginePrefixFile.worthRestoring(4_096, replacing: 2_048))
+        #expect(!EnginePrefixFile.worthRestoring(4_096, replacing: 2_049))
+        #expect(!EnginePrefixFile.worthRestoring(4_096, replacing: 4_096))
+        #expect(!EnginePrefixFile.worthRestoring(4_096, replacing: 5_000))
+        #expect(!EnginePrefixFile.worthRestoring(0, replacing: 0))
+        #expect(!EnginePrefixFile.worthRestoring(2_049, replacing: 0))
+    }
+
+    @Test func aRejectedFirstChunkKeepsTheCurrentSequence() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: url, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = try FileHandle(forUpdating: url)
+        defer { try? file.close() }
+        let key = SymmetricKey(size: .bits256)
+        let binding = Data([42])
+        let writer = PrefixChunks(file, key, binding)
+        var bytes = [UInt8](repeating: 15, count: 64)
+        let size = writer.chunk(&bytes, 64, restore: false)
+        #expect(size == 64)
+        try file.seek(toOffset: 0)
+        let mismatch = PrefixChunks(file, key, Data([43]))
+        let rejected = mismatch.chunk(&bytes, 64, restore: true)
+        #expect(rejected == 0)
+        #expect(mismatch.index == 0)
+        try file.seek(toOffset: 0)
+        let good = PrefixChunks(file, key, binding)
+        let accepted = good.chunk(&bytes, 64, restore: true)
+        #expect(accepted == 64)
+        #expect(good.index == 1)
+        let truncated = good.chunk(&bytes, 64, restore: true)
+        #expect(truncated == 0)
+        #expect(good.index == 1)
+    }
+
     @Test func scopeAndFormatBindToExactTokens() throws {
         let key = SymmetricKey(size: .bits256)
         let root = FileManager.default.temporaryDirectory

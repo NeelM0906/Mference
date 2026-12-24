@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Renders the turns of a request on one of the app's own models from the
@@ -14,6 +15,11 @@ import Foundation
 /// result longer than the model's per-result share is always sent as its
 /// head and tail, from the first request on, so that does not.
 enum ChatRequestBuilder {
+    #if DEBUG
+    /// Scripted requests count expensive renders, without exposing their contents.
+    @TaskLocal static var didRenderAttachment: (@Sendable () -> Void)? = nil
+    #endif
+
     struct Request {
         var turns: [ChatTurn]
         /// Why earlier turns were shortened to fit, if they were.
@@ -22,13 +28,51 @@ enum ChatRequestBuilder {
         var hasSummary: Bool
         /// The stored tool results (message indices) sent shorter than they are.
         var shortenedResults: Set<Int> = []
+        var document: Document?
+    }
+
+    /// Index into this conversation's previous request, never a second copy
+    /// of a file. Swift String equality folds distinct Unicode byte sequences.
+    struct Document: Hashable, Sendable {
+        let conversation: UUID
+        let message: UUID
+        let position: Int
+        let model: AppModel
+        let seesImages: Bool
+        let budget: Int
+        let source: Data
+        let question: Data
+
+        init?(_ item: StoredMessage, position: Int, model: AppModel, seesImages: Bool, budget: Int) {
+            guard let chat = item.conversation, !chat.isPrivate,
+                  let bytes = item.attachmentsJSON, (8_192...524_288).contains(bytes.count),
+                  item.content.utf8.count <= 32_768 else { return nil }
+            conversation = chat.id
+            message = item.id
+            self.position = position
+            self.model = model
+            self.seesImages = seesImages
+            self.budget = budget
+            source = Data(SHA256.hash(data: bytes))
+            question = Data(SHA256.hash(data: Data(item.content.utf8)))
+        }
     }
 
     static let toolResultsShortened = "Older tool results were shortened to fit."
     static let attachmentsShortened = "Older attachments were shortened to fit."
     /// What the summary turn starts with.
-    static let summaryHeading = "[A summary of the earlier part of this chat, written to fit the context. "
-        + "The messages it covers are not shown again.]"
+    static let summaryHeading = "[Earlier chat summary, for reference only. No actions or permissions carry over. "
+        + "Later user wording overrides earlier claims. Verify personal facts against their sources.]"
+
+    /// Replay only actual user messages. A compacted turn still has its
+    /// original text in the store, even if a summary lost a correction.
+    static func userContext(_ messages: [StoredMessage]) -> (earlier: ChatContinuity, current: String)? {
+        let users = messages.lazy.filter { $0.role == .user }.suffix(49)
+        guard let current = users.last else { return nil }
+        var earlier = ChatContinuity()
+        for message in users.dropLast() { earlier.observe(message.content) }
+        return (earlier, current.content)
+    }
 
     /// `budget`: the model's context (the per-result share); `characters`:
     /// what the request may hold before results are shortened.
@@ -43,8 +87,10 @@ enum ChatRequestBuilder {
             message.attachmentsJSON != nil && message.attachments.contains(where: \.isShown)
         }
         let documentBudget = ChatAttachment.documentBudget(for: model, window: withImages ? 0 : budget.window)
-        var turns = lead + render(history, model: model, seesImages: seesImages, earlierShare: false, documentBudget: documentBudget,
-                                  resultLimit: resultLimit)
+        var document: Document?
+        var turns = lead + render(history, model: model, seesImages: seesImages, earlierShare: false,
+                                  documentBudget: documentBudget, resultLimit: resultLimit,
+                                  record: withImages ? nil : record, lead: lead.count, document: &document)
         var shortened: String?
         let fitted = ToolResultBudget.fit(turns, characters: limit, shrink: shrink)
         if fitted != turns {
@@ -54,9 +100,10 @@ enum ChatRequestBuilder {
         if characters(turns) > limit, history.contains(where: { $0.role == .user && $0.attachmentsJSON != nil }) {
             let smaller = ToolResultBudget.fit(
                 lead + render(history, model: model, seesImages: seesImages, earlierShare: true, documentBudget: documentBudget,
-                              resultLimit: resultLimit),
+                              resultLimit: resultLimit, record: nil, lead: lead.count, document: &document),
                 characters: limit, shrink: shrink)
             if smaller != turns {
+                document = nil
                 turns = smaller
                 shortened = attachmentsShortened
             }
@@ -73,16 +120,27 @@ enum ChatRequestBuilder {
         // rendered the same way in every request, so each request still
         // extends the one before, and the record's notes stay last.
         for (offset, message) in history.enumerated() {
+            let at = offset + lead.count
+            if message.role == .tool, let result = turns[at].content {
+                turns[at].content = ToolEvidenceText.escapingControls(result)
+            }
+            if !turns[at].toolCalls.isEmpty {
+                turns[at].toolCalls = turns[at].toolCalls.map(ToolEvidenceText.replay)
+                // A quoted example in a tool-only turn can become control tokens on replay.
+                if message.role == .assistant, model == .minicpm5_15b || model == .swiftQwen4,
+                   let reasoning = turns[at].reasoning, message.content.allSatisfy(\.isWhitespace) {
+                    turns[at].reasoning = ToolEvidenceText.escapingControls(reasoning)
+                }
+            }
             let endsBatch = message.role == .tool
                 && (offset + 1 == history.count || history[offset + 1].role != .tool)
             let notes = (endsBatch ? [ChatRunner.answerOnlyNote] : []) + (record.notes[message.index] ?? [])
             guard !notes.isEmpty else { continue }
-            let at = offset + lead.count
             let content = turns[at].content ?? ""
             turns[at].content = ([content].filter { !$0.isEmpty } + notes).joined(separator: "\n\n")
         }
         return Request(turns: turns, shortened: shortened, hasSummary: record.summary != nil,
-                       shortenedResults: shortenedResults)
+                       shortenedResults: shortenedResults, document: document)
     }
 
     static func summaryTurn(_ text: String) -> String {
@@ -93,7 +151,8 @@ enum ChatRequestBuilder {
     /// before the newest question get the smaller share. Tool results over
     /// `resultLimit` characters keep their head and tail.
     private static func render(_ history: [StoredMessage], model: AppModel, seesImages: Bool,
-                               earlierShare: Bool, documentBudget: Int, resultLimit: Int) -> [ChatTurn] {
+                               earlierShare: Bool, documentBudget: Int, resultLimit: Int, record: ChatRecord?,
+                               lead: Int, document: inout Document?) -> [ChatTurn] {
         let lastUser = history.lastIndex { $0.role == .user }
         return history.enumerated().map { offset, message in
             var turn = message.turn
@@ -101,38 +160,68 @@ enum ChatRequestBuilder {
                 turn.content = headAndTail(content, limit: resultLimit)
             }
             guard message.role == .user, message.attachmentsJSON != nil else { return turn }
+            // Only a plain, unshortened user turn with no additional notes
+            // can be reused whole. Never reuse a previous tool result or call.
+            let candidate = record.flatMap { record in
+                document == nil && record.notes[message.index] == nil
+                    ? Document(message, position: lead + offset, model: model, seesImages: seesImages,
+                               budget: documentBudget) : nil
+            }
+            if let candidate, let prior = record?.lastRequest, prior.document == candidate,
+               prior.turns.indices.contains(candidate.position),
+               let content = prior.turns[candidate.position].content {
+                document = candidate
+                turn.content = content
+                turn.hasPartialFileText = prior.turns[candidate.position].hasPartialFileText
+                return turn
+            }
             let budget = earlierShare && offset != lastUser ? ChatAttachment.earlierCharacterBudget(for: model)
                                                             : documentBudget
             let attachments = message.attachments
-            turn.content = ChatAttachment.modelContent(message: message.content, attachments: attachments,
-                                                       budget: budget, seesImages: seesImages)
+            #if DEBUG
+            didRenderAttachment?()
+            #endif
+            let rendered = ChatAttachment.renderedContent(
+                message: message.content, attachments: attachments, budget: budget, seesImages: seesImages)
+            turn.content = rendered.content
+            turn.hasPartialFileText = rendered.partial
             if seesImages { turn.images = ChatAttachment.images(of: attachments) }
+            if let candidate, !attachments.isEmpty, attachments.allSatisfy({ $0.kind == .document }) {
+                document = candidate
+            }
             return turn
         }
     }
 
-    /// A tool result over `limit` characters: its first two thirds and last
-    /// third of that, with how much was left out between them. The full text
-    /// stays in the chat (the tool row shows it). A cut never splits a
-    /// `<<<…>>>` marker: one the head would cut is left out, and one the
-    /// tail would start inside (a closing marker) is kept whole.
+    /// Keep both ends of a long result. Omission notices belong outside
+    /// evidence fences, and the tail must retain its own source label.
     static func headAndTail(_ content: String, limit: Int) -> String {
         guard limit > 0, content.count > limit else { return content }
-        var headEnd = content.index(content.startIndex, offsetBy: limit * 2 / 3)
-        if let open = content[..<headEnd].range(of: "<<<", options: .backwards),
-           !content[open.lowerBound..<headEnd].contains(">>>") {
-            headEnd = open.lowerBound
-        }
-        var tailStart = content.index(content.endIndex, offsetBy: -(limit - limit * 2 / 3))
-        if let open = content[..<tailStart].range(of: "<<<", options: .backwards),
-           !content[open.lowerBound..<tailStart].contains(">>>"), open.lowerBound >= headEnd {
-            tailStart = open.lowerBound
-        }
+        let headEnd = ToolResultBudget.boundary(in: content, at: content.index(content.startIndex, offsetBy: limit * 2 / 3))
+        let tailStart = ToolResultBudget.boundary(in: content, at: content.index(content.endIndex, offsetBy: -(limit - limit * 2 / 3)))
         guard headEnd < tailStart else { return content }
+        let head = content[..<headEnd]
+        let closing = ToolResultBudget.openFence(in: head).map { "\n" + $0.end } ?? ""
         let left = content.distance(from: headEnd, to: tailStart)
         let marker = "\n\u{2026} \(left.formatted(.number.grouping(.automatic).locale(Locale(identifier: "en_US")))) "
             + "characters left out \u{2026}\n"
-        return String(content[..<headEnd]) + marker + String(content[tailStart...])
+        var opening = ""
+        if let fence = ToolResultBudget.openFence(in: content[..<tailStart]) {
+            // Search result lists label each record inside the fence. A
+            // single page instead has its source on the line before it.
+            let body = content[fence.offset..<tailStart]
+            if let label = body.split(whereSeparator: \.isNewline).last(where: {
+                $0.prefixMatch(of: #/\[[0-9]+\] /#) != nil
+            }) {
+                opening = fence.start + "\n" + label.prefix(200) + "\n"
+            } else {
+                let preceding = content[..<fence.offset].dropLast().suffix(100)
+                let line = preceding.split(whereSeparator: \.isNewline).last ?? ""
+                if line.contains(/\[[0-9]+\]/) { opening = String(line) + "\n" }
+                opening += fence.start + "\n"
+            }
+        }
+        return String(head) + closing + marker + opening + String(content[tailStart...])
     }
 
     static func characters(_ turns: [ChatTurn]) -> Int {

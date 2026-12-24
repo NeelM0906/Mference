@@ -12,13 +12,32 @@ public struct ToolOutcome: Sendable, Hashable {
     /// help (web search is unavailable, or keeps finding nothing). Other
     /// tools stay; with none left, the model answers.
     public var withdrawnTools: Set<String>
+    /// Whether the call moved the work on: the page changed, a field was
+    /// filled, a new item was read. Nil says nothing, and the answer goes by
+    /// new sources, pages and results (`ToolRoundGuard`).
+    public var madeProgress: Bool?
+    /// Transient page excerpts for opt-in review. Never encoded in the transcript.
+    var webReads: [ReadablePage] = []
+    /// Only a successful, unfiltered Calendar window read sets this. Never persisted.
+    var calendarBlockingCount: Int?
+
+    // Set by the built-in service only after the local operation succeeds.
+    // This says nothing about delivery or external synchronization.
+    enum LocalCommit: Sendable, Hashable { case draftPlaced, reminderStored }
+    var localCommit: LocalCommit?
+    // Only the current, explicitly reviewed draft. Never serialized or inferred from a grant.
+    var reviewedDraft = false
+    // A successful local save supplies this transient field. The pipeline
+    // clears it unless that exact title was shown and approved on this call.
+    var savedItemTitle: String?
 
     public init(content: String, steps: [ChatStep] = [], citations: [ChatCitation] = [],
-                withdrawnTools: Set<String> = []) {
+                withdrawnTools: Set<String> = [], madeProgress: Bool? = nil) {
         self.content = content
         self.steps = steps
         self.citations = citations
         self.withdrawnTools = withdrawnTools
+        self.madeProgress = madeProgress
     }
 }
 

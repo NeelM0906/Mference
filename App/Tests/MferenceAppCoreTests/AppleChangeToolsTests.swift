@@ -31,7 +31,7 @@ import Testing
     func answer(_ fixture: Fixture, mode: ToolPermissionMode) throws -> ToolAnswer {
         let registry = ToolRegistry()
         for plugin in fixture.plugins { _ = try registry.register(plugin) }
-        return try #require(registry.makeAnswer(for: ToolRequest(conversation: UUID(), mode: mode)))
+        return try #require(registry.openAnswer(for: ToolRequest(conversation: UUID(), mode: mode)))
     }
 
     func call(_ name: String, _ arguments: [String: String]) -> ToolCall {

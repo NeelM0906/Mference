@@ -160,7 +160,10 @@ import Testing
         #expect(SpeechSettingsModel.microphoneName(id: nil, devices: []) == "Default microphone")
         #expect(SpeechSettingsModel.callAudioName(.allApps) == "All apps")
         #expect(SpeechSettingsModel.callAudioName(.app(bundleID: "us.zoom.xos", name: "Zoom")) == "Zoom")
-        #expect(SpeechSettingsModel.summaryName(.quick) == "Quick · Qwen3.5 4B")
+        // “quick” remains the stored opt-in value across upgrades. The summarizer
+        // uses the currently loaded assistant or a ready model from the catalog.
+        #expect(SpeechSettingsModel.summaryName(.quick) == "Mference · On this Mac")
+        #expect(SpeechSettingsModel.summaryName(.off) == "Off")
         #expect(SpeechSettingsModel.keepAudioName(.deleteAfterTranscribing) == "Delete after transcribing")
         #expect(SpeechSettingsModel.spaceUsedLine(bytes: 0) == "No recordings yet")
         #expect(SpeechSettingsView.speechLine(.ready, bytes: 653_388_064) == "653 MB · Neural Engine · CC BY 4.0")

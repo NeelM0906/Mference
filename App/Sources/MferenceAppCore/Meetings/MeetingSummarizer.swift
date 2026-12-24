@@ -85,13 +85,13 @@ enum MeetingResources {
 public enum MeetingSummaryError: Error, Sendable, Hashable {
     /// The model's answer was not the JSON the prompt asks for, twice.
     case unreadableAnswer
-    /// A request was too long for Quick's context even after halving the chunks.
+    /// A request was too long for the model's context even after halving the chunks.
     case inputTooLarge
     /// The note's body is from a newer version or damaged: nothing may be written into it.
     case readOnlyNote
     /// There is nothing to summarize.
     case emptyTranscript
-    /// The engine could not run Quick; `message` is its user-facing line.
+    /// The engine could not run the model; `message` is its user-facing line.
     case engine(String)
 
     public var message: String {
@@ -103,7 +103,7 @@ public enum MeetingSummaryError: Error, Sendable, Hashable {
     }
 }
 
-/// Writes a recording's summary with Quick in its kind's shape (spec 6.5):
+/// Writes a recording's summary with the model in its kind's shape (spec 6.5):
 /// one pass when the transcript fits the context budget, else
 /// map-reduce over chunks (speaker names kept on every line). Each answer is
 /// parsed strictly and asked for once more when it is not readable.
@@ -119,7 +119,7 @@ public struct MeetingSummarizer: Sendable {
     /// The prompt resource could not be read: every summary fails (with Retry)
     /// instead of the app failing at launch. The tests load the resource.
     private let promptMissing: Bool
-    /// Transcript characters per request; nil derives it from Quick's context.
+    /// Transcript characters per request; nil derives it from the model's context.
     private let chunkCharacters: Int?
 
     public init(engine: any EngineServicing, prompt: MeetingSummaryPrompt?, chunkCharacters: Int? = nil) {
@@ -137,7 +137,7 @@ public struct MeetingSummarizer: Sendable {
                 let name = names[segment.speakerID]
                     ?? (segment.track == .microphone ? SpeakerInfo.you.name : SpeakerInfo.others.name)
                 let text = segment.text.components(separatedBy: .newlines).joined(separator: " ")
-                return "[\(timestamp(segment.start))] \(name): \(text)"
+                return "[\(timestamp(segment.start))] \(AssistantPrompts.oneLine(name)): \(text)"
             }
     }
 
@@ -177,15 +177,20 @@ public struct MeetingSummarizer: Sendable {
         let lines = Self.transcriptLines(segments, speakers: speakers)
         guard !lines.isEmpty else { throw MeetingSummaryError.emptyTranscript }
         guard !promptMissing else { throw MeetingSummaryError.unreadableAnswer }
-        let request = Request(kind: kind, prompts: prompt.prompts(for: kind))
-        // The estimate can be short for dense speech: a request Quick
+        guard let option = await engine.everydayModel() else {
+            throw MeetingSummaryError.engine("Choose an installed model in Settings > Models to summarize a recording.")
+        }
+        // Use the same model and budget for all chunks of this recording.
+        let request = Request(kind: kind, prompts: prompt.prompts(for: kind), option: option)
+        // The estimate can be short for dense speech: a request the model
         // refuses as too long is tried again in chunks half the size.
-        var limit = await budget(request)
+        var limit = budget(request)
         while true {
             do {
                 let sections = try await summarize(lines: lines, notes: notes, limit: limit, request: request,
                                                    progress: progress)
-                return Self.anchoringQuotes(sections, in: segments)
+                let quoted = Self.anchoringQuotes(sections, in: segments)
+                return Self.anchoringDeadlines(quoted, in: segments, speakers: speakers)
             } catch MeetingSummaryError.inputTooLarge where limit / 2 >= Self.smallestChunk {
                 limit /= 2
             }
@@ -196,9 +201,10 @@ public struct MeetingSummarizer: Sendable {
     private struct Request {
         var kind: RecordingKind
         var prompts: MeetingSummaryPrompt.Kind
+        var option: ModelOption
     }
 
-    /// Below this, a request too long for Quick is not worth splitting further.
+    /// Below this, a request too long for the model is not worth splitting further.
     static let smallestChunk = 1_000
 
     private func summarize(lines: [String], notes: String, limit: Int, request: Request,
@@ -317,7 +323,7 @@ public struct MeetingSummarizer: Sendable {
             // without completing, is asked for once more.
             do {
                 let answer = try await generate(system: system + "\n\n" + prompt.untrustedRule, input: input,
-                                                tokens: request.prompts.maximumCompletionTokens)
+                                                tokens: request.prompts.maximumCompletionTokens, model: request.option.model)
                 if let sections = Self.parse(answer, as: request.kind) { return sections }
             } catch MeetingSummaryError.unreadableAnswer {
                 continue
@@ -326,16 +332,19 @@ public struct MeetingSummarizer: Sendable {
         throw MeetingSummaryError.unreadableAnswer
     }
 
-    private func generate(system: String, input: String, tokens: Int) async throws -> String {
+    private func generate(system: String, input: String, tokens: Int, model: AppModel) async throws -> String {
         let turns = [ChatTurn(role: .system, content: system), ChatTurn(role: .user, content: input)]
         let options = GenerationOptions(thinking: false, maximumCompletionTokens: tokens,
                                         temperature: prompt.temperature)
         var streamed = ""
         do {
-            for try await update in engine.generate(model: .quick, turns: turns, options: options) {
+            for try await update in engine.generate(model: model, turns: turns, options: options) {
                 switch update {
                 case .content(let text): streamed += text
-                case .completed(let summary): return summary.content.isEmpty ? streamed : summary.content
+                case .completed(let summary):
+                    try Task.checkCancellation()
+                    guard summary.finish == .stop else { throw MeetingSummaryError.unreadableAnswer }
+                    return summary.content.isEmpty ? streamed : summary.content
                 case .prepared, .reasoning, .toolCall: break
                 }
             }
@@ -348,12 +357,12 @@ public struct MeetingSummarizer: Sendable {
         throw MeetingSummaryError.unreadableAnswer
     }
 
-    /// Characters of transcript per request: Quick's context less the
+    /// Characters of transcript per request: the model's context less the
     /// answer and the instructions, at about 2.5 characters a token (dense
     /// transcript lines run near 2.3).
-    private func budget(_ request: Request) async -> Int {
+    private func budget(_ request: Request) -> Int {
         if let chunkCharacters { return max(200, chunkCharacters) }
-        let context = await engine.models().first { $0.model == .quick }?.contextLength ?? 0
+        let context = request.option.textContextCeiling ?? request.option.contextLength
         let tokens = (context > 0 ? min(context, 32_768) : 8_192) - request.prompts.maximumCompletionTokens - 1_024
         return max(4_000, tokens * 5 / 2)
     }
@@ -449,6 +458,125 @@ public struct MeetingSummarizer: Sendable {
     static func isPlaceholder(_ value: String) -> Bool {
         placeholders.contains(value.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")))
     }
+
+    // MARK: Deadlines
+
+    /// Check the final result of either a single pass or a merge against the
+    /// words spoken. A recording offset, a draft segment or a different
+    /// task's date must never become the due text in an imported to-do.
+    private static func anchoringDeadlines(_ sections: MeetingSections, in segments: [TranscriptSegment],
+                                           speakers: [SpeakerInfo]) -> MeetingSections {
+        guard sections.actionItems.contains(where: { $0.due != nil }) else { return sections }
+        let names = Dictionary(speakers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        // Speech recognition may split a sentence mid-phrase. Join adjacent
+        // fragments from a single voice, never across a speaker change.
+        var speech: [TranscriptSegment] = []
+        for segment in segments where segment.isFinal {
+            if let last = speech.indices.last, speech[last].speakerID == segment.speakerID,
+               speech[last].track == segment.track, segment.start - speech[last].end < 1 {
+                speech[last].text += " " + segment.text
+                speech[last].end = segment.end
+            } else {
+                speech.append(segment)
+            }
+        }
+        // Use the same word boundaries for names and dates. A person's
+        // name can be adjacent to the next word without an intervening space.
+        func words(_ text: String) -> String {
+            " " + deadlineTerms(text).map { $0.lowercased() }.joined(separator: " ") + " "
+        }
+        let passages = speech.flatMap { segment in
+            let speaker = names[segment.speakerID]
+                ?? (segment.track == .microphone ? SpeakerInfo.you.name : SpeakerInfo.others.name)
+            return RestatedDecisions.sentences(in: segment.text)
+                .flatMap { $0.split(whereSeparator: { ";；".contains($0) }) }
+                .map { part in
+                    let text = String(part)
+                    return (speaker: words(speaker), names: words(speaker + " " + text), text: text,
+                            terms: Set(RestatedDecisions.words(in: text).map(\.word)))
+                }
+        }
+        var result = sections
+        for (index, item) in sections.actionItems.enumerated() {
+            guard let due = item.due else { continue }
+            let task = Set(RestatedDecisions.words(in: item.text).map(\.word))
+                .subtracting(RestatedDecisions.words(in: due).map(\.word))
+            let wanted = deadlineTerms(due).map(deadlineKey)
+            result.actionItems[index].due = nil
+            let owner = item.owner.map(words)
+            // Shared verbs and articles can match a different task. Prefer
+            // the strongest evidence for this task, even when it has no date.
+            let scores = passages.map { passage in
+                if let owner, !passage.names.contains(owner) { return 0 }
+                return task.intersection(passage.terms).count
+            }
+            guard let best = scores.max(), best > 0, best >= min(2, task.count) else { continue }
+            // A recipient can also be a speaker with a similar task. Break
+            // ties in favor of their own words. Keep third-party assignments
+            // when they are the strongest evidence for the action.
+            let strongest = zip(passages, scores).compactMap { passage, score in score == best ? passage : nil }
+            let direct = strongest.filter { $0.speaker == owner }
+            for passage in (direct.isEmpty ? strongest : direct) {
+                guard let quoted = deadline(wanted, in: passage.text) else { continue }
+                if !due.contains(where: \.isLetter), quoted != due { continue }
+                result.actionItems[index].due = quoted
+                break
+            }
+        }
+        return result
+    }
+
+    /// Match whole words and retain the source's spelling. An explicit
+    /// month name can precede or follow the day. Numeric dates stay in order.
+    /// There is no parser that can silently fill in today's month or year.
+    private static func deadline(_ wanted: [String], in text: String) -> String? {
+        let words = deadlineTerms(text)
+        guard !wanted.isEmpty, wanted.count <= words.count else { return nil }
+        let keys = words.map(deadlineKey)
+        for start in 0...(words.count - wanted.count) {
+            let window = words[start..<(start + wanted.count)]
+            var actual = Array(keys[window.indices])
+            if actual != wanted, let month = actual.firstIndex(where: { monthNames[$0] != nil }) {
+                for day in [month - 1, month + 1] where actual.indices.contains(day) {
+                    guard let dayNumber = Int(actual[day]), (1...31).contains(dayNumber) else { continue }
+                    actual.swapAt(month, day)
+                    if actual == wanted { break }
+                    actual.swapAt(month, day)
+                }
+            }
+            if actual == wanted, let first = window.first, let last = window.last {
+                return String(text[first.startIndex..<last.endIndex])
+            }
+        }
+        return nil
+    }
+
+    /// Foundation also finds word boundaries in scripts without spaces.
+    private static func deadlineTerms(_ text: String) -> [Substring] {
+        var result: [Substring] = []
+        text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: [.byWords, .substringNotRequired]) {
+            _, range, _, _ in result.append(text[range])
+        }
+        return result
+    }
+
+    private static func deadlineKey(_ word: Substring) -> String {
+        let lower = word.lowercased()
+        return monthNames[lower] ?? lower
+    }
+
+    private static let monthNames: [String: String] = {
+        var calendar = Calendar(identifier: .gregorian)
+        var names: [String: String] = [:]
+        for locale in [Locale.current, Locale(identifier: "en_US_POSIX")] {
+            calendar.locale = locale
+            for (full, short) in zip(calendar.monthSymbols, calendar.shortMonthSymbols) {
+                names[full.lowercased()] = full.lowercased()
+                names[short.lowercased().trimmingCharacters(in: .punctuationCharacters)] = full.lowercased()
+            }
+        }
+        return names
+    }()
 
     /// "03:12" or "1:02:05" in seconds.
     static func seconds(_ stamp: String) -> TimeInterval? {

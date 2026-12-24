@@ -85,6 +85,15 @@ public struct MeetingActionItem: Sendable, Hashable, Codable {
         self.owner = owner
         self.due = due
     }
+
+    /// A model may already have included the entire deadline (or a more
+    /// precise version) in the task. Keep it there once, including on import.
+    var separateDue: String? {
+        guard let due = due?.trimmingCharacters(in: .whitespacesAndNewlines), !due.isEmpty else { return nil }
+        let literal = NSRegularExpression.escapedPattern(for: due)
+        let pattern = #"(?<![\p{L}\p{N}])"# + literal + #"(?![\p{L}\p{N}])"#
+        return text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) == nil ? due : nil
+    }
 }
 
 /// An action-item checklist row as it stands in the note now.

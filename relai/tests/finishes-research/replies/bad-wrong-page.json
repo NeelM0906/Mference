@@ -1,0 +1,21 @@
+{
+  "about": "The right answer, but the pages it cites do not say who won.",
+  "fails": [
+    "cites-a-page"
+  ],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "web_search",
+          "arguments": {
+            "query": "most recent Best Picture winner director"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Paul Thomas Anderson directed One Battle After Another, the most recent Best Picture winner [3]. He also directed There Will Be Blood and Phantom Thread [2]."
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SwiftData
 
 /// How the call of a stored tool result ended, for its row: a change shows
 /// "Draft ready" or "Open in Mail" only when it is `done`.
@@ -18,7 +19,9 @@ public enum ToolResultMark: String, Sendable, Hashable, Codable {
 
     public init(_ result: ToolCallResult) {
         switch result.status {
-        case .ran: self = result.outcome.steps.contains { $0.kind == .failed } ? .failed : .done
+        case .ran:
+            let missing = result.requiredLocalCommit.map { result.outcome.localCommit != $0 } ?? false
+            self = missing || result.outcome.steps.contains { $0.kind == .failed } ? .failed : .done
         case .timedOut, .badArguments, .unknownTool, .refused: self = .failed
         case .declined: self = .declined
         case .cancelled, .closed, .withdrawn, .stillRunning, .answeredByHook: self = .notRun
@@ -121,13 +124,38 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     /// The chat's thinking choice for models that have a thinking switch:
     /// nil is the model's default.
     public private(set) var thinking: Bool?
+    /// The areas of tools the chat has brought in (`find_tools`): each
+    /// answer lists them again.
+    var toolAreas: ToolAreasInUse { areasAfter.max { $0.key < $1.key }?.value ?? ToolAreasInUse() }
+    /// The same by the stored message a change of them followed, so an answer
+    /// written again starts with what its question had.
+    private var areasAfter: [Int: ToolAreasInUse] = [:]
     /// The chat's answers' numbers for the metrics row, kept across a
     /// relaunch (`ChatViewModel` writes them when an answer ends).
     public internal(set) var stats: ChatStats?
 
+    /// A review edited past its original question boundary. No part of
+    /// this one user message grants permission to open a page.
+    var editedReviewMessageID: UUID?
+
+    /// Optional picker metadata for comparing the direct reply with the
+    /// question. It never supplies personal links or tool permissions.
+    var noteReview: NoteReviewIndex?
+
+    /// Set only by the unedited Notes picker at Send. A retry rewinds the
+    /// answer's comparison index but keeps the original question's scope.
+    struct ExcerptQuestion: Codable, Hashable, Sendable {
+        let chat: UUID
+        let user: UUID
+        let digest: Data
+    }
+    var excerptQuestion: ExcerptQuestion?
+
     struct Sent: Sendable, Hashable {
         var turns: [ChatTurn]
+        /// Each tool's definition as canonical JSON.
         var tools: [String]
+        var document: ChatRequestBuilder.Document?
     }
 
     public init() {}
@@ -136,7 +164,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case events, sections, notes, knownMemory, memoryDigest, knownDate, requestCount, summary, reminders, toolResults, thinking,
-             stats
+             toolAreas, stats, editedReviewMessageID, noteReview, excerptQuestion
     }
 
     /// The last request and a pending reason are not saved: after a
@@ -153,8 +181,12 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         reminders = try container.decodeIfPresent([Int: Int].self, forKey: .reminders) ?? [:]
         toolResults = try container.decodeIfPresent([Int: ToolResultMark].self, forKey: .toolResults) ?? [:]
         thinking = try container.decodeIfPresent(Bool.self, forKey: .thinking)
-        // Saved numbers that no longer read are dropped, not the record.
+        // Saved areas or numbers that no longer read are dropped, not the record.
+        areasAfter = (try? container.decodeIfPresent([Int: ToolAreasInUse].self, forKey: .toolAreas)) ?? [:]
         stats = try? container.decodeIfPresent(ChatStats.self, forKey: .stats)
+        editedReviewMessageID = try? container.decodeIfPresent(UUID.self, forKey: .editedReviewMessageID)
+        noteReview = try? container.decodeIfPresent(NoteReviewIndex.self, forKey: .noteReview)
+        excerptQuestion = try? container.decodeIfPresent(ExcerptQuestion.self, forKey: .excerptQuestion)
         // Older records copied the initial list into section snapshots and
         // appended corrections as notes. Even a compacted note survives in
         // the event log. Drop summaries too, as they may paraphrase a fact.
@@ -197,7 +229,11 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         if !reminders.isEmpty { try container.encode(reminders, forKey: .reminders) }
         if !toolResults.isEmpty { try container.encode(toolResults, forKey: .toolResults) }
         try container.encodeIfPresent(thinking, forKey: .thinking)
+        if !areasAfter.isEmpty { try container.encode(areasAfter, forKey: .toolAreas) }
         try container.encodeIfPresent(stats, forKey: .stats)
+        try container.encodeIfPresent(editedReviewMessageID, forKey: .editedReviewMessageID)
+        try container.encodeIfPresent(noteReview, forKey: .noteReview)
+        try container.encodeIfPresent(excerptQuestion, forKey: .excerptQuestion)
     }
 
     /// The record saved as JSON, or nil if it cannot be.
@@ -208,9 +244,11 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     /// (`lastIndex`) dropped. Nil if `data` does not decode.
     static func restored(from data: Data?, lastIndex: Int) -> ChatRecord? {
         guard let data, var record = try? JSONDecoder().decode(ChatRecord.self, from: data) else { return nil }
+        if lastIndex < 1 { record.noteReview = nil }
         record.notes = record.notes.filter { $0.key <= lastIndex }
         record.reminders = record.reminders.filter { $0.key <= lastIndex }
         record.toolResults = record.toolResults.filter { $0.key <= lastIndex }
+        record.areasAfter = record.areasAfter.filter { $0.key <= lastIndex }
         if let through = record.summary?.through, through > lastIndex { record.summary = nil }
         record.events.append(.rewrite(reason: Self.restored))
         return record
@@ -291,7 +329,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     }
 
     mutating func prepare(base: String, tools: String?, memory: String?, context: [String],
-                          date: String, anchor: Int?, restoring: Bool = false) {
+                          date: String, anchor: Int?, restoring: Bool = false, currentQuestion: Bool = true) {
         var fresh = [Section(kind: .base, text: base)]
         if let tools { fresh.append(Section(kind: .tools, text: tools)) }
         fresh += context.map { Section(kind: .context, text: $0) }
@@ -301,16 +339,33 @@ public struct ChatRecord: Sendable, Hashable, Codable {
             events.append(.sections(fresh))
         } else if sections.filter({ $0.kind != .memory }) != fresh {
             let reason = sections.first { $0.kind == .base } != fresh.first
-                ? "The model changed." : "Tools were turned on or off."
+                ? "The model changed." : Self.toolsChanged
             events.append(.rewrite(reason: reason))
             events.append(.sections(fresh))
         }
         sections = fresh
         refreshMemory(memory)
-        if date != knownDate, let anchor {
-            add(date, after: anchor)
-            knownDate = date
+        // An idle estimate or another manual summary must leave the
+        // completed tail, including any indexed file turn, as it was sent.
+        if currentQuestion || summary == nil { noteDate(date, after: anchor) }
+    }
+
+    /// Older retries could add a second day to the same question. Only
+    /// repair the generated clock in its notes, never the message or file.
+    mutating func noteDate(_ date: String, after anchor: Int?) {
+        guard let anchor, anchor > (summary?.through ?? -1) else { return }
+        let count = notes[anchor]?.count
+        notes[anchor]?.removeAll {
+            $0 != date && $0.hasPrefix("(Today is ") && $0.hasSuffix(".)") && !$0.contains(where: \.isNewline)
         }
+        if date == knownDate, notes[anchor]?.count == count {
+            // A summary can replace the only clock for this day. Only an
+            // app note still in the request counts, never the summary or file text.
+            guard let through = summary?.through,
+                  !notes.contains(where: { $0.key > through && $0.value.contains(date) }) else { return }
+        }
+        add(date, after: anchor)
+        knownDate = date
     }
 
     /// A note at the end of the stored message `after`; the same note there
@@ -362,11 +417,18 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         }
     }
 
+    /// The chat's areas of tools changed after the stored message `index`.
+    mutating func use(_ areas: ToolAreasInUse, after index: Int) {
+        areasAfter[index] = areas
+    }
+
     /// Stored messages from `index` on were deleted.
     mutating func rewind(from index: Int) {
+        if index <= 1 { noteReview = nil }
         notes = notes.filter { $0.key < index }
         reminders = reminders.filter { $0.key < index }
         toolResults = toolResults.filter { $0.key < index }
+        areasAfter = areasAfter.filter { $0.key < index }
         if let through = summary?.through, through >= index { summary = nil }
         events.append(.rewind(from: index))
     }
@@ -388,16 +450,23 @@ public struct ChatRecord: Sendable, Hashable, Codable {
 
     /// A request was sent. When it does not extend the one before and
     /// nothing since said why, the rewrite is logged with the reason given
-    /// earlier, or as unexplained.
-    mutating func sent(turns: [ChatTurn], tools: [String]) {
-        let request = Sent(turns: turns, tools: tools)
+    /// earlier, as a changed tool list, or as unexplained.
+    mutating func sent(turns: [ChatTurn], tools: [String], document: ChatRequestBuilder.Document? = nil) {
+        let request = Sent(turns: turns, tools: tools, document: document)
         if let last = lastRequest, !Self.extends(request, last), !explainedSinceLastRequest {
-            events.append(.rewrite(reason: pendingReason ?? Self.unexplained))
+            let reason = pendingReason ?? (request.tools == last.tools ? Self.unexplained : Self.toolsChanged)
+            events.append(.rewrite(reason: reason))
         }
         pendingReason = nil
         lastRequest = request
         requestCount += 1
         events.append(.request(requestCount))
+    }
+
+    /// Do not revive a pre-private render if privacy is toggled twice
+    /// without a request in between. Keep the existing rewrite audit.
+    mutating func forgetAttachmentRender() {
+        lastRequest?.document = nil
     }
 
     /// A request beside the chat's own was sent (a summary): `turns` are
@@ -409,6 +478,8 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         events.append(.aside(requestCount))
     }
 
+    /// The reason logged when the tools a request lists changed.
+    static let toolsChanged = "Tools were turned on or off."
     /// The reason logged for a rewrite nothing explained.
     public static let unexplained = "The prompt changed before its end."
     /// The reason logged when a chat from before a relaunch answers again.
@@ -453,6 +524,31 @@ public final class ChatRecordBook {
     public init() {}
 
     private var memoryObserver: (any NSObjectProtocol)?
+    private var deferredMemory: (id: UUID, prompt: String?)?
+
+    // Track the actual selected rows, including their original text. A later
+    // addition can displace one from the next prompt without revoking it.
+    private struct ReadFact: Hashable {
+        let id: PersistentIdentifier
+        let text: String
+
+        init(_ item: MemoryItem) {
+            id = item.persistentModelID
+            text = item.text
+        }
+    }
+    private var activeRead: (id: UUID, prompt: String?, facts: Set<ReadFact>)?
+
+    private func enabledRows(in store: ConversationStore) -> [MemoryItem] {
+        (try? MemoryStore(context: store.context).items().filter(\.isEnabled)) ?? []
+    }
+
+    func readMemory(in store: ConversationStore, for id: UUID) -> String? {
+        let rows = enabledRows(in: store)
+        let selected = ChatMemoryPrompt.selection(facts: rows.map(\.text))
+        activeRead = (id, selected.text, Set(selected.indices.map { ReadFact(rows[$0]) }))
+        return selected.text
+    }
 
     isolated deinit {
         if let memoryObserver { NotificationCenter.default.removeObserver(memoryObserver) }
@@ -460,20 +556,46 @@ public final class ChatRecordBook {
 
     /// Synchronous with the main-actor write. A pending request must stop
     /// before it can issue another tool round using its old prompt.
-    func observeMemory(in store: ConversationStore, onChange: @escaping @MainActor () -> Void) {
+    func observeMemory(in store: ConversationStore, reader: @escaping @MainActor () -> UUID?,
+                       onChange: @escaping @MainActor (MemoryStore.Change, String?, String?) -> Void) {
         if let memoryObserver { NotificationCenter.default.removeObserver(memoryObserver) }
         let containerID = ObjectIdentifier(store.container)
         memoryObserver = NotificationCenter.default.addObserver(
             forName: MemoryStore.didChange, object: nil, queue: nil
         ) { [weak self, weak store] notification in
             guard notification.object as? ObjectIdentifier == containerID else { return }
+            let change = MemoryStore.change(in: notification)
             MainActor.assumeIsolated {
                 guard let self, let store else { return }
-                let memory = ChatMemoryPrompt.text(facts: store.rememberedFacts())
+                let rows = self.enabledRows(in: store)
+                let memory = ChatMemoryPrompt.text(facts: rows.map(\.text))
+                let active = reader()
+                let previous = active.flatMap { self.records[$0]?.sections.first { $0.kind == .memory }?.text }
+                // Only defer a revocation alongside pending additions if
+                // every row this answer read is still enabled and unchanged.
+                let deferRefresh: Bool
+                if case .addition = change {
+                    deferRefresh = true
+                } else if let read = self.activeRead, read.id == active, read.prompt == previous,
+                          self.deferredMemory?.id == active, !read.facts.isEmpty {
+                    deferRefresh = read.facts.isSubset(of: rows.lazy.map(ReadFact.init))
+                } else {
+                    deferRefresh = false
+                }
                 for id in Array(self.records.keys) {
+                    if id == active {
+                        self.deferredMemory = nil
+                        // Never introduce a fact into an answer already running without it.
+                        guard previous != nil else { continue }
+                        if deferRefresh {
+                            self.deferredMemory = (id, memory)
+                            continue
+                        }
+                    }
                     self.records[id]?.refreshMemory(memory)
                 }
-                onChange()
+                // Revocation still invalidates cached state.
+                onChange(change, previous, deferRefresh ? previous : memory)
             }
         }
     }
@@ -496,6 +618,19 @@ public final class ChatRecordBook {
         }
     }
 
+    /// Reload the still-committed record, including any intervening memory
+    /// invalidation. Never resurrect a stale in-memory prompt or attachment.
+    func abandonRetry(in conversation: Conversation, store: ConversationStore) {
+        let id = conversation.id
+        let thinking = records[id]?.thinking
+        remove(id)
+        load(conversation)
+        if records[id]?.thinking != thinking {
+            update(id) { $0.setThinking(thinking) }
+            save(conversation, in: store)
+        }
+    }
+
     /// Publish a new boundary only after the replacement has been saved.
     /// Keep both the last good summary and all original messages on failure.
     func commitSummary(_ text: String, through: Int, for conversation: Conversation,
@@ -503,6 +638,10 @@ public final class ChatRecordBook {
         guard var next = records[conversation.id], !conversation.isDeleted,
               conversation.modelContext != nil else { throw ConversationStoreError.conversationDeleted }
         next.summarize(text, through: through)
+        if store.isRetrying(conversation.id) {
+            records[conversation.id] = next
+            return
+        }
         let data = try JSONEncoder().encode(next)
         let previous = conversation.recordJSON
         do {
@@ -514,15 +653,45 @@ public final class ChatRecordBook {
         records[conversation.id] = next
     }
 
-    /// Saves the chat's record with it.
+    /// Publish only after a successful save. This optional index must
+    /// never cause a completed answer to fail or replace a retry branch.
+    func commitReview(_ review: NoteReviewIndex, for chat: Conversation, in store: ConversationStore) {
+        guard var next = records[chat.id], next.editedReviewMessageID == nil,
+              !store.isRetrying(chat.id), chat.isPrivate else { return }
+        next.noteReview = review
+        guard let data = next.saved else { return }
+        let old = chat.recordJSON
+        do {
+            try store.update(chat) { $0.recordJSON = data }
+            records[chat.id] = next
+        } catch {
+            chat.recordJSON = old
+        }
+    }
+
+    func finishMemoryRead(in id: UUID) {
+        if activeRead?.id == id { activeRead = nil }
+        guard let pending = deferredMemory, pending.id == id else { return }
+        deferredMemory = nil
+        records[id]?.refreshMemory(pending.prompt)
+    }
+
+    /// A late tool receipt can save mid-answer. Sanitize the durable copy
+    /// without changing the prompt used by the remaining tool rounds.
     func save(_ conversation: Conversation, in store: ConversationStore) {
-        guard let data = records[conversation.id]?.saved, data != conversation.recordJSON else { return }
+        guard !store.isRetrying(conversation.id), var record = records[conversation.id] else { return }
+        if let pending = deferredMemory, pending.id == conversation.id {
+            record.refreshMemory(pending.prompt)
+        }
+        guard let data = record.saved, data != conversation.recordJSON else { return }
         try? store.update(conversation) { $0.recordJSON = data }
     }
 
     private var loaded: Set<UUID> = []
 
     func remove(_ id: UUID) {
+        if activeRead?.id == id { activeRead = nil }
+        if deferredMemory?.id == id { deferredMemory = nil }
         records[id] = nil
         loaded.remove(id)
     }

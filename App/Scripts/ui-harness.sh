@@ -174,6 +174,9 @@ PLIST="$STAGING/Contents/Info.plist"
 cp "$RESOURCES_SRC/Info.plist" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" \
     -c "Set :CFBundleName $APP_NAME" -c "Set :CFBundleDisplayName $APP_NAME" "$PLIST"
+# Harness mode never installs the Services provider. Do not advertise the
+# production selection service from an inert harness bundle.
+/usr/libexec/PlistBuddy -c 'Delete :NSServices' "$PLIST" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c 'Delete :SUFeedURL' "$PLIST" 2>/dev/null || true
 # Opened by LaunchServices (Finder, `open`), the bundle gets the same
 # harness environment as the launch below.

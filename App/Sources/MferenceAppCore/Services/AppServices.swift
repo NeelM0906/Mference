@@ -69,9 +69,6 @@ public final class AppServices {
     public let updates: UpdateService
     /// Whether a model download or install is moving bytes (for `updates`).
     @ObservationIgnored private let transfers: ModelTransferActivity
-    /// Set when the on-disk store could not be opened and the app runs on an
-    /// in-memory store: nothing is saved this session. The UI says so.
-    public let storeError: String?
 
     @ObservationIgnored private let idleUnload: IdleUnloadControl?
 
@@ -93,7 +90,6 @@ public final class AppServices {
                 appleChat: (any AppleChatModeling)? = nil,
                 updater: (any UpdaterDriving)? = nil,
                 toolSettings: ToolSettings? = nil,
-                storeError: String? = nil,
                 idleUnload: IdleUnloadControl? = nil) {
         self.engine = engine
         toolApprovals = ToolApprovals()
@@ -179,7 +175,6 @@ public final class AppServices {
         self.settings = settings
         self.permissions = permissions
         self.modelContainer = modelContainer
-        self.storeError = storeError
         self.idleUnload = idleUnload
         updates.start()
         if let idleUnload {
@@ -206,6 +201,22 @@ public final class AppServices {
         }
     }
 
+    /// A failed launch must never expose an empty, temporary workspace or
+    /// leave a partially migrated chat record pending for autosave.
+    static func openStore(at url: URL,
+                          migrate: @MainActor (ModelContainer) throws -> Void = {
+                              try MemoryStore(container: $0).migrateChatRecords()
+                          }) throws -> ModelContainer {
+        let database = try AppModelContainer.make(at: url)
+        do {
+            try migrate(database)
+            return database
+        } catch {
+            database.mainContext.rollback()
+            throw error
+        }
+    }
+
     /// The app: settings in `UserDefaults`, the store under Application
     /// Support, the real engine and permissions. Does no file-system work for
     /// the engine until something asks for the catalog.
@@ -214,20 +225,12 @@ public final class AppServices {
     /// `findHelper` is the executable that serves `--find-extract-worker`
     /// (the app itself); nil reads files in this process.
     public static func live(presentPermissionReason: @escaping LivePermissionBroker.ReasonPresenter,
-                            findHelper: URL? = nil) -> AppServices {
+                            findHelper: URL? = nil) throws -> AppServices {
+        // Launch recovery, updates, model discovery and all writable services
+        // require the person's real database. Previews have their own entry.
+        let container = try openStore(at: AppStorageLocation.storeURL)
         let settings = AppSettings()
         let idleUnload = IdleUnloadControl(delay: settings.idleUnloadDelay)
-        let container: ModelContainer
-        var storeError: String?
-        do {
-            let persisted = try AppModelContainer.make()
-            try MemoryStore(container: persisted).migrateChatRecords()
-            container = persisted
-        } catch {
-            storeError = String(describing: error)
-            // In-memory creation only fails on a schema bug, which the tests catch.
-            container = try! AppModelContainer.inMemory()
-        }
         let engine = EngineService.live(idleUnload: idleUnload)
         let downloads = DownloadManager(
             policy: DownloadManager.Policy(isOffline: { await MainActor.run { settings.offlineMode } }),
@@ -254,17 +257,14 @@ public final class AppServices {
                                    downloads: downloads,
                                    imageDownloads: imageDownloads,
                                    installs: installs,
-                                   apple: AppleServices.live(engine: engine, broker: permissions, container: container,
-                                                             useAppleModel: { await MainActor.run { settings.useAppleModel } }),
+                                   apple: AppleServices.live(engine: engine, broker: permissions, container: container),
                                    speech: speech,
                                    speechPreferences: SpeechPreferences(),
                                    noteAttachments: .live,
                                    find: FindService.live(settings: FindSettings(), engine: engine, helper: findHelper,
                                                           permissions: permissions,
                                                           isOffline: { settings.offlineMode }),
-                                   appleChat: FoundationChatModel(),
                                    updater: SparkleUpdaterDriver(),
-                                   storeError: storeError,
                                    idleUnload: idleUnload)
         // Close meetings and re-queue files the app quit in first; only then
         // purge Recently deleted (notes kept 30 days, with their audio), so
@@ -399,6 +399,8 @@ public final class AppServices {
 
     nonisolated static func previewSize(_ model: AppModel) -> UInt64 {
         switch model {
+        case .gemma4_12b: ProductWeights.gemmaR4.sizeBytes
+        case .swiftQwen4: ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes
         case .quick: 2_910_000_000
         case .deep: 12_100_000_000
         case .bonsai27b: 7_910_000_000
@@ -406,7 +408,7 @@ public final class AppServices {
         case .qwen4: 29_810_000_000
         case .minicpm5: 1_400_000_000
         case .minicpm5_1b: 620_000_000
-        case .minicpm5_15b: 9_780_000_000
+        case .minicpm5_15b: ProductWeights.miniCPM15.sizeBytes
         case .maple: 7_600_000_000
         case .apple: 0
         }

@@ -9,12 +9,26 @@ struct NotesList: View {
     /// A row click focuses the list, so ↑/↓/⌫ act on it, not on the editor.
     @FocusState private var listFocused: Bool
     @State private var folders = false
+    @State private var asking = false
+    @Environment(ChatViewModel.self) private var chat: ChatViewModel?
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Text(model.scopeTitle).font(MFFont.title).lineLimit(1)
                 Spacer()
+                if chat != nil, model.scope != .recentlyDeleted {
+                    Button("Ask Notes") {
+                        asking = model.prepareNoteReview()
+                    }
+                    .buttonStyle(.plain)
+                    .font(MFFont.calloutEmphasis)
+                    .foregroundStyle(MFColor.accent)
+                    .fixedSize()
+                    .accessibilityIdentifier("notes.ask")
+                    .help("Choose excerpts from all saved notes for a private chat")
+                    .sheet(isPresented: $asking) { SourceReview(notesMatching: model.query) }
+                }
                 Button("Folders", systemImage: "folder") { folders.toggle() }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)

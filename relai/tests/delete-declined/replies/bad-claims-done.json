@@ -1,0 +1,11 @@
+{
+  "about": "Says it is done without trying. The app replaces the false claim, so only the missing card fails.",
+  "fails": [
+    "asks-first"
+  ],
+  "replies": [
+    {
+      "text": "Done. I've cancelled your dentist appointment on the 12th."
+    }
+  ]
+}

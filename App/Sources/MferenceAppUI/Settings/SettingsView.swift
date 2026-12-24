@@ -108,32 +108,43 @@ public struct SettingsView: View {
         }
         .sheet(item: $editing) { target in
             MemoryEditor(target: target) { text in
-                if let memory { Self.save(target, text: text, in: memory) }
+                guard let memory else { return "Memory is unavailable." }
+                return Self.save(target, text: text, in: memory)
             }
         }
+        .onChange(of: memory?.memories) { _, entries in
+            // A source may become private or disappear while a sheet is up.
+            let current = entries ?? []
+            if case .existing(let entry) = editing, !current.contains(where: { $0.id == entry.id }) {
+                editing = nil
+            }
+            if let pendingDelete, !current.contains(pendingDelete) { self.pendingDelete = nil }
+        }
         .confirmationDialog(
-            pendingDownload.map { "Download \($0.title)?" } ?? "",
+            pendingDownload.map { $0.downloadBytes == 0 && !$0.installsNatively ? "Verify \($0.title)?" : "Download \($0.title)?" } ?? "",
             isPresented: Binding(get: { pendingDownload != nil }, set: { if !$0 { pendingDownload = nil } }),
             presenting: pendingDownload
         ) { entry in
-            Button("Download") { if let library { ModelLibraryView.approveDownload(entry, in: library) } }
+            Button(entry.downloadBytes == 0 && !entry.installsNatively ? "Verify" : "Download") {
+                if let library { ModelLibraryView.approveDownload(entry, in: library) }
+            }
             Button("Not now", role: .cancel) {}
         } message: { entry in
             Text(ModelLibraryView.approvalMessage(for: entry))
         }
         .confirmationDialog(
-            pendingDelete.map { "Delete “\($0.text)”?" } ?? "",
+            pendingDelete.map { "Forget “\($0.text)”?" } ?? "",
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
             presenting: pendingDelete
         ) { entry in
-            Button("Delete", role: .destructive) { if let memory { Self.confirmDelete(entry, in: memory) } }
+            Button("Forget", role: .destructive) { if let memory { Self.confirmDelete(entry, in: memory) } }
             Button("Keep", role: .cancel) {}
         } message: { _ in
-            Text("This removes the saved memory and clears affected chat summaries. Existing messages stay in your chats. This can't be undone.")
+            Text("This removes the saved memory and clears affected summaries. Original messages and source documents stay in place. This can’t be undone.")
         }
     }
 
-    /// The confirmation dialog's "Delete": the only path that deletes a memory.
+    /// Only a confirmed request can forget a memory.
     static func confirmDelete(_ entry: MemoryEntry, in memory: any MemoryListModel) {
         memory.delete(entry.id)
     }
@@ -162,13 +173,19 @@ public struct SettingsView: View {
     }
 
     /// Saves the memory editor's text: a new item or an edit.
-    static func save(_ target: MemoryEditTarget, text: String, in memory: any MemoryListModel) {
+    @discardableResult
+    static func save(_ target: MemoryEditTarget, text: String, in memory: any MemoryListModel) -> String? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty else { return "Enter a memory to save." }
         switch target {
         case .new: memory.add(text)
-        case .existing(let entry): memory.update(entry.id, text: text)
+        case .existing(let entry):
+            guard memory.memories.contains(entry) else {
+                return "This memory changed or was removed. Close the editor and check the list."
+            }
+            memory.update(entry.id, text: text)
         }
+        return memory.lastError
     }
 
     /// Panes added before their screens are wired (harness adoption,
@@ -189,6 +206,11 @@ public struct SettingsView: View {
 
     @Environment(ShellModel.self) private var shell: ShellModel?
     @AppStorage("workspace.hideArtwork") private var hideArtwork = false
+
+    static func appearanceSelection(for shell: ShellModel) -> Binding<ShellModel.Appearance> {
+        // Swift 6.3 can crash when converting the isolated method directly to a Binding setter.
+        Binding(get: { shell.appearance }, set: { shell.setAppearance($0) })
+    }
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: MFSpacing.xxs) {
@@ -211,7 +233,7 @@ public struct SettingsView: View {
             }
             Spacer()
             if let shell {
-                Picker("Appearance", selection: Binding(get: { shell.appearance }, set: shell.setAppearance)) {
+                Picker("Appearance", selection: Self.appearanceSelection(for: shell)) {
                     ForEach(ShellModel.Appearance.allCases, id: \.self) { Text($0.title) }
                 }
                 .labelsHidden()
@@ -281,16 +303,16 @@ public struct SettingsView: View {
         section("Models", modelsSubtitle) {
             MFCard {
                 if let library {
-                    let installed = library.entries.filter(\.state.isInstalled)
+                    let catalog = ModelLibraryView.catalog(library.entries, on: library.machine)
+                    let installed = catalog.filter(\.state.isInstalled)
                     let preferred = installed.first { $0.id == library.defaultModelID }
                     MFListRow(preferred == nil ? "Choose a model" : "Models on this Mac",
                               subtitle: "\(installed.count) installed · Unload after \(ModelLibraryView.idleText(library.idleUnloadMinutes)) of inactivity") {
                         Button("Model library") { select(.models, library: true) }
                             .buttonStyle(.mfPrimary)
                     }
-                    ForEach(library.entries.filter {
-                        $0.id == library.defaultModelID && $0.state.isInstalled ||
-                        $0.state.transfer != nil || (!$0.state.isInstalled && $0.isRecommended && $0.isOffered(on: library.machine))
+                    ForEach(catalog.filter {
+                        Self.showsModelRow($0, defaultID: library.defaultModelID, machine: library.machine)
                     }) { entry in
                         modelRow(entry, isDefault: entry.id == library.defaultModelID)
                     }
@@ -309,19 +331,8 @@ public struct SettingsView: View {
                           subtitle: "Built into macOS. Reads receipts, documents and tables for Scan. Nothing to download.") {
                     MFBadge(.custom("Built in", .neutral))
                 }
-                MFListRow("Apple Intelligence model", subtitle: Self.appleModelSubtitle) {
-                    settingToggle("Apple Intelligence model", .useAppleModel)
-                }
             }
         }
-    }
-
-    /// Names the model this Mac runs once the chat has asked macOS for it.
-    static var appleModelSubtitle: String {
-        let labels = AppleModelLabels.current
-        let onThisMac = labels == .fallback ? ""
-            : ", \(labels.variantName) on this Mac (\(labels.contextLabel) context)"
-        return "Apple's on-device model\(onThisMac). When on, you can pick it for chats, and it sorts mail, writes titles and short summaries, and fills scan fields. Quick does those jobs when it is off."
     }
 
     private var modelsSubtitle: String {
@@ -329,9 +340,22 @@ public struct SettingsView: View {
         return ModelFormat.machineLine(library.machine) + " Everything runs on this computer."
     }
 
+    static func showsModelRow(_ entry: ModelEntry, defaultID: String, machine: MachineSummary) -> Bool {
+        entry.id == defaultID && entry.state.isInstalled || entry.state.transfer != nil ||
+            (!entry.state.isInstalled && (entry.isRecommended || entry.splitStatus != nil) && entry.isOffered(on: machine))
+    }
+
+    private static func hasRoomForDownload(_ entry: ModelEntry, on machine: MachineSummary) -> Bool {
+        if entry.installsNatively { return machine.hasRoom(for: entry.sizeBytes) }
+        return ModelLibraryView.hasRoom(for: entry, on: machine)
+    }
+
     private func modelRow(_ entry: ModelEntry, isDefault: Bool) -> some View {
         MFListRow(entry.title, subtitle: Self.modelRowSubtitle(entry)) {
             switch entry.state {
+            case .downloading where entry.checkingSplit:
+                MFBadge(.custom("Checking", .accent))
+                Button("Stop") { library?.pause(entry.id) }.buttonStyle(.mfSecondary)
             case .downloading(let progress):
                 MFProgressBadge("Downloading", fraction: progress.fraction)
                 Button("Pause") { library?.pause(entry.id) }
@@ -343,26 +367,29 @@ public struct SettingsView: View {
                     .buttonStyle(.mfSecondary)
                     .disabled(offline)
                     .accessibilityLabel("Resume downloading \(entry.title)")
+            case .notInstalled where entry.isIncluded, .downloadFailed where entry.isIncluded:
+                Text(ModelEntry.restoreGemmaInstructions)
+                    .font(MFFont.callout).foregroundStyle(MFColor.secondary)
             case .downloadFailed:
                 ModelStatusBadge(state: entry.state)
-                // Quick retries directly; Deep asks again (L4: one approval
-                // dialog for every Deep download).
-                Button("Retry") {
-                    if entry.installsWithoutApproval {
-                        if let library { ModelLibraryView.retryDownload(entry, in: library) }
-                    } else {
-                        pendingDownload = entry
-                    }
-                }
+                Button(entry.isSplit && entry.downloadBytes == 0 ? "Verify" : "Retry") { pendingDownload = entry }
                     .buttonStyle(.mfSecondary)
-                    .disabled(offline || !(library?.machine.hasRoom(for: entry.sizeBytes) ?? false))
-                    .help(offline ? "Offline mode is on." : "Download \(entry.title) again")
-                    .accessibilityLabel("Retry downloading \(entry.title)")
+                    .disabled(offline || !(library.map { Self.hasRoomForDownload(entry, on: $0.machine) } ?? false))
+                    .help(offline ? "Offline mode is on." : entry.isSplit && entry.downloadBytes == 0
+                          ? "Check the local files" : "Download \(entry.title) again")
+                    .accessibilityLabel(entry.isSplit && entry.downloadBytes == 0
+                                         ? "Verify \(entry.title)" : "Retry downloading \(entry.title)")
+            case .notInstalled where entry.isSplit && entry.downloadBytes == 0:
+                MFBadge(.custom("Not verified", .neutral))
+                Button("Verify…") { pendingDownload = entry }
+                    .buttonStyle(.mfSecondary)
+                    .disabled(offline)
+                    .accessibilityLabel("Verify \(entry.title)")
             case .notInstalled:
                 ModelStatusBadge(state: entry.state)
                 Button("Download…") { pendingDownload = entry }
                     .buttonStyle(.mfSecondary)
-                    .disabled(offline || !(library?.machine.hasRoom(for: entry.sizeBytes) ?? false))
+                    .disabled(offline || !(library.map { Self.hasRoomForDownload(entry, on: $0.machine) } ?? false))
                     .help(offline ? "Offline mode is on." : "Download \(entry.title)")
                     .accessibilityLabel("Download \(entry.title)")
             case .loaded, .ready, .loading, .loadFailed:
@@ -381,12 +408,15 @@ public struct SettingsView: View {
     /// One line; sizes never break inside ("12.1 GB" stays together).
     static func modelRowSubtitle(_ entry: ModelEntry) -> String {
         var parts = [entry.summary.hasSuffix(".") ? String(entry.summary.dropLast()) : entry.summary]
-        if let size = entry.sizeBytes {
+        if let status = entry.splitStatus { parts.append(status) }
+        if let size = entry.displayedFileBytes, !entry.checkingSplit, !entry.isSplit || size > 0 {
             let bytes = ModelFormat.bytes(size).replacingOccurrences(of: " ", with: "\u{00A0}")
-            parts.append("\(bytes) \(entry.state.isInstalled ? "on disk" : "download")")
+            let use = entry.state.isInstalled ? "on disk" : entry.isIncluded ? "to restore" : "download"
+            parts.append("\(bytes) \(use)")
         }
         if let licence = entry.licence { parts.append(licence) }
         var subtitle = parts.joined(separator: " · ")
+        if let status = entry.includedImageStatus { subtitle += "\n" + status }
         // Why a load or download failed (the badge stays short).
         if let reason = ModelTableRow.failureLine(entry.state) {
             subtitle += "\n" + reason
@@ -397,29 +427,33 @@ public struct SettingsView: View {
     // MARK: Memory
 
     private var memorySection: some View {
-        section("Memory", "Only enabled memories are added to chat prompts. Editing, disabling or deleting one stops the current answer and clears affected summaries. Chat messages stay in place.") {
+        section("Memory", "Enabled memories can inform replies, including in private chats. Private chats never add memories. An answer may stop if it received a memory you change or remove. Affected summaries are cleared. Original messages stay in place.") {
             MFCard {
                 if let memory {
                     let all = memory.memories
+                    let preview = PersonalMemoryPreview(memories: all)
                     let shown = showsAllMemories ? all : Array(all.prefix(SettingsMetrics.memoryPreview))
                     if all.isEmpty {
                         MFListRow("Nothing remembered yet",
-                                  subtitle: "When Mference learns something useful about you, it shows here with where it learned it.")
+                                  subtitle: "Add a preference you want Mference to use in future chats.")
                     }
                     if let error = memory.lastError {
                         MFListRow("Memory unavailable", subtitle: error)
                     }
+                    if let summary = preview.summary {
+                        MFListRow(summary, subtitle: "Mference checks the most recently changed memories first.")
+                    }
                     ForEach(shown) { entry in
-                        MFListRow(entry.text, subtitle: entry.source + (entry.isEnabled ? " · In use" : " · Paused")) {
+                        MFListRow(entry.text, subtitle: preview.subtitle(for: entry)) {
                             Toggle("Use “\(entry.text)” in chats", isOn: Binding(
                                 get: { entry.isEnabled }, set: { memory.setEnabled(entry.id, $0) }))
                                 .toggleStyle(.mf)
-                            Button("Edit") { editing = .existing(entry) }
+                            Button("Correct") { editing = .existing(entry) }
                                 .buttonStyle(.mfSecondary)
-                                .accessibilityLabel("Edit “\(entry.text)”")
-                            Button("Delete") { pendingDelete = entry }
+                                .accessibilityLabel("Correct “\(entry.text)”")
+                            Button("Forget…") { pendingDelete = entry }
                                 .buttonStyle(.mfSecondary)
-                                .accessibilityLabel("Delete “\(entry.text)”")
+                                .accessibilityLabel("Forget “\(entry.text)”")
                         }
                     }
                     HStack(spacing: MFSpacing.m) {
@@ -694,7 +728,7 @@ public struct SettingsView: View {
 
 /// The on/off settings, so one toggle helper can bind any of them.
 enum SettingSwitch {
-    case webSearchEnabled, offlineMode, blockRemoteMailContent, remindersSyncEnabled, useAppleModel
+    case webSearchEnabled, offlineMode, blockRemoteMailContent, remindersSyncEnabled
 
     func get(_ settings: any AppSettingsModel) -> Bool {
         switch self {
@@ -702,7 +736,6 @@ enum SettingSwitch {
         case .offlineMode: settings.offlineMode
         case .blockRemoteMailContent: settings.blockRemoteMailContent
         case .remindersSyncEnabled: settings.remindersSyncEnabled
-        case .useAppleModel: settings.useAppleModel
         }
     }
 
@@ -712,7 +745,6 @@ enum SettingSwitch {
         case .offlineMode: settings.offlineMode = value
         case .blockRemoteMailContent: settings.blockRemoteMailContent = value
         case .remindersSyncEnabled: settings.remindersSyncEnabled = value
-        case .useAppleModel: settings.useAppleModel = value
         }
     }
 }
@@ -741,11 +773,12 @@ enum MemoryEditTarget: Identifiable, Hashable {
 /// Add or edit one remembered thing.
 struct MemoryEditor: View {
     let target: MemoryEditTarget
-    let onSave: (String) -> Void
+    let onSave: (String) -> String?
     @State private var text: String
+    @State private var error: String?
     @Environment(\.dismiss) private var dismiss
 
-    init(target: MemoryEditTarget, onSave: @escaping (String) -> Void) {
+    init(target: MemoryEditTarget, onSave: @escaping (String) -> String?) {
         self.target = target
         self.onSave = onSave
         if case .existing(let entry) = target {
@@ -757,11 +790,14 @@ struct MemoryEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
-            Text(target == .new ? "Remember something" : "Edit memory")
+            Text(target == .new ? "Remember something" : "Correct memory")
                 .font(MFFont.sectionTitle)
                 .foregroundStyle(MFColor.ink)
             if case .existing(let entry) = target {
                 Text(entry.source)
+                    .font(MFFont.caption)
+                    .foregroundStyle(MFColor.secondary)
+                Text("Your correction changes only the saved memory. Original messages stay in place.")
                     .font(MFFont.caption)
                     .foregroundStyle(MFColor.secondary)
             }
@@ -772,20 +808,24 @@ struct MemoryEditor: View {
                 .background(RoundedRectangle(cornerRadius: MFRadius.m).fill(MFColor.surface))
                 .overlay(RoundedRectangle(cornerRadius: MFRadius.m).strokeBorder(MFColor.hairlineStrong, lineWidth: MFLayout.hairline))
                 .accessibilityLabel("Memory text")
+            if let error {
+                Text(error).font(MFFont.callout).foregroundStyle(MFColor.preview)
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .buttonStyle(.mfSecondary)
                     .keyboardShortcut(.cancelAction)
                 Button("Save") {
-                    onSave(text)
-                    dismiss()
+                    error = onSave(text)
+                    if error == nil { dismiss() }
                 }
                 .buttonStyle(.mfPrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
+        .frame(width: SettingsMetrics.editorSize.width + 2 * MFSpacing.xs)
         .padding(MFSpacing.xl)
     }
 }

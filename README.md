@@ -1,25 +1,25 @@
 <p align="center">
-  <a href="https://neelm0906.github.io/Mference/"><img src="site/assets/icon.png" alt="Mference logo" width="120"></a>
+  <a href="https://mference.app/"><img src="site/assets/icon.png" alt="Mference logo" width="120"></a>
 </p>
 
 <h1 align="center">Mference</h1>
 
 <p align="center">
   <b>Truly private AI, on your Mac.</b><br>
-  Run several models and pick the right one for the job. Chat with your files,
-  find files by what is in them, scan images, search the web when you want to,
-  and keep your calendar and to-dos in step with your Mac. Nothing leaves it
-  unless you ask.
+  Ask a question, draft a reply or make sense of a folder of documents.
+  Mference runs the assistant on your Mac. You choose which folders to index,
+  which accounts to connect and when to send a web query.
 </p>
 
 <p align="center">
-  <a href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg"><img src="https://img.shields.io/badge/Download_for_Mac-Mference.dmg-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download Mference for Mac" height="44"></a><br>
-  <sub>Apple Silicon, macOS 26 or later. Signed with a Developer ID and notarized by Apple: open the
-  download and drag Mference to Applications. It can update itself; you choose how in Settings &gt; Updates.</sub>
+  <b>Mac 0.4 beta</b> · Apple silicon, 16 GB or more, macOS 26 or later<br>
+  <a href="#get-started">Offline installation</a> ·
+  <a href="https://github.com/NeelM0906/Mference/releases">Previously published releases</a>
+  <br><sub>The public 0.3 release has a different model library and setup flow.</sub>
 </p>
 
 <p align="center">
-  <a href="https://neelm0906.github.io/Mference/"><b>neelm0906.github.io/Mference</b></a>
+  <a href="https://mference.app/"><b>mference.app</b></a>
 </p>
 
 <p align="center">
@@ -33,12 +33,16 @@
 
 ## What it does
 
-- **Runs several models, all on your Mac.** Quick ones for everyday replies,
-  Deep ones for harder work, and large mixture-of-experts models that stream
-  from the SSD. Pick one per chat; the app shows how much memory each needs
-  before you load it. [The models](#models).
+- **Start with Gemma 4 12B.** The offline installer includes Mference R4
+  and its image encoder. The two [other models](#models) are optional.
+- **Check an answer against your sources.** Open **File › Ask About Sources…**
+  to compare meeting notes with a price table, inspect citations, verify a
+  column total and edit an unsent draft. [Try it with local files](docs/SELECTED_SOURCES.md).
 - **Chat with your files.** Ask about what's in your files, like a lease, a
   quote or your notes, and the answer comes back with the files it used.
+  Attach a CSV or TSV and ask about a code such as RS-408. For unambiguous
+  matches, expand the matching rows beside your question to check the
+  original cells, including blanks.
 - **Find files by what is in them**: "the lease clause about pets", "that
   screenshot with the wifi password", "the zebra photo". Word matches show as
   you type and meaning matches follow, from any app with ⌥Space. Turn on photos,
@@ -54,7 +58,9 @@
   on, and questions about your week answered from your own calendar.
 - **Notes** with checklists, headings and attachments, kept on your Mac.
   Dictate into any note, record a meeting with speaker labels and get its
-  decisions and action items, or transcribe an audio file.
+  decisions and action items, or transcribe an audio file. Choose **Ask Notes**
+  to select saved passages and review a draft in a private chat. Check the
+  numbered sources against the quoted lines or transcript times.
 - **Mail** reads your Apple Mail mailboxes and drafts replies in your voice.
   Nothing is sent until you press Send.
 
@@ -73,120 +79,88 @@
   </tr>
 </table>
 
-### No internet, same assistant
-
-Every answer below was written with Offline mode on, by a different model.
-
-<table>
-  <tr>
-    <td width="50%"><img src="docs/assets/readme/offline-quick.jpg" alt="Quick 4B, offline, turning notes into a message to a landlord"><br><sub><b>Quick 4B</b>: notes into a message.</sub></td>
-    <td width="50%"><img src="docs/assets/readme/offline-bonsai.jpg" alt="Bonsai 27B, offline, explaining a heat pump to a 10-year-old"><br><sub><b>Bonsai 27B</b>: a heat pump for a 10-year-old.</sub></td>
-  </tr>
-</table>
-
-Your chats, notes, files, mail and calendar stay on the Mac. The app asks for
-Calendar, Reminders, Mail, Full Disk Access, the microphone, call audio, the
-camera or Photos only when you first use the feature that needs it.
-
-<sub>Screenshots are from the app itself, running with demo data: the mail,
-calendar and files, and the people in them, are invented. Web answers are live
-model output, shown as generated. The Errands tab they show is not built yet.</sub>
-
 ## Models
 
-Three kinds, all running on your Mac. Every figure below is from one 32 GB
-M1 Max at a 512-token prompt: indicative, not a protocol benchmark, and your
-Mac will differ.
+Choose one model per conversation. Switching unloads the current model.
+Disk sizes below are decimal and cover the model files. The app and its
+local services also need storage and memory.
 
-**Quick: 5B and under.** Fast, small, and fine on any Apple Silicon Mac.
+| Model | Use | Format | Download | Mac memory |
+| --- | --- | --- | --- | --- |
+| [Gemma 4 12B](https://huggingface.co/google/gemma-4-12B-it) · Mference R4 | Default for chat, mail, search, files and images | Q4_K_M with F16 image encoder | Included, 7.50 GB | 16 GB or more |
+| [MiniCPM5 15B-A2.5B](https://huggingface.co/bartowski/MiniCPM5-15B-A2.5B-GGUF) | Optional text model | Q4_K_M | 9.78 GB | 16 GB or more |
+| [Swift-Qwen4 35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF) | Optional text model for larger Macs | IQ2_S, two files | 25.54 GB | 32 GB or more |
 
-| Model | On disk | Prefill / decode (tok/s) | Peak memory |
-| --- | ---: | --- | ---: |
-| [Qwen3.5-4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) UD-Q4_K_XL (the default) | 2.9 GB | 599 / 50 | 1.3 GB |
-| [MiniCPM5-2B](https://huggingface.co/openbmb/MiniCPM5-2B) | 1.4 GB | 422 / 72 | 0.8 GB |
-| [MiniCPM5-1B](https://huggingface.co/openbmb/MiniCPM5-1B-MLX) MLX 4-bit | 0.6 GB | 990 / 154 | 0.2 GB + 0.6 GB mapped |
-
-**Deep: 27B dense.** Harder reasoning and longer documents. Both draft several
-tokens per step (MTP) and check them, so they answer faster.
-
-| Model | On disk | Prefill / decode (tok/s) | Peak memory |
-| --- | ---: | --- | ---: |
-| [Qwen3.8-27B GSQ-RCO](https://huggingface.co/ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF) IQ3_S | 12.1 GB | 85 / 17 | 3.1 GB + 12.1 GB mapped |
-| [Ternary Bonsai 2.5 27B](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) Q2_0 | 7.9 GB | 95 / 22 | 3.2 GB + 7.9 GB mapped |
-
-**Mixture-of-experts.** Large models that use a few billion parameters per
-token. Maple reads the experts each token needs from the SSD; Qwen 4 and
-MiniCPM5 15B run through llama.cpp.
-
-| Model | On disk | Prefill / decode (tok/s) | Peak memory |
-| --- | ---: | --- | ---: |
-| [Qwen 4 35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) UD-IQ3_S with MTP, 32 GB Macs and up | 29.8 GB | 420 / 49 | 1.3 GB + 29.8 GB mapped |
-| [MiniCPM5 15B-A2.5B](https://huggingface.co/bartowski/MiniCPM5-15B-A2.5B-GGUF) Q4_K_M | 9.8 GB | 904 / 71 | 1.1 GB + 9.8 GB mapped |
-| [Maple Preview](https://huggingface.co/deepgrove/maple-preview-2bit-mlx) 20B-A1B | 6.6 GB | 44 / 33 | 0.7 GB |
-| [Inkling 2 Mini](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) UD-Q4_K_XL (looped), 32 GB Macs and up | 17.7 GB | 229 / 26 | 14.4 GB |
-
-Inkling 2 Mini keeps the experts of its looped core in memory on 32 to 47 GB
-Macs and reads the rest ahead of use, and from 48 GB it keeps every layer.
+An 8 GB Mac cannot safely hold any of these configurations in the
+[current memory simulation](docs/ENGINE.md#metal-prefill-and-memory-checks).
+Available memory and the size of your request also affect what can run.
+Earlier chats retain their original model labels. Choosing a replacement
+keeps those messages intact. Existing model files stay on disk.
 
 ## Get started
 
-Mference runs on Apple Silicon Macs with macOS 26 or later. It is pre-release,
-signed with an Apple Developer ID and notarized by Apple. There are three ways
-to install it.
+1. Open the offline beta disk image and double-click **Install Mference**.
+   Keep the disk image mounted until the checks and installation finish.
+2. Choose **Open Mference**, then **Start chatting**. You can ask a question
+   without an account or a second model download.
+3. To try a file, choose a folder in Find, let it index, then turn on Files
+   in a chat. Ask for the source and check it before relying on a date or
+   amount. Web search, Mail, Calendar and speech are optional. Connected
+   services may sync data and some features need their own setup.
+4. To return to a long document in Gemma or MiniCPM5, you can enable
+   **Settings › Chat › Reuse the last long chat after restart**. This saves
+   one encrypted checkpoint of up to 8 GiB. Private chats are excluded.
+   Turn the option off to clear the checkpoint.
 
-**Download the app.**
-[**Download Mference.dmg**](https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg)
-(the latest release), open it and drag Mference to Applications. First run
-asks whether to check for updates automatically; change it later in
-Settings > Updates, or use Mference > Check for Updates… at any time.
-
-**One line in Terminal.** Downloads the latest release, checks its SHA-256 and
-puts Mference in Applications. An older copy goes to
-the Trash; your chats and models stay. [Read the script](install.sh) before you
-run it:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/NeelM0906/Mference/main/install.sh | bash
-```
-
-**Build from source.** You need Xcode 26: the app does not build with the
-Command Line Tools alone, because SwiftData's `@Model` macro ships only with
-Xcode. The CLI, server and installer build with either.
-
-```sh
-git clone https://github.com/NeelM0906/Mference.git
-cd Mference
-App/Scripts/searxng/prepare.sh --fetch   # once: fetches and verifies the bundled search engine
-App/Scripts/run.sh                       # builds, bundles and opens the app
-```
-
-The first build compiles the engine and the vendored llama.cpp from scratch and
-takes about six minutes on an M1 Max, with little output for long stretches;
-it has not hung. Later builds reuse that work and are much faster.
-
-On first run the app helps you pick a model, and every model installs from
-inside the app, in Settings > Models: Qwen3.5-4B, Qwen3.8-27B, Bonsai,
-MiniCPM5 15B and Qwen 4 download into `~/llm-models/gguf/`, and Mference's
-installer puts the other four into `~/llm-models`. Installs can be paused and
-continued later. The same four also install from the terminal, and the app
-finds them on its own:
-
-```sh
-swift run -c release MferenceRepack --model maple --output ~/llm-models/maple.gturbo
-# or --model minicpm5 / minicpm5-1b / inkling2mini; resume an interrupted install with --resume
-```
+If a copy is interrupted, run the installer again. A missing or damaged
+Gemma file requires the original installer or a matching verified local
+file. See [installation and recovery](App/docs/OFFLINE_INSTALLER.md).
+Optional models need your approval in **Settings › Models** and use
+`~/llm-models/gguf/` by default.
 
 ## For developers
 
-The app runs on `MferenceEngine`, which serves every model through one API
-with two backends: Mference's own Swift and Metal runtime for `.gturbo`
-installs, and llama.cpp, linked in-process, for GGUF files. The same engine
-powers an OpenAI-compatible local server and a command-line tool.
+For an offline [engine source check](docs/ENGINE.md#check-the-engine-from-a-source-archive),
+use Git and Python 3.9 or later. The [model-free Metal checks](docs/ENGINE.md#metal-prefill-and-memory-checks)
+exercise the GGUF engine the app and server share through `MferenceEngine`
+and llama.cpp. The native CLI and repacker are separate developer tools.
+
+Build on an Apple silicon Mac with macOS 26 or later, full Xcode and
+Swift 6.2 or later. SwiftPM fetches pinned dependencies on the first
+build. The app also needs a verified SearXNG runtime. The following
+commands prepare a development app with runtime shader compilation.
+Set `MFERENCE_METAL_TOOLS` as described in the Metal checks to include
+precompiled libraries.
+
+```sh
+App/Scripts/searxng/prepare.sh --fetch
+swift build -j 4 -c release --package-path App --force-resolved-versions --product MferenceMac
+App/Scripts/bundle.sh --no-build
+```
+
+Keep the extracted directory intact. The app uses the parent package,
+which includes a [patched Jinja snapshot](Vendor/swift-jinja/README.md).
+SwiftPM may warn that Swift Transformers also requests `swift-jinja`.
+Keep both lockfiles and the local snapshot. If a shell sets
+`SWIFTCI_USE_LOCAL_DEPS`, unset it before building so SwiftPM uses the
+pinned dependencies instead of looking for sibling checkouts.
+
+After building, run the Mac app tests from the extracted directory with
+`Scripts/test.sh -j 4 --package-path App --disable-automatic-resolution`.
+They use fake services and need no model files. Running `Scripts/test.sh`
+alone tests the root package. The optional disk image fixture needs a Git
+checkout because the installer records the source revision.
+
+The checkout contains no weights. The Google link above identifies the
+base model. The [offline installer](App/docs/OFFLINE_INSTALLER.md)
+requires Mference R4 and its matching projector from an existing verified
+installation or the corresponding beta distribution.
 
 - [Engine API](docs/ENGINE.md)
 - [Local OpenAI-compatible server](docs/OPENAI_SERVER.md) and
   [runtime controls](docs/RUNTIME_CONTROLS.md)
-- [Benchmarking your Mac](docs/COMMUNITY_BENCHMARKS.md)
+- [Compare GGUF engine builds](docs/GGUF_BENCHMARKS.md) or
+  [benchmark the native CLI](docs/COMMUNITY_BENCHMARKS.md)
 - [CLAUDE.md](CLAUDE.md) for architecture, commands and invariants,
   [CONTRIBUTING.md](CONTRIBUTING.md) before a pull request, and
   [SECURITY.md](SECURITY.md) to report a security issue
@@ -201,6 +175,6 @@ under [LICENSE-GGML](LICENSE-GGML) and Maple's MLX-derived kernels under
 its source) and the Geist font (OFL). See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Model weights are not part of this repository and keep their own licenses.
-[Maple Preview](https://huggingface.co/deepgrove/maple-preview) is MIT; its
-2-bit MLX repository added the same MIT card after the revision Mference pins.
+Model weights retain their own licenses. The offline installer supplies
+the [Gemma modification notice](App/Scripts/OfflineInstaller/Gemma.txt)
+and the applicable licenses.

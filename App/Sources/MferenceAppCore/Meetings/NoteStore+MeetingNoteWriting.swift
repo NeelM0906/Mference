@@ -189,7 +189,7 @@ enum MeetingBlocks {
     static func rowText(_ item: MeetingActionItem) -> String {
         var text = item.text
         if let owner = item.owner { text += ownerSeparator + owner }
-        if let due = item.due { text += ownerSeparator + duePrefix + due }
+        if let due = item.separateDue { text += ownerSeparator + duePrefix + due }
         return text
     }
 
@@ -313,7 +313,9 @@ enum MeetingBlocks {
                 continue
             }
             guard inActionItems, case .check(let runs, let done, _) = block else { continue }
-            let text = runs.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            // Backspace can join the generated end marker to this row.
+            let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: generatedMark))
+            let text = runs.map(\.text).joined().trimmingCharacters(in: trim)
             guard let item = parseRow(text) else { continue }
             rows.append(MeetingActionItemRow(item: item, isDone: done))
         }
@@ -344,7 +346,29 @@ enum MeetingBlocks {
     /// The sections' text with `oldName` (a whole name, not part of a word)
     /// changed to `newName`.
     static func renaming(_ sections: MeetingSections, from oldName: String, to newName: String) -> MeetingSections {
-        func swap(_ text: String) -> String { replacingName(oldName, with: newName, in: text) }
+        renaming(sections, by: [oldName: newName])
+    }
+
+    /// Match the original strings once so a replacement that is itself
+    /// another speaker's old name cannot be renamed a second time.
+    static func renaming(_ sections: MeetingSections, by names: [String: String]) -> MeetingSections {
+        guard names.contains(where: { $0.key != $0.value }) else { return sections }
+        let alternatives = names.keys.filter { !$0.isEmpty }.sorted { $0.count > $1.count }
+            .map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
+        guard !alternatives.isEmpty, let pattern = try? NSRegularExpression(
+            pattern: "(?<![\\p{L}\\p{N}])(?:" + alternatives + ")(?![\\p{L}\\p{N}])")
+        else { return sections }
+        func swap(_ text: String) -> String {
+            let matches = pattern.matches(in: text, range: NSRange(text.startIndex..., in: text))
+            guard !matches.isEmpty else { return text }
+            let result = NSMutableString(string: text)
+            for match in matches.reversed() {
+                if let name = names[(text as NSString).substring(with: match.range)] {
+                    result.replaceCharacters(in: match.range, with: name)
+                }
+            }
+            return result as String
+        }
         var result = sections
         result.overview = sections.overview.map(swap)
         result.summary = sections.summary.map(swap)
@@ -370,17 +394,41 @@ enum MeetingBlocks {
                 continue
             }
             guard !inQuotes else { continue }
-            func swap(_ runs: [TextRun]) -> [TextRun] {
-                runs.map { run in
+            func swap(_ runs: [TextRun], checklist: Bool = false) -> [TextRun] {
+                var remaining = Int.max
+                if checklist {
+                    // A separate deadline is never a speaker. A different
+                    // owner's full name can also contain this speaker's name.
+                    let text = runs.map(\.text).joined()
+                    let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: generatedMark))
+                    if let item = parseRow(text.trimmingCharacters(in: trim)) {
+                        var prefix = text[...]
+                        if item.due != nil, let due = prefix.range(of: ownerSeparator, options: .backwards) {
+                            prefix = prefix[..<due.lowerBound]
+                        }
+                        if let owner = item.owner, owner != oldName,
+                           let field = prefix.range(of: ownerSeparator, options: .backwards) {
+                            prefix = prefix[..<field.lowerBound]
+                        }
+                        remaining = prefix.utf16.count
+                    }
+                }
+                // The boundary may fall inside a styled run.
+                return runs.map { run in
+                    guard remaining > 0 else { return run }
+                    let text = run.text as NSString
+                    let count = min(remaining, text.length)
+                    remaining -= count
                     var run = run
-                    run.text = replacingName(oldName, with: newName, in: run.text)
+                    run.text = replacingName(oldName, with: newName, in: text.substring(to: count))
+                        + text.substring(from: count)
                     return run
                 }
             }
             switch blocks[index] {
             case .paragraph(let runs): result[index] = .paragraph(runs: swap(runs))
             case .bullet(let runs, let indent): result[index] = .bullet(runs: swap(runs), indent: indent)
-            case .check(let runs, let done, let indent): result[index] = .check(runs: swap(runs), done: done, indent: indent)
+            case .check(let runs, let done, let indent): result[index] = .check(runs: swap(runs, checklist: true), done: done, indent: indent)
             default: break
             }
         }

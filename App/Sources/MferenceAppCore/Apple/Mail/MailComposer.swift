@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// What the compose card's Quick tools do.
+/// What the compose card's Mference tools do.
 public enum ComposeAction: Sendable, Hashable {
     /// The body from the prompt, building on any notes already in the body.
     case draft
@@ -35,11 +35,11 @@ public final class MailComposer {
     public var to = ""
     public var subject = ""
     public var body = ""
-    /// What the person asked Quick to write; kept across actions and Undo.
+    /// What the person asked Mference to write; kept across actions and Undo.
     public var prompt = ""
     public private(set) var assistState: AssistState = .idle
     public private(set) var sendState: SendState = .idle
-    /// The text before the last Quick change, for Undo.
+    /// The text before the last Mference change, for Undo.
     public private(set) var undo: (body: String, subject: String)?
 
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -101,14 +101,14 @@ public final class MailComposer {
         ![to, subject, body, prompt].allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
-    // MARK: Quick
+    // MARK: Mference
 
     public var isWriting: Bool {
         if case .writing = assistState { return true }
         return false
     }
 
-    /// The fields are read-only while Quick writes or the message sends.
+    /// The fields are read-only while Mference writes or the message sends.
     public var isLocked: Bool { isWriting || sendState == .sending }
 
     public var canDraft: Bool {
@@ -122,14 +122,14 @@ public final class MailComposer {
 
     public var canUndo: Bool { !isLocked && undo != nil }
 
-    /// "Quick 4B", shown beside the tools.
-    public var modelLabel: String? { writer?.model.shortName }
+    /// A specific model is selected only when the person starts a job.
+    public var modelLabel: String? { writer == nil ? nil : "On this Mac" }
 
-    /// Starts a Quick action; `waitForAssist()` awaits it (tests).
+    /// Starts a Mference action; `waitForAssist()` awaits it (tests).
     public func run(_ action: ComposeAction) {
         let allowed = action == .draft ? canDraft : canRewrite
         guard allowed, let writer else {
-            if writer == nil { assistState = .failed("Quick is needed to write drafts. Install it from the model library.") }
+            if writer == nil { assistState = .failed("Choose an installed model in Settings > Models to write drafts.") }
             return
         }
         generation += 1
@@ -167,7 +167,7 @@ public final class MailComposer {
             case let error as EngineServiceError: assistState = .failed(error.userMessage)
             case let error as AssistantModelError: assistState = .failed(error.userMessage)
             case let error as MailComposeError: assistState = .failed(error.userMessage)
-            default: assistState = .failed("Quick could not write this.")
+            default: assistState = .failed("Mference couldn’t complete this draft.")
             }
         }
     }
@@ -180,7 +180,7 @@ public final class MailComposer {
         if isWriting { assistState = .idle }
     }
 
-    /// Puts back the body and subject from before the last Quick change.
+    /// Puts back the body and subject from before the last Mference change.
     public func undoAssist() {
         guard canUndo, let undo else { return }
         body = undo.body

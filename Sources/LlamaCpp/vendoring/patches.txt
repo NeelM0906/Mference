@@ -1,0 +1,8 @@
+qsa-index.patch
+prefix-stream.patch
+sparse-scratch.patch
+rolling-qsa.patch
+prefill.patch
+prefill-staging.patch
+metallib-fallback.patch
+assistant-metal.patch

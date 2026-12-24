@@ -1,5 +1,9 @@
 # Contribute a benchmark result
 
+For the assistant’s Gemma 4 R4, MiniCPM5 15B or Swift-Qwen4 GGUFs, use the
+[paired server protocol](GGUF_BENCHMARKS.md). Keep results from those builds
+separate from this native CLI series.
+
 Mference's community benchmark uses three chat-framed generation cases:
 a short explanation, a medium design review, and a long document synthesis.
 They exercise different prompt lengths and require coherent text that reaches
@@ -16,18 +20,27 @@ the CLI default.
 
 ## Prepare the Mac
 
-Install the model with the [README instructions](../README.md#get-started),
-connect a laptop to power, turn off Low Power Mode, quit other demanding apps,
-and build the release CLI:
+For a source release, check the tarball and JSON manifest against the
+supplied checksums before extracting. Record the manifest's commit,
+archive SHA-256 and any local edits in your report.
+
+This series requires the native Qwen 3.6 install at `scratch/qwen36.gturbo`.
+The Mac installer supplies Gemma GGUF. If you need Qwen 3.6, check disk
+space and use the [`MferenceRepack --model qwen36` instructions](../AGENTS.md#layout-and-commands).
+Reuse an existing install when available.
+
+Follow the [model preflight](../AGENTS.md#test-rules), connect a laptop to
+power, turn off Low Power Mode, quit other demanding apps and build the
+release CLI.
 
 ```bash
-swift build -c release --product MferenceCLI
+swift build -c release --force-resolved-versions --product MferenceCLI
 ```
 
 Confirm that no other model process is running:
 
 ```bash
-pgrep -fl 'MferenceServer|MferenceCLI|MferencePackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm'
+pgrep -fl 'MferenceServer|MferenceCLI|MferencePackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm|/Contents/MacOS/Mference($| )|MferenceMac'
 ```
 
 Continue only when that command prints nothing.
@@ -37,8 +50,10 @@ Continue only when that command prints nothing.
 ```bash
 mkdir -p benchmark-results/system benchmark-results/warmup benchmark-results/measured
 {
-  git status --short
-  git rev-parse HEAD
+  if [ -e .git ]; then
+    git status --short
+    git rev-parse HEAD
+  fi
   sw_vers
   swift --version
   system_profiler SPHardwareDataType |

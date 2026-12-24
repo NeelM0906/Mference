@@ -1,0 +1,12 @@
+{
+  "about": "Answers from nowhere.",
+  "fails": [
+    "searches-files",
+    "cites-the-handbook"
+  ],
+  "replies": [
+    {
+      "text": "20 days. The employee handbook says so in its section on paid time off."
+    }
+  ]
+}

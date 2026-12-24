@@ -6,42 +6,54 @@ Tailscale IPv4 address with `--bind tailnet`. It has no application-level
 authentication or TLS; do not expose it through a wildcard interface, proxy,
 or tunnel.
 
-By default it serves one model per process, named by `--model`.
-[Library mode](#library-mode) (`--library`) instead serves every product model
-from one process and swaps the resident model in place.
+Use [library mode](#library-mode) for the three GGUF models that run
+in the Mac app. A single process loads one model at a time and swaps
+models when a client requests a different ID.
 
 ## Start the server
 
-First, install the model with `MferenceRepack`. Then check that no other
-Mference model process is running:
+Install Gemma R4 with the [offline installer](../App/docs/OFFLINE_INSTALLER.md).
+If you built the app from source without that disk image, open
+**Settings › Models** for MiniCPM5 15B on a Mac with at least 16 GB, or Swift-Qwen4
+on a Mac with at least 32 GB. You only need one installed model.
+
+Quit the app before using the server. Follow the
+[preflight checks](../AGENTS.md#test-rules) and check for existing processes.
 
 ```bash
-pgrep -fl 'MferenceServer|MferenceCLI|MferencePackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm'
+pgrep -fl 'MferenceServer|MferenceCLI|MferencePackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm|/Contents/MacOS/Mference($| )|MferenceMac'
 ```
 
-If the command prints a match, do not start the server.
+If the command prints a match, do not start the server. Otherwise build the
+server and inspect the catalog without loading weights.
 
 ```bash
 swift build -c release --product MferenceServer
-.build/release/MferenceServer \
-  --model scratch/qwen36.gturbo \
-  --port 8080 \
-  --max-context 16384
+.build/release/MferenceServer --library --list-models
 ```
 
-The server loads the model before opening the port. Wait for
-`MferenceServer ready`, then keep the process running while clients use
-it.
+Check that the listing contains the expected [model ID](ENGINE.md#models-and-identifiers)
+and file path. Start the server with an 8,192-token limit for prompt and reply.
 
-To reach the server from other devices in the same Tailnet, let it detect and
-bind the machine's Tailscale IPv4 address:
+```bash
+.build/release/MferenceServer --library --port 8080 --max-context 8192
+```
+
+Wait for `MferenceServer ready` and keep the process running. The first
+request loads the selected model. Adding `--model /path/to/model.gguf` to
+`--library` preloads it at startup. For a split model, name its first part.
+Standalone `--model` accepts native `.gturbo` directories from
+`MferenceRepack`.
+
+If you intend to share every listed model with devices in your Tailnet,
+use this command in place of the loopback launch.
 
 ```bash
 .build/release/MferenceServer \
-  --model scratch/qwen36.gturbo \
+  --library \
   --bind tailnet \
   --port 8080 \
-  --max-context 32768 \
+  --max-context 8192 \
   --queue-limit 32
 ```
 
@@ -55,7 +67,9 @@ prints the address it actually bound.
 Tailnet ACL, and every device the ACL admits gets unauthenticated access to the
 full API. The server still has no application-level authentication or TLS.
 
-Check the server from another terminal:
+Check the loopback server from another terminal. The examples use Gemma R4.
+If you installed a different model, use the exact ID from `/v1/models`
+in each client.
 
 ```bash
 curl --silent --show-error http://127.0.0.1:8080/health
@@ -63,7 +77,8 @@ curl --silent --show-error http://127.0.0.1:8080/v1/models
 curl --silent --show-error http://127.0.0.1:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{
-    "model": "qwen3.6-35b-a3b",
+    "model": "gemma4-12b-mference-v2-r4-q4_k_m",
+    "reasoning_effort": "none",
     "messages": [{"role": "user", "content": "Reply with exactly READY."}],
     "temperature": 0,
     "max_completion_tokens": 16
@@ -73,13 +88,17 @@ curl --silent --show-error http://127.0.0.1:8080/v1/chat/completions \
 By default, the server runs one generation and queues up to four requests. Use
 `--queue-limit` to change the queue size. Press Control-C to stop the server.
 
-Model integrity follows `--verify`, on the first load and on every library
-swap. The default `auto` checks the routed-expert files against the install
-receipt's sizes when that receipt validates and hashes them on first touch
-otherwise, logging a `notice: --verify auto: …` line that names the failed
-receipt check; `--verify full-sha256` always hashes, which adds that time to
-the first prefill after each load. See
-[Runtime settings](RUNTIME_CONTROLS.md#runtime-settings) for the trade-off.
+For GGUFs, the server's product catalog checks filenames, part sizes
+and header metadata. The app and installer verify SHA-256 when installing.
+If you supply the files yourself, check each digest against
+[ProductWeights.swift](../Sources/MferenceEngine/ProductWeights.swift)
+before use. Include both Swift-Qwen4 parts and any Gemma projector.
+
+`--verify` applies only to native `.gturbo` installs. The default `auto`
+checks routed-expert file sizes against a valid receipt and falls back to
+hashing on first touch when validation fails. `full-sha256` always hashes
+those files, adding time to the first prefill after each load. See
+[Runtime settings](RUNTIME_CONTROLS.md#runtime-settings) for the trade-offs.
 
 ## Connect a client
 
@@ -93,7 +112,8 @@ from openai import OpenAI
 
 client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="local")
 response = client.chat.completions.create(
-    model="qwen3.6-35b-a3b",
+    model="gemma4-12b-mference-v2-r4-q4_k_m",
+    reasoning_effort="none",
     messages=[{"role": "user", "content": "Say hello in one sentence."}],
 )
 print(response.choices[0].message.content)
@@ -113,8 +133,8 @@ OpenCode:
         "apiKey": "local"
       },
       "models": {
-        "qwen3.6-35b-a3b": {
-          "name": "Qwen 3.6 35B-A3B"
+        "gemma4-12b-mference-v2-r4-q4_k_m": {
+          "name": "Gemma 4 12B · Mference R4"
         }
       }
     }
@@ -122,7 +142,7 @@ OpenCode:
 }
 ```
 
-Select `mference/qwen3.6-35b-a3b` in OpenCode.
+Select `mference/gemma4-12b-mference-v2-r4-q4_k_m` in OpenCode.
 
 ## Prompt reuse
 
@@ -142,9 +162,9 @@ usage.prompt_tokens_details.cached_tokens
 | `single-prefix` | The last finished turn. A different or incompatible history replaces it. |
 | `off` | Nothing; every request prefills its whole prompt. |
 
-In library mode, Deep, Bonsai and Qwen 4 can reuse matching text while
-draft decoding stays on. Quick can restore a document prefix before a
-rewritten thinking header. GGUF models retain at most one conversation
+The library server checks the token prefix before reusing text.
+Gemma's compact attention window can force a fresh prefill after an edit.
+GGUF models retain at most one conversation
 prefix and always process the final prompt token. Edited history, media,
 memory limits and interrupted requests can cause a miss. A zero byte budget
 disables optional snapshots. Use `--prompt-cache-mode off` to disable reuse.
@@ -236,16 +256,13 @@ product models among them through the [engine](ENGINE.md) (`EngineCatalog` and
   `~/llm-models/gguf`. Partial installs and installs locked by a running
   `MferenceRepack` are skipped, and every skip is logged once on stderr with
   its reason.
-- `--catalog product` (the default) lists only the product models, under their
-  stable identifiers: `qwen3.5-4b` (Quick), `qwen3.8-27b` (Deep),
-  `bonsai-2.5-27b-q2_0` (Bonsai), `minicpm5-15b-a2.5b-q4_k_m` (MiniCPM5 15B) and
-  `qwen4-35b-a3b` (Qwen4, on Macs with 32 GB or more) through llama.cpp, and
-  `qwen3.6-35b-a3b`, `minicpm5-2b-int4g64`,
-  `minicpm5-1b-mlx-4bit`, `maple-preview-2bit-mlx` and `inkling-2-mini-ud-q4_k_xl` (on Macs with
-  32 GB or more) through the native runtime. A request for any other
-  runnable install gets `400 model_not_runnable`. `--catalog all` is a
-  developer switch that lists every runnable install; extra installs of one
-  family get an `@<directory basename>` suffix.
+- `--catalog product` (the default) uses the same
+  [three model IDs as the Mac app](ENGINE.md#models-and-identifiers).
+  Gemma 4 12B R4 and MiniCPM5 15B require at least 16 GiB.
+  Swift-Qwen4 IQ2_S requires at least 32 GiB and both original parts.
+  A request for a skipped install gets `400 model_not_runnable`.
+  `--catalog all` is an explicit developer switch for other runnable
+  installs. Extra native installs of one family get a directory suffix.
 - `MferenceServer --library --list-models` prints what would be served, with
   engine, size and path, without loading anything or binding a port.
 - `--model-id` is refused in library mode. The library is fixed at startup.
@@ -266,6 +283,13 @@ failures in-band (see [Errors](#errors)), and one that did not wait still gets
 its real status.
 
 ## Errors
+
+A refusal for current memory conditions is reported as
+`insufficient_memory` with HTTP 503 before streaming starts, or as an
+error frame if the response has already started. A shorter request
+or freeing memory can help. A fixed physical memory floor is checked
+separately during catalog discovery.
+
 
 The prompt is rendered and checked against the context window before any
 response is written, so an overlong prompt, an unknown model, an unsupported
@@ -332,11 +356,10 @@ Endpoints:
 - `GET /v1/models`
 - `POST /v1/chat/completions`
 
-Each model in `GET /v1/models` carries `max_model_len`, vLLM's field: the
-context window for prompt plus completion that the model runs with. That is
-the numeric `--max-context`, or with `--max-context max` the model family's
-native context. In library mode it comes from the engine catalog, so listing
-loads nothing and answers during a model load.
+Each model in `GET /v1/models` carries `max_model_len`, the context window
+for prompt plus completion. The engine applies the requested limit and
+the model's own cap. In library mode this comes from the catalog, so
+listing loads nothing and answers during a model load.
 
 Each model also carries `engine`: what runs it, `mference` (a `.gturbo`
 install on Mference's own runtime) or `llama.cpp` (a GGUF file). It is
@@ -408,8 +431,20 @@ rendered-prefix cache reuse. Preserve that field when replaying history.
 Omitted effort retains Qwen 3.8's legacy behavior, which does not stream
 hidden reasoning.
 
-The GGUF models in library mode take their thinking controls from the chat
-template in the GGUF file:
+The GGUF models take their thinking controls from the embedded chat
+template. In product mode, use the IDs returned by `GET /v1/models`.
+
+- Gemma R4 uses `reasoning_effort: "none"` for direct answers, as the
+  app does by default. `low` and `medium` select the template levels of
+  the same name. The API maps `xhigh` to Gemma's `high`. Replay actual
+  function calls and their matching `tool_call_id` results in order.
+- Swift-Qwen4 uses the checkpoint's own template and the
+  [adaptive policy](ENGINE.md#adaptive-text-windows-in-mference). Do not
+  assume that a draft head is present or active.
+- MiniCPM5 15B uses the template's thinking switch. Set
+  `reasoning_effort: "none"` to turn it off.
+
+The following notes cover earlier checkpoints in developer catalogs.
 
 - Quick (`qwen3.5-4b`) reads only `enable_thinking`. With `reasoning_effort` and
   `chat_template_kwargs.enable_thinking` omitted, its template default applies
@@ -425,7 +460,7 @@ template in the GGUF file:
   without MTP but not guaranteed byte-identical, since verifying drafted
   tokens in a batch differs numerically from single-token decode (8 of 10
   server outputs matched in validation; see [the engine](ENGINE.md)).
-- Qwen4 (`qwen4-35b-a3b`, also in the app, where it replaced Qwen 3.6) reads
+- The older Qwen4 (`qwen4-35b-a3b`) reads
   `enable_thinking` and `reasoning_effort` from its own template, whose levels
   are `xhigh`, `high`, `low` and `off`. Omitted controls, or
   `enable_thinking: true` alone, render its default: `high` with thinking on,
@@ -505,11 +540,25 @@ generous allowance — around 2048 `max_completion_tokens` (when neither cap is
 set the server uses 4096) — or the reasoning budget swallows the visible
 answer and the request finishes with `finish_reason` `"length"`.
 
-`--max-context` takes any length up to the model's native context (default
-16K): 262,144 tokens for Qwen 3.6 and Qwen 3.8; 131,072 for both MiniCPM5 sizes; 128,000
-for Maple. `--max-context max` gives every model its own native context, which
-suits a library of different models; families that do not grow their KV (all
-but Qwen 3.6) then reserve that whole context when they load. A model whose native
+`--max-context 8192` limits both GGUF and native models to 8,192 tokens
+including the reply. For GGUF the server uses the smaller of 32,768 and
+the model's native maximum, unless an explicit number lowers that limit.
+Omitting the flag or choosing `max` keeps this GGUF default. The server
+enforces the advertised limit even when llama.cpp pads the allocation.
+
+For the Mac app’s adaptive GGUF memory policy, launch
+`MferenceServer --library --app-gguf`. Omit `--max-context` when using
+this mode. Clients still see the default GGUF request limit. The app
+policy selects the KV format and starting allocation per model and
+can grow the allocation for a longer request. The prompt cache flags
+and native model defaults still apply. See the
+[paired comparison guide](GGUF_BENCHMARKS.md#compare-the-apps-memory-settings).
+
+Native models default to 16,384 tokens. Their full contexts are 262,144
+tokens for Qwen 3.6 and Qwen 3.8, 131,072 for both native MiniCPM5 sizes
+and 128,000 for Maple. `--max-context max` requests each native model's
+own maximum. Families other than Qwen 3.6 then reserve that whole context
+when they load. A model whose native
 context is shorter refuses to load: with `--model` the server exits at
 startup, and in library mode the request that asked for it gets HTTP 400
 `context_exceeds_model`. Inkling 2 Mini (native 262,144) is the exception on
@@ -532,6 +581,6 @@ instead; the other families always do. Pages the GPU writes into a growing
 KV count as wired system memory rather than in the server process's own
 footprint, so Activity Monitor shows the process smaller than its KV.
 
-Maple uses native BF16
-KV with layer-major chunked prefill; existing families use FP16 KV. On an 8 GB Mac,
-run one model process at a time and watch memory pressure.
+The native Maple runner uses BF16 KV with layer-major chunked prefill.
+This runner is a developer option. The Mac app and the server's product
+catalog require at least 16 GiB. Use one model process at a time.

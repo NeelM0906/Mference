@@ -51,17 +51,19 @@ public struct AppleModelService: AppleModelServicing {
     /// Why no job runs when the person switched Apple's model off and no
     /// fallback may run (background mail sorting, automatic event cards).
     static let primaryOffReason = "The Apple Intelligence model is off in Settings."
+    private var unavailableReason: String {
+        engine == nil ? Self.primaryOffReason : "No model is ready. Check Settings > Models."
+    }
 
-    private let primary: any AssistantTextModel
+    private let primary: (any AssistantTextModel)?
     private let fallback: (any AssistantTextModel)?
-    /// Settings > Models > Apple Intelligence model, read before every job so
-    /// a change applies at once. Off skips `primary`; Quick still runs where
-    /// a fallback is allowed.
+    private let engine: (any EngineServicing)?
     private let isPrimaryEnabled: @Sendable () async -> Bool
     private let primaryJobs = ActiveCount()
 
     public init(primary: any AssistantTextModel, fallback: (any AssistantTextModel)?,
                 isPrimaryEnabled: @escaping @Sendable () async -> Bool = { true }) {
+        self.engine = nil
         self.primary = CountedTextModel(base: primary, jobs: primaryJobs)
         self.fallback = fallback
         self.isPrimaryEnabled = isPrimaryEnabled
@@ -72,18 +74,21 @@ public struct AppleModelService: AppleModelServicing {
     /// not, and an update's relaunch must wait for them too.
     public var isRunningOnApple: Bool { primaryJobs.isActive }
 
-    /// The production service over the app's engine. `useAppleModel` is the
-    /// person's Settings switch for Apple's on-device model.
-    public static func live(engine: any EngineServicing,
-                            useAppleModel: @escaping @Sendable () async -> Bool) -> AppleModelService {
-        AppleModelService(primary: FoundationTextModel(), fallback: QuickTextModel(engine: engine),
-                          isPrimaryEnabled: useAppleModel)
+    private init(engine: any EngineServicing) {
+        self.engine = engine
+        self.primary = nil
+        self.fallback = nil
+        self.isPrimaryEnabled = { false }
+    }
+
+    public static func live(engine: any EngineServicing) -> AppleModelService {
+        AppleModelService(engine: engine)
     }
 
     public func activeModel() async -> Result<AssistantModelKind, AssistantModelError> {
         var reasons: [String] = []
         let models = await candidates(allowFallback: true)
-        if models.isEmpty { return .failure(.noModelAvailable(reason: Self.primaryOffReason)) }
+        if models.isEmpty { return .failure(.noModelAvailable(reason: unavailableReason)) }
         for model in models {
             switch await model.availability() {
             case .available: return .success(model.kind)
@@ -205,11 +210,15 @@ public struct AppleModelService: AppleModelServicing {
 
     // MARK: Running a job
 
-    /// The models a job may try, in order: Apple's unless the person
-    /// switched it off, then Quick when a fallback is allowed.
+    /// Jobs triggered by opening a message or scanning a page may use an
+    /// existing session. Only deliberate actions can start a new one.
     private func candidates(allowFallback: Bool) async -> [any AssistantTextModel] {
+        if let engine {
+            guard let option = await engine.everydayModel(residentOnly: !allowFallback) else { return [] }
+            return [EngineTextModel(engine: engine, model: option.model)]
+        }
         var models: [any AssistantTextModel] = []
-        if await isPrimaryEnabled() { models.append(primary) }
+        if let primary, await isPrimaryEnabled() { models.append(primary) }
         if allowFallback, let fallback { models.append(fallback) }
         return models
     }
@@ -250,7 +259,7 @@ public struct AppleModelService: AppleModelServicing {
             }
         }
         throw lastError ?? AssistantModelError.noModelAvailable(
-            reason: models.isEmpty ? Self.primaryOffReason : "No on-device model is available.")
+            reason: models.isEmpty ? unavailableReason : "No on-device model is available.")
     }
 }
 

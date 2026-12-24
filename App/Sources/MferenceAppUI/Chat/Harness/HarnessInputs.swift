@@ -111,6 +111,8 @@ public enum ModelSeatFact: Sendable, Hashable {
     case unloading
     /// Not installed: the row offers the model library.
     case download
+    /// Local-only files can be checked or repaired from the model library.
+    case manage
     /// Present but cannot run; the text says why ("Turned off").
     case unavailable(String)
 
@@ -121,6 +123,7 @@ public enum ModelSeatFact: Sendable, Hashable {
         case .loading: "Loading"
         case .unloading: "Unloading"
         case .download: "Download"
+        case .manage: "Open Models"
         case .unavailable(let status): status
         }
     }
@@ -129,9 +132,11 @@ public enum ModelSeatFact: Sendable, Hashable {
     public var isPickable: Bool {
         switch self {
         case .loaded, .onThisMac, .unloading: true
-        case .loading, .download, .unavailable: false
+        case .loading, .download, .manage, .unavailable: false
         }
     }
+
+    public var opensLibrary: Bool { self == .download || self == .manage }
 
     /// Today's picker states, as the seat names them.
     public init(_ availability: ModelAvailability) {
@@ -164,8 +169,8 @@ public enum ThinkingLevel: String, Sendable, Hashable, CaseIterable, Identifiabl
 
     public var summary: String {
         switch self {
-        case .off: "Answers right away"
-        case .on: "Thinks first: better on hard questions, slower to start"
+        case .off: "No separate thinking step"
+        case .on: "Thinks before answering. The reply may take longer to appear."
         case .low: "Thinks briefly"
         case .medium: "Thinks a while on hard questions"
         case .high: "Thinks longest: best on the hardest questions"
@@ -216,7 +221,7 @@ public enum ModelSeatList {
         sections.flatMap(\.models)
     }
 
-    /// The trigger's text: "Qwen 4" and, when thinking is on, "Thinking".
+    /// The trigger adds a label when thinking is enabled.
     public static func triggerDetail(thinking: ThinkingLevel, choices: [ThinkingLevel]) -> String? {
         guard !choices.isEmpty, thinking != .off else { return nil }
         return thinking == .on ? "Thinking" : "Thinking \(thinking.title.lowercased())"
@@ -492,9 +497,14 @@ public enum MetricsFormat {
         return "\(compactCount(cache.lastPrompt)) tokens · \(reused)"
     }
 
-    /// The context panel's header figure: "~11.1K / 32K".
+    /// Use the same unit for both counts. The compact token and window
+    /// labels use different scales for K.
     public static func contextUsed(_ context: ChatMetricsSnapshot.Context) -> String {
-        estimate("\(compactCount(context.used)) / \(window(context.window))", context.isEstimate)
+        estimate("\(count(context.used)) / \(count(context.window))", context.isEstimate)
+    }
+
+    static func contextPercent(_ context: ChatMetricsSnapshot.Context) -> String {
+        estimate(percent(context.usedFraction), context.isEstimate)
     }
 
     public static func plural(_ count: Int, _ noun: String) -> String {
@@ -523,10 +533,15 @@ public struct ApprovalCardRequest: Sendable, Hashable, Identifiable {
     public var total: Int
     /// "Allow for this chat" is offered (never for sends and deletes).
     public var mayAllowForChat: Bool
+    /// What "Allow for this chat" covers when it is not just this tool: one
+    /// site or connection, for every tool that looks something up there.
+    public var allowScope: String?
 
     public init(id: UUID = UUID(), question: String, systemImage: String, previewTitle: String? = nil,
-                previewDetail: String? = nil, position: Int = 1, total: Int = 1, mayAllowForChat: Bool = true) {
+                previewDetail: String? = nil, position: Int = 1, total: Int = 1, mayAllowForChat: Bool = true,
+                allowScope: String? = nil) {
         self.mayAllowForChat = mayAllowForChat
+        self.allowScope = allowScope
         self.id = id
         self.question = question
         self.systemImage = systemImage
@@ -539,6 +554,20 @@ public struct ApprovalCardRequest: Sendable, Hashable, Identifiable {
     /// "1 of 2", or nil for a single question.
     public var positionText: String? {
         total > 1 ? "\(position) of \(total)" : nil
+    }
+
+    /// The scope as the card names it. The name comes from outside the app.
+    private var scopeName: String? { allowScope.map { ToolPresentation.line($0, limit: 60) } }
+
+    public var allowTitle: String {
+        scopeName.map { "Allow \($0) for this chat" } ?? "Allow for this chat"
+    }
+
+    /// Said on the card when the button covers more than this tool.
+    public var allowNote: String? {
+        guard mayAllowForChat, let scopeName else { return nil }
+        return "In this chat, Mference won’t ask again before looking something up on \(scopeName). "
+            + "This covers every tool that does."
     }
 }
 

@@ -3,21 +3,23 @@ import Foundation
 import MferenceEngine
 import Testing
 
-/// Inkling 2 Mini in the app: an engine model in Also on this Mac, offered
-/// from 32 GB up (the engine slot's floor), with an install hint while it is
-/// missing. Model-free: fake catalogs only.
+/// Old answers retain their attribution. The developer backend can still
+/// account for the install, but the product never advertises or loads it.
 @Suite struct Inkling2AppModelTests {
     static let reason32 = "Needs a Mac with 32 GB of memory or more."
     static let installSize: UInt64 = 17_650_000_000
 
-    @Test func itIsAnEngineModelFirstInAlsoOnThisMac() {
+    @Test func itRemainsReadableOnlyAsHistoricalAttribution() {
         let model = AppModel.inkling2Mini
         #expect(model.modelID == EngineProductSlot.inkling2Mini.modelID)
         #expect(AppModel(modelID: "inkling-2-mini-ud-q4_k_xl") == .inkling2Mini)
-        #expect(model.isEngineModel && AppModel.engineModels.contains(model))
+        #expect(model.isEngineModel && !model.isCurrent)
+        #expect(AppModel.currentSelection(model.rawValue) == nil)
+        #expect(DownloadSource.product[model] == nil)
+        #expect(NativeInstallSource.product[model] == nil)
         #expect(model.group == .alsoOnThisMac)
-        #expect(AppModel.allCases.filter { $0.group == .alsoOnThisMac } == [.bonsai27b, .inkling2Mini, .qwen4, .minicpm5_15b, .minicpm5, .minicpm5_1b, .maple])
-        #expect(AppModel.allCases.filter { $0.group == .recommended } == [.quick, .deep])
+        #expect(AppModel.engineModels.filter { $0.group == .alsoOnThisMac } == [.minicpm5_15b, .swiftQwen4])
+        #expect(AppModel.engineModels.filter { $0.group == .recommended } == [.gemma4_12b])
         // Not a preview (only Maple is), and no stray "Mini" after its name.
         #expect(model.engineLabel == "Mference" && !model.isPreview && model.supportsThinking)
         #expect(model.name == "Inkling 2 Mini" && model.shortName == "Inkling 2" && model.detail == "Looped MoE")
@@ -25,7 +27,7 @@ import Testing
         #expect(model.summary == "Deep-tier mixture-of-experts model.")
     }
 
-    @Test func itIsOfferedFromThirtyTwoGigabytes() {
+    @Test func theLegacyRuntimeStillAccountsForResidentAndStagedExperts() {
         for gigabytes: UInt64 in [8, 16, 24] {
             let memory = gigabytes << 30
             #expect(EngineService.memoryGateReason(.inkling2Mini, physicalMemory: memory) == Self.reason32)
@@ -38,7 +40,6 @@ import Testing
         for gigabytes: UInt64 in [32, 48, 64] {
             let fit = MemoryFit(physicalMemory: gigabytes << 30)
             #expect(EngineService.memoryGateReason(.inkling2Mini, physicalMemory: gigabytes << 30) == nil)
-            #expect(fit.isOffered(.inkling2Mini))
             #expect(fit.verdict(for: .inkling2Mini, sizeBytes: Self.installSize) == .fits)
         }
         // The runtime's figures (its expert residency plan, 32K context):
@@ -63,34 +64,23 @@ import Testing
         #expect(EngineService.memoryGateReason(.deep, physicalMemory: 16 << 30) != nil)
     }
 
-    @Test func pickerRowsFollowTheMemoryFloor() {
-        let catalog = AppServices.fakeCatalog([.inkling2Mini])
-        let big = EngineService.options(catalog: catalog, status: EngineHostStatus(), physicalMemory: 32 << 30)
-        #expect(big.first { $0.model == .inkling2Mini }?.availability == .ready)
-        let small = EngineService.options(catalog: catalog, status: EngineHostStatus(), physicalMemory: 16 << 30)
-        guard case .notInstalled(let reason)? = small.first(where: { $0.model == .inkling2Mini })?.availability else {
-            Issue.record("Inkling 2 Mini should not be offered at 16 GB"); return
-        }
-        #expect(reason == Self.reason32)
-        let row = ModelPickerRow(small.first { $0.model == .inkling2Mini }!, selected: nil, physicalMemory: 16 << 30)
-        #expect(row.statusText == "Needs 32 GB or more" && !row.isSelectable)
+    @Test(arguments: [UInt64(16), 32, 48, 64])
+    func thePickerExcludesEvenAnInstalledCopy(_ gigabytes: UInt64) {
+        let catalog = AppServices.fakeCatalog([.inkling2Mini, .gemma4_12b])
+        let options = EngineService.options(catalog: catalog, status: EngineHostStatus(),
+                                            physicalMemory: gigabytes << 30)
+        #expect(options.map(\.model) == AppModel.engineModels)
+        #expect(options.first { $0.model == .gemma4_12b }?.availability == .ready)
+        #expect(!options.contains { $0.model == .inkling2Mini })
     }
 
-    @Test func aMissingInstallSaysHowToMakeOne() {
-        let rows = EngineService.options(catalog: EngineCatalog(models: []), status: EngineHostStatus(),
-                                         physicalMemory: 32 << 30)
-        guard case .notInstalled(let reason)? = rows.first(where: { $0.model == .inkling2Mini })?.availability,
-              case .notInstalled(let other)? = rows.first(where: { $0.model == .maple })?.availability else {
-            Issue.record("expected both rows not installed"); return
+    @Test func skippedOrMissingHistoricalInstallsNeverOfferRecovery() {
+        let skipped = EngineCatalogSkip(location: URL(fileURLWithPath: "/lib/inkling2mini.gturbo"),
+                                         reason: "not runnable (x): y", modelID: "inkling-2-mini-ud-q4_k_xl")
+        for catalog in [EngineCatalog(models: []), EngineCatalog(models: [], skipped: [skipped])] {
+            let rows = EngineService.options(catalog: catalog, status: EngineHostStatus(), physicalMemory: 32 << 30)
+            #expect(!rows.contains { $0.model == .inkling2Mini || $0.model == .maple })
+            #expect(rows.map(\.model) == AppModel.engineModels)
         }
-        // The app installs both itself now (Settings > Models).
-        #expect(reason == "Not installed. Install it in Settings > Models.")
-        #expect(other == "Not installed. Install it in Settings > Models.")
-        // A catalog reason (a gated runner, the engine's memory floor) wins.
-        let skipped = EngineCatalog(models: [], skipped: [EngineCatalogSkip(
-            location: URL(fileURLWithPath: "/lib/inkling2mini.gturbo"), reason: "not runnable (x): y",
-            modelID: "inkling-2-mini-ud-q4_k_xl")])
-        let gated = EngineService.options(catalog: skipped, status: EngineHostStatus(), physicalMemory: 32 << 30)
-        #expect(gated.first { $0.model == .inkling2Mini }?.availability == .notInstalled(reason: "not runnable (x): y"))
     }
 }

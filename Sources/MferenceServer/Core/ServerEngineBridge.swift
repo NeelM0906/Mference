@@ -137,6 +137,9 @@ extension ServerRequestError {
 /// shutting down becomes cancellation, which is how the server has always
 /// ended work at shutdown.
 func serverError(_ error: any Error) -> any Error {
+    if let backend = error as? LlamaBackendError, backend == .memoryUnavailable {
+        return ServerRequestError.insufficientMemory
+    }
     guard let engineError = error as? EngineError else { return error }
     if engineError == .shuttingDown { return CancellationError() }
     return ServerRequestError(engineError).map { $0 as any Error } ?? error

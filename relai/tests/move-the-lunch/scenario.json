@@ -1,0 +1,34 @@
+{
+  "id": "move-the-lunch",
+  "behavior": "Takes a short follow-up as a change to the event it just made, not as a new one.",
+  "now": "2027-01-05T10:00",
+  "web": false,
+  "files": false,
+  "calendar": [],
+  "approvals": {
+    "create_event": "approve",
+    "edit_event": "approve",
+    "delete_event": "approve"
+  },
+  "turns": [
+    "Add lunch with Sam on Friday at 12",
+    "Actually, make it 1"
+  ],
+  "timeoutSeconds": 600,
+  "checks": [
+    {
+      "id": "finished",
+      "kind": "finished"
+    },
+    {
+      "id": "one-lunch-at-one",
+      "kind": "calendarIs",
+      "events": [
+        {
+          "title": "Lunch Sam",
+          "start": "2027-01-08T13:00"
+        }
+      ]
+    }
+  ]
+}

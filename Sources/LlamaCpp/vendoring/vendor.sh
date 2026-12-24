@@ -42,10 +42,23 @@ fi
 # manifest.
 ours=(
   include/module.modulemap include/mference_mtp.h shim/mference_mtp.cpp shim/mference_prefix.cpp shim/mference_qsa.h shim/mference_pager.h
-  vendoring/qsa-index.patch vendoring/prefix-stream.patch vendoring/sparse-scratch.patch vendoring/rolling-qsa.patch vendoring/prefill.patch
+  vendoring/patches.txt
   vendoring/vendor.sh vendoring/VENDORING.md vendoring/UPSTREAM.sha256
   vendoring/LICENSE-llama.cpp vendoring/LICENSE-nlohmann-json
 )
+
+# Shared with Scripts/check_engine_source.py. Keep the order explicit because
+# the same file can be changed by several successive patches.
+patches=()
+while IFS= read -r patch || [[ -n "$patch" ]]; do
+  if [[ ! "$patch" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*\.patch$ || ! -f "$here/$patch" || -L "$here/$patch" ]]; then
+    echo "invalid or missing patch in vendoring/patches.txt: $patch" >&2
+    exit 1
+  fi
+  patches+=("$here/$patch")
+  ours+=("vendoring/$patch")
+done < "$here/patches.txt"
+[[ ${#patches[@]} -gt 0 ]] || { echo "empty vendoring/patches.txt" >&2; exit 1; }
 
 # Upstream paths, relative to the checkout. Destination is the same path,
 # except public headers, which go to include/.
@@ -187,9 +200,9 @@ build_tree "$tmp"
 # Keep the manifest an independent record of the unmodified pin. Apply the
 # reviewed local delta in staging for both write and check. A moved hunk or
 # missing source must never silently turn a check into a stock comparison.
-(cd "$tmp" && git apply --no-index --whitespace=error "$here/qsa-index.patch" "$here/prefix-stream.patch" "$here/sparse-scratch.patch")
-(cd "$tmp" && git apply --no-index --whitespace=error "$here/rolling-qsa.patch")
-(cd "$tmp" && git apply --no-index --whitespace=error "$here/prefill.patch")
+for patch in "${patches[@]}"; do
+  (cd "$tmp" && git apply --no-index --whitespace=error "$patch")
+done
 
 if [[ "$mode" == "--check" ]]; then
   status=0

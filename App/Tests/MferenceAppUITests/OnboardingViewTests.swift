@@ -1,179 +1,257 @@
 import Foundation
 import MferenceAppCore
-import MferenceDesign
 @testable import MferenceAppUI
 import SwiftUI
 import Testing
 
+/// All states use fixtures. The welcome screen has no permission or download step.
+@MainActor
 @Suite struct OnboardingViewTests {
-    @Test func deepOfferFollowsMemory() {
-        #expect(OnboardingView(library: FixtureModelLibrary(memoryGB: 32, deep: .notInstalled), onFinish: {}).offersDeep)
-        #expect(!OnboardingView(library: FixtureModelLibrary(memoryGB: 16, deep: .notInstalled), onFinish: {}).offersDeep)
+    private func row(_ model: AppModel = .gemma4_12b, _ state: ModelEntryState) -> ModelEntry {
+        ModelEntry(id: model.modelID, productName: model.name, variantName: model.detail,
+                   summary: "", engineName: "", formatDetail: "", sizeBytes: 7_381_377_792,
+                   isRecommended: model == .gemma4_12b, state: state, fit: .fits,
+                   imageUnderstanding: model == .gemma4_12b
+                    ? ImageUnderstandingEntry(state: .ready, sizeBytes: 122_031_040) : nil)
     }
 
-    /// Quick installs on first run without asking (L4), when the disk has room.
-    @Test func quickInstallsOnFirstRun() {
-        let library = FixtureModelLibrary(quick: .notInstalled, deep: .notInstalled)
-        let view = OnboardingView(library: library, step: .models, onFinish: {})
-        #expect(view.startQuickIfNeeded())
-        #expect(library.downloads == [AppModel.quick.modelID])
-        #expect(!view.startQuickIfNeeded(), "already downloading: not started twice")
+    private func fixture(_ state: ModelEntryState, memory: UInt64 = 16) -> FixtureModelLibrary {
+        let library = FixtureModelLibrary()
+        library.machine = MachineSummary(chipName: "Apple M1", physicalMemoryBytes: memory << 30,
+                                         freeDiskBytes: 40_000_000_000)
+        library.entries = [row(.gemma4_12b, state)]
+        library.defaultModelID = AppModel.gemma4_12b.modelID
+        return library
     }
 
-    @Test func quickWaitsWhenTheDiskIsTooFull() {
-        let library = FixtureModelLibrary(freeDiskGB: 3, quick: .notInstalled, deep: .notInstalled)
-        let view = OnboardingView(library: library, step: .models, onFinish: {})
-        #expect(!view.startQuickIfNeeded(), "2.9 GB plus the margin does not fit in 3 GB")
-        #expect(library.downloads.isEmpty)
+    @Test(arguments: [ModelEntryState.loaded, .ready])
+    func oneActionStartsChatWithoutSetupDownloadsOrPermissions(state: ModelEntryState) throws {
+        let library = fixture(state)
+        library.machine.freeDiskBytes = 0 // Both files already exist.
+        let updates = FakeUpdateService()
+        var completions = 0
+        let view = OnboardingView(library: library, updates: updates) { completions += 1 }
+        #expect(view.status.readyID == AppModel.gemma4_12b.modelID)
+        #expect(view.status.title.contains("Gemma 4 12B"))
+        #expect(view.finishTitle == "Start chatting")
+        #expect(completions == 0)
+        view.finish()
+        #expect(completions == 1)
+        #expect(library.downloads.isEmpty && library.imageDownloads.isEmpty && library.loadRetries.isEmpty)
+        #expect(!updates.hasAnsweredAutomaticChecks && !updates.automaticallyChecks)
     }
 
-    /// Deep downloads only through "Download Deep", and never where L4 rules it out.
-    @Test func deepDownloadsOnlyAfterApproval() throws {
-        let library = FixtureModelLibrary(quick: .loaded, deep: .notInstalled)
-        let view = OnboardingView(library: library, step: .models, onFinish: {})
-        try Snapshot.render(view, name: "onboarding-models-check", framing: .centered(width: 1040))
-        #expect(!library.downloads.contains(AppModel.deep.modelID), "showing the step never starts Deep")
-        view.approveDeep()
-        #expect(library.downloads == [AppModel.deep.modelID])
-
-        let small = FixtureModelLibrary(memoryGB: 16, quick: .loaded, deep: .notInstalled)
-        OnboardingView(library: small, step: .models, onFinish: {}).approveDeep()
-        #expect(small.downloads.isEmpty, "no Deep on a 16 GB Mac, even through the button")
+    @Test(arguments: [UInt64(8), 12])
+    func limitedMacExplainsTheMemoryFloorEvenIfWeightsExist(memory: UInt64) {
+        let library = fixture(.ready, memory: memory)
+        let view = OnboardingView(library: library, onFinish: {})
+        #expect(view.status.readyID == nil)
+        #expect(view.status.title.contains("Chat"))
+        #expect(view.status.detail.contains("16 GB"))
+        #expect(view.status.detail.contains("\(memory) GB"))
+        #expect(view.finishTitle == "Open Mference")
+        view.retryLoad()
+        view.finish()
+        #expect(library.downloads.isEmpty && library.loadRetries.isEmpty)
     }
 
-    @Test(arguments: [
-        (ModelEntryState.notInstalled, "Quick installs now."),
-        (.downloading(TransferProgress(completedBytes: 1, totalBytes: 2)), "Quick is installing now."),
-        (.paused(TransferProgress(completedBytes: 1, totalBytes: 2)), "Quick's download is paused."),
-        (.downloadFailed("Network"), "Quick didn't download."),
-        (.loadFailed("Metal"), "Quick is installed but didn't load."),
-        (.ready, "Quick is already installed."),
-    ])
-    func introFollowsQuicksState(state: ModelEntryState, line: String) {
-        let view = OnboardingView(library: FixtureModelLibrary(quick: state, deep: .notInstalled), onFinish: {})
-        #expect(view.modelsIntro.hasPrefix(line))
+    @Test func missingOrUnusableFilesOfferOfflineRecoveryWithoutStartingTransfers() {
+        let library = fixture(.notInstalled)
+        let view = OnboardingView(library: library, onFinish: {})
+        let size = Int64(7_381_377_792)
+        library.entries[0].imageUnderstanding?.state = .notInstalled
+        library.machine.freeDiskBytes = size + MachineSummary.diskMarginBytes
+        #expect(view.status.detail.contains("space"))
+        library.machine.freeDiskBytes = size + 122_031_040 + MachineSummary.diskMarginBytes
+        #expect(view.status.detail.contains("Install Mference"))
+        library.machine.freeDiskBytes = nil
+        // A local-only missing file can be ineligible for download. That
+        // says nothing about whether this Mac can run the installed file.
+        library.entries[0].fit = .tooLarge("Install from disk image")
+        #expect(view.status.detail.contains("Install Mference"))
+        library.entries[0].unusableReason = "Damaged file at /Users/example/filename"
+        #expect(view.status.detail.contains("move"))
+        #expect(!view.status.detail.contains("/Users/"))
+        library.entries = [row(.minicpm5_15b, .notInstalled)]
+        #expect(view.status.detail.contains("Install Mference"))
+        view.finish()
+        #expect(library.downloads.isEmpty && library.imageDownloads.isEmpty)
     }
 
-    @Test func introSaysNoRoomAndDropsTheDeepOfferOnceDeepMoves() {
-        let full = OnboardingView(library: FixtureModelLibrary(freeDiskGB: 3, quick: .notInstalled, deep: .notInstalled),
-                                  onFinish: {})
-        #expect(full.modelsIntro.hasPrefix("Quick needs more free space."))
-        let offered = OnboardingView(library: FixtureModelLibrary(quick: .ready, deep: .notInstalled), onFinish: {})
-        #expect(offered.modelsIntro.contains("only downloads if you say yes"))
-        for deep in [ModelEntryState.downloading(TransferProgress(completedBytes: 1, totalBytes: 2)),
-                     .paused(TransferProgress(completedBytes: 1, totalBytes: 2)), .downloadFailed("x")] {
-            let view = OnboardingView(library: FixtureModelLibrary(quick: .ready, deep: deep), onFinish: {})
-            #expect(!view.modelsIntro.contains("if you say yes"))
+    @Test func aSourceBuildCanStartWithAnInstalledPublicModelWithoutTheR4Image() {
+        let library = FixtureModelLibrary(memoryGB: 16, freeDiskGB: 0, gemma: .notInstalled,
+                                          mini: .ready, swift: .notInstalled)
+        let view = OnboardingView(library: library, onFinish: {})
+        #expect(view.status.readyID == AppModel.minicpm5_15b.modelID)
+        #expect(view.status.title.contains("MiniCPM5"))
+        #expect(view.finishTitle == "Start chatting")
+        #expect(library.defaultModelID == AppModel.gemma4_12b.modelID)
+        view.finish()
+        #expect(library.defaultModelID == AppModel.minicpm5_15b.modelID)
+        #expect(library.downloads.isEmpty && library.imageDownloads.isEmpty && library.loadRetries.isEmpty)
+    }
+
+    @Test func alternativesFollowChatOrderAndRespectMemoryAndRecovery() {
+        let library = fixture(.notInstalled, memory: 32)
+        library.entries += [row(.swiftQwen4, .loaded), row(.minicpm5_15b, .ready)]
+        let view = OnboardingView(library: library, onFinish: {})
+        #expect(view.status.readyID == AppModel.minicpm5_15b.modelID)
+        library.entries[2].unusableReason = "Unusable file"
+        #expect(view.status.readyID == AppModel.swiftQwen4.modelID)
+        library.machine.physicalMemoryBytes = 16 << 30
+        #expect(view.status.readyID == nil)
+        library.entries[2].unusableReason = nil
+        library.entries[0].unusableReason = "Verify the original files"
+        #expect(view.status.readyID == nil)
+        #expect(view.status.canReviewModels)
+        library.entries[0].unusableReason = nil
+        library.entries[0].state = .ready
+        #expect(view.status.readyID == AppModel.gemma4_12b.modelID)
+    }
+
+    @Test func freshCheckoutExplainsHowToChooseAnOptionalModel() {
+        let library = FixtureModelLibrary(memoryGB: 16, gemma: .notInstalled,
+                                          mini: .notInstalled, swift: .notInstalled)
+        var opened = false
+        let view = OnboardingView(library: library, onModels: { opened = true }, onFinish: {})
+        #expect(view.status.readyID == nil)
+        #expect(view.status.detail.contains("Install Mference"))
+        #expect(view.status.detail.contains("Open Models"))
+        #expect(view.status.detail.contains("MiniCPM5"))
+        view.openModels()
+        #expect(opened)
+        #expect(library.downloads.isEmpty && library.imageDownloads.isEmpty && library.loadRetries.isEmpty)
+    }
+
+    @Test func firstRefreshDoesNotTellAnInstalledUserToReinstall() {
+        let library = fixture(.ready)
+        let installed = library.entries
+        library.entries = []
+        let view = OnboardingView(library: library, onFinish: {})
+        #expect(view.status.title.contains("Checking"))
+        #expect(!view.status.canReviewModels)
+        #expect(!view.status.detail.contains("Install Mference"))
+        library.entries = installed
+        #expect(view.finishTitle == "Start chatting")
+        #expect(library.downloads.isEmpty && library.imageDownloads.isEmpty && library.loadRetries.isEmpty)
+    }
+
+    @Test func missingGemmaCountsTheProjectorUntilItsBytesAreVerified() {
+        let library = fixture(.notInstalled)
+        let view = OnboardingView(library: library, onFinish: {})
+        let text = Int64(DownloadSource.gemma4_12b.sizeBytes)
+        let image = Int64(DownloadSource.gemmaImageUnderstanding.sizeBytes)
+        library.machine.freeDiskBytes = text + MachineSummary.diskMarginBytes
+        #expect(view.status.title.contains("missing"))
+        library.entries[0].imageUnderstanding = nil
+        #expect(view.status.title.contains("space"))
+        #expect(view.status.detail.contains(ModelFormat.bytes(text + image)))
+        library.machine.freeDiskBytes = text + image + MachineSummary.diskMarginBytes - 1
+        #expect(view.status.title.contains("space"))
+        library.machine.freeDiskBytes = text + image + MachineSummary.diskMarginBytes
+        #expect(view.status.title.contains("missing"))
+    }
+
+    @Test func directRecoveryOpensModelsOnlyWhenThereIsSomethingToRepair() {
+        let library = fixture(.ready)
+        let shell = ShellModel(defaults: nil)
+        let view = OnboardingView(library: library, onModels: { shell.openSettings(.models) }) {
+            shell.completeOnboarding()
         }
+        view.openModels()
+        #expect(shell.selection == .chat && !shell.hasCompletedOnboarding)
+        library.entries[0].state = .downloadFailed("Verification failed")
+        view.openModels()
+        #expect(shell.selection == .settings && shell.settingsPane == .models)
+        #expect(shell.hasCompletedOnboarding)
+        #expect(library.downloads.isEmpty && library.imageDownloads.isEmpty && library.loadRetries.isEmpty)
     }
 
-    @Test func downloadingSummaryComesFromState() {
-        let library = FixtureModelLibrary(quick: .downloading(TransferProgress(completedBytes: 1, totalBytes: 4)),
-                                          deep: .notInstalled)
-        #expect(OnboardingView.downloadingSummary(library.entries) == "Quick, 25%")
-        #expect(OnboardingView.downloadingSummary(FixtureModelLibrary(deep: .ready).entries) == nil)
-        #expect(OnboardingView.machineFacts(library.machine) == "Apple M1 Max, 32 GB memory, 582 GB free")
+    @Test func staleOrRetiredSelectionsCannotUnlockChatAndAnExplicitCompatibleChoiceSurvives() {
+        let library = fixture(.notInstalled)
+        let view = OnboardingView(library: library, onFinish: {})
+        library.entries += [row(.quick, .ready), row(.deep, .loaded), row(.apple, .ready)]
+        #expect(view.finishTitle == "Open Mference")
+        library.entries[0].fit = .tooLarge("Memory")
+        library.entries[0].state = .ready
+        #expect(view.status.readyID == nil)
+        library.entries[0].fit = .fits
+        library.machine.physicalMemoryBytes = 48 << 30
+        library.entries += [row(.minicpm5_15b, .ready), row(.swiftQwen4, .loaded)]
+        library.defaultModelID = AppModel.swiftQwen4.modelID
+        #expect(view.status.readyID == AppModel.swiftQwen4.modelID)
+        view.finish()
+        #expect(library.defaultModelID == AppModel.swiftQwen4.modelID)
+        library.defaultModelID = AppModel.quick.modelID
+        #expect(view.status.readyID == AppModel.gemma4_12b.modelID)
+        view.finish()
+        #expect(library.defaultModelID == AppModel.gemma4_12b.modelID)
     }
 
-    @Test func permissionsStepShowsEachReason() {
-        for (permission, title) in OnboardingMetrics.permissionRows {
-            #expect(!permission.reason.isEmpty && !title.isEmpty)
+    @Test func loadingFailedAndRecoveringNeverPretendTheModelIsReady() {
+        let library = fixture(.loadFailed("Failed /Users/example/filename"))
+        let view = OnboardingView(library: library, onFinish: {})
+        #expect(!view.status.detail.contains("/Users/"))
+        #expect(view.status.retryID == AppModel.gemma4_12b.modelID)
+        #expect(view.finishTitle == "Open Mference")
+        view.retryLoad()
+        #expect(library.loadRetries == [AppModel.gemma4_12b.modelID])
+        let progress = TransferProgress(completedBytes: 1, totalBytes: 4)
+        for state in [ModelEntryState.loading, .downloading(progress), .paused(progress), .downloadFailed("Error")] {
+            library.entries[0].state = state
+            #expect(view.status.readyID == nil)
+            #expect(view.status.retryID == nil)
+            #expect(view.status.progress == state.transfer)
+            view.retryLoad()
         }
+        #expect(library.downloads.isEmpty && library.loadRetries.count == 1)
+        library.entries[0].state = .ready
+        #expect(view.finishTitle == "Start chatting")
+    }
+
+    @Test func aMissingImageProjectorDoesNotBlockTextChatOrClaimImageSupport() {
+        let library = fixture(.ready)
+        library.entries[0].imageUnderstanding?.state = .notInstalled
+        let view = OnboardingView(library: library, onFinish: {})
+        #expect(view.finishTitle == "Start chatting")
+        #expect(view.status.detail.contains("images"))
+        #expect(view.status.detail.contains("Install Mference"))
+        #expect(library.imageDownloads.isEmpty)
     }
 
     @Test func onboardingShowsOnlyWhileIncomplete() throws {
         let suite = "OnboardingViewTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let model = ShellModel(defaults: defaults)
-        #expect(!model.needsOnboarding(hasLibrary: false), "nothing to install without a library")
-        #expect(model.needsOnboarding(hasLibrary: true))
-        model.completeOnboarding()
-        #expect(!model.needsOnboarding(hasLibrary: true))
-        #expect(ShellModel(defaults: defaults).hasCompletedOnboarding, "completion persists")
+        let shell = ShellModel(defaults: defaults)
+        #expect(!shell.needsOnboarding(hasLibrary: false))
+        #expect(shell.needsOnboarding(hasLibrary: true))
+        let view = OnboardingView(library: fixture(.ready)) { shell.completeOnboarding() }
+        view.finish()
+        #expect(shell.selection == .chat)
+        #expect(!shell.needsOnboarding(hasLibrary: true))
+        #expect(ShellModel(defaults: defaults).hasCompletedOnboarding)
     }
+
+    #if DEBUG
+    @Test(arguments: ["Morning", "Moonrise"])
+    func firstRunSnapshotsUseTheBundledArtwork(name: String) throws {
+        let artwork = try #require(Landscape.load(name))
+        #expect(artwork.size.width > artwork.size.height)
+    }
+    #endif
 
     @Test(arguments: [ColorScheme.light, .dark])
-    func snapshot(colorScheme: ColorScheme) throws {
-        let library = FixtureModelLibrary(quick: .downloading(TransferProgress(completedBytes: 1_100_000_000,
-                                                                               totalBytes: 2_900_000_000)),
-                                          deep: .notInstalled)
-        let view = OnboardingView(library: library, step: .models, onFinish: {})
-        try Snapshot.render(view, name: "01-first-run", framing: .centered(width: 1040), colorScheme: colorScheme)
-    }
-
-    /// Every step renders with its picture at rest (Reduce Motion and
-    /// snapshots show the resting frame).
-    @Test(arguments: OnboardingView.Step.allCases)
-    func everyStepRendersItsPicture(step: OnboardingView.Step) throws {
-        let library = FixtureModelLibrary(quick: .downloading(TransferProgress(completedBytes: 1_100_000_000,
-                                                                               totalBytes: 2_900_000_000)),
-                                          deep: .notInstalled)
-        for scheme in [ColorScheme.light, .dark] {
-            try Snapshot.render(OnboardingView(library: library, step: step, onFinish: {}),
-                                name: "01-first-run-\(step.rawValue)", framing: .centered(width: 1040),
-                                colorScheme: scheme)
+    func firstRunAtMinimumWindowAndNormalSizes(colorScheme: ColorScheme) throws {
+        for (name, library) in [("ready", fixture(.ready)), ("memory", fixture(.notInstalled, memory: 8)),
+                                 ("missing", fixture(.notInstalled)), ("verify", fixture(.downloadFailed("Bad file"))),
+                                 ("repair", fixture(.loadFailed("Load error")))] {
+            let view = OnboardingView(library: library, updates: FakeUpdateService(), onModels: {}, onFinish: {})
+            try Snapshot.render(view, name: "01-first-run-\(name)", framing: .fill,
+                                canvas: CGSize(width: 960, height: 640), colorScheme: colorScheme)
+            #expect(library.downloads.isEmpty && library.imageDownloads.isEmpty && library.loadRetries.isEmpty)
         }
-        #expect(!OnboardingPicture.description(step).isEmpty)
-    }
-
-    /// Board 8 (issue #10): first run shows Chat, Find, Notes, and Mail and
-    /// Calendar, and none of them asks for anything on this step.
-    @Test func welcomeShowsWhatMferenceDoes() {
-        let features = OnboardingView.features(quick: FixtureModelLibrary(quick: .ready, deep: .notInstalled).entries
-            .first { $0.id == AppModel.quick.modelID })
-        #expect(features.map(\.title) == ["Chat", "Find", "Notes", "Mail and Calendar"])
-        #expect(features.allSatisfy { !$0.detail.isEmpty && !$0.note.isEmpty })
-        #expect(features.last?.note.contains("only when you open them") == true)
-        #expect(OnboardingPictureMetrics.tiles.map(\.0) == ["Chat", "Find", "Notes", "Mail", "Calendar"])
-        #expect(OnboardingPicture.description(.welcome).contains("Find, Notes"))
-        #expect(!OnboardingSidebar.promise.localizedCaseInsensitiveContains("scanning"))
-        #expect(OnboardingView.finishTitle == "Start chatting")
-        #expect(OnboardingView.welcomeText.contains("recordings on this Mac"))
-        #expect(OnboardingView.welcomeText.contains("Web sends search queries online"))
-        #expect(OnboardingView.welcomeText.contains("accounts can still sync"))
-        #expect(!OnboardingView.welcomeBadge.localizedCaseInsensitiveContains("everything"))
-        // Five tiles fit inside the picture's screen.
-        let tiles = CGFloat(OnboardingPictureMetrics.tiles.count)
-        #expect(tiles * OnboardingPictureMetrics.tile.width + (tiles - 1) * MFSpacing.m
-                <= OnboardingPictureMetrics.screen.width)
-    }
-
-    @Test(arguments: [
-        (ModelEntryState.ready, "Quick is installed and ready"),
-        (.notInstalled, "Quick installs on the next step"),
-        (.downloading(TransferProgress(completedBytes: 1, totalBytes: 2)), "Quick installs on the next step"),
-    ])
-    func chatsNoteFollowsQuick(state: ModelEntryState, note: String) {
-        let quick = FixtureModelLibrary(quick: state, deep: .notInstalled).entries
-            .first { $0.id == AppModel.quick.modelID }
-        #expect(OnboardingView.features(quick: quick).first?.note == note)
-        #expect(OnboardingView.features(quick: nil).first?.note.contains("Settings") == true)
-    }
-
-    /// Showing the welcome step starts nothing and asks for nothing.
-    @Test func welcomeStartsNoDownload() throws {
-        let library = FixtureModelLibrary(quick: .notInstalled, deep: .notInstalled)
-        for scheme in [ColorScheme.light, .dark] {
-            try Snapshot.render(OnboardingView(library: library, step: .welcome, onFinish: {}),
-                                name: "01-first-run-welcome", framing: .centered(width: 1040), colorScheme: scheme)
-        }
-        #expect(library.downloads.isEmpty)
-        // A render runs no `onChange`, so the rule the view runs on each
-        // step is checked directly (review R2-3): only the models step
-        // starts Quick's download.
-        #expect(OnboardingView.Step.allCases.filter(OnboardingView.downloadsQuick(on:)) == [.models])
-    }
-
-    @Test func motionRestsWithEverythingInPlace() {
-        let rest = OnboardingMotion.restingTime(lettersCount: OnboardingPictureMetrics.letters.count,
-                                                permissionsCount: OnboardingPictureMetrics.permissions.count)
-        for index in 0..<5 { #expect(OnboardingMotion.tile(index, at: rest) == 1) }
-        #expect(OnboardingMotion.memoryBar(at: rest) == 1)
-        #expect(OnboardingMotion.litPermissions(4, at: rest) == 4)
-        for index in 0..<4 { #expect(OnboardingMotion.letter(index, of: 4, at: rest) == 1) }
-        #expect(OnboardingMotion.tile(0, at: 0) == 0, "tiles start outside the Mac")
-        #expect(OnboardingMotion.litPermissions(4, at: 0) == 1, "cards light one at a time")
-        #expect(OnboardingMotion.letter(0, of: 4, at: 0) == 0, "letters start in the Inbox")
+        try Snapshot.render(OnboardingView(library: fixture(.ready), onFinish: {}), name: "01-first-run",
+                            framing: .centered(width: 1040), colorScheme: colorScheme)
     }
 }

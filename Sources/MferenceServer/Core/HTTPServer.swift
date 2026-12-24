@@ -669,6 +669,7 @@ private final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
     /// stream reports the same envelope in-band and keeps its committed `200`.
     private func failure(for error: Error) -> (OpenAIErrorEnvelope, HTTPResponseStatus) {
         if let requestError = error as? ServerRequestError {
+            if requestError == .insufficientMemory { return (requestError.envelope, .serviceUnavailable) }
             return (requestError.envelope,
                     requestError == .queueFull ? .tooManyRequests : .badRequest)
         }

@@ -43,9 +43,8 @@ public struct RootView: View {
     @ViewBuilder
     private var content: some View {
         if showsOnboarding, let library = screenModels?.library {
-            // The first-run window keeps its close and minimise buttons; the
-            // left panel runs under them, as in the mockup.
-            OnboardingView(library: library, updates: screenModels?.updates) { model.completeOnboarding() }
+            OnboardingView(library: library, updates: screenModels?.updates,
+                           onModels: { model.openSettings(.models) }) { model.completeOnboarding() }
                 .ignoresSafeArea(edges: .top)
                 .frame(minWidth: MFLayout.minimumWindow.width, minHeight: MFLayout.minimumWindow.height)
                 .toolbar(removing: .title)
@@ -199,7 +198,8 @@ struct SectionContent: View {
     /// questions and answers.
     private func continueWeekInChat(_ ask: WeekAskModel) {
         guard chat?.continueChat(title: ask.chatTitle, context: ask.chatContext, turns: ask.chatTurns) == true else {
-            ask.chatUnavailable()
+            if chat?.keepUnsentReview() == true { shell?.show(.chat) }
+            else { ask.chatUnavailable() }
             return
         }
         shell?.show(.chat)
