@@ -8,9 +8,13 @@ import Testing
 @MainActor
 @Suite struct ToolLimitTests {
     /// A limit that can change while an answer runs.
-    final class Switch: Sendable {
+    final class Switch: ChatLimiting {
         let now = Mutex<ToolLimit?>(nil)
         func set(_ limit: ToolLimit?) { now.withLock { $0 = limit } }
+        func limit(for chat: UUID?) -> ToolLimit? { now.withLock { $0 } }
+        func savedNewChat(as chat: UUID) {}
+        func startedNewChat() {}
+        func forgetChat(_ chat: UUID) {}
     }
 
     static func skill(_ tools: Set<String>?, also: Set<String> = []) -> ToolLimit {
@@ -100,6 +104,45 @@ import Testing
         #expect(Self.names(answer) == ["search_notes"])
         #expect(await ToolPipeline().run(toolCall("web_search"), in: answer).status == .refused)
         #expect(Self.names(try Self.answer(limit)).contains("web_search"))
+    }
+
+    /// The person picks another skill while an answer runs: its tools, never
+    /// the sum of both.
+    @Test func anotherSkillTakesTheFirstOnesPlace() async throws {
+        let limit = Switch()
+        let answer = try Self.answer(limit)
+        limit.set(Self.skill(["create_note", "search_notes"]))
+        #expect(Self.names(answer) == ["search_notes", "create_note"])
+        limit.set(ToolLimit(source: "the skill “post”", tools: ["find_mail", "search_notes"], instructions: "post well"))
+        #expect(Self.names(answer) == ["search_notes", "find_mail"])
+        let refused = await ToolPipeline().run(toolCall("create_note"), in: answer)
+        #expect(refused.status == .refused && refused.outcome.content.contains("the skill “post”"))
+        #expect(answer.systemPrompt(now: .now) == "notes prompt\n\nmail prompt\n\npost well")
+        // Ended, the second one's limit stays for this answer.
+        limit.set(nil)
+        #expect(Self.names(answer) == ["search_notes", "find_mail"])
+    }
+
+    /// Another skill picked while the model writes: the next request has that
+    /// one's tools and instructions, and no longer the first one's. Also when
+    /// the call it wrote was to a tool its request did not list.
+    @Test(arguments: ["search_notes", "create_note"])
+    func aSwapWhileTheModelWritesTakesTheInstructionsAlong(called: String) async throws {
+        let limit = Switch(), asked = Mutex(0)
+        limit.set(Self.skill(["search_notes"]))
+        let service = ScriptedEngineService(chooser: { _, _ in
+            guard asked.withLock({ $0 += 1; return $0 }) == 1 else { return .init(content: "Posted.") }
+            limit.set(ToolLimit(source: "the skill “post”", tools: ["create_note"], instructions: "post well"))
+            return .init(content: "", toolCalls: [toolCall(called)])
+        })
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: try AppModelContainer.inMemory()),
+                                 plugins: [ToolAreaTests.notes], limits: limit)
+        await ChatPipelineTests.ask(chat, "Pack for my trip.")
+        try #require(service.requests.count == 2)
+        func system(_ request: Int) -> String { service.requests[request].turns.first?.content ?? "" }
+        #expect(system(0).contains("pack well") && !system(0).contains("post well"))
+        #expect(service.requests[1].options.tools.map(\.name) == ["create_note"])
+        #expect(system(1).contains("post well") && !system(1).contains("pack well"))
     }
 
     /// A skill picked while a card waits: the person's yes was to a call that
