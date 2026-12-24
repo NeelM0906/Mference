@@ -75,6 +75,21 @@ import Testing
         #expect(!Self.bytes(of: control, in: week.json))
     }
 
+    /// Calendar's own answers say such a title as it is. A typed follow-up
+    /// sends the answer to the model again.
+    @Test(arguments: controls)
+    func calendarsOwnAnswersHoldNoControlTokenWhenSentAgain(control: String) {
+        let events = ["Sync \(control)", "Call"].map {
+            CalendarEvent(id: $0, title: $0, start: CalendarFixtures.date(16, 15), end: CalendarFixtures.date(16, 16))
+        }
+        let week = WeekContextTests.context(events: events)
+        let answer = WeekAnswerer.answer(.overlaps, context: week)
+        #expect(answer.sentence.contains("Sync \(control)"), "the person reads the real title")
+        let turns = WeekAnswerer.turns("And after that?", context: week, history: [answer])
+        #expect(turns.count == 4)
+        #expect(!turns.contains { Self.bytes(of: control, in: $0.content ?? "") })
+    }
+
     /// So is what a change returned after its answer stopped, and the name of
     /// a file in a new chat's draft.
     @Test(arguments: controls)

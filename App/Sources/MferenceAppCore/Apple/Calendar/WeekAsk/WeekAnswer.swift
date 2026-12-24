@@ -118,7 +118,8 @@ public struct WeekAnswer: Sendable, Hashable, Identifiable {
                                                          options: [.sortedKeys, .withoutEscapingSlashes]) else {
                 return nil
             }
-            return String(data: data, encoding: .utf8)
+            // Calendar's own answers say an event's title as it is.
+            return ToolEvidenceText.escapingControls(String(decoding: data, as: UTF8.self))
         case .prose: return nil
         }
     }
