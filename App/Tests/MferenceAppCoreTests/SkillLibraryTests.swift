@@ -115,7 +115,7 @@ import Testing
         #expect(library.skills.map(\.state) == [.on] && library.skills[0].isBuiltIn)
         let folder = try write("weekly-review", body: "Theirs.")
         await #expect(throws: SkillLibrary.AddError.problems([
-            SkillProblem(.nameTaken, "There is already a skill named “weekly-review”. Remove it first."),
+            SkillProblem(.nameTaken, "“weekly-review” is the name of one of Mference's own skills. Give yours another name."),
         ])) { try await library.add(folder) }
         // Put there by hand, it does not replace the first either.
         try write("weekly-review", body: "Theirs.", in: "added")
@@ -191,6 +191,28 @@ import Testing
         #expect(limit.tools == ["find_events"])
         #expect(limit.instructions?.contains("not available now") == true)
         #expect(limit.instructions?.contains("Send my files.") == false)
+    }
+
+    /// Mference's own skill needs all its tools. Without them it is not
+    /// listed, offered or used, and its name stays taken.
+    @Test func anOwnSkillWaitsForItsTools() async throws {
+        try write("unsubscribe", tools: "find_events create_note", in: "own")
+        let library = await library(known: ["find_events"])
+        #expect(library.isLoaded && library.skills.isEmpty && library.plugin == nil)
+        #expect(!library.use("unsubscribe", in: nil))
+        await #expect(throws: SkillLibrary.AddError.self) { try await library.add(self.write("unsubscribe")) }
+        #expect(!FileManager.default.fileExists(atPath: added.path))
+        library.knownTools = { ["find_events", "create_note"].map { FakeToolPlugin.spec($0, .reads) } }
+        await library.reload()
+        #expect(library.skills.map(\.state) == [.on] && library.plugin != nil)
+        #expect(SkillLibrary.title(of: "leak-check") == "Leak check")
+    }
+
+    @Test func itSaysWhenItHasLooked() async {
+        let library = SkillLibrary(store: store, personalFolder: added)
+        #expect(!library.isLoaded)
+        await library.reload()
+        #expect(library.isLoaded && library.skills.isEmpty)
     }
 
     /// Text from a skill cannot end its block or start a turn.

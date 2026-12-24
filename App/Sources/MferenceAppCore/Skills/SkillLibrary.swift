@@ -55,8 +55,11 @@ public final class SkillLibrary {
         static let uses = "skillsInChats"
     }
 
-    /// Mference's own first, then the person's, by name.
+    /// Mference's own first, then the person's, by name. One of its own is
+    /// here only while the app has every tool it needs.
     public private(set) var skills: [Skill] = []
+    /// Whether the folders were read once. Until then `skills` says nothing.
+    public private(set) var isLoaded = false
     /// Called after a skill or its use in a chat changed.
     @ObservationIgnored public var onChange: @MainActor () -> Void = {}
     /// Every tool a chat can have (`ChatViewModel.settingsRegistry()`).
@@ -65,6 +68,8 @@ public final class SkillLibrary {
     @ObservationIgnored private let store: any SettingsStore
     @ObservationIgnored private let personalFolder: URL
     @ObservationIgnored private let builtInFolder: URL?
+    /// The names of Mference's own skills that wait for a tool.
+    @ObservationIgnored private var waiting: Set<String> = []
     @ObservationIgnored private var choices: [String: Choice]
     private var uses: [UUID: Use]
     private var newChatUse: Use?
@@ -96,11 +101,18 @@ public final class SkillLibrary {
         let folders = [builtInFolder, personalFolder]
         let found = await BlockingWork.run { folders.map { $0.map(Self.read) ?? [] } }
         var names: Set<String> = [], list: [Skill] = []
+        waiting = []
+        let known = Set(knownTools().map(\.name))
         for (index, folders) in found.enumerated() {
             for (url, read) in folders {
                 var problems = read.problems
                 if problems.isEmpty, let name = read.document?.name, !names.insert(name).inserted {
                     problems = [SkillProblem(.nameTaken, "There is already a skill named “\(name)”.")]
+                }
+                // Its name stays taken: the tools can come with an update.
+                if index == 0, let own = read.document, !own.tools(known: known).unknown.isEmpty {
+                    waiting.insert(own.name)
+                    continue
                 }
                 list.append(Skill(folder: url, isBuiltIn: index == 0, document: problems.isEmpty ? read.document : nil,
                                   problems: problems, notes: read.notes, references: read.references,
@@ -108,6 +120,7 @@ public final class SkillLibrary {
             }
         }
         skills = list
+        isLoaded = true
         changed()
     }
 
@@ -172,6 +185,10 @@ public final class SkillLibrary {
         let read = await BlockingWork.run { SkillFolder(folder) }
         guard let name = read.document?.name else { throw .problems(read.problems) }
         await reload()
+        guard !waiting.contains(name), !skills.contains(where: { $0.isBuiltIn && $0.name == name }) else {
+            throw .problems([SkillProblem(.nameTaken, "“\(name)” is the name of one of Mference's own skills. Give "
+                + "yours another name.")])
+        }
         let root = personalFolder
         let taken = skills.contains { $0.document?.name == name || $0.folder.lastPathComponent == name }
         guard !taken else {
@@ -291,7 +308,8 @@ public final class SkillLibrary {
                          instructions: SkillsPlugin.instructions(use.skill, skill))
     }
 
-    nonisolated static func title(of name: String) -> String {
+    /// "trip-packing" as "Trip packing".
+    public nonisolated static func title(of name: String) -> String {
         let words = name.replacingOccurrences(of: "-", with: " ")
         return words.prefix(1).uppercased() + words.dropFirst()
     }
