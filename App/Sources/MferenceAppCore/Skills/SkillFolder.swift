@@ -49,6 +49,15 @@ public struct SkillFolder: Sendable, Hashable {
         }
         let (read, faults) = SkillDocument.read(file)
         problems += faults
+        // The card shows only the instructions, so the person would not see
+        // it here either. What is not text the model cannot read.
+        for path in files.keys.filter({ $0.hasPrefix("references/") }).sorted() {
+            guard let text = files[path].flatMap({ String(data: $0, encoding: .utf8) }),
+                  let line = SkillDocument.lineWithHiddenCharacters(SkillDocument.withoutWindowsMarks(text))
+            else { continue }
+            problems.append(SkillProblem(.hiddenCharacters, "Line \(line) of “\(path)” has characters nobody can see. "
+                + "They could hide instructions, so remove them."))
+        }
         if let read {
             for target in Self.links(in: read.instructions) {
                 switch Self.path(of: target) {
@@ -119,6 +128,13 @@ public struct SkillFolder: Sendable, Hashable {
                 return true
             }
             for name in names.sorted() where !name.hasPrefix(".") {
+                // Not shown, and nothing of it is read.
+                guard !SkillDocument.hidesText(inName: name) else {
+                    let place = folder.isEmpty ? "the skill's folder" : "“\(folder)”"
+                    problems.append(SkillProblem(.hiddenCharacters, "A name in \(place) has characters nobody can see. "
+                        + "Rename it."))
+                    continue
+                }
                 let path = folder.isEmpty ? name : folder + "/" + name
                 var url = root.appending(path: path)
                 var type = (try? manager.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
