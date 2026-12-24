@@ -7,14 +7,15 @@ model weights or third-party packages.
 
 Mference's runtime, installer, and application code are derived from
 [TurboFieldfare](https://github.com/drumih/turbo-fieldfare) by Andrey
-Mikhaylov and contributors, licensed under the
+Mikhaylov and contributors, copyright its contributors and licensed under the
 [Apache License 2.0](LICENSE-APACHE). The derived portions remain governed by
-that license. Significant changes from the original include: the Mference
-rebrand throughout; support for Qwen 3.6, Qwen 3.8 27B, Maple, MiniCPM5-2B, MiniCPM5-1B, and Inkling 2 Mini
-across architecture configuration,
-streaming installation, Metal kernels, forward runners, tokenization, and
-products; model-derived kernel specialization; and expanded validation and
-performance documentation.
+that license, not by the MIT License in [LICENSE](LICENSE).
+
+Significant changes from the original include: the Mference rebrand throughout;
+support for Qwen 3.6, Qwen 3.8 27B, Maple, MiniCPM5-2B, MiniCPM5-1B, and
+Inkling 2 Mini across architecture configuration, streaming installation, Metal
+kernels, forward runners, tokenization, and products; model-derived kernel
+specialization; and expanded validation and performance documentation.
 
 This file records the dependency review performed on 2026-08-09. It is an
 attribution aid, not legal advice. Anyone distributing a compiled product must
