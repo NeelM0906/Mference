@@ -292,7 +292,8 @@ import WebKit
         try await page.asPage("document.getElementById('half').textContent = 'half ' + String.fromCharCode(0xD83D)")
         let reading = try await BrowserPageReader().read(page.webView)
         #expect(reading.controls.map(\.name) == [name + "…"])
-        #expect(reading.text.contains("😀 end"))
+        // A long line is read in pieces, and this one ends right after the emoji.
+        #expect(reading.text.contains("b😀\nend"))
         #expect(reading.text.hasSuffix("half \u{FFFD}"))
     }
 
