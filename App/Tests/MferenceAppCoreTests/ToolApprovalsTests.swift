@@ -38,6 +38,36 @@ import Testing
         #expect(await task.value == .decline)
     }
 
+    /// An approval covers the ticked boxes, so with none ticked it does
+    /// nothing, and it is never kept for the chat.
+    @Test func anApprovalWithBoxesNeedsOneOfThem() async {
+        let approvals = ToolApprovals()
+        var shown = ToolPresentation(title: "Unsubscribe", summary: "Two senders")
+        shown.choices = [ToolChoice(id: "a", title: "a@shop.example", detail: "https://shop.example/leave"),
+                         ToolChoice(id: "b", title: "b@news.example", detail: "https://news.example/leave")]
+        let asked = ToolApprovalRequest(conversation: UUID(), toolName: "unsubscribe", pluginID: "mail-tools",
+                                        effect: .changes, presentation: shown, mayAllowForChat: true)
+        #expect(!asked.mayAllowForChat)
+        let task = Task { await approvals.askForReply(asked) }
+        await waitUntil { !approvals.pending.isEmpty }
+        approvals.tick("a", isOn: false, in: asked.id)
+        approvals.tick("b", isOn: false, in: asked.id)
+        approvals.tick("somebody else", isOn: true, in: asked.id)
+        #expect(!approvals.answer(asked.id, with: .approveOnce))
+        #expect(!approvals.answer(asked.id, with: .allowForChat))
+        #expect(approvals.pending.count == 1, "the card stays")
+        approvals.tick("b", isOn: true, in: asked.id)
+        // Even "Allow for this chat" is this one answer and no more.
+        #expect(approvals.answer(asked.id, with: .allowForChat))
+        #expect(await task.value == ToolApprovalReply(.approveOnce, chosen: ["b"]))
+        #expect(approvals.grants.isEmpty)
+        // Declining needs no box.
+        let again = Task { await approvals.askForReply(asked) }
+        await waitUntil { !approvals.pending.isEmpty }
+        #expect(approvals.answer(asked.id, with: .decline))
+        #expect(await again.value == ToolApprovalReply(.decline))
+    }
+
     @Test func cancellingTheAskIsNotADecline() async {
         let approvals = ToolApprovals()
         let task = Task { await approvals.ask(request(in: UUID())) }
@@ -165,8 +195,10 @@ func values(_ tasks: [Task<ToolApprovalAnswer, Never>]) async -> [ToolApprovalAn
             FakeToolPlugin.spec("search_mail", .reads, defaultSetting: .ask),
             FakeToolPlugin.spec("send_mail", .sends),
         ]))
+        var press = FakeToolPlugin.spec("press", .leavesMac)
+        press.runsInReadOnly = false
         _ = try registry.register(FakeToolPlugin(id: "web", title: "Web", symbol: "globe",
-                                                 tools: [FakeToolPlugin.spec("web_search", .leavesMac)], chip: .web))
+                                                 tools: [FakeToolPlugin.spec("web_search", .leavesMac), press], chip: .web))
         let model = ToolSettingsModel(registry: registry, settings: ToolSettings(store: InMemorySettingsStore()),
                                       footnotes: ["mail": "Chats never send mail. You send drafts from Mail."])
         #expect(model.sections.map(\.title) == ["Notes", "Mail", "Web"])
@@ -193,6 +225,9 @@ func values(_ tasks: [Task<ToolApprovalAnswer, Never>]) async -> [ToolApprovalAn
         #expect(model.settings.toolSettings["search_mail"] == nil, "the tool's own default is kept as a default")
         model.reset("create_note")
         #expect(row("create_note")?.followsMode == true)
+
+        model.defaultMode = .readOnly
+        #expect(row("web_search")?.setting == .allow && row("press")?.setting == .off)
     }
 }
 

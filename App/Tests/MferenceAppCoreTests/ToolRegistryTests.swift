@@ -17,10 +17,24 @@ struct FakeToolPlugin: ToolPlugin {
     /// The argument that names what a chat grant covers ("site").
     var scopeArgument: String?
 
-    func grantScope(for call: ToolCall) -> String? { scopeArgument.flatMap { call.arguments[string: $0] } }
+    /// What is open, as a browser would say it; read on each question.
+    var siteNow: (@Sendable () -> String)?
+    /// The plugin for one answer; nil: this one.
+    var perAnswer: (@Sendable (ToolSessionContext) -> FakeToolPlugin)?
+    /// Told of each call that runs.
+    var onRun: @Sendable (ToolRunContext) -> Void = { _ in }
+    /// Told of each session asked for.
+    var onSession: @Sendable (ToolSessionContext) -> Void = { _ in }
+
+    @MainActor func forAnswer(_ context: ToolSessionContext) -> any ToolPlugin { perAnswer?(context) ?? self }
+
+    func grantScope(for call: ToolCall) -> String? {
+        siteNow?() ?? scopeArgument.flatMap { call.arguments[string: $0] }
+    }
 
     @MainActor func makeSession(_ context: ToolSessionContext) -> (any ToolSession)? {
-        available ? Session(prompt: prompt, handler: handler) : nil
+        onSession(context)
+        return available ? Session(prompt: prompt, handler: handler, onRun: onRun) : nil
     }
 
     /// False: a tool that leaves the Mac cannot say what it sends.
@@ -32,18 +46,25 @@ struct FakeToolPlugin: ToolPlugin {
     var revision: String { revisionNow() }
     var openingTool: String?
 
+    /// A part of what it sends that is not in the call.
+    var extraField: (@Sendable () -> OutboundField)?
+
     func outbound(for call: ToolCall) -> OutboundContent? {
         guard saysWhatItSends, case .object(let fields) = call.arguments else { return nil }
         return OutboundContent(destination: "fake.example", fields: fields.keys.sorted().map { key in
             OutboundField(key, call.arguments[string: key] ?? (fields[key] ?? .null).canonicalText)
-        })
+        } + [extraField?()].compactMap { $0 })
     }
 
     struct Session: ToolSession {
         let prompt: String?
         let handler: @Sendable (ToolCall) async -> ToolOutcome
         func systemPrompt(now: Date) -> String? { prompt }
-        func run(_ call: ToolCall, context: ToolRunContext) async -> ToolOutcome { await handler(call) }
+        var onRun: @Sendable (ToolRunContext) -> Void = { _ in }
+        func run(_ call: ToolCall, context: ToolRunContext) async -> ToolOutcome {
+            onRun(context)
+            return await handler(call)
+        }
     }
 
     static func spec(_ name: String, _ effect: ToolEffect, required: [String] = [],
@@ -81,6 +102,34 @@ func toolCall(_ name: String, _ arguments: [String: String] = [:], id: String = 
                                     prompt: "web prompt")
     static let files = FakeToolPlugin(id: "files", tools: [FakeToolPlugin.spec("search_files", .reads)],
                                       chip: .files)
+
+    /// Two chats, each with its own page open: what a call sends, and what
+    /// its session was made for, are the chat's own.
+    @Test func aPluginForOneAnswerKnowsItsChat() async throws {
+        let made = Mutex<[Bool]>([])
+        var browser = FakeToolPlugin(id: "browser", tools: [FakeToolPlugin.spec("press", .leavesMac)])
+        browser.onSession = { context in made.withLock { $0.append(context.isPrivateChat) } }
+        let shared = browser
+        browser.perAnswer = { context in
+            var own = shared
+            let name = context.isPrivateChat ? "private.example" : "open.example"
+            own.siteNow = { name }
+            own.handler = { _ in ToolOutcome(content: "pressed on \(name)") }
+            return own
+        }
+        let registry = ToolRegistry()
+        _ = try registry.register(browser)
+        for isPrivate in [false, true] {
+            let answer = try #require(registry.openAnswer(for: ToolRequest(conversation: UUID(), chips: [.web]),
+                                                          chatText: ChatText(isPrivateChat: isPrivate)))
+            let known = try #require(answer.known["press"])
+            let site = isPrivate ? "private.example" : "open.example"
+            #expect(known.plugin.grantScope(for: toolCall("press")) == site)
+            let result = await ToolPipeline().run(toolCall("press"), in: answer)
+            #expect(result.fullContent == "pressed on \(site)")
+        }
+        #expect(made.withLock { $0 } == [false, true])
+    }
 
     @Test func registerAndRemove() throws {
         let registry = ToolRegistry()

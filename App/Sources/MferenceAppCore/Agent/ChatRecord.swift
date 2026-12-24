@@ -121,6 +121,9 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     /// How each stored tool result's call ended, by its index. Not part of
     /// what the model is shown.
     private(set) var toolResults: [Int: ToolResultMark] = [:]
+    /// The failed ones among them whose tool never started: the call was
+    /// refused, or did not fit. Such a send surely sent nothing.
+    private var refusedCalls: Set<Int> = []
     /// The chat's thinking choice for models that have a thinking switch:
     /// nil is the model's default.
     public private(set) var thinking: Bool?
@@ -163,7 +166,8 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     // MARK: Saving
 
     private enum CodingKeys: String, CodingKey {
-        case events, sections, notes, knownMemory, memoryDigest, knownDate, requestCount, summary, reminders, toolResults, thinking,
+        case events, sections, notes, knownMemory, memoryDigest, knownDate, requestCount, summary, reminders, toolResults,
+             refusedCalls, thinking,
              toolAreas, stats, editedReviewMessageID, noteReview, excerptQuestion
     }
 
@@ -180,6 +184,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         summary = try container.decodeIfPresent(Summary.self, forKey: .summary)
         reminders = try container.decodeIfPresent([Int: Int].self, forKey: .reminders) ?? [:]
         toolResults = try container.decodeIfPresent([Int: ToolResultMark].self, forKey: .toolResults) ?? [:]
+        refusedCalls = (try? container.decodeIfPresent(Set<Int>.self, forKey: .refusedCalls)) ?? []
         thinking = try container.decodeIfPresent(Bool.self, forKey: .thinking)
         // Saved areas or numbers that no longer read are dropped, not the record.
         areasAfter = (try? container.decodeIfPresent([Int: ToolAreasInUse].self, forKey: .toolAreas)) ?? [:]
@@ -228,6 +233,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         try container.encodeIfPresent(summary, forKey: .summary)
         if !reminders.isEmpty { try container.encode(reminders, forKey: .reminders) }
         if !toolResults.isEmpty { try container.encode(toolResults, forKey: .toolResults) }
+        if !refusedCalls.isEmpty { try container.encode(refusedCalls, forKey: .refusedCalls) }
         try container.encodeIfPresent(thinking, forKey: .thinking)
         if !areasAfter.isEmpty { try container.encode(areasAfter, forKey: .toolAreas) }
         try container.encodeIfPresent(stats, forKey: .stats)
@@ -248,6 +254,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         record.notes = record.notes.filter { $0.key <= lastIndex }
         record.reminders = record.reminders.filter { $0.key <= lastIndex }
         record.toolResults = record.toolResults.filter { $0.key <= lastIndex }
+        record.refusedCalls = record.refusedCalls.filter { $0 <= lastIndex }
         record.areasAfter = record.areasAfter.filter { $0.key <= lastIndex }
         if let through = record.summary?.through, through > lastIndex { record.summary = nil }
         record.events.append(.rewrite(reason: Self.restored))
@@ -390,10 +397,16 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     }
 
     /// How the call of the stored tool result `index` ended (again, when a
-    /// call still running at a stop finishes).
-    mutating func markToolResult(_ mark: ToolResultMark, at index: Int) {
+    /// call still running at a stop finishes). `started`: whether its tool ran
+    /// at all.
+    mutating func markToolResult(_ mark: ToolResultMark, at index: Int, started: Bool = true) {
         toolResults[index] = mark
+        if mark == .failed, !started { refusedCalls.insert(index) } else { refusedCalls.remove(index) }
     }
+
+    /// Whether the call of the stored tool result `index` failed before its
+    /// tool started.
+    public func wasRefused(at index: Int) -> Bool { refusedCalls.contains(index) }
 
     /// How the call of the stored tool result `index` ended; nil for a
     /// result stored before marks were kept, or one this record never saw.
@@ -428,6 +441,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         notes = notes.filter { $0.key < index }
         reminders = reminders.filter { $0.key < index }
         toolResults = toolResults.filter { $0.key < index }
+        refusedCalls = refusedCalls.filter { $0 < index }
         areasAfter = areasAfter.filter { $0.key < index }
         if let through = summary?.through, through >= index { summary = nil }
         events.append(.rewind(from: index))

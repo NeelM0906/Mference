@@ -1,6 +1,7 @@
 import Foundation
 import MferenceAppCore
 @testable import MferenceAppUI
+import SwiftUI
 import Testing
 
 /// Composer v2's logic, model-free (harness adoption, team U).
@@ -266,6 +267,13 @@ import Testing
         #expect(ToolStepGroup.title(for: [.readPage]) == "Read 1 page")
         #expect(ToolStepGroup.title(for: [.addEvent, .addReminder, .addReminder])
                 == "Added an event and added 2 reminders")
+        #expect(ToolStepGroup.title(for: [.searchMail, .readMail, .readMail, .listNewsletters, .unsubscribe])
+                == "Searched your mail, read 2 emails, listed your newsletters and tried to unsubscribe")
+        // The list may not have loaded.
+        #expect(ToolStepGroup.title(for: [.checkLeaks]) == "Looked for leaks")
+        // All the steps on pages are one clause.
+        #expect(ToolStepGroup.title(for: [.useSkill, .openInBrowser, .typeInBrowser, .pressInBrowser, .sendInBrowser])
+                == "Used a skill and used the browser")
         #expect(ToolStepGroup.title(for: []) == "Used no tools")
     }
 
@@ -430,6 +438,11 @@ import Testing
         // The letters go back to the draft instead of being dropped.
         #expect(ApprovalGate.typedText("s", command: false) == "s")
         #expect(ApprovalGate.typedText("\u{7F}", command: false) == nil)
+        // An arrow, Page Down and End are no text, and restart the wait.
+        for (character, key) in [("\u{F701}", KeyEquivalent.downArrow), ("\u{F72D}", .pageDown), ("\u{F72B}", .end)] {
+            #expect(ApprovalGate.typedText(character, command: false) == nil)
+            #expect(ApprovalGate.key(for: key, modifiers: []) == nil)
+        }
         #expect(ApprovalGate.typedText("c", command: true) == nil)
     }
 
