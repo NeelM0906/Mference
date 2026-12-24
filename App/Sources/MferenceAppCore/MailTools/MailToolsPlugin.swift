@@ -64,6 +64,10 @@ public struct MailToolsPlugin: ToolPlugin {
     public func argumentProblem(_ call: ToolCall) -> String? {
         switch call.name {
         case Self.findMail.name:
+            // It would match every message.
+            if let query = AppleChangeTools.string(call, "query"), !query.isEmpty, MailSearch(query: query).words.isEmpty {
+                return "\"query\" needs a word or a number to look for."
+            }
             guard let from = Self.day(call, "from"), let to = Self.day(call, "to"), from > to else { return nil }
             return "\"to\" must be on or after \"from\"."
         case Self.readMail.name:
@@ -216,7 +220,8 @@ final class MailToolsSession: ToolSession {
         guard message.isOutgoing else { return ["From: \(sender)"] }
         let recipients = message.recipients.prefix(5).map { MailText.person(name: $0.name, address: $0.address) }
         return ["Written by the person", "From: \(sender)"]
-            + (recipients.isEmpty ? [] : ["To: \(recipients.joined(separator: ", "))"
+            // True for a draft too, and the index does not tell To from Cc.
+            + (recipients.isEmpty ? [] : ["Addressed to: \(recipients.joined(separator: ", "))"
                 + (message.recipients.count > 5 ? " and \(message.recipients.count - 5) more" : "")])
     }
 
@@ -224,13 +229,12 @@ final class MailToolsSession: ToolSession {
 
     private func read(_ call: ToolCall) async throws -> ToolOutcome {
         let id = AppleChangeTools.string(call, "id") ?? ""
-        guard let listed = try await shelf.message(id) else {
+        guard let (message, body) = try await shelf.read(id) else {
             var outcome = AppleChangeTools.failure("There is no email with that id. Find it again with find_mail, "
                 + "and give the id exactly as listed.")
             outcome.madeProgress = false
             return outcome
         }
-        let (message, body) = try await shelf.read(listed)
         let parts = MailText.parts(MailText.body(body.text), limit: Self.partCharacters)
         let part = MailToolsPlugin.part(call)
         guard part <= parts.count else {

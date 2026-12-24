@@ -152,19 +152,42 @@ final class MailShelf: Sendable {
         return moved
     }
 
-    /// The message's text, and the message as it is now: Mail may have moved
-    /// it to another folder since it was listed, with its row or as a new one.
-    func read(_ message: MailMessageSummary) async throws -> (message: MailMessageSummary, body: MailBody) {
-        do { return (message, try await source.body(of: message)) } catch MailSourceError.messageNotFound {
-            await source.reload()
-            let elsewhere = { (now: MailMessageSummary) in (now.rowID, now.mailbox) != (message.rowID, message.mailbox) }
-            guard let now = try await first(marked: Self.mark(of: message), where: elsewhere), elsewhere(now) else {
-                throw MailSourceError.messageNotFound
-            }
-            let body = try await source.body(of: now)
-            state.withLock { $0.listed[Self.id(of: message)] = now }
-            return (now, body)
+    /// The message `id` names and its text: the only way to a text. Mail may
+    /// have moved the message since it was listed, deleted it, or given its
+    /// row to another one. Nil when it is gone; throws `messageNotFound` when
+    /// it is there but its text is not on this Mac.
+    func read(_ id: String) async throws -> (message: MailMessageSummary, body: MailBody)? {
+        guard let listed = try await message(id) else { return nil }
+        if let body = try await text(of: listed) {
+            state.withLock { $0.listed[id] = listed }
+            return (listed, body)
         }
+        await source.reload()
+        let elsewhere = { (now: MailMessageSummary) in (now.rowID, now.mailbox) != (listed.rowID, listed.mailbox) }
+        guard let now = try await first(marked: Self.mark(of: listed), where: elsewhere) else { return nil }
+        guard elsewhere(now), let body = try await text(of: now) else { throw MailSourceError.messageNotFound }
+        state.withLock { $0.listed[id] = now }
+        return (now, body)
+    }
+
+    /// Nil when there is no file where `message` is listed, or the file holds
+    /// another message: files are named after the row.
+    private func text(of message: MailMessageSummary) async throws -> MailBody? {
+        let body: MailBody
+        do { body = try await source.body(of: message) } catch MailSourceError.messageNotFound { return nil }
+        if let id = body.headers["message-id"], !message.messageID.hasPrefix("mail-row:") {
+            return Self.bare(id) == Self.bare(message.messageID) ? body : nil
+        }
+        // Without a Message-ID, at least the sender has to be the same.
+        guard let from = body.headers["from"]?.lowercased(), !message.senderAddress.isEmpty else { return body }
+        return from.contains(message.senderAddress.lowercased()) ? body : nil
+    }
+
+    /// The id itself: it may be folded, in brackets or not, and followed by a
+    /// remark.
+    private static func bare(_ id: String) -> Substring {
+        let id = id.filter { !$0.isWhitespace }
+        return id.firstMatch(of: /<([^>]+)>/)?.output.1 ?? id[...]
     }
 
     /// Notes messages shown to the model; true when one of them is new.

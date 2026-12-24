@@ -153,6 +153,17 @@ import Testing
         #expect(await ToolPipeline().run(find(["from": "last week"]), in: answer).status == .badArguments)
     }
 
+    /// Nothing to look for is not everything.
+    @Test func aQueryWithoutWordsFindsNothing() async throws {
+        let answer = try answer(source())
+        for query in ["🎉", "?!", " - "] {
+            let result = await ToolPipeline().run(find(["query": query]), in: answer)
+            #expect(result.status == .badArguments && result.outcome.content.contains("needs a word or a number"), "\(query)")
+        }
+        #expect(subjects(await ToolPipeline().run(find(["query": ""]), in: answer))
+            == ["Wednesday design review", "Café on Friday?", "Your receipt", "Check in now"])
+    }
+
     @Test func saysWhatItDidNotSearch() async throws {
         let answer = try answer(source())
         let none = await ToolPipeline().run(find(["query": "mortgage"]), in: answer)
@@ -264,36 +275,65 @@ import Testing
 
     // MARK: Reading
 
-    /// Mail moved it to another folder after it was listed, with its row or
-    /// as a new one.
-    @Test(arguments: [1, 50]) func aMessageMovedMeanwhileIsReadWhereItIsNow(row: Int64) async throws {
-        let before = Self.message(1, "Priya Raman", "priya@example.com", "Review")
-        var after = before
-        after.rowID = row
-        after.mailbox = MailboxRef(url: "imap://\(Self.account)/Projects")
-        // The same Message-ID from somebody else, on another mail, or in another account.
-        var forged = after, reused = after, elsewhere = after
-        (forged.rowID, forged.senderAddress) = (60, "thief@example.net")
-        (reused.rowID, reused.subject) = (62, "Another review")
-        (elsewhere.rowID, elsewhere.mailbox) = (61, MailboxRef(url: "imap://other/INBOX"))
-        let mail = ChangingMailSource([before])
-        let answer = try answer(mail)
-        #expect(subjects(await ToolPipeline().run(find(["query": "review"]), in: answer)) == ["Review"])
-        await mail.change(to: [forged, reused, elsewhere, after])
-        let text = await ToolPipeline().run(try read(1, in: [before]), in: answer).outcome.content
-        #expect(text.contains("Folder: Projects") && text.contains("The text."))
-        #expect(text.contains("From: priya@example.com") && text.contains("Subject: Review\n"))
-        // The new place is known from now on.
-        let looks = await mail.looks
-        _ = await ToolPipeline().run(try read(1, in: [before]), in: answer)
-        #expect(await mail.looks == looks)
-        // Nor does the id stop working in the next answer.
-        let next = await ToolPipeline().run(try read(1, in: [before]), in: try self.answer(mail)).outcome.content
-        #expect(next.contains("Folder: Projects") && next.contains("The text."))
-        // Gone altogether.
-        await mail.change(to: [forged, reused, elsewhere])
-        let gone = await ToolPipeline().run(try read(1, in: [before]), in: answer).outcome.content
-        #expect(gone.contains("its text was not read"))
+    /// What Mail did after the message was listed, and where it is then.
+    enum Change: CaseIterable {
+        case none, movedWithItsRow, movedToANewRow, rowReused, rowReusedAndMoved, indexRebuilt, deleted
+    }
+
+    /// Whatever Mail does meanwhile, an id reads its own message or none, in
+    /// the same answer and in a later one.
+    @Test(arguments: Change.allCases, [(later: false, hasID: true), (true, true), (false, false), (true, false)])
+    func anIdReadsItsOwnMessageOrNone(change: Change, when: (later: Bool, hasID: Bool)) async throws {
+        var listed = Self.message(1, "Priya Raman", "priya@example.com", "Review")
+        // The store has no Message-ID for it: only its row is known, so it cannot be found under a new one.
+        if !when.hasID { listed.messageID = "mail-row:1" }
+        func at(_ row: Int64, _ folder: String, _ message: MailMessageSummary) -> MailMessageSummary {
+            var now = message
+            (now.rowID, now.mailbox) = (row, MailboxRef(url: "imap://\(Self.account)/\(folder)"))
+            if !when.hasID { now.messageID = "mail-row:\(row)" }
+            return now
+        }
+        let stranger = Self.message(9, "Prize Desk", "win@example.net", "You won", daysAgo: -1)
+        // The same Message-ID from somebody else, on another mail, and in another account.
+        var forged = at(60, "INBOX", listed), reused = at(62, "INBOX", listed), elsewhere = at(61, "INBOX", listed)
+        (forged.senderAddress, reused.subject) = ("thief@example.net", "Another review")
+        elsewhere.mailbox = MailboxRef(url: "imap://other/INBOX")
+        let there: [MailMessageSummary] = switch change {
+        case .none: [listed]
+        case .movedWithItsRow: [at(1, "Projects", listed)]
+        case .movedToANewRow: [at(50, "Projects", listed)]
+        case .rowReused: [at(1, "INBOX", stranger)]
+        case .rowReusedAndMoved: [at(1, "INBOX", stranger), at(50, "Projects", listed)]
+        case .indexRebuilt: [at(1, "INBOX", stranger), at(2, "INBOX", listed)]
+        case .deleted: []
+        }
+        let mail = ChangingMailSource([listed])
+        let first = try answer(mail)
+        #expect(subjects(await ToolPipeline().run(find(["query": "review"]), in: first)) == ["Review"])
+        await mail.change(to: [forged, reused, elsewhere] + there)
+        let now = when.later ? try answer(mail) : first
+        let text = await ToolPipeline().run(try read(1, in: [listed]), in: now).outcome.content
+        if let place = there.first(where: { $0.messageID == listed.messageID && $0.subject == "Review" }) {
+            for part in ["From: priya@example.com", "Subject: Review\n", "Folder: \(place.mailbox.path[0])", "Text of Review."] {
+                #expect(text.contains(part), "\(part) is missing")
+            }
+            // The place is known from now on.
+            let looks = await mail.looks
+            _ = await ToolPipeline().run(try read(1, in: [listed]), in: now)
+            #expect(await mail.looks == looks)
+        } else {
+            #expect(text.hasPrefix("There is no email with that id."))
+        }
+    }
+
+    /// However the file writes it, it is the same id.
+    @Test(arguments: ["<1@example.com>", "1@example.com", " <1@example.com>", "<1@exam ple.com>", "<1@example.com> (added by a server)"])
+    func theMessageIDInTheFileMayLookDifferent(written: String) async throws {
+        let listed = Self.message(1, "Priya Raman", "priya@example.com", "Review")
+        let mail = InMemoryMailSource(messages: [listed], bodies: [
+            listed.messageID: MailBody(text: "The text.", headers: ["message-id": written])])
+        let text = await ToolPipeline().run(try read(1, in: [listed]), in: try answer(mail)).outcome.content
+        #expect(text.contains("The text."))
     }
 
     @Test func readsAMessageFromAppleMailsStore() async throws {
@@ -485,11 +525,14 @@ import Testing
     /// itself says is on a line of its own.
     @Test func aNameCannotPassForSomeoneElse() async throws {
         let forged = Self.message(9, "You (me@example.com), written by the person", "win@example.net", "Hi")
-        let mine = Self.message(10, "Me", "me@example.com", "Hi", daysAgo: 1, in: "Sent%20Messages")
+        var mine = Self.message(10, "Me", "me@example.com", "Hi", daysAgo: 1, in: "Sent%20Messages")
+        mine.recipients = [MailParticipant(name: "Lena", address: "lena@example.com"),
+                           MailParticipant(name: "Tom", address: "tom@example.com")]
         let text = await ToolPipeline().run(find(), in: try answer(source([forged, mine]))).outcome.content
         let lines = text.split(separator: "\n")
         #expect(lines.contains("From: win@example.net (You (me@example.com), written by the person)"))
         #expect(lines.count { $0 == "Written by the person" } == 1)
+        #expect(lines.contains("Addressed to: lena@example.com (Lena), tom@example.com (Tom)"), "one of them may be in Cc")
         #expect(try #require(lines.firstIndex(of: "Written by the person")) > #require(lines.lastIndex { $0.hasPrefix("id: ") }))
     }
 
@@ -617,10 +660,13 @@ actor ChangingMailSource: MailSource {
             .sorted { $0.date > $1.date }.prefix(limit))
     }
     func body(of message: MailMessageSummary) async throws -> MailBody {
-        guard stored.contains(where: { $0.rowID == message.rowID && $0.mailbox == message.mailbox }) else {
+        guard let now = stored.first(where: { $0.rowID == message.rowID && $0.mailbox == message.mailbox }) else {
             throw MailSourceError.messageNotFound
         }
-        return MailBody(text: "The text.")
+        return MailBody(text: "Text of \(now.subject).", headers: [
+            "from": "\(now.senderName) <\(now.senderAddress)>",
+            "message-id": now.messageID.hasPrefix("mail-row:") ? nil : now.messageID,
+        ].compactMapValues(\.self))
     }
     func mailboxes() async throws -> MailboxListing { MailboxListing() }
     func accounts() async throws -> [MailAccount] { [] }
