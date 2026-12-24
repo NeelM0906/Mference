@@ -132,7 +132,7 @@ struct PrivateText: Sendable {
     private static var datePattern: Regex<Substring> { #/\d{4}-\d{2}-\d{2}|\d{1,2}[.\/]\d{1,2}[.\/]\d{2,4}/# }
 
     /// Reads outward from each "@", so text without one costs nothing.
-    private static func emails(in text: String) -> [(range: Range<String.Index>, address: String)] {
+    static func emails(in text: String) -> [(range: Range<String.Index>, address: String)] {
         func isName(_ character: Character) -> Bool {
             character.isLetter || character.isNumber || "._%+-".contains(character)
         }

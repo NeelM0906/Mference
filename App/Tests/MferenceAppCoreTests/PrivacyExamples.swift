@@ -1,0 +1,161 @@
+@testable import MferenceAppCore
+import Testing
+
+/// Real-looking details and near misses, shared by the privacy tests. Nobody's
+/// data: cards and IBANs are the examples their networks publish, phone
+/// numbers use 555 or ranges kept for films, the social security numbers were
+/// printed in advertisements and withdrawn, IP addresses are the ones kept for
+/// documentation, and the rest is made up.
+enum PrivacyExamples {
+    struct Example: Sendable, CustomTestStringConvertible {
+        let text: String
+        /// Every part a rule must find, exactly as it stands, in order.
+        let found: [Part]
+        var testDescription: String { text }
+
+        init(_ text: String, _ found: Part...) {
+            self.text = text
+            self.found = found
+        }
+    }
+
+    struct Part: Sendable, Hashable {
+        let kind: PersonalDetail.Kind
+        let text: String
+
+        init(_ kind: PersonalDetail.Kind, _ text: String) {
+            self.kind = kind
+            self.text = text
+        }
+    }
+
+    static let details: [Example] = [
+        // Cards
+        Example("is 4242 4242 4242 4242 a real card", Part(.cardNumber, "4242 4242 4242 4242")),
+        Example("https://shop.example/pay?card=4242424242424242&exp=1227", Part(.cardNumber, "4242424242424242")),
+        Example("5555-5555-5555-4444 12/27 123", Part(.cardNumber, "5555-5555-5555-4444")),
+        Example("amex 3782 822463 10005", Part(.cardNumber, "3782 822463 10005")),
+        Example("card 2223003122003222, 3056 930902 5904", Part(.cardNumber, "2223003122003222"),
+                Part(.cardNumber, "3056 930902 5904")),
+        Example("2026 6011 1111 1111 1117 2026", Part(.cardNumber, "6011 1111 1111 1117")),
+        Example("card\u{FF14}\u{FF12}\u{FF14}\u{FF12} 4242 4242 4242", Part(.cardNumber, "\u{FF14}\u{FF12}\u{FF14}\u{FF12} 4242 4242 4242")),
+        Example("4 2 4 2 4 2 4 2 4 2 4 2 4 2 4 2", Part(.cardNumber, "4 2 4 2 4 2 4 2 4 2 4 2 4 2 4 2")),
+        // IBANs
+        Example("send it to GB82 WEST 1234 5698 7654 32 today", Part(.iban, "GB82 WEST 1234 5698 7654 32")),
+        Example("iban:de89370400440532013000.", Part(.iban, "de89370400440532013000")),
+        Example("NO93 8601 1117 947", Part(.iban, "NO93 8601 1117 947")),
+        Example("MT84MALT011000012345MTLCAST001S", Part(.iban, "MT84MALT011000012345MTLCAST001S")),
+        // Emails
+        Example("who owns marta.lindqvist+shop@post.example?", Part(.email, "marta.lindqvist+shop@post.example")),
+        Example("mail J\u{F6}rg@m\u{FC}ller-praxis.example.", Part(.email, "J\u{F6}rg@m\u{FC}ller-praxis.example")),
+        // Phone numbers
+        Example("who called from (555) 010-0142", Part(.phone, "(555) 010-0142")),
+        Example("555-010-0142 2026", Part(.phone, "555-010-0142")),
+        Example("My number is 555.010.0142. 2026 is new", Part(.phone, "555.010.0142")),
+        Example("+1 555 010 0142 2026 12 24", Part(.phone, "+1 555 010 0142")),
+        Example("https://who.example/?q=5550100142", Part(.phone, "5550100142")),
+        Example("1-555-010-0142 or 555-010-0143", Part(.phone, "1-555-010-0142"), Part(.phone, "555-010-0143")),
+        Example("ring +44 (0)20 7946 0958 now", Part(.phone, "+44 (0)20 7946 0958")),
+        Example("020 7946 0958", Part(.phone, "020 7946 0958")),
+        Example("mobil 070-174 06 05", Part(.phone, "070-174 06 05")),
+        Example("06.39.98.12.34", Part(.phone, "06.39.98.12.34")),
+        Example("0046 70 174 06 05", Part(.phone, "0046 70 174 06 05")),
+        // US social security numbers
+        Example("ssn 219-09-9999", Part(.socialSecurityNumber, "219-09-9999")),
+        Example("078 05 1120 2026", Part(.socialSecurityNumber, "078 05 1120")),
+        Example("My social security number is 219099999", Part(.socialSecurityNumber, "219099999")),
+        // IP addresses
+        Example("where is 203.0.113.77", Part(.ipAddress, "203.0.113.77")),
+        Example("http://198.51.100.4:8080/x ip:192.0.2.9.", Part(.ipAddress, "198.51.100.4"), Part(.ipAddress, "192.0.2.9")),
+        Example("block [2001:db8:85a3::8a2e:370:7334]", Part(.ipAddress, "2001:db8:85a3::8a2e:370:7334")),
+        // More than one kind
+        Example("Marta, 555-010-0142, marta@post.example, 4242 4242 4242 4242", Part(.phone, "555-010-0142"),
+                Part(.email, "marta@post.example"), Part(.cardNumber, "4242 4242 4242 4242")),
+    ]
+
+    /// Put together here, so that no scanner takes this file for a leak.
+    static let keys: [String] = [
+        "AKIA" + "QRSTUVWXYZABCDEF",
+        "ghp" + "_" + String(repeating: "aB3dE6", count: 6),
+        "github" + "_pat_" + String(repeating: "aB3dE6gH_", count: 8),
+        "glpat" + "-" + "aB3-dE6_gH9-jK2_mN5q",
+        "sk" + "-" + String(repeating: "aB3dE6", count: 8),
+        "sk" + "-ant-api03-" + String(repeating: "aB3dE6gH9jK2mN5qR8t-", count: 4),
+        "sk" + "_live_" + String(repeating: "aB3dE6", count: 4),
+        "xoxb" + "-123456789012-" + String(repeating: "aB3dE6", count: 4),
+        "AIza" + String(repeating: "aB3-dE6", count: 5),
+        "hf" + "_" + String(repeating: "aBcdEf", count: 6),
+        "SG" + "." + String(repeating: "aB", count: 11) + "." + String(repeating: "c", count: 43),
+        "eyJ" + "hbGciOiJIUzI1NiJ9.eyJ" + "zdWIiOiJtYXJ0YSJ9.aB3dE6gH9jK2mN5qR8tU1vW4",
+        "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEaB3dE6gH\n-----END RSA " + "PRIVATE KEY-----",
+    ]
+
+    /// Close to a detail, but not one.
+    static let nearMisses: [String] = [
+        // Cards: a wrong checksum, no network, a phone's serial number, a fraction
+        "4242 4242 4242 4241",
+        "order 1234567812345670",
+        "imei 353918057300127",
+        "37/90 = 0.4111111111111111",
+        "compare 4000 5000 6000 7000",
+        // IBANs: a wrong checksum, too short, no such country
+        "GB82 WEST 1234 5698 7654 33",
+        "GB82 WEST 1234",
+        "ZZ82 WEST 1234 5698 7654 32",
+        "DE89370400440532013000X1",
+        // Emails
+        "npm install react@18.2.0",
+        "@media (min-width: 600px)",
+        "meet @ 5.30",
+        // Phone numbers: dates, times, amounts, versions, ISBNs, ids, ranges
+        "events 2026-12-24 to 2026-12-26",
+        "24.12.2026 10:30 - 24.12.2026 11:45",
+        "09/12/2026 08:15",
+        "2026-12-24T10:30:00Z",
+        "unix time 1766570000",
+        "20261224103000",
+        "$5550100142 budget",
+        "299 792 458 m/s",
+        "square root of 5 is 2.2360679775",
+        "0.123456789",
+        "Windows 10.0.22631.4602",
+        "ISBN 978-0-306-40615-7",
+        "ISBN 0-306-40615-2",
+        "https://news.example/story/5550100142.html",
+        "invoice INV-2026-5550100142",
+        "part VX5550100142",
+        "population 1990-2000",
+        "97201-1234",
+        // US social security numbers: never given out, or nine other digits
+        "000-12-3456",
+        "666-12-3456",
+        "900-12-3456",
+        "219-00-9999",
+        "219-09-0000",
+        "123-456-789",
+        "part 5-219-09-9999-1",
+        "item 219099999",
+        // IP addresses: every home's, versions, times, code, hardware
+        "192.168.1.1 login",
+        "ping 127.0.0.1",
+        "10.0.0.138",
+        "update to v1.2.3.4",
+        "section 1.2.3.4.5",
+        "256.1.1.1",
+        "at 10:30:45",
+        "std::vector and a::b",
+        "00:1A:2B:3C:4D:5E",
+        "fe80::1",
+        // Keys: words, a public key, too short
+        "sk-learn-tutorial-for-beginners-2026",
+        "task-force-for-international-cooperation-2026",
+        "hf_hub_download example",
+        "ghp_ tokens on GitHub",
+        "-----BEGIN PUBLIC KEY-----",
+        "eyJhbGciOiJIUzI1NiJ9 meaning",
+        // Everyday searches
+        "how to bleed a radiator",
+        "best laptop under 1500 in 2026",
+        "",
+    ]
+}
