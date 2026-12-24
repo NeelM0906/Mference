@@ -75,8 +75,9 @@ extension BrowserPageReading {
     /// untrusted-content markers, controls apart from text, so a line of text
     /// cannot pass for a control. The lines outside them are Mference's.
     var forModel: String {
-        var parts = [Self.fenced("Page:", ["Address: \(Self.line(address))", "Title: \(Self.line(title))"]
-            + (urgent.isEmpty ? [] : ["In front or just announced:"] + Self.lines(urgent)))]
+        var parts = [Self.fenced("Page:", ["Address: \(Self.line(address))", "Title: \(Self.line(title))"])]
+        // Apart from the address, or a notice could give another one.
+        if !urgent.isEmpty { parts.append(Self.fenced("In front of the page, or just announced on it:", Self.lines(urgent))) }
         if controls.isEmpty {
             parts.append("The page has no controls Mference can use.")
         } else {

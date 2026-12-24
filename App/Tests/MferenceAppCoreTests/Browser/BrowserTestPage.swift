@@ -17,6 +17,7 @@ final class BrowserTestPage: NSObject, WKNavigationDelegate {
     init(size: CGSize = CGSize(width: 1000, height: 800)) {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        BrowserPageReader.install(in: configuration.userContentController)
         configuration.setURLSchemeHandler(frames, forURLScheme: "othersite")
         webView = WKWebView(frame: CGRect(origin: .zero, size: size), configuration: configuration)
         super.init()
