@@ -188,9 +188,10 @@ public struct MailComposeWriter: Sendable {
     /// their notes when the body already has text.
     public func draft(prompt: String, notes: String, to: String, subject: String) async throws -> String {
         var text = "Write the body of an email. What the person wants: \(AssistantPrompts.oneLine(prompt, limit: 500))"
-        let recipient = AssistantPrompts.oneLine(to, limit: 120)
+        // In a reply both come from the email.
+        let recipient = ToolEvidenceText.escapingControls(AssistantPrompts.oneLine(to, limit: 120))
         if !recipient.isEmpty { text += "\nIt goes to: \(recipient)" }
-        let topic = AssistantPrompts.oneLine(subject)
+        let topic = ToolEvidenceText.escapingControls(AssistantPrompts.oneLine(subject))
         if !topic.isEmpty { text += "\nSubject: \(topic)" }
         let notes = try Self.whole(notes, allowEmpty: true)
         if !notes.isEmpty {

@@ -165,8 +165,10 @@ func values(_ tasks: [Task<ToolApprovalAnswer, Never>]) async -> [ToolApprovalAn
             FakeToolPlugin.spec("search_mail", .reads, defaultSetting: .ask),
             FakeToolPlugin.spec("send_mail", .sends),
         ]))
+        var press = FakeToolPlugin.spec("press", .leavesMac)
+        press.runsInReadOnly = false
         _ = try registry.register(FakeToolPlugin(id: "web", title: "Web", symbol: "globe",
-                                                 tools: [FakeToolPlugin.spec("web_search", .leavesMac)], chip: .web))
+                                                 tools: [FakeToolPlugin.spec("web_search", .leavesMac), press], chip: .web))
         let model = ToolSettingsModel(registry: registry, settings: ToolSettings(store: InMemorySettingsStore()),
                                       footnotes: ["mail": "Chats never send mail. You send drafts from Mail."])
         #expect(model.sections.map(\.title) == ["Notes", "Mail", "Web"])
@@ -193,6 +195,9 @@ func values(_ tasks: [Task<ToolApprovalAnswer, Never>]) async -> [ToolApprovalAn
         #expect(model.settings.toolSettings["search_mail"] == nil, "the tool's own default is kept as a default")
         model.reset("create_note")
         #expect(row("create_note")?.followsMode == true)
+
+        model.defaultMode = .readOnly
+        #expect(row("web_search")?.setting == .allow && row("press")?.setting == .off)
     }
 }
 

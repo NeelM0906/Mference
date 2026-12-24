@@ -57,18 +57,23 @@ public struct ToolSpec: Sendable, Hashable {
     /// Whether the person may set the tool to Allow. False for a tool that
     /// asks per site or per connection: only "Allow for this chat" covers it.
     public var mayBeAllowed: Bool
+    /// Whether a Read only chat may run it. False for a look-up that acts on
+    /// what it looks at (pressing a button on a page).
+    public var runsInReadOnly: Bool
     private var sendsOut: Bool
 
     /// - Parameter leavesMac: the call sends something out of this Mac as
     ///   well as its effect (a message, an order, a connection's tool).
     public init(definition: ToolDefinition, effect: ToolEffect, title: String, note: String? = nil,
-                defaultSetting: ToolSetting? = nil, leavesMac: Bool = false, mayBeAllowed: Bool = true) {
+                defaultSetting: ToolSetting? = nil, leavesMac: Bool = false, mayBeAllowed: Bool = true,
+                runsInReadOnly: Bool = true) {
         self.definition = definition
         self.effect = effect
         self.title = title
         self.note = note
         self.defaultSetting = defaultSetting
         self.mayBeAllowed = mayBeAllowed
+        self.runsInReadOnly = runsInReadOnly
         sendsOut = leavesMac
     }
 
@@ -120,16 +125,23 @@ public struct ToolSessionContext: Sendable, Hashable {
     /// The chat, nil outside one (tests, a one-off ask).
     public var conversation: UUID?
     public var chips: Set<ToolChip>
+    /// The chat is private as the answer starts: keep nothing of it on disk.
+    /// It can be made private later in the answer; this does not change then.
+    public var isPrivateChat: Bool
 
-    public init(conversation: UUID?, chips: Set<ToolChip>) {
+    public init(conversation: UUID?, chips: Set<ToolChip>, isPrivateChat: Bool = false) {
         self.conversation = conversation
         self.chips = chips
+        self.isPrivateChat = isPrivateChat
     }
 }
 
 /// What a running call may use.
 public struct ToolRunContext: Sendable {
     public var conversation: UUID?
+    /// What `grantScope(for:)` named when the call was allowed: a session
+    /// whose page can still move compares it at the moment it acts.
+    public internal(set) var scope: String?
     /// What the call is doing as it goes (the answer's step list).
     public var progress: @Sendable (ToolProgress) -> Void
     /// Brings an area into the answer; only `find_tools` gets it.
@@ -169,6 +181,15 @@ public protocol ToolPlugin: Sendable {
     /// tools whose results are fenced (web and file text between paired
     /// markers) and already bounded by the tool: a cut could split a fence.
     var mayShortenResults: Bool { get }
+    /// The plugin for one answer, when what a call acts on depends on the
+    /// chat (the page open in its browser). Only its `grantScope`, `outbound`
+    /// and `approvalPresentation` may read that; id, tools, revision, area
+    /// and `presentation(of:)` stay as they were. A look-up that leaves the
+    /// Mac says all its card says in `outbound`: before it runs, only its
+    /// scope and `outbound` are read again, not its card. Like `makeSession`,
+    /// it runs for every answer and context estimate. By default the plugin
+    /// itself.
+    @MainActor func forAnswer(_ context: ToolSessionContext) -> any ToolPlugin
     /// A fresh session for one answer (sources numbered from 1), or nil when
     /// the plugin cannot run now (Find off, web search unavailable).
     @MainActor func makeSession(_ context: ToolSessionContext) -> (any ToolSession)?
@@ -190,7 +211,9 @@ public protocol ToolPlugin: Sendable {
     func grantScope(for call: ToolCall) -> String?
     /// The exact text a call that leaves the Mac would send, and where, after
     /// anything the tool does to its arguments first. Pure, but for today's
-    /// date. A call whose tool leaves the Mac and has none is refused.
+    /// date and, in a plugin made `forAnswer`, what the chat has open. Read
+    /// again right before the call runs, which is refused when it changed. A
+    /// call whose tool leaves the Mac and has none is refused.
     func outbound(for call: ToolCall) -> OutboundContent?
     /// Whether the tools' results are the person's own data (files, mail,
     /// events). True unless the plugin reads only public pages.
@@ -198,6 +221,8 @@ public protocol ToolPlugin: Sendable {
 }
 
 extension ToolPlugin {
+    @MainActor public func forAnswer(_ context: ToolSessionContext) -> any ToolPlugin { self }
+
     public func argumentProblem(_ call: ToolCall) -> String? { nil }
 
     /// The row's presentation, with every argument of the call when the
@@ -216,8 +241,8 @@ extension ToolPlugin {
 
     /// The grant that covers `call`; nil when none may (a change inside a
     /// scope: its card has no words for "this tool, on this site only").
-    func grant(for call: ToolCall, spec: ToolSpec, live: LivePlugin?) -> ToolGrant? {
-        guard let scope = grantScope(for: call) else { return .tool(call.name, live: live?.tool(spec)) }
+    func grant(for call: ToolCall, spec: ToolSpec, scope: String?, live: LivePlugin?) -> ToolGrant? {
+        guard let scope else { return .tool(call.name, live: live?.tool(spec)) }
         return spec.effect.isWrite ? nil : .scope(plugin: id, scope, live: live)
     }
 
