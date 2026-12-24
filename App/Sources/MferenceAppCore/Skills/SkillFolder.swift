@@ -138,8 +138,15 @@ public struct SkillFolder: Sendable, Hashable {
         @discardableResult
         mutating func read(_ folder: String) -> Bool {
             let manager = FileManager.default
-            guard let names = try? manager.contentsOfDirectory(atPath: root.appending(path: folder).path) else {
-                if !folder.isEmpty { problems.append(.unreadable(folder)) }
+            let names: [String]
+            do {
+                names = try manager.contentsOfDirectory(atPath: root.appending(path: folder).path)
+            } catch {
+                if !folder.isEmpty {
+                    problems.append(.unreadable(folder))
+                } else if (error as? CocoaError)?.code == .fileReadNoPermission {
+                    problems.append(SkillProblem(.notText, "This folder can't be read."))
+                }
                 return true
             }
             for name in names.sorted() where name.utf8.first != UInt8(ascii: ".") {

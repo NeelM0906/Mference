@@ -135,6 +135,16 @@ import Testing
         }
     }
 
+    @Test func aFolderThatMayNotBeReadSaysSo() throws {
+        try Self.temporary { parent in
+            let folder = parent.appending(path: "trip-packing")
+            try Self.write(["SKILL.md": .string("---\nname: trip-packing\n")], to: folder)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+            #expect(SkillFolder(folder).problems.map(\.message) == ["This folder can't be read."])
+        }
+    }
+
     @Test func aNarrowerFormOfAToolIsUnknown() {
         let document = SkillDocument.read(Data("""
             ---
