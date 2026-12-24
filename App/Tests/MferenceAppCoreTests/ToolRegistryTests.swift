@@ -60,7 +60,7 @@ struct FakeToolPlugin: ToolPlugin {
         let prompt: String?
         let handler: @Sendable (ToolCall) async -> ToolOutcome
         func systemPrompt(now: Date) -> String? { prompt }
-        let onRun: @Sendable (ToolRunContext) -> Void
+        var onRun: @Sendable (ToolRunContext) -> Void = { _ in }
         func run(_ call: ToolCall, context: ToolRunContext) async -> ToolOutcome {
             onRun(context)
             return await handler(call)
