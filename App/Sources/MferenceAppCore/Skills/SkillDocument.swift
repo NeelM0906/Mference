@@ -140,7 +140,7 @@ extension SkillDocument {
                 ?? SkillFrontmatter.text(field).map { unique(SkillFrontmatter.names(in: $0, spaces: true)) }
             // "search_files (work)" is one narrowed tool, not all of
             // search_files.
-            if allowedTools?.contains(where: { $0.hasPrefix("(") }) ?? true {
+            if !(allowedTools?.allSatisfy(startsAsAName) ?? false) {
                 allowedTools = nil
                 problems.append(SkillProblem(.allowedTools, "“allowed-tools” must be tool names with spaces between."))
             }
@@ -195,16 +195,21 @@ extension SkillDocument {
             case 0x0A: (line, joined) = (line + 1, 0)
             case 0x09: joined = 0
             case 0x00...0x1F, 0x7F...0x9F, 0xAD, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180F, 0x200B,
-                 0x2028, 0x2029, 0x202A...0x202E, 0x2060...0x206F, 0x3164, 0xFEFF, 0xFFA0, 0xFFF0...0xFFFB,
+                 0x200E, 0x200F, 0x2028, 0x2029, 0x202A...0x202E, 0x2060...0x206F, 0x3164, 0xFEFF, 0xFFA0, 0xFFF0...0xFFFB,
                  0x1BCA0...0x1BCA3, 0x1D173...0x1D17A, 0xE0000...0xE0FFF:
                 return line
-            case 0x034F, 0x200C...0x200F, 0xFE00...0xFE0F:
+            case 0x034F, 0x200C, 0x200D, 0xFE00...0xFE0F:
                 joined += 1
                 if joined == 3 || takesNone(previous, scalar.value) { return line }
             default: joined = 0
             }
         }
         return nil
+    }
+
+    private static func startsAsAName(_ tool: String) -> Bool {
+        guard let first = tool.utf8.first else { return true }
+        return (0x61...0x7A).contains(first | 0x20) || (0x30...0x39).contains(first) || first == UInt8(ascii: "_")
     }
 
     /// Whether `mark` after `letter` can only hide something: a joiner after

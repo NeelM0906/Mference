@@ -21,15 +21,17 @@ struct SkillFrontmatter {
         var current: String?
         for line in lines {
             if line.first == " " || line.first == "\t" || Self.isItem(line) {
-                if let nested = Self.pair(Self.trimmed(line)), Self.isToolKey(nested.key) { problems.append(.toolLine) }
+                if let nested = Self.pair(Self.trimmed(line)),
+                   nested.key.lowercased().filter({ !"-_.".contains($0) }) == "allowedtools" { problems.append(.toolLine) }
                 if let current { fields[current]?.lines.append(line) } else { problems.append(.unreadableLine(line)) }
             } else if line.isEmpty || line.first == "#" {
                 // A blank line can be part of a block.
                 if let current, line.isEmpty { fields[current]?.lines.append(line) }
             } else if let (key, value) = Self.pair(line) {
-                // Read as no list, it would give the skill more tools than
-                // its author meant.
-                if Self.isToolKey(key), key != "allowed-tools" { problems.append(.toolLine) }
+                // Read as no list, or another limit that Mference would not
+                // keep, it would give the skill more tools than its author
+                // meant.
+                if key.lowercased().contains("tool"), key != "allowed-tools" { problems.append(.toolLine) }
                 if fields[key] != nil { problems.append(.fieldTwice(key)) }
                 fields[key] = Field(value: value, lines: [])
                 current = key
@@ -115,11 +117,6 @@ struct SkillFrontmatter {
             parts[parts.count - 1].append(character)
         }
         return parts.filter { !trimmed($0).isEmpty }
-    }
-
-    /// Any way to write `allowed-tools`.
-    private static func isToolKey(_ key: String) -> Bool {
-        key.lowercased().filter { !"-_.".contains($0) } == "allowedtools"
     }
 
     /// "key: value", or "key:" with nothing after it.
