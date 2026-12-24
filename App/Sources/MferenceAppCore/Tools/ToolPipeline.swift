@@ -358,21 +358,26 @@ public struct ToolPipeline: Sendable {
             }
         }
 
-        // Web and Offline mode are read again now, whatever the tool does,
-        // and so is whether its plugin is still there.
-        if let refusal = await answer.webRefusal(for: spec) { return await refused(refusal) }
-        guard await answer.hasPlugin(for: known) else { return await refused(.unavailable) }
-        guard revision == answer.permissionRevision(for: spec) else { return await done(.refused, changed) }
-        if answer.toolsClosed { return await done(.closed, ToolOutcome(content: Self.closedMessage)) }
-        // A stopped answer starts nothing new.
-        if Task.isCancelled { return await stopped() }
+        /// What may have changed since the call was allowed: Web and Offline
+        /// mode, whatever the tool does, whether its plugin is still there,
+        /// permissions, and Stop. Nil when the call may still start.
+        func overtaken() async -> ToolCallResult? {
+            if let refusal = await answer.webRefusal(for: spec) { return await refused(refusal) }
+            guard await answer.hasPlugin(for: known) else { return await refused(.unavailable) }
+            guard revision == answer.permissionRevision(for: spec) else { return await done(.refused, changed) }
+            if answer.toolsClosed { return await done(.closed, ToolOutcome(content: Self.closedMessage)) }
+            // A stopped answer starts nothing new.
+            return Task.isCancelled ? await stopped() : nil
+        }
+        if let result = await overtaken() { return result }
 
         if let leaving {
             var asked = false
             if case .ask = review { asked = true }
             await outbound.record(OutboundRow(leaving, hadPrivateText: mustReview, isPrivateChat: answer.isPrivateChat,
                                               answer: asked ? .approved : .notAsked, date: .now))
-            if Task.isCancelled { return await stopped() }
+            // Saving the row took time.
+            if let result = await overtaken() { return result }
         }
 
         // Progress stops with the call: a tool given up on cannot post into
