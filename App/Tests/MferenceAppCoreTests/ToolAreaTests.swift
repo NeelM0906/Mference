@@ -745,8 +745,12 @@ extension ToolJSON {
     /// were: a changed or added one asks again.
     @Test(arguments: ["same", "another schema", "another tool", "another account"])
     func aSiteAllowedForALivePluginEndsWhenItChanges(change: String) async throws {
+        let ran = Mutex(0)
         let look = FakeToolPlugin.spec("look", .reads, defaultSetting: .ask)
-        var plugin = FakeToolPlugin(id: "crm", tools: [look], scopeArgument: "site")
+        var plugin = FakeToolPlugin(id: "crm", tools: [look], handler: { _ in
+            ran.withLock { $0 += 1 }
+            return ToolOutcome(content: "Looked")
+        }, scopeArgument: "site")
         let live = Shelf([plugin])
         let service = ScriptedEngineService(replies: [
             Self.calls(toolCall("look", ["site": "a.example"], id: "l1")), .init(content: "Seen."),
@@ -774,6 +778,7 @@ extension ToolJSON {
         #expect((card != nil) == (change != "same"), "\(change)")
         if let card { chat.toolApprovals.answer(card.id, with: .decline) }
         await chat.waitUntilIdle()
+        #expect(ran.withLock { $0 } == (change == "same" ? 2 : 1), "\(change)")
     }
 
     @Test func anAnswerKeepsItsListWhenAPluginGoes() async throws {
