@@ -1680,18 +1680,21 @@ public final class ChatViewModel {
     }
 
     /// What the person typed in a chat, and the private text it holds: tool
-    /// results other than Web's and `find_tools`', attachments, the excerpts
+    /// results other than those of tools that read only public pages,
+    /// attachments and their names, the excerpts
     /// Review in Chat put into their message, memories and Calendar's hidden
     /// context. Read from the stored chat, so a summary of older messages
     /// hides nothing.
     func chatText(of conversation: Conversation) -> ChatText {
         guard asksBeforePrivateTextLeaves else { return ChatText(isPrivateChat: conversation.isPrivate) }
         let record = chatRecords[conversation.id]
+        let publicTools = Set(settingsRegistry().listing.filter { !$0.plugin.returnsPrivateText }.flatMap(\.tools).map(\.name))
+            .union(["web_search", "open_page", FindToolsPlugin.toolName])
         var text = ChatText(privateText: store.rememberedFacts(), isPrivateChat: conversation.isPrivate)
         for row in conversation.orderedMessages {
             switch row.role {
             case .user:
-                text.privateText += row.attachments.map(\.text)
+                text.privateText += row.attachments.flatMap(\.privateText)
                 if row.id == record?.editedReviewMessageID {
                     text.privateText.append(row.content)
                 } else if let question = Self.reviewQuestion(in: row.content) {
@@ -1701,8 +1704,7 @@ public final class ChatViewModel {
                     text.personWrote.append(row.content)
                 }
             case .tool:
-                if row.toolName != "web_search", row.toolName != "open_page",
-                   row.toolName != FindToolsPlugin.toolName { text.privateText.append(row.content) }
+                if !publicTools.contains(row.toolName ?? "") { text.privateText.append(row.content) }
             case .system:
                 // Hidden context (Continue in Chat). Read from the row: the
                 // record has it only once a request was built.
@@ -1737,8 +1739,8 @@ public final class ChatViewModel {
             chips.insert(.files)
             _ = try? registry.register(Self.plugin(fileTools, web: false))
         }
-        for plugin in plugins { _ = try? registry.register(plugin) }
-        livePlugins().forEach(registry.registerLive)
+        for plugin in usable(plugins) { _ = try? registry.register(plugin) }
+        usable(livePlugins()).forEach(registry.registerLive)
         var request = toolSettings.request(conversation: conversationID, chips: chips, sources: sources)
         request.areas = conversationID.flatMap { chatRecords[$0]?.toolAreas } ?? ToolAreasInUse()
         if conversationID == nil { request.mode = permissionMode }
@@ -1761,8 +1763,14 @@ public final class ChatViewModel {
         })
     }
 
+    /// The plugins this chat can use: one that reads what others wrote only
+    /// while the chat looks for private text in what leaves.
+    private func usable(_ plugins: [any ToolPlugin]) -> [any ToolPlugin] {
+        plugins.filter { asksBeforePrivateTextLeaves || !$0.needsPrivateTextCheck }
+    }
+
     private func livePlugin(_ id: String) -> LivePlugin? {
-        livePlugins().first { $0.id == id }.map(LivePlugin.init)
+        usable(livePlugins()).first { $0.id == id }.map(LivePlugin.init)
     }
 
     // MARK: Context estimate
@@ -1821,8 +1829,8 @@ public final class ChatViewModel {
             })
         }
         _ = try? registry.register(ToolboxPlugin.files { [weak self] _ in self?.files?.makeFilesToolbox() })
-        for plugin in plugins { _ = try? registry.register(plugin) }
-        livePlugins().forEach(registry.registerLive)
+        for plugin in usable(plugins) { _ = try? registry.register(plugin) }
+        usable(livePlugins()).forEach(registry.registerLive)
         return registry
     }
 

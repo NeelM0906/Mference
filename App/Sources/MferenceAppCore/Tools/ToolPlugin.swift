@@ -245,6 +245,11 @@ public protocol ToolPlugin: Sendable {
     /// Whether the tools' results are the person's own data (files, mail,
     /// events). True unless the plugin reads only public pages.
     var returnsPrivateText: Bool { get }
+    /// The tools read what others wrote (a mail, a page, a service's answer)
+    /// without asking. A text in it could talk the model into sending private
+    /// text away, so they are offered, and run, only where the chat looks for
+    /// that (`OpenAgentFeatures.asksBeforePrivateTextLeaves`).
+    var needsPrivateTextCheck: Bool { get }
 }
 
 extension ToolPlugin {
@@ -266,6 +271,7 @@ extension ToolPlugin {
     public func outbound(for call: ToolCall) -> OutboundContent? { nil }
     public func outbound(for call: ToolCall, chosen: Set<String>) -> OutboundContent? { outbound(for: call) }
     public var returnsPrivateText: Bool { true }
+    public var needsPrivateTextCheck: Bool { false }
 
     /// The grant that covers `call`; nil when none may (a change inside a
     /// scope: its card has no words for "this tool, on this site only").

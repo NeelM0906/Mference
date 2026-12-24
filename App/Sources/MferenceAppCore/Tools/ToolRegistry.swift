@@ -263,6 +263,18 @@ public final class ToolRegistration: Sendable {
     }
 }
 
+/// Where a plugin's tools look, when it has places: one site of the browser's.
+struct ToolPlace: Sendable, Hashable {
+    let plugin: String
+    let scope: String
+
+    init?(_ plugin: (any ToolPlugin)?, for call: ToolCall) {
+        guard let plugin, let scope = plugin.grantScope(for: call) else { return nil }
+        self.plugin = plugin.id
+        self.scope = scope
+    }
+}
+
 /// The tools of one answer: what the model is offered, the plugins' sessions,
 /// and the chat's one numbering of sources across plugins and answers.
 public final class ToolAnswer: Sendable {
@@ -307,10 +319,29 @@ public final class ToolAnswer: Sendable {
     private struct HeldText {
         var isPrivateChat: Bool
         var typed: [String]
-        var typedRead = 0
-        var waiting: [String]
-        var read = PrivateText()
+        var waiting: [(text: String, place: ToolPlace?)]
+        /// By where it came from; nil: the chat itself, or a tool without places.
+        var read: [ToolPlace?: Read] = [:]
+
+        struct Read {
+            var text = PrivateText()
+            var typedRead = 0
+
+            mutating func personWrote(_ typed: [String]) {
+                typed[typedRead...].forEach { text.personWrote($0) }
+                typedRead = typed.count
+            }
+        }
+
+        mutating func readWaiting() {
+            for (text, place) in waiting { read[place, default: Read()].text.hold(text) }
+            waiting = []
+            for place in Array(read.keys) { read[place]?.personWrote(typed) }
+        }
     }
+    /// Private parts the person let go in this answer, in lower case, by
+    /// where they went.
+    private let letGo = Mutex<[String: Set<String>]>([:])
     /// The mode, per-tool settings and Web switch calls are decided by; they
     /// may narrow mid-answer. The offered list stays as it was built.
     private let permissions: Mutex<Permissions>
@@ -339,7 +370,7 @@ public final class ToolAnswer: Sendable {
         self.mayLeaveMac = mayLeaveMac
         self.pluginNow = pluginNow
         self.chatText = Mutex(HeldText(isPrivateChat: chatText.isPrivateChat, typed: chatText.personWrote,
-                                       waiting: chatText.privateText))
+                                       waiting: chatText.privateText.map { ($0, nil) }))
         permissions = Mutex(Permissions(mode: request.mode, settings: request.settings,
                                         webEnabled: request.webEnabled))
         // Earlier answers' numbers are kept as they are. Chats from before
@@ -380,10 +411,11 @@ public final class ToolAnswer: Sendable {
         }
     }
 
-    /// What a tool returned from the person's own data.
-    func hold(_ text: String) {
+    /// What a tool returned from the person's own data, and the place it
+    /// read it in, if it has places.
+    func hold(_ text: String, from place: ToolPlace? = nil) {
         guard !text.isEmpty else { return }
-        chatText.withLock { $0.waiting.append(text) }
+        chatText.withLock { $0.waiting.append((text, place)) }
     }
 
     var isPrivateChat: Bool { chatText.withLock { $0.isPrivateChat } }
@@ -400,20 +432,30 @@ public final class ToolAnswer: Sendable {
     func personWrote(_ text: String, attachments: [String]) {
         chatText.withLock {
             $0.typed.append(text)
-            $0.waiting += attachments.filter { !$0.isEmpty }
+            $0.waiting += attachments.filter { !$0.isEmpty }.map { ($0, nil) }
         }
     }
 
+    /// The person approved a card that showed these parts.
+    func letLeave(_ marks: [OutboundMark], to destination: String) {
+        letGo.withLock { $0[destination, default: []].formUnion(marks.map { $0.text.lowercased() }) }
+    }
+
+    /// Whether this part went to the same receiver earlier in this answer. It
+    /// is still private: the record keeps nothing of a call that carries it.
+    func mayLeave(_ mark: OutboundMark, to destination: String) -> Bool {
+        letGo.withLock { $0[destination]?.contains(mark.text.lowercased()) == true }
+    }
+
     /// The parts of `content` copied from the chat's private text that the
-    /// person did not type themself.
-    func copiedPrivateText(in content: OutboundContent) -> [OutboundMark] {
+    /// person did not type themself. What stands only on the site the call
+    /// goes to (`place`) is that site's own.
+    func copiedPrivateText(in content: OutboundContent, for place: ToolPlace? = nil) -> [OutboundMark] {
         chatText.withLock { state in
-            state.typed[state.typedRead...].forEach { state.read.personWrote($0) }
-            state.typedRead = state.typed.count
-            state.waiting.forEach { state.read.hold($0) }
-            state.waiting = []
+            state.readWaiting()
+            let elsewhere = state.read.filter { $0.key == nil || $0.key != place }.values
             return content.fields.flatMap { field in
-                state.read.copied(in: field.text).map {
+                PrivateText.merged(elsewhere.flatMap { $0.text.copied(in: field.text) }).map {
                     OutboundMark(String(field.text[$0]), reason: "from your files, notes or messages")
                 }
             }

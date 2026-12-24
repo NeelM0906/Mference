@@ -162,7 +162,7 @@ struct PrivateText: Sendable {
         return numbers.contains { $0.count >= 7 && ($0.hasSuffix(digits) || digits.hasSuffix($0)) }
     }
 
-    private static func merged(_ ranges: [Range<String.Index>]) -> [Range<String.Index>] {
+    static func merged(_ ranges: [Range<String.Index>]) -> [Range<String.Index>] {
         var out: [Range<String.Index>] = []
         for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
             if let last = out.last, range.lowerBound <= last.upperBound {

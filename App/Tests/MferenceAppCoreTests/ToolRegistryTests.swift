@@ -40,6 +40,9 @@ struct FakeToolPlugin: ToolPlugin {
     /// False: a tool that leaves the Mac cannot say what it sends.
     var saysWhatItSends = true
     var returnsPrivateText = false
+    var needsPrivateTextCheck = false
+    /// Who receives what its calls send.
+    var destination = "fake.example"
     var area: ToolArea?
     /// Read each time, as a plugin over a shared connection would.
     var revisionNow: @Sendable () -> String = { "" }
@@ -51,7 +54,7 @@ struct FakeToolPlugin: ToolPlugin {
 
     func outbound(for call: ToolCall) -> OutboundContent? {
         guard saysWhatItSends, case .object(let fields) = call.arguments else { return nil }
-        return OutboundContent(destination: "fake.example", fields: fields.keys.sorted().map { key in
+        return OutboundContent(destination: destination, fields: fields.keys.sorted().map { key in
             OutboundField(key, call.arguments[string: key] ?? (fields[key] ?? .null).canonicalText)
         } + [extraField?()].compactMap { $0 })
     }

@@ -47,6 +47,11 @@ public struct ChatAttachment: Sendable, Hashable, Codable, Identifiable {
     /// A picture in which no text was found: the model learns only its name.
     public var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+    /// What a chat holds as private because of this file: its text, and its
+    /// name, which the model reads too. The word in front lets the first word
+    /// of the name count; the ending ("HEIC") says nothing about a person.
+    var privateText: [String] { [text, "file " + (filename as NSString).deletingPathExtension] }
+
     /// A short line for the chip ("12 pages", "PNG · no text found").
     public var detail: String {
         if truncated { return "Only part of the text was read" }

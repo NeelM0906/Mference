@@ -361,6 +361,20 @@ type asks first, whatever the chat allows. It misses text that was reworded,
 translated, encoded or split over several calls. This stays off in the shipped
 app until `OpenAgentFeatures.asksBeforePrivateTextLeaves` is turned on.
 
+One approval covers a part to the same receiver for the rest of that answer
+(2026-12-24). It never covers a connection or a tool that sends or changes
+something, and the row of such a call keeps nothing either. Text a plugin read
+in one of its places (`grantScope(for:)`: a site) may go back to that place
+without a question and is private everywhere else, until the answer ends; an
+earlier answer's text is private everywhere. The names of attached files are
+private text too. A search also gets a row for each page it opens itself, under
+the same rules.
+
+Tools that read what others wrote without asking (mail, pages, connections) set
+`ToolPlugin.needsPrivateTextCheck`. A chat leaves such a plugin out, in answers
+and in Settings, while it does not look for private text, and `ToolPipeline`
+refuses its calls then, whoever registered it.
+
 ## Tools a chat asks for (2026-12-23)
 
 A `ToolPlugin` with an `area` (`ToolArea`: an id and one line saying what it is

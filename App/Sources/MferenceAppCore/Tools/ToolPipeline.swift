@@ -190,6 +190,9 @@ public struct ToolPipeline: Sendable {
                     + "you have."))
         }
 
+        // Whoever registered it, and whatever the chat allows.
+        if known.plugin.needsPrivateTextCheck, !asksBeforePrivateTextLeaves { return await refused(.unavailable) }
+
         // What cannot run at all is refused first: no question, and no
         // invitation to fix the arguments of a call that would be refused.
         let plugin = await answer.plugin(for: known)
@@ -235,6 +238,9 @@ public struct ToolPipeline: Sendable {
         var leaving: OutboundRequest?
         var marks: [OutboundMark] = []
         var mustReview = false
+        // Also when the person let each part go earlier in this answer: the
+        // record keeps nothing of it either way.
+        var holdsPrivateText = false
         if spec.leavesMac {
             guard let content = known.plugin.outbound(for: call) else {
                 return await done(.refused, Self.failure(
@@ -244,11 +250,15 @@ public struct ToolPipeline: Sendable {
                                           conversation: answer.request.conversation)
             switch await outbound.check(request, personWrote: answer.personWrote) {
             case .clear: break
-            case .review(let found): (marks, mustReview) = (found, true)
+            case .review(let found): (marks, mustReview) = (found, found.isEmpty)
             case .refuse(let reason): return await done(.refused, Self.failure(reason))
             }
-            if asksBeforePrivateTextLeaves { marks += answer.copiedPrivateText(in: content) }
-            mustReview = mustReview || !marks.isEmpty
+            if asksBeforePrivateTextLeaves {
+                let copied = answer.copiedPrivateText(in: content, for: ToolPlace(known.plugin, for: call))
+                marks += Self.unmarked(copied, besides: marks, in: content)
+            }
+            holdsPrivateText = mustReview || !marks.isEmpty
+            mustReview = mustReview || marks.contains { !answer.mayLeave($0, to: content.destination) }
             leaving = request
         }
 
@@ -271,10 +281,13 @@ public struct ToolPipeline: Sendable {
             if Task.isCancelled { return await stopped() }
             var preview = proposed
             if let leaving, !marks.isEmpty {
-                preview.preview = leaving.content.fields.map { "\($0.label): \($0.text)" }.joined(separator: "\n")
                 preview.marks = marks
-                preview.summary = "This would send “\(marks[0].text)”, \(marks[0].reason)"
-                    + (marks.count > 1 ? ", and \(marks.count - 1) more." : ".")
+                // Boxes already show each receiver and the whole text it gets.
+                if preview.choices?.isEmpty != false {
+                    preview.preview = leaving.content.fields.map { "\($0.label): \($0.text)" }.joined(separator: "\n")
+                    preview.summary = "This would send “\(marks[0].text)”, \(marks[0].reason)"
+                        + (marks.count > 1 ? ", and \(marks.count - 1) more." : ".")
+                }
             }
             if !fileSources.isEmpty {
                 let valid = await sourcesAreCurrent(in: answer)
@@ -391,12 +404,17 @@ public struct ToolPipeline: Sendable {
         }
         if let result = await overtaken() { return result }
 
+        var asked = false
+        if case .ask = review { asked = true }
         if let leaving {
-            var asked = false
-            if case .ask = review { asked = true }
             var sent = leaving
             if let chosen, let content = known.plugin.outbound(for: call, chosen: chosen) { sent.content = content }
-            await outbound.record(OutboundRow(sent, hadPrivateText: mustReview, isPrivateChat: answer.isPrivateChat,
+            // Once per answer, part and receiver. A connection asks each time,
+            // and so does everything that sends or changes something.
+            if asked, chosen == nil, spec.effect == .leavesMac, known.live == nil {
+                answer.letLeave(marks, to: leaving.content.destination)
+            }
+            await outbound.record(OutboundRow(sent, hadPrivateText: holdsPrivateText, isPrivateChat: answer.isPrivateChat,
                                               answer: asked ? .approved : .notAsked, date: .now))
             // Saving the row took time.
             if let result = await overtaken() { return result }
@@ -405,7 +423,9 @@ public struct ToolPipeline: Sendable {
         // Progress stops with the call: a tool given up on cannot post into
         // later steps.
         let open = Mutex(true)
+        let pages = Mutex<[URL]>([])
         var running = ToolRunContext(conversation: answer.request.conversation) { event in
+            if case .started(.reading(let urls)) = event { pages.withLock { $0 += urls } }
             open.withLock { isOpen in if isOpen { progress(event) } }
         }
         running.scope = scope
@@ -422,6 +442,16 @@ public struct ToolPipeline: Sendable {
             return await session.run(call, context: context)
         }
         open.withLock { $0 = false }
+        // A search reads its best results by itself. Each site gets a row, as
+        // a page the model opens does, under what held for the search.
+        if let leaving, call.name == "web_search" {
+            for content in Self.pagesOpened(pages.withLock { $0 }) {
+                let page = OutboundRequest(tool: "Open a page", content: content, conversation: leaving.conversation)
+                await outbound.record(OutboundRow(page, hadPrivateText: holdsPrivateText,
+                                                  isPrivateChat: answer.isPrivateChat,
+                                                  answer: asked ? .approved : .notAsked, date: .now))
+            }
+        }
         if !abandons {
             // It finished first: what it returned is what happened.
             if var raw {
@@ -441,7 +471,9 @@ public struct ToolPipeline: Sendable {
             return pending
         }
         // However it ended, the model reads what it returned.
-        if ending != .finished, let raw, known.plugin.returnsPrivateText { answer.hold(raw.content) }
+        if ending != .finished, let raw, known.plugin.returnsPrivateText {
+            answer.hold(raw.content, from: ToolPlace(known.plugin, for: call))
+        }
         switch ending {
         case .finished:
             return await done(.ran, answer.numbered(raw ?? Self.failure("\(spec.title) returned nothing.")))
@@ -457,12 +489,34 @@ public struct ToolPipeline: Sendable {
         }
     }
 
+    /// The copied parts the check did not mark itself. A name inside a marked
+    /// address still counts where it stands alone.
+    static func unmarked(_ copied: [OutboundMark], besides marks: [OutboundMark],
+                         in content: OutboundContent) -> [OutboundMark] {
+        guard !marks.isEmpty else { return copied }
+        let found = marks.map(\.text).sorted { $0.count > $1.count }
+        let rest = content.fields.map { field in found.reduce(field.text) { $0.replacing($1, with: "\n") } }
+        return copied.filter { part in
+            !found.contains { $0.contains(part.text) } || rest.contains { $0.contains(part.text) }
+        }
+    }
+
+    /// The pages a search opened, each once.
+    static func pagesOpened(_ pages: [URL]) -> [OutboundContent] {
+        var seen: Set<URL> = []
+        return pages.compactMap { page in
+            guard let host = page.host(percentEncoded: false), seen.insert(page).inserted else { return nil }
+            return OutboundContent(destination: host, fields: [OutboundField("Page", page.absoluteString)])
+        }
+    }
+
     private func finish(_ call: ToolCall, _ status: ToolCallStatus, _ outcome: ToolOutcome,
                         plugin: (any ToolPlugin)?, spec: ToolSpec?, presentation: ToolPresentation,
                         in answer: ToolAnswer, late: Bool = false) async -> ToolCallResult {
         answer.withdraw(outcome.withdrawnTools)
         var full = outcome.content
-        if status == .ran, plugin?.returnsPrivateText == true { answer.hold(full) }
+        // The place as it is now: the call may have led to another page.
+        if status == .ran, let plugin, plugin.returnsPrivateText { answer.hold(full, from: ToolPlace(plugin, for: call)) }
         var (short, leftOut) = plugin?.mayShortenResults == false ? (full, 0) : Self.shorten(full, limits: limits)
         var shortened = outcome
         if late { shortened.savedItemTitle = nil }
