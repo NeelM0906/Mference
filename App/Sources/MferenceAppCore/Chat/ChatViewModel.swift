@@ -175,6 +175,9 @@ public final class ChatViewModel {
     /// Plugins beside Web and Files (change tools), offered in each answer as
     /// their chips, the chat's mode and Settings › Tools allow.
     @ObservationIgnored private let plugins: [any ToolPlugin]
+    /// Checks and records what tool calls send out of the Mac.
+    @ObservationIgnored private let outbound: any OutboundChecking
+    @ObservationIgnored private let asksBeforePrivateTextLeaves: Bool
     /// The running answer's tools: a mode change applies to its next call.
     @ObservationIgnored private var runningTools: ToolAnswer?
     /// Writes that finished after their answer stopped, per chat: the model
@@ -434,8 +437,12 @@ public final class ChatViewModel {
                 imageUnderstanding: (any ImageUnderstandingOffering)? = nil,
                 toolApprovals: ToolApprovals? = nil,
                 toolSettings: ToolSettings? = nil,
-                plugins: [any ToolPlugin] = []) {
+                plugins: [any ToolPlugin] = [],
+                outbound: any OutboundChecking = UncheckedOutbound(),
+                asksBeforePrivateTextLeaves: Bool = OpenAgentFeatures.asksBeforePrivateTextLeaves) {
         self.service = service
+        self.outbound = outbound
+        self.asksBeforePrivateTextLeaves = asksBeforePrivateTextLeaves
         self.toolApprovals = toolApprovals ?? ToolApprovals()
         self.toolSettings = toolSettings ?? ToolSettings(store: InMemorySettingsStore())
         self.plugins = plugins
@@ -1053,6 +1060,7 @@ public final class ChatViewModel {
             }
         }
         isPrivate = value
+        if generatingConversationID == selectedID { runningTools?.updatePrivacy(isPrivate: value) }
         guard let conversation else { return }
         if value, chatRecords[conversation.id]?.lastRequest?.document != nil {
             chatRecords.update(conversation.id) { $0.forgetAttachmentRender() }
@@ -1639,7 +1647,8 @@ public final class ChatViewModel {
         makeTools(conversationID: conversation.id, webEnabled: conversation.webEnabled,
                   filesEnabled: files?.filesEnabled(for: conversation.id) ?? false,
                   sources: ChatRunner.chatSources(in: store.history(in: conversation)),
-                  userRows: conversation.orderedMessages.filter { $0.role == .user })
+                  userRows: conversation.orderedMessages.filter { $0.role == .user },
+                  chatText: chatText(of: conversation))
     }
 
     /// Both versions of Review in Chat put this instruction between
@@ -1652,10 +1661,44 @@ public final class ChatViewModel {
         return String(text[..<divider.lowerBound])
     }
 
+    /// What the person typed in a chat, and the private text it holds: tool
+    /// results other than Web's, attachments, the excerpts Review in Chat put
+    /// into their message, memories and Calendar's hidden context. Read from
+    /// the stored chat, so a summary of older messages hides nothing.
+    func chatText(of conversation: Conversation) -> ChatText {
+        guard asksBeforePrivateTextLeaves else { return ChatText(isPrivateChat: conversation.isPrivate) }
+        let record = chatRecords[conversation.id]
+        var text = ChatText(privateText: store.rememberedFacts(), isPrivateChat: conversation.isPrivate)
+        for row in conversation.orderedMessages {
+            switch row.role {
+            case .user:
+                text.privateText += row.attachments.map(\.text)
+                if row.id == record?.editedReviewMessageID {
+                    text.privateText.append(row.content)
+                } else if let question = Self.reviewQuestion(in: row.content) {
+                    text.personWrote.append(question)
+                    text.privateText.append(String(row.content.dropFirst(question.count)))
+                } else {
+                    text.personWrote.append(row.content)
+                }
+            case .tool:
+                if row.toolName != "web_search", row.toolName != "open_page" { text.privateText.append(row.content) }
+            case .system:
+                // Hidden context (Continue in Chat). Read from the row: the
+                // record has it only once a request was built.
+                text.privateText.append(row.content)
+            case .assistant:
+                break
+            }
+        }
+        return text
+    }
+
     /// Keep complete user messages for action decisions. Only the
     /// eligibility of personal links depends on a review boundary.
     private func makeTools(conversationID: UUID?, webEnabled: Bool, filesEnabled: Bool,
-                           sources: [ChatCitation], userRows: [StoredMessage]) -> ToolAnswer? {
+                           sources: [ChatCitation], userRows: [StoredMessage],
+                           chatText: ChatText = ChatText()) -> ToolAnswer? {
         let personWrote = userRows.map(\.content)
         let registry = ToolRegistry()
         var chips: Set<ToolChip> = []
@@ -1686,7 +1729,7 @@ public final class ChatViewModel {
             }
         }
         let provider = tools
-        return registry.makeAnswer(for: request) {
+        return registry.makeAnswer(for: request, chatText: chatText) {
             await MainActor.run { provider.map { !$0.needsWebConsent && $0.webUnavailableReason == nil } ?? false }
         }
     }
@@ -1768,7 +1811,8 @@ public final class ChatViewModel {
     /// read, a search). A write still running when its answer stopped
     /// reports here once it finishes.
     private func makePipeline(conversationID: UUID) -> ToolPipeline {
-        ToolPipeline(limits: ToolPipelineLimits(callTimeout: nil), approvals: toolApprovals) { [weak self] event in
+        ToolPipeline(limits: ToolPipelineLimits(callTimeout: nil), approvals: toolApprovals, outbound: outbound,
+                     asksBeforePrivateTextLeaves: asksBeforePrivateTextLeaves) { [weak self] event in
             guard case .finishedLater(let result) = event else { return }
             Task { @MainActor in self?.toolFinishedLater(result, conversationID: conversationID) }
         }

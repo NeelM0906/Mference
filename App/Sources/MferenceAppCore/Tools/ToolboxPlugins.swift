@@ -10,6 +10,7 @@ public struct ToolboxPlugin: ToolPlugin {
     public let tools: [ToolSpec]
     public let chip: ToolChip?
     public let mayShortenResults: Bool
+    public var returnsPrivateText: Bool { chip != .web }
     private let make: @MainActor @Sendable (ToolSessionContext) -> (any ChatToolbox)?
     private let present: @Sendable (ToolCall, ToolSpec?) -> ToolPresentation
 
@@ -34,6 +35,22 @@ public struct ToolboxPlugin: ToolPlugin {
 
     public func presentation(of call: ToolCall) -> ToolPresentation {
         present(call, tools.first { $0.name == call.name })
+    }
+
+    public func outbound(for call: ToolCall) -> OutboundContent? {
+        guard chip == .web else { return nil }
+        // By the tool's name: a stray argument passes the schema, and must
+        // not stand in for the one the tool uses.
+        if call.name == "web_search", let query = call.arguments[string: "query"] {
+            return OutboundContent(destination: "Web search", fields: [OutboundField("Search", query)])
+        }
+        guard call.name == "open_page", let address = call.arguments[string: "url"] else {
+            return OutboundContent(destination: "Web", fields: [OutboundField(call.name, call.arguments.canonicalText)])
+        }
+        // Read as a person would: "%20" and "+" can hide words.
+        let shown = address.replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? address
+        return OutboundContent(destination: URL(string: address)?.host(percentEncoded: false) ?? "A page",
+                               fields: [OutboundField("Page", shown)])
     }
 }
 

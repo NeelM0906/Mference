@@ -104,6 +104,8 @@ public struct ToolPresentation: Sendable, Hashable, Codable {
     public var kind: ToolCardKind
     /// A longer preview for an approval request (the note's text, the draft).
     public var preview: String?
+    /// Parts of the preview to point out: private text that would leave.
+    public var marks: [OutboundMark]?
 
     public init(title: String, summary: String, kind: ToolCardKind = .generic, preview: String? = nil) {
         self.title = title
@@ -173,6 +175,12 @@ public protocol ToolPlugin: Sendable {
     /// there is never allowed for the whole chat. Nil: the grant covers this
     /// tool.
     func grantScope(for call: ToolCall) -> String?
+    /// The exact text a call that leaves the Mac would send, and where. Pure.
+    /// A call whose tool leaves the Mac and has none is refused.
+    func outbound(for call: ToolCall) -> OutboundContent?
+    /// Whether the tools' results are the person's own data (files, mail,
+    /// events). True unless the plugin reads only public pages.
+    var returnsPrivateText: Bool { get }
 }
 
 extension ToolPlugin {
@@ -189,6 +197,8 @@ extension ToolPlugin {
     }
 
     public func grantScope(for call: ToolCall) -> String? { nil }
+    public func outbound(for call: ToolCall) -> OutboundContent? { nil }
+    public var returnsPrivateText: Bool { true }
 
     /// The grant that covers `call`; nil when none may (a change inside a
     /// scope: its card has no words for "this tool, on this site only").

@@ -1404,6 +1404,7 @@ public final class ChatRunner {
                 $0.attachments = message.attachments
             }
             committed += 1
+            tools?.personWrote(saved.content, attachments: saved.attachments.map(\.text))
             if usesRecord, message.id != steered.last?.id, let anchor = ChatSystemPrompt.dateAnchor(for: saved) {
                 let date = ChatSystemPrompt.dateNote(now: saved.createdAt)
                 records.update(conversation.id) { $0.noteDate(date, after: anchor) }

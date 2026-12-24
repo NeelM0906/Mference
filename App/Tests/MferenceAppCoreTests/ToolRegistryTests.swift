@@ -23,6 +23,17 @@ struct FakeToolPlugin: ToolPlugin {
         available ? Session(prompt: prompt, handler: handler) : nil
     }
 
+    /// False: a tool that leaves the Mac cannot say what it sends.
+    var saysWhatItSends = true
+    var returnsPrivateText = false
+
+    func outbound(for call: ToolCall) -> OutboundContent? {
+        guard saysWhatItSends, case .object(let fields) = call.arguments else { return nil }
+        return OutboundContent(destination: "fake.example", fields: fields.keys.sorted().map { key in
+            OutboundField(key, call.arguments[string: key] ?? (fields[key] ?? .null).canonicalText)
+        })
+    }
+
     struct Session: ToolSession {
         let prompt: String?
         let handler: @Sendable (ToolCall) async -> ToolOutcome

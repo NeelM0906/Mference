@@ -112,8 +112,9 @@ public final class ToolRegistry: Sendable {
     /// any (so sources are numbered from 1). Nil when no tool is offered.
     /// `mayLeaveMac`: read again right before each call that leaves the Mac,
     /// so Offline mode or web switched off in Settings stops the next one.
+    /// `chatText`: the chat's own text, to recognize private text on its way out.
     @MainActor
-    public func makeAnswer(for request: ToolRequest,
+    public func makeAnswer(for request: ToolRequest, chatText: ChatText = ChatText(),
                            mayLeaveMac: @escaping @Sendable () async -> Bool = { true }) -> ToolAnswer? {
         let context = ToolSessionContext(conversation: request.conversation, chips: request.chips)
         var parts: [ToolAnswer.Part] = []
@@ -129,7 +130,7 @@ public final class ToolRegistry: Sendable {
             }
         }
         guard !parts.isEmpty else { return nil }
-        return ToolAnswer(request: request, parts: parts, known: known, mayLeaveMac: mayLeaveMac)
+        return ToolAnswer(request: request, parts: parts, known: known, chatText: chatText, mayLeaveMac: mayLeaveMac)
     }
 
     private static func chipIsOn(_ plugin: any ToolPlugin, in request: ToolRequest) -> Bool {
@@ -179,6 +180,16 @@ public final class ToolAnswer: Sendable {
     private let numbering: Mutex<(byKey: [String: Int], next: Int)>
     private let closing = Mutex<(closed: Bool, withdrawn: Set<String>)>((false, []))
     private let mayLeaveMac: @Sendable () async -> Bool
+    /// The chat's text: read when a call first leaves the Mac, then added to
+    /// as tools return more and the person writes again (Steer).
+    private let chatText: Mutex<HeldText>
+    private struct HeldText {
+        var isPrivateChat: Bool
+        var typed: [String]
+        var typedRead = 0
+        var waiting: [String]
+        var read = PrivateText()
+    }
     /// The mode, per-tool settings and Web switch calls are decided by; they
     /// may narrow mid-answer. The offered list stays as it was built.
     private let permissions: Mutex<Permissions>
@@ -190,12 +201,14 @@ public final class ToolAnswer: Sendable {
     }
     var permissionRevision: UInt64 { permissions.withLock { $0.revision } }
 
-    init(request: ToolRequest, parts: [Part], known: [String: Known],
+    init(request: ToolRequest, parts: [Part], known: [String: Known], chatText: ChatText = ChatText(),
          mayLeaveMac: @escaping @Sendable () async -> Bool = { true }) {
         self.request = request
         self.parts = parts
         self.known = known
         self.mayLeaveMac = mayLeaveMac
+        self.chatText = Mutex(HeldText(isPrivateChat: chatText.isPrivateChat, typed: chatText.personWrote,
+                                       waiting: chatText.privateText))
         permissions = Mutex(Permissions(mode: request.mode, settings: request.settings,
                                         webEnabled: request.webEnabled))
         // Earlier answers' numbers are kept as they are. Chats from before
@@ -232,6 +245,46 @@ public final class ToolAnswer: Sendable {
             if $0.webEnabled != enabled {
                 $0.webEnabled = enabled
                 $0.revision &+= 1
+            }
+        }
+    }
+
+    /// What a tool returned from the person's own data.
+    func hold(_ text: String) {
+        guard !text.isEmpty else { return }
+        chatText.withLock { $0.waiting.append(text) }
+    }
+
+    var isPrivateChat: Bool { chatText.withLock { $0.isPrivateChat } }
+
+    /// Applies the chat's Private switch to the rest of this answer.
+    public func updatePrivacy(isPrivate: Bool) {
+        chatText.withLock { $0.isPrivateChat = isPrivate }
+    }
+
+    /// What the person typed in this chat so far.
+    var personWrote: [String] { chatText.withLock { $0.typed } }
+
+    /// The person wrote again during this answer (Steer), perhaps with files.
+    func personWrote(_ text: String, attachments: [String]) {
+        chatText.withLock {
+            $0.typed.append(text)
+            $0.waiting += attachments.filter { !$0.isEmpty }
+        }
+    }
+
+    /// The parts of `content` copied from the chat's private text that the
+    /// person did not type themself.
+    func copiedPrivateText(in content: OutboundContent) -> [OutboundMark] {
+        chatText.withLock { state in
+            state.typed[state.typedRead...].forEach { state.read.personWrote($0) }
+            state.typedRead = state.typed.count
+            state.waiting.forEach { state.read.hold($0) }
+            state.waiting = []
+            return content.fields.flatMap { field in
+                state.read.copied(in: field.text).map {
+                    OutboundMark(String(field.text[$0]), reason: "from your files, notes or messages")
+                }
             }
         }
     }
