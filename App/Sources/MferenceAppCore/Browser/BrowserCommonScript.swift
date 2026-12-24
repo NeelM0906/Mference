@@ -6,7 +6,7 @@ enum BrowserCommonScript {
     static let source = #"""
     // Kept per document. A symbol, because a page can name an element after any string.
     const KEY = Symbol.for('mference.browser');
-    const state = globalThis[KEY] ??= { controls: new Map(), secrets: new WeakMap() };
+    const state = globalThis[KEY] ??= { controls: new Map(), secrets: new WeakMap(), heldBack: new WeakSet(), roots: [document] };
 
     // A form field named "parentNode" or an image named "body" would answer in place of the
     // real property. The prototypes' own accessors cannot be replaced that way.
@@ -142,8 +142,13 @@ enum BrowserCommonScript {
       }
       return run;
     });
+    /**
+     * Whether what is typed in a field holds a card number, however it is written: "4242.4242…", "4242/4242…", wide digits.
+     * Stricter than for page text, where dates and prices stand side by side.
+     */
+    const holdsCard = text => { const digits = squash(String(text).normalize('NFKC')).replace(/(?<=\d)[^\p{L}\p{N}]+(?=\d)/gu, ' '); return withoutCards(digits) !== digits; };
     /** The kind of secret `text` holds a copy of, or null. */
-    const copied = text => withoutCards(text) !== text ? 'card' : [...copies.values()].find(one => { one.pattern.lastIndex = 0; return one.pattern.test(text); })?.kind ?? null;
+    const copied = text => holdsCard(text) ? 'card' : [...copies.values()].find(one => { one.pattern.lastIndex = 0; return one.pattern.test(text); })?.kind ?? null;
     /** `text` without any copy of a secret. Whole card numbers first, then their parts, then the longest of the rest. */
     const withoutSecrets = text => {
       text = withoutCards(text);

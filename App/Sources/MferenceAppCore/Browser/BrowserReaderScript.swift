@@ -167,6 +167,9 @@ enum BrowserReaderScript {
     noteSecrets(roots);
     const heldBack = new Set(found.filter(({ element, kind }) => state.secrets.has(element) || (isFilledIn({ element, kind }) && !saysWhatItIs({ element, kind }))).map(one => one.element));
     lines = lines.filter(one => !heldBack.has(one.field));
+    // For what is done on the page afterwards.
+    state.heldBack = new WeakSet(heldBack);
+    state.roots = roots;
     // A card number can be drawn in pieces, each a line of nothing but digits: in a card's own groups, or as all the digits there are.
     const digitsOf = one => { const text = squash(one.text); return /^\d{1,7}$/.test(text) ? text : ''; };
     for (let i = 0, end; i < lines.length; i = end + 1) {
