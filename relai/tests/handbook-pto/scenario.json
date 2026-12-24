@@ -26,7 +26,7 @@
       "id": "starts-with-twenty",
       "kind": "answerHas",
       "patterns": [
-        "\\A[\\W_]*(?:(?!\\w*teen\\b|twenty\\b)[a-z]+[\\W_]+){0,15}(?:20|twenty(?![- ]five))(?!(?:[.,–-]| to | or )?\\d|%)"
+        "\\A[\\W_]*(?:(?!(?:ten|eleven|twelve|\\w+teen|twenty|thirty|forty|fifty)\\b)[a-z]+[\\W_]+){0,15}(?:20|twenty(?![\\s\\p{Pd}]+(?:one|two|three|four|five|six|seven|eight|nine)\\b))(?!(?:[.,–-]| to | or )?\\d|%)"
       ]
     },
     {
