@@ -156,7 +156,8 @@ public struct SkillsPlugin: ToolPlugin {
             guard let path = [path, path.map { "references/" + $0 }].compactMap({ $0 })
                 .first(where: folder.references.contains), let data = folder.files[path] else {
                 return ToolPipeline.failure("The skill “\(name)” has no such file. Its files:\n<<<SKILL FILE NAMES>>>\n"
-                    + SkillsPlugin.names(of: folder.references) + "\n<<<END SKILL FILE NAMES>>>")
+                    + SkillsPlugin.names(of: folder.references) + "\n<<<END SKILL FILE NAMES>>>",
+                    detail: "The skill has no such file.")
             }
             guard let text = String(data: data, encoding: .utf8) else {
                 return ToolPipeline.failure("That file is not text, so it cannot be read.")

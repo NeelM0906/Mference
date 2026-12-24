@@ -232,8 +232,10 @@ public final class SkillLibrary {
             }
         }
         if let failure { throw .failed(failure) }
-        // Not a decision about an earlier skill of the same name.
+        // Not a decision about an earlier skill of the same name, and no
+        // chat uses this one yet.
         choices[name] = nil
+        endUse(of: name)
         await reload()
         guard let added = skill(named: name) else { throw .failed("The skill could not be read back.") }
         return added
@@ -247,9 +249,12 @@ public final class SkillLibrary {
         guard await BlockingWork.run({ (try? trash(folder)) != nil })
         else { return false }
         // An added skill's folder has its name, also when its files no longer
-        // make a skill.
-        choices[folder.lastPathComponent] = nil
-        endUse(of: folder.lastPathComponent)
+        // make a skill. Another skill with the name keeps what is its own.
+        for name in Set([folder.lastPathComponent, skill.document?.name ?? folder.lastPathComponent])
+        where !waiting.contains(name) && !skills.contains(where: { $0.id != skill.id && $0.document?.name == name }) {
+            choices[name] = nil
+            endUse(of: name)
+        }
         await reload()
         return true
     }
@@ -312,6 +317,11 @@ public final class SkillLibrary {
 
     private func changed() {
         for index in skills.indices { skills[index].state = state(of: skills[index]) }
+        // The tools go with the instructions: those of the version that is on.
+        for skill in skills where skill.state == .on {
+            for (chat, use) in uses where use.skill == skill.name { uses[chat]?.tools = skill.document?.allowedTools }
+            if newChatUse?.skill == skill.name { newChatUse?.tools = skill.document?.allowedTools }
+        }
         store.set(Self.encode(choices), forKey: Key.choices)
         store.set(Self.encode(uses), forKey: Key.uses)
         updateLimits()

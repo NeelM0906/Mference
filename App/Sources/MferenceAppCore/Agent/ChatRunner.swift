@@ -236,7 +236,8 @@ public final class ChatRunner {
     /// whether that left none.
     private var withdrawnToolNames: Set<String> = []
     private var toolUseEnded = false
-    /// The result of the call that withdrew the last tools.
+    /// The result of the call that withdrew the last tools; empty when none
+    /// did and the chat's limit left none.
     private var toolUseEndedBy = ""
     /// The session stopped making progress (`ToolRoundGuard`), or the
     /// model's context is full of results: the model answers now.
@@ -411,7 +412,7 @@ public final class ChatRunner {
                 // have changed since the stop).
                 var withdrawn: String? = (tools != nil && !offerTools)
                     || (tools == nil && (answerNowRequested || toolSessionEnded))
-                    ? (toolUseEnded ? Self.toolsEndedNote(after: toolUseEndedBy)
+                    ? (toolUseEnded && !toolUseEndedBy.isEmpty ? Self.toolsEndedNote(after: toolUseEndedBy)
                         : hasResults ? Self.toolsWithdrawnNote : Self.noToolResultsNote) : nil
                 // Answer now: a short answer, with thinking off where the
                 // model allows it.
@@ -596,9 +597,10 @@ public final class ChatRunner {
                     }
                     unavailableNote = name.map { name in
                         // One this chat can still bring in: the model hears how.
-                        (offerTools ? tools?.waitingArea(of: name) : nil)
+                        tools?.limitRefusal(of: name)
+                            ?? (offerTools ? tools?.waitingArea(of: name) : nil)
                             .map { FindToolsPlugin.waitingNote(tool: name, area: $0) }
-                            ?? tools?.limitRefusal(of: name) ?? Self.toolUnavailableNote(named: name)
+                            ?? Self.toolUnavailableNote(named: name)
                     }
                     discardRound()
                     continue
@@ -755,7 +757,10 @@ public final class ChatRunner {
                             withdrawnToolNames.formUnion(outcome.withdrawnTools)
                             if offered(tools).isEmpty {
                                 toolUseEnded = true
-                                toolUseEndedBy = outcome.content
+                                // Only a result that took the tools away says
+                                // how to go on. A chat's limit can empty the
+                                // list during a call that read a web page.
+                                toolUseEndedBy = outcome.withdrawnTools.isEmpty ? "" : outcome.content
                             }
                         }
                         // The sources a result showed stay with it, so later
