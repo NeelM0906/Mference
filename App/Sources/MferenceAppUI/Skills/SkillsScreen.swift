@@ -19,33 +19,21 @@ public struct SkillsScreen: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
-            MFScroll { list.padding(MFSpacing.xl) }
-                .frame(width: SkillsLayout.listWidth)
-            Rectangle().fill(MFColor.hairline).frame(width: MFLayout.hairline)
-            MFScroll {
-                detail
-                    .frame(maxWidth: SkillsLayout.detailWidth, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(MFSpacing.xl)
+        SkillsSplit { list } detail: { detail }
+            .overlay {
+                if isTargeted {
+                    Rectangle().strokeBorder(MFColor.accent, lineWidth: MFLayout.strokeEmphasis).allowsHitTesting(false)
+                }
             }
-            .background(MFColor.surface)
-        }
-        .background(MFColor.canvas)
-        .overlay {
-            if isTargeted {
-                Rectangle().strokeBorder(MFColor.accent, lineWidth: MFLayout.strokeEmphasis).allowsHitTesting(false)
+            .dropDestination(for: URL.self) { urls, _ in
+                guard urls.count == 1, urls[0].isFileURL else { return false }
+                add(urls[0])
+                return true
+            } isTargeted: { isTargeted = $0 }
+            .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { result in
+                if case .success(let folder) = result { add(folder) }
             }
-        }
-        .dropDestination(for: URL.self) { urls, _ in
-            guard urls.count == 1, urls[0].isFileURL else { return false }
-            add(urls[0])
-            return true
-        } isTargeted: { isTargeted = $0 }
-        .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { result in
-            if case .success(let folder) = result { add(folder) }
-        }
-        .task { await page.refresh() }
+            .task { await page.refresh() }
     }
 
     private func add(_ folder: URL) {
@@ -136,8 +124,33 @@ public struct SkillsScreen: View {
     }
 }
 
+/// A list on the left and the chosen item on the right.
+struct SkillsSplit<List: View, Detail: View>: View {
+    @ViewBuilder let list: List
+    @ViewBuilder let detail: Detail
+
+    var body: some View {
+        GeometryReader { space in
+            HStack(spacing: 0) {
+                MFScroll { list.padding(MFSpacing.xl) }
+                    .frame(width: SkillsLayout.listWidth(in: space.size.width))
+                Rectangle().fill(MFColor.hairline).frame(width: MFLayout.hairline)
+                MFScroll {
+                    detail
+                        .frame(maxWidth: SkillsLayout.detailWidth, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(MFSpacing.xl)
+                }
+                .background(MFColor.surface)
+            }
+        }
+        .background(MFColor.canvas)
+    }
+}
+
 enum SkillsLayout {
-    static let listWidth: CGFloat = 348
+    /// The board's 424 points, less in a narrow window.
+    static func listWidth(in width: CGFloat) -> CGFloat { min(max(width * 0.4, 320), 424) }
     static let detailWidth: CGFloat = 640
     static let iconTile: CGFloat = 34
 }
