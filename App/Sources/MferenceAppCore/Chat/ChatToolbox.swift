@@ -16,6 +16,10 @@ public struct ToolOutcome: Sendable, Hashable {
     /// filled, a new item was read. Nil says nothing, and the answer goes by
     /// new sources, pages and results (`ToolRoundGuard`).
     public var madeProgress: Bool?
+    /// Where the private text in `content` was read, by the name a call that
+    /// goes there gives as its destination: the site of the page that was
+    /// open, whatever page was asked for. Nil: private everywhere.
+    public var readAt: String?
     /// Transient page excerpts for opt-in review. Never encoded in the transcript.
     var webReads: [ReadablePage] = []
     /// Only a successful, unfiltered Calendar window read sets this. Never persisted.

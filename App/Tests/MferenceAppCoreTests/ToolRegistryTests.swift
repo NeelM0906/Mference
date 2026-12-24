@@ -41,6 +41,11 @@ struct FakeToolPlugin: ToolPlugin {
     var saysWhatItSends = true
     var returnsPrivateText = false
     var needsPrivateTextCheck = false
+    /// Tools whose calls leave no row by themselves.
+    var unrecorded: Set<String> = []
+    func isRecorded(_ call: ToolCall) -> Bool { !unrecorded.contains(call.name) }
+    /// Who receives a call; nil: `destination`.
+    var destinationNow: (@Sendable (ToolCall) -> String)?
     /// Who receives what its calls send.
     var destination = "fake.example"
     var area: ToolArea?
@@ -54,7 +59,7 @@ struct FakeToolPlugin: ToolPlugin {
 
     func outbound(for call: ToolCall) -> OutboundContent? {
         guard saysWhatItSends, case .object(let fields) = call.arguments else { return nil }
-        return OutboundContent(destination: destination, fields: fields.keys.sorted().map { key in
+        return OutboundContent(destination: destinationNow?(call) ?? destination, fields: fields.keys.sorted().map { key in
             OutboundField(key, call.arguments[string: key] ?? (fields[key] ?? .null).canonicalText)
         } + [extraField?()].compactMap { $0 })
     }

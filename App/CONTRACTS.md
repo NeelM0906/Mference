@@ -362,13 +362,20 @@ translated, encoded or split over several calls. This stays off in the shipped
 app until `OpenAgentFeatures.asksBeforePrivateTextLeaves` is turned on.
 
 One approval covers a part to the same receiver for the rest of that answer
-(2026-12-24). It never covers a connection or a tool that sends or changes
-something, and the row of such a call keeps nothing either. Text a plugin read
-in one of its places (`grantScope(for:)`: a site) may go back to that place
-without a question and is private everywhere else, until the answer ends; an
-earlier answer's text is private everywhere. The names of attached files are
-private text too. A search also gets a row for each page it opens itself, under
-the same rules.
+(2026-12-24), until the person says no to a card that shows it. It never covers
+a connection or a tool that sends or changes something. A plugin whose tools
+read in places (a site) says in `ToolOutcome.readAt` where the text was really
+read, by the name its calls use as their destination. That text may go back
+there without a question. It is private everywhere else, and everywhere when the
+tool does not say, or once the answer has ended. The names of attached files are
+private text too.
+
+The row of a call with private text keeps nothing of it, whether or not it
+asked. Each page a call opens by itself gets a row under the same rules: the
+results a search reads, and what a tool reports with `ToolRunContext.opened`. A
+plugin can leave out the row of a call that only looks around
+(`isRecorded(_:)`), but not when the person was asked or private text goes
+somewhere new.
 
 Tools that read what others wrote without asking (mail, pages, connections) set
 `ToolPlugin.needsPrivateTextCheck`. A chat leaves such a plugin out, in answers

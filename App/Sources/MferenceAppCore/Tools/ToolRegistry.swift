@@ -263,15 +263,16 @@ public final class ToolRegistration: Sendable {
     }
 }
 
-/// Where a plugin's tools look, when it has places: one site of the browser's.
+/// Where a plugin's tools read, when it has places: one site of the browser's.
 struct ToolPlace: Sendable, Hashable {
     let plugin: String
-    let scope: String
+    /// `ToolOutcome.readAt`, and `OutboundContent.destination` of what goes there.
+    let name: String
 
-    init?(_ plugin: (any ToolPlugin)?, for call: ToolCall) {
-        guard let plugin, let scope = plugin.grantScope(for: call) else { return nil }
-        self.plugin = plugin.id
-        self.scope = scope
+    init?(plugin: String, name: String?) {
+        guard let name else { return nil }
+        self.plugin = plugin
+        self.name = name
     }
 }
 
@@ -441,6 +442,12 @@ public final class ToolAnswer: Sendable {
         letGo.withLock { $0[destination, default: []].formUnion(marks.map { $0.text.lowercased() }) }
     }
 
+    /// The person said no to a card that showed these parts: that holds from
+    /// here on, whatever they allowed before.
+    func takeBack(_ marks: [OutboundMark], from destination: String) {
+        letGo.withLock { $0[destination]?.subtract(marks.map { $0.text.lowercased() }) }
+    }
+
     /// Whether this part went to the same receiver earlier in this answer. It
     /// is still private: the record keeps nothing of a call that carries it.
     func mayLeave(_ mark: OutboundMark, to destination: String) -> Bool {
@@ -448,9 +455,9 @@ public final class ToolAnswer: Sendable {
     }
 
     /// The parts of `content` copied from the chat's private text that the
-    /// person did not type themself. What stands only on the site the call
-    /// goes to (`place`) is that site's own.
-    func copiedPrivateText(in content: OutboundContent, for place: ToolPlace? = nil) -> [OutboundMark] {
+    /// person did not type themself. `besides`: without what was read only
+    /// there, for the question whether it may go back.
+    func copiedPrivateText(in content: OutboundContent, besides place: ToolPlace? = nil) -> [OutboundMark] {
         chatText.withLock { state in
             state.readWaiting()
             let elsewhere = state.read.filter { $0.key == nil || $0.key != place }.values

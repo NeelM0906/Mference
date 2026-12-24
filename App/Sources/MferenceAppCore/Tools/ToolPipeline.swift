@@ -238,9 +238,12 @@ public struct ToolPipeline: Sendable {
         var leaving: OutboundRequest?
         var marks: [OutboundMark] = []
         var mustReview = false
-        // Also when the person let each part go earlier in this answer: the
-        // record keeps nothing of it either way.
+        // The record keeps nothing of a call with private text, whether or not
+        // it asks: also when each part went there before, or came from there.
         var holdsPrivateText = false
+        // One approval holds for the same part and receiver, but never for a
+        // connection or a tool that sends or changes something.
+        let mayRepeat = spec.effect == .leavesMac && known.live == nil
         if spec.leavesMac {
             guard let content = known.plugin.outbound(for: call) else {
                 return await done(.refused, Self.failure(
@@ -254,11 +257,16 @@ public struct ToolPipeline: Sendable {
             case .refuse(let reason): return await done(.refused, Self.failure(reason))
             }
             if asksBeforePrivateTextLeaves {
-                let copied = answer.copiedPrivateText(in: content, for: ToolPlace(known.plugin, for: call))
-                marks += Self.unmarked(copied, besides: marks, in: content)
+                // What was read at the receiver may go back there.
+                let receiver = ToolPlace(plugin: known.plugin.id, name: content.destination)
+                marks += Self.unmarked(answer.copiedPrivateText(in: content, besides: receiver), besides: marks, in: content)
+                holdsPrivateText = !answer.copiedPrivateText(in: content).isEmpty
             }
-            holdsPrivateText = mustReview || !marks.isEmpty
-            mustReview = mustReview || marks.contains { !answer.mayLeave($0, to: content.destination) }
+            holdsPrivateText = holdsPrivateText || mustReview || !marks.isEmpty
+            let allowed = marks.filter { mayRepeat && answer.mayLeave($0, to: content.destination) }
+            // The card names what is new first.
+            marks = marks.filter { !allowed.contains($0) } + allowed
+            mustReview = mustReview || marks.count > allowed.count
             leaving = request
         }
 
@@ -282,11 +290,13 @@ public struct ToolPipeline: Sendable {
             var preview = proposed
             if let leaving, !marks.isEmpty {
                 preview.marks = marks
-                // Boxes already show each receiver and the whole text it gets.
+                let parts = "“\(marks[0].text)”, \(marks[0].reason)" + (marks.count > 1 ? ", and \(marks.count - 1) more." : ".")
                 if preview.choices?.isEmpty != false {
                     preview.preview = leaving.content.fields.map { "\($0.label): \($0.text)" }.joined(separator: "\n")
-                    preview.summary = "This would send “\(marks[0].text)”, \(marks[0].reason)"
-                        + (marks.count > 1 ? ", and \(marks.count - 1) more." : ".")
+                    preview.summary = "This would send " + parts
+                } else {
+                    // Boxes show each receiver, in the plugin's own words.
+                    preview.summary = [preview.summary, "This includes " + parts].filter { !$0.isEmpty }.joined(separator: " ")
                 }
             }
             if !fileSources.isEmpty {
@@ -329,6 +339,7 @@ public struct ToolPipeline: Sendable {
             }
             record(.permissionAnswered(requestID: request.id, reply))
             guard reply.approves else {
+                if let leaving { answer.takeBack(marks, from: leaving.content.destination) }
                 return await done(.declined, ToolOutcome(
                     content: marks.isEmpty || spec.effect.isWrite
                         ? "The person declined, so \(spec.title.lowercasedFirst) was not run. Do not try it "
@@ -409,15 +420,13 @@ public struct ToolPipeline: Sendable {
         if let leaving {
             var sent = leaving
             if let chosen, let content = known.plugin.outbound(for: call, chosen: chosen) { sent.content = content }
-            // Once per answer, part and receiver. A connection asks each time,
-            // and so does everything that sends or changes something.
-            if asked, chosen == nil, spec.effect == .leavesMac, known.live == nil {
-                answer.letLeave(marks, to: leaving.content.destination)
+            if asked, chosen == nil, mayRepeat { answer.letLeave(marks, to: leaving.content.destination) }
+            if asked || !marks.isEmpty || known.plugin.isRecorded(call) {
+                await outbound.record(OutboundRow(sent, hadPrivateText: holdsPrivateText, isPrivateChat: answer.isPrivateChat,
+                                                  answer: asked ? .approved : .notAsked, date: .now))
+                // Saving the row took time.
+                if let result = await overtaken() { return result }
             }
-            await outbound.record(OutboundRow(sent, hadPrivateText: holdsPrivateText, isPrivateChat: answer.isPrivateChat,
-                                              answer: asked ? .approved : .notAsked, date: .now))
-            // Saving the row took time.
-            if let result = await overtaken() { return result }
         }
 
         // Progress stops with the call: a tool given up on cannot post into
@@ -425,11 +434,13 @@ public struct ToolPipeline: Sendable {
         let open = Mutex(true)
         let pages = Mutex<[URL]>([])
         var running = ToolRunContext(conversation: answer.request.conversation) { event in
-            if case .started(.reading(let urls)) = event { pages.withLock { $0 += urls } }
+            // A search reads its best results by itself.
+            if call.name == "web_search", case .started(.reading(let urls)) = event { pages.withLock { $0 += urls } }
             open.withLock { isOpen in if isOpen { progress(event) } }
         }
         running.scope = scope
         running.chosen = chosen
+        running.opened = { url in pages.withLock { $0.append(url) } }
         if known.plugin is FindToolsPlugin {
             running.bringIn = { FindToolsPlugin.outcome(await answer.bringIn($0), area: $0) }
         }
@@ -442,12 +453,15 @@ public struct ToolPipeline: Sendable {
             return await session.run(call, context: context)
         }
         open.withLock { $0 = false }
-        // A search reads its best results by itself. Each site gets a row, as
-        // a page the model opens does, under what held for the search.
-        if let leaving, call.name == "web_search" {
+        // Each page the call opened by itself gets a row, as one the model
+        // opens does. It keeps nothing when the call held private text, as the
+        // address may tell, or when the address holds some itself.
+        if let leaving {
             for content in Self.pagesOpened(pages.withLock { $0 }) {
                 let page = OutboundRequest(tool: "Open a page", content: content, conversation: leaving.conversation)
-                await outbound.record(OutboundRow(page, hadPrivateText: holdsPrivateText,
+                let isPrivate = holdsPrivateText
+                    || asksBeforePrivateTextLeaves && !answer.copiedPrivateText(in: content).isEmpty
+                await outbound.record(OutboundRow(page, hadPrivateText: isPrivate,
                                                   isPrivateChat: answer.isPrivateChat,
                                                   answer: asked ? .approved : .notAsked, date: .now))
             }
@@ -472,7 +486,7 @@ public struct ToolPipeline: Sendable {
         }
         // However it ended, the model reads what it returned.
         if ending != .finished, let raw, known.plugin.returnsPrivateText {
-            answer.hold(raw.content, from: ToolPlace(known.plugin, for: call))
+            answer.hold(raw.content, from: ToolPlace(plugin: known.plugin.id, name: raw.readAt))
         }
         switch ending {
         case .finished:
@@ -501,7 +515,7 @@ public struct ToolPipeline: Sendable {
         }
     }
 
-    /// The pages a search opened, each once.
+    /// The pages a call opened by itself, each once.
     static func pagesOpened(_ pages: [URL]) -> [OutboundContent] {
         var seen: Set<URL> = []
         return pages.compactMap { page in
@@ -515,8 +529,9 @@ public struct ToolPipeline: Sendable {
                         in answer: ToolAnswer, late: Bool = false) async -> ToolCallResult {
         answer.withdraw(outcome.withdrawnTools)
         var full = outcome.content
-        // The place as it is now: the call may have led to another page.
-        if status == .ran, let plugin, plugin.returnsPrivateText { answer.hold(full, from: ToolPlace(plugin, for: call)) }
+        if status == .ran, let plugin, plugin.returnsPrivateText {
+            answer.hold(full, from: ToolPlace(plugin: plugin.id, name: outcome.readAt))
+        }
         var (short, leftOut) = plugin?.mayShortenResults == false ? (full, 0) : Self.shorten(full, limits: limits)
         var shortened = outcome
         if late { shortened.savedItemTitle = nil }

@@ -48,9 +48,20 @@ public struct ChatAttachment: Sendable, Hashable, Codable, Identifiable {
     public var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     /// What a chat holds as private because of this file: its text, and its
-    /// name, which the model reads too. The word in front lets the first word
-    /// of the name count; the ending ("HEIC") says nothing about a person.
-    var privateText: [String] { [text, "file " + (filename as NSString).deletingPathExtension] }
+    /// name, which the model reads too.
+    var privateText: [String] {
+        // The ending ("HEIC") says nothing about a person, nor does the word
+        // many names start with. A word in front lets the first one count.
+        var words = (filename as NSString).deletingPathExtension
+            .split { $0 == " " || $0 == "_" || $0 == "." }.map(String.init)
+        if let first = words.first, Self.ordinaryNames.contains(first.lowercased()) { words[0] = first.lowercased() }
+        return [text, "file " + words.joined(separator: " ")]
+    }
+
+    private static let ordinaryNames: Set<String> = [
+        "screenshot", "screen", "pasted", "photo", "picture", "image", "scan", "scanned", "document", "untitled", "invoice",
+        "receipt", "resume", "letter", "report", "notes",
+    ]
 
     /// A short line for the chip ("12 pages", "PNG · no text found").
     public var detail: String {
