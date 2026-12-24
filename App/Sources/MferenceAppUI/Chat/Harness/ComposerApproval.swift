@@ -7,7 +7,8 @@ import SwiftUI
 /// while it has focus, never as window-wide shortcuts, so Return or Escape
 /// typed in another control answers nothing. They arm only after
 /// `ApprovalGate.keyArmDelay`, and key repeats never answer, so a key held
-/// across two cards answers only the first.
+/// across two cards answers only the first. Text too long for the card
+/// scrolls inside it, by the arrow keys too, and the card says so.
 struct ComposerApprovalCard: View {
     let request: ApprovalCardRequest
     /// Letters typed into the card, for the draft it took the place of.
@@ -17,6 +18,8 @@ struct ComposerApprovalCard: View {
     @State private var keysArmed = false
     /// Bumped by every key that restarts the wait.
     @State private var armRound = 0
+    @State private var textScroll = ApprovalTextScroll()
+    @State private var textPosition = ScrollPosition(edge: .top)
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -96,6 +99,10 @@ struct ComposerApprovalCard: View {
         .onKeyPress(phases: [.down, .repeat]) { press in
             // ⌘ shortcuts and Tab (to the card's buttons) pass through.
             if press.modifiers.contains(.command) || press.key == .tab { return .ignored }
+            if textScroll.isLong, press.key == .upArrow || press.key == .downArrow {
+                textPosition.scrollTo(y: textScroll.offset(after: press.key == .downArrow ? 1 : -1))
+                return .handled
+            }
             let key = ApprovalGate.key(for: press.key, modifiers: press.modifiers)
             switch ApprovalGate.cardKey(key, isRepeat: press.phase == .repeat, armed: keysArmed) {
             case .answer(let decision):
@@ -126,15 +133,35 @@ struct ComposerApprovalCard: View {
                 .fill(MFColor.accent)
                 .frame(width: HarnessMetrics.previewEdge)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: MFSpacing.xxs) {
-                if let title = request.previewTitle {
-                    Text(title).font(MFFont.bodySmallEmphasis).foregroundStyle(MFColor.ink)
+            VStack(alignment: .leading, spacing: MFSpacing.xs) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: MFSpacing.xxs) {
+                        if let title = request.previewTitle {
+                            Text(title).font(MFFont.bodySmallEmphasis).foregroundStyle(MFColor.ink)
+                        }
+                        if let detail = request.previewDetail {
+                            Text(detail).font(MFFont.preview).foregroundStyle(MFColor.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if let detail = request.previewDetail {
-                    Text(detail).font(MFFont.preview).foregroundStyle(MFColor.secondary)
+                .scrollPosition($textPosition)
+                .scrollBounceBehavior(.basedOnSize)
+                .onScrollGeometryChange(for: ApprovalTextScroll.self) { geometry in
+                    ApprovalTextScroll(offset: geometry.contentOffset.y,
+                                       room: geometry.contentSize.height - geometry.containerSize.height)
+                } action: { _, now in
+                    textScroll = now
+                }
+                .frame(maxHeight: HarnessMetrics.approvalTextMaxHeight)
+                .fixedSize(horizontal: false, vertical: true)
+                if textScroll.isLong {
+                    Text("Scroll to read all of it")
+                        .font(MFFont.caption)
+                        .foregroundStyle(MFColor.preview)
+                        .accessibilityHidden(true)
                 }
             }
-            Spacer(minLength: 0)
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, MFSpacing.m)
@@ -151,6 +178,21 @@ struct ComposerApprovalCard: View {
     private func answer(_ decision: ApprovalDecision) {
         guard gate.admit(request) else { return }
         onAnswer(decision)
+    }
+}
+
+/// Where a long approval text stands in its scroll view.
+struct ApprovalTextScroll: Equatable {
+    var offset: CGFloat = 0
+    /// How much of the text does not fit.
+    var room: CGFloat = 0
+
+    /// Layout rounds, so a point does not make a text long.
+    var isLong: Bool { room > 1 }
+
+    /// The place after `steps` arrow presses, down when positive.
+    func offset(after steps: CGFloat) -> CGFloat {
+        min(max(0, offset + steps * HarnessMetrics.approvalTextStep), max(0, room))
     }
 }
 
