@@ -28,12 +28,23 @@ enum PrivacyRules {
             (.phone, phones(in: numbers)),
         ]
         var found: [PersonalDetail] = []
-        for (kind, ranges) in candidates {
-            for range in ranges where !found.contains(where: { $0.range.overlaps(range) }) {
-                found.append(PersonalDetail(kind: kind, range: range))
-            }
+        for (kind, ranges) in candidates { add(ranges, kind, to: &found) }
+        return found
+    }
+
+    /// Adds the ranges that overlap nothing found before, and keeps the order.
+    /// Goes through both lists once: a page may hold thousands of details.
+    private static func add(_ ranges: [Range<String.Index>], _ kind: PersonalDetail.Kind, to found: inout [PersonalDetail]) {
+        var earlier = found[...]
+        var end: String.Index?
+        var new: [PersonalDetail] = []
+        for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            earlier = earlier.drop { $0.range.upperBound <= range.lowerBound }
+            guard earlier.first?.range.overlaps(range) != true, end.map({ $0 <= range.lowerBound }) ?? true else { continue }
+            new.append(PersonalDetail(kind: kind, range: range))
+            end = range.upperBound
         }
-        return found.sorted { $0.range.lowerBound < $1.range.lowerBound }
+        found = (found + new).sorted { $0.range.lowerBound < $1.range.lowerBound }
     }
 
     // MARK: Card numbers
@@ -155,20 +166,41 @@ enum PrivacyRules {
     /// Addresses on the public internet. Those that every home or Mac has
     /// (192.168.1.1, 127.0.0.1, fe80::1) say nothing about a person.
     private static func ipAddresses(in text: String) -> [Range<String.Index>] {
-        text.split { !($0.isASCII && $0.isHexDigit || $0 == "." || $0 == ":") }.compactMap { part in
-            // "203.0.113.7:8080" has a port, and "ip:203.0.113.7" a name in front.
-            let pieces = part.contains(".") ? part.split(separator: ":") : [part.hasPrefix("::") ? part : part.drop { $0 == ":" }]
-            return pieces.lazy.compactMap { piece -> Range<String.Index>? in
-                var address = piece
-                while address.last == "." || (address.last == ":" && !address.hasSuffix("::")) { address.removeLast() }
-                guard isPublicIPv4(address) || isPublicIPv6(address) else { return nil }
-                let before = address.startIndex > text.startIndex ? text[text.index(before: address.startIndex)] : " "
-                let after = address.endIndex < text.endIndex ? text[address.endIndex] : " "
-                // "v1.2.3.4" and "tool-1.2.3.4" are versions.
-                guard !isWordCharacter(before), before != "-", !isWordCharacter(after) else { return nil }
-                return address.startIndex..<address.endIndex
-            }.first
+        text.split { !($0.isASCII && $0.isHexDigit || $0 == "." || $0 == ":") }.flatMap { part in
+            // A dot ends an IPv6 address ("2600::1." and "2600::1.443"), and a
+            // colon an IPv4 one ("203.0.113.7:8080", "ip:203.0.113.7").
+            part.split(separator: ".").compactMap { ipv6($0, in: text) } + part.split(separator: ":").compactMap { ipv4($0, in: text) }
         }
+    }
+
+    private static func ipv4(_ piece: Substring, in text: String) -> Range<String.Index>? {
+        var address = piece
+        while address.last == "." { address.removeLast() }
+        guard isPublicIPv4(address), isApart(address, in: text) else { return nil }
+        // "tool-1.2.3.4" is a version.
+        return address.startIndex > text.startIndex && text[text.index(before: address.startIndex)] == "-"
+            ? nil : address.startIndex..<address.endIndex
+    }
+
+    private static func ipv6(_ piece: Substring, in text: String) -> Range<String.Index>? {
+        guard let colon = piece.firstIndex(of: ":") else { return nil }
+        var address = piece
+        if !address.hasSuffix("::"), address.last == ":" { address.removeLast() }
+        if isPublicIPv6(address), isApart(address, in: text) { return address.startIndex..<address.endIndex }
+        // What stands before the first colon may be a label or its end: "node:",
+        // "IPv6:", "db1:", the "12:" of a list. A whole "fd00:" is the start
+        // of an address at home.
+        let first = piece[..<colon]
+        let isAtHome = first.count == 4 && ["fc", "fd", "fe", "ff"].contains(first.prefix(2).lowercased()) && isApart(first, in: text)
+        guard !isAtHome, colon < address.endIndex else { return nil }
+        address = address[address.index(after: colon)...]
+        return isPublicIPv6(address) && isApart(address, in: text) ? address.startIndex..<address.endIndex : nil
+    }
+
+    /// Whether no letter or digit touches it: "v1.2.3.4" is a version.
+    private static func isApart(_ part: Substring, in text: String) -> Bool {
+        (part.startIndex == text.startIndex || !isWordCharacter(text[text.index(before: part.startIndex)]))
+            && (part.endIndex == text.endIndex || !isWordCharacter(text[part.endIndex]))
     }
 
     private static func isPublicIPv4(_ text: Substring) -> Bool {
@@ -182,12 +214,12 @@ enum PrivacyRules {
     }
 
     private static func isPublicIPv6(_ text: Substring) -> Bool {
-        // "a::b" is as often code as an address.
-        guard (4...39).contains(text.utf8.count), text.split(separator: ":").count >= 3 else { return false }
+        guard (4...39).contains(text.utf8.count) else { return false }
         var address = in6_addr()
         guard inet_pton(AF_INET6, String(text), &address) == 1 else { return false }
         let first = withUnsafeBytes(of: address) { $0[0] }
-        // 2000::/3 is all that is given out for the public internet.
+        // 2000::/3 is all that is given out for the public internet, so the
+        // "a::b" of a program is none.
         return first & 0xE0 == 0x20
     }
 

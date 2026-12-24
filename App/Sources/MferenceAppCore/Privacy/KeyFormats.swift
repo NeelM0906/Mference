@@ -16,7 +16,6 @@ enum KeyFormats {
         Format(start: "ghu_", length: 36), Format(start: "ghs_", length: 36),
         Format(start: "ghr_", length: 36), Format(start: "github_pat_", length: 40, others: "_"),
         Format(start: "glpat-", length: 20, others: "-_"),                                       // GitLab
-        Format(start: "sk-", length: 20, others: "-_"),                                          // OpenAI, Anthropic
         Format(start: "sk_live_", length: 16), Format(start: "sk_test_", length: 16),            // Stripe
         Format(start: "rk_live_", length: 16), Format(start: "rk_test_", length: 16),
         Format(start: "whsec_", length: 24),
@@ -27,16 +26,15 @@ enum KeyFormats {
         Format(start: "hf_", length: 30),                                                        // Hugging Face
         Format(start: "npm_", length: 36), Format(start: "pypi-AgE", length: 50, others: "-_"),
         Format(start: "dop_v1_", length: 64), Format(start: "shpat_", length: 32),               // DigitalOcean, Shopify
-        Format(start: "SG.", length: 60, others: "-_."),                                         // SendGrid
-        Format(start: "eyJ", length: 40, others: "-_."),                                         // JSON web tokens
     ]
 
     static func find(in text: String) -> [Range<String.Index>] {
         var found = privateKeyBlocks(in: text)
         for word in text.split(whereSeparator: { !isPart($0) }) where word.count >= 20 {
+            let dots = Array(word[...(word.lastIndex { $0 != "." } ?? word.startIndex)].indices.filter { word[$0] == "." }.suffix(3))
             var index = word.startIndex
             while index < word.endIndex {
-                if let end = keyEnd(in: word[index...]) {
+                if let end = keyEnd(in: word[index...], lastDots: dots) {
                     found.append(index..<end)
                     index = end
                 }
@@ -52,40 +50,77 @@ enum KeyFormats {
         character.isASCII && (character.isLetter || character.isNumber || "-_.".contains(character))
     }
 
-    private static func keyEnd(in text: Substring) -> String.Index? {
+    /// The end of a key that starts `text`. What it reads before it says no is
+    /// bounded, so a text made of nothing but starts takes no longer.
+    private static func keyEnd(in text: Substring, lastDots: [String.Index]) -> String.Index? {
+        if text.hasPrefix("sk-") { return dashedKeyEnd(text) }
+        if text.hasPrefix("SG.") { return sendGridKeyEnd(text) }
+        if text.hasPrefix("eyJ") { return webTokenEnd(text, lastDots: lastDots) }
         for format in formats where text.hasPrefix(format.start) {
             let body = text.dropFirst(format.start.count).prefix {
                 $0.isLetter || $0.isNumber || format.others.contains($0)
             }
-            guard body.count >= format.length else { continue }
-            let parts = body.split(separator: ".")
-            let isKey = switch format.start {
-            case "sk-": hasRandomPart(body)
-            case "SG.": parts.map(\.count) == [22, 43]
-            case "eyJ": parts.count == 3
-            default: true
-            }
-            if isKey { return body.endIndex }
+            if body.count >= format.length { return body.endIndex }
         }
         return nil
     }
 
-    /// Sixteen letters and digits in a row, with both in them. Words joined by
-    /// dashes ("sk-learn-tutorial-for-beginners-2026") have no such part.
-    private static func hasRandomPart(_ body: Substring) -> Bool {
-        body.split { !($0.isLetter || $0.isNumber) }.contains { part in
-            part.count >= 16 && part.contains(where: \.isLetter) && part.contains(where: \.isNumber)
+    /// OpenAI, Anthropic and others: "sk-", then sixteen letters and digits in
+    /// a row, with both in them, near the start. Words joined by dashes
+    /// ("sk-learn-tutorial-for-beginners-2026") have no such part.
+    private static func dashedKeyEnd(_ text: Substring) -> String.Index? {
+        var rest = text.dropFirst(3)
+        for _ in 0..<12 {
+            let part = rest.prefix { $0.isLetter || $0.isNumber }
+            if part.count >= 16, part.contains(where: \.isLetter), part.contains(where: \.isNumber) {
+                return rest.prefix { $0 != "." }.endIndex
+            }
+            rest = rest[part.endIndex...]
+            guard rest.first == "-" || rest.first == "_" else { return nil }
+            rest = rest.dropFirst()
         }
+        return nil
+    }
+
+    /// "SG.", 22 characters, a dot and 43 more.
+    private static func sendGridKeyEnd(_ text: Substring) -> String.Index? {
+        let key = text.prefix(3 + 22 + 1 + 43)
+        return key.count == 69 && key.split(separator: ".").map(\.count) == [2, 22, 43] ? key.endIndex : nil
+    }
+
+    /// A web token: JSON, a dot and more. Either it has three parts, as a
+    /// signed one and a session cookie, or its JSON names an algorithm or a
+    /// key, as an encrypted one and one that was cut short.
+    private static func webTokenEnd(_ text: Substring, lastDots: [String.Index]) -> String.Index? {
+        let dots = lastDots.filter { $0 > text.startIndex }
+        guard !dots.isEmpty, dots.count == 2 || namesAnAlgorithm(text), let last = text.lastIndex(where: { $0 != "." }),
+              text.distance(from: text.startIndex, to: last) >= 40 else { return nil }
+        return text.index(after: last)
+    }
+
+    private static func namesAnAlgorithm(_ text: Substring) -> Bool {
+        let header = text.prefix(1_024).prefix { $0 != "." }
+        let base64 = String(header.prefix(header.count / 4 * 4)).replacing("-", with: "+").replacing("_", with: "/")
+        guard let data = Data(base64Encoded: base64) else { return false }
+        let json = String(decoding: data, as: UTF8.self)
+        return ["\"alg\"", "\"enc\"", "\"typ\"", "\"kid\"", "\"x5c\""].contains { json.contains($0) }
     }
 
     /// "-----BEGIN RSA PRIVATE KEY-----" to its end line, or to the end of the
-    /// text when that is missing.
+    /// text when that is missing. PGP's too.
     private static func privateKeyBlocks(in text: String) -> [Range<String.Index>] {
-        text.ranges(of: "-----BEGIN ").compactMap { begin in
-            let title = text[begin.upperBound...].prefix { $0 != "-" && !$0.isNewline }
-            guard title.hasSuffix("PRIVATE KEY") else { return nil }
-            let ending = text[title.endIndex...].firstRange(of: "-----END \(title)-----")
-            return begin.lowerBound..<(ending?.upperBound ?? text.endIndex)
+        var found: [Range<String.Index>] = []
+        var rest = text[...]
+        while let begin = rest.firstRange(of: "-----BEGIN ") {
+            let title = rest[begin.upperBound...].prefix { $0 != "-" && !$0.isNewline }
+            rest = rest[title.endIndex...]
+            guard title.contains("PRIVATE KEY") else { continue }
+            guard let ending = rest.firstRange(of: "-----END \(title)-----") else {
+                return found + [begin.lowerBound..<text.endIndex]
+            }
+            found.append(begin.lowerBound..<ending.upperBound)
+            rest = rest[ending.upperBound...]
         }
+        return found
     }
 }

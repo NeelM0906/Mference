@@ -68,6 +68,16 @@ enum PrivacyExamples {
         Example("where is 203.0.113.77", Part(.ipAddress, "203.0.113.77")),
         Example("http://198.51.100.4:8080/x ip:192.0.2.9.", Part(.ipAddress, "198.51.100.4"), Part(.ipAddress, "192.0.2.9")),
         Example("block [2001:db8:85a3::8a2e:370:7334]", Part(.ipAddress, "2001:db8:85a3::8a2e:370:7334")),
+        Example("whois 2600::1 and 2001:db8::", Part(.ipAddress, "2600::1"), Part(.ipAddress, "2001:db8::")),
+        Example("address:2001:db8::1 node:2001:db8::2", Part(.ipAddress, "2001:db8::1"), Part(.ipAddress, "2001:db8::2")),
+        Example("Received: from mail ([IPv6:2001:db8::25])", Part(.ipAddress, "2001:db8::25")),
+        Example("add:2001:db8:0:0:1:0:0:1, node2:2600::1", Part(.ipAddress, "2001:db8:0:0:1:0:0:1"), Part(.ipAddress, "2600::1")),
+        Example("My address is 2001:db8:85a3::8a2e:370:7334. Or node:2600::1.", Part(.ipAddress, "2001:db8:85a3::8a2e:370:7334"),
+                Part(.ipAddress, "2600::1")),
+        Example("IP6 2600:1f18::1.52311 > 2001:db8::5.443: Flags", Part(.ipAddress, "2600:1f18::1"), Part(.ipAddress, "2001:db8::5")),
+        Example("db01:2001:db8::5 12:2001:db8::1 - -", Part(.ipAddress, "2001:db8::5"), Part(.ipAddress, "2001:db8::1")),
+        Example("access.log.1:2600:1f18::1 2600::1-2600::ff", Part(.ipAddress, "2600:1f18::1"), Part(.ipAddress, "2600::1"),
+                Part(.ipAddress, "2600::ff")),
         // More than one kind
         Example("Marta, 555-010-0142, marta@post.example, 4242 4242 4242 4242", Part(.phone, "555-010-0142"),
                 Part(.email, "marta@post.example"), Part(.cardNumber, "4242 4242 4242 4242")),
@@ -85,8 +95,15 @@ enum PrivacyExamples {
         "xoxb" + "-123456789012-" + String(repeating: "aB3dE6", count: 4),
         "AIza" + String(repeating: "aB3-dE6", count: 5),
         "hf" + "_" + String(repeating: "aBcdEf", count: 6),
+        // A web shop's session: its JSON names a person and no algorithm.
+        "eyJ" + "1c2VyX2lkIjoxMjM0fQ.Z2sBHg.k3J5mN7pQ9rS1tU3vW5xY7zA9bC",
+        // Encrypted: five parts, the second one empty.
+        "eyJ" + "hbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..aB3dE6gH9jK2.mN5qR8tU1vW4.xY7z",
         "SG" + "." + String(repeating: "aB", count: 11) + "." + String(repeating: "c", count: 43),
+        // Signed, with a certificate chain in a header of 1,500 characters.
+        "eyJ" + "hbGciOiJSUzI1NiIsIng1YyI6WyJN" + String(repeating: "SUlDNXpD", count: 180) + ".eyJ" + "zdWIiOiJtYXJ0YSJ9.aB3dE6gH9jK2mN5q",
         "eyJ" + "hbGciOiJIUzI1NiJ9.eyJ" + "zdWIiOiJtYXJ0YSJ9.aB3dE6gH9jK2mN5qR8tU1vW4",
+        "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\nlQOYaB3dE6gH\n-----END PGP " + "PRIVATE KEY BLOCK-----",
         "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEaB3dE6gH\n-----END RSA " + "PRIVATE KEY-----",
     ]
 
@@ -143,7 +160,8 @@ enum PrivacyExamples {
         "section 1.2.3.4.5",
         "256.1.1.1",
         "at 10:30:45",
-        "std::vector and a::b",
+        "std::vector and a::b, 3::4",
+        "at home fd00:2001:db8::1 or fdaa:2600::1",
         "00:1A:2B:3C:4D:5E",
         "fe80::1",
         // Keys: words, a public key, too short
@@ -151,6 +169,7 @@ enum PrivacyExamples {
         "task-force-for-international-cooperation-2026",
         "hf_hub_download example",
         "ghp_ tokens on GitHub",
+        "eyJhbGciOiJIUzI1NiJ9.short",
         "-----BEGIN PUBLIC KEY-----",
         "eyJhbGciOiJIUzI1NiJ9 meaning",
         // Everyday searches
