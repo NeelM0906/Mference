@@ -522,12 +522,6 @@ def one_line(name: str) -> str:
     return name if len(name) <= 60 else name[:59] + "…"
 
 
-def one_line(name: str) -> str:
-    """A name the skill's author wrote, short and without line breaks."""
-    name = " ".join(name.split())
-    return name if len(name) <= 60 else name[:59] + "…"
-
-
 def describe(folder) -> bool:
     """Prints what the app would say. True when the skill can be turned on."""
     report = check(folder)
