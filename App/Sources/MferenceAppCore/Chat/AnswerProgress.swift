@@ -36,11 +36,11 @@ public struct AnswerProgress: Sendable, Hashable {
 }
 
 extension ToolActivity {
-    /// A web search or a page being read (not a search of the person's files).
+    /// A web search or a page being read (not the person's files or mail).
     public var isWeb: Bool {
         switch self {
         case .searching, .reading: true
-        case .searchingFiles: false
+        case .searchingFiles, .readingMail: false
         }
     }
 }
@@ -95,6 +95,8 @@ public struct AnswerProgressText: Sendable, Hashable {
         switch activity {
         case .searching(let query): active = "Searching the web: “\(query)”"
         case .searchingFiles(let query): active = "Searching your files: “\(query)”"
+        case .readingMail(let done, let total):
+            active = "Reading your mail: \(done.formatted()) of \(total.formatted())"
         case .reading(let urls):
             var sites: [String] = []
             for site in urls.map(Self.site) where !sites.contains(site) { sites.append(site) }

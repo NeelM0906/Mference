@@ -46,6 +46,20 @@ import Testing
         }
     }
 
+    /// A look-up that acts on what it looks at: a Read only chat lists it, so
+    /// the model can say why, and never runs it, whatever its setting.
+    @Test(arguments: [nil, ToolSetting.ask, .allow])
+    func aLookUpCanBeKeptOutOfReadOnly(setting: ToolSetting?) {
+        let press = ToolSpec(definition: ToolDefinition(name: "press", description: "", parameters: .object([:])),
+                             effect: .leavesMac, title: "Press", runsInReadOnly: false)
+        func decide(_ mode: ToolPermissionMode) -> ToolDecision {
+            ToolPermissionPolicy.decide(spec: press, mode: mode, setting: setting, webEnabled: true, grantedForChat: true)
+        }
+        #expect(decide(.readOnly) == .refuse(.readOnly))
+        #expect(decide(.readOnly).isOffered)
+        #expect(decide(.askFirst) == .run && decide(.allowChanges) == .run)
+    }
+
     @Test(arguments: ToolPermissionMode.allCases)
     func leavingTheMacNeedsTheWebChip(mode: ToolPermissionMode) {
         let off = Self.decide(.leavesMac, mode: mode, setting: nil, webEnabled: false)
