@@ -32,6 +32,9 @@ def write_case(case, parent):
     for path, text in case.get("beside", {}).items():
         (parent / path).parent.mkdir(parents=True, exist_ok=True)
         (parent / path).write_text(text)
+    for path, copies in case.get("folders", {}).items():
+        for number in range(copies):
+            (folder / path.replace("{}", str(number))).mkdir(parents=True)
     for path, target in case.get("links", {}).items():
         (folder / path).parent.mkdir(parents=True, exist_ok=True)
         (folder / path).symlink_to(target)

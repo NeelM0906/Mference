@@ -14,6 +14,7 @@ import Testing
         var files: [String: PlainJSON]
         var links: [String: String]?
         var beside: [String: String]?
+        var folders: [String: Int]?
         var expect: [String: PlainJSON]
         var testDescription: String { name }
     }
@@ -91,6 +92,12 @@ import Testing
                 try Data(text.utf8).write(to: url)
             }
             try Self.write(given.files.mapValues(\.json), links: given.links ?? [:], to: folder)
+            for (path, copies) in given.folders ?? [:] {
+                for number in 0..<copies {
+                    let empty = folder.appending(path: path.replacingOccurrences(of: "{}", with: "\(number)"))
+                    try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+                }
+            }
             let read = SkillFolder(folder)
             var expect = given.expect.mapValues(\.json)
             func codes(_ key: String) -> ToolJSON { expect.removeValue(forKey: key) ?? .array([]) }
