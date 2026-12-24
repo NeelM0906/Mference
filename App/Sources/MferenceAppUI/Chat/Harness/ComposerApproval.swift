@@ -1,3 +1,4 @@
+import MferenceAppCore
 import MferenceDesign
 import SwiftUI
 
@@ -7,16 +8,23 @@ import SwiftUI
 /// while it has focus, never as window-wide shortcuts, so Return or Escape
 /// typed in another control answers nothing. They arm only after
 /// `ApprovalGate.keyArmDelay`, and key repeats never answer, so a key held
-/// across two cards answers only the first.
+/// across two cards answers only the first. Text too long for the card
+/// scrolls inside it, by the arrow, page, Home and End keys too, and the
+/// card says so.
 struct ComposerApprovalCard: View {
     let request: ApprovalCardRequest
     /// Letters typed into the card, for the draft it took the place of.
     var onTyped: (String) -> Void = { _ in }
+    /// A box was ticked (true) or unticked. The ticks are the request's, not
+    /// the card's: it can be closed and drawn again while it waits.
+    var onTick: (String, Bool) -> Void = { _, _ in }
     let onAnswer: (ApprovalDecision) -> Void
     @State private var gate = ApprovalGate()
     @State private var keysArmed = false
     /// Bumped by every key that restarts the wait.
     @State private var armRound = 0
+    @State private var textScroll = ApprovalTextScroll()
+    @State private var textPosition = ScrollPosition(edge: .top)
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -36,39 +44,24 @@ struct ComposerApprovalCard: View {
                         .foregroundStyle(MFColor.preview)
                 }
             }
-            if request.previewTitle != nil || request.previewDetail != nil {
+            if request.previewTitle != nil || request.previewDetail != nil || !request.choices.isEmpty {
                 preview
             }
-            HStack(spacing: MFSpacing.s) {
-                Button {
-                    click(.decline)
-                } label: {
-                    HStack(spacing: MFSpacing.snug) {
-                        Text("Decline")
-                        Text("esc").font(MFFont.chip).foregroundStyle(MFColor.tertiary)
-                    }
+            // Side by side in the chat; one above the other in a narrow place
+            // (the browser window) or beside a long site name.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: MFSpacing.s) {
+                    declineButton
+                    Spacer(minLength: MFSpacing.s)
+                    allowForChatButton
+                    allowOnceButton
                 }
-                .buttonStyle(.mfSecondary)
-                .accessibilityLabel("Decline")
-                .accessibilityHint("Escape. The model is told you declined")
-                Spacer(minLength: MFSpacing.s)
-                if request.mayAllowForChat {
-                    Button(request.allowTitle) { click(.allowForChat) }
-                        .buttonStyle(.mfSecondary)
-                        .accessibilityHint(request.allowNote
-                            ?? "Allows this tool without asking for the rest of this chat")
+                VStack(alignment: .trailing, spacing: MFSpacing.s) {
+                    allowOnceButton
+                    allowForChatButton
+                    declineButton
                 }
-                Button {
-                    click(.allowOnce)
-                } label: {
-                    HStack(spacing: MFSpacing.snug) {
-                        Text("Allow once")
-                        Image(systemName: "return").font(MFFont.chip).opacity(0.7)
-                    }
-                }
-                .buttonStyle(.mfPrimary)
-                .accessibilityLabel("Allow once")
-                .accessibilityHint("Return")
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
             if let note = request.allowNote {
                 Text(note)
@@ -96,6 +89,12 @@ struct ComposerApprovalCard: View {
         .onKeyPress(phases: [.down, .repeat]) { press in
             // ⌘ shortcuts and Tab (to the card's buttons) pass through.
             if press.modifiers.contains(.command) || press.key == .tab { return .ignored }
+            // Like any key but Return and Escape it also restarts the wait:
+            // it may be meant for the message the card interrupted.
+            if textScroll.isLong, press.modifiers.isDisjoint(with: [.shift, .option, .control]),
+               let steps = ApprovalTextScroll.steps(for: press.key) {
+                textPosition.scrollTo(y: textScroll.offset(after: steps))
+            }
             let key = ApprovalGate.key(for: press.key, modifiers: press.modifiers)
             switch ApprovalGate.cardKey(key, isRepeat: press.phase == .repeat, armed: keysArmed) {
             case .answer(let decision):
@@ -126,22 +125,104 @@ struct ComposerApprovalCard: View {
                 .fill(MFColor.accent)
                 .frame(width: HarnessMetrics.previewEdge)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: MFSpacing.xxs) {
-                if let title = request.previewTitle {
-                    Text(title).font(MFFont.bodySmallEmphasis).foregroundStyle(MFColor.ink)
+            VStack(alignment: .leading, spacing: MFSpacing.xs) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: MFSpacing.xxs) {
+                        if let title = request.previewTitle {
+                            Text(title).font(MFFont.bodySmallEmphasis).foregroundStyle(MFColor.ink)
+                        }
+                        ForEach(request.choices) { choiceRow($0) }
+                        if let detail = request.previewDetail {
+                            Text(detail).font(MFFont.preview).foregroundStyle(MFColor.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if let detail = request.previewDetail {
-                    Text(detail).font(MFFont.preview).foregroundStyle(MFColor.secondary)
+                .scrollPosition($textPosition)
+                .scrollBounceBehavior(.basedOnSize)
+                .onScrollGeometryChange(for: ApprovalTextScroll.self) { geometry in
+                    ApprovalTextScroll(offset: geometry.contentOffset.y,
+                                       room: geometry.contentSize.height - geometry.containerSize.height)
+                } action: { _, now in
+                    textScroll = now
+                }
+                .frame(maxHeight: HarnessMetrics.approvalTextMaxHeight)
+                .fixedSize(horizontal: false, vertical: true)
+                if !request.choices.isEmpty {
+                    Text("\(request.choices.count(where: \.isOn)) of \(request.choices.count) chosen")
+                        .font(MFFont.caption)
+                        .foregroundStyle(MFColor.secondary)
+                }
+                if textScroll.isLong {
+                    Text("Scroll to read all of it")
+                        .font(MFFont.caption)
+                        .foregroundStyle(MFColor.preview)
+                        .accessibilityHidden(true)
                 }
             }
-            Spacer(minLength: 0)
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, MFSpacing.m)
         .padding(.vertical, MFSpacing.compact)
         .background(MFColor.surface, in: RoundedRectangle(cornerRadius: MFRadius.m))
         .overlay(RoundedRectangle(cornerRadius: MFRadius.m).strokeBorder(MFColor.approvalBorder))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: request.choices.isEmpty ? .combine : .contain)
+    }
+
+    /// Title and detail wrap and are never cut off: ticking covers both.
+    private func choiceRow(_ choice: ToolChoice) -> some View {
+        Toggle(isOn: Binding { choice.isOn } set: { onTick(choice.id, $0) }) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(choice.title).font(MFFont.preview).foregroundStyle(MFColor.ink)
+                if !choice.detail.isEmpty {
+                    Text(choice.detail).font(MFFont.caption).foregroundStyle(MFColor.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .toggleStyle(.checkbox)
+        .padding(.vertical, MFSpacing.xxs)
+    }
+
+    // MARK: Buttons
+
+    private var declineButton: some View {
+        Button {
+            click(.decline)
+        } label: {
+            HStack(spacing: MFSpacing.snug) {
+                Text("Decline")
+                Text("esc").font(MFFont.chip).foregroundStyle(MFColor.tertiary)
+            }
+        }
+        .buttonStyle(.mfSecondary)
+        .accessibilityLabel("Decline")
+        .accessibilityHint("Escape. The model is told you declined")
+    }
+
+    @ViewBuilder
+    private var allowForChatButton: some View {
+        if request.mayAllowForChat {
+            Button(request.allowTitle) { click(.allowForChat) }
+                .buttonStyle(.mfSecondary)
+                .accessibilityHint(request.allowNote
+                    ?? "Allows this tool without asking for the rest of this chat")
+        }
+    }
+
+    private var allowOnceButton: some View {
+        Button {
+            click(.allowOnce)
+        } label: {
+            HStack(spacing: MFSpacing.snug) {
+                Text("Allow once")
+                Image(systemName: "return").font(MFFont.chip).opacity(0.7)
+            }
+        }
+        .buttonStyle(.mfPrimary)
+        .disabled(!request.mayApprove)
+        .accessibilityLabel("Allow once")
+        .accessibilityHint(request.mayApprove ? "Return" : "Choose at least one first")
     }
 
     private func click(_ decision: ApprovalDecision) {
@@ -149,8 +230,36 @@ struct ComposerApprovalCard: View {
     }
 
     private func answer(_ decision: ApprovalDecision) {
-        guard gate.admit(request) else { return }
+        guard decision == .decline || request.mayApprove, gate.admit(request) else { return }
         onAnswer(decision)
+    }
+}
+
+/// Where a long approval text stands in its scroll view.
+struct ApprovalTextScroll: Equatable {
+    var offset: CGFloat = 0
+    /// How much of the text does not fit.
+    var room: CGFloat = 0
+
+    /// Layout rounds, so a point does not make a text long.
+    var isLong: Bool { room > 1 }
+
+    /// How far a key moves the text, in arrow presses; nil for other keys.
+    static func steps(for key: KeyEquivalent) -> CGFloat? {
+        switch key {
+        case .downArrow: 1
+        case .upArrow: -1
+        case .pageDown: 5
+        case .pageUp: -5
+        case .end: .infinity
+        case .home: -.infinity
+        default: nil
+        }
+    }
+
+    /// The place after `steps` arrow presses, down when positive.
+    func offset(after steps: CGFloat) -> CGFloat {
+        min(max(0, offset + steps * HarnessMetrics.approvalTextStep), max(0, room))
     }
 }
 

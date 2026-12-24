@@ -692,8 +692,11 @@ public actor AppleMailSource: MailSource {
     }
 
     /// The mailbox folder ("<V>/<account>/INBOX.mbox"), then its
-    /// `<store>/Data/<digits>/Messages/<row>.emlx`.
-    func emlxURL(for message: MailMessageSummary) -> URL? {
+    /// `<store>/Data/<digits>/Messages/<row>.emlx`. A message that is not
+    /// there is looked for in the whole mailbox, which is slow: a read over
+    /// many messages passes `searching: false`, and nil then says only that
+    /// it is not in the usual place.
+    func emlxURL(for message: MailMessageSummary, searching: Bool = true) -> URL? {
         guard let version = versionDirectory, message.mailbox.isSafePath else { return nil }
         var mailboxDirectory = version.appending(path: message.mailbox.accountID.isEmpty
                                                  ? "Mailboxes" : message.mailbox.accountID)
@@ -708,6 +711,7 @@ public actor AppleMailSource: MailSource {
                 if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
             }
         }
+        guard searching else { return nil }
         // Layouts differ between versions: search the mailbox, bounded.
         guard let enumerator = FileManager.default.enumerator(at: mailboxDirectory, includingPropertiesForKeys: nil)
         else { return nil }
