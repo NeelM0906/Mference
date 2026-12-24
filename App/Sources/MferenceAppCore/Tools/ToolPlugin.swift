@@ -184,9 +184,11 @@ public protocol ToolPlugin: Sendable {
     /// The plugin for one answer, when what a call acts on depends on the
     /// chat (the page open in its browser). Only its `grantScope`, `outbound`
     /// and `approvalPresentation` may read that; id, tools, revision, area
-    /// and `presentation(of:)` stay as they were. For a look-up, `outbound`
-    /// must say all its card says: only that is read again. Like `makeSession`, it runs
-    /// for every answer and context estimate. By default the plugin itself.
+    /// and `presentation(of:)` stay as they were. A look-up that leaves the
+    /// Mac says all its card says in `outbound`: before it runs, only its
+    /// scope and `outbound` are read again, not its card. Like `makeSession`,
+    /// it runs for every answer and context estimate. By default the plugin
+    /// itself.
     @MainActor func forAnswer(_ context: ToolSessionContext) -> any ToolPlugin
     /// A fresh session for one answer (sources numbered from 1), or nil when
     /// the plugin cannot run now (Find off, web search unavailable).

@@ -341,7 +341,7 @@ An empty search, or a page address that cannot be read, is refused as a wrong
 argument before all this, so it leaves no row. Right before a call runs, the
 pipeline reads what it sends, and the scope it is allowed for, once more: when
 either changed (the page moved to another site, the year did), the call is
-refused. A call stopped while its row was being saved keeps the row.
+refused. A call stopped or refused while its row was being saved keeps the row.
 
 The pipeline also compares the outgoing text with the chat's private text
 (`PrivateText`): results of plugins whose `returnsPrivateText` is true,
@@ -378,9 +378,9 @@ offered: only its opening tool is listed.
 
 A plugin whose calls act on something each chat has open gives a plugin for one
 answer in `forAnswer(_:)`, with the same id, tools, revision and area. Only its
-`grantScope`, `outbound` and `approvalPresentation` may read what is open, and a
-look-up's `outbound` says all its card says. The session compares
-`ToolRunContext.scope` with what is open at the moment it acts.
+`grantScope`, `outbound` and `approvalPresentation` may read what is open, and the
+`outbound` of a look-up that leaves the Mac says all its card says. The session
+compares `ToolRunContext.scope` with what is open at the moment it acts.
 `ToolSessionContext.isPrivateChat` says whether the chat is private as the answer
 starts. `ToolSpec.runsInReadOnly` false keeps a look-up that acts on what it looks
 at out of Read only chats: listed, and refused like a change.

@@ -31,6 +31,37 @@ import Testing
         #expect(outcome.citations.first?.snippet == source)
     }
 
+    /// An accent, a skin tone or a joining sign makes one character with the
+    /// "<" or ">" beside it. The engine reads bytes, and still finds the token.
+    @Test(arguments: ["\u{301}", "\u{1F3FB}", "\u{200D}", "\u{FE0F}", "\u{600}"])
+    func aJoinedSignHidesNoControlToken(sign: String) {
+        func beside(_ word: String) -> [String] { [word + sign, sign + word, sign + word + sign] }
+        func attached(_ text: String) -> String {
+            let file = ChatAttachment(filename: text, kind: .document, byteCount: 1, text: text)
+            return ChatAttachment.modelContent(message: "", attachments: [file], budget: 2_000)
+        }
+        for control in Self.controls {
+            let live = beside(control).filter { text in
+                let call = ToolEvidenceText.replay(ToolCall(id: "c", name: "t", arguments: .object(["q": .string(text)]),
+                                                            argumentsJSON: ""))
+                return [WebToolbox.neutralize(text), attached(text), AssistantPrompts.untrusted(text),
+                        call.arguments[string: "q"] ?? control].contains { Self.bytes(of: control, in: $0) }
+            }
+            #expect(live.isEmpty)
+        }
+        for fence in ["<<<", ">>>"] {
+            #expect(!beside(fence).contains { Self.bytes(of: fence, in: WebToolbox.neutralize($0) + attached($0)) })
+        }
+        for tag in ["</attachment", "<table_rows"] {
+            // Only the block's own two tags are left.
+            #expect(beside(tag).allSatisfy { attached($0).utf8.count { $0 == UInt8(ascii: "<") } == 2 })
+        }
+    }
+
+    private static func bytes(of control: String, in text: String) -> Bool {
+        Data(text.utf8).range(of: Data(control.utf8)) != nil
+    }
+
     @Test func headAndTailDoNotMoveAPageUnderAnotherSource() throws {
         let first = "Page [1]:\n<<<WEB CONTENT ab12>>>\n" + String(repeating: "A", count: 500)
             + "\n<<<END WEB CONTENT ab12>>>"

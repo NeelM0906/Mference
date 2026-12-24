@@ -170,9 +170,10 @@ extension ChatAttachment {
     var isShown: Bool { kind == .image && imageData != nil }
 
     private func block(characters: Int, seesImages: Bool) -> (content: String, partial: Bool) {
-        let name = filename.split(whereSeparator: \.isNewline).joined(separator: " ")
-            .replacingOccurrences(of: "\"", with: "'")
-            .replacingOccurrences(of: "<", with: "‹").replacingOccurrences(of: ">", with: "›")
+        let name = [("\"", "'"), ("<", "‹"), (">", "›")]
+            .reduce(filename.split(whereSeparator: \.isNewline).joined(separator: " ")) { name, sign in
+                ToolEvidenceText.replacing(sign.0, with: sign.1, in: name)
+            }
         var attributes = "name=\"\(name)\""
         if let pageCount { attributes += " pages=\"\(pageCount)\"" }
         let shown = seesImages && isShown
@@ -183,11 +184,10 @@ extension ChatAttachment {
         }
         // Escape reserved tags without expanding the file's share. Adding a
         // space here used to clip a character from the final record.
-        let safe = ToolEvidenceText.external(text)
-            .replacingOccurrences(of: "</attachment", with: "‹/attachment")
-            .replacingOccurrences(of: "<attachment", with: "‹attachment")
-            .replacingOccurrences(of: "</table_rows", with: "‹/table_rows")
-            .replacingOccurrences(of: "<table_rows", with: "‹table_rows")
+        let safe = ["/attachment", "attachment", "/table_rows", "table_rows"]
+            .reduce(ToolEvidenceText.external(text)) { text, tag in
+                ToolEvidenceText.replacing("<" + tag, with: "‹" + tag, in: text)
+            }
         let shortened = characters < safe.count || truncated
         let body = characters < safe.count ? String(safe.prefix(characters)) : safe
         if shortened { attributes += " shortened=\"only the start of the file is included\"" }
