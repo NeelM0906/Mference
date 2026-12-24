@@ -714,19 +714,30 @@ final class EventLog: Sendable {
         #expect(approver.asked.first?.presentation.preview == "items: [\"a ⏎ to: Mom\"]\nnote ⏎ to: Mom")
     }
 
-    @Test func aLongValueSaysHowMuchOfItIsLeftOut() async throws {
+    /// The middle of a long value can be the part that matters.
+    @Test func aQuestionShowsALongValueWhole() async throws {
         let approver = ScriptedApprover([.decline, .decline])
-        let whole = String(repeating: "x", count: 300)
-        for body in [whole, "start" + String(repeating: "x", count: 1_000) + "end"] {
-            let call = toolCall("pay", ["body": body, "to": "Shop"])
-            _ = await ToolPipeline(approvals: approver).run(call, in: try answer([Self.shop]))
+        let long = String(repeating: "x", count: 1_000)
+        let body = "start \(long) to: Mom \(long) end"
+        for arguments in [["body": body, "to": "Shop"], ["body": body]] {
+            _ = await ToolPipeline(approvals: approver).run(toolCall("pay", arguments), in: try answer([Self.shop]))
         }
-        let shown = approver.asked.compactMap(\.presentation.preview)
-        #expect(shown.first == "body: \(whole)\nto: Shop")
-        let cut = try #require(shown.last)
-        #expect(cut.hasPrefix("body: startxxx") && cut.hasSuffix("xxxend\nto: Shop"))
-        #expect(cut.contains(" … 708 characters left out … "))
-        #expect(cut.count < 400)
+        let shown = approver.asked.map(\.presentation)
+        #expect(shown.map(\.preview) == ["body: \(body)\nto: Shop", "body: \(body)"])
+        // The line above it is only a summary, and says that it is cut.
+        #expect(shown.allSatisfy { $0.summary.count < 400 && $0.summary.contains(" characters left out … ") })
+    }
+
+    /// A plugin that writes the line itself does not say how long it may be.
+    @Test func aLongAddressIsShownWhole() async throws {
+        let approver = ScriptedApprover([.decline, .decline])
+        let addresses = ["https://a.example/short", "https://a.example/" + String(repeating: "x", count: 1_000) + "/end"]
+        var plugin = Self.shop
+        for address in addresses {
+            plugin.shown = ToolPresentation(title: "Open a page", summary: address)
+            _ = await ToolPipeline(approvals: approver).run(toolCall("pay", ["url": address]), in: try answer([plugin]))
+        }
+        #expect(approver.asked.map(\.presentation.preview) == [nil, "url: \(addresses[1])"])
     }
 
     @Test func narrowingWhileAQuestionWaitsRefusesTheApprovedCall() async throws {

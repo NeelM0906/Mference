@@ -316,9 +316,11 @@ plugin with its own card shows what it chooses, so it must choose what the
 person needs to see. What comes from outside the app is one line each
 (`ToolPresentation.line`): argument names and values, a scope's name, the title
 and the line about the call. A line break shows as "⏎", characters nobody sees
-or that change the direction of text are dropped, and a long text keeps its
-start and end around "… 1,234 characters left out …". A plugin's own preview,
-and the outgoing text when private text is in it, are shown as they are.
+or that change the direction of text are dropped. Argument names and values are
+always whole. Only the title, the line about the call and a scope's name can be
+cut: they keep their start and end around "… 1,234 characters left out …". A
+plugin's own preview, and the outgoing text when private text is in it, are
+shown as they are.
 
 ## What leaves the Mac (2026-12-23)
 

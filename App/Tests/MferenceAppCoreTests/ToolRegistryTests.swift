@@ -31,6 +31,12 @@ struct FakeToolPlugin: ToolPlugin {
     var revisionNow: @Sendable () -> String = { "" }
     var revision: String { revisionNow() }
     var openingTool: String?
+    /// The card the plugin writes itself; nil keeps the usual one.
+    var shown: ToolPresentation?
+    func presentation(of call: ToolCall) -> ToolPresentation {
+        shown ?? ToolPresentation(title: tools.first { $0.name == call.name }?.title ?? call.name,
+                                  summary: ToolPresentation.argumentSummary(call.arguments))
+    }
 
     func outbound(for call: ToolCall) -> OutboundContent? {
         guard saysWhatItSends, case .object(let fields) = call.arguments else { return nil }

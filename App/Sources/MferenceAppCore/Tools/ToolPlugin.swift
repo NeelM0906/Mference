@@ -248,9 +248,10 @@ extension ToolPresentation {
     /// Text from outside the app as one line of a question, so it cannot pass
     /// for another line of it, hide what follows or turn it around. Line
     /// breaks show as "⏎", a run of blanks as one space, and characters
-    /// nobody sees (control, direction, zero width) are dropped. A long text
-    /// keeps its start and end around the number of characters left out.
-    public static func line(_ text: String, limit: Int = 300) -> String {
+    /// nobody sees (control, direction, zero width) are dropped. A text longer
+    /// than `limit` keeps its start and end around the number of characters
+    /// left out; nil keeps it whole.
+    public static func line(_ text: String, limit: Int? = 300) -> String {
         var visible = String.UnicodeScalarView()
         for scalar in text.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars {
             if CharacterSet.newlines.contains(scalar) {
@@ -263,7 +264,7 @@ extension ToolPresentation {
         }
         // By scalar: one character can carry any number of marks.
         let line = Array(visible.split(separator: " ").joined(separator: " ".unicodeScalars))
-        guard line.count > limit else { return String(String.UnicodeScalarView(line)) }
+        guard let limit, line.count > limit else { return String(String.UnicodeScalarView(line)) }
         let head = limit * 2 / 3, leftOut = line.count - limit
         let number = leftOut.formatted(.number.locale(Locale(identifier: "en_US")))
         return String(String.UnicodeScalarView(line.prefix(head)))
@@ -280,15 +281,17 @@ extension ToolPresentation {
         }.joined(separator: " · "))
     }
 
-    /// Every argument of a call, one per line in key order, so a question
-    /// never hides a number or a nested value, nor that a long one was cut.
-    /// Nil when `summary` already says it all.
+    /// Every argument of a call, one per line in key order and whole, so a
+    /// question never hides a number, a nested value or the middle of a long
+    /// one. Nil when `summary` already says it all and is short enough that
+    /// no card cuts it.
     static func argumentDetails(_ arguments: ToolJSON, besides summary: String) -> String? {
         guard case .object(let object) = arguments, !object.isEmpty else { return nil }
-        if object.count == 1, case .string(let value)? = object.values.first, line(value) == summary { return nil }
+        if object.count == 1, case .string(let value)? = object.values.first,
+           line(value, limit: nil) == summary, line(value) == summary { return nil }
         return object.keys.sorted().map { key in
             let value = if case .string(let text)? = object[key] { text } else { (object[key] ?? .null).canonicalText }
-            return "\(line(key, limit: 60)): \(line(value))"
+            return "\(line(key, limit: nil)): \(line(value, limit: nil))"
         }.joined(separator: "\n")
     }
 }
