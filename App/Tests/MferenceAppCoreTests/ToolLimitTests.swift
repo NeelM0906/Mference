@@ -102,6 +102,23 @@ import Testing
         #expect(Self.names(try Self.answer(limit)).contains("web_search"))
     }
 
+    /// The person picks another skill while an answer runs: its tools, never
+    /// the sum of both.
+    @Test func anotherSkillTakesTheFirstOnesPlace() async throws {
+        let limit = Switch()
+        let answer = try Self.answer(limit)
+        limit.set(Self.skill(["create_note", "search_notes"]))
+        #expect(Self.names(answer) == ["search_notes", "create_note"])
+        limit.set(ToolLimit(source: "the skill “post”", tools: ["find_mail", "search_notes"], instructions: "post well"))
+        #expect(Self.names(answer) == ["search_notes", "find_mail"])
+        let refused = await ToolPipeline().run(toolCall("create_note"), in: answer)
+        #expect(refused.status == .refused && refused.outcome.content.contains("the skill “post”"))
+        #expect(answer.systemPrompt(now: .now) == "notes prompt\n\nmail prompt\n\npost well")
+        // Ended, the second one's limit stays for this answer.
+        limit.set(nil)
+        #expect(Self.names(answer) == ["search_notes", "find_mail"])
+    }
+
     /// A skill picked while a card waits: the person's yes was to a call that
     /// may no longer run.
     @Test func aLimitSetWhileACardWaitsStopsTheCall() async throws {
