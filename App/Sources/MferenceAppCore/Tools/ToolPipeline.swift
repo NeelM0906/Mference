@@ -361,7 +361,8 @@ public struct ToolPipeline: Sendable {
 
         /// What may have changed since the call was allowed: Web and Offline
         /// mode, whatever the tool does, whether its plugin is still there,
-        /// permissions, and Stop. Nil when the call may still start.
+        /// permissions, where the call goes and what it sends, and Stop. Nil
+        /// when the call may still start.
         func overtaken() async -> ToolCallResult? {
             if let refusal = await answer.webRefusal(for: spec) { return await refused(refusal) }
             let latest = await answer.plugin(for: known)
@@ -372,6 +373,13 @@ public struct ToolPipeline: Sendable {
                 return await done(.refused, changed)
             }
             guard revision == answer.permissionRevision(for: spec) else { return await done(.refused, changed) }
+            // A page may have moved to another site since it was asked about.
+            if known.plugin.grant(for: call, spec: spec, live: plugin.live) != grant
+                || leaving != nil && known.plugin.outbound(for: call) != leaving?.content {
+                return await done(.refused, Self.failure(
+                    "\(spec.title) was not run because where it goes, or what it would send, has changed since. "
+                        + "Look again before you repeat it."))
+            }
             if answer.toolsClosed { return await done(.closed, ToolOutcome(content: Self.closedMessage)) }
             // A stopped answer starts nothing new.
             return Task.isCancelled ? await stopped() : nil

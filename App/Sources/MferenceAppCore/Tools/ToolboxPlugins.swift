@@ -37,14 +37,16 @@ public struct ToolboxPlugin: ToolPlugin {
         present(call, tools.first { $0.name == call.name })
     }
 
-    /// A web call with nothing to send is answered before it asks or leaves
-    /// a row that says it went out.
+    /// An empty search, or an address that cannot be read, is answered before
+    /// it asks or leaves a row that says it went out.
     public func argumentProblem(_ call: ToolCall) -> String? {
         guard chip == .web else { return nil }
         if call.name == "web_search", let query = call.arguments[string: "query"],
            WebQuery.sent(for: query, now: .now) == nil { return "\"query\" is empty." }
         if call.name == "open_page", let address = call.arguments[string: "url"],
-           WebToolbox.pageURL(address) == nil { return "\"url\" is not an address." }
+           WebToolbox.pageURL(address) == nil {
+            return "\"url\" must be the address of a search result or of a link the person wrote."
+        }
         return nil
     }
 

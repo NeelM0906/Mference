@@ -327,8 +327,6 @@ shown as they are.
 
 Every tool whose `ToolSpec.leavesMac` is true says what a call would send, and
 where, in `ToolPlugin.outbound(for:)`; a call that cannot is refused.
-An empty search or page address is a wrong argument, refused before that, so it
-leaves no row.
 `ToolPipeline` shows it to an `OutboundChecking` before it asks or runs
 anything. The check can clear it, ask, or refuse. It may mark the parts it asks
 about; with none marked, the call still asks. It then gets one `OutboundRow` per
@@ -338,6 +336,12 @@ tool, the time, the person's answer and that there was private text; from a
 private chat, or one made private while it answers, not even the last. Nothing
 is masked: parts of a text always gave the rest away. The marks below exist only
 while that check is on, so no recorder ships before it.
+
+An empty search, or a page address that cannot be read, is refused as a wrong
+argument before all this, so it leaves no row. Right before a call runs, the
+pipeline reads what it sends, and the scope it is allowed for, once more: when
+either changed (the page moved to another site, the year did), the call is
+refused.
 
 The pipeline also compares the outgoing text with the chat's private text
 (`PrivateText`): results of plugins whose `returnsPrivateText` is true,
@@ -371,6 +375,13 @@ keep an area's instructions short). Over that the least recently used area
 leaves, but never one asked for or called in the current answer; when that
 leaves no room, `find_tools` says so. An area over the limit by itself is never
 offered: only its opening tool is listed.
+
+A plugin whose calls act on something each chat has open gives a plugin for one
+answer in `forAnswer(_:)`, with the same id, tools, revision and area. Only its
+`grantScope`, `outbound` and `approvalPresentation` may read what is open.
+`ToolSessionContext.isPrivateChat` says whether the chat is private as the answer
+starts. `ToolSpec.runsInReadOnly` false keeps a look-up that acts on what it looks
+at out of Read only chats: listed, and refused like a change.
 
 `ChatViewModel(livePlugins:)` reads plugins that come and go (skills,
 connections) for each answer. Its owner calls `pluginsChanged()` after a change,
