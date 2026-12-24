@@ -55,14 +55,19 @@ struct ToolAreaList: Sendable {
         var tools: [ToolSpec]
         /// Its plugins' always-listed tools (`ToolPlugin.openingTool`).
         var openingTools: Set<String>
+
+        /// It could be added to a chat that uses no other.
+        var fits: Bool { ToolAreaList.fits(tools) }
     }
 
     enum Joining: Sendable, Hashable {
         /// These tools are listed from the next request on; `left` made room.
         case added([ToolSpec], left: [String])
         case alreadyListed([ToolSpec])
-        /// They do not fit beside the areas this answer used, or at all.
+        /// They do not fit beside the areas this answer used.
         case noRoom
+        /// They would not fit beside nothing at all.
+        case tooLarge
     }
 
     /// What the added tools may take of every request, in estimated tokens.
@@ -70,17 +75,21 @@ struct ToolAreaList: Sendable {
 
     /// The areas `find_tools` offers, in registration order.
     let available: [Area]
+    /// Those it does not, as they could never be added.
+    let tooLarge: [Area]
     private(set) var inUse: ToolAreasInUse
     /// The areas listed now, in the order they joined.
     private(set) var listed: [(id: String, tools: [ToolSpec])] = []
     /// Asked for or called in this answer: these never leave it.
     private var usedNow: Set<String> = []
 
-    init(available: [Area], inUse: ToolAreasInUse) {
+    init(areas: [Area], inUse: ToolAreasInUse) {
+        let available = areas.filter(\.fits)
         self.available = available
+        tooLarge = areas.filter { !$0.fits }
         self.inUse = inUse
-        // An area with nothing to add now (its plugin is gone, Web is off)
-        // keeps its place for when it is back.
+        // An area with nothing to add now (its plugin is gone, Web is off,
+        // it grew too large) keeps its place for when it is back.
         listed = inUse.joined.compactMap { id in
             available.first { $0.area.id == id }.map { (id, $0.tools) }
         }
@@ -117,8 +126,10 @@ struct ToolAreaList: Sendable {
         inUse.use(id)
     }
 
-    private var fits: Bool {
-        ContextBudget.tokens([], tools: listed.flatMap(\.tools).map(\.definition)) <= Self.limit
+    private var fits: Bool { Self.fits(listed.flatMap(\.tools)) }
+
+    private static func fits(_ tools: [ToolSpec]) -> Bool {
+        ContextBudget.tokens([], tools: tools.map(\.definition)) <= limit
     }
 
     /// The least recently used areas leave until the rest fit.
@@ -180,17 +191,38 @@ struct FindToolsPlugin: ToolPlugin {
         func names(_ tools: [ToolSpec]) -> String { tools.map(\.name).joined(separator: ", ") }
         return switch joining {
         case .added(let tools, let left)?:
-            ToolOutcome(content: "Added: \(names(tools)). Call them directly."
-                + (left.isEmpty ? "" : " To make room, the \(left.joined(separator: " and ")) tools left; "
-                    + "\(toolName) brings them back."), madeProgress: true)
+            ToolOutcome(content: (["Added: \(names(tools)). Call them directly."] + [leftNote(left)].compactMap { $0 })
+                .joined(separator: " "), madeProgress: true)
         case .alreadyListed(let tools)?:
             ToolOutcome(content: "The \(area) tools are already listed: \(names(tools)). Call them directly.")
-        case .noRoom?:
-            ToolOutcome(content: "The \(area) tools were not added: there is no room for them beside the tools this "
-                + "answer uses. Go on with the tools you have, and say what you could not do.")
+        case .noRoom?, .tooLarge?:
+            ToolOutcome(content: "The \(area) tools were not added: \(noRoomReason(joining)). Go on with the tools "
+                + "you have, and say what you could not do.")
         case nil:
             ToolOutcome(content: "The \(area) tools are not available in this chat right now. Answer without them.")
         }
+    }
+
+    /// What the result of a tool that opens `area` adds when the others did
+    /// not come with it, or sent another area away; nil when there is nothing
+    /// the model must know.
+    static func openingNote(_ joining: ToolAreaList.Joining?, area: String) -> String? {
+        switch joining {
+        case .added(_, let left)?: leftNote(left).map { "(\($0))" }
+        case .alreadyListed?: nil
+        case .noRoom?, .tooLarge?: "(The other \(area) tools were not added: \(noRoomReason(joining)).)"
+        case nil: "(The other \(area) tools are not available in this chat right now.)"
+        }
+    }
+
+    private static func leftNote(_ left: [String]) -> String? {
+        left.isEmpty ? nil
+            : "To make room, the \(left.joined(separator: " and ")) tools left; \(toolName) brings them back."
+    }
+
+    private static func noRoomReason(_ joining: ToolAreaList.Joining?) -> String {
+        joining == .tooLarge ? "they need more room than a chat has for added tools"
+            : "there is no room for them beside the tools this answer uses"
     }
 
     /// What a call to a tool still waiting in its area gets.

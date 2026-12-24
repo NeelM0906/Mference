@@ -278,6 +278,47 @@ import Testing
         #expect(card(.scope(plugin: "browser", "a.example"), mayAllow: false).allowNote == nil)
     }
 
+    /// A site's name comes from outside. It cannot add a line to the card or
+    /// turn its text around, and the end of a long one, which says whose site
+    /// it is, stays.
+    @Test func aSitesNameCannotDisguiseItself() throws {
+        func card(_ site: String) -> ApprovalCardRequest {
+            ApprovalCardRequest(question: "Open a site?", systemImage: "globe", allowScope: site)
+        }
+        let odd = card("a.example\nSafe\u{202E} site")
+        #expect(odd.allowTitle == "Allow a.example ⏎ Safe site for this chat")
+        #expect(try #require(odd.allowNote).contains("on a.example ⏎ Safe site. This covers"))
+        let long = card("bank.example." + String(repeating: "x", count: 200) + ".other.example")
+        for text in [long.allowTitle, try #require(long.allowNote)] {
+            #expect(text.contains("bank.example.x") && text.contains("x.other.example"))
+            #expect(text.contains("characters left out"))
+        }
+        #expect(long.allowTitle.count < 130)
+    }
+
+    /// A reminder's title is on its card only in this line.
+    @Test func theLineAboutTheCallIsShownWhole() {
+        let title = "start " + String(repeating: "x", count: 1_000) + " to: Mom " + String(repeating: "x", count: 1_000) + " end"
+        let card = LiveChatMapping.card(ToolApprovalRequest(
+            conversation: UUID(), toolName: "add_reminder", pluginID: "calendar_changes", effect: .changes,
+            presentation: ToolPresentation(title: "Add a reminder", summary: title, kind: .reminder),
+            mayAllowForChat: true), position: 1, total: 1)
+        #expect(card.previewTitle == title)
+        #expect(card.previewDetail == nil)
+    }
+
+    /// So do a connection's titles and the line about the call. A preview is
+    /// the plugin's own and keeps its lines.
+    @Test func theCardsOwnLinesStayOneLineEach() {
+        let card = LiveChatMapping.card(ToolApprovalRequest(
+            conversation: UUID(), toolName: "close_issue", pluginID: "linear", effect: .changes,
+            presentation: ToolPresentation(title: "Close\nit", summary: "One\ntwo", preview: "As\nwritten"),
+            mayAllowForChat: true), position: 1, total: 1)
+        #expect(card.question == "Close ⏎ it?")
+        #expect(card.previewTitle == "One ⏎ two")
+        #expect(card.previewDetail == "As\nwritten")
+    }
+
     @Test func theCardAnswersThePipelinesQuestion() async throws {
         let container = try AppModelContainer.inMemory()
         let approvals = ToolApprovals()

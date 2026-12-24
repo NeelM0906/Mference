@@ -40,7 +40,7 @@ import Testing
         #expect(plugin.chip == .files)
         let registry = ToolRegistry()
         _ = try registry.register(plugin)
-        let answer = try #require(registry.makeAnswer(for: ToolRequest(conversation: UUID(), chips: [.files])))
+        let answer = try #require(registry.openAnswer(for: ToolRequest(conversation: UUID(), chips: [.files])))
         let search = toolCall("search_files", ["query": "pets"])
         let direct = await Self.files().run(search)
         let piped = await ToolPipeline().run(search, in: answer)
@@ -54,13 +54,13 @@ import Testing
         let registry = ToolRegistry()
         _ = try registry.register(ToolboxPlugin.web(spec: spec) { _ in FixedWeb(spec: spec) })
         _ = try registry.register(ToolboxPlugin.files { _ in Self.files() })
-        #expect(registry.makeAnswer(for: ToolRequest(conversation: nil)) == nil)
-        #expect(registry.makeAnswer(for: ToolRequest(conversation: nil, chips: [.files]))?.definitions.map(\.name)
+        #expect(registry.openAnswer(for: ToolRequest(conversation: nil)) == nil)
+        #expect(registry.openAnswer(for: ToolRequest(conversation: nil, chips: [.files]))?.definitions.map(\.name)
                 == ["search_files"])
         // Find off: the plugin has no toolbox, so Files offers nothing.
         let off = ToolRegistry()
         _ = try off.register(ToolboxPlugin.files { _ in nil })
-        #expect(off.makeAnswer(for: ToolRequest(conversation: nil, chips: [.files])) == nil)
+        #expect(off.openAnswer(for: ToolRequest(conversation: nil, chips: [.files])) == nil)
     }
 
     @Test func fencedWebAndFilesResultsAreNeverCut() async throws {
@@ -79,7 +79,7 @@ import Testing
         }
         let registry = ToolRegistry()
         _ = try registry.register(ToolboxPlugin.web(spec: spec) { _ in LongWeb(spec: spec) })
-        let answer = try #require(registry.makeAnswer(for: ToolRequest(conversation: nil, chips: [.web])))
+        let answer = try #require(registry.openAnswer(for: ToolRequest(conversation: nil, chips: [.web])))
         let pipeline = ToolPipeline(limits: ToolPipelineLimits(maxResultCharacters: 4_000))
         let result = await pipeline.run(toolCall("web_search", ["query": "x"]), in: answer)
         #expect(result.charactersLeftOut == 0)
@@ -93,7 +93,7 @@ import Testing
         let registry = ToolRegistry()
         _ = try registry.register(ToolboxPlugin.web(spec: spec) { _ in FixedWeb(spec: spec) })
         _ = try registry.register(ToolboxPlugin.files { _ in Self.files() })
-        let answer = try #require(registry.makeAnswer(for: ToolRequest(conversation: UUID(), chips: [.web, .files])))
+        let answer = try #require(registry.openAnswer(for: ToolRequest(conversation: UUID(), chips: [.web, .files])))
         let adapter = PipelineToolbox(answer: answer, pipeline: ToolPipeline())
         let combined = CombinedToolbox([FixedWeb(spec: spec), Self.files()])
         let now = Date(timeIntervalSince1970: 1_800_000_000)

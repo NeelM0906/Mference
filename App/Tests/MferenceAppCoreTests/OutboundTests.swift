@@ -7,13 +7,20 @@ import Testing
 /// Remembers what the pipeline showed it and answers from a script.
 final class ScriptedOutbound: OutboundChecking {
     private let state: Mutex<(verdict: OutboundVerdict, checked: [OutboundRequest], rows: [OutboundRow])>
-    init(_ verdict: OutboundVerdict = .clear) { state = Mutex((verdict, [], [])) }
+    private let whileSaving: @Sendable () async -> Void
+    init(_ verdict: OutboundVerdict = .clear, whileSaving: @escaping @Sendable () async -> Void = {}) {
+        state = Mutex((verdict, [], []))
+        self.whileSaving = whileSaving
+    }
     var checked: [OutboundRequest] { state.withLock { $0.checked } }
     var rows: [OutboundRow] { state.withLock { $0.rows } }
     func check(_ request: OutboundRequest, personWrote: [String]) async -> OutboundVerdict {
         state.withLock { $0.checked.append(request); return $0.verdict }
     }
-    func record(_ row: OutboundRow) async { state.withLock { $0.rows.append(row) } }
+    func record(_ row: OutboundRow) async {
+        await whileSaving()
+        state.withLock { $0.rows.append(row) }
+    }
 }
 
 @MainActor
@@ -26,7 +33,7 @@ final class ScriptedOutbound: OutboundChecking {
     func answer(_ plugins: [any ToolPlugin], text: ChatText = ChatText()) throws -> ToolAnswer {
         let registry = ToolRegistry()
         for plugin in plugins { _ = try registry.register(plugin) }
-        return try #require(registry.makeAnswer(for: ToolRequest(conversation: UUID(), chips: [.web]), chatText: text))
+        return try #require(registry.openAnswer(for: ToolRequest(conversation: UUID(), chips: [.web]), chatText: text))
     }
 
     @Test func aSearchWithTextFromAFileAsksAndShowsIt() async throws {
@@ -52,6 +59,77 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(approver.asked.count == 2, "an ordinary search asks nothing")
         #expect(outbound.rows.last?.answer == .notAsked && outbound.rows.last?.hadPrivateText == false)
         #expect(outbound.rows.last?.content?.fields == [OutboundField("query", "plumber")])
+    }
+
+    /// Saving the row takes time, and the web can be switched off in it.
+    @Test(arguments: [(WebAccess.open, ToolCallStatus.ran), (.offline, .refused), (.offInSettings, .refused)])
+    func theWebSwitchedOffWhileTheRowIsSavedStopsTheCall(then: WebAccess, status: ToolCallStatus) async throws {
+        let access = Mutex(WebAccess.open), ran = Mutex(0)
+        var web = Self.web
+        web.handler = { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "found") }
+        let registry = ToolRegistry()
+        _ = try registry.register(web)
+        let made = registry.makeAnswer(for: ToolRequest(conversation: UUID(), chips: [.web]),
+                                       mayLeaveMac: { access.withLock { $0 } })
+        let answer = try #require(made)
+        let outbound = ScriptedOutbound(whileSaving: { access.withLock { $0 = then } })
+        let result = await ToolPipeline(outbound: outbound).run(toolCall("web_search", ["query": "plumber"]), in: answer)
+        #expect(result.status == status)
+        #expect(ran.withLock { $0 } == (status == .ran ? 1 : 0))
+        #expect(outbound.rows.count == 1)
+    }
+
+    /// So can a connection go away in it.
+    @Test(arguments: [true, false])
+    func aConnectionGoneWhileTheRowIsSavedStopsTheCall(stays: Bool) async throws {
+        let there = Mutex(true), ran = Mutex(0)
+        let linear = FakeToolPlugin(id: "linear", tools: [FakeToolPlugin.spec("close_issue", .leavesMac)],
+                                    handler: { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "closed") })
+        let registry = ToolRegistry()
+        registry.registerLive(linear)
+        let made = registry.makeAnswer(for: ToolRequest(conversation: UUID(), chips: [.web]),
+                                       mayLeaveMac: { .open }, pluginNow: { found in there.withLock { $0 } ? found : nil })
+        let answer = try #require(made)
+        let outbound = ScriptedOutbound(whileSaving: { there.withLock { $0 = stays } })
+        let result = await ToolPipeline(outbound: outbound).run(toolCall("close_issue"), in: answer)
+        #expect(result.status == (stays ? .ran : .refused))
+        #expect(ran.withLock { $0 } == (stays ? 1 : 0))
+    }
+
+    /// So can a site's permission end in it, when another tool joins.
+    @Test(arguments: [true, false])
+    func aSitePermissionThatEndsWhileTheRowIsSavedStopsTheCall(joins: Bool) async throws {
+        let joined = Mutex(false), ran = Mutex(0)
+        let plugin = FakeToolPlugin(id: "crm", tools: [FakeToolPlugin.spec("look", .leavesMac, defaultSetting: .ask)],
+                                    handler: { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "Seen.") },
+                                    scopeArgument: "site")
+        var more = plugin
+        more.tools.append(FakeToolPlugin.spec("peek", .leavesMac, defaultSetting: .ask))
+        let later = LivePlugin(more)
+        let registry = ToolRegistry()
+        registry.registerLive(plugin)
+        let made = registry.makeAnswer(for: ToolRequest(conversation: UUID(), chips: [.web]), mayLeaveMac: { .open },
+                                       pluginNow: { found in joined.withLock { $0 } ? later : found })
+        let answer = try #require(made)
+        let approver = ScriptedApprover(granted: [.scope(plugin: "crm", "a.example", live: LivePlugin(plugin))])
+        let outbound = ScriptedOutbound(whileSaving: { joined.withLock { $0 = joins } })
+        let result = await ToolPipeline(approvals: approver, outbound: outbound)
+            .run(toolCall("look", ["site": "a.example"]), in: answer)
+        #expect(outbound.rows.count == 1 && approver.asked.isEmpty)
+        #expect(result.status == (joins ? .refused : .ran))
+        #expect(ran.withLock { $0 } == (joins ? 0 : 1))
+    }
+
+    /// The year the app adds is a part of its own. Joined on, it would turn
+    /// a private number at the end of a search into another number.
+    @Test func theAddedYearHidesNoPrivateNumber() async throws {
+        let approver = ScriptedApprover([.decline])
+        let web = ToolboxPlugin.web(spec: try WebAnswersSpec.load()) { _ in PagesToolbox() }
+        let answer = try answer([web], text: ChatText(privateText: ["Call the office on (555) 010-0142."]))
+        let pipeline = ToolPipeline(approvals: approver, asksBeforePrivateTextLeaves: true)
+        let search = toolCall("web_search", ["query": "latest reviews of 555-010-0142"])
+        #expect(await pipeline.run(search, in: answer).status == .declined)
+        #expect(approver.asked.first?.presentation.marks?.map(\.text) == ["555-010-0142"])
     }
 
     @Test func aChatGrantDoesNotCoverPrivateText() async throws {

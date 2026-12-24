@@ -1,17 +1,21 @@
 import Foundation
 import Observation
 
-/// A live plugin as one answer found it, with every tool it had.
+/// A live plugin as one answer found it, with the tools it could bring
+/// (`ToolRegistry.registerLive(_:)`).
 public struct LivePlugin: Sendable, Hashable {
     public let id: String
     public let revision: String
     public let tools: [ToolSpec]
 
-    init(_ plugin: any ToolPlugin) {
-        (id, revision, tools) = (plugin.id, plugin.revision, plugin.tools)
-    }
-
     func tool(_ spec: ToolSpec) -> LiveTool { LiveTool(plugin: id, revision: revision, spec: spec) }
+}
+
+extension LivePlugin {
+    /// `plugin` as it is now, with every tool it has.
+    init(_ plugin: any ToolPlugin) {
+        self.init(id: plugin.id, revision: plugin.revision, tools: plugin.tools)
+    }
 }
 
 /// A tool of a live plugin as one answer found it. What a chat allows, and

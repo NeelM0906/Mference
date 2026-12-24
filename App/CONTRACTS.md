@@ -295,24 +295,43 @@ asks the broker for it when it runs, apart from the tool's own approval.
 What a tool may do and whether it leaves the Mac are separate (2026-12-23).
 `ToolEffect` says what it does; `buys` is new and always asks, like `sends`
 and `deletes`. `ToolSpec.leavesMac` says a call sends something out, whatever
-its effect. Such a tool runs only while the chat's Web switch is on and the app
-is not offline. Both are read again right before each call runs, so switching
-either off stops the next call of an answer that is still being written.
+its effect. Such a tool runs only while the chat's Web switch is on, web search
+is on in Settings and the app is not offline. All three are read again right
+before each call runs, so switching any of them off stops the next call of an
+answer that is still being written, and the refusal names the one that did.
+`makeAnswer(mayLeaveMac:)` has no default: each caller says how it reads
+Settings and Offline mode. A call that stays on this Mac does not depend on any
+of them, also when they change while its card waits.
 "Allow for this chat" is stored as a `ToolGrant`: a tool, or a scope the plugin
 names in `grantScope(for:)`, such as one site. A scope covers the plugin's
 look-ups only, and the card names it. A call that changes something inside a
-scope asks every time: its card has no "Allow for this chat".
-Changing any tool's setting clears every scope. `ToolSpec.mayBeAllowed` false offers Ask and Off only. A
-question shows every argument of the call when the plugin gives no preview.
+scope asks every time, except in Allow changes mode (unless its tool is set to
+Ask) or when its tool is set to Allow: its card has no "Allow for this chat".
+Changing any tool's setting clears every scope. `ToolSpec.mayBeAllowed` false
+offers Ask and Off only, and asks in every mode until the person allows it for
+the chat.
+
+A question shows every argument of the call when the plugin gives no preview. A
+plugin with its own card shows what it chooses, so it must choose what the
+person needs to see. What comes from outside the app is one line each
+(`ToolPresentation.line`): argument names and values, a scope's name, the title
+and the line about the call. A line break shows as "⏎", characters nobody sees
+or that change the direction of text are dropped. Argument names and values are
+always whole there, and so is the line a plugin writes about the call. Only the
+title, a scope's name and the usual line, which repeats the arguments, can be
+cut: they keep their start and end around "… 1,234 characters left out …". A
+plugin's own preview, and the outgoing text when private text is in it, are
+shown as they are.
 
 ## What leaves the Mac (2026-12-23)
 
 Every tool whose `ToolSpec.leavesMac` is true says what a call would send, and
 where, in `ToolPlugin.outbound(for:)`; a call that cannot is refused.
 `ToolPipeline` shows it to an `OutboundChecking` before it asks or runs
-anything. The check can clear it, ask with parts marked, or refuse. It then
-gets one `OutboundRow` per call that runs. The row says where the call went and
-what it sent only when nothing in it had to be reviewed. Otherwise it holds the
+anything. The check can clear it, ask, or refuse. It may mark the parts it asks
+about; with none marked, the call still asks. It then gets one `OutboundRow` per
+call that runs. The row says where the call went and what it sent only when
+nothing in it had to be reviewed. Otherwise it holds the
 tool, the time, the person's answer and that there was private text; from a
 private chat, or one made private while it answers, not even the last. Nothing
 is masked: parts of a text always gave the rest away. The marks below exist only
@@ -333,37 +352,46 @@ for) is not listed in every chat. The model reads the lines of the areas the
 chat could use in the built-in `find_tools`, asks for one, and the next request
 of the same answer lists its tools with their own schemas. The session's
 instructions come with them. `openingTool` names the one tool of an area that
-is always listed; a call to it that works brings in the rest. A plugin without
-an area, as all shipped ones are, is always listed, and with no area to offer
-there is no `find_tools`: every request is what it was. The order is fixed:
-plugins without an area, opening tools, `find_tools`, then areas in the order
-they joined. Permissions, Web, Offline mode, grants and the outgoing check do
-not know about areas.
+is always listed; a call to it that works brings in the rest. When the rest
+cannot come, or another area left to make room, its result says so. A plugin
+without an area, as all shipped ones are, is always listed, and with no area to
+offer there is no `find_tools`: every request is what it was. The order is
+fixed: plugins without an area, opening tools, `find_tools`, then areas in the
+order they joined. Permissions, Web, Offline mode, grants and the outgoing check
+do not know about areas.
 
-The areas in use are `ChatRecord.toolAreas`, saved with the chat. An area with
-nothing to list now (its plugin is gone, Web is off) keeps its place there and
-is ignored. Added tools together take at most 2,500 estimated tokens
-(`ToolAreaList.limit`, definitions only, so keep an area's instructions short).
-Over that the least recently used area leaves, but never one asked for or called
-in the current answer; when that leaves no room, `find_tools` says so.
+The areas in use are `ChatRecord.toolAreas`, saved with the chat by the message
+each change followed: an answer written again, or any other rewind, starts with
+the areas the chat had there. An area with nothing to list now (its plugin is
+gone, Web is off) keeps its place there and is ignored. Added tools together
+take at most 2,500 estimated tokens (`ToolAreaList.limit`, definitions only, so
+keep an area's instructions short). Over that the least recently used area
+leaves, but never one asked for or called in the current answer; when that
+leaves no room, `find_tools` says so. An area over the limit by itself is never
+offered: only its opening tool is listed.
 
 `ChatViewModel(livePlugins:)` reads plugins that come and go (skills,
-connections) for each answer. Its owner calls `pluginsChanged()` after a change.
-An answer keeps the list it started with; a call whose plugin has gone or
-changed since is refused, also when that happened while its card waited.
+connections) for each answer. Its owner calls `pluginsChanged()` after a change,
+and gets back what no chat can be offered and why (`ToolLeftOut`): a plugin whose
+id is taken, a tool whose name is, and an area over the limit. A plugin keeps
+its tools whose names are free. The app's own names are always taken, Web's and
+Files' also while those are off. An answer keeps the list it started with; a
+call whose plugin has gone or changed since is refused, also when that happened
+while its card waited.
 `ToolPlugin.revision` changes when the same tools would act on something else,
 such as another account. "Allow for this chat" is kept for a `LiveTool` (plugin,
 revision and the tool as it was), so it never covers another plugin or a changed
 one. A scope covers any of the plugin's look-ups, so it is kept for the whole
 `LivePlugin` and ends when one of its tools changes or joins, also in the middle
-of an answer: the next look asks again. Saved settings go by tool name, so a connection's tool names carry its
-own name. `makeSession` runs for every
-answer and context estimate, areas included, so it must not connect or load
-anything.
+of an answer: the next look asks again. Saved settings go by tool name, so a
+connection's tool names carry its own name. `makeSession` runs for every answer
+and context estimate, areas included, so it must not connect or load anything.
 
 `ToolOutcome.madeProgress` lets a tool say whether a call moved the work on.
-Nil, the default, leaves it to new sources, pages and results as before. The
-repeat reminder counts identical calls whatever they say. Test: `ToolAreaTests`,
+Nil, the default, leaves it to new sources, pages and files, and to new results
+of the app's own Calendar, Notes and Mail tools. A live tool must set it: after
+three rounds in a row without progress, tool use ends. The repeat reminder
+counts identical calls whatever they say. Test: `ToolAreaTests`,
 `ToolAreaChatTests`.
 
 ## Usage counts outside the SwiftData store (2026-12-10)

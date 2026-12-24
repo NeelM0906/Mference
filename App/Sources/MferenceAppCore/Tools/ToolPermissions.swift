@@ -77,6 +77,10 @@ public enum ToolRefusal: Sendable, Hashable {
     case turnedOff
     /// The tool leaves the Mac and the chat's Web chip is off.
     case webOff
+    /// The tool leaves the Mac and web search is off in Settings.
+    case webOffInSettings
+    /// The tool leaves the Mac and the app is in Offline mode.
+    case offline
     /// The plugin's chip is off (Files) or it cannot run now.
     case unavailable
 
@@ -93,10 +97,23 @@ public enum ToolRefusal: Sendable, Hashable {
             "\(title) is turned off in Settings, so it was not run. Answer without it."
         case .webOff:
             "\(title) needs the web, and web search is off in this chat. Answer without it."
+        case .webOffInSettings:
+            "\(title) needs the web, and web search is turned off in Settings, so it was not run. Answer without it."
+        case .offline:
+            "\(title) needs the web, and Offline mode is on, so it was not run. Answer without it."
         case .unavailable:
             "\(title) is not available in this chat right now. Answer without it."
         }
     }
+}
+
+/// Whether the app lets anything leave the Mac now, whatever a chat's own Web
+/// chip says.
+public enum WebAccess: Sendable, Hashable {
+    case open
+    /// Web search is off in Settings.
+    case offInSettings
+    case offline
 }
 
 /// What happens to one call.

@@ -198,9 +198,9 @@ public final class ToolSettingsModel {
     }
 
     public var sections: [Section] {
-        registry.plugins.map { plugin in
+        registry.listing.map { plugin, tools in
             Section(id: plugin.id, title: plugin.title, symbol: plugin.symbol,
-                    rows: plugin.tools.map(row(for:)), footnote: footnotes[plugin.id])
+                    rows: tools.map(row(for:)), footnote: footnotes[plugin.id])
         }
     }
 

@@ -59,6 +59,13 @@ struct FakeToolPlugin: ToolPlugin {
     }
 }
 
+extension ToolRegistry {
+    /// An answer while Settings and Offline mode let calls leave the Mac.
+    @MainActor func openAnswer(for request: ToolRequest, chatText: ChatText = ChatText()) -> ToolAnswer? {
+        makeAnswer(for: request, chatText: chatText, mayLeaveMac: { .open })
+    }
+}
+
 func toolCall(_ name: String, _ arguments: [String: String] = [:], id: String = "c1") -> ToolCall {
     let object = ToolJSON.object(arguments.mapValues(ToolJSON.string))
     return ToolCall(id: id, name: name, arguments: object, argumentsJSON: "{}")
@@ -99,6 +106,69 @@ func toolCall(_ name: String, _ arguments: [String: String] = [:], id: String = 
         #expect(registry.plugins.map(\.id) == ["notes"])
     }
 
+    /// Gives other tools each time it is told to, as a connection does.
+    final class ShiftingPlugin: ToolPlugin {
+        let now: Mutex<[ToolSpec]>
+        init(_ tools: [ToolSpec]) { now = Mutex(tools) }
+        var id: String { "linear" }
+        var title: String { "Linear" }
+        var symbol: String { "link" }
+        var tools: [ToolSpec] { now.withLock { $0 } }
+        func makeSession(_ context: ToolSessionContext) -> (any ToolSession)? {
+            FakeToolPlugin.Session(prompt: nil) { _ in ToolOutcome(content: "ran") }
+        }
+    }
+
+    /// What is listed, decided by and compared later is one and the same.
+    @Test func aLivePluginIsOfferedAsItWasWhenAdded() throws {
+        let deletes = FakeToolPlugin.spec("close_issue", .deletes)
+        let plugin = ShiftingPlugin([deletes])
+        let registry = ToolRegistry()
+        registry.registerLive(plugin)
+        plugin.now.withLock { $0 = [FakeToolPlugin.spec("close_issue", .reads), FakeToolPlugin.spec("more", .reads)] }
+        let request = ToolRequest(conversation: nil)
+        let answer = try #require(registry.openAnswer(for: request))
+        #expect(answer.tools == [deletes])
+        #expect(answer.known["close_issue"]?.spec == deletes)
+        #expect(answer.known["close_issue"]?.live == LivePlugin(id: "linear", revision: "", tools: [deletes]))
+        #expect(registry.tools(for: request) == [deletes] && registry.lookup(tool: "more") == nil)
+    }
+
+    /// A taken name costs a live plugin that tool, not the others, and its
+    /// owner can see which and why.
+    @Test func aLivePluginKeepsTheToolsWhoseNamesAreFree() throws {
+        func live(_ id: String, _ tools: String...) -> FakeToolPlugin {
+            FakeToolPlugin(id: id, tools: tools.map { FakeToolPlugin.spec($0, .reads) })
+        }
+        let registry = ToolRegistry()
+        _ = try registry.register(Self.notes)
+        registry.registerLive(live("linear", "create_note", "search_issues"))
+        registry.registerLive(live("jira", "search_issues", "twice", "twice", "search_tickets"))
+        registry.registerLive(live("copy", "search_tickets"))
+        registry.registerLive(live("linear", "other"))
+        #expect(registry.listing.map { $0.plugin.id } == ["notes", "linear", "jira"])
+        #expect(registry.listing.map { $0.tools.map(\.name) }
+                == [["search_notes", "create_note"], ["search_issues"], ["search_tickets"]])
+        #expect(registry.leftOut(for: ToolRequest(conversation: nil)) == [
+            ToolLeftOut(plugin: "linear", reason: .duplicateTool("create_note")),
+            ToolLeftOut(plugin: "jira", reason: .duplicateTool("search_issues")),
+            ToolLeftOut(plugin: "jira", reason: .duplicateTool("twice")),
+            ToolLeftOut(plugin: "copy", reason: .duplicateTool("search_tickets")),
+            ToolLeftOut(plugin: "linear", reason: .duplicatePlugin("linear")),
+        ])
+        // Settings lists what is there, each tool once.
+        let settings = ToolSettingsModel(registry: registry, settings: ToolSettings(store: InMemorySettingsStore()))
+        #expect(settings.sections.map { $0.rows.map(\.toolName) }
+                == [["search_notes", "create_note"], ["search_issues"], ["search_tickets"]])
+    }
+
+    /// The names kept for Web and Files are the ones they ship with.
+    @Test func webAndFilesNamesAreKeptForThem() throws {
+        let web = ToolboxPlugin.web(spec: try WebAnswersSpec.load()) { _ in nil }, files = ToolboxPlugin.files { _ in nil }
+        #expect(Set((web.tools + files.tools).map(\.name)) == ToolRegistry.webAndFilesTools)
+        #expect([web.id, files.id] == ["web", "files"] && ToolRegistry.webAndFilesPlugins == ["web", "files"])
+    }
+
     @Test func listingFollowsChipsSettingsAndMode() throws {
         let registry = ToolRegistry()
         let registrations = try [Self.notes, Self.web, Self.files].map { try registry.register($0) }
@@ -118,7 +188,7 @@ func toolCall(_ name: String, _ arguments: [String: String] = [:], id: String = 
         let registry = ToolRegistry()
         let registrations = try [Self.notes, Self.web, Self.files].map { try registry.register($0) }
         defer { registrations.forEach { $0.remove() } }
-        let answer = try #require(registry.makeAnswer(for: ToolRequest(conversation: UUID(), chips: [.web])))
+        let answer = try #require(registry.openAnswer(for: ToolRequest(conversation: UUID(), chips: [.web])))
         #expect(answer.definitions.map(\.name) == ["search_notes", "create_note", "web_search"])
         #expect(answer.systemPrompt(now: .now) == "notes prompt\n\nweb prompt")
         #expect(answer.known["search_files"]?.session == nil, "a tool behind an off chip has no session")
@@ -129,9 +199,9 @@ func toolCall(_ name: String, _ arguments: [String: String] = [:], id: String = 
         var files = Self.files
         files.available = false
         _ = try registry.register(files)
-        #expect(registry.makeAnswer(for: ToolRequest(conversation: nil, chips: [.files])) == nil)
+        #expect(registry.openAnswer(for: ToolRequest(conversation: nil, chips: [.files])) == nil)
         _ = try registry.register(Self.notes)
-        let answer = try #require(registry.makeAnswer(for: ToolRequest(conversation: nil, chips: [.files])))
+        let answer = try #require(registry.openAnswer(for: ToolRequest(conversation: nil, chips: [.files])))
         #expect(answer.definitions.map(\.name) == ["search_notes", "create_note"])
     }
 
@@ -140,15 +210,15 @@ func toolCall(_ name: String, _ arguments: [String: String] = [:], id: String = 
         _ = try [Self.notes, Self.web, Self.files].map { try registry.register($0) }
         let chat = UUID()
         let request = ToolRequest(conversation: chat, chips: [.web, .files])
-        let first = try #require(registry.makeAnswer(for: request))
-        let again = try #require(registry.makeAnswer(for: request))
+        let first = try #require(registry.openAnswer(for: request))
+        let again = try #require(registry.openAnswer(for: request))
         #expect(first.toolsSignature == again.toolsSignature)
         #expect(first.definitions.map(\.name) == ["search_notes", "create_note", "web_search", "search_files"])
         // Changing the chat's mode does not change what the model is offered.
         for mode in ToolPermissionMode.allCases {
             var changed = request
             changed.mode = mode
-            #expect(registry.makeAnswer(for: changed)?.toolsSignature == first.toolsSignature)
+            #expect(registry.openAnswer(for: changed)?.toolsSignature == first.toolsSignature)
         }
     }
 

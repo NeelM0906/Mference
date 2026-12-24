@@ -63,11 +63,13 @@ final class EventLog: Sendable {
 
     func answer(_ plugins: [any ToolPlugin], mode: ToolPermissionMode = .askFirst, chips: Set<ToolChip> = [],
                 settings: [String: ToolSetting] = [:], conversation: UUID? = UUID(),
-                sources: [ChatCitation] = []) throws -> ToolAnswer {
+                sources: [ChatCitation] = [],
+                mayLeaveMac: @escaping @Sendable () async -> WebAccess = { .open }) throws -> ToolAnswer {
         let registry = ToolRegistry()
         for plugin in plugins { _ = try registry.register(plugin) }
         return try #require(registry.makeAnswer(for: ToolRequest(conversation: conversation, mode: mode, chips: chips,
-                                                                 settings: settings, sources: sources)))
+                                                                 settings: settings, sources: sources),
+                                                mayLeaveMac: mayLeaveMac))
     }
 
     @Test func readsRunAndAreRecorded() async throws {
@@ -517,12 +519,9 @@ final class EventLog: Sendable {
 
     @Test func offlineModeStopsASendAfterItWasApproved() async throws {
         let ran = Mutex(0), online = Mutex(true)
-        let registry = ToolRegistry()
-        _ = try registry.register(Self.sending { ran.withLock { $0 += 1 } })
         let conversation = UUID()
-        let answer = try #require(registry.makeAnswer(for: ToolRequest(conversation: conversation, chips: [.web])) {
-            online.withLock { $0 }
-        })
+        let answer = try answer([Self.sending { ran.withLock { $0 += 1 } }], chips: [.web], conversation: conversation,
+                                mayLeaveMac: { online.withLock { $0 } ? .open : .offline })
         let approvals = ToolApprovals()
         let task = Task { await ToolPipeline(approvals: approvals).run(toolCall("send"), in: answer) }
         await waitUntil("the request shows") { approvals.current(for: conversation) != nil }
@@ -536,6 +535,25 @@ final class EventLog: Sendable {
         #expect(await ToolPipeline(approvals: ScriptedApprover([.approveOnce])).run(toolCall("send"), in: answer)
             .status == .ran)
         #expect(ran.withLock { $0 } == 1)
+    }
+
+    /// The model and the person hear which switch it was, also when the
+    /// answer started with the web blocked and so has no Web chip.
+    @Test(arguments: [
+        (WebAccess.offline, true, "Offline mode is on"),
+        (.offline, false, "Offline mode is on"),
+        (.offInSettings, true, "web search is turned off in Settings"),
+        (.offInSettings, false, "web search is turned off in Settings"),
+        (.open, false, "web search is off in this chat"),
+    ])
+    func aRefusalNamesTheSwitchThatStoppedIt(access: WebAccess, chip: Bool, reason: String) async throws {
+        let answer = try answer([Self.sending {}, Self.calendar], chips: chip ? [.web] : [], mayLeaveMac: { access })
+        let refused = await ToolPipeline().run(toolCall("send"), in: answer)
+        #expect(refused.status == .refused)
+        for other in ["Offline mode is on", "web search is turned off in Settings", "web search is off in this chat"] {
+            #expect(refused.fullContent.contains(other) == (other == reason), "\(refused.fullContent)")
+        }
+        #expect(refused.outcome.steps.map(\.detail) == [refused.fullContent])
     }
 
     @Test func turningWebOffMidAnswerStopsASend() async throws {
@@ -552,6 +570,44 @@ final class EventLog: Sendable {
         let local = try answer([plugin, Self.calendar])
         local.updateWeb(enabled: true)
         #expect(await ToolPipeline(approvals: approver).run(toolCall("send"), in: local).status == .refused)
+    }
+
+    /// Web off stops what leaves the Mac, not an approved change that stays.
+    @Test(arguments: [false, true])
+    func turningWebOffWhileACardWaitsStopsOnlyWhatLeaves(leavesMac: Bool) async throws {
+        let ran = Mutex(0)
+        let plugin = FakeToolPlugin(id: "notes", tools: [
+            ToolSpec(definition: FakeToolPlugin.spec("save", .changes).definition, effect: .changes, title: "Save",
+                     leavesMac: leavesMac),
+        ], handler: { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "saved") })
+        let approvals = ToolApprovals()
+        let conversation = UUID()
+        let answer = try answer([plugin], chips: [.web], conversation: conversation)
+        let task = Task { await ToolPipeline(approvals: approvals).run(toolCall("save"), in: answer) }
+        await waitUntil("the request shows") { approvals.current(for: conversation) != nil }
+        answer.updateWeb(enabled: false)
+        approvals.answer(try #require(approvals.current(for: conversation)).id, with: .approveOnce)
+        #expect(await task.value.status == (leavesMac ? .refused : .ran))
+        #expect(ran.withLock { $0 } == (leavesMac ? 0 : 1))
+    }
+
+    /// Some calls of one tool name a site and some do not: allowing one kind
+    /// never covers the other.
+    @Test(arguments: [true, false])
+    func aGrantForASiteAndOneForTheToolStayApart(siteFirst: Bool) async throws {
+        let plugin = FakeToolPlugin(id: "browser", tools: [FakeToolPlugin.spec("look", .reads, defaultSetting: .ask)],
+                                    scopeArgument: "site")
+        let approver = ScriptedApprover([.allowForChat, .decline])
+        let pipeline = ToolPipeline(approvals: approver)
+        let answer = try answer([plugin])
+        let calls = [toolCall("look", ["site": "a.example"]), toolCall("look")]
+        let allowed = siteFirst ? calls[0] : calls[1], other = siteFirst ? calls[1] : calls[0]
+        #expect(await pipeline.run(allowed, in: answer).status == .ran)
+        #expect(await pipeline.run(allowed, in: answer).status == .ran)
+        #expect(approver.asked.count == 1, "the same kind is covered")
+        #expect(await pipeline.run(other, in: answer).status == .declined)
+        let site = ToolGrant.scope(plugin: "browser", "a.example"), tool = ToolGrant.tool("look")
+        #expect(approver.asked.map(\.grant) == (siteFirst ? [site, tool] : [tool, site]))
     }
 
     /// Allowing one site covers looking at it with any of the plugin's
@@ -625,6 +681,51 @@ final class EventLog: Sendable {
         let shown = try #require(approver.asked.first)
         #expect(shown.presentation.preview == "amount: 42\nitems: [{\"sku\":\"A1\"}]\nto: Shop")
         #expect(!shown.mayAllowForChat)
+    }
+
+    private static let shop = FakeToolPlugin(id: "shop", tools: [FakeToolPlugin.spec("pay", .buys)])
+
+    /// A value from outside cannot pass for another argument, and what
+    /// nobody could see is not there.
+    @Test(arguments: [
+        ("Shop\nto: Mom", "Shop ⏎ to: Mom"),
+        ("Shop\r\nto: Mom", "Shop ⏎ to: Mom"),
+        ("Shop\u{2028}to: Mom", "Shop ⏎ to: Mom"),
+        ("Shop" + String(repeating: " ", count: 200) + "to: Mom", "Shop to: Mom"),
+        ("Shop\u{202E}moM", "ShopmoM"),
+        ("Sh\u{200B}op", "Shop"),
+        ("Shop\u{1B}[2J", "Shop[2J"),
+    ])
+    func aValueStaysOnItsOwnLineOfTheQuestion(value: String, shown: String) async throws {
+        let approver = ScriptedApprover([.decline])
+        let call = toolCall("pay", ["amount": "5", "to": value])
+        _ = await ToolPipeline(approvals: approver).run(call, in: try answer([Self.shop]))
+        let card = try #require(approver.asked.first).presentation
+        #expect(card.preview == "amount: 5\nto: \(shown)")
+        #expect(card.summary == "5 · \(shown)")
+    }
+
+    @Test func namesAndNestedValuesStayOnOneLineToo() async throws {
+        let approver = ScriptedApprover([.decline])
+        let call = ToolCall(id: "c1", name: "pay", arguments: .object([
+            "note\nto": .string("Mom"), "items": .array([.string("a\u{2028}to: Mom\u{202E}")]),
+        ]), argumentsJSON: "{}")
+        _ = await ToolPipeline(approvals: approver).run(call, in: try answer([Self.shop]))
+        #expect(approver.asked.first?.presentation.preview == "items: [\"a ⏎ to: Mom\"]\nnote ⏎ to: Mom")
+    }
+
+    /// The middle of a long value can be the part that matters.
+    @Test func aQuestionShowsALongValueWhole() async throws {
+        let approver = ScriptedApprover([.decline, .decline])
+        let long = String(repeating: "x", count: 1_000)
+        let body = "start \(long) to: Mom \(long) end"
+        for arguments in [["body": body, "to": "Shop"], ["body": body]] {
+            _ = await ToolPipeline(approvals: approver).run(toolCall("pay", arguments), in: try answer([Self.shop]))
+        }
+        let shown = approver.asked.map(\.presentation)
+        #expect(shown.map(\.preview) == ["body: \(body)\nto: Shop", "body: \(body)"])
+        // The line above it is only a summary, and says that it is cut.
+        #expect(shown.allSatisfy { $0.summary.count < 400 && $0.summary.contains(" characters left out … ") })
     }
 
     @Test func narrowingWhileAQuestionWaitsRefusesTheApprovedCall() async throws {

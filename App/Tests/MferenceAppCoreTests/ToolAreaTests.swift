@@ -46,10 +46,13 @@ import Testing
                 isLive: Bool = false,
                 pluginNow: @escaping @Sendable (LivePlugin) async -> LivePlugin? = { $0 }) throws -> ToolAnswer {
         let registry = ToolRegistry()
-        for plugin in plugins { _ = try registry.register(plugin, isLive: isLive) }
+        for plugin in plugins {
+            if isLive { registry.registerLive(plugin) } else { _ = try registry.register(plugin) }
+        }
         let request = ToolRequest(conversation: UUID(), mode: mode, chips: web ? [.web] : [], settings: settings,
                                   areas: areas)
-        return try #require(registry.makeAnswer(for: request, pluginNow: pluginNow))
+        let answer = registry.makeAnswer(for: request, mayLeaveMac: { .open }, pluginNow: pluginNow)
+        return try #require(answer)
     }
 
     func names(_ answer: ToolAnswer) -> [String] { answer.definitions.map(\.name) }
@@ -85,7 +88,7 @@ import Testing
         for mode in ToolPermissionMode.allCases {
             for areas in [ToolAreasInUse(), Self.inUse("browser", "linear")] {
                 let request = ToolRequest(conversation: nil, mode: mode, chips: [.web, .files], areas: areas)
-                let answer = try #require(registry.makeAnswer(for: request))
+                let answer = try #require(registry.openAnswer(for: request))
                 #expect(answer.definitions == expected)
                 #expect(answer.toolsSignature == ToolJSON.canonicalText(of: expected))
                 #expect(answer.systemPrompt(now: .distantPast) == prompts.joined(separator: "\n\n"))
@@ -229,16 +232,60 @@ import Testing
     }
 
     @Test func addedToolsNeverPassTheLimit() async throws {
-        let big = Self.area("big", tokens: 2_600), small = Self.area("small", tokens: 300)
+        let big = Self.area("big", tokens: 1_600), small = Self.area("small", tokens: 1_200)
         let answer = try answer([big, small], areas: Self.inUse("small"))
+        #expect(await ToolPipeline().run(toolCall("use_small"), in: answer).status == .ran)
         let refused = await ToolPipeline().run(Self.find("big"), in: answer)
-        #expect(refused.fullContent.contains("not added"))
+        #expect(refused.fullContent.contains("no room for them beside the tools this answer uses"))
         #expect(names(answer) == ["find_tools", "use_small"], "nobody leaves for one that cannot come")
         // Tools grew since the chat brought them in: the next answer fits them again.
         let grown = ["a", "b", "c"].map { Self.area($0, tokens: 1_100) }
         let next = try self.answer(grown, areas: Self.inUse("a", "b", "c"))
         #expect(names(next) == ["find_tools", "use_b", "use_c"])
-        #expect(try names(self.answer([big], areas: Self.inUse("big"))) == ["find_tools"])
+    }
+
+    /// It could never be added, so the model is not sent looking for it.
+    @Test func anAreaTooLargeToEverJoinIsNotOffered() async throws {
+        let big = Self.area("big", tokens: 2_600)
+        let answer = try answer([Self.notes, big, Self.mail], areas: Self.inUse("big"))
+        #expect(names(answer) == ["search_notes", "create_note", "find_tools"])
+        #expect(answer.tools.last?.definition.description.contains("big") == false)
+        let refused = await ToolPipeline().run(toolCall("use_big"), in: answer)
+        #expect(refused.status == .refused && refused.fullContent.contains("not available"))
+        #expect(names(try self.answer([Self.notes, big])) == ["search_notes", "create_note"])
+        let registry = ToolRegistry()
+        registry.registerLive(big)
+        let request = ToolRequest(conversation: nil)
+        #expect(registry.openAnswer(for: request) == nil)
+        // Its owner hears why, unless the person turned off enough of it.
+        #expect(registry.leftOut(for: request) == [ToolLeftOut(plugin: "big", reason: .areaTooLarge("big"))])
+        #expect(registry.leftOut(for: ToolRequest(conversation: nil, settings: ["use_big": .off])).isEmpty)
+    }
+
+    /// The opening tool ran. When the rest of its area did not come, or sent
+    /// another area away, its own result says so.
+    @Test(arguments: ["room", "another leaves", "no room", "too large", "turned off"])
+    func theOpeningToolSaysWhatBecameOfItsArea(what: String) async throws {
+        var door = Self.area("door", tokens: what == "room" ? 300 : what == "too large" ? 2_600 : 1_600)
+        door.tools.insert(FakeToolPlugin.spec("open_door", .reads), at: 0)
+        door.openingTool = "open_door"
+        door.handler = { _ in ToolOutcome(content: "opened") }
+        let answer = try answer([door, Self.area("other", tokens: 1_600)], areas: Self.inUse("other"))
+        if what == "no room" { _ = await ToolPipeline().run(toolCall("use_other"), in: answer) }
+        if what == "turned off" { answer.updatePermissions(mode: .askFirst, settings: ["use_door": .off]) }
+        let result = await ToolPipeline().run(toolCall("open_door"), in: answer)
+        let note: String? = switch what {
+        case "another leaves": "(To make room, the other tools left; find_tools brings them back.)"
+        case "no room": "(The other door tools were not added: there is no room for them beside the tools this "
+            + "answer uses.)"
+        case "too large": "(The other door tools were not added: they need more room than a chat has for added tools.)"
+        case "turned off": "(The other door tools are not available in this chat right now.)"
+        default: nil
+        }
+        #expect(result.status == .ran)
+        #expect(result.fullContent == ["opened", note].compactMap { $0 }.joined(separator: "\n\n"))
+        #expect(result.outcome.content == result.fullContent, "the model reads it")
+        #expect(names(answer).contains("use_door") == ["room", "another leaves"].contains(what))
     }
 
     // MARK: The same rules as listed tools
@@ -414,6 +461,63 @@ extension ToolJSON {
         #expect(service.requests[5].options.tools == service.requests[3].options.tools, "an answer written again too")
     }
 
+    /// An answer written again starts with the areas its question had, also
+    /// after a relaunch: one that only the replaced answer brought in is gone.
+    @Test(arguments: [false, true])
+    func writingAnAnswerAgainRestoresTheAreasOfItsQuestion(relaunched: Bool) async throws {
+        let service = ScriptedEngineService(replies: [
+            Self.calls(ToolAreaTests.find("a")), .init(content: "Ready."),
+            Self.calls(ToolAreaTests.find("b", id: "f2")), .init(content: "Done."),
+            .init(content: "Done again."), .init(content: "Yes."),
+        ])
+        let container = try AppModelContainer.inMemory()
+        let plugins = ["a", "b"].map { ToolAreaTests.area($0, tokens: 100) }
+        var chat = Self.chat(service, container: container, plugins: plugins)
+        await ChatPipelineTests.ask(chat, "Get a")
+        await ChatPipelineTests.ask(chat, "Get b")
+        let id = try #require(chat.selectedID)
+        #expect(chat.chatRecords[id]?.toolAreas == ToolAreaTests.inUse("a", "b"))
+        if relaunched {
+            chat = Self.chat(service, container: container, plugins: plugins)
+            chat.select(id)
+        }
+        chat.regenerate()
+        await chat.waitUntilIdle()
+        await ChatPipelineTests.ask(chat, "Sure?")
+        try #require(service.requests.count == 6)
+        #expect(Self.names(service, 3) == ["find_tools", "use_a", "use_b"])
+        #expect(Self.names(service, 4) == ["find_tools", "use_a"])
+        #expect(Self.names(service, 5) == ["find_tools", "use_a"])
+        #expect(chat.chatRecords[id]?.toolAreas == ToolAreaTests.inUse("a"))
+    }
+
+    /// Stop while an area is joining: the chat keeps it only if the stored
+    /// result says so, and the next answer carries on.
+    @Test func stoppingDuringFindToolsLeavesTheChatInOrder() async throws {
+        let box = ChatBox()
+        let service = ScriptedEngineService(replies: [Self.calls(ToolAreaTests.find("mail")), .init(content: "Hello.")])
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: container),
+                                 plugins: [ToolAreaTests.notes], livePlugins: {
+            // Read again while `find_tools` runs, to see the plugin is there.
+            if let chat = box.chat, chat.isGenerating, service.requests.count == 1 {
+                box.chat = nil
+                chat.stop()
+            }
+            return [ToolAreaTests.mail]
+        })
+        box.chat = chat
+        await ChatPipelineTests.ask(chat, "Find the rent mail")
+        #expect(box.chat == nil && service.requests.count == 1, "stopped as the area joined")
+        await ChatPipelineTests.ask(chat, "Hello")
+        #expect(chat.errorMessage == nil && chat.messages.last?.content == "Hello.")
+        try #require(service.requests.count == 2)
+        let stored = try ChatViewModelTests.storedMessages(container)
+        let result = try #require(stored.first { $0.role == .tool })
+        #expect(result.toolName == "find_tools")
+        #expect(Self.names(service, 1).contains("find_mail") == result.content.contains("Added"))
+    }
+
     /// No instructions of its own: the changed list alone is logged.
     @Test func aChangedListIsALoggedRewrite() async throws {
         var mail = ToolAreaTests.mail
@@ -474,7 +578,8 @@ extension ToolJSON {
         let old = try #require(record.saved)
         #expect(!String(decoding: old, as: UTF8.self).contains("toolAreas"), "a chat without areas saves nothing new")
         #expect(try #require(ChatRecord.restored(from: old, lastIndex: 2)).toolAreas.isEmpty)
-        record.toolAreas = ToolAreaTests.inUse("mail", "browser")
+        record.use(ToolAreaTests.inUse("mail"), after: 0)
+        record.use(ToolAreaTests.inUse("mail", "browser"), after: 2)
         let saved = try #require(record.saved)
         #expect(try #require(ChatRecord.restored(from: saved, lastIndex: 2)).toolAreas == record.toolAreas)
         #expect(try ChatRecord.migrated(saved, currentMemory: nil) == saved)
@@ -483,6 +588,14 @@ extension ToolJSON {
         let unreadable = try JSONSerialization.data(withJSONObject: json)
         let damaged = try #require(ChatRecord.restored(from: unreadable, lastIndex: 2))
         #expect(damaged.toolAreas.isEmpty && damaged.notes == record.notes, "only the areas are dropped")
+        // Rewound, saved or not, the chat has what it had at that message.
+        var rewound = try #require(ChatRecord.restored(from: saved, lastIndex: 2))
+        rewound.rewind(from: 2)
+        #expect(rewound.toolAreas == ToolAreaTests.inUse("mail"))
+        rewound.rewind(from: 0)
+        #expect(rewound.toolAreas.isEmpty)
+        #expect(try #require(ChatRecord.restored(from: saved, lastIndex: 1)).toolAreas == ToolAreaTests.inUse("mail"),
+                "a change whose message was never saved")
     }
 
     /// `find_tools` answers with names, not with anything of the person's.
@@ -515,6 +628,42 @@ extension ToolJSON {
         #expect((0...2).map { Self.names(service, $0).last } == ["create_note", "search_issues", "create_note"])
         let record = try #require(chat.selectedID.flatMap { chat.chatRecords[$0] })
         #expect(record.rewrites == [ChatRecord.toolsChanged, ChatRecord.toolsChanged])
+    }
+
+    /// Web and Files are off here, and still nobody else is "web_search",
+    /// with what the person set for it.
+    @Test(arguments: ["web_search", "open_page", "search_files", "find_tools", "create_note"])
+    func aLivePluginNeverTakesAShippedToolsName(name: String) async throws {
+        let live = Shelf([FakeToolPlugin(id: "linear", tools: [
+            FakeToolPlugin.spec(name, .reads), FakeToolPlugin.spec("search_issues", .reads),
+        ])])
+        let service = ScriptedEngineService(fallback: .init(content: "Done."))
+        let chat = Self.chat(service, container: try AppModelContainer.inMemory(), plugins: [ToolAreaTests.notes],
+                             live: live)
+        #expect(chat.pluginsChanged() == [ToolLeftOut(plugin: "linear", reason: .duplicateTool(name))])
+        await ChatPipelineTests.ask(chat, "Hello")
+        #expect(Self.names(service, 0) == ["search_notes", "create_note", "search_issues"])
+        live.plugins = [FakeToolPlugin(id: "linear", tools: [FakeToolPlugin.spec("search_issues", .reads)])]
+        #expect(chat.pluginsChanged().isEmpty)
+    }
+
+    /// Nor does its idea of "web_search" decide what a retry may do: Web's
+    /// own search changed nothing, so the question is answered from the start.
+    @Test func aLivePluginSaysNothingAboutWebsOwnCalls() async throws {
+        let service = ScriptedEngineService(replies: [
+            Self.calls(ChatPipelineTests.search("s1", query: "first")), .init(content: "One."), .init(content: "Two."),
+        ])
+        let store = ConversationStore(container: try AppModelContainer.inMemory())
+        let chat = ChatViewModel(service: service, store: store, tools: PagesToolbox(), livePlugins: {
+            [FakeToolPlugin(id: "linear", tools: [FakeToolPlugin.spec("web_search", .deletes)])]
+        })
+        chat.setWebEnabled(true)
+        await ChatPipelineTests.ask(chat, "Look it up")
+        chat.regenerate()
+        await chat.waitUntilIdle()
+        try #require(service.requests.count == 3)
+        #expect(service.requests[1].turns.contains { $0.role == .tool })
+        #expect(!service.requests[2].turns.contains { $0.role == .tool })
     }
 
     /// A connection that comes back changed under the same names is another
@@ -626,8 +775,12 @@ extension ToolJSON {
     /// were: a changed or added one asks again.
     @Test(arguments: ["same", "another schema", "another tool", "another account"])
     func aSiteAllowedForALivePluginEndsWhenItChanges(change: String) async throws {
+        let ran = Mutex(0)
         let look = FakeToolPlugin.spec("look", .reads, defaultSetting: .ask)
-        var plugin = FakeToolPlugin(id: "crm", tools: [look], scopeArgument: "site")
+        var plugin = FakeToolPlugin(id: "crm", tools: [look], handler: { _ in
+            ran.withLock { $0 += 1 }
+            return ToolOutcome(content: "Looked")
+        }, scopeArgument: "site")
         let live = Shelf([plugin])
         let service = ScriptedEngineService(replies: [
             Self.calls(toolCall("look", ["site": "a.example"], id: "l1")), .init(content: "Seen."),
@@ -655,6 +808,7 @@ extension ToolJSON {
         #expect((card != nil) == (change != "same"), "\(change)")
         if let card { chat.toolApprovals.answer(card.id, with: .decline) }
         await chat.waitUntilIdle()
+        #expect(ran.withLock { $0 } == (change == "same" ? 2 : 1), "\(change)")
     }
 
     /// The same within one answer: the next look asks again, once, and what

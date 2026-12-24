@@ -188,8 +188,9 @@ public protocol ToolPlugin: Sendable {
     /// there is never allowed for the whole chat. Nil: the grant covers this
     /// tool.
     func grantScope(for call: ToolCall) -> String?
-    /// The exact text a call that leaves the Mac would send, and where. Pure.
-    /// A call whose tool leaves the Mac and has none is refused.
+    /// The exact text a call that leaves the Mac would send, and where, after
+    /// anything the tool does to its arguments first. Pure, but for today's
+    /// date. A call whose tool leaves the Mac and has none is refused.
     func outbound(for call: ToolCall) -> OutboundContent?
     /// Whether the tools' results are the person's own data (files, mail,
     /// events). True unless the plugin reads only public pages.
@@ -245,24 +246,52 @@ public protocol ToolSession: Sendable {
 }
 
 extension ToolPresentation {
+    /// Text from outside the app as one line of a question, so it cannot pass
+    /// for another line of it, hide what follows or turn it around. Line
+    /// breaks show as "⏎", a run of blanks as one space, and characters
+    /// nobody sees (control, direction, zero width) are dropped. A text longer
+    /// than `limit` keeps its start and end around the number of characters
+    /// left out; nil keeps it whole.
+    public static func line(_ text: String, limit: Int? = 300) -> String {
+        var visible = String.UnicodeScalarView()
+        for scalar in text.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars {
+            if CharacterSet.newlines.contains(scalar) {
+                visible.append(contentsOf: " ⏎ ".unicodeScalars)
+            } else if scalar.properties.isWhitespace {
+                visible.append(" ")
+            } else if scalar.properties.generalCategory != .control, !scalar.properties.isDefaultIgnorableCodePoint {
+                visible.append(scalar)
+            }
+        }
+        // By scalar: one character can carry any number of marks.
+        let line = Array(visible.split(separator: " ").joined(separator: " ".unicodeScalars))
+        guard let limit, line.count > limit else { return String(String.UnicodeScalarView(line)) }
+        let head = limit * 2 / 3, leftOut = line.count - limit
+        let number = leftOut.formatted(.number.locale(Locale(identifier: "en_US")))
+        return String(String.UnicodeScalarView(line.prefix(head)))
+            + " … \(number) \(leftOut == 1 ? "character" : "characters") left out … "
+            + String(String.UnicodeScalarView(line.suffix(limit - head)))
+    }
+
     /// The string arguments of a call in key order, for a generic summary.
     static func argumentSummary(_ arguments: ToolJSON) -> String {
         guard case .object(let object) = arguments else { return "" }
-        return object.keys.sorted().compactMap { key -> String? in
+        return line(object.keys.sorted().compactMap { key -> String? in
             guard case .string(let value)? = object[key] else { return nil }
             return value
-        }.joined(separator: " · ")
+        }.joined(separator: " · "))
     }
 
-    /// Every argument of a call, one per line in key order, so a question
-    /// never hides a number or a nested value. Nil when `summary` already
-    /// says it all.
+    /// Every argument of a call, one per line in key order and whole, so a
+    /// question never hides a number, a nested value or the middle of a long
+    /// one. Nil when `summary` already says it all.
     static func argumentDetails(_ arguments: ToolJSON, besides summary: String) -> String? {
         guard case .object(let object) = arguments, !object.isEmpty else { return nil }
-        if object.count == 1, case .string(summary)? = object.values.first { return nil }
+        if object.count == 1, case .string(let value)? = object.values.first,
+           line(value, limit: nil) == summary { return nil }
         return object.keys.sorted().map { key in
-            if case .string(let value)? = object[key] { return "\(key): \(value)" }
-            return "\(key): \((object[key] ?? .null).canonicalText)"
+            let value = if case .string(let text)? = object[key] { text } else { (object[key] ?? .null).canonicalText }
+            return "\(line(key, limit: nil)): \(line(value, limit: nil))"
         }.joined(separator: "\n")
     }
 }

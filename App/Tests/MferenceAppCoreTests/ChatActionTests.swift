@@ -125,7 +125,7 @@ extension ChatPipelineTests {
         let log = NotesLog()
         let registry = ToolRegistry()
         _ = try registry.register(NotesPlugin(log: log))
-        let answer = try #require(registry.makeAnswer(for: ToolRequest(conversation: UUID(), mode: .allowChanges)))
+        let answer = try #require(registry.openAnswer(for: ToolRequest(conversation: UUID(), mode: .allowChanges)))
         let result = await ToolPipeline(hooks: [Tighten()]).run(Self.note("a"), in: answer)
         #expect(result.status == .refused)
         #expect(log.titles.isEmpty)

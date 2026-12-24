@@ -126,7 +126,10 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     public private(set) var thinking: Bool?
     /// The areas of tools the chat has brought in (`find_tools`): each
     /// answer lists them again.
-    var toolAreas = ToolAreasInUse()
+    var toolAreas: ToolAreasInUse { areasAfter.max { $0.key < $1.key }?.value ?? ToolAreasInUse() }
+    /// The same by the stored message a change of them followed, so an answer
+    /// written again starts with what its question had.
+    private var areasAfter: [Int: ToolAreasInUse] = [:]
     /// The chat's answers' numbers for the metrics row, kept across a
     /// relaunch (`ChatViewModel` writes them when an answer ends).
     public internal(set) var stats: ChatStats?
@@ -179,7 +182,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         toolResults = try container.decodeIfPresent([Int: ToolResultMark].self, forKey: .toolResults) ?? [:]
         thinking = try container.decodeIfPresent(Bool.self, forKey: .thinking)
         // Saved areas or numbers that no longer read are dropped, not the record.
-        toolAreas = (try? container.decodeIfPresent(ToolAreasInUse.self, forKey: .toolAreas)) ?? ToolAreasInUse()
+        areasAfter = (try? container.decodeIfPresent([Int: ToolAreasInUse].self, forKey: .toolAreas)) ?? [:]
         stats = try? container.decodeIfPresent(ChatStats.self, forKey: .stats)
         editedReviewMessageID = try? container.decodeIfPresent(UUID.self, forKey: .editedReviewMessageID)
         noteReview = try? container.decodeIfPresent(NoteReviewIndex.self, forKey: .noteReview)
@@ -226,7 +229,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         if !reminders.isEmpty { try container.encode(reminders, forKey: .reminders) }
         if !toolResults.isEmpty { try container.encode(toolResults, forKey: .toolResults) }
         try container.encodeIfPresent(thinking, forKey: .thinking)
-        if !toolAreas.isEmpty { try container.encode(toolAreas, forKey: .toolAreas) }
+        if !areasAfter.isEmpty { try container.encode(areasAfter, forKey: .toolAreas) }
         try container.encodeIfPresent(stats, forKey: .stats)
         try container.encodeIfPresent(editedReviewMessageID, forKey: .editedReviewMessageID)
         try container.encodeIfPresent(noteReview, forKey: .noteReview)
@@ -245,6 +248,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         record.notes = record.notes.filter { $0.key <= lastIndex }
         record.reminders = record.reminders.filter { $0.key <= lastIndex }
         record.toolResults = record.toolResults.filter { $0.key <= lastIndex }
+        record.areasAfter = record.areasAfter.filter { $0.key <= lastIndex }
         if let through = record.summary?.through, through > lastIndex { record.summary = nil }
         record.events.append(.rewrite(reason: Self.restored))
         return record
@@ -413,12 +417,18 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         }
     }
 
+    /// The chat's areas of tools changed after the stored message `index`.
+    mutating func use(_ areas: ToolAreasInUse, after index: Int) {
+        areasAfter[index] = areas
+    }
+
     /// Stored messages from `index` on were deleted.
     mutating func rewind(from index: Int) {
         if index <= 1 { noteReview = nil }
         notes = notes.filter { $0.key < index }
         reminders = reminders.filter { $0.key < index }
         toolResults = toolResults.filter { $0.key < index }
+        areasAfter = areasAfter.filter { $0.key < index }
         if let through = summary?.through, through >= index { summary = nil }
         events.append(.rewind(from: index))
     }
