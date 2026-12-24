@@ -27,7 +27,9 @@ struct FakeToolPlugin: ToolPlugin {
     var saysWhatItSends = true
     var returnsPrivateText = false
     var area: ToolArea?
-    var revision = ""
+    /// Read each time, as a plugin over a shared connection would.
+    var revisionNow: @Sendable () -> String = { "" }
+    var revision: String { revisionNow() }
     var openingTool: String?
 
     func outbound(for call: ToolCall) -> OutboundContent? {

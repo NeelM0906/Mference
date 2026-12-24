@@ -352,8 +352,9 @@ connections) for each answer. Its owner calls `pluginsChanged()` after a change.
 An answer keeps the list it started with; a call whose plugin has gone or
 changed since is refused, also when that happened while its card waited.
 `ToolPlugin.revision` changes when the same tools would act on something else,
-such as another account. What a chat allowed ends when the plugin goes or
-changes. Saved settings go by tool name, so a connection's tool names carry its
+such as another account. "Allow for this chat" is kept for a `LiveTool` (plugin,
+revision and the tool as it was), so it never covers another plugin or a changed
+one. Saved settings go by tool name, so a connection's tool names carry its
 own name. `makeSession` runs for every
 answer and context estimate, areas included, so it must not connect or load
 anything.

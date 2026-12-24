@@ -192,7 +192,7 @@ public struct ToolPipeline: Sendable {
             return await done(.refused, Self.failure(ToolRefusal.unavailable.message(tool: spec.title)))
         }
         let revision = answer.permissionRevision
-        let grant = known.plugin.grant(for: call, spec: spec)
+        let grant = known.plugin.grant(for: call, spec: spec, live: known.live)
         var granted = false
         if let grant, let approvals {
             granted = await approvals.approvalGranted(grant, conversation: answer.request.conversation)

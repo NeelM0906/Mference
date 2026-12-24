@@ -43,9 +43,10 @@ import Testing
 
     func answer(_ plugins: [any ToolPlugin], mode: ToolPermissionMode = .askFirst, web: Bool = true,
                 settings: [String: ToolSetting] = [:], areas: ToolAreasInUse = ToolAreasInUse(),
-                isStillThere: @escaping @Sendable (any ToolPlugin, ToolSpec) async -> Bool = { _, _ in true }) throws -> ToolAnswer {
+                isLive: Bool = false,
+                isStillThere: @escaping @Sendable (LiveTool) async -> Bool = { _ in true }) throws -> ToolAnswer {
         let registry = ToolRegistry()
-        for plugin in plugins { _ = try registry.register(plugin) }
+        for plugin in plugins { _ = try registry.register(plugin, isLive: isLive) }
         let request = ToolRequest(conversation: UUID(), mode: mode, chips: web ? [.web] : [], settings: settings,
                                   areas: areas)
         return try #require(registry.makeAnswer(for: request, isStillThere: isStillThere))
@@ -281,7 +282,7 @@ import Testing
         var mail = Self.mail
         mail.handler = { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "ok") }
         let answer = try answer([Self.notes, mail], areas: Self.inUse("mail"),
-                                isStillThere: { plugin, _ in plugin.id != "mail" || there.withLock { $0 } })
+                                isLive: true, isStillThere: { tool in tool.plugin != "mail" || there.withLock { $0 } })
         let list = answer.toolsSignature
         #expect(await ToolPipeline().run(toolCall("find_mail", ["query": "x"]), in: answer).status == .ran)
         there.withLock { $0 = false }
@@ -303,7 +304,7 @@ import Testing
             }
         }
         let approver = Leaves()
-        let answer = try answer([Self.notes], isStillThere: { _, _ in approver.there.withLock { $0 } })
+        let answer = try answer([Self.notes], isLive: true, isStillThere: { _ in approver.there.withLock { $0 } })
         #expect(await ToolPipeline(approvals: approver).run(toolCall("create_note"), in: answer).status == .refused)
     }
 }
@@ -488,19 +489,21 @@ extension ToolJSON {
 
     /// A connection that comes back changed under the same names is another
     /// plugin: the answer in progress does not run what it had before.
-    @Test(arguments: ["effect", "account"])
+    @Test(arguments: ["effect", "account", "account of a shared connection"])
     func aPluginReplacedMidAnswerDoesNotRunAsTheOldOne(change: String) async throws {
-        let live = Shelf([]), ran = Mutex(0)
+        let live = Shelf([]), ran = Mutex(0), account = Mutex("one")
         var after = FakeToolPlugin(id: "linear", tools: [
             FakeToolPlugin.spec("close_issue", change == "effect" ? .deletes : .reads),
         ])
-        if change == "account" { after.revision = "another account" }
+        if change == "account" { after.revisionNow = { "two" } }
         let replacement = after
-        live.plugins = [FakeToolPlugin(id: "linear", tools: [FakeToolPlugin.spec("close_issue", .reads)], handler: { _ in
+        var before = FakeToolPlugin(id: "linear", tools: [FakeToolPlugin.spec("close_issue", .reads)], handler: { _ in
             ran.withLock { $0 += 1 }
-            live.plugins = [replacement]
+            if change.hasSuffix("connection") { account.withLock { $0 = "two" } } else { live.plugins = [replacement] }
             return ToolOutcome(content: "Looked")
-        })]
+        })
+        before.revisionNow = { account.withLock { $0 } }
+        live.plugins = [before]
         let service = ScriptedEngineService(replies: [
             Self.calls(toolCall("close_issue", ["id": "1"], id: "s1")),
             Self.calls(toolCall("close_issue", ["id": "2"], id: "s2")),
@@ -514,31 +517,60 @@ extension ToolJSON {
         #expect(service.requests[2].turns.last?.content?.contains("is not available") == true)
     }
 
+    /// Something happens while the plugin prepares its card.
+    struct SlowCard: ToolPlugin {
+        let base: FakeToolPlugin
+        let meanwhile: @MainActor @Sendable () -> Void
+        var id: String { base.id }
+        var title: String { base.title }
+        var symbol: String { base.symbol }
+        var tools: [ToolSpec] { base.tools }
+        func makeSession(_ context: ToolSessionContext) -> (any ToolSession)? { base.makeSession(context) }
+        func approvalPresentation(of call: ToolCall) async -> ToolPresentation {
+            await meanwhile()
+            return presentation(of: call)
+        }
+    }
+
+    final class ChatBox { var chat: ChatViewModel? }
+
     /// "Allow for this chat" was for the plugin as it was. One that takes its
     /// tool's name later asks for itself, whether or not the app was told.
-    @Test(arguments: ["same", "replaced", "replaced quietly", "another account"])
+    @Test(arguments: ["same", "replaced", "replaced quietly", "another account", "beside one of the same name",
+                      "another account as the card opens"])
     func whatAChatAllowedEndsWithThePlugin(change: String) async throws {
         var first = FakeToolPlugin(id: "linear", tools: [FakeToolPlugin.spec("create_issue", .changes)])
         let live = Shelf([first])
+        let box = ChatBox()
+        if change.hasSuffix("opens") {
+            live.plugins = [SlowCard(base: first) {
+                first.revisionNow = { "2" }
+                live.plugins = [first]
+                box.chat?.pluginsChanged()
+            }]
+        }
         let service = ScriptedEngineService(replies: [
             Self.calls(toolCall("create_issue", ["title": "One"], id: "c1")), .init(content: "Made."),
             Self.calls(toolCall("create_issue", ["title": "Two"], id: "c2")), .init(content: "Again."),
         ])
         let chat = Self.chat(service, container: try AppModelContainer.inMemory(), plugins: [], live: live)
+        box.chat = chat
         chat.draft = "Create an issue called One"
         chat.send()
         let id = try #require(chat.selectedID)
         try await ChatPipelineTests.waitUntil { chat.toolApprovals.current(for: id) != nil }
         chat.toolApprovals.answer(try #require(chat.toolApprovals.current(for: id)).id, with: .allowForChat)
         await chat.waitUntilIdle()
-        #expect(chat.toolApprovals.isAllowedForChat("create_issue", in: id))
+        #expect(chat.toolApprovals.grants[id]?.isEmpty == false)
 
         let other = FakeToolPlugin(id: "jira", tools: [FakeToolPlugin.spec("create_issue", .changes)])
         switch change {
         case "same": live.plugins = [first, FakeToolPlugin(id: "extra", tools: [FakeToolPlugin.spec("look", .reads)])]
         case "another account":
-            first.revision = "2"
+            first.revisionNow = { "2" }
             live.plugins = [first]
+        case "beside one of the same name": live.plugins = [other, first]
+        case "another account as the card opens": break
         default: live.plugins = [other]
         }
         if change != "replaced quietly" { chat.pluginsChanged() }
