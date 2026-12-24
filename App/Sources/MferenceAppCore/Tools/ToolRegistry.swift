@@ -123,7 +123,7 @@ public final class ToolRegistry: Sendable {
     @MainActor
     public func makeAnswer(for request: ToolRequest, chatText: ChatText = ChatText(),
                            mayLeaveMac: @escaping @Sendable () async -> Bool = { true },
-                           isStillThere: @escaping @Sendable (_ plugin: String, _ tool: String) async -> Bool
+                           isStillThere: @escaping @Sendable (_ plugin: any ToolPlugin, _ tool: ToolSpec) async -> Bool
                                = { _, _ in true }) -> ToolAnswer? {
         let context = ToolSessionContext(conversation: request.conversation, chips: request.chips)
         var parts: [ToolAnswer.Part] = []
@@ -229,7 +229,7 @@ public final class ToolAnswer: Sendable {
     private let numbering: Mutex<(byKey: [String: Int], next: Int)>
     private let closing = Mutex<(closed: Bool, withdrawn: Set<String>)>((false, []))
     private let mayLeaveMac: @Sendable () async -> Bool
-    private let isStillThere: @Sendable (_ plugin: String, _ tool: String) async -> Bool
+    private let isStillThere: @Sendable (_ plugin: any ToolPlugin, _ tool: ToolSpec) async -> Bool
     /// The chat's text: read when a call first leaves the Mac, then added to
     /// as tools return more and the person writes again (Steer).
     private let chatText: Mutex<HeldText>
@@ -253,7 +253,7 @@ public final class ToolAnswer: Sendable {
 
     init(request: ToolRequest, parts: [Part], known: [String: Known], areas: [ToolAreaList.Area] = [],
          chatText: ChatText = ChatText(), mayLeaveMac: @escaping @Sendable () async -> Bool = { true },
-         isStillThere: @escaping @Sendable (_ plugin: String, _ tool: String) async -> Bool = { _, _ in true }) {
+         isStillThere: @escaping @Sendable (_ plugin: any ToolPlugin, _ tool: ToolSpec) async -> Bool = { _, _ in true }) {
         self.request = request
         self.parts = parts
         self.known = known
@@ -362,7 +362,7 @@ public final class ToolAnswer: Sendable {
     // MARK: Areas
 
     /// Whether the plugin behind `tool` is still there to run it.
-    func hasPlugin(for tool: Known) async -> Bool { await isStillThere(tool.plugin.id, tool.spec.name) }
+    func hasPlugin(for tool: Known) async -> Bool { await isStillThere(tool.plugin, tool.spec) }
 
     /// The model called `tool`: its area, if listed, stays for this answer.
     func noteUse(of tool: String) {

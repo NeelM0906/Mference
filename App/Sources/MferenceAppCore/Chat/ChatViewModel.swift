@@ -178,6 +178,12 @@ public final class ChatViewModel {
     /// Plugins that come and go while the app runs (a skill, a connection),
     /// read for each answer. Call `pluginsChanged()` after a change.
     @ObservationIgnored private let livePlugins: @MainActor () -> [any ToolPlugin]
+    /// The live plugins as last read (`forgetChangedPlugins`).
+    @ObservationIgnored private var seenPlugins: [String: SeenPlugin] = [:]
+    private struct SeenPlugin {
+        let revision: String
+        let tools: [ToolSpec]
+    }
     /// Checks and records what tool calls send out of the Mac.
     @ObservationIgnored private let outbound: any OutboundChecking
     @ObservationIgnored private let asksBeforePrivateTextLeaves: Bool
@@ -520,7 +526,27 @@ public final class ChatViewModel {
 
     /// A live plugin came, went or changed: the next answer offers what is
     /// there now, and the context on screen counts it.
-    public func pluginsChanged() { estimateContext() }
+    public func pluginsChanged() {
+        forgetChangedPlugins()
+        estimateContext()
+    }
+
+    /// What the person allowed was for a live plugin as it was. When one goes
+    /// or changes, its tools' grants and open cards go too, so a plugin that
+    /// takes their names later asks for itself.
+    private func forgetChangedPlugins() {
+        var now: [String: SeenPlugin] = [:]
+        for plugin in livePlugins() where now[plugin.id] == nil {
+            now[plugin.id] = SeenPlugin(revision: plugin.revision, tools: plugin.tools)
+        }
+        for (id, before) in seenPlugins {
+            let after = now[id]
+            for tool in before.tools where after?.revision != before.revision || after?.tools.contains(tool) != true {
+                toolApprovals.invalidate(tool: tool.name)
+            }
+        }
+        seenPlugins = now
+    }
 
     /// Loads the sidebar and follows engine status. Call once when the
     /// screen appears.
@@ -1653,6 +1679,7 @@ public final class ChatViewModel {
     /// Settings › Tools allow; nil when none is offered. New sources are
     /// numbered after the chat's earlier ones.
     private func makeTools(for conversation: Conversation) -> ToolAnswer? {
+        forgetChangedPlugins()
         // The areas the chat brought in before a relaunch.
         chatRecords.load(conversation)
         return makeTools(conversationID: conversation.id, webEnabled: conversation.webEnabled,
@@ -1748,13 +1775,16 @@ public final class ChatViewModel {
         return registry.makeAnswer(for: request, chatText: chatText, mayLeaveMac: {
             await MainActor.run { provider.map { !$0.needsWebConsent && $0.webUnavailableReason == nil } ?? false }
         }, isStillThere: { [weak self, live] plugin, tool in
-            guard live.contains(plugin) else { return true }
+            guard live.contains(plugin.id) else { return true }
             return await self?.hasLivePlugin(plugin, tool: tool) ?? false
         })
     }
 
-    private func hasLivePlugin(_ id: String, tool: String) -> Bool {
-        livePlugins().contains { plugin in plugin.id == id && plugin.tools.contains { $0.name == tool } }
+    /// Whether `plugin` is there as the answer knows it: a changed tool or
+    /// revision is another plugin under the same name.
+    private func hasLivePlugin(_ plugin: any ToolPlugin, tool: ToolSpec) -> Bool {
+        guard let now = livePlugins().first(where: { $0.id == plugin.id }) else { return false }
+        return now.revision == plugin.revision && now.tools.contains(tool)
     }
 
     // MARK: Context estimate

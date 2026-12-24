@@ -349,8 +349,12 @@ in the current answer; when that leaves no room, `find_tools` says so.
 
 `ChatViewModel(livePlugins:)` reads plugins that come and go (skills,
 connections) for each answer. Its owner calls `pluginsChanged()` after a change.
-An answer keeps the list it started with; a call whose plugin has gone since is
-refused, also when it went while its card waited. `makeSession` runs for every
+An answer keeps the list it started with; a call whose plugin has gone or
+changed since is refused, also when that happened while its card waited.
+`ToolPlugin.revision` changes when the same tools would act on something else,
+such as another account. What a chat allowed ends when the plugin goes or
+changes. Saved settings go by tool name, so a connection's tool names carry its
+own name. `makeSession` runs for every
 answer and context estimate, areas included, so it must not connect or load
 anything.
 

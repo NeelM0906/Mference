@@ -27,6 +27,7 @@ struct FakeToolPlugin: ToolPlugin {
     var saysWhatItSends = true
     var returnsPrivateText = false
     var area: ToolArea?
+    var revision = ""
     var openingTool: String?
 
     func outbound(for call: ToolCall) -> OutboundContent? {

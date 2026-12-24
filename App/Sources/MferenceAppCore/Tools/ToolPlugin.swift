@@ -152,6 +152,10 @@ public protocol ToolPlugin: Sendable {
     var symbol: String { get }
     /// The tools, in the order Settings and the model see them.
     var tools: [ToolSpec] { get }
+    /// Changes when the same tools would act on something else (a connection
+    /// signed in to another account). What a chat allowed, and an answer in
+    /// progress, do not carry over to a new revision.
+    var revision: String { get }
     /// The chip that must be on for these tools; nil when none.
     var chip: ToolChip? { get }
     /// The area the tools belong to: a chat lists them, and reads their
@@ -216,6 +220,7 @@ extension ToolPlugin {
         return spec.effect.isWrite ? nil : .scope(plugin: id, scope)
     }
 
+    public var revision: String { "" }
     public var chip: ToolChip? { nil }
     public var area: ToolArea? { nil }
     public var openingTool: String? { nil }
