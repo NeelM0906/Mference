@@ -25,6 +25,9 @@ public final class BrowserWindow: NSObject, NSWindowDelegate {
         if let old = self.model, old !== model, old.phase.isRunning { old.stop() }
         self.model = model
         let content = NSHostingView(rootView: BrowserWindowView(model: model, approval: approval))
+        // The header is the title bar. With a safe area there, a scroll view
+        // below it grows up behind the title bar and takes the header's clicks.
+        content.safeAreaRegions = []
         let window = window ?? makeWindow()
         window.contentView = content
         self.window = window

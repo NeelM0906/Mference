@@ -141,6 +141,32 @@ import Testing
         #expect(shown == 1 && errand.pressed == ["stop"])
     }
 
+    /// The list of a long errand must not lie over Take over and Stop. Only the
+    /// real window shows it: its title bar is where a scroll view grows into.
+    @Test func aLongErrandLeavesTheHeaderFree() throws {
+        for count in [3, 60] {
+            let errand = PreviewBrowserErrand(.working), browser = BrowserWindow(show: { _ in })
+            errand.steps = (1...count).map { BrowserStep(id: $0, text: "Step number \($0)", state: .done) }
+            browser.present(errand) { EmptyView() }
+            defer { browser.close() }
+            let content = try #require(browser.window?.contentView)
+            content.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            content.layoutSubtreeIfNeeded()
+            let lists = scrollViews(in: content)
+            #expect(lists.isEmpty == (count == 3), "\(count) steps")
+            let header = content.bounds.height - BrowserWindowMetrics.headerHeight
+            for list in lists { #expect(list.convert(list.bounds, to: nil).maxY <= header, "\(count) steps") }
+            // Where Stop is.
+            let hit = try #require(content.superview?.hitTest(CGPoint(x: content.bounds.width - 60, y: header + BrowserWindowMetrics.headerHeight / 2)))
+            #expect(!lists.contains { hit.isDescendant(of: $0) }, "\(count) steps")
+        }
+    }
+
+    private func scrollViews(in view: NSView) -> [NSView] {
+        (view is NSScrollView ? [view] : []) + view.subviews.flatMap(scrollViews)
+    }
+
     final class RecordingWindow: NSWindow {
         var calls: [String] = []
         override func orderFront(_ sender: Any?) { calls.append("front") }
