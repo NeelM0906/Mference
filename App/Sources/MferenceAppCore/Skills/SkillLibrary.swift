@@ -31,7 +31,8 @@ public final class SkillLibrary {
         public internal(set) var state: State
 
         public var id: URL { folder }
-        public var name: String { document?.name ?? folder.lastPathComponent }
+        /// A folder that is no skill can have any name.
+        public var name: String { document?.name ?? ToolPresentation.line(folder.lastPathComponent, limit: 60) }
         /// "trip-packing" as "Trip packing".
         public var title: String { SkillLibrary.title(of: name) }
     }
