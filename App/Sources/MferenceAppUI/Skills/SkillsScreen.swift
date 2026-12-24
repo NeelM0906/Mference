@@ -171,7 +171,7 @@ struct SkillRowView: View {
             .accessibilityAddTraits(isSelected ? .isSelected : [])
             switch row.status {
             case .on, .off:
-                Toggle(row.title, isOn: Binding(get: { row.status == .on }, set: onSwitch))
+                Toggle(row.title, isOn: Binding(get: { row.status == .on }, set: { onSwitch($0) }))
                     .toggleStyle(.mf)
                     .labelsHidden()
             case .review: MFChip("Review", tone: .preview)
