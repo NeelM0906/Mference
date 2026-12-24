@@ -327,6 +327,8 @@ shown as they are.
 
 Every tool whose `ToolSpec.leavesMac` is true says what a call would send, and
 where, in `ToolPlugin.outbound(for:)`; a call that cannot is refused.
+An empty search or page address is a wrong argument, refused before that, so it
+leaves no row.
 `ToolPipeline` shows it to an `OutboundChecking` before it asks or runs
 anything. The check can clear it, ask, or refuse. It may mark the parts it asks
 about; with none marked, the call still asks. It then gets one `OutboundRow` per

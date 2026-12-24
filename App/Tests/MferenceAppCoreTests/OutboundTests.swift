@@ -132,6 +132,24 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(approver.asked.first?.presentation.marks?.map(\.text) == ["555-010-0142"])
     }
 
+    /// A call with nothing to send is answered before anything is asked or kept.
+    @Test(arguments: [("web_search", ["query": " \n "]), ("open_page", ["url": "  "])])
+    func aCallWithNothingToSendLeavesNoRow(name: String, arguments: [String: String]) async throws {
+        let approver = ScriptedApprover([.approveOnce]), outbound = ScriptedOutbound(.review([]))
+        let web = ToolboxPlugin.web(spec: try WebAnswersSpec.load()) { _ in PagesToolbox() }
+        let result = await ToolPipeline(approvals: approver, outbound: outbound)
+            .run(toolCall(name, arguments), in: try answer([web]))
+        #expect(result.status == .badArguments)
+        #expect(outbound.checked.isEmpty && outbound.rows.isEmpty && approver.asked.isEmpty)
+    }
+
+    /// "tap.example/menu" opens as https, so its row names the site.
+    @Test func aPageWrittenWithoutHTTPSNamesItsSite() throws {
+        let web = ToolboxPlugin.web(spec: try WebAnswersSpec.load()) { _ in nil }
+        let content = web.outbound(for: toolCall("open_page", ["url": "tap.example/menu"]))
+        #expect(content == OutboundContent(destination: "tap.example", fields: [OutboundField("Page", "tap.example/menu")]))
+    }
+
     @Test func aChatGrantDoesNotCoverPrivateText() async throws {
         let approver = ScriptedApprover([.decline], granted: [.tool("web_search")])
         let answer = try answer([Self.web], text: ChatText(privateText: ["Ask for Marta Lindqvist at the office"]))

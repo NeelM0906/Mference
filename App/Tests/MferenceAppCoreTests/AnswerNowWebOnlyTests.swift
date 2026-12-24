@@ -39,6 +39,8 @@ struct GatedToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(!progress.usesWeb && !progress.offersAnswerNow)
         progress.activity = .searchingFiles("budget")
         #expect(!progress.offersAnswerNow)
+        progress.activity = .readingMail(done: 1, of: 2)
+        #expect(!progress.offersAnswerNow)
         progress.activity = .searching("cheapest flights")
         #expect(progress.offersAnswerNow)
         progress.activity = nil
