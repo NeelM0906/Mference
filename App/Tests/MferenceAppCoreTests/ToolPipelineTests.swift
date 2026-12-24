@@ -7,8 +7,12 @@ import Testing
 final class ScriptedApprover: ToolApprovalAsking {
     private let state: Mutex<(answers: [ToolApprovalAnswer], asked: [ToolApprovalRequest], granted: Set<ToolGrant>)>
 
-    init(_ answers: [ToolApprovalAnswer] = [], granted: Set<ToolGrant> = []) {
+    private let whileAsked: @Sendable () -> Void
+
+    init(_ answers: [ToolApprovalAnswer] = [], granted: Set<ToolGrant> = [],
+         whileAsked: @escaping @Sendable () -> Void = {}) {
         state = Mutex((answers, [], granted))
+        self.whileAsked = whileAsked
     }
 
     var asked: [ToolApprovalRequest] { state.withLock { $0.asked } }
@@ -18,7 +22,8 @@ final class ScriptedApprover: ToolApprovalAsking {
     }
 
     func requestApproval(_ request: ToolApprovalRequest) async -> ToolApprovalAnswer {
-        state.withLock { state in
+        whileAsked()
+        return state.withLock { state in
             state.asked.append(request)
             let answer = state.answers.isEmpty ? .decline : state.answers.removeFirst()
             if answer == .allowForChat { state.granted.insert(request.grant) }

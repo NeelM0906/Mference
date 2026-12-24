@@ -395,6 +395,8 @@ struct SlowClockToolbox: ChatToolbox, ChatToolboxProvider {
         #expect(searched.active == "Searching the web: “next query”")
         #expect(searched.answerNowNote == "Answer now stops searching and writes from what it has found.")
         #expect(AnswerProgressText(steps: [], activity: .searchingFiles("tax")).active == "Searching your files: “tax”")
+        #expect(AnswerProgressText(steps: [], activity: .readingMail(done: 400, of: 2_000)).active
+            == "Reading your mail: \(400.formatted()) of \(2_000.formatted())")
     }
 }
 

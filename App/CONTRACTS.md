@@ -337,6 +337,12 @@ private chat, or one made private while it answers, not even the last. Nothing
 is masked: parts of a text always gave the rest away. The marks below exist only
 while that check is on, so no recorder ships before it.
 
+An empty search, or a page address that cannot be read, is refused as a wrong
+argument before all this, so it leaves no row. Right before a call runs, the
+pipeline reads what it sends, and the scope it is allowed for, once more: when
+either changed (the page moved to another site, the year did), the call is
+refused. A call stopped or refused while its row was being saved keeps the row.
+
 The pipeline also compares the outgoing text with the chat's private text
 (`PrivateText`): results of plugins whose `returnsPrivateText` is true,
 attachments, memories, Calendar's hidden context and Review in Chat's excerpts.
@@ -369,6 +375,15 @@ keep an area's instructions short). Over that the least recently used area
 leaves, but never one asked for or called in the current answer; when that
 leaves no room, `find_tools` says so. An area over the limit by itself is never
 offered: only its opening tool is listed.
+
+A plugin whose calls act on something each chat has open gives a plugin for one
+answer in `forAnswer(_:)`, with the same id, tools, revision and area. Only its
+`grantScope`, `outbound` and `approvalPresentation` may read what is open, and the
+`outbound` of a look-up that leaves the Mac says all its card says. The session
+compares `ToolRunContext.scope` with what is open at the moment it acts.
+`ToolSessionContext.isPrivateChat` says whether the chat is private as the answer
+starts. `ToolSpec.runsInReadOnly` false keeps a look-up that acts on what it looks
+at out of Read only chats: listed, and refused like a change.
 
 `ChatViewModel(livePlugins:)` reads plugins that come and go (skills,
 connections) for each answer. Its owner calls `pluginsChanged()` after a change,

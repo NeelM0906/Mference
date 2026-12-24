@@ -104,7 +104,7 @@ public final class ChatRunner {
     /// "Not run" results of their own.
     public static func toolsEndedNote(after result: String) -> String {
         "Tools are no longer available for this answer. Write the answer now as this tool result said: \u{201C}"
-            + result + "\u{201D}"
+            + ToolEvidenceText.escapingControls(result) + "\u{201D}"
     }
     /// Told to the model instead when no tool ran before they were withdrawn
     /// (Answer now while it was still deciding what to look up).

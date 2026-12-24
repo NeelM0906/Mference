@@ -159,7 +159,7 @@ public enum ToolPermissionPolicy {
         if setting == .off { return .refuse(.turnedOff) }
         if spec.leavesMac, !webEnabled { return .refuse(.webOff) }
         let rule = rule(for: effect, in: mode)
-        if rule == .never { return .refuse(.readOnly) }
+        if rule == .never || mode == .readOnly && !spec.runsInReadOnly { return .refuse(.readOnly) }
         let asks: Bool
         switch setting {
         case .ask?: asks = true
