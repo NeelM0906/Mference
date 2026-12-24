@@ -37,12 +37,23 @@ public struct ToolboxPlugin: ToolPlugin {
         present(call, tools.first { $0.name == call.name })
     }
 
+    /// A web call with nothing to send is answered before it asks or leaves
+    /// a row that says it went out.
+    public func argumentProblem(_ call: ToolCall) -> String? {
+        guard chip == .web else { return nil }
+        if call.name == "web_search", let query = call.arguments[string: "query"],
+           WebQuery.sent(for: query, now: .now) == nil { return "\"query\" is empty." }
+        if call.name == "open_page", let address = call.arguments[string: "url"],
+           WebToolbox.pageURL(address) == nil { return "\"url\" is not an address." }
+        return nil
+    }
+
     public func outbound(for call: ToolCall) -> OutboundContent? {
         guard chip == .web else { return nil }
         // By the tool's name: a stray argument passes the schema, and must
         // not stand in for the one the tool uses.
         if call.name == "web_search", let query = call.arguments[string: "query"] {
-            // As it is sent; an empty search is answered without sending one.
+            // As it is sent; an empty search never gets here (`argumentProblem`).
             // The year is not the model's, and joined on it would turn a
             // private number at the end into another number.
             let sent = WebQuery.sent(for: query, now: .now)
@@ -54,7 +65,7 @@ public struct ToolboxPlugin: ToolPlugin {
         }
         // Read as a person would: "%20" and "+" can hide words.
         let shown = address.replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? address
-        return OutboundContent(destination: URL(string: address)?.host(percentEncoded: false) ?? "A page",
+        return OutboundContent(destination: WebToolbox.pageURL(address)?.host(percentEncoded: false) ?? "A page",
                                fields: [OutboundField("Page", shown)])
     }
 }

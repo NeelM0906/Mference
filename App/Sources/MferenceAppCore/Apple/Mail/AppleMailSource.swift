@@ -710,6 +710,7 @@ public actor AppleMailSource: MailSource {
                 if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
             }
         }
+        guard searching else { return nil }
         // Layouts differ between versions: search the mailbox, bounded.
         guard let enumerator = FileManager.default.enumerator(at: mailboxDirectory, includingPropertiesForKeys: nil)
         else { return nil }
