@@ -67,6 +67,25 @@ enum MailText {
         name.isEmpty || name == address ? line(address) : "\(line(address)) (\(line(name)))"
     }
 
+    /// `items` in pages of at most `count` entries and `limit` characters,
+    /// each entry whole: a longer result is cut in the middle of the chat's
+    /// request, where an entry could lose its id.
+    static func pages<Item>(_ items: some Sequence<Item>, count: Int, limit: Int,
+                            text: (Item) -> String) -> [[(item: Item, text: String)]] {
+        var pages: [[(item: Item, text: String)]] = []
+        var size = 0
+        for item in items {
+            let text = text(item), length = text.count + 2
+            if pages.isEmpty || pages[pages.count - 1].count == count || size + length > limit {
+                pages.append([])
+                size = 0
+            }
+            pages[pages.count - 1].append((item, text))
+            size += length
+        }
+        return pages
+    }
+
     /// `text` in pieces of at most `limit` Unicode scalars (one character can
     /// hold any number of them), cut at a line end when one is near.
     static func parts(_ text: String, limit: Int) -> [String] {

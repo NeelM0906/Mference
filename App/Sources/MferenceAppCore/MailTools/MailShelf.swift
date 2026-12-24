@@ -12,16 +12,18 @@ final class MailShelf: Sendable {
     /// Why nothing can be read. The text is for the model.
     struct Unavailable: Error { let message: String }
 
-    /// The newest messages of a mailbox, and whether that is all of them.
+    /// The newest messages of a mailbox.
     struct Listing {
         var messages: [MailMessageSummary]
-        /// False: older messages exist that were not looked at.
-        var isComplete: Bool
+        /// Set when older messages than this were not looked at.
+        var since: Date?
     }
 
     /// Messages looked at per search, newest first. The index is read, not
     /// the messages themselves.
     static let depth = 10_000
+    /// Looked at in each of Drafts, Junk and Trash, to know what to leave out.
+    static let deepest = 40_000
     /// Where mail is looked for unless a mailbox is named: not in Drafts,
     /// Junk or Trash.
     static let everyday: Set<MailboxRef.Kind> = [.inbox, .important, .sent, .archive, .other]
@@ -88,13 +90,40 @@ final class MailShelf: Sendable {
             // listed with the person's own folders.
             let more = try await source.messages(in: [.other], limit: Self.depth)
             return Listing(messages: (found + more.filter { $0.mailbox.kind == kind }).sorted { $0.date > $1.date },
-                           isComplete: max(found.count, more.count) < Self.depth)
+                           since: [found, more].compactMap(Self.cut).max())
         }
         // By the folder's name for the same reason, and by its row, as Gmail
         // keeps drafts in All Mail too, under a label.
-        let left = Set(try await source.messages(in: aside, limit: Self.depth).map(\.occurrence))
-        return Listing(messages: found.filter { !aside.contains($0.mailbox.kind) && !left.contains($0.occurrence) },
-                       isComplete: found.count < Self.depth)
+        var left: Set<MailMessageSummary.Occurrence> = []
+        var unknown: Date?
+        if let oldest = found.last?.date {
+            for kind in aside {
+                let (known, end) = try await occurrences(in: kind, since: oldest)
+                left.formUnion(known)
+                unknown = [unknown, end].compactMap(\.self).max()
+            }
+        }
+        let messages = found.filter {
+            !aside.contains($0.mailbox.kind) && !left.contains($0.occurrence) && $0.date > unknown ?? .distantPast
+        }
+        return Listing(messages: messages, since: [Self.cut(found), unknown].compactMap(\.self).max())
+    }
+
+    /// The date of the last message when there may be more after it.
+    private static func cut(_ found: [MailMessageSummary]) -> Date? { found.count < depth ? nil : found.last?.date }
+
+    /// The messages of `kind` back to `oldest`, or in a very full folder to
+    /// `end`: nobody knows whether mail as old as that is one of them, so it
+    /// must not pass for everyday mail.
+    private func occurrences(in kind: MailboxRef.Kind, since oldest: Date) async throws
+        -> (known: [MailMessageSummary.Occurrence], end: Date?) {
+        var found: [MailMessageSummary] = []
+        for limit in [Self.depth, Self.deepest] {
+            try Task.checkCancellation()
+            found = try await source.messages(in: [kind], limit: limit)
+            guard found.count >= limit, let last = found.last?.date, last >= oldest else { return (found.map(\.occurrence), nil) }
+        }
+        return (found.map(\.occurrence), found.last?.date)
     }
 
     /// The message `id` names, from this answer or an earlier one; nil when
@@ -104,16 +133,34 @@ final class MailShelf: Sendable {
         try await open()
         // A made-up id needs no search.
         guard let row = id.split(separator: "-").first.flatMap({ Int64($0) }) else { return nil }
+        return try await first { $0.rowID == row && Self.id(of: $0) == id }
+    }
+
+    private func first(where matches: (MailMessageSummary) -> Bool) async throws -> MailMessageSummary? {
         // One mailbox alone reaches further back than all of them together.
         for kinds in [Self.everyday] + MailboxRef.Kind.allCases.map({ [$0] }) {
             try Task.checkCancellation()
             let found = try await source.messages(in: kinds, limit: Self.depth)
-            if let message = found.first(where: { $0.rowID == row && Self.id(of: $0) == id }) { return message }
+            if let message = found.first(where: matches) { return message }
         }
         return nil
     }
 
-    func body(of message: MailMessageSummary) async throws -> MailBody { try await source.body(of: message) }
+    /// The message's text, and the message as it is now: Mail may have moved
+    /// it to another folder since it was listed, with its row or as a new one.
+    func read(_ message: MailMessageSummary) async throws -> (message: MailMessageSummary, body: MailBody) {
+        do { return (message, try await source.body(of: message)) } catch MailSourceError.messageNotFound {
+            await source.reload()
+            guard let now = try await first(where: {
+                $0.messageID == message.messageID && $0.senderAddress == message.senderAddress
+                    && $0.mailbox.accountKey == message.mailbox.accountKey
+                    && ($0.rowID, $0.mailbox) != (message.rowID, message.mailbox)
+            }) else { throw MailSourceError.messageNotFound }
+            let body = try await source.body(of: now)
+            state.withLock { $0.listed[Self.id(of: message)] = now }
+            return (now, body)
+        }
+    }
 
     /// Notes messages shown to the model; true when one of them is new.
     func note(_ messages: [MailMessageSummary]) -> Bool {

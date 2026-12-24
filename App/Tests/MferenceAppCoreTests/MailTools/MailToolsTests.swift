@@ -193,7 +193,104 @@ import Testing
         #expect(!recent.outcome.content.contains("Only mail since"), "all of that range was looked at")
     }
 
+    /// Nor when everything looked at was left out as junk.
+    @Test func anEmptySearchThatStopsEarlySaysHowFarItWent() async throws {
+        let junk = (0..<MailShelf.depth).map {
+            Self.message(Int64(1_000 + $0), "Prize", "win@example.net", "Item", daysAgo: Double($0) / 100, in: "Spam")
+        }
+        let mail = ChangingMailSource(junk, own: ["Spam"])
+        let text = await ToolPipeline().run(find(), in: try answer(mail)).outcome.content
+        let last = AppleChangeTools.spoken(junk[MailShelf.depth - 1].date, time: false)
+        #expect(text.hasPrefix("No email matches. Only mail since \(last) was searched."))
+    }
+
+    /// Gmail stores a draft in All Mail. However full Drafts, Junk and Trash
+    /// are, it is not taken for mail.
+    @Test(arguments: ["Drafts", "Junk", "Deleted%20Messages"])
+    func anOldDraftIsNeverListedAsMail(full: String) async throws {
+        let newer = (0..<MailShelf.depth).map {
+            Self.message(Int64(1_000 + $0), "Me", "me@example.com", "Newer", daysAgo: Double($0) / 100, in: full)
+        }
+        let draft = Self.message(1, "Me", "me@example.com", "Unsent letter", daysAgo: 200, in: "Archive")
+        let mail = ChangingMailSource(newer + [draft], drafts: [1])
+        for mailbox in [[:], ["mailbox": "archive"]] {
+            let call = find(["query": "letter"].merging(mailbox) { $1 })
+            let text = await ToolPipeline().run(call, in: try answer(mail)).outcome.content
+            #expect(text.hasPrefix("No email matches."))
+        }
+    }
+
+    /// Trash with more messages than are looked at: what may be in it is left
+    /// out, and the result says how far back it went.
+    @Test func aHugeTrashIsReadOnlySoFar() async throws {
+        let trash = (0..<(MailShelf.deepest + 5_000)).map {
+            Self.message(Int64(1_000 + $0), "Old", "old@example.com", "Binned", daysAgo: Double($0) / 1_000,
+                         in: "Deleted%20Messages")
+        }
+        // Older than what is looked at, one of them labelled as trash too.
+        let old = (1...2).map { Self.message(Int64($0), "Me", "me@example.com", "Letter \($0)", daysAgo: 42, in: "Archive") }
+        let new = Self.message(3, "Me", "me@example.com", "Letter 3", daysAgo: 1)
+        let mail = ChangingMailSource(trash + old + [new], trash: [1])
+        let result = await ToolPipeline().run(find(["query": "letter"]), in: try answer(mail))
+        #expect(subjects(result) == ["Letter 3"])
+        let end = AppleChangeTools.spoken(trash[MailShelf.deepest - 1].date, time: false)
+        #expect(result.outcome.content.contains("Only mail since \(end) was searched."))
+        #expect(await mail.mostAsked == MailShelf.deepest)
+    }
+
+    /// A long list is cut between messages, so no entry loses its id.
+    @Test func aListOfLongEntriesHoldsWholeMessages() async throws {
+        let people = (0..<5).map { MailParticipant(name: String(repeating: "Name \($0) ", count: 40),
+                                                   address: String(repeating: "a", count: 180) + "\($0)@example.com") }
+        let many = (0..<15).map { row in
+            MailMessageSummary(rowID: Int64(row), messageID: "<\(row)@example.com>", senderName: "Me",
+                               senderAddress: "me@example.com", subject: "Item \(row)", snippet: "",
+                               date: Self.noon.addingTimeInterval(Double(-row) * 60), isRead: true,
+                               mailbox: MailboxRef(url: "imap://\(Self.account)/Sent"), recipients: people,
+                               isInSentOrDrafts: true)
+        }
+        let result = await ToolPipeline().run(find(), in: try answer(source(many)))
+        let text = result.outcome.content, listed = subjects(result).count
+        #expect(listed > 1 && listed < 15)
+        #expect(text.hasPrefix("15 found, the newest \(listed) are listed."))
+        #expect(text.count < MailToolsSession.partCharacters + 200)
+        // The chat cuts a result in the middle when it is over this share.
+        for model in AppModel.allCases where model != .apple {
+            let share = ContextBudget.characters(tokens: ContextBudget(model: model, listed: 0).toolResultTokens)
+            #expect(text.count <= share, "\(model)")
+        }
+        #expect(text.split(separator: "\n").count { $0.hasPrefix("id: ") } == listed)
+    }
+
     // MARK: Reading
+
+    /// Mail moved it to another folder after it was listed, with its row or
+    /// as a new one.
+    @Test(arguments: [1, 50]) func aMessageMovedMeanwhileIsReadWhereItIsNow(row: Int64) async throws {
+        let before = Self.message(1, "Priya Raman", "priya@example.com", "Review")
+        var after = before
+        after.rowID = row
+        after.mailbox = MailboxRef(url: "imap://\(Self.account)/Projects")
+        // The same Message-ID from somebody else, or in another account.
+        var forged = after, elsewhere = after
+        (forged.rowID, forged.senderAddress) = (60, "thief@example.net")
+        (elsewhere.rowID, elsewhere.mailbox) = (61, MailboxRef(url: "imap://other/INBOX"))
+        let mail = ChangingMailSource([before])
+        let answer = try answer(mail)
+        #expect(subjects(await ToolPipeline().run(find(["query": "review"]), in: answer)) == ["Review"])
+        await mail.change(to: [forged, elsewhere, after])
+        let text = await ToolPipeline().run(try read(1, in: [before]), in: answer).outcome.content
+        #expect(text.contains("Folder: Projects") && text.contains("The text."))
+        #expect(text.contains("From: priya@example.com"))
+        // The new place is known from now on.
+        let looks = await mail.looks
+        _ = await ToolPipeline().run(try read(1, in: [before]), in: answer)
+        #expect(await mail.looks == looks)
+        // Gone altogether.
+        await mail.change(to: [forged, elsewhere])
+        let gone = await ToolPipeline().run(try read(1, in: [before]), in: answer).outcome.content
+        #expect(gone.contains("its text was not read"))
+    }
 
     @Test func readsAMessageFromAppleMailsStore() async throws {
         let fixture = try MailStoreFixture.make()
@@ -479,6 +576,51 @@ struct GrantingBroker: PermissionBroker {
     func state(of permission: AppPermission) async -> PermissionState { .notDetermined }
     func request(_ permission: AppPermission) async -> PermissionState { await onRequest(); return .granted }
     func openSystemSettings(for permission: AppPermission) async {}
+}
+
+/// Mail that changes behind the tools' back: a change shows once the store is
+/// looked at again, but a message's file is already in its new folder.
+actor ChangingMailSource: MailSource {
+    private var stored: [MailMessageSummary]
+    private var listed: [MailMessageSummary]
+    /// Labelled as drafts while stored elsewhere, as Gmail does.
+    private let drafts: Set<Int64>
+    private let trash: Set<Int64>
+    /// Folders filed with the person's own, as Apple Mail does with a second
+    /// Junk folder.
+    private let own: Set<String>
+
+    init(_ messages: [MailMessageSummary], drafts: Set<Int64> = [], trash: Set<Int64> = [], own: Set<String> = []) {
+        (stored, listed) = (messages, messages)
+        (self.drafts, self.trash, self.own) = (drafts, trash, own)
+    }
+
+    func change(to messages: [MailMessageSummary]) { stored = messages }
+    /// How often its lists were read.
+    private(set) var looks = 0
+    /// The most messages asked for at once.
+    private(set) var mostAsked = 0
+    func reload() async { listed = stored }
+    func status() async -> MailStoreStatus { .available(version: "V10") }
+    func messages(in selection: MailSelection, limit: Int) async throws -> [MailMessageSummary] {
+        looks += 1
+        mostAsked = max(mostAsked, limit)
+        guard case .kinds(let kinds) = selection else { return [] }
+        return Array(listed.filter {
+            kinds.contains(own.contains($0.mailbox.path.last ?? "") ? .other : $0.mailbox.kind)
+                || kinds.contains(.drafts) && drafts.contains($0.rowID) || kinds.contains(.trash) && trash.contains($0.rowID)
+        }
+            .sorted { $0.date > $1.date }.prefix(limit))
+    }
+    func body(of message: MailMessageSummary) async throws -> MailBody {
+        guard stored.contains(where: { $0.rowID == message.rowID && $0.mailbox == message.mailbox }) else {
+            throw MailSourceError.messageNotFound
+        }
+        return MailBody(text: "The text.")
+    }
+    func mailboxes() async throws -> MailboxListing { MailboxListing() }
+    func accounts() async throws -> [MailAccount] { [] }
+    func changeToken() async -> String? { nil }
 }
 
 /// Holds its first search until it is opened.

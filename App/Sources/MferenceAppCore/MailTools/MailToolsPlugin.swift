@@ -179,8 +179,8 @@ final class MailToolsSession: ToolSession {
 
         // What was not looked at, or "nothing" would claim too much.
         var limits: [String] = []
-        if !listing.isComplete, let oldest = listing.messages.last?.date, from.map({ $0 < oldest }) ?? true {
-            limits.append("Only mail since \(AppleChangeTools.spoken(oldest, time: false)) was searched.")
+        if let since = listing.since, from.map({ $0 < since }) ?? true {
+            limits.append("Only mail since \(AppleChangeTools.spoken(since, time: false)) was searched.")
         }
         let hasEveryWord = result.wordsFound == search.words.count
         if result.messages.isEmpty || !hasEveryWord {
@@ -190,12 +190,14 @@ final class MailToolsSession: ToolSession {
         guard !result.messages.isEmpty else {
             return ToolOutcome(content: (["No email matches."] + limits).joined(separator: " "), madeProgress: false)
         }
-        let shown = Array(result.messages.prefix(Self.listed))
+        let page = MailText.pages(result.messages.prefix(Self.listed), count: Self.listed, limit: Self.partCharacters,
+                                  text: Self.entry)[0]
+        let shown = page.map(\.item)
         let number = result.messages.count
         var heading = hasEveryWord ? "\(number) found" : "No email has all of these words. \(number) "
             + "\(number == 1 ? "has" : "have") \(result.wordsFound) of the \(search.words.count)"
         heading += shown.count < result.messages.count ? ", the newest \(shown.count) are listed." : "."
-        let text = MailText.fenced([shown.map(Self.entry).joined(separator: "\n\n")])
+        let text = MailText.fenced([page.map(\.text).joined(separator: "\n\n")])
         return ToolOutcome(content: ([heading] + limits).joined(separator: " ") + "\n" + text,
                            madeProgress: shelf.note(shown))
     }
@@ -222,13 +224,13 @@ final class MailToolsSession: ToolSession {
 
     private func read(_ call: ToolCall) async throws -> ToolOutcome {
         let id = AppleChangeTools.string(call, "id") ?? ""
-        guard let message = try await shelf.message(id) else {
+        guard let listed = try await shelf.message(id) else {
             var outcome = AppleChangeTools.failure("There is no email with that id. Find it again with find_mail, "
                 + "and give the id exactly as listed.")
             outcome.madeProgress = false
             return outcome
         }
-        let body = try await shelf.body(of: message)
+        let (message, body) = try await shelf.read(listed)
         let parts = MailText.parts(MailText.body(body.text), limit: Self.partCharacters)
         let part = MailToolsPlugin.part(call)
         guard part <= parts.count else {
