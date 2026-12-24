@@ -1455,8 +1455,9 @@ public final class ChatRunner {
     /// The areas in use belong to the chat: later answers list them again.
     private func keepAreas(of tools: ToolAnswer) {
         let areas = tools.areasInUse
-        guard areas != records[conversation.id]?.toolAreas ?? ToolAreasInUse() else { return }
-        records.update(conversation.id) { $0.toolAreas = areas }
+        guard areas != records[conversation.id]?.toolAreas ?? ToolAreasInUse(),
+              let last = store.history(in: conversation).last else { return }
+        records.update(conversation.id) { $0.use(areas, after: last.index) }
     }
 
     /// The answer's tools still offered in it.

@@ -431,6 +431,63 @@ extension ToolJSON {
         #expect(service.requests[5].options.tools == service.requests[3].options.tools, "an answer written again too")
     }
 
+    /// An answer written again starts with the areas its question had, also
+    /// after a relaunch: one that only the replaced answer brought in is gone.
+    @Test(arguments: [false, true])
+    func writingAnAnswerAgainRestoresTheAreasOfItsQuestion(relaunched: Bool) async throws {
+        let service = ScriptedEngineService(replies: [
+            Self.calls(ToolAreaTests.find("a")), .init(content: "Ready."),
+            Self.calls(ToolAreaTests.find("b", id: "f2")), .init(content: "Done."),
+            .init(content: "Done again."), .init(content: "Yes."),
+        ])
+        let container = try AppModelContainer.inMemory()
+        let plugins = ["a", "b"].map { ToolAreaTests.area($0, tokens: 100) }
+        var chat = Self.chat(service, container: container, plugins: plugins)
+        await ChatPipelineTests.ask(chat, "Get a")
+        await ChatPipelineTests.ask(chat, "Get b")
+        let id = try #require(chat.selectedID)
+        #expect(chat.chatRecords[id]?.toolAreas == ToolAreaTests.inUse("a", "b"))
+        if relaunched {
+            chat = Self.chat(service, container: container, plugins: plugins)
+            chat.select(id)
+        }
+        chat.regenerate()
+        await chat.waitUntilIdle()
+        await ChatPipelineTests.ask(chat, "Sure?")
+        try #require(service.requests.count == 6)
+        #expect(Self.names(service, 3) == ["find_tools", "use_a", "use_b"])
+        #expect(Self.names(service, 4) == ["find_tools", "use_a"])
+        #expect(Self.names(service, 5) == ["find_tools", "use_a"])
+        #expect(chat.chatRecords[id]?.toolAreas == ToolAreaTests.inUse("a"))
+    }
+
+    /// Stop while an area is joining: the chat keeps it only if the stored
+    /// result says so, and the next answer carries on.
+    @Test func stoppingDuringFindToolsLeavesTheChatInOrder() async throws {
+        let box = ChatBox()
+        let service = ScriptedEngineService(replies: [Self.calls(ToolAreaTests.find("mail")), .init(content: "Hello.")])
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: container),
+                                 plugins: [ToolAreaTests.notes], livePlugins: {
+            // Read again while `find_tools` runs, to see the plugin is there.
+            if let chat = box.chat, chat.isGenerating, service.requests.count == 1 {
+                box.chat = nil
+                chat.stop()
+            }
+            return [ToolAreaTests.mail]
+        })
+        box.chat = chat
+        await ChatPipelineTests.ask(chat, "Find the rent mail")
+        #expect(box.chat == nil && service.requests.count == 1, "stopped as the area joined")
+        await ChatPipelineTests.ask(chat, "Hello")
+        #expect(chat.errorMessage == nil && chat.messages.last?.content == "Hello.")
+        try #require(service.requests.count == 2)
+        let stored = try ChatViewModelTests.storedMessages(container)
+        let result = try #require(stored.first { $0.role == .tool })
+        #expect(result.toolName == "find_tools")
+        #expect(Self.names(service, 1).contains("find_mail") == result.content.contains("Added"))
+    }
+
     /// No instructions of its own: the changed list alone is logged.
     @Test func aChangedListIsALoggedRewrite() async throws {
         var mail = ToolAreaTests.mail
@@ -491,7 +548,8 @@ extension ToolJSON {
         let old = try #require(record.saved)
         #expect(!String(decoding: old, as: UTF8.self).contains("toolAreas"), "a chat without areas saves nothing new")
         #expect(try #require(ChatRecord.restored(from: old, lastIndex: 2)).toolAreas.isEmpty)
-        record.toolAreas = ToolAreaTests.inUse("mail", "browser")
+        record.use(ToolAreaTests.inUse("mail"), after: 0)
+        record.use(ToolAreaTests.inUse("mail", "browser"), after: 2)
         let saved = try #require(record.saved)
         #expect(try #require(ChatRecord.restored(from: saved, lastIndex: 2)).toolAreas == record.toolAreas)
         #expect(try ChatRecord.migrated(saved, currentMemory: nil) == saved)
@@ -500,6 +558,14 @@ extension ToolJSON {
         let unreadable = try JSONSerialization.data(withJSONObject: json)
         let damaged = try #require(ChatRecord.restored(from: unreadable, lastIndex: 2))
         #expect(damaged.toolAreas.isEmpty && damaged.notes == record.notes, "only the areas are dropped")
+        // Rewound, saved or not, the chat has what it had at that message.
+        var rewound = try #require(ChatRecord.restored(from: saved, lastIndex: 2))
+        rewound.rewind(from: 2)
+        #expect(rewound.toolAreas == ToolAreaTests.inUse("mail"))
+        rewound.rewind(from: 0)
+        #expect(rewound.toolAreas.isEmpty)
+        #expect(try #require(ChatRecord.restored(from: saved, lastIndex: 1)).toolAreas == ToolAreaTests.inUse("mail"),
+                "a change whose message was never saved")
     }
 
     /// `find_tools` answers with names, not with anything of the person's.
