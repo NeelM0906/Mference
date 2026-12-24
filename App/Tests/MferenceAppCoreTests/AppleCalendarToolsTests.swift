@@ -25,7 +25,7 @@ import Testing
     static func answer(_ fixture: Fixture, mode: ToolPermissionMode = .allowChanges) throws -> ToolAnswer {
         let registry = ToolRegistry()
         _ = try registry.register(fixture.plugin)
-        return try #require(registry.makeAnswer(for: ToolRequest(conversation: UUID(), mode: mode)))
+        return try #require(registry.openAnswer(for: ToolRequest(conversation: UUID(), mode: mode)))
     }
 
     static let event = ["title": "Dentist", "start": "2026-12-10T15:00", "end": "2026-12-10T15:45"]

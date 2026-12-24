@@ -26,7 +26,7 @@ final class ScriptedOutbound: OutboundChecking {
     func answer(_ plugins: [any ToolPlugin], text: ChatText = ChatText()) throws -> ToolAnswer {
         let registry = ToolRegistry()
         for plugin in plugins { _ = try registry.register(plugin) }
-        return try #require(registry.makeAnswer(for: ToolRequest(conversation: UUID(), chips: [.web]), chatText: text))
+        return try #require(registry.openAnswer(for: ToolRequest(conversation: UUID(), chips: [.web]), chatText: text))
     }
 
     @Test func aSearchWithTextFromAFileAsksAndShowsIt() async throws {

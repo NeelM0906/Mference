@@ -418,7 +418,8 @@ public final class ChatRunner {
                 let quickly = withdrawn != nil && answerNowRequested
                 if quickly, let note = withdrawn { withdrawn = note + " " + Self.shortAnswerNote }
                 // Sent back to search: said on this request.
-                let searchNote = askedToSearch && offerTools && !ranTool ? Self.searchBeforeCitingNote : nil
+                var searchNote: String?
+                if askedToSearch, offerTools, !ranTool, await maySearch() { searchNote = Self.searchBeforeCitingNote }
                 // Writes that finished after an earlier answer stopped: the
                 // model hears what they did before this request.
                 let late = host?.takeLateNotes(conversationID: conversation.id) ?? []
@@ -858,8 +859,7 @@ public final class ChatRunner {
                 // Source numbers with web search offered and nothing searched:
                 // once, the answer is dropped and the model searches first.
                 // (Sources earlier answers found may be cited again.)
-                if offerTools, !askedToSearch, !ranTool, citations.isEmpty,
-                   offered(tools).contains(where: { $0.name == "web_search" }) {
+                if offerTools, !askedToSearch, !ranTool, citations.isEmpty, await maySearch() {
                     let prose = CitationMarkers.removingUnknown(summary.content, valid: earlierNumbers)
                     if prose != summary.content {
                         // This answer may be restored after Stop or a rejected call.
@@ -1462,6 +1462,14 @@ public final class ChatRunner {
     /// The answer's tools still offered in it.
     private func offered(_ tools: ToolAnswer?) -> [ToolDefinition] {
         (tools?.definitions ?? []).filter { !withdrawnToolNames.contains($0.name) }
+    }
+
+    /// Web search is offered, and neither Settings, Offline mode nor the
+    /// chat's Web chip has stopped it since the answer started.
+    private func maySearch() async -> Bool {
+        guard let tools, let search = tools.known["web_search"],
+              offered(tools).contains(where: { $0.name == "web_search" }) else { return false }
+        return await tools.webRefusal(for: search.spec) == nil
     }
 
     /// The numbers of the sources earlier answers showed.

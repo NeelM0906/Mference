@@ -59,6 +59,13 @@ struct FakeToolPlugin: ToolPlugin {
     }
 }
 
+extension ToolRegistry {
+    /// An answer while Settings and Offline mode let calls leave the Mac.
+    @MainActor func openAnswer(for request: ToolRequest, chatText: ChatText = ChatText()) -> ToolAnswer? {
+        makeAnswer(for: request, chatText: chatText, mayLeaveMac: { .open })
+    }
+}
+
 func toolCall(_ name: String, _ arguments: [String: String] = [:], id: String = "c1") -> ToolCall {
     let object = ToolJSON.object(arguments.mapValues(ToolJSON.string))
     return ToolCall(id: id, name: name, arguments: object, argumentsJSON: "{}")
@@ -118,7 +125,7 @@ func toolCall(_ name: String, _ arguments: [String: String] = [:], id: String = 
         let registry = ToolRegistry()
         let registrations = try [Self.notes, Self.web, Self.files].map { try registry.register($0) }
         defer { registrations.forEach { $0.remove() } }
-        let answer = try #require(registry.makeAnswer(for: ToolRequest(conversation: UUID(), chips: [.web])))
+        let answer = try #require(registry.openAnswer(for: ToolRequest(conversation: UUID(), chips: [.web])))
         #expect(answer.definitions.map(\.name) == ["search_notes", "create_note", "web_search"])
         #expect(answer.systemPrompt(now: .now) == "notes prompt\n\nweb prompt")
         #expect(answer.known["search_files"]?.session == nil, "a tool behind an off chip has no session")
@@ -129,9 +136,9 @@ func toolCall(_ name: String, _ arguments: [String: String] = [:], id: String = 
         var files = Self.files
         files.available = false
         _ = try registry.register(files)
-        #expect(registry.makeAnswer(for: ToolRequest(conversation: nil, chips: [.files])) == nil)
+        #expect(registry.openAnswer(for: ToolRequest(conversation: nil, chips: [.files])) == nil)
         _ = try registry.register(Self.notes)
-        let answer = try #require(registry.makeAnswer(for: ToolRequest(conversation: nil, chips: [.files])))
+        let answer = try #require(registry.openAnswer(for: ToolRequest(conversation: nil, chips: [.files])))
         #expect(answer.definitions.map(\.name) == ["search_notes", "create_note"])
     }
 
@@ -140,15 +147,15 @@ func toolCall(_ name: String, _ arguments: [String: String] = [:], id: String = 
         _ = try [Self.notes, Self.web, Self.files].map { try registry.register($0) }
         let chat = UUID()
         let request = ToolRequest(conversation: chat, chips: [.web, .files])
-        let first = try #require(registry.makeAnswer(for: request))
-        let again = try #require(registry.makeAnswer(for: request))
+        let first = try #require(registry.openAnswer(for: request))
+        let again = try #require(registry.openAnswer(for: request))
         #expect(first.toolsSignature == again.toolsSignature)
         #expect(first.definitions.map(\.name) == ["search_notes", "create_note", "web_search", "search_files"])
         // Changing the chat's mode does not change what the model is offered.
         for mode in ToolPermissionMode.allCases {
             var changed = request
             changed.mode = mode
-            #expect(registry.makeAnswer(for: changed)?.toolsSignature == first.toolsSignature)
+            #expect(registry.openAnswer(for: changed)?.toolsSignature == first.toolsSignature)
         }
     }
 

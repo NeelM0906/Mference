@@ -1745,7 +1745,10 @@ public final class ChatViewModel {
         }
         let provider = tools
         return registry.makeAnswer(for: request, chatText: chatText, mayLeaveMac: {
-            await MainActor.run { provider.map { !$0.needsWebConsent && $0.webUnavailableReason == nil } ?? false }
+            await MainActor.run {
+                guard let provider, !provider.needsWebConsent else { return .offInSettings }
+                return provider.webUnavailableReason == nil ? .open : .offline
+            }
         }, isStillThere: { [weak self] tool in
             await self?.hasLiveTool(tool) ?? false
         })

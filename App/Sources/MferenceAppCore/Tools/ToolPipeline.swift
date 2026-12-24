@@ -177,6 +177,10 @@ public struct ToolPipeline: Sendable {
             await done(.cancelled, ToolOutcome(
                 content: "Stopped before \(spec.title.lowercasedFirst) started, so it was not run."))
         }
+        func refused(_ refusal: ToolRefusal) async -> ToolCallResult {
+            let refusal = refusal == .webOff ? await answer.webRefusal(for: spec) ?? refusal : refusal
+            return await done(.refused, Self.failure(refusal.message(tool: spec.title)))
+        }
         if Task.isCancelled { return await stopped() }
         answer.noteUse(of: call.name)
 
@@ -188,10 +192,8 @@ public struct ToolPipeline: Sendable {
 
         // What cannot run at all is refused first: no question, and no
         // invitation to fix the arguments of a call that would be refused.
-        guard await answer.hasPlugin(for: known) else {
-            return await done(.refused, Self.failure(ToolRefusal.unavailable.message(tool: spec.title)))
-        }
-        let revision = answer.permissionRevision
+        guard await answer.hasPlugin(for: known) else { return await refused(.unavailable) }
+        let revision = answer.permissionRevision(for: spec)
         let grant = known.plugin.grant(for: call, spec: spec, live: known.live)
         var granted = false
         if let grant, let approvals {
@@ -199,12 +201,8 @@ public struct ToolPipeline: Sendable {
         }
         if Task.isCancelled { return await stopped() }
         let decision = answer.decision(for: spec, grantedForChat: granted)
-        if case .refuse(let refusal) = decision {
-            return await done(.refused, Self.failure(refusal.message(tool: spec.title)))
-        }
-        guard await answer.mayRun(spec) else {
-            return await done(.refused, Self.failure(ToolRefusal.webOff.message(tool: spec.title)))
-        }
+        if case .refuse(let refusal) = decision { return await refused(refusal) }
+        if let refusal = await answer.webRefusal(for: spec) { return await refused(refusal) }
         if spec.effect.isWrite, continuityReview == .conflict {
             return await done(.refused, Self.failure(Self.exclusionConflict,
                 detail: "Stopped because the content included something you asked to leave out."))
@@ -212,9 +210,7 @@ public struct ToolPipeline: Sendable {
         if spec.effect.isWrite, writeIntent == .refuse {
             return await done(.refused, Self.failure(Self.noChangeRequested))
         }
-        guard let session = known.session else {
-            return await done(.refused, Self.failure(ToolRefusal.unavailable.message(tool: spec.title)))
-        }
+        guard let session = known.session else { return await refused(.unavailable) }
         if let area = answer.waitingArea(of: call.name) {
             return await done(.refused, Self.failure(FindToolsPlugin.waitingNote(tool: call.name, area: area),
                                                      detail: "\(spec.title) was not ready to use yet."))
@@ -257,7 +253,7 @@ public struct ToolPipeline: Sendable {
         // Hooks and approval previews can suspend. Never start a call on an
         // obsolete automatic permission or an obsolete chat grant.
         let changed = Self.failure("\(spec.title) was not run because permissions changed.")
-        guard revision == answer.permissionRevision else { return await done(.refused, changed) }
+        guard revision == answer.permissionRevision(for: spec) else { return await done(.refused, changed) }
         let requireReview = unresolvedPriorWrite || repeatedWrite || writeIntent == .confirm || continuityReview == .check
             || !fileSources.isEmpty || mustReview
         var reviewedDraft = false
@@ -302,7 +298,7 @@ public struct ToolPipeline: Sendable {
                                               pluginID: known.plugin.id, effect: spec.effect,
                                               presentation: preview,
                                               mayAllowForChat: mayAllowForChat && grant != nil, grant: grant)
-            guard revision == answer.permissionRevision else { return await done(.refused, changed) }
+            guard revision == answer.permissionRevision(for: spec) else { return await done(.refused, changed) }
             record(.permissionAsked(request))
             let reply = await approvals.requestApproval(request)
             // Nobody answered (Stop, the chat closed): not the person's no.
@@ -348,7 +344,7 @@ public struct ToolPipeline: Sendable {
                         + "what you have."))
             }
             if case .refuse(let refusal) = answer.decision(for: spec, grantedForChat: true) {
-                return await done(.refused, Self.failure(refusal.message(tool: spec.title)))
+                return await refused(refusal)
             }
             // Calendar items may have moved or changed while their card was open.
             if spec.effect.isWrite, await known.plugin.approvalPresentation(of: call) != proposed {
@@ -364,13 +360,9 @@ public struct ToolPipeline: Sendable {
 
         // Web and Offline mode are read again now, whatever the tool does,
         // and so is whether its plugin is still there.
-        guard await answer.mayRun(spec) else {
-            return await done(.refused, Self.failure(ToolRefusal.webOff.message(tool: spec.title)))
-        }
-        guard await answer.hasPlugin(for: known) else {
-            return await done(.refused, Self.failure(ToolRefusal.unavailable.message(tool: spec.title)))
-        }
-        guard revision == answer.permissionRevision else { return await done(.refused, changed) }
+        if let refusal = await answer.webRefusal(for: spec) { return await refused(refusal) }
+        guard await answer.hasPlugin(for: known) else { return await refused(.unavailable) }
+        guard revision == answer.permissionRevision(for: spec) else { return await done(.refused, changed) }
         if answer.toolsClosed { return await done(.closed, ToolOutcome(content: Self.closedMessage)) }
         // A stopped answer starts nothing new.
         if Task.isCancelled { return await stopped() }
@@ -397,7 +389,7 @@ public struct ToolPipeline: Sendable {
         // is not cancelled. A stop returns at once and the write goes on.
         let abandons = spec.effect == .reads || spec.effect == .leavesMac
         let (raw, ending, work) = await Self.runCancellable(limits: limits, abandons: abandons) {
-            guard revision == answer.permissionRevision else { return changed }
+            guard revision == answer.permissionRevision(for: spec) else { return changed }
             return await session.run(call, context: context)
         }
         open.withLock { $0 = false }

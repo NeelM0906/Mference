@@ -120,13 +120,14 @@ public final class ToolRegistry: Sendable {
     /// The tools for one answer, with a fresh session per plugin that offers
     /// any (so sources are numbered from 1). Nil when no tool is offered.
     /// `mayLeaveMac`: read again right before each call that leaves the Mac,
-    /// so Offline mode or web switched off in Settings stops the next one.
+    /// so Offline mode or web switched off in Settings stops the next one,
+    /// and the refusal says which it was.
     /// `chatText`: the chat's own text, to recognize private text on its way out.
     /// `isStillThere`: read before each call of a live plugin's tool, so one
     /// that went or changed since the answer started is refused.
     @MainActor
     public func makeAnswer(for request: ToolRequest, chatText: ChatText = ChatText(),
-                           mayLeaveMac: @escaping @Sendable () async -> Bool = { true },
+                           mayLeaveMac: @escaping @Sendable () async -> WebAccess,
                            isStillThere: @escaping @Sendable (LiveTool) async -> Bool
                                = { _ in true }) -> ToolAnswer? {
         let context = ToolSessionContext(conversation: request.conversation, chips: request.chips)
@@ -236,7 +237,7 @@ public final class ToolAnswer: Sendable {
     /// Chat numbers by source key, and the next unused number.
     private let numbering: Mutex<(byKey: [String: Int], next: Int)>
     private let closing = Mutex<(closed: Bool, withdrawn: Set<String>)>((false, []))
-    private let mayLeaveMac: @Sendable () async -> Bool
+    private let mayLeaveMac: @Sendable () async -> WebAccess
     private let isStillThere: @Sendable (LiveTool) async -> Bool
     /// The chat's text: read when a call first leaves the Mac, then added to
     /// as tools return more and the person writes again (Steer).
@@ -256,11 +257,16 @@ public final class ToolAnswer: Sendable {
         var settings: [String: ToolSetting]
         var webEnabled: Bool
         var revision: UInt64 = 0
+        var webRevision: UInt64 = 0
     }
-    var permissionRevision: UInt64 { permissions.withLock { $0.revision } }
+    /// Changes when what a call of `spec` was decided by did. The Web switch
+    /// says nothing about a call that stays on this Mac.
+    func permissionRevision(for spec: ToolSpec) -> UInt64 {
+        permissions.withLock { spec.leavesMac ? $0.revision &+ $0.webRevision : $0.revision }
+    }
 
     init(request: ToolRequest, parts: [Part], known: [String: Known], areas: [ToolAreaList.Area] = [],
-         chatText: ChatText = ChatText(), mayLeaveMac: @escaping @Sendable () async -> Bool = { true },
+         chatText: ChatText = ChatText(), mayLeaveMac: @escaping @Sendable () async -> WebAccess,
          isStillThere: @escaping @Sendable (LiveTool) async -> Bool = { _ in true }) {
         self.request = request
         self.parts = parts
@@ -307,7 +313,7 @@ public final class ToolAnswer: Sendable {
             let enabled = enabled && request.webEnabled
             if $0.webEnabled != enabled {
                 $0.webEnabled = enabled
-                $0.revision &+= 1
+                $0.webRevision &+= 1
             }
         }
     }
@@ -352,10 +358,16 @@ public final class ToolAnswer: Sendable {
         }
     }
 
-    /// Whether a call of `spec` may run as far as leaving the Mac goes.
-    func mayRun(_ spec: ToolSpec) async -> Bool {
-        guard spec.leavesMac else { return true }
-        return await mayLeaveMac() && permissions.withLock { $0.webEnabled }
+    /// Why a call of `spec` may not leave the Mac now; nil when it may, or
+    /// never does. What holds for the whole app comes before the chat's chip,
+    /// which is off in an answer that started with the web blocked.
+    func webRefusal(for spec: ToolSpec) async -> ToolRefusal? {
+        guard spec.leavesMac else { return nil }
+        return switch await mayLeaveMac() {
+        case .offline: .offline
+        case .offInSettings: .webOffInSettings
+        case .open: permissions.withLock { $0.webEnabled } ? nil : .webOff
+        }
     }
 
     /// The decision for a call now, from the current mode and settings.
@@ -397,7 +409,8 @@ public final class ToolAnswer: Sendable {
         let area = areas.withLock { list in list.available.first { $0.area.id == id } }
         var usable: [ToolSpec] = []
         for spec in area?.tools ?? [] where decision(for: spec, grantedForChat: false).isOffered {
-            guard let known = known[spec.name], await mayRun(spec), await hasPlugin(for: known) else { continue }
+            guard let known = known[spec.name], await webRefusal(for: spec) == nil,
+                  await hasPlugin(for: known) else { continue }
             usable.append(spec)
         }
         guard !usable.isEmpty else { return nil }

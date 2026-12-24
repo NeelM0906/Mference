@@ -49,7 +49,8 @@ import Testing
         for plugin in plugins { _ = try registry.register(plugin, isLive: isLive) }
         let request = ToolRequest(conversation: UUID(), mode: mode, chips: web ? [.web] : [], settings: settings,
                                   areas: areas)
-        return try #require(registry.makeAnswer(for: request, isStillThere: isStillThere))
+        let answer = registry.makeAnswer(for: request, mayLeaveMac: { .open }, isStillThere: isStillThere)
+        return try #require(answer)
     }
 
     func names(_ answer: ToolAnswer) -> [String] { answer.definitions.map(\.name) }
@@ -85,7 +86,7 @@ import Testing
         for mode in ToolPermissionMode.allCases {
             for areas in [ToolAreasInUse(), Self.inUse("browser", "linear")] {
                 let request = ToolRequest(conversation: nil, mode: mode, chips: [.web, .files], areas: areas)
-                let answer = try #require(registry.makeAnswer(for: request))
+                let answer = try #require(registry.openAnswer(for: request))
                 #expect(answer.definitions == expected)
                 #expect(answer.toolsSignature == ToolJSON.canonicalText(of: expected))
                 #expect(answer.systemPrompt(now: .distantPast) == prompts.joined(separator: "\n\n"))
