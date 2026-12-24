@@ -161,6 +161,29 @@ import Testing
         }
     }
 
+    /// The timer, or the main window as it closes.
+    @Test func anAnswerAboutTheIdleTimeAlsoCountsForALockMeanwhile() async {
+        for yes in [true, false] {
+            owner.onAsk = {}
+            owner.answers = [true, yes]
+            let lock = lock(minutes: 5)
+            await lock.unlock()
+            owner.onAsk = { lock.lock() }
+            #expect(await lock.setIdleMinutes(15) == yes)
+            #expect(lock.isLocked == !yes && lock.idleMinutes == (yes ? 15 : 5))
+        }
+    }
+
+    @Test func noOtherIdleTimeWhileAQuestionIsOnScreen() async {
+        owner.answers = [true, true]
+        let lock = lock(minutes: 5)
+        await lock.unlock()
+        var stricterWasTaken: Bool?
+        owner.onAsk = { stricterWasTaken = await lock.setIdleMinutes(1) }
+        #expect(await lock.setIdleMinutes(15))
+        #expect(stricterWasTaken == false && lock.idleMinutes == 15)
+    }
+
     @Test func whileTheLockIsOffNoIdleTimeAsks() async {
         let lock = lock(on: false, minutes: 5)
         #expect(await lock.setIdleMinutes(0) && lock.idleMinutes == 0 && owner.reasons.isEmpty)

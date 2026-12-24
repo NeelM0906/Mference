@@ -41,8 +41,8 @@ public struct DeviceOwnerCheck: OwnerChecking {
 /// `isLocked` before it shows or takes content: the window, the ⌥Space panel,
 /// the menu bar items, the main menu's own commands ("Ask About Sources…",
 /// Dictate, Record Meeting…, Transcribe Audio File…) and the "Ask Mference"
-/// service. Closing the main window locks. What runs goes on; its next
-/// question waits for `waitUntilUnlocked()`.
+/// service. The main window calls `lock()` when it closes. What runs goes on;
+/// its next question waits for `waitUntilUnlocked()`.
 @MainActor
 @Observable
 public final class AppLock {
@@ -163,10 +163,11 @@ public final class AppLock {
 
     /// A longer time, or none, asks first: it makes the lock weaker, like
     /// turning it off. A shorter one does not. Ignored while locked, like
-    /// everything else in Settings.
+    /// everything else in Settings, and while a question is on screen: its
+    /// answer would overwrite this choice.
     @discardableResult
     public func setIdleMinutes(_ minutes: Int) async -> Bool {
-        guard !isLocked, Self.idleChoices.contains(minutes) else { return false }
+        guard !isLocked, !isAsking, Self.idleChoices.contains(minutes) else { return false }
         let isWeaker = idleMinutes != 0 && (minutes == 0 || minutes > idleMinutes)
         if isOn, isWeaker, await !confirm("change when it locks") { return false }
         idleMinutes = minutes
