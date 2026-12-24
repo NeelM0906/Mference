@@ -7,6 +7,8 @@ import Foundation
 enum ChatAction: String {
     case pending = "actionPending"
     case settled = "actionSettled"
+    /// On a message of the person's, which has no finish of its own.
+    static let steeredMark = "steered"
 
     struct Key: Hashable {
         let tool: String
@@ -51,4 +53,9 @@ extension StoredMessage {
     /// A change, send or delete whose result is not known: it was still
     /// running when its answer stopped, or when the app was closed.
     public var isPendingAction: Bool { finishRawValue == ChatAction.pending.rawValue }
+
+    /// The person moved this message into a running answer (Steer), so the
+    /// answer's steps stand on both sides of it. Not known for chats from
+    /// before 2026-12-24.
+    public var isSteered: Bool { role == .user && finishRawValue == ChatAction.steeredMark }
 }

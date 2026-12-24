@@ -432,8 +432,11 @@ struct MessageView: View {
     @ViewBuilder
     private var answer: some View {
         if message.isStoppedBeforeAnswering {
-            StoppedBeforeAnsweringCard(steps: message.steps, onAnswer: onAnswerFromGathered,
-                                       onRetry: isLastAnswer ? onRegenerate : nil)
+            VStack(alignment: .leading, spacing: MFSpacing.m) {
+                if let toolGroup, toolGroup.holdsSend { ToolStepGroupView(group: toolGroup, isExpanded: true) }
+                StoppedBeforeAnsweringCard(steps: message.steps, onAnswer: onAnswerFromGathered,
+                                           onRetry: isLastAnswer ? onRegenerate : nil)
+            }
         } else {
             writtenAnswer
         }
