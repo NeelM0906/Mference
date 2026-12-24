@@ -89,6 +89,48 @@ public struct ToolSpec: Sendable, Hashable {
     }
 }
 
+/// The only tools a chat may use while a skill is on. It takes tools away and
+/// never gives one: the chat's permission, Settings and Web decide as before.
+public struct ToolLimit: Sendable, Hashable {
+    /// What sets it, as a refusal names it ("the skill “trip-packing”").
+    public var source: String
+    /// The tools it allows. Nil: every tool that only looks.
+    public var tools: Set<String>?
+    /// Allowed beside them: what the limit's own instructions need.
+    public var alsoAllowed: Set<String>
+    /// What the model reads as long as the limit holds.
+    public var instructions: String?
+
+    public init(source: String, tools: Set<String>?, alsoAllowed: Set<String> = [], instructions: String? = nil) {
+        self.source = source
+        self.tools = tools
+        self.alsoAllowed = alsoAllowed
+        self.instructions = instructions
+    }
+
+    func names(_ tool: String) -> Bool { alsoAllowed.contains(tool) || tools?.contains(tool) == true }
+
+    func allows(_ spec: ToolSpec) -> Bool {
+        names(spec.name) || (tools == nil && !spec.effect.isWrite && spec.runsInReadOnly)
+    }
+
+    func refusal(tool title: String) -> String {
+        "\(title) was not run: it is not one of the tools of \(source), which this chat is using. Go on without it, "
+            + "and say what you could not do. The person can turn that off above the message field."
+    }
+}
+
+/// Which limit each chat has. Read from any thread, for every call.
+public protocol ChatLimiting: Sendable {
+    /// Nil `chat`: the new chat on screen, not saved yet.
+    func limit(for chat: UUID?) -> ToolLimit?
+    /// The new chat on screen was saved as `chat`.
+    @MainActor func savedNewChat(as chat: UUID)
+    /// The person started another new chat.
+    @MainActor func startedNewChat()
+    @MainActor func forgetChat(_ chat: UUID)
+}
+
 /// What a tool row, a transcript line or an approval request shows for one
 /// call. Kept apart from running the call so an old chat renders the same.
 public enum ToolCardKind: String, Sendable, Hashable, Codable {

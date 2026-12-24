@@ -185,11 +185,14 @@ public final class ToolRegistry: Sendable {
     /// so Offline mode or web switched off in Settings stops the next one,
     /// and the refusal says which it was.
     /// `chatText`: the chat's own text, to recognize private text on its way out.
+    /// `limit`: the only tools the chat may use now. Read again for each
+    /// request and right before each call.
     /// `pluginNow`: a live plugin as it is now, nil when it is gone. Read
     /// before each call of its tools, so one that went or changed since the
     /// answer started is refused.
     @MainActor
     public func makeAnswer(for request: ToolRequest, chatText: ChatText = ChatText(),
+                           limit: @escaping @Sendable () -> ToolLimit? = { nil },
                            mayLeaveMac: @escaping @Sendable () async -> WebAccess,
                            pluginNow: @escaping @Sendable (LivePlugin) async -> LivePlugin? = { $0 }) -> ToolAnswer? {
         let context = ToolSessionContext(conversation: request.conversation, chips: request.chips,
@@ -224,7 +227,7 @@ public final class ToolRegistry: Sendable {
                                                                session: plugin.makeSession(context))
         }
         return ToolAnswer(request: request, parts: parts, known: known, areas: areas, chatText: chatText,
-                          mayLeaveMac: mayLeaveMac, pluginNow: pluginNow)
+                          limit: limit, mayLeaveMac: mayLeaveMac, pluginNow: pluginNow)
     }
 
     /// The areas with a tool to add, in registration order. The first plugin
@@ -299,6 +302,8 @@ public final class ToolAnswer: Sendable {
     /// Chat numbers by source key, and the next unused number.
     private let numbering: Mutex<(byKey: [String: Int], next: Int)>
     private let closing = Mutex<(closed: Bool, withdrawn: Set<String>)>((false, []))
+    private let limitNow: @Sendable () -> ToolLimit?
+    private let lastLimit = Mutex<ToolLimit?>(nil)
     private let mayLeaveMac: @Sendable () async -> WebAccess
     private let pluginNow: @Sendable (LivePlugin) async -> LivePlugin?
     /// The chat's text: read when a call first leaves the Mac, then added to
@@ -328,7 +333,8 @@ public final class ToolAnswer: Sendable {
     }
 
     init(request: ToolRequest, parts: [Part], known: [String: Known], areas: [ToolAreaList.Area] = [],
-         chatText: ChatText = ChatText(), mayLeaveMac: @escaping @Sendable () async -> WebAccess,
+         chatText: ChatText = ChatText(), limit: @escaping @Sendable () -> ToolLimit? = { nil },
+         mayLeaveMac: @escaping @Sendable () async -> WebAccess,
          pluginNow: @escaping @Sendable (LivePlugin) async -> LivePlugin? = { $0 }) {
         self.request = request
         self.parts = parts
@@ -336,6 +342,7 @@ public final class ToolAnswer: Sendable {
         alwaysListed = (parts.filter { $0.area == nil } + parts.filter { $0.area != nil }).flatMap(\.alwaysListed)
             + [known[FindToolsPlugin.toolName]?.spec].compactMap { $0 }
         self.areas = Mutex(ToolAreaList(areas: areas, inUse: request.areas))
+        limitNow = limit
         self.mayLeaveMac = mayLeaveMac
         self.pluginNow = pluginNow
         self.chatText = Mutex(HeldText(isPrivateChat: chatText.isPrivateChat, typed: chatText.personWrote,
@@ -441,6 +448,15 @@ public final class ToolAnswer: Sendable {
         return current.decision(for: spec, grantedForChat: grantedForChat)
     }
 
+    /// The limit calls are decided by now. An answer that had one never runs
+    /// without: the model has read what came with it.
+    public var limit: ToolLimit? {
+        lastLimit.withLock { last in
+            if let now = limitNow() { last = now }
+            return last
+        }
+    }
+
     // MARK: Areas
 
     /// Whether the plugin behind `tool` is still there to run it as it was.
@@ -464,7 +480,8 @@ public final class ToolAnswer: Sendable {
 
     /// The area `tool` waits in, not listed yet.
     func waitingArea(of tool: String) -> String? {
-        areas.withLock { list in
+        if limit?.names(tool) == true { return nil }
+        return areas.withLock { list in
             list.available.first { area in
                 area.tools.contains { $0.name == tool } && !list.isListed(area.area.id)
             }?.area.id
@@ -479,7 +496,8 @@ public final class ToolAnswer: Sendable {
         }
         if tooLarge { return .tooLarge }
         var usable: [ToolSpec] = []
-        for spec in area?.tools ?? [] where decision(for: spec, grantedForChat: false).isOffered {
+        let limit = limit
+        for spec in area?.tools ?? [] where limit?.allows(spec) != false && decision(for: spec, grantedForChat: false).isOffered {
             guard let known = known[spec.name], await webRefusal(for: spec) == nil,
                   await hasPlugin(for: known) else { continue }
             usable.append(spec)
@@ -506,8 +524,17 @@ public final class ToolAnswer: Sendable {
     /// `find_tools`, then the areas in the order they joined. The same
     /// request gives the same list, and only an area that joins changes it
     /// during the answer (the templates render it at the top of the prompt,
-    /// so the engine reads the whole prompt again after a change).
-    public var tools: [ToolSpec] { alwaysListed + areas.withLock { $0.listed.flatMap(\.tools) } }
+    /// so the engine reads the whole prompt again after a change). A limit
+    /// leaves only the tools it allows, and lists those it names at once,
+    /// whatever their area.
+    public var tools: [ToolSpec] {
+        let listed = alwaysListed + areas.withLock { $0.listed.flatMap(\.tools) }
+        guard let limit else { return listed }
+        let allowed = listed.filter(limit.allows)
+        return allowed + parts.flatMap(\.tools).filter { spec in
+            limit.names(spec.name) && known[spec.name]?.session != nil && !allowed.contains(spec)
+        }
+    }
 
     public var definitions: [ToolDefinition] { tools.map(\.definition) }
 
@@ -537,11 +564,17 @@ public final class ToolAnswer: Sendable {
     public var areasInUse: ToolAreasInUse { areas.withLock { $0.inUse } }
 
     /// The sessions' instructions, in plugin order, then those of the areas
-    /// in the order they joined.
+    /// in the order they joined. With a limit, those of the plugins that
+    /// still have a tool listed, then the limit's own.
     public func systemPrompt(now: Date) -> String? {
         let joined = areas.withLock { $0.listed.map(\.id) }
-        let listed = parts.filter { $0.area == nil } + joined.flatMap { id in parts.filter { $0.area?.id == id } }
-        let prompts = listed.compactMap { $0.session.systemPrompt(now: now) }
+        var listed = parts.filter { $0.area == nil } + joined.flatMap { id in parts.filter { $0.area?.id == id } }
+        let limit = limit
+        if limit != nil {
+            let names = Set(tools.map(\.name))
+            listed = parts.filter { part in part.tools.contains { names.contains($0.name) } }
+        }
+        let prompts = listed.compactMap { $0.session.systemPrompt(now: now) } + [limit?.instructions].compactMap { $0 }
         return prompts.isEmpty ? nil : prompts.joined(separator: "\n\n")
     }
 

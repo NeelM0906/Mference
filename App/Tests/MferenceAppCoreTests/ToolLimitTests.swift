@@ -1,0 +1,133 @@
+import Foundation
+@testable import MferenceAppCore
+import Synchronization
+import Testing
+
+/// A chat limited to a skill's tools (`ToolLimit`): the limit takes tools
+/// away, holds for the whole answer, and never gives a permission.
+@MainActor
+@Suite struct ToolLimitTests {
+    /// A limit that can change while an answer runs.
+    final class Switch: Sendable {
+        let now = Mutex<ToolLimit?>(nil)
+        func set(_ limit: ToolLimit?) { now.withLock { $0 = limit } }
+    }
+
+    static func skill(_ tools: Set<String>?, also: Set<String> = []) -> ToolLimit {
+        ToolLimit(source: "the skill “packing”", tools: tools, alsoAllowed: also, instructions: "pack well")
+    }
+
+    static func answer(_ limit: Switch, mode: ToolPermissionMode = .askFirst,
+                       settings: [String: ToolSetting] = [:]) throws -> ToolAnswer {
+        let registry = ToolRegistry()
+        _ = try registry.register(ToolRegistryTests.web)
+        _ = try registry.register(ToolAreaTests.notes)
+        registry.registerLive(ToolAreaTests.mail)
+        registry.registerLive(ToolAreaTests.browser)
+        let request = ToolRequest(conversation: UUID(), mode: mode, chips: [.web], settings: settings)
+        return try #require(registry.makeAnswer(for: request, limit: { limit.now.withLock { $0 } },
+                                                mayLeaveMac: { .open }))
+    }
+
+    static func names(_ answer: ToolAnswer) -> [String] { answer.tools.map(\.name) }
+
+    @Test func onlyTheListedToolsAreOffered() throws {
+        let limit = Switch()
+        let answer = try Self.answer(limit)
+        #expect(Self.names(answer) == ["web_search", "search_notes", "create_note", "browser_open", "find_tools"])
+        // A tool that waits in an area is there at once: there is no
+        // `find_tools` to ask for it.
+        limit.set(Self.skill(["create_note", "read_mail", "not_a_tool"]))
+        #expect(Self.names(answer) == ["create_note", "read_mail"])
+        #expect(answer.waitingArea(of: "read_mail") == nil)
+    }
+
+    @Test func withoutAListOnlyToolsThatLookAreOffered() async throws {
+        let limit = Switch()
+        limit.set(Self.skill(nil, also: ["create_note"]))
+        let answer = try Self.answer(limit)
+        // `browser_open` looks something up; `create_note` is allowed by name.
+        #expect(Self.names(answer) == ["web_search", "search_notes", "create_note", "browser_open", "find_tools"])
+        limit.set(Self.skill(nil))
+        #expect(Self.names(answer) == ["web_search", "search_notes", "browser_open", "find_tools"])
+        #expect(await answer.bringIn("browser") == .added([try #require(answer.known["browser_read"]).spec], left: []))
+        #expect(!Self.names(answer).contains("browser_click"))
+    }
+
+    @Test func aCallOutsideTheLimitNeverRuns() async throws {
+        let limit = Switch(), ran = Mutex<[String]>([])
+        var notes = ToolAreaTests.notes
+        notes.handler = { call in
+            ran.withLock { $0.append(call.name) }
+            return ToolOutcome(content: "ran")
+        }
+        let registry = ToolRegistry()
+        _ = try registry.register(notes)
+        limit.set(Self.skill(["search_notes"]))
+        // Allowed in Settings, and in a mode that runs changes: still no.
+        let request = ToolRequest(conversation: UUID(), mode: .allowChanges, settings: ["create_note": .allow])
+        let answer = try #require(registry.makeAnswer(for: request, limit: { limit.now.withLock { $0 } },
+                                                      mayLeaveMac: { .open }))
+        let refused = await ToolPipeline().run(toolCall("create_note"), in: answer)
+        #expect(refused.status == .refused)
+        #expect(refused.outcome.content.contains("the skill “packing”"))
+        #expect(await ToolPipeline().run(toolCall("search_notes"), in: answer).status == .ran)
+        #expect(ran.withLock { $0 } == ["search_notes"])
+    }
+
+    /// A limit names tools; what they may do is decided as before.
+    @Test func aLimitGivesNoPermission() async throws {
+        let limit = Switch()
+        limit.set(Self.skill(["create_note"]))
+        let readOnly = try Self.answer(limit, mode: .readOnly)
+        #expect(await ToolPipeline().run(toolCall("create_note"), in: readOnly).status == .refused)
+        let off = try Self.answer(limit, settings: ["create_note": .off])
+        #expect(Self.names(off).isEmpty)
+        #expect(await ToolPipeline().run(toolCall("create_note"), in: off).status == .refused)
+        // Ask first asks: with nobody to ask, it does not run.
+        let asks = try Self.answer(limit)
+        #expect(await ToolPipeline().run(toolCall("create_note"), in: asks).status == .refused)
+    }
+
+    /// The person ends the skill while its answer runs: the model has read
+    /// its instructions, so the answer keeps the limit.
+    @Test func anAnswerKeepsTheLimitItHad() async throws {
+        let limit = Switch()
+        let answer = try Self.answer(limit)
+        limit.set(Self.skill(["search_notes"]))
+        #expect(Self.names(answer) == ["search_notes"])
+        limit.set(nil)
+        #expect(Self.names(answer) == ["search_notes"])
+        #expect(await ToolPipeline().run(toolCall("web_search"), in: answer).status == .refused)
+        #expect(Self.names(try Self.answer(limit)).contains("web_search"))
+    }
+
+    /// A skill picked while a card waits: the person's yes was to a call that
+    /// may no longer run.
+    @Test func aLimitSetWhileACardWaitsStopsTheCall() async throws {
+        struct Yes: ToolApprovalAsking {
+            let limit: Switch
+            func approvalGranted(_ grant: ToolGrant, conversation: UUID?) async -> Bool { false }
+            func requestApproval(_ request: ToolApprovalRequest) async -> ToolApprovalAnswer {
+                limit.set(ToolLimitTests.skill(["search_notes"]))
+                return .approveOnce
+            }
+        }
+        let limit = Switch()
+        let answer = try Self.answer(limit)
+        let result = await ToolPipeline(approvals: Yes(limit: limit)).run(toolCall("create_note"), in: answer)
+        #expect(result.status == .refused)
+        #expect(result.outcome.content.contains("the skill “packing”"))
+    }
+
+    @Test func theInstructionsComeWithTheLimit() throws {
+        let limit = Switch()
+        let answer = try Self.answer(limit)
+        #expect(answer.systemPrompt(now: .now) == "web prompt\n\nnotes prompt")
+        // Web's instructions go with its tools, and mail's come.
+        limit.set(Self.skill(["search_notes", "find_mail"]))
+        #expect(answer.systemPrompt(now: .now) == "notes prompt\n\nmail prompt\n\npack well")
+        limit.set(Self.skill([]))
+        #expect(answer.systemPrompt(now: .now) == "pack well")
+    }
+}

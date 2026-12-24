@@ -648,7 +648,7 @@ public final class ChatRunner {
                         : unavailableFileSearch ? .missingSource : nil
                     // Written together, with the same list: no call's tools
                     // leave to make room for another's.
-                    let joined = tools.areasInUse.joined
+                    let joined = tools.areasInUse.joined, limit = tools.limit
                     for call in summary.toolCalls { tools.noteUse(of: call.name) }
                     for call in summary.toolCalls {
                         try Task.checkCancellation()
@@ -800,8 +800,8 @@ public final class ChatRunner {
                         host?.updateStreaming { $0.steps = shownSteps; $0.citations = shownCitations }
                     }
                     try Task.checkCancellation()
-                    // An area's instructions come and go with its tools.
-                    if usesRecord, tools.areasInUse.joined != joined { prepareRecord(memory: memory, steering: true) }
+                    // An area's or a skill's instructions come and go with its tools.
+                    if usesRecord, tools.areasInUse.joined != joined || tools.limit != limit { prepareRecord(memory: memory, steering: true) }
                     // Reminders of the repeat guard, after this round's results.
                     let reminders = repeatGuard.takeReminders()
                     if usesRecord, let lastResult {
