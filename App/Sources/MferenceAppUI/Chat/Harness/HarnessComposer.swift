@@ -122,7 +122,7 @@ struct HarnessComposer: View {
             }
             if let approvals = models.approvals, let request = approvals.pendingApproval {
                 ComposerApprovalCard(request: request, onTyped: { draft += $0 }) {
-                    approvals.answer(request, with: $0)
+                    approvals.answer(request, with: $0, chosen: $1)
                 }
                     .id(request.id)
             } else {

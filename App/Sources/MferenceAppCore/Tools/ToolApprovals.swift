@@ -62,7 +62,9 @@ public struct ToolApprovalRequest: Sendable, Hashable, Identifiable {
         self.effect = effect
         self.presentation = presentation
         // A grant is kept per chat: without one there is nothing to allow.
+        // Ticked boxes are one card's answer, so there is nothing to keep.
         self.mayAllowForChat = mayAllowForChat && !effect.alwaysAsks && conversation != nil
+            && presentation.choices?.isEmpty != false
         self.grant = grant ?? .tool(toolName)
     }
 }
@@ -82,12 +84,31 @@ public enum ToolApprovalAnswer: String, Sendable, Hashable, Codable {
     public var approves: Bool { self == .approveOnce || self == .allowForChat }
 }
 
+/// The person's answer, with the boxes they ticked when the card had any.
+public struct ToolApprovalReply: Sendable, Hashable {
+    public var answer: ToolApprovalAnswer
+    public var chosen: Set<String>?
+
+    public init(_ answer: ToolApprovalAnswer, chosen: Set<String>? = nil) {
+        self.answer = answer
+        self.chosen = chosen
+    }
+}
+
 /// What the call pipeline needs from approvals, from any task.
 public protocol ToolApprovalAsking: Sendable {
     /// Whether the person chose "Allow for this chat" for this grant.
     func approvalGranted(_ grant: ToolGrant, conversation: UUID?) async -> Bool
     /// Asks and waits. A cancelled task gets `.cancelled`.
     func requestApproval(_ request: ToolApprovalRequest) async -> ToolApprovalAnswer
+    /// The same, with the ticked boxes.
+    func requestReply(_ request: ToolApprovalRequest) async -> ToolApprovalReply
+}
+
+extension ToolApprovalAsking {
+    public func requestReply(_ request: ToolApprovalRequest) async -> ToolApprovalReply {
+        ToolApprovalReply(await requestApproval(request))
+    }
 }
 
 /// Pending tool approvals and "allow for this chat" grants. Kept apart from
@@ -101,7 +122,7 @@ public final class ToolApprovals {
     public private(set) var pending: [ToolApprovalRequest] = []
     /// What is allowed for the rest of a chat, by chat.
     public private(set) var grants: [UUID: Set<ToolGrant>] = [:]
-    @ObservationIgnored private var waiting: [UUID: CheckedContinuation<ToolApprovalAnswer, Never>] = [:]
+    @ObservationIgnored private var waiting: [UUID: CheckedContinuation<ToolApprovalReply, Never>] = [:]
 
     public init() {}
 
@@ -123,9 +144,13 @@ public final class ToolApprovals {
     /// Asks and waits for `answer(_:with:)`. Cancelling the asking task
     /// answers `.cancelled` and removes the request.
     public func ask(_ request: ToolApprovalRequest) async -> ToolApprovalAnswer {
-        if Task.isCancelled { return .cancelled }
+        await askForReply(request).answer
+    }
+
+    func askForReply(_ request: ToolApprovalRequest) async -> ToolApprovalReply {
+        if Task.isCancelled { return ToolApprovalReply(.cancelled) }
         if request.mayAllowForChat, isAllowedForChat(request.grant, in: request.conversation) {
-            return .approveOnce
+            return ToolApprovalReply(.approveOnce)
         }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -138,17 +163,23 @@ public final class ToolApprovals {
     }
 
     /// Answers a pending request once. Returns false when it was already
-    /// answered or is unknown (a second click, a late key press).
+    /// answered or is unknown (a second click, a late key press), and for an
+    /// approval with none of its boxes in `chosen`: the card then stays.
     @discardableResult
-    public func answer(_ id: UUID, with answer: ToolApprovalAnswer) -> Bool {
-        guard let continuation = waiting.removeValue(forKey: id),
-              let index = pending.firstIndex(where: { $0.id == id }) else { return false }
+    public func answer(_ id: UUID, with answer: ToolApprovalAnswer, chosen: Set<String>? = nil) -> Bool {
+        guard let index = pending.firstIndex(where: { $0.id == id }) else { return false }
+        var ticked: Set<String>?
+        if answer.approves, let offered = pending[index].presentation.choices, !offered.isEmpty {
+            ticked = (chosen ?? []).intersection(offered.map(\.id))
+            if ticked?.isEmpty == true { return false }
+        }
+        guard let continuation = waiting.removeValue(forKey: id) else { return false }
         let request = pending.remove(at: index)
         var answer = answer
         if answer == .allowForChat {
             if request.mayAllowForChat, let conversation = request.conversation {
                 grants[conversation, default: []].insert(request.grant)
-                continuation.resume(returning: .allowForChat)
+                continuation.resume(returning: ToolApprovalReply(.allowForChat))
                 // Other calls waiting in this chat that the grant covers.
                 for other in pending where other.conversation == conversation && other.grant == request.grant
                     && other.mayAllowForChat {
@@ -158,7 +189,7 @@ public final class ToolApprovals {
             }
             answer = .approveOnce
         }
-        continuation.resume(returning: answer)
+        continuation.resume(returning: ToolApprovalReply(answer, chosen: ticked))
         return true
     }
 
@@ -198,5 +229,9 @@ extension ToolApprovals: ToolApprovalAsking {
 
     public nonisolated func requestApproval(_ request: ToolApprovalRequest) async -> ToolApprovalAnswer {
         await ask(request)
+    }
+
+    public nonisolated func requestReply(_ request: ToolApprovalRequest) async -> ToolApprovalReply {
+        await askForReply(request)
     }
 }

@@ -56,7 +56,27 @@ import Testing
         ComposerApprovalCard(request: ApprovalCardRequest(
             question: "Write this draft in Mail?", systemImage: "envelope",
             previewTitle: "Casa do Patio: our stay in March",
-            previewDetail: (1...lines).map { "Line \($0) of the draft, as the person reads it." }.joined(separator: "\n"))) { _ in }
+            previewDetail: (1...lines).map { "Line \($0) of the draft, as the person reads it." }.joined(separator: "\n"))) { _, _ in }
+    }
+
+    /// Boxes to tick, in the chat and 300 points wide in the browser window.
+    @Test func approvalsWithBoxesAndNarrowOnesDraw() throws {
+        func card(_ count: Int) -> some View {
+            ComposerApprovalCard(request: ApprovalCardRequest(
+                question: "Unsubscribe from these?", systemImage: "envelope",
+                previewDetail: "Each gets one web request that says you want to leave.",
+                choices: (0..<count).map {
+                    ToolChoice(id: "\($0)", title: "deals\($0)@skyline.example (Skyline Deals)",
+                               detail: "https://skyline.example/leave?list=weekly&id=8f3c1b7a\($0)", isOn: $0 != 1)
+                })) { _, _ in }
+        }
+        let long = NSHostingView(rootView: card(20).frame(width: 640)).fittingSize.height
+        #expect(long < MFLayout.minimumWindow.height * 0.6, "20 senders stay inside the window")
+        _ = try Self.render(card(3).frame(width: 640), name: "harness-approval-boxes", size: CGSize(width: 720, height: 420))
+        _ = try Self.render(card(20).frame(width: 640), name: "harness-approval-boxes-long",
+                            size: CGSize(width: 720, height: 460), colorScheme: .dark)
+        _ = try Self.render(ComposerApprovalCard(request: HarnessPreview.eventApproval) { _, _ in }.frame(width: 300),
+                            name: "harness-approval-narrow", size: CGSize(width: 360, height: 420))
     }
 
     @Test func arrowKeysMoveALongApprovalWithinItsText() {

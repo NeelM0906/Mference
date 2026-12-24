@@ -90,7 +90,7 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
 
     public var pendingApproval: ApprovalCardRequest? { pendingApprovals.first }
 
-    public func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision) {
+    public func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision, chosen: Set<String>?) {
         guard let index = pendingApprovals.firstIndex(where: { $0.id == request.id }) else { return }
         pendingApprovals.remove(at: index)
         answers.append((request, decision))

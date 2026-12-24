@@ -101,6 +101,24 @@ public enum ToolCardKind: String, Sendable, Hashable, Codable {
     case generic
 }
 
+/// One box to tick on an approval card: a sender to leave, say. The person's
+/// ticks come back as ids in `ToolRunContext.chosen`.
+public struct ToolChoice: Sendable, Hashable, Codable, Identifiable {
+    public var id: String
+    public var title: String
+    /// Under the title: what ticking it covers. Never cut off.
+    public var detail: String
+    /// Ticked when the card opens.
+    public var isOn: Bool
+
+    public init(id: String, title: String, detail: String, isOn: Bool = true) {
+        self.id = id
+        self.title = title
+        self.detail = detail
+        self.isOn = isOn
+    }
+}
+
 public struct ToolPresentation: Sendable, Hashable, Codable {
     /// What the call does, in a few words ("Search the web").
     public var title: String
@@ -111,6 +129,9 @@ public struct ToolPresentation: Sendable, Hashable, Codable {
     public var preview: String?
     /// Parts of the preview to point out: private text that would leave.
     public var marks: [OutboundMark]?
+    /// Boxes to tick on the approval card. The approval then covers the
+    /// ticked ones alone, is never kept for the chat, and needs one of them.
+    public var choices: [ToolChoice]?
 
     public init(title: String, summary: String, kind: ToolCardKind = .generic, preview: String? = nil) {
         self.title = title
@@ -142,6 +163,9 @@ public struct ToolRunContext: Sendable {
     /// What `grantScope(for:)` named when the call was allowed: a session
     /// whose page can still move compares it at the moment it acts.
     public internal(set) var scope: String?
+    /// The boxes the person ticked on this call's card. Nil when no card
+    /// with boxes was answered: a tool that offers them then does nothing.
+    public internal(set) var chosen: Set<String>?
     /// What the call is doing as it goes (the answer's step list).
     public var progress: @Sendable (ToolProgress) -> Void
     /// Brings an area into the answer; only `find_tools` gets it.
@@ -215,6 +239,9 @@ public protocol ToolPlugin: Sendable {
     /// again right before the call runs, which is refused when it changed. A
     /// call whose tool leaves the Mac and has none is refused.
     func outbound(for call: ToolCall) -> OutboundContent?
+    /// The same once the person has ticked `chosen` on the card, for the
+    /// record of what left.
+    func outbound(for call: ToolCall, chosen: Set<String>) -> OutboundContent?
     /// Whether the tools' results are the person's own data (files, mail,
     /// events). True unless the plugin reads only public pages.
     var returnsPrivateText: Bool { get }
@@ -237,6 +264,7 @@ extension ToolPlugin {
 
     public func grantScope(for call: ToolCall) -> String? { nil }
     public func outbound(for call: ToolCall) -> OutboundContent? { nil }
+    public func outbound(for call: ToolCall, chosen: Set<String>) -> OutboundContent? { outbound(for: call) }
     public var returnsPrivateText: Bool { true }
 
     /// The grant that covers `call`; nil when none may (a change inside a

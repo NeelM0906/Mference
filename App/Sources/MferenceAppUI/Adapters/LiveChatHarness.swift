@@ -72,8 +72,8 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
         return LiveChatMapping.card(first, position: 1, total: waiting.count)
     }
 
-    public func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision) {
-        chat.toolApprovals.answer(request.id, with: LiveChatMapping.answer(decision))
+    public func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision, chosen: Set<String>?) {
+        chat.toolApprovals.answer(request.id, with: LiveChatMapping.answer(decision), chosen: chosen)
     }
 
     // MARK: Metrics
@@ -445,7 +445,11 @@ enum LiveChatMapping {
         return ApprovalCardRequest(id: request.id, question: question, systemImage: image,
                                    previewTitle: summary.isEmpty ? nil : summary,
                                    previewDetail: presentation.preview, position: position, total: total,
-                                   mayAllowForChat: request.mayAllowForChat, allowScope: scope(of: request.grant))
+                                   mayAllowForChat: request.mayAllowForChat, allowScope: scope(of: request.grant),
+                                   choices: (presentation.choices ?? []).map {
+                                       ToolChoice(id: $0.id, title: ToolPresentation.line($0.title, limit: nil),
+                                                  detail: ToolPresentation.line($0.detail, limit: nil), isOn: $0.isOn)
+                                   })
     }
 
     static func fact(_ option: ModelOption?, for model: AppModel? = nil) -> ModelSeatFact {

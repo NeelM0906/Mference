@@ -138,6 +138,55 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(outbound.rows.count == (stayed || !whileAsked ? 1 : 0))
     }
 
+    /// The tool learns which boxes were ticked, and the record names only
+    /// those, though every one was checked before the person was asked.
+    @Test func aCallWithBoxesActsOnTheTickedOnesAndRecordsThem() async throws {
+        let approvals = ToolApprovals(), outbound = ScriptedOutbound(), ran = Mutex<[Set<String>?]>([])
+        let senders = Senders(onRun: { context in ran.withLock { $0.append(context.chosen) } })
+        let answer = try answer([senders])
+        let running = Task { await ToolPipeline(approvals: approvals, outbound: outbound).run(toolCall("leave"), in: answer) }
+        await waitUntil { !approvals.pending.isEmpty }
+        let asked = try #require(approvals.pending.first)
+        #expect(asked.presentation.choices?.map(\.id) == ["a", "b"])
+        #expect(approvals.answer(asked.id, with: .approveOnce, chosen: ["b"]))
+        #expect(await running.value.status == .ran)
+        #expect(ran.withLock { $0 } == [["b"]])
+        #expect(outbound.checked.map { $0.content.fields.map(\.label) } == [["a", "b"]])
+        #expect(outbound.rows.map { $0.content?.fields.map(\.label) } == [["b"]])
+    }
+
+    /// An answer that says nothing about boxes leaves the tool with none.
+    @Test func anApprovalWithoutBoxesTellsTheToolSo() async throws {
+        let ran = Mutex<[Set<String>?]>([])
+        let senders = Senders(onRun: { context in ran.withLock { $0.append(context.chosen) } })
+        let result = await ToolPipeline(approvals: ScriptedApprover([.approveOnce]))
+            .run(toolCall("leave"), in: try answer([senders]))
+        #expect(result.status == .ran)
+        #expect(ran.withLock { $0 } == [nil])
+    }
+
+    /// Leaves the senders the person ticks.
+    private struct Senders: ToolPlugin {
+        var onRun: @Sendable (ToolRunContext) -> Void
+        let id = "senders", title = "Senders", symbol = "envelope"
+        let tools = [FakeToolPlugin.spec("leave", .sends)]
+
+        @MainActor func makeSession(_ context: ToolSessionContext) -> (any ToolSession)? {
+            FakeToolPlugin.Session(prompt: nil, handler: { _ in ToolOutcome(content: "left") }, onRun: onRun)
+        }
+
+        func approvalPresentation(of call: ToolCall) async -> ToolPresentation {
+            var shown = presentation(of: call)
+            shown.choices = ["a", "b"].map { ToolChoice(id: $0, title: $0, detail: "https://\($0).example/leave") }
+            return shown
+        }
+
+        func outbound(for call: ToolCall) -> OutboundContent? { outbound(for: call, chosen: ["a", "b"]) }
+        func outbound(for call: ToolCall, chosen: Set<String>) -> OutboundContent? {
+            OutboundContent(destination: "The senders", fields: chosen.sorted().map { OutboundField($0, "leave") })
+        }
+    }
+
     /// A change on a page too, which no grant covers and which may send nothing.
     @Test(arguments: ["a.example", "b.example"])
     func aChangeOnAPageThatMovedIsNotRun(site: String) async throws {

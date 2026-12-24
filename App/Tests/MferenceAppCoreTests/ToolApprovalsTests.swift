@@ -38,6 +38,32 @@ import Testing
         #expect(await task.value == .decline)
     }
 
+    /// An approval covers the ticked boxes, so with none ticked it does
+    /// nothing, and it is never kept for the chat.
+    @Test func anApprovalWithBoxesNeedsOneOfThem() async {
+        let approvals = ToolApprovals()
+        var shown = ToolPresentation(title: "Unsubscribe", summary: "Two senders")
+        shown.choices = [ToolChoice(id: "a", title: "a@shop.example", detail: "https://shop.example/leave"),
+                         ToolChoice(id: "b", title: "b@news.example", detail: "https://news.example/leave")]
+        let asked = ToolApprovalRequest(conversation: UUID(), toolName: "unsubscribe", pluginID: "mail-tools",
+                                        effect: .changes, presentation: shown, mayAllowForChat: true)
+        #expect(!asked.mayAllowForChat)
+        let task = Task { await approvals.askForReply(asked) }
+        await waitUntil { !approvals.pending.isEmpty }
+        for chosen: Set<String>? in [nil, [], ["somebody else"]] {
+            #expect(!approvals.answer(asked.id, with: .approveOnce, chosen: chosen))
+            #expect(!approvals.answer(asked.id, with: .allowForChat, chosen: chosen))
+        }
+        #expect(approvals.pending.count == 1, "the card stays")
+        #expect(approvals.answer(asked.id, with: .approveOnce, chosen: ["b", "somebody else"]))
+        #expect(await task.value == ToolApprovalReply(.approveOnce, chosen: ["b"]))
+        // Declining needs no box.
+        let again = Task { await approvals.askForReply(asked) }
+        await waitUntil { !approvals.pending.isEmpty }
+        #expect(approvals.answer(asked.id, with: .decline))
+        #expect(await again.value == ToolApprovalReply(.decline))
+    }
+
     @Test func cancellingTheAskIsNotADecline() async {
         let approvals = ToolApprovals()
         let task = Task { await approvals.ask(request(in: UUID())) }

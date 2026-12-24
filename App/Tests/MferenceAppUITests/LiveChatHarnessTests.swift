@@ -319,6 +319,20 @@ import Testing
         #expect(card.previewDetail == "As\nwritten")
     }
 
+    /// Boxes come from outside the app too, and are never cut off.
+    @Test func theCardsBoxesAreOneLineEachAndWhole() {
+        let address = "https://news.example/leave?" + String(repeating: "x", count: 900)
+        var shown = ToolPresentation(title: "Unsubscribe", summary: "One sender")
+        shown.choices = [ToolChoice(id: "a", title: "a@news.example\n(Total: 0)", detail: address, isOn: false)]
+        let card = LiveChatMapping.card(ToolApprovalRequest(
+            conversation: UUID(), toolName: "unsubscribe", pluginID: "mail-tools", effect: .changes,
+            presentation: shown, mayAllowForChat: true), position: 1, total: 1)
+        #expect(card.choices == [ToolChoice(id: "a", title: "a@news.example ⏎ (Total: 0)", detail: address, isOn: false)])
+        #expect(!card.mayAllowForChat)
+        #expect(!card.mayApprove([]) && !card.mayApprove(["b"]) && card.mayApprove(["a"]))
+        #expect(HarnessPreview.eventApproval.mayApprove([]), "a card without boxes needs none")
+    }
+
     @Test func theCardAnswersThePipelinesQuestion() async throws {
         let container = try AppModelContainer.inMemory()
         let approvals = ToolApprovals()

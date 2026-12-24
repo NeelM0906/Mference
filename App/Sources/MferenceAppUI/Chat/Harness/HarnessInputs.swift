@@ -536,11 +536,14 @@ public struct ApprovalCardRequest: Sendable, Hashable, Identifiable {
     /// What "Allow for this chat" covers when it is not just this tool: one
     /// site or connection, for every tool that looks something up there.
     public var allowScope: String?
+    /// Boxes to tick. Approving covers the ticked ones, and needs one.
+    public var choices: [ToolChoice]
 
     public init(id: UUID = UUID(), question: String, systemImage: String, previewTitle: String? = nil,
                 previewDetail: String? = nil, position: Int = 1, total: Int = 1, mayAllowForChat: Bool = true,
-                allowScope: String? = nil) {
-        self.mayAllowForChat = mayAllowForChat
+                allowScope: String? = nil, choices: [ToolChoice] = []) {
+        self.choices = choices
+        self.mayAllowForChat = mayAllowForChat && choices.isEmpty
         self.allowScope = allowScope
         self.id = id
         self.question = question
@@ -554,6 +557,11 @@ public struct ApprovalCardRequest: Sendable, Hashable, Identifiable {
     /// "1 of 2", or nil for a single question.
     public var positionText: String? {
         total > 1 ? "\(position) of \(total)" : nil
+    }
+
+    /// Whether there is anything to approve with these boxes ticked.
+    func mayApprove(_ ticked: Set<String>) -> Bool {
+        choices.isEmpty || choices.contains { ticked.contains($0.id) }
     }
 
     /// The scope as the card names it. The name comes from outside the app.
@@ -583,7 +591,14 @@ public enum ApprovalDecision: String, Sendable, Hashable {
 public protocol ToolApprovalModel: AnyObject, Observable {
     /// The question on screen now, or nil.
     var pendingApproval: ApprovalCardRequest? { get }
-    func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision)
+    /// `chosen`: the ticked boxes' ids; nil for a card without boxes.
+    func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision, chosen: Set<String>?)
+}
+
+extension ToolApprovalModel {
+    public func answer(_ request: ApprovalCardRequest, with decision: ApprovalDecision) {
+        answer(request, with: decision, chosen: nil)
+    }
 }
 
 /// Lets one answer through per question, so a double click or a held Return

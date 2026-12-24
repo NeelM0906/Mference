@@ -12,15 +12,25 @@ import SwiftUI
 struct ComposerApprovalCard: View {
     let request: ApprovalCardRequest
     /// Letters typed into the card, for the draft it took the place of.
-    var onTyped: (String) -> Void = { _ in }
-    let onAnswer: (ApprovalDecision) -> Void
+    let onTyped: (String) -> Void
+    /// With the ids of the ticked boxes; nil for a card without boxes.
+    let onAnswer: (ApprovalDecision, Set<String>?) -> Void
     @State private var gate = ApprovalGate()
     @State private var keysArmed = false
     /// Bumped by every key that restarts the wait.
     @State private var armRound = 0
     @State private var textScroll = ApprovalTextScroll()
     @State private var textPosition = ScrollPosition(edge: .top)
+    @State private var ticked: Set<String>
     @FocusState private var focused: Bool
+
+    init(request: ApprovalCardRequest, onTyped: @escaping (String) -> Void = { _ in },
+         onAnswer: @escaping (ApprovalDecision, Set<String>?) -> Void) {
+        self.request = request
+        self.onTyped = onTyped
+        self.onAnswer = onAnswer
+        _ticked = State(initialValue: Set(request.choices.filter(\.isOn).map(\.id)))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
@@ -39,39 +49,24 @@ struct ComposerApprovalCard: View {
                         .foregroundStyle(MFColor.preview)
                 }
             }
-            if request.previewTitle != nil || request.previewDetail != nil {
+            if request.previewTitle != nil || request.previewDetail != nil || !request.choices.isEmpty {
                 preview
             }
-            HStack(spacing: MFSpacing.s) {
-                Button {
-                    click(.decline)
-                } label: {
-                    HStack(spacing: MFSpacing.snug) {
-                        Text("Decline")
-                        Text("esc").font(MFFont.chip).foregroundStyle(MFColor.tertiary)
-                    }
+            // Side by side in the chat; one above the other in a narrow place
+            // (the browser window) or beside a long site name.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: MFSpacing.s) {
+                    declineButton
+                    Spacer(minLength: MFSpacing.s)
+                    allowForChatButton
+                    allowOnceButton
                 }
-                .buttonStyle(.mfSecondary)
-                .accessibilityLabel("Decline")
-                .accessibilityHint("Escape. The model is told you declined")
-                Spacer(minLength: MFSpacing.s)
-                if request.mayAllowForChat {
-                    Button(request.allowTitle) { click(.allowForChat) }
-                        .buttonStyle(.mfSecondary)
-                        .accessibilityHint(request.allowNote
-                            ?? "Allows this tool without asking for the rest of this chat")
+                VStack(alignment: .trailing, spacing: MFSpacing.s) {
+                    allowOnceButton
+                    allowForChatButton
+                    declineButton
                 }
-                Button {
-                    click(.allowOnce)
-                } label: {
-                    HStack(spacing: MFSpacing.snug) {
-                        Text("Allow once")
-                        Image(systemName: "return").font(MFFont.chip).opacity(0.7)
-                    }
-                }
-                .buttonStyle(.mfPrimary)
-                .accessibilityLabel("Allow once")
-                .accessibilityHint("Return")
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
             if let note = request.allowNote {
                 Text(note)
@@ -139,6 +134,7 @@ struct ComposerApprovalCard: View {
                         if let title = request.previewTitle {
                             Text(title).font(MFFont.bodySmallEmphasis).foregroundStyle(MFColor.ink)
                         }
+                        ForEach(request.choices) { choiceRow($0) }
                         if let detail = request.previewDetail {
                             Text(detail).font(MFFont.preview).foregroundStyle(MFColor.secondary)
                         }
@@ -155,6 +151,11 @@ struct ComposerApprovalCard: View {
                 }
                 .frame(maxHeight: HarnessMetrics.approvalTextMaxHeight)
                 .fixedSize(horizontal: false, vertical: true)
+                if !request.choices.isEmpty {
+                    Text("\(ticked.count) of \(request.choices.count) chosen")
+                        .font(MFFont.caption)
+                        .foregroundStyle(MFColor.secondary)
+                }
                 if textScroll.isLong {
                     Text("Scroll to read all of it")
                         .font(MFFont.caption)
@@ -168,7 +169,65 @@ struct ComposerApprovalCard: View {
         .padding(.vertical, MFSpacing.compact)
         .background(MFColor.surface, in: RoundedRectangle(cornerRadius: MFRadius.m))
         .overlay(RoundedRectangle(cornerRadius: MFRadius.m).strokeBorder(MFColor.approvalBorder))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: request.choices.isEmpty ? .combine : .contain)
+    }
+
+    /// Title and detail wrap and are never cut off: ticking covers both.
+    private func choiceRow(_ choice: ToolChoice) -> some View {
+        Toggle(isOn: Binding { ticked.contains(choice.id) } set: { isOn in
+            if isOn { ticked.insert(choice.id) } else { ticked.remove(choice.id) }
+        }) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(choice.title).font(MFFont.preview).foregroundStyle(MFColor.ink)
+                if !choice.detail.isEmpty {
+                    Text(choice.detail).font(MFFont.caption).foregroundStyle(MFColor.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .toggleStyle(.checkbox)
+        .padding(.vertical, MFSpacing.xxs)
+    }
+
+    // MARK: Buttons
+
+    private var declineButton: some View {
+        Button {
+            click(.decline)
+        } label: {
+            HStack(spacing: MFSpacing.snug) {
+                Text("Decline")
+                Text("esc").font(MFFont.chip).foregroundStyle(MFColor.tertiary)
+            }
+        }
+        .buttonStyle(.mfSecondary)
+        .accessibilityLabel("Decline")
+        .accessibilityHint("Escape. The model is told you declined")
+    }
+
+    @ViewBuilder
+    private var allowForChatButton: some View {
+        if request.mayAllowForChat {
+            Button(request.allowTitle) { click(.allowForChat) }
+                .buttonStyle(.mfSecondary)
+                .accessibilityHint(request.allowNote
+                    ?? "Allows this tool without asking for the rest of this chat")
+        }
+    }
+
+    private var allowOnceButton: some View {
+        Button {
+            click(.allowOnce)
+        } label: {
+            HStack(spacing: MFSpacing.snug) {
+                Text("Allow once")
+                Image(systemName: "return").font(MFFont.chip).opacity(0.7)
+            }
+        }
+        .buttonStyle(.mfPrimary)
+        .disabled(!request.mayApprove(ticked))
+        .accessibilityLabel("Allow once")
+        .accessibilityHint(request.mayApprove(ticked) ? "Return" : "Choose at least one first")
     }
 
     private func click(_ decision: ApprovalDecision) {
@@ -176,8 +235,8 @@ struct ComposerApprovalCard: View {
     }
 
     private func answer(_ decision: ApprovalDecision) {
-        guard gate.admit(request) else { return }
-        onAnswer(decision)
+        guard decision == .decline || request.mayApprove(ticked), gate.admit(request) else { return }
+        onAnswer(decision, request.choices.isEmpty ? nil : ticked)
     }
 }
 
