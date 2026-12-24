@@ -86,6 +86,11 @@ import Testing
         #expect(start.offset(after: -1) == 0)
         #expect(start.offset(after: 1) == HarnessMetrics.approvalTextStep)
         #expect(ApprovalTextScroll(offset: 40, room: 50).offset(after: 1) == 50)
+        let middle = ApprovalTextScroll(offset: 300, room: 900)
+        #expect(middle.offset(after: ApprovalTextScroll.steps(for: .end) ?? 0) == 900)
+        #expect(middle.offset(after: ApprovalTextScroll.steps(for: .home) ?? 0) == 0)
+        #expect(ApprovalTextScroll.steps(for: .pageDown) == 5)
+        #expect(ApprovalTextScroll.steps(for: .return) == nil && ApprovalTextScroll.steps(for: "s") == nil)
     }
 
     @Test func settingsChatAndTools() throws {

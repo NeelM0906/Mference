@@ -651,7 +651,10 @@ public struct ApprovalGate: Equatable, Sendable {
     /// to the draft: printable characters only, never a ⌘ shortcut.
     public static func typedText(_ characters: String, command: Bool) -> String? {
         guard !command, !characters.isEmpty,
-              characters.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) && $0.value != 0x7F })
+              characters.unicodeScalars.allSatisfy({
+                  // AppKit names keys such as Page Down by private-use characters.
+                  !CharacterSet.controlCharacters.contains($0) && $0.value != 0x7F && !(0xF700...0xF8FF).contains($0.value)
+              })
         else { return nil }
         return characters
     }

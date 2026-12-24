@@ -1,3 +1,4 @@
+import MferenceAppCore
 import MferenceDesign
 import SwiftUI
 
@@ -8,7 +9,8 @@ import SwiftUI
 /// typed in another control answers nothing. They arm only after
 /// `ApprovalGate.keyArmDelay`, and key repeats never answer, so a key held
 /// across two cards answers only the first. Text too long for the card
-/// scrolls inside it, by the arrow keys too, and the card says so.
+/// scrolls inside it, by the arrow, page, Home and End keys too, and the
+/// card says so.
 struct ComposerApprovalCard: View {
     let request: ApprovalCardRequest
     /// Letters typed into the card, for the draft it took the place of.
@@ -94,9 +96,11 @@ struct ComposerApprovalCard: View {
         .onKeyPress(phases: [.down, .repeat]) { press in
             // ⌘ shortcuts and Tab (to the card's buttons) pass through.
             if press.modifiers.contains(.command) || press.key == .tab { return .ignored }
-            if textScroll.isLong, press.key == .upArrow || press.key == .downArrow {
-                textPosition.scrollTo(y: textScroll.offset(after: press.key == .downArrow ? 1 : -1))
-                return .handled
+            // Like any key but Return and Escape it also restarts the wait:
+            // it may be meant for the message the card interrupted.
+            if textScroll.isLong, press.modifiers.isDisjoint(with: [.shift, .option, .control]),
+               let steps = ApprovalTextScroll.steps(for: press.key) {
+                textPosition.scrollTo(y: textScroll.offset(after: steps))
             }
             let key = ApprovalGate.key(for: press.key, modifiers: press.modifiers)
             switch ApprovalGate.cardKey(key, isRepeat: press.phase == .repeat, armed: keysArmed) {
@@ -248,6 +252,19 @@ struct ApprovalTextScroll: Equatable {
 
     /// Layout rounds, so a point does not make a text long.
     var isLong: Bool { room > 1 }
+
+    /// How far a key moves the text, in arrow presses; nil for other keys.
+    static func steps(for key: KeyEquivalent) -> CGFloat? {
+        switch key {
+        case .downArrow: 1
+        case .upArrow: -1
+        case .pageDown: 5
+        case .pageUp: -5
+        case .end: .infinity
+        case .home: -.infinity
+        default: nil
+        }
+    }
 
     /// The place after `steps` arrow presses, down when positive.
     func offset(after steps: CGFloat) -> CGFloat {

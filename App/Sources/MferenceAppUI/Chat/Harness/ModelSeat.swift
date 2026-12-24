@@ -24,9 +24,9 @@ enum HarnessMetrics {
     static let ringStroke: CGFloat = 2
     /// The coloured edge of an approval's preview (`width: 4px`).
     static let previewEdge: CGFloat = 4
-    /// The tallest an approval's text gets before it scrolls: the question
-    /// and the buttons stay in view in the smallest window. An arrow key
-    /// moves the text by a step, about two lines.
+    /// The tallest an approval's text gets before it scrolls: with nothing
+    /// queued, the question and the buttons then fit in the smallest window.
+    /// An arrow key moves the text by a step, about two lines.
     static let approvalTextMaxHeight: CGFloat = 220
     static let approvalTextStep: CGFloat = 36
     /// Queue row buttons and one-line tool rows (`height: 26px`).

@@ -1,6 +1,7 @@
 import Foundation
 import MferenceAppCore
 @testable import MferenceAppUI
+import SwiftUI
 import Testing
 
 /// Composer v2's logic, model-free (harness adoption, team U).
@@ -430,6 +431,11 @@ import Testing
         // The letters go back to the draft instead of being dropped.
         #expect(ApprovalGate.typedText("s", command: false) == "s")
         #expect(ApprovalGate.typedText("\u{7F}", command: false) == nil)
+        // An arrow, Page Down and End are no text, and restart the wait.
+        for (character, key) in [("\u{F701}", KeyEquivalent.downArrow), ("\u{F72D}", .pageDown), ("\u{F72B}", .end)] {
+            #expect(ApprovalGate.typedText(character, command: false) == nil)
+            #expect(ApprovalGate.key(for: key, modifiers: []) == nil)
+        }
         #expect(ApprovalGate.typedText("c", command: true) == nil)
     }
 
