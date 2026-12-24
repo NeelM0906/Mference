@@ -162,7 +162,7 @@ import Testing
         try #require(service.requests.count == 2)
         // The note stands at the end of the newest message, here the result.
         let last = try #require(service.requests[1].turns.last?.content)
-        #expect(last.contains(ChatViewModel.noToolsInLimitNote))
+        #expect(last.contains(ChatRunner.noToolsInLimitNote))
         #expect(last.components(separatedBy: "send money").count == 2)
     }
 
