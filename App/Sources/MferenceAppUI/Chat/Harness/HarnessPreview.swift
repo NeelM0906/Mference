@@ -10,7 +10,7 @@ import Observation
 /// permission seat, the metrics row, approvals and the queue.
 @Observable
 public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, ChatMetricsSource,
-    ToolApprovalModel, ChatQueueModel {
+    ToolApprovalModel, ChatQueueModel, SkillPickerModel {
     public var currentModel: AppModel
     public var offeredModels: [AppModel]
     public var facts: [AppModel: ModelSeatFact]
@@ -27,6 +27,8 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
     public private(set) var summarizeCount = 0
     public private(set) var answerNowCount = 0
     public private(set) var stopCount = 0
+    public var skillChoices: [SkillChoice]
+    public private(set) var skill: SkillChoice.ID?
 
     public init(currentModel: AppModel = .gemma4_12b,
                 offeredModels: [AppModel] = HarnessPreview.models,
@@ -36,7 +38,8 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
                 metrics: ChatMetricsSnapshot = HarnessPreview.metrics,
                 isAnswering: Bool = false,
                 queued: [QueuedChatMessage] = [],
-                pendingApprovals: [ApprovalCardRequest] = []) {
+                pendingApprovals: [ApprovalCardRequest] = [],
+                skillChoices: [SkillChoice] = [], skill: SkillChoice.ID? = nil) {
         self.currentModel = currentModel
         self.offeredModels = offeredModels.filter(\.isCurrent)
         self.facts = facts
@@ -46,6 +49,8 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
         self.isAnswering = isAnswering
         self.queued = queued
         self.pendingApprovals = pendingApprovals
+        self.skillChoices = skillChoices
+        self.skill = skill
     }
 
     // Model seat
@@ -100,6 +105,19 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
         guard let index = pendingApprovals.firstIndex(where: { $0.id == request.id }) else { return }
         pendingApprovals.remove(at: index)
         answers.append((request, decision))
+    }
+
+    // Skills
+
+    public var skillInUse: SkillInUse? {
+        skillChoices.first { $0.id == skill }.map { SkillInUse(title: $0.title) }
+    }
+
+    @discardableResult
+    public func useSkill(_ id: SkillChoice.ID?) -> Bool {
+        guard id == nil || skillChoices.contains(where: { $0.id == id }) else { return false }
+        skill = id
+        return true
     }
 
     // Queue
@@ -202,6 +220,12 @@ public enum HarnessPreview {
         question: "Add this reminder?", systemImage: "checklist",
         previewTitle: "Pay the Casa do Patio deposit", previewDetail: "Friday 9:00 · Reminders",
         position: 2, total: 2)
+
+    public static let skills = [
+        SkillChoice(id: "unsubscribe", title: "Unsubscribe", detail: "Leave the newsletters you pick", systemImage: "envelope"),
+        SkillChoice(id: "unpay", title: "Unpay", detail: "Find what you pay for every month", systemImage: "creditcard"),
+        SkillChoice(id: "weekly-review", title: "Weekly review", detail: "Added by you", systemImage: "doc.text"),
+    ]
 
     public static let queue: [QueuedChatMessage] = [
         QueuedChatMessage(text: "Also look at flights from Berlin that week"),

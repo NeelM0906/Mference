@@ -12,6 +12,7 @@ struct Composer: View {
     @Bindable var model: ChatViewModel
     let harness: LiveChatHarness
     @Binding var menu: ComposerMenu?
+    @Binding var slash: SlashMenu
     let actions: ChatActions
     let homeHeight: CGFloat?
     /// The open panel being shown: files or images.
@@ -31,7 +32,7 @@ struct Composer: View {
                         },
                         onManageModels: actions.openModelLibrary,
                         onToolSettings: actions.openToolSettings,
-                        menu: $menu, homeHeight: homeHeight)
+                        menu: $menu, slash: $slash, homeHeight: homeHeight)
             .overlay {
                 if dropTargeted {
                     RoundedRectangle(cornerRadius: MFRadius.xl)
@@ -74,7 +75,7 @@ struct Composer: View {
             }
     }
 
-    /// "+": attach files or images to the next message.
+    /// "+": attach files or images to the next message, or use a skill.
     private var moreMenu: some View {
         Menu {
             Button {
@@ -82,10 +83,22 @@ struct Composer: View {
             } label: {
                 Label("Add files…", systemImage: "doc")
             }
+            .disabled(!model.canAttach)
             Button {
                 importing = .image
             } label: {
                 Label("Add images…", systemImage: "photo")
+            }
+            .disabled(!model.canAttach)
+            if offersSkills {
+                Menu {
+                    ForEach(harness.skillChoices) { skill in
+                        Button { harness.useSkill(skill.id) } label: { Label(skill.title, systemImage: skill.systemImage) }
+                    }
+                } label: {
+                    Label("Use a skill", systemImage: "wand.and.stars")
+                }
+                .disabled(harness.isAnswering)
             }
             Section {
                 Text("PDFs, documents and text are read on this Mac. \(model.imageCaption).")
@@ -102,10 +115,12 @@ struct Composer: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .disabled(!model.canAttach)
-        .help("Attach files or images")
-        .accessibilityLabel("Attach files")
+        .disabled(!model.canAttach && !offersSkills)
+        .help(offersSkills ? "Attach files or images, or use a skill" : "Attach files or images")
+        .accessibilityLabel(offersSkills ? "Attach files or use a skill" : "Attach files")
     }
+
+    private var offersSkills: Bool { !harness.skillChoices.isEmpty }
 
     /// The files waiting to be sent, one chip each.
     private var attachmentRow: some View {

@@ -19,18 +19,22 @@ struct HarnessChatShowcase: View {
 
     let scene: Scene
     @State private var chat: HarnessPreviewChat
-    @State private var draft = ""
+    @State private var draft: String
     @State private var menu: ComposerMenu?
+    @State private var slash = SlashMenu()
     @State private var webOn = true
     @State private var filesOn = false
 
-    init(scene: Scene, menu: ComposerMenu? = nil) {
+    init(scene: Scene, menu: ComposerMenu? = nil, draft: String = "", skills: [SkillChoice] = [],
+         skill: SkillChoice.ID? = nil) {
         self.scene = scene
+        _draft = State(initialValue: draft)
         _menu = State(initialValue: menu)
         _chat = State(initialValue: HarnessPreviewChat(
             isAnswering: scene == .busy,
             queued: scene == .busy ? HarnessPreview.queue : [],
-            pendingApprovals: scene == .approval ? [HarnessPreview.eventApproval, HarnessPreview.reminderApproval] : []))
+            pendingApprovals: scene == .approval ? [HarnessPreview.eventApproval, HarnessPreview.reminderApproval] : [],
+            skillChoices: skills, skill: skill))
     }
 
     var body: some View {
@@ -43,10 +47,11 @@ struct HarnessChatShowcase: View {
                     .frame(maxWidth: .infinity)
             }
             .overlay {
-                if menu != nil {
+                if ComposerLayout.closesOnClick(menu: menu, slash: slash, skills: chat, isAnswering: chat.isAnswering,
+                                                draft: draft) {
                     Color.clear
                         .contentShape(Rectangle())
-                        .onTapGesture { menu = nil }
+                        .onTapGesture { ComposerLayout.clickBeside(menu: &menu, slash: &slash) }
                         .accessibilityHidden(true)
                 }
             }
@@ -56,7 +61,7 @@ struct HarnessChatShowcase: View {
                             files: ComposerChipState(title: "Files", systemImage: "folder", isOn: filesOn,
                                                      accessibilityLabel: "Answer from your files") { filesOn.toggle() },
                             canSend: !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                            onSend: { draft = "" }, menu: $menu)
+                            onSend: { draft = "" }, menu: $menu, slash: $slash)
                 .frame(maxWidth: ChatMetrics.columnWidth)
                 .padding(.horizontal, MFSpacing.xl)
                 .padding(.bottom, MFSpacing.l)

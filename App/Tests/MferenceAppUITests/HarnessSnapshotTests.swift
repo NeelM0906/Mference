@@ -30,6 +30,27 @@ import Testing
                             name: "harness-chat-permission-seat")
     }
 
+    @Test func theSlashMenuAndTheSkillChipDraw() throws {
+        func chat(_ name: String, draft: String = "", skills: [SkillChoice] = HarnessPreview.skills,
+                  skill: SkillChoice.ID? = nil, scheme: ColorScheme = .light) throws -> Data {
+            try Data(contentsOf: Self.render(HarnessChatShowcase(scene: .chat, draft: draft, skills: skills, skill: skill),
+                                             name: name, colorScheme: scheme))
+        }
+        #expect(try chat("harness-slash", draft: "/un") != chat("harness-slash-none", draft: "/un", skills: []))
+        #expect(try chat("harness-skill-chip", skill: "weekly-review") != chat("harness-skill-none"))
+        _ = try chat("harness-slash-dark", draft: "/un", scheme: .dark)
+        _ = try Self.render(SkillInUseChip(skill: SkillInUse(title: "Home repairs", needsReview: true)) {},
+                            name: "harness-skill-chip-changed", size: CGSize(width: 360, height: 60))
+        // The menu is as tall as its rows, not as tall as it may be.
+        func height(_ count: Int) -> CGFloat {
+            NSHostingView(rootView: SlashMenuView(rows: Array(HarnessPreview.skills.prefix(count)), highlight: 0,
+                                                  onPoint: { _ in }, onPick: { _ in })
+                .fixedSize(horizontal: false, vertical: true)).fittingSize.height
+        }
+        #expect(height(1) < height(3))
+        #expect(height(3) < HarnessMetrics.seatMenuMaxHeight)
+    }
+
     @Test func partsBoards() throws {
         _ = try Self.render(HarnessPartsBoard(board: .seats), name: "harness-seats", size: CGSize(width: 1400, height: 820))
         _ = try Self.render(HarnessPartsBoard(board: .metrics), name: "harness-metrics")
