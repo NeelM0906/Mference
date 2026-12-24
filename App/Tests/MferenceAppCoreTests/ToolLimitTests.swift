@@ -160,8 +160,10 @@ import Testing
                                  plugins: [notes], limits: limit)
         await ChatPipelineTests.ask(chat, "What do my notes say?")
         try #require(service.requests.count == 2)
-        let said = service.requests[1].turns.filter { $0.role != .tool }.compactMap(\.content).joined(separator: "\n")
-        #expect(said.contains("Tools are no longer available") && !said.contains("send money"))
+        // The note stands at the end of the newest message, here the result.
+        let last = try #require(service.requests[1].turns.last?.content)
+        #expect(last.contains(ChatViewModel.noToolsInLimitNote))
+        #expect(last.components(separatedBy: "send money").count == 2)
     }
 
     /// `find_tools` is gone with the limit, so nobody is sent to it.
