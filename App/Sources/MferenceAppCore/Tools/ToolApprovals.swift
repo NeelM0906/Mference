@@ -1,6 +1,15 @@
 import Foundation
 import Observation
 
+/// A live plugin as one answer found it, with every tool it had.
+public struct LivePlugin: Sendable, Hashable {
+    public let id: String
+    public let revision: String
+    public let tools: [ToolSpec]
+
+    func tool(_ spec: ToolSpec) -> LiveTool { LiveTool(plugin: id, revision: revision, spec: spec) }
+}
+
 /// A tool of a live plugin as one answer found it. What a chat allows, and
 /// an answer in progress, belong to exactly this: another plugin, account or
 /// version of the tool is never the same one, whatever its name.
@@ -16,8 +25,9 @@ public enum ToolGrant: Sendable, Hashable {
     case tool(String, live: LiveTool? = nil)
     /// The look-ups of a plugin's tools that share a scope, such as one site
     /// (`ToolPlugin.grantScope(for:)`). Never a call that changes something.
-    /// `revision`: the live plugin's; nil for the app's own.
-    case scope(plugin: String, String, revision: String? = nil)
+    /// It covers any of them, so for a live plugin it ends when one changes
+    /// or joins; `live` is nil for the app's own.
+    case scope(plugin: String, String, live: LivePlugin? = nil)
 }
 
 /// One question to the person before a tool runs, shown in place of the

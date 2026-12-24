@@ -153,8 +153,8 @@ public protocol ToolPlugin: Sendable {
     /// The tools, in the order Settings and the model see them.
     var tools: [ToolSpec] { get }
     /// Changes when the same tools would act on something else (a connection
-    /// signed in to another account). Read once per answer, and only for a
-    /// live plugin (`LiveTool`).
+    /// signed in to another account). Used only for a live plugin, and
+    /// compared before each of its calls (`LiveTool`).
     var revision: String { get }
     /// The chip that must be on for these tools; nil when none.
     var chip: ToolChip? { get }
@@ -215,9 +215,9 @@ extension ToolPlugin {
 
     /// The grant that covers `call`; nil when none may (a change inside a
     /// scope: its card has no words for "this tool, on this site only").
-    func grant(for call: ToolCall, spec: ToolSpec, live: LiveTool?) -> ToolGrant? {
-        guard let scope = grantScope(for: call) else { return .tool(call.name, live: live) }
-        return spec.effect.isWrite ? nil : .scope(plugin: id, scope, revision: live?.revision)
+    func grant(for call: ToolCall, spec: ToolSpec, live: LivePlugin?) -> ToolGrant? {
+        guard let scope = grantScope(for: call) else { return .tool(call.name, live: live?.tool(spec)) }
+        return spec.effect.isWrite ? nil : .scope(plugin: id, scope, live: live)
     }
 
     public var revision: String { "" }

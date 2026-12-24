@@ -495,7 +495,8 @@ extension ToolJSON {
         var after = FakeToolPlugin(id: "linear", tools: [
             FakeToolPlugin.spec("close_issue", change == "effect" ? .deletes : .reads),
         ])
-        if change == "account" { after.revisionNow = { "two" } }
+        // One thing changes at a time, so each comparison is needed.
+        after.revisionNow = { change == "account" ? "two" : "one" }
         let replacement = after
         var before = FakeToolPlugin(id: "linear", tools: [FakeToolPlugin.spec("close_issue", .reads)], handler: { _ in
             ran.withLock { $0 += 1 }
@@ -536,10 +537,14 @@ extension ToolJSON {
 
     /// "Allow for this chat" was for the plugin as it was. One that takes its
     /// tool's name later asks for itself, whether or not the app was told.
-    @Test(arguments: ["same", "replaced", "replaced quietly", "another account", "beside one of the same name",
+    @Test(arguments: ["same", "replaced", "replaced quietly", "another account", "another schema", "beside one of the same name",
                       "another account as the card opens"])
     func whatAChatAllowedEndsWithThePlugin(change: String) async throws {
-        var first = FakeToolPlugin(id: "linear", tools: [FakeToolPlugin.spec("create_issue", .changes)])
+        let ran = Mutex(0)
+        var first = FakeToolPlugin(id: "linear", tools: [FakeToolPlugin.spec("create_issue", .changes)], handler: { _ in
+            ran.withLock { $0 += 1 }
+            return ToolOutcome(content: "Created")
+        })
         let live = Shelf([first])
         let box = ChatBox()
         if change.hasSuffix("opens") {
@@ -569,12 +574,51 @@ extension ToolJSON {
         case "another account":
             first.revisionNow = { "2" }
             live.plugins = [first]
+        case "another schema":
+            first.tools = [FakeToolPlugin.spec("create_issue", .changes, required: ["title"])]
+            live.plugins = [first]
         case "beside one of the same name": live.plugins = [other, first]
         case "another account as the card opens": break
         default: live.plugins = [other]
         }
         if change != "replaced quietly" { chat.pluginsChanged() }
         chat.draft = "Create an issue called Two"
+        chat.send()
+        try await ChatPipelineTests.waitUntil { chat.toolApprovals.current(for: id) != nil || !chat.isGenerating }
+        let card = chat.toolApprovals.current(for: id)
+        #expect((card != nil) == (change != "same"), "\(change)")
+        if let card { chat.toolApprovals.answer(card.id, with: .decline) }
+        await chat.waitUntilIdle()
+        #expect(ran.withLock { $0 } == (change == "same" ? 2 : change.hasSuffix("opens") ? 0 : 1))
+    }
+
+    /// A site allowed for a live plugin's look-ups was for its tools as they
+    /// were: a changed or added one asks again.
+    @Test(arguments: ["same", "another schema", "another tool", "another account"])
+    func aSiteAllowedForALivePluginEndsWhenItChanges(change: String) async throws {
+        let look = FakeToolPlugin.spec("look", .reads, defaultSetting: .ask)
+        var plugin = FakeToolPlugin(id: "crm", tools: [look], scopeArgument: "site")
+        let live = Shelf([plugin])
+        let service = ScriptedEngineService(replies: [
+            Self.calls(toolCall("look", ["site": "a.example"], id: "l1")), .init(content: "Seen."),
+            Self.calls(toolCall("look", ["site": "a.example"], id: "l2")), .init(content: "Again."),
+        ])
+        let chat = Self.chat(service, container: try AppModelContainer.inMemory(), plugins: [], live: live)
+        chat.draft = "Look at a.example"
+        chat.send()
+        let id = try #require(chat.selectedID)
+        try await ChatPipelineTests.waitUntil { chat.toolApprovals.current(for: id) != nil }
+        chat.toolApprovals.answer(try #require(chat.toolApprovals.current(for: id)).id, with: .allowForChat)
+        await chat.waitUntilIdle()
+        switch change {
+        case "another schema": plugin.tools = [FakeToolPlugin.spec("look", .reads, required: ["site"], defaultSetting: .ask)]
+        case "another tool": plugin.tools.append(FakeToolPlugin.spec("peek", .reads, defaultSetting: .ask))
+        case "another account": plugin.revisionNow = { "2" }
+        default: break
+        }
+        live.plugins = [plugin]
+        chat.pluginsChanged()
+        chat.draft = "Look again"
         chat.send()
         try await ChatPipelineTests.waitUntil { chat.toolApprovals.current(for: id) != nil || !chat.isGenerating }
         let card = chat.toolApprovals.current(for: id)

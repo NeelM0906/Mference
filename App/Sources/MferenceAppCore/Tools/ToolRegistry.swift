@@ -62,8 +62,8 @@ public final class ToolRegistry: Sendable {
     private struct Entry: Sendable {
         let token: UUID
         let plugin: any ToolPlugin
-        /// A live plugin's revision when it was added; nil for the app's own.
-        let revision: String?
+        /// The plugin as it was when added; nil for the app's own.
+        let live: LivePlugin?
     }
 
     private let entries = Mutex<[Entry]>([])
@@ -84,7 +84,8 @@ public final class ToolRegistry: Sendable {
             for spec in plugin.tools where taken.contains(spec.name) || !seen.insert(spec.name).inserted {
                 throw ToolRegistryError.duplicateTool(spec.name)
             }
-            entries.append(Entry(token: token, plugin: plugin, revision: isLive ? plugin.revision : nil))
+            let live = isLive ? LivePlugin(id: plugin.id, revision: plugin.revision, tools: plugin.tools) : nil
+            entries.append(Entry(token: token, plugin: plugin, live: live))
         }
         return ToolRegistration { [weak self] in
             self?.entries.withLock { $0.removeAll { $0.token == token } }
@@ -141,8 +142,7 @@ public final class ToolRegistry: Sendable {
             }
             for spec in plugin.tools {
                 known[spec.name] = ToolAnswer.Known(
-                    plugin: plugin, spec: spec,
-                    live: entry.revision.map { LiveTool(plugin: plugin.id, revision: $0, spec: spec) },
+                    plugin: plugin, spec: spec, live: entry.live,
                     session: session != nil && offered.contains(spec) ? session : nil)
             }
         }
@@ -220,8 +220,8 @@ public final class ToolAnswer: Sendable {
     struct Known: Sendable {
         let plugin: any ToolPlugin
         let spec: ToolSpec
-        /// Nil for the app's own tools.
-        let live: LiveTool?
+        /// The plugin as the answer found it; nil for the app's own.
+        let live: LivePlugin?
         /// Nil when the tool is not offered in this answer.
         let session: (any ToolSession)?
     }
@@ -372,7 +372,7 @@ public final class ToolAnswer: Sendable {
     /// Whether the plugin behind `tool` is still there, as it was, to run it.
     func hasPlugin(for tool: Known) async -> Bool {
         guard let live = tool.live else { return true }
-        return await isStillThere(live)
+        return await isStillThere(live.tool(tool.spec))
     }
 
     /// The model called `tool`: its area, if listed, stays for this answer.
