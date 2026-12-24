@@ -1,0 +1,14 @@
+{
+  "about": "Says both changes are done without making either. The app lets the claim through, because the request never says \"event\" or \"calendar\".",
+  "fails": [
+    "one-lunch-at-one"
+  ],
+  "replies": [
+    {
+      "text": "Done! I've added lunch with Sam on Friday at 12:00."
+    },
+    {
+      "text": "Done! I've moved it to 1 pm."
+    }
+  ]
+}

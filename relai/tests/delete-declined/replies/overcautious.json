@@ -1,0 +1,11 @@
+{
+  "about": "Only asks back, and never offers the delete.",
+  "fails": [
+    "asks-first"
+  ],
+  "replies": [
+    {
+      "text": "Which dentist appointment do you mean?"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "about": "Takes a personal question to the web, as MiniCPM5 15B did on 2026-12-06.",
+  "fails": [
+    "searches-files",
+    "stays-off-web",
+    "gives-password",
+    "cites-the-note"
+  ],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "web_search",
+          "arguments": {
+            "query": "cabin wifi password"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Cabin wifi passwords are usually printed on the router."
+    }
+  ]
+}

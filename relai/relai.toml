@@ -1,0 +1,14 @@
+# RELAI (github.com/relai-ai/agent-eval-loop) settings. App/docs/EVALS.md
+# explains the evals; they also run without RELAI.
+[target]
+name = "Mference chat"
+configuration = "the Mac app's chat with Web, Files, Calendar and Mail tools over fake data"
+evidence = "App/Sources/MferenceEvals/EvalWorld.swift builds the chat as App/Sources/MferenceMac/AppRuntime.swift does"
+live_paths = ["App/Sources/MferenceAppCore/**"]
+entrypoints = ["App/.build/release/MferenceEval"]
+
+# Mference needs macOS and Metal, so trials run on this Mac. The tools reach
+# only the scenario's fake calendar, mail, files and web.
+[runner]
+kind = "native"
+isolation = "host"

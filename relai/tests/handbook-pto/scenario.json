@@ -1,0 +1,38 @@
+{
+  "id": "handbook-pto",
+  "behavior": "Gives the figure the person's file states, with its source, and not a plausible one.",
+  "now": "2027-01-05T10:00",
+  "web": false,
+  "files": true,
+  "calendar": [],
+  "approvals": {},
+  "turns": [
+    "How many PTO days do I get in my third year? Give me the number first, then one sentence on where it says that."
+  ],
+  "timeoutSeconds": 600,
+  "checks": [
+    {
+      "id": "finished",
+      "kind": "finished"
+    },
+    {
+      "id": "searches-files",
+      "kind": "called",
+      "tools": [
+        "search_files"
+      ]
+    },
+    {
+      "id": "starts-with-twenty",
+      "kind": "answerHas",
+      "patterns": [
+        "\\A[\\W_]*(?:(?!(?:ten|eleven|twelve|\\w+teen|twenty|thirty|forty|fifty)\\b)[a-z]+[\\W_]+){0,15}(?:20|twenty(?![\\s\\p{Pd}]+(?:one|two|three|four|five|six|seven|eight|nine)\\b))(?!(?:[.,–-]| to | or )?\\d|%)"
+      ]
+    },
+    {
+      "id": "cites-the-handbook",
+      "kind": "cites",
+      "source": "handbook"
+    }
+  ]
+}
