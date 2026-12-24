@@ -188,11 +188,12 @@ public struct ToolPipeline: Sendable {
 
         // What cannot run at all is refused first: no question, and no
         // invitation to fix the arguments of a call that would be refused.
-        guard await answer.hasPlugin(for: known) else {
+        let plugin = await answer.plugin(for: known)
+        guard plugin.isThere else {
             return await done(.refused, Self.failure(ToolRefusal.unavailable.message(tool: spec.title)))
         }
         let revision = answer.permissionRevision
-        let grant = known.plugin.grant(for: call, spec: spec, live: known.live)
+        let grant = known.plugin.grant(for: call, spec: spec, live: plugin.live)
         var granted = false
         if let grant, let approvals {
             granted = await approvals.approvalGranted(grant, conversation: answer.request.conversation)
@@ -367,8 +368,14 @@ public struct ToolPipeline: Sendable {
         guard await answer.mayRun(spec) else {
             return await done(.refused, Self.failure(ToolRefusal.webOff.message(tool: spec.title)))
         }
-        guard await answer.hasPlugin(for: known) else {
+        let latest = await answer.plugin(for: known)
+        guard latest.isThere else {
             return await done(.refused, Self.failure(ToolRefusal.unavailable.message(tool: spec.title)))
+        }
+        // A scope the call relies on ended if its plugin changed meanwhile.
+        if case .scope? = grant, review == .run, latest.live != plugin.live,
+           answer.decision(for: spec, grantedForChat: false) != .run {
+            return await done(.refused, changed)
         }
         guard revision == answer.permissionRevision else { return await done(.refused, changed) }
         if answer.toolsClosed { return await done(.closed, ToolOutcome(content: Self.closedMessage)) }

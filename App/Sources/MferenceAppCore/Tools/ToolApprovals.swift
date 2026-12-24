@@ -7,6 +7,10 @@ public struct LivePlugin: Sendable, Hashable {
     public let revision: String
     public let tools: [ToolSpec]
 
+    init(_ plugin: any ToolPlugin) {
+        (id, revision, tools) = (plugin.id, plugin.revision, plugin.tools)
+    }
+
     func tool(_ spec: ToolSpec) -> LiveTool { LiveTool(plugin: id, revision: revision, spec: spec) }
 }
 

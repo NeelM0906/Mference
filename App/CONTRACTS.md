@@ -355,7 +355,8 @@ changed since is refused, also when that happened while its card waited.
 such as another account. "Allow for this chat" is kept for a `LiveTool` (plugin,
 revision and the tool as it was), so it never covers another plugin or a changed
 one. A scope covers any of the plugin's look-ups, so it is kept for the whole
-`LivePlugin` and ends when one of its tools changes or joins. Saved settings go by tool name, so a connection's tool names carry its
+`LivePlugin` and ends when one of its tools changes or joins, also in the middle
+of an answer: the next look asks again. Saved settings go by tool name, so a connection's tool names carry its
 own name. `makeSession` runs for every
 answer and context estimate, areas included, so it must not connect or load
 anything.
