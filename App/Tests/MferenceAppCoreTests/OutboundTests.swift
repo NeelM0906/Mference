@@ -120,6 +120,39 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(ran.withLock { $0 } == (joins ? 0 : 1))
     }
 
+    /// The page a call acts on can move to another site, before or after its
+    /// row is saved. The person allowed the first one.
+    @Test(arguments: ["a.example", "b.example"], [true, false])
+    func aPageThatMovedToAnotherSiteStopsTheCall(site: String, whileAsked: Bool) async throws {
+        let open = Mutex("a.example"), ran = Mutex(0)
+        var browser = FakeToolPlugin(id: "browser", tools: [FakeToolPlugin.spec("press", .leavesMac, defaultSetting: .ask)])
+        browser.siteNow = { open.withLock { $0 } }
+        browser.handler = { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "pressed") }
+        let approver = ScriptedApprover([.allowForChat], whileAsked: { if whileAsked { open.withLock { $0 = site } } })
+        let outbound = ScriptedOutbound(whileSaving: { if !whileAsked { open.withLock { $0 = site } } })
+        let result = await ToolPipeline(approvals: approver, outbound: outbound)
+            .run(toolCall("press"), in: try answer([browser]))
+        let stayed = site == "a.example"
+        #expect(result.status == (stayed ? .ran : .refused))
+        #expect(ran.withLock { $0 } == (stayed ? 1 : 0))
+        #expect(outbound.rows.count == (stayed || !whileAsked ? 1 : 0))
+    }
+
+    /// The same for what it sends, with nobody asked: midnight on New Year's
+    /// Eve changes the year a search adds.
+    @Test(arguments: ["2026", "2027"])
+    func aTextThatChangedBeforeItLeftIsNotSent(year: String) async throws {
+        let now = Mutex("2026"), ran = Mutex(0)
+        var web = Self.web
+        web.extraField = { OutboundField("Year", now.withLock { $0 }) }
+        web.handler = { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "found") }
+        let outbound = ScriptedOutbound(whileSaving: { now.withLock { $0 = year } })
+        let result = await ToolPipeline(outbound: outbound)
+            .run(toolCall("web_search", ["query": "latest kettle"]), in: try answer([web]))
+        #expect(result.status == (year == "2026" ? .ran : .refused))
+        #expect(ran.withLock { $0 } == (year == "2026" ? 1 : 0))
+    }
+
     /// The year the app adds is a part of its own. Joined on, it would turn
     /// a private number at the end of a search into another number.
     @Test func theAddedYearHidesNoPrivateNumber() async throws {

@@ -417,6 +417,19 @@ extension ToolJSON {
         service.requests[request].options.tools.map(\.name)
     }
 
+    /// The context estimate makes sessions too, before anything is sent.
+    @Test(arguments: [true, false])
+    func anEstimateSaysWhetherTheChatIsPrivate(isPrivate: Bool) async throws {
+        let told = Mutex<Set<Bool>>([])
+        var plugin = ToolAreaTests.notes
+        plugin.onSession = { context in told.withLock { _ = $0.insert(context.isPrivateChat) } }
+        let chat = Self.chat(ScriptedEngineService(replies: []), container: try AppModelContainer.inMemory(),
+                             plugins: [plugin])
+        chat.newChat(isPrivate: isPrivate)
+        _ = chat.contextUsage
+        #expect(told.withLock { $0 } == [isPrivate])
+    }
+
     @Test func anAreaJoinsTheNextRequestAndStaysWithTheChat() async throws {
         let service = ScriptedEngineService(replies: [
             Self.calls(ToolAreaTests.find("mail")),
