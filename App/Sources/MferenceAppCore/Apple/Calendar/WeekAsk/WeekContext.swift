@@ -98,7 +98,8 @@ public struct WeekContext: Sendable, Hashable {
         self.busiest = builder.busiest()
         self.todos = builder.todos.map(\.fact)
         self.undatedTodos = builder.undatedTodos
-        self.json = builder.jsonText()
+        // An invitation's title is written by whoever sent it.
+        self.json = ToolEvidenceText.escapingControls(builder.jsonText())
         self.facts = builder.facts
         self.clockTimes = builder.clockTimes
         self.clockRanges = builder.clockRanges

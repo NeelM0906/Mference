@@ -120,6 +120,103 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(ran.withLock { $0 } == (joins ? 0 : 1))
     }
 
+    /// The page a call acts on can move to another site, before or after its
+    /// row is saved. The person allowed the first one.
+    @Test(arguments: ["a.example", "b.example"], [true, false])
+    func aPageThatMovedToAnotherSiteStopsTheCall(site: String, whileAsked: Bool) async throws {
+        let open = Mutex("a.example"), ran = Mutex(0)
+        var browser = FakeToolPlugin(id: "browser", tools: [FakeToolPlugin.spec("press", .leavesMac, defaultSetting: .ask)])
+        browser.siteNow = { open.withLock { $0 } }
+        browser.handler = { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "pressed") }
+        let approver = ScriptedApprover([.allowForChat], whileAsked: { if whileAsked { open.withLock { $0 = site } } })
+        let outbound = ScriptedOutbound(whileSaving: { if !whileAsked { open.withLock { $0 = site } } })
+        let result = await ToolPipeline(approvals: approver, outbound: outbound)
+            .run(toolCall("press"), in: try answer([browser]))
+        let stayed = site == "a.example"
+        #expect(result.status == (stayed ? .ran : .refused))
+        #expect(ran.withLock { $0 } == (stayed ? 1 : 0))
+        #expect(outbound.rows.count == (stayed || !whileAsked ? 1 : 0))
+    }
+
+    /// The tool learns which boxes were ticked, and the record names only
+    /// those, though every one was checked before the person was asked.
+    @Test func aCallWithBoxesActsOnTheTickedOnesAndRecordsThem() async throws {
+        let approvals = ToolApprovals(), outbound = ScriptedOutbound(), ran = Mutex<[Set<String>?]>([])
+        let senders = Senders(onRun: { context in ran.withLock { $0.append(context.chosen) } })
+        let answer = try answer([senders])
+        let running = Task { await ToolPipeline(approvals: approvals, outbound: outbound).run(toolCall("leave"), in: answer) }
+        await waitUntil { !approvals.pending.isEmpty }
+        let asked = try #require(approvals.pending.first)
+        #expect(asked.presentation.choices?.map(\.id) == ["a", "b"])
+        approvals.tick("a", isOn: false, in: asked.id)
+        #expect(approvals.answer(asked.id, with: .approveOnce))
+        #expect(await running.value.status == .ran)
+        #expect(ran.withLock { $0 } == [["b"]])
+        #expect(outbound.checked.map { $0.content.fields.map(\.label) } == [["a", "b"]])
+        #expect(outbound.rows.map { $0.content?.fields.map(\.label) } == [["b"]])
+    }
+
+    /// An answer that says nothing about boxes leaves the tool with none.
+    @Test func anApprovalWithoutBoxesTellsTheToolSo() async throws {
+        let ran = Mutex<[Set<String>?]>([])
+        let senders = Senders(onRun: { context in ran.withLock { $0.append(context.chosen) } })
+        let result = await ToolPipeline(approvals: ScriptedApprover([.approveOnce]))
+            .run(toolCall("leave"), in: try answer([senders]))
+        #expect(result.status == .ran)
+        #expect(ran.withLock { $0 } == [nil])
+    }
+
+    /// Leaves the senders the person ticks.
+    private struct Senders: ToolPlugin {
+        var onRun: @Sendable (ToolRunContext) -> Void
+        let id = "senders", title = "Senders", symbol = "envelope"
+        let tools = [ToolSpec(definition: FakeToolPlugin.spec("leave", .sends).definition, effect: .sends,
+                              title: "Leave", note: "Tells the senders", leavesMac: true)]
+
+        @MainActor func makeSession(_ context: ToolSessionContext) -> (any ToolSession)? {
+            FakeToolPlugin.Session(prompt: nil, handler: { _ in ToolOutcome(content: "left") }, onRun: onRun)
+        }
+
+        func approvalPresentation(of call: ToolCall) async -> ToolPresentation {
+            var shown = presentation(of: call)
+            shown.choices = ["a", "b"].map { ToolChoice(id: $0, title: $0, detail: "https://\($0).example/leave") }
+            return shown
+        }
+
+        func outbound(for call: ToolCall) -> OutboundContent? { outbound(for: call, chosen: ["a", "b"]) }
+        func outbound(for call: ToolCall, chosen: Set<String>) -> OutboundContent? {
+            OutboundContent(destination: "The senders", fields: chosen.sorted().map { OutboundField($0, "leave") })
+        }
+    }
+
+    /// A change on a page too, which no grant covers and which may send nothing.
+    @Test(arguments: ["a.example", "b.example"])
+    func aChangeOnAPageThatMovedIsNotRun(site: String) async throws {
+        let open = Mutex("a.example"), ran = Mutex<[String?]>([])
+        var browser = FakeToolPlugin(id: "browser", tools: [FakeToolPlugin.spec("fill", .changes)])
+        browser.siteNow = { open.withLock { $0 } }
+        browser.onRun = { context in ran.withLock { $0.append(context.scope) } }
+        let approver = ScriptedApprover([.approveOnce], whileAsked: { open.withLock { $0 = site } })
+        let result = await ToolPipeline(approvals: approver).run(toolCall("fill"), in: try answer([browser]))
+        #expect(result.status == (site == "a.example" ? .ran : .refused))
+        #expect(ran.withLock { $0 } == (site == "a.example" ? ["a.example"] : []))
+    }
+
+    /// The same for what it sends, with nobody asked: midnight on New Year's
+    /// Eve changes the year a search adds.
+    @Test(arguments: ["2026", "2027"])
+    func aTextThatChangedBeforeItLeftIsNotSent(year: String) async throws {
+        let now = Mutex("2026"), ran = Mutex(0)
+        var web = Self.web
+        web.extraField = { OutboundField("Year", now.withLock { $0 }) }
+        web.handler = { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "found") }
+        let outbound = ScriptedOutbound(whileSaving: { now.withLock { $0 = year } })
+        let result = await ToolPipeline(outbound: outbound)
+            .run(toolCall("web_search", ["query": "latest kettle"]), in: try answer([web]))
+        #expect(result.status == (year == "2026" ? .ran : .refused))
+        #expect(ran.withLock { $0 } == (year == "2026" ? 1 : 0))
+    }
+
     /// The year the app adds is a part of its own. Joined on, it would turn
     /// a private number at the end of a search into another number.
     @Test func theAddedYearHidesNoPrivateNumber() async throws {
@@ -130,6 +227,24 @@ final class ScriptedOutbound: OutboundChecking {
         let search = toolCall("web_search", ["query": "latest reviews of 555-010-0142"])
         #expect(await pipeline.run(search, in: answer).status == .declined)
         #expect(approver.asked.first?.presentation.marks?.map(\.text) == ["555-010-0142"])
+    }
+
+    /// A call with nothing to send is answered before anything is asked or kept.
+    @Test(arguments: [("web_search", ["query": " \n "]), ("open_page", ["url": "  "])])
+    func aCallWithNothingToSendLeavesNoRow(name: String, arguments: [String: String]) async throws {
+        let approver = ScriptedApprover([.approveOnce]), outbound = ScriptedOutbound(.review([]))
+        let web = ToolboxPlugin.web(spec: try WebAnswersSpec.load()) { _ in PagesToolbox() }
+        let result = await ToolPipeline(approvals: approver, outbound: outbound)
+            .run(toolCall(name, arguments), in: try answer([web]))
+        #expect(result.status == .badArguments)
+        #expect(outbound.checked.isEmpty && outbound.rows.isEmpty && approver.asked.isEmpty)
+    }
+
+    /// "tap.example/menu" opens as https, so its row names the site.
+    @Test func aPageWrittenWithoutHTTPSNamesItsSite() throws {
+        let web = ToolboxPlugin.web(spec: try WebAnswersSpec.load()) { _ in nil }
+        let content = web.outbound(for: toolCall("open_page", ["url": "tap.example/menu"]))
+        #expect(content == OutboundContent(destination: "tap.example", fields: [OutboundField("Page", "tap.example/menu")]))
     }
 
     @Test func aChatGrantDoesNotCoverPrivateText() async throws {

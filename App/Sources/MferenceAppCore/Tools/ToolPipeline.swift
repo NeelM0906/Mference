@@ -195,7 +195,8 @@ public struct ToolPipeline: Sendable {
         let plugin = await answer.plugin(for: known)
         guard plugin.isThere else { return await refused(.unavailable) }
         let revision = answer.permissionRevision(for: spec)
-        let grant = known.plugin.grant(for: call, spec: spec, live: plugin.live)
+        let scope = known.plugin.grantScope(for: call)
+        let grant = known.plugin.grant(for: call, spec: spec, scope: scope, live: plugin.live)
         var granted = false
         if let grant, let approvals {
             granted = await approvals.approvalGranted(grant, conversation: answer.request.conversation)
@@ -259,6 +260,7 @@ public struct ToolPipeline: Sendable {
             || !fileSources.isEmpty || mustReview
         var reviewedDraft = false
         var reviewedItemTitle: String?
+        var chosen: Set<String>?
         let review: ToolDecision = requireReview ? .ask(mayAllowForChat: false) : decision
         if case .ask(let mayAllowForChat) = review {
             guard let approvals else {
@@ -301,7 +303,9 @@ public struct ToolPipeline: Sendable {
                                               mayAllowForChat: mayAllowForChat && grant != nil, grant: grant)
             guard revision == answer.permissionRevision(for: spec) else { return await done(.refused, changed) }
             record(.permissionAsked(request))
-            let reply = await approvals.requestApproval(request)
+            let answered = await approvals.requestReply(request)
+            let reply = answered.answer
+            chosen = answered.chosen
             // Nobody answered (Stop, the chat closed): not the person's no.
             // A real answer is logged even when Stop follows it; the stop
             // check below then keeps the call from starting.
@@ -361,7 +365,8 @@ public struct ToolPipeline: Sendable {
 
         /// What may have changed since the call was allowed: Web and Offline
         /// mode, whatever the tool does, whether its plugin is still there,
-        /// permissions, and Stop. Nil when the call may still start.
+        /// permissions, where the call goes and what it sends, and Stop. Nil
+        /// when the call may still start.
         func overtaken() async -> ToolCallResult? {
             if let refusal = await answer.webRefusal(for: spec) { return await refused(refusal) }
             let latest = await answer.plugin(for: known)
@@ -374,14 +379,24 @@ public struct ToolPipeline: Sendable {
             guard revision == answer.permissionRevision(for: spec) else { return await done(.refused, changed) }
             if answer.toolsClosed { return await done(.closed, ToolOutcome(content: Self.closedMessage)) }
             // A stopped answer starts nothing new.
-            return Task.isCancelled ? await stopped() : nil
+            if Task.isCancelled { return await stopped() }
+            // A page may have moved to another site since the call was allowed.
+            guard known.plugin.grantScope(for: call) == scope,
+                  leaving == nil || known.plugin.outbound(for: call) == leaving?.content else {
+                return await done(.refused, Self.failure(
+                    "\(spec.title) was not run because where it goes, or what it would send, has changed since. "
+                        + "Look again before you repeat it."))
+            }
+            return nil
         }
         if let result = await overtaken() { return result }
 
         if let leaving {
             var asked = false
             if case .ask = review { asked = true }
-            await outbound.record(OutboundRow(leaving, hadPrivateText: mustReview, isPrivateChat: answer.isPrivateChat,
+            var sent = leaving
+            if let chosen, let content = known.plugin.outbound(for: call, chosen: chosen) { sent.content = content }
+            await outbound.record(OutboundRow(sent, hadPrivateText: mustReview, isPrivateChat: answer.isPrivateChat,
                                               answer: asked ? .approved : .notAsked, date: .now))
             // Saving the row took time.
             if let result = await overtaken() { return result }
@@ -393,6 +408,8 @@ public struct ToolPipeline: Sendable {
         var running = ToolRunContext(conversation: answer.request.conversation) { event in
             open.withLock { isOpen in if isOpen { progress(event) } }
         }
+        running.scope = scope
+        running.chosen = chosen
         if known.plugin is FindToolsPlugin {
             running.bringIn = { FindToolsPlugin.outcome(await answer.bringIn($0), area: $0) }
         }
@@ -484,7 +501,7 @@ public struct ToolPipeline: Sendable {
     /// `.stillRunning` call has finished (`ToolPipelineEvent.finishedLater`).
     public static func lateNote(for result: ToolCallResult) -> String {
         "\(result.presentation.title) was still running when an earlier answer stopped. It has finished now "
-            + "(call \(result.call.id)). What it returned:\n\(result.outcome.content)"
+            + "(call \(result.call.id)). What it returned:\n\(ToolEvidenceText.escapingControls(result.outcome.content))"
     }
 
     /// What a call gets once tools are closed for the answer.

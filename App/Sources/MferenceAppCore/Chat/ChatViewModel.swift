@@ -960,7 +960,8 @@ public final class ChatViewModel {
         guard !keepUnsentReview() else { return }
         newChat()
         if filesBlockedReason == nil { filesEnabled = true }
-        draft = "About “\(file.lastPathComponent)”: "
+        // The name may be someone else's, and is sent as the person's words.
+        draft = "About “\(ToolEvidenceText.escapingControls(file.lastPathComponent))”: "
     }
 
     /// A review uses a fresh private draft, never a silent tool call. Preserve
@@ -1717,7 +1718,7 @@ public final class ChatViewModel {
     /// eligibility of personal links depends on a review boundary.
     private func makeTools(conversationID: UUID?, webEnabled: Bool, filesEnabled: Bool,
                            sources: [ChatCitation], userRows: [StoredMessage],
-                           chatText: ChatText = ChatText()) -> ToolAnswer? {
+                           chatText: ChatText) -> ToolAnswer? {
         let personWrote = userRows.map(\.content)
         let registry = ToolRegistry()
         var chips: Set<ToolChip> = []
@@ -1796,7 +1797,8 @@ public final class ChatViewModel {
         let tools = model.isEngineModel && !excerptsOnly
             ? makeTools(conversationID: id, webEnabled: webEnabled, filesEnabled: filesEnabled,
                         sources: conversation.map { ChatRunner.chatSources(in: store.history(in: $0)) } ?? [],
-                        userRows: conversation?.orderedMessages.filter { $0.role == .user } ?? [])
+                        userRows: conversation?.orderedMessages.filter { $0.role == .user } ?? [],
+                        chatText: ChatText(isPrivateChat: conversation?.isPrivate ?? isPrivate))
             : nil
         let usage = ChatContextEstimate.usage(
             conversation: conversation, record: id.flatMap { chatRecords[$0] }, model: model,

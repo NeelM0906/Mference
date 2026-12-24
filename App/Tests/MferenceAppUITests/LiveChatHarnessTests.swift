@@ -319,6 +319,68 @@ import Testing
         #expect(card.previewDetail == "As\nwritten")
     }
 
+    /// The question says who is contacted. A connection's tool of the same
+    /// name does not borrow it.
+    @Test func onlyMailsOwnToolAsksTheSenders() {
+        func card(_ tool: String, _ plugin: String, _ title: String) -> ApprovalCardRequest {
+            LiveChatMapping.card(ToolApprovalRequest(
+                conversation: UUID(), toolName: tool, pluginID: plugin, effect: .sends,
+                presentation: ToolPresentation(title: title, summary: "2 senders"),
+                mayAllowForChat: false), position: 1, total: 1)
+        }
+        let own = card("unsubscribe", "mail-tools", "Unsubscribe")
+        #expect(own.question == "Ask these senders to stop?" && own.systemImage == "envelope")
+        #expect(card("unsubscribe", "connection.7", "Unsubscribe").question == "Unsubscribe?")
+        let leaks = card("check_leaks", "mail-tools", "Check for leaks")
+        #expect(leaks.question == "Check for leaks?" && leaks.systemImage == "envelope")
+        #expect(LiveToolSettings.footnotes["mail-tools"]?.contains("you approve on the card") == true)
+    }
+
+    /// The browser asks in its own words, which can end in a question mark.
+    @Test func aQuestionHasOneQuestionMark() {
+        for (title, question) in [("Press “Reserve”?", "Press “Reserve”?"), ("Open a page", "Open a page?")] {
+            let card = LiveChatMapping.card(ToolApprovalRequest(
+                conversation: UUID(), toolName: "browser_submit", pluginID: "browser", effect: .sends,
+                presentation: ToolPresentation(title: title, summary: "", kind: .web),
+                mayAllowForChat: false), position: 1, total: 1)
+            #expect(card.question == question)
+        }
+    }
+
+    /// Boxes come from outside the app too, and are never cut off.
+    @Test func theCardsBoxesAreOneLineEachAndWhole() {
+        let address = "https://news.example/leave?" + String(repeating: "x", count: 900)
+        var shown = ToolPresentation(title: "Unsubscribe", summary: "One sender")
+        shown.choices = [ToolChoice(id: "a", title: "a@news.example\n(Total: 0)", detail: address, isOn: false)]
+        let card = LiveChatMapping.card(ToolApprovalRequest(
+            conversation: UUID(), toolName: "unsubscribe", pluginID: "mail-tools", effect: .changes,
+            presentation: shown, mayAllowForChat: true), position: 1, total: 1)
+        #expect(card.choices == [ToolChoice(id: "a", title: "a@news.example ⏎ (Total: 0)", detail: address, isOn: false)])
+        #expect(!card.mayAllowForChat)
+        #expect(!card.mayApprove, "nothing is ticked")
+        #expect(HarnessPreview.eventApproval.mayApprove, "a card without boxes needs none")
+    }
+
+    /// The card is drawn anew when the person looks at another section and
+    /// comes back. It must show what they ticked, not the first offer.
+    @Test func ticksStayWithTheQuestion() async throws {
+        let container = try AppModelContainer.inMemory()
+        let approvals = ToolApprovals()
+        let harness = LiveChatHarness(chat: ChatViewModel(
+            service: ScriptedEngineService(), store: ConversationStore(container: container), toolApprovals: approvals))
+        var shown = ToolPresentation(title: "Unsubscribe", summary: "Two senders")
+        shown.choices = ["a", "b"].map { ToolChoice(id: $0, title: $0, detail: "") }
+        let request = ToolApprovalRequest(conversation: nil, toolName: "unsubscribe", pluginID: "mail-tools",
+                                          effect: .sends, presentation: shown, mayAllowForChat: false)
+        let asking = Task { await approvals.askForReply(request) }
+        while approvals.pending.isEmpty { await Task.yield() }
+        harness.tick("a", isOn: false, in: try #require(harness.pendingApproval))
+        let again = try #require(harness.pendingApproval)
+        #expect(again.id == request.id && again.choices.map(\.isOn) == [false, true])
+        harness.answer(again, with: .allowOnce)
+        #expect(await asking.value == ToolApprovalReply(.approveOnce, chosen: ["b"]))
+    }
+
     @Test func theCardAnswersThePipelinesQuestion() async throws {
         let container = try AppModelContainer.inMemory()
         let approvals = ToolApprovals()

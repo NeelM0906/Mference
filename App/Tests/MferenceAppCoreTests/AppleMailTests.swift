@@ -527,6 +527,23 @@ final class GatedEngine: EngineServicing, @unchecked Sendable {
         #expect(plain.text == "Reply with a few times that work and we'll confirm.")
     }
 
+    /// A read over many messages asks only for the usual place: looking for
+    /// one that Mail has not downloaded goes through the whole mailbox.
+    @Test func aMessageOutOfPlaceIsFoundOnlyBySearching() async throws {
+        let fixture = try MailStoreFixture.make()
+        defer { fixture.remove() }
+        let source = AppleMailSource(mailRoot: fixture.root)
+        let message = try #require(try await source.messages(in: [.inbox], limit: 1).first)
+        let usual = try #require(await source.emlxURL(for: message, searching: false))
+        #expect(await source.emlxURL(for: message) == usual)
+
+        let elsewhere = usual.deletingLastPathComponent().appending(path: "Older")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: usual, to: elsewhere.appending(path: usual.lastPathComponent))
+        #expect(await source.emlxURL(for: message, searching: false) == nil)
+        #expect(await source.emlxURL(for: message)?.deletingLastPathComponent().lastPathComponent == "Older")
+    }
+
     @Test func reportsMissingStoreAccessAndUnknownSchemas() async throws {
         let empty = URL.temporaryDirectory.appending(path: "no-mail-\(UUID().uuidString)")
         #expect(await AppleMailSource(mailRoot: empty).status() == .notFound)

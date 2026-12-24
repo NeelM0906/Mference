@@ -143,8 +143,9 @@ enum ChatRequestBuilder {
                        shortenedResults: shortenedResults, document: document)
     }
 
+    /// Page titles and file names are in it (`ChatRunner.summary`).
     static func summaryTurn(_ text: String) -> String {
-        summaryHeading + "\n\n" + text
+        summaryHeading + "\n\n" + ToolEvidenceText.escapingControls(text)
     }
 
     /// Each message's turn as it was sent. `earlierShare`: attachments

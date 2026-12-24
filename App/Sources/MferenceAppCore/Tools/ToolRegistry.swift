@@ -192,12 +192,13 @@ public final class ToolRegistry: Sendable {
     public func makeAnswer(for request: ToolRequest, chatText: ChatText = ChatText(),
                            mayLeaveMac: @escaping @Sendable () async -> WebAccess,
                            pluginNow: @escaping @Sendable (LivePlugin) async -> LivePlugin? = { $0 }) -> ToolAnswer? {
-        let context = ToolSessionContext(conversation: request.conversation, chips: request.chips)
+        let context = ToolSessionContext(conversation: request.conversation, chips: request.chips,
+                                         isPrivateChat: chatText.isPrivateChat)
         var parts: [ToolAnswer.Part] = []
         var known: [String: ToolAnswer.Known] = [:]
         for entry in entries.withLock({ $0 }) {
-            let plugin = entry.plugin
             let offered = Self.offered(entry, in: request)
+            let plugin = offered.isEmpty ? entry.plugin : entry.plugin.forAnswer(context)
             let session = offered.isEmpty ? nil : plugin.makeSession(context)
             if let session {
                 parts.append(ToolAnswer.Part(plugin: plugin, area: plugin.area, session: session, tools: offered))
