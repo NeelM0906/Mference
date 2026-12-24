@@ -96,6 +96,42 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(ran.withLock { $0 } == (stays ? 1 : 0))
     }
 
+    /// So can a site's permission end in it, when another tool joins.
+    @Test(arguments: [true, false])
+    func aSitePermissionThatEndsWhileTheRowIsSavedStopsTheCall(joins: Bool) async throws {
+        let joined = Mutex(false), ran = Mutex(0)
+        let plugin = FakeToolPlugin(id: "crm", tools: [FakeToolPlugin.spec("look", .leavesMac, defaultSetting: .ask)],
+                                    handler: { _ in ran.withLock { $0 += 1 }; return ToolOutcome(content: "Seen.") },
+                                    scopeArgument: "site")
+        var more = plugin
+        more.tools.append(FakeToolPlugin.spec("peek", .leavesMac, defaultSetting: .ask))
+        let later = LivePlugin(more)
+        let registry = ToolRegistry()
+        registry.registerLive(plugin)
+        let made = registry.makeAnswer(for: ToolRequest(conversation: UUID(), chips: [.web]), mayLeaveMac: { .open },
+                                       pluginNow: { found in joined.withLock { $0 } ? later : found })
+        let answer = try #require(made)
+        let approver = ScriptedApprover(granted: [.scope(plugin: "crm", "a.example", live: LivePlugin(plugin))])
+        let outbound = ScriptedOutbound(whileSaving: { joined.withLock { $0 = joins } })
+        let result = await ToolPipeline(approvals: approver, outbound: outbound)
+            .run(toolCall("look", ["site": "a.example"]), in: answer)
+        #expect(outbound.rows.count == 1 && approver.asked.isEmpty)
+        #expect(result.status == (joins ? .refused : .ran))
+        #expect(ran.withLock { $0 } == (joins ? 0 : 1))
+    }
+
+    /// The year the app adds is a part of its own. Joined on, it would turn
+    /// a private number at the end of a search into another number.
+    @Test func theAddedYearHidesNoPrivateNumber() async throws {
+        let approver = ScriptedApprover([.decline])
+        let web = ToolboxPlugin.web(spec: try WebAnswersSpec.load()) { _ in PagesToolbox() }
+        let answer = try answer([web], text: ChatText(privateText: ["Call the office on (555) 010-0142."]))
+        let pipeline = ToolPipeline(approvals: approver, asksBeforePrivateTextLeaves: true)
+        let search = toolCall("web_search", ["query": "latest reviews of 555-010-0142"])
+        #expect(await pipeline.run(search, in: answer).status == .declined)
+        #expect(approver.asked.first?.presentation.marks?.map(\.text) == ["555-010-0142"])
+    }
+
     @Test func aChatGrantDoesNotCoverPrivateText() async throws {
         let approver = ScriptedApprover([.decline], granted: [.tool("web_search")])
         let answer = try answer([Self.web], text: ChatText(privateText: ["Ask for Marta Lindqvist at the office"]))

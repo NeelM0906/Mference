@@ -241,10 +241,10 @@ public final class WebToolbox: ChatToolbox {
         }
         switch call.name {
         case "web_search":
-            guard let query = call.arguments[string: "query"].flatMap({ WebQuery.sent(for: $0, now: now()) }) else {
+            guard let sent = call.arguments[string: "query"].flatMap({ WebQuery.sent(for: $0, now: now()) }) else {
                 return failure("web_search needs a non-empty \"query\".")
             }
-            return await search(query, progress: progress)
+            return await search([sent.words, sent.year].compactMap { $0 }.joined(separator: " "), progress: progress)
         case "open_page":
             guard let string = call.arguments[string: "url"], let url = Self.pageURL(string) else {
                 return failure("open_page needs the \"url\" of a search result or of a link the person wrote.")

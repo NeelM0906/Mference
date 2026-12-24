@@ -309,7 +309,7 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         let sent = try #require(URLComponents(url: request, resolvingAgainstBaseURL: false)?
             .queryItems?.first { $0.name == "q" }?.value)
         let plugin = ToolboxPlugin.web(spec: try WebAnswersSpec.load()) { _ in nil }
-        #expect(plugin.outbound(for: call)?.fields == [OutboundField("Search", sent)])
+        #expect(plugin.outbound(for: call)?.fields.map(\.text).joined(separator: " ") == sent)
     }
 
     @Test func allowlistRules() {
