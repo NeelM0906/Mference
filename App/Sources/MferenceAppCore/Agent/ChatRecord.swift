@@ -124,6 +124,9 @@ public struct ChatRecord: Sendable, Hashable, Codable {
     /// The chat's thinking choice for models that have a thinking switch:
     /// nil is the model's default.
     public private(set) var thinking: Bool?
+    /// The areas of tools the chat has brought in (`find_tools`): each
+    /// answer lists them again.
+    var toolAreas = ToolAreasInUse()
     /// The chat's answers' numbers for the metrics row, kept across a
     /// relaunch (`ChatViewModel` writes them when an answer ends).
     public internal(set) var stats: ChatStats?
@@ -147,6 +150,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
 
     struct Sent: Sendable, Hashable {
         var turns: [ChatTurn]
+        /// Each tool's definition as canonical JSON.
         var tools: [String]
         var document: ChatRequestBuilder.Document?
     }
@@ -157,7 +161,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case events, sections, notes, knownMemory, memoryDigest, knownDate, requestCount, summary, reminders, toolResults, thinking,
-             stats, editedReviewMessageID, noteReview, excerptQuestion
+             toolAreas, stats, editedReviewMessageID, noteReview, excerptQuestion
     }
 
     /// The last request and a pending reason are not saved: after a
@@ -174,7 +178,8 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         reminders = try container.decodeIfPresent([Int: Int].self, forKey: .reminders) ?? [:]
         toolResults = try container.decodeIfPresent([Int: ToolResultMark].self, forKey: .toolResults) ?? [:]
         thinking = try container.decodeIfPresent(Bool.self, forKey: .thinking)
-        // Saved numbers that no longer read are dropped, not the record.
+        // Saved areas or numbers that no longer read are dropped, not the record.
+        toolAreas = (try? container.decodeIfPresent(ToolAreasInUse.self, forKey: .toolAreas)) ?? ToolAreasInUse()
         stats = try? container.decodeIfPresent(ChatStats.self, forKey: .stats)
         editedReviewMessageID = try? container.decodeIfPresent(UUID.self, forKey: .editedReviewMessageID)
         noteReview = try? container.decodeIfPresent(NoteReviewIndex.self, forKey: .noteReview)
@@ -221,6 +226,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         if !reminders.isEmpty { try container.encode(reminders, forKey: .reminders) }
         if !toolResults.isEmpty { try container.encode(toolResults, forKey: .toolResults) }
         try container.encodeIfPresent(thinking, forKey: .thinking)
+        if !toolAreas.isEmpty { try container.encode(toolAreas, forKey: .toolAreas) }
         try container.encodeIfPresent(stats, forKey: .stats)
         try container.encodeIfPresent(editedReviewMessageID, forKey: .editedReviewMessageID)
         try container.encodeIfPresent(noteReview, forKey: .noteReview)
@@ -329,7 +335,7 @@ public struct ChatRecord: Sendable, Hashable, Codable {
             events.append(.sections(fresh))
         } else if sections.filter({ $0.kind != .memory }) != fresh {
             let reason = sections.first { $0.kind == .base } != fresh.first
-                ? "The model changed." : "Tools were turned on or off."
+                ? "The model changed." : Self.toolsChanged
             events.append(.rewrite(reason: reason))
             events.append(.sections(fresh))
         }
@@ -434,11 +440,12 @@ public struct ChatRecord: Sendable, Hashable, Codable {
 
     /// A request was sent. When it does not extend the one before and
     /// nothing since said why, the rewrite is logged with the reason given
-    /// earlier, or as unexplained.
+    /// earlier, as a changed tool list, or as unexplained.
     mutating func sent(turns: [ChatTurn], tools: [String], document: ChatRequestBuilder.Document? = nil) {
         let request = Sent(turns: turns, tools: tools, document: document)
         if let last = lastRequest, !Self.extends(request, last), !explainedSinceLastRequest {
-            events.append(.rewrite(reason: pendingReason ?? Self.unexplained))
+            let reason = pendingReason ?? (request.tools == last.tools ? Self.unexplained : Self.toolsChanged)
+            events.append(.rewrite(reason: reason))
         }
         pendingReason = nil
         lastRequest = request
@@ -461,6 +468,8 @@ public struct ChatRecord: Sendable, Hashable, Codable {
         events.append(.aside(requestCount))
     }
 
+    /// The reason logged when the tools a request lists changed.
+    static let toolsChanged = "Tools were turned on or off."
     /// The reason logged for a rewrite nothing explained.
     public static let unexplained = "The prompt changed before its end."
     /// The reason logged when a chat from before a relaunch answers again.

@@ -417,7 +417,7 @@ enum LiveChatMapping {
 
     /// What a grant covers, when that is not just the tool.
     static func scope(of grant: ToolGrant) -> String? {
-        if case .scope(_, let name) = grant { return name }
+        if case .scope(_, let name, _) = grant { return name }
         return nil
     }
 

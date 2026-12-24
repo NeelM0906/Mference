@@ -1,13 +1,37 @@
 import Foundation
 import Observation
 
+/// A live plugin as one answer found it, with every tool it had.
+public struct LivePlugin: Sendable, Hashable {
+    public let id: String
+    public let revision: String
+    public let tools: [ToolSpec]
+
+    init(_ plugin: any ToolPlugin) {
+        (id, revision, tools) = (plugin.id, plugin.revision, plugin.tools)
+    }
+
+    func tool(_ spec: ToolSpec) -> LiveTool { LiveTool(plugin: id, revision: revision, spec: spec) }
+}
+
+/// A tool of a live plugin as one answer found it. What a chat allows, and
+/// an answer in progress, belong to exactly this: another plugin, account or
+/// version of the tool is never the same one, whatever its name.
+public struct LiveTool: Sendable, Hashable {
+    public let plugin: String
+    public let revision: String
+    public let spec: ToolSpec
+}
+
 /// What one "Allow for this chat" covers.
 public enum ToolGrant: Sendable, Hashable {
-    /// Every call of a tool.
-    case tool(String)
+    /// Every call of a tool; `live` when it is not one of the app's own.
+    case tool(String, live: LiveTool? = nil)
     /// The look-ups of a plugin's tools that share a scope, such as one site
     /// (`ToolPlugin.grantScope(for:)`). Never a call that changes something.
-    case scope(plugin: String, String)
+    /// It covers any of them, so for a live plugin it ends when one changes
+    /// or joins; `live` is nil for the app's own.
+    case scope(plugin: String, String, live: LivePlugin? = nil)
 }
 
 /// One question to the person before a tool runs, shown in place of the
@@ -82,6 +106,7 @@ public final class ToolApprovals {
         pending.first { $0.conversation == conversation }
     }
 
+    /// For one of the app's own tools.
     public func isAllowedForChat(_ tool: String, in conversation: UUID?) -> Bool {
         isAllowedForChat(.tool(tool), in: conversation)
     }
@@ -147,7 +172,7 @@ public final class ToolApprovals {
     func invalidate(tool: String) {
         for (id, granted) in grants {
             grants[id] = granted.filter { grant in
-                if case .tool(let name) = grant { return name != tool }
+                if case .tool(let name, _) = grant { return name != tool }
                 return false
             }
         }

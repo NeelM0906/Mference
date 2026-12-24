@@ -175,6 +175,9 @@ public final class ChatViewModel {
     /// Plugins beside Web and Files (change tools), offered in each answer as
     /// their chips, the chat's mode and Settings › Tools allow.
     @ObservationIgnored private let plugins: [any ToolPlugin]
+    /// Plugins that come and go while the app runs (a skill, a connection),
+    /// read for each answer. Call `pluginsChanged()` after a change.
+    @ObservationIgnored private let livePlugins: @MainActor () -> [any ToolPlugin]
     /// Checks and records what tool calls send out of the Mac.
     @ObservationIgnored private let outbound: any OutboundChecking
     @ObservationIgnored private let asksBeforePrivateTextLeaves: Bool
@@ -438,6 +441,7 @@ public final class ChatViewModel {
                 toolApprovals: ToolApprovals? = nil,
                 toolSettings: ToolSettings? = nil,
                 plugins: [any ToolPlugin] = [],
+                livePlugins: @escaping @MainActor () -> [any ToolPlugin] = { [] },
                 outbound: any OutboundChecking = UncheckedOutbound(),
                 asksBeforePrivateTextLeaves: Bool = OpenAgentFeatures.asksBeforePrivateTextLeaves) {
         self.service = service
@@ -446,6 +450,7 @@ public final class ChatViewModel {
         self.toolApprovals = toolApprovals ?? ToolApprovals()
         self.toolSettings = toolSettings ?? ToolSettings(store: InMemorySettingsStore())
         self.plugins = plugins
+        self.livePlugins = livePlugins
         self.attachmentReader = attachmentReader
         self.imageUnderstanding = imageUnderstanding
         self.store = store
@@ -512,6 +517,10 @@ public final class ChatViewModel {
         guard let id = generatingConversationID, let runningTools else { return }
         runningTools.updatePermissions(mode: toolSettings.mode(for: id), settings: toolSettings.toolSettings)
     }
+
+    /// A live plugin came, went or changed: the next answer offers what is
+    /// there now, and the context on screen counts it.
+    public func pluginsChanged() { estimateContext() }
 
     /// Loads the sidebar and follows engine status. Call once when the
     /// screen appears.
@@ -1445,7 +1454,7 @@ public final class ChatViewModel {
     /// message is required for that. Leave pending writes intact until the
     /// originating tool reports what happened, including after a stop.
     private func retryPolicy(_ messages: [StoredMessage]) -> ChatAction.Retry {
-        let policy = ChatAction.retry(in: messages, plugins: plugins)
+        let policy = ChatAction.retry(in: messages, plugins: plugins + livePlugins())
         if policy == .unknown {
             errorMessage = "A previous change has no confirmed result. Check the destination before asking again."
             canRetryAfterError = false
@@ -1644,11 +1653,13 @@ public final class ChatViewModel {
     /// Settings › Tools allow; nil when none is offered. New sources are
     /// numbered after the chat's earlier ones.
     private func makeTools(for conversation: Conversation) -> ToolAnswer? {
-        makeTools(conversationID: conversation.id, webEnabled: conversation.webEnabled,
-                  filesEnabled: files?.filesEnabled(for: conversation.id) ?? false,
-                  sources: ChatRunner.chatSources(in: store.history(in: conversation)),
-                  userRows: conversation.orderedMessages.filter { $0.role == .user },
-                  chatText: chatText(of: conversation))
+        // The areas the chat brought in before a relaunch.
+        chatRecords.load(conversation)
+        return makeTools(conversationID: conversation.id, webEnabled: conversation.webEnabled,
+                         filesEnabled: files?.filesEnabled(for: conversation.id) ?? false,
+                         sources: ChatRunner.chatSources(in: store.history(in: conversation)),
+                         userRows: conversation.orderedMessages.filter { $0.role == .user },
+                         chatText: chatText(of: conversation))
     }
 
     /// Both versions of Review in Chat put this instruction between
@@ -1662,9 +1673,10 @@ public final class ChatViewModel {
     }
 
     /// What the person typed in a chat, and the private text it holds: tool
-    /// results other than Web's, attachments, the excerpts Review in Chat put
-    /// into their message, memories and Calendar's hidden context. Read from
-    /// the stored chat, so a summary of older messages hides nothing.
+    /// results other than Web's and `find_tools`', attachments, the excerpts
+    /// Review in Chat put into their message, memories and Calendar's hidden
+    /// context. Read from the stored chat, so a summary of older messages
+    /// hides nothing.
     func chatText(of conversation: Conversation) -> ChatText {
         guard asksBeforePrivateTextLeaves else { return ChatText(isPrivateChat: conversation.isPrivate) }
         let record = chatRecords[conversation.id]
@@ -1682,7 +1694,8 @@ public final class ChatViewModel {
                     text.personWrote.append(row.content)
                 }
             case .tool:
-                if row.toolName != "web_search", row.toolName != "open_page" { text.privateText.append(row.content) }
+                if row.toolName != "web_search", row.toolName != "open_page",
+                   row.toolName != FindToolsPlugin.toolName { text.privateText.append(row.content) }
             case .system:
                 // Hidden context (Continue in Chat). Read from the row: the
                 // record has it only once a request was built.
@@ -1718,7 +1731,9 @@ public final class ChatViewModel {
             _ = try? registry.register(Self.plugin(fileTools, web: false))
         }
         for plugin in plugins { _ = try? registry.register(plugin) }
+        for plugin in livePlugins() { _ = try? registry.register(plugin, isLive: true) }
         var request = toolSettings.request(conversation: conversationID, chips: chips, sources: sources)
+        request.areas = conversationID.flatMap { chatRecords[$0]?.toolAreas } ?? ToolAreasInUse()
         if conversationID == nil { request.mode = permissionMode }
         if !webEnabled, !filesEnabled, sources.isEmpty,
            personWrote.allSatisfy(ChatActionContext.isPlainText) {
@@ -1729,9 +1744,15 @@ public final class ChatViewModel {
             }
         }
         let provider = tools
-        return registry.makeAnswer(for: request, chatText: chatText) {
+        return registry.makeAnswer(for: request, chatText: chatText, mayLeaveMac: {
             await MainActor.run { provider.map { !$0.needsWebConsent && $0.webUnavailableReason == nil } ?? false }
-        }
+        }, pluginNow: { [weak self] found in
+            await self?.livePlugin(found.id)
+        })
+    }
+
+    private func livePlugin(_ id: String) -> LivePlugin? {
+        livePlugins().first { $0.id == id }.map(LivePlugin.init)
     }
 
     // MARK: Context estimate
@@ -1789,7 +1810,7 @@ public final class ChatViewModel {
             })
         }
         _ = try? registry.register(ToolboxPlugin.files { [weak self] _ in self?.files?.makeFilesToolbox() })
-        for plugin in plugins { _ = try? registry.register(plugin) }
+        for plugin in plugins + livePlugins() { _ = try? registry.register(plugin) }
         return registry
     }
 

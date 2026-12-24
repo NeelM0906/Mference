@@ -14,14 +14,18 @@ public struct ToolRequest: Sendable, Hashable {
     /// their numbers. A chat numbers its sources once: a page found again
     /// keeps its number, and a new one gets the next unused number.
     public var sources: [ChatCitation]
+    /// The areas the chat has brought in (`ChatRecord.toolAreas`).
+    public var areas: ToolAreasInUse
 
     public init(conversation: UUID?, mode: ToolPermissionMode = .default, chips: Set<ToolChip> = [],
-                settings: [String: ToolSetting] = [:], sources: [ChatCitation] = []) {
+                settings: [String: ToolSetting] = [:], sources: [ChatCitation] = [],
+                areas: ToolAreasInUse = ToolAreasInUse()) {
         self.conversation = conversation
         self.mode = mode
         self.chips = chips
         self.settings = settings
         self.sources = sources
+        self.areas = areas
     }
 
     public var webEnabled: Bool { chips.contains(.web) }
@@ -58,6 +62,8 @@ public final class ToolRegistry: Sendable {
     private struct Entry: Sendable {
         let token: UUID
         let plugin: any ToolPlugin
+        /// The plugin as it was when added; nil for the app's own.
+        let live: LivePlugin?
     }
 
     private let entries = Mutex<[Entry]>([])
@@ -66,18 +72,20 @@ public final class ToolRegistry: Sendable {
 
     /// Adds a plugin. The returned registration removes it again; keep it.
     /// Throws if the plugin's id or one of its tool names is taken.
-    public func register(_ plugin: any ToolPlugin) throws -> ToolRegistration {
+    /// `isLive`: it can go or change while the app runs.
+    public func register(_ plugin: any ToolPlugin, isLive: Bool = false) throws -> ToolRegistration {
         let token = UUID()
         try entries.withLock { entries in
             if entries.contains(where: { $0.plugin.id == plugin.id }) {
                 throw ToolRegistryError.duplicatePlugin(plugin.id)
             }
-            let taken = Set(entries.flatMap { $0.plugin.tools.map(\.name) })
+            let taken = Set(entries.flatMap { $0.plugin.tools.map(\.name) }).union([FindToolsPlugin.toolName])
             var seen: Set<String> = []
             for spec in plugin.tools where taken.contains(spec.name) || !seen.insert(spec.name).inserted {
                 throw ToolRegistryError.duplicateTool(spec.name)
             }
-            entries.append(Entry(token: token, plugin: plugin))
+            let live = isLive ? LivePlugin(plugin) : nil
+            entries.append(Entry(token: token, plugin: plugin, live: live))
         }
         return ToolRegistration { [weak self] in
             self?.entries.withLock { $0.removeAll { $0.token == token } }
@@ -100,7 +108,8 @@ public final class ToolRegistry: Sendable {
     /// The tools the model is offered for `request`: a plugin whose chip is
     /// off offers nothing, a tool set to Off is left out, and tools that
     /// leave the Mac need the Web chip. Read only still lists change tools,
-    /// so a call is refused with a message the model can pass on.
+    /// so a call is refused with a message the model can pass on. Tools of
+    /// an area count here whether or not the chat has brought them in.
     public func tools(for request: ToolRequest) -> [ToolSpec] {
         plugins.flatMap { plugin -> [ToolSpec] in
             guard Self.chipIsOn(plugin, in: request) else { return [] }
@@ -113,24 +122,56 @@ public final class ToolRegistry: Sendable {
     /// `mayLeaveMac`: read again right before each call that leaves the Mac,
     /// so Offline mode or web switched off in Settings stops the next one.
     /// `chatText`: the chat's own text, to recognize private text on its way out.
+    /// `pluginNow`: a live plugin as it is now, nil when it is gone. Read
+    /// before each call of its tools, so one that went or changed since the
+    /// answer started is refused.
     @MainActor
     public func makeAnswer(for request: ToolRequest, chatText: ChatText = ChatText(),
-                           mayLeaveMac: @escaping @Sendable () async -> Bool = { true }) -> ToolAnswer? {
+                           mayLeaveMac: @escaping @Sendable () async -> Bool = { true },
+                           pluginNow: @escaping @Sendable (LivePlugin) async -> LivePlugin? = { $0 }) -> ToolAnswer? {
         let context = ToolSessionContext(conversation: request.conversation, chips: request.chips)
         var parts: [ToolAnswer.Part] = []
         var known: [String: ToolAnswer.Known] = [:]
-        for plugin in plugins {
+        for entry in entries.withLock({ $0 }) {
+            let plugin = entry.plugin
             let offered = Self.chipIsOn(plugin, in: request)
                 ? plugin.tools.filter { request.decision(for: $0).isOffered } : []
             let session = offered.isEmpty ? nil : plugin.makeSession(context)
-            if let session { parts.append(ToolAnswer.Part(plugin: plugin, session: session, tools: offered)) }
+            if let session {
+                parts.append(ToolAnswer.Part(plugin: plugin, area: plugin.area, session: session, tools: offered))
+            }
             for spec in plugin.tools {
-                known[spec.name] = ToolAnswer.Known(plugin: plugin, spec: spec,
-                                                    session: session != nil && offered.contains(spec) ? session : nil)
+                known[spec.name] = ToolAnswer.Known(
+                    plugin: plugin, spec: spec, live: entry.live,
+                    session: session != nil && offered.contains(spec) ? session : nil)
             }
         }
         guard !parts.isEmpty else { return nil }
-        return ToolAnswer(request: request, parts: parts, known: known, chatText: chatText, mayLeaveMac: mayLeaveMac)
+        let areas = Self.areas(of: parts)
+        if !areas.isEmpty {
+            let plugin = FindToolsPlugin(areas: areas.map(\.area))
+            known[FindToolsPlugin.toolName] = ToolAnswer.Known(plugin: plugin, spec: plugin.tools[0], live: nil,
+                                                               session: plugin.makeSession(context))
+        }
+        return ToolAnswer(request: request, parts: parts, known: known, areas: areas, chatText: chatText,
+                          mayLeaveMac: mayLeaveMac, pluginNow: pluginNow)
+    }
+
+    /// The areas with a tool to add, in registration order. The first plugin
+    /// of an area says what it is for.
+    private static func areas(of parts: [ToolAnswer.Part]) -> [ToolAreaList.Area] {
+        var areas: [ToolAreaList.Area] = []
+        for part in parts {
+            guard let area = part.area else { continue }
+            let waiting = part.waiting, opening = Set(part.alwaysListed.map(\.name))
+            if let index = areas.firstIndex(where: { $0.area.id == area.id }) {
+                areas[index].tools += waiting
+                areas[index].openingTools.formUnion(opening)
+            } else {
+                areas.append(ToolAreaList.Area(area: area, tools: waiting, openingTools: opening))
+            }
+        }
+        return areas.filter { !$0.tools.isEmpty }
     }
 
     private static func chipIsOn(_ plugin: any ToolPlugin, in request: ToolRequest) -> Bool {
@@ -160,8 +201,18 @@ public final class ToolRegistration: Sendable {
 public final class ToolAnswer: Sendable {
     struct Part: Sendable {
         let plugin: any ToolPlugin
+        let area: ToolArea?
         let session: any ToolSession
         let tools: [ToolSpec]
+
+        /// Listed whatever the chat has brought in.
+        var alwaysListed: [ToolSpec] {
+            area == nil ? tools : tools.filter { $0.name == plugin.openingTool }
+        }
+        /// Listed once the area joins.
+        var waiting: [ToolSpec] {
+            area == nil ? [] : tools.filter { $0.name != plugin.openingTool }
+        }
     }
 
     /// Every registered tool, offered or not, so a call to a tool that is
@@ -169,6 +220,8 @@ public final class ToolAnswer: Sendable {
     struct Known: Sendable {
         let plugin: any ToolPlugin
         let spec: ToolSpec
+        /// The plugin as the answer found it; nil for the app's own.
+        let live: LivePlugin?
         /// Nil when the tool is not offered in this answer.
         let session: (any ToolSession)?
     }
@@ -176,10 +229,15 @@ public final class ToolAnswer: Sendable {
     public let request: ToolRequest
     let parts: [Part]
     let known: [String: Known]
+    /// The tools listed in every request of the answer: the plugins without
+    /// an area, then the tools that open one, then `find_tools`.
+    private let alwaysListed: [ToolSpec]
+    private let areas: Mutex<ToolAreaList>
     /// Chat numbers by source key, and the next unused number.
     private let numbering: Mutex<(byKey: [String: Int], next: Int)>
     private let closing = Mutex<(closed: Bool, withdrawn: Set<String>)>((false, []))
     private let mayLeaveMac: @Sendable () async -> Bool
+    private let pluginNow: @Sendable (LivePlugin) async -> LivePlugin?
     /// The chat's text: read when a call first leaves the Mac, then added to
     /// as tools return more and the person writes again (Steer).
     private let chatText: Mutex<HeldText>
@@ -201,12 +259,17 @@ public final class ToolAnswer: Sendable {
     }
     var permissionRevision: UInt64 { permissions.withLock { $0.revision } }
 
-    init(request: ToolRequest, parts: [Part], known: [String: Known], chatText: ChatText = ChatText(),
-         mayLeaveMac: @escaping @Sendable () async -> Bool = { true }) {
+    init(request: ToolRequest, parts: [Part], known: [String: Known], areas: [ToolAreaList.Area] = [],
+         chatText: ChatText = ChatText(), mayLeaveMac: @escaping @Sendable () async -> Bool = { true },
+         pluginNow: @escaping @Sendable (LivePlugin) async -> LivePlugin? = { $0 }) {
         self.request = request
         self.parts = parts
         self.known = known
+        alwaysListed = (parts.filter { $0.area == nil } + parts.filter { $0.area != nil }).flatMap(\.alwaysListed)
+            + [known[FindToolsPlugin.toolName]?.spec].compactMap { $0 }
+        self.areas = Mutex(ToolAreaList(available: areas, inUse: request.areas))
         self.mayLeaveMac = mayLeaveMac
+        self.pluginNow = pluginNow
         self.chatText = Mutex(HeldText(isPrivateChat: chatText.isPrivateChat, typed: chatText.personWrote,
                                        waiting: chatText.privateText))
         permissions = Mutex(Permissions(mode: request.mode, settings: request.settings,
@@ -225,7 +288,7 @@ public final class ToolAnswer: Sendable {
 
     /// Applies the person's mode or settings change to the rest of this
     /// answer, narrowing or widening: calls are decided on the new values,
-    /// and the list the model sees does not change. `request` keeps the
+    /// and the tools already listed stay listed. `request` keeps the
     /// values the answer started with.
     public func updatePermissions(mode: ToolPermissionMode, settings: [String: ToolSetting]) {
         permissions.withLock {
@@ -304,11 +367,64 @@ public final class ToolAnswer: Sendable {
         return current.decision(for: spec, grantedForChat: grantedForChat)
     }
 
-    /// The offered tools: plugins in registration order, each plugin's
-    /// tools in its own order. The same request gives the same list, and
-    /// nothing during the answer changes it (the templates render it at the
-    /// top of the prompt, so it must stay byte-stable).
-    public var tools: [ToolSpec] { parts.flatMap(\.tools) }
+    // MARK: Areas
+
+    /// Whether the plugin behind `tool` is still there to run it as it was.
+    func hasPlugin(for tool: Known) async -> Bool { await plugin(for: tool).isThere }
+
+    /// The same, and the live plugin as it is now: its other tools may have
+    /// changed or been joined by more since the answer started.
+    func plugin(for tool: Known) async -> (isThere: Bool, live: LivePlugin?) {
+        guard let found = tool.live else { return (true, nil) }
+        guard let now = await pluginNow(found), now.id == found.id, now.revision == found.revision,
+              now.tools.contains(tool.spec) else { return (false, nil) }
+        return (true, now)
+    }
+
+    /// The model called `tool`: its area, if listed, stays for this answer.
+    func noteUse(of tool: String) {
+        areas.withLock { list in
+            if let id = list.area(of: tool)?.area.id { list.use(id) }
+        }
+    }
+
+    /// The area `tool` waits in, not listed yet.
+    func waitingArea(of tool: String) -> String? {
+        areas.withLock { list in
+            list.available.first { area in
+                area.tools.contains { $0.name == tool } && !list.isListed(area.area.id)
+            }?.area.id
+        }
+    }
+
+    /// Lists an area's tools from the next request on, as the chat's mode,
+    /// settings and Web switch allow now. Nil: none of them could run.
+    func bringIn(_ id: String) async -> ToolAreaList.Joining? {
+        let area = areas.withLock { list in list.available.first { $0.area.id == id } }
+        var usable: [ToolSpec] = []
+        for spec in area?.tools ?? [] where decision(for: spec, grantedForChat: false).isOffered {
+            guard let known = known[spec.name], await mayRun(spec), await hasPlugin(for: known) else { continue }
+            usable.append(spec)
+        }
+        guard !usable.isEmpty else { return nil }
+        return areas.withLock { $0.join(id, tools: usable) }
+    }
+
+    /// `tool` ran and worked: if it opens an area, the rest of it joins.
+    /// Whether that added anything.
+    func opened(with tool: String) async -> Bool {
+        let area = areas.withLock { list in list.available.first { $0.openingTools.contains(tool) } }
+        guard let area, case .added? = await bringIn(area.area.id) else { return false }
+        return true
+    }
+
+    /// The offered tools: the plugins without an area in registration order,
+    /// each plugin's tools in its own order, the tools that open an area,
+    /// `find_tools`, then the areas in the order they joined. The same
+    /// request gives the same list, and only an area that joins changes it
+    /// during the answer (the templates render it at the top of the prompt,
+    /// so the engine reads the whole prompt again after a change).
+    public var tools: [ToolSpec] { alwaysListed + areas.withLock { $0.listed.flatMap(\.tools) } }
 
     public var definitions: [ToolDefinition] { tools.map(\.definition) }
 
@@ -334,9 +450,15 @@ public final class ToolAnswer: Sendable {
 
     public var withdrawnTools: Set<String> { closing.withLock { $0.withdrawn } }
 
-    /// The sessions' instructions, in plugin order.
+    /// The chat's areas as this answer has them now.
+    public var areasInUse: ToolAreasInUse { areas.withLock { $0.inUse } }
+
+    /// The sessions' instructions, in plugin order, then those of the areas
+    /// in the order they joined.
     public func systemPrompt(now: Date) -> String? {
-        let prompts = parts.compactMap { $0.session.systemPrompt(now: now) }
+        let joined = areas.withLock { $0.listed.map(\.id) }
+        let listed = parts.filter { $0.area == nil } + joined.flatMap { id in parts.filter { $0.area?.id == id } }
+        let prompts = listed.compactMap { $0.session.systemPrompt(now: now) }
         return prompts.isEmpty ? nil : prompts.joined(separator: "\n\n")
     }
 

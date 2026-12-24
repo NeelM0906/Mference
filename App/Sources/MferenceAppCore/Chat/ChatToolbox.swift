@@ -12,6 +12,10 @@ public struct ToolOutcome: Sendable, Hashable {
     /// help (web search is unavailable, or keeps finding nothing). Other
     /// tools stay; with none left, the model answers.
     public var withdrawnTools: Set<String>
+    /// Whether the call moved the work on: the page changed, a field was
+    /// filled, a new item was read. Nil says nothing, and the answer goes by
+    /// new sources, pages and results (`ToolRoundGuard`).
+    public var madeProgress: Bool?
     /// Transient page excerpts for opt-in review. Never encoded in the transcript.
     var webReads: [ReadablePage] = []
     /// Only a successful, unfiltered Calendar window read sets this. Never persisted.
@@ -28,11 +32,12 @@ public struct ToolOutcome: Sendable, Hashable {
     var savedItemTitle: String?
 
     public init(content: String, steps: [ChatStep] = [], citations: [ChatCitation] = [],
-                withdrawnTools: Set<String> = []) {
+                withdrawnTools: Set<String> = [], madeProgress: Bool? = nil) {
         self.content = content
         self.steps = steps
         self.citations = citations
         self.withdrawnTools = withdrawnTools
+        self.madeProgress = madeProgress
     }
 }
 

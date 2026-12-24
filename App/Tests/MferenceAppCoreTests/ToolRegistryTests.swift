@@ -26,6 +26,11 @@ struct FakeToolPlugin: ToolPlugin {
     /// False: a tool that leaves the Mac cannot say what it sends.
     var saysWhatItSends = true
     var returnsPrivateText = false
+    var area: ToolArea?
+    /// Read each time, as a plugin over a shared connection would.
+    var revisionNow: @Sendable () -> String = { "" }
+    var revision: String { revisionNow() }
+    var openingTool: String?
 
     func outbound(for call: ToolCall) -> OutboundContent? {
         guard saysWhatItSends, case .object(let fields) = call.arguments else { return nil }
