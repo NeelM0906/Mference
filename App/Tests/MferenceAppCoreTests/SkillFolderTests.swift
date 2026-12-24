@@ -11,17 +11,32 @@ import Testing
     struct Case: Decodable, CustomTestStringConvertible {
         var name: String
         var folder: String?
-        var files: [String: ToolJSON]
+        var files: [String: PlainJSON]
         var links: [String: String]?
-        var expect: [String: ToolJSON]
+        var expect: [String: PlainJSON]
         var testDescription: String { name }
     }
 
-    static let cases: [Case] = {
+    /// JSON as written. `ToolJSON`'s own coding names each of its cases.
+    struct PlainJSON: Decodable {
+        var json: ToolJSON
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            json = if value.decodeNil() { .null }
+                else if let text = try? value.decode(String.self) { .string(text) }
+                else if let number = try? value.decode(Int64.self) { .integer(number) }
+                else if let items = try? value.decode([PlainJSON].self) { .array(items.map(\.json)) }
+                else { .object(try value.decode([String: PlainJSON].self).mapValues(\.json)) }
+        }
+    }
+
+    static func load() throws -> [Case] {
         struct File: Decodable { var cases: [Case] }
         let file = repository.appending(path: "Scripts/tests/skill_cases.json")
-        return (try? JSONDecoder().decode(File.self, from: Data(contentsOf: file)))?.cases ?? []
-    }()
+        return try JSONDecoder().decode(File.self, from: Data(contentsOf: file)).cases
+    }
+
+    static let cases = (try? load()) ?? []
 
     static func temporary<T>(_ work: (URL) throws -> T) throws -> T {
         let parent = FileManager.default.temporaryDirectory.appending(path: "skills-" + UUID().uuidString)
@@ -63,14 +78,15 @@ import Testing
         }
     }
 
-    @Test func thereAreCases() { #expect(Self.cases.count > 50) }
+    /// An unreadable file would skip the test below, not fail it.
+    @Test func thereAreCases() throws { #expect(try Self.load().count > 50) }
 
     @Test(arguments: cases) func readsLikeTheChecker(_ given: Case) throws {
         try Self.temporary { parent in
             let folder = parent.appending(path: given.folder ?? "trip-packing")
-            try Self.write(given.files, links: given.links ?? [:], to: folder)
+            try Self.write(given.files.mapValues(\.json), links: given.links ?? [:], to: folder)
             let read = SkillFolder(folder)
-            var expect = given.expect
+            var expect = given.expect.mapValues(\.json)
             func codes(_ key: String) -> ToolJSON { expect.removeValue(forKey: key) ?? .array([]) }
             #expect(ToolJSON.array(read.problems.map { .string($0.code.rawValue) }) == codes("problems"))
             #expect(ToolJSON.array(read.notes.map { .string($0.code.rawValue) }) == codes("notes"))
