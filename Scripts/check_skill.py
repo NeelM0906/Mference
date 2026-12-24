@@ -15,8 +15,8 @@ import sys
 from typing import Dict, List, NamedTuple, Optional, Tuple
 import urllib.parse
 
-# The tools a skill can list, with what each does. `SkillCheckerTests` fails
-# when the app has another one.
+# The tools a skill can list, with what each does when the chat is on Ask
+# first. `SkillFolderTests` fails when the app has another one.
 TOOLS = {
     "web_search": "looks something up on the web",
     "open_page": "opens a web page",
@@ -51,7 +51,7 @@ SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*):")
 # after a letter that never takes one.
 HIDDEN = re.compile(
     "[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u2028\u2029"
-    "\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\U0001bca0-\U0001bca3\U0001d173-\U0001d17a"
+    "\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff0-\ufffb\U0001bca0-\U0001bca3\U0001d173-\U0001d17a"
     "\U000e0000-\U000e0fff]"
     "|[\u034f\u200c-\u200f\ufe00-\ufe0f]{3}"
     "|[A-Za-z][\u034f\u200c\u200d]"
@@ -369,9 +369,11 @@ def read_files(root: Path) -> Tuple[Dict[str, bytes], List[Finding]]:
         nonlocal room, entries
         try:
             names = sorted(os.listdir(root / folder))
-        except OSError:
+        except OSError as error:
             if folder:
                 unreadable(folder)
+            elif isinstance(error, PermissionError):
+                problems.append(Finding("notText", "This folder can't be read."))
             return True
         for name in names:
             if name.startswith("."):
@@ -505,7 +507,8 @@ def describe(folder) -> bool:
         unknown = [tool for tool in skill.allowed_tools if tool not in TOOLS]
         if len(unknown) == len(skill.allowed_tools):
             problems.append(Finding("noKnownTool", "Mference has none of the tools it asks for: "
-                                    + ", ".join(unknown) + "."))
+                                    + ", ".join(unknown) + ". If a connection has them, the skill works only for "
+                                    "people who have that connection."))
     print(HIDDEN.sub("?", str(folder)) + ": " + ("cannot be used" if problems else "ready to add"))
     for finding in problems:
         print(f"  Problem: {finding.message}")

@@ -656,6 +656,17 @@
    }
   },
   {
+   "name": "text in characters without a meaning",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nList.\ufff1\n"
+   },
+   "expect": {
+    "problems": [
+     "hiddenCharacters"
+    ]
+   }
+  },
+  {
    "name": "a terminal escape",
    "files": {
     "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nList.\u001b[2K\n"
