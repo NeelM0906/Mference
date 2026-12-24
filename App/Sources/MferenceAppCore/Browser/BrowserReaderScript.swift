@@ -143,26 +143,41 @@ enum BrowserReaderScript {
     // MARK: Which fields are secret, before anything is said about the page
 
     const isButton = element => localName(element) === 'input' && BUTTONS.has(inputType(element));
-    /** Its label, the words on it, or the closest words the page offers. Not cleaned yet. */
-    const nameOf = ({ element, kind, before }) => {
-      const tag = localName(element), type = tag === 'input' ? inputType(element) : '', parent = up(element);
+    /** What the page itself calls it: its label, the words on it, its title or its hint. */
+    const ownName = ({ element, kind }) => labelled(element) || wordsOn(element, kind) || squash(attribute(element, 'title')) || squash(attribute(element, 'placeholder'));
+    /** That, or the closest words the page offers. Not cleaned yet. */
+    const nameOf = control => {
+      const { element, before } = control, type = localName(element) === 'input' ? inputType(element) : '', parent = up(element);
       const isBox = type === 'checkbox' || type === 'radio';
-      return labelled(element) || wordsOn(element, kind) || squash(attribute(element, 'title')) || squash(attribute(element, 'placeholder'))
-        || (isBox && isElement(parent) && findIn(parent, 'input').length === 1 ? wordsIn(parent) : '')
+      return ownName(control) || (isBox && isElement(parent) && findIn(parent, 'input').length === 1 ? wordsIn(parent) : '')
         || (state.secrets.has(before.field) ? '' : clean(before.text, Infinity).slice(-80)) || squash(attribute(element, 'name'));
     };
+    /**
+     * Whether the page says itself what a typed field holds. If it does not, the reading says only whether the field is
+     * filled in: holding back a harmless value is a small fault, showing a secret is not.
+     */
+    const saysWhatItIs = control => ownName(control) !== '' || ['email', 'tel', 'url', 'search'].includes(attribute(control.element, 'type'))
+      || !/^(?:|on|off)$/i.test(squash(attribute(control.element, 'autocomplete')));
     /** The words the person sees on it; none for a field, whose words are its contents. */
     const wordsOn = (element, kind) => isButton(element)
       ? squash(inputValue(element)) || squash(attribute(element, 'alt')) || { submit: 'Submit', reset: 'Reset' }[inputType(element)] || ''
       : ['input', 'select'].includes(localName(element)) || kind === 'field' || kind === 'slider' ? '' : wordsIn(element);
-    for (const control of found) if (localName(control.element) === 'select' || takesText(control.element)) judge(control.element, nameOf(control));
+    const isFilledIn = ({ element, kind }) => kind === 'field' || takesText(element);
+    for (const control of found) if (localName(control.element) === 'select' || isFilledIn(control)) judge(control.element, nameOf(control));
     noteSecrets(roots);
-    lines = lines.filter(one => !state.secrets.has(one.field));
-    // A card number can be drawn in pieces, each a line of nothing but digits.
+    const heldBack = new Set(found.filter(({ element, kind }) => state.secrets.has(element) || (isFilledIn({ element, kind }) && !saysWhatItIs({ element, kind }))).map(one => one.element));
+    lines = lines.filter(one => !heldBack.has(one.field));
+    // A card number can be drawn in pieces, each a line of nothing but digits: in a card's own groups, or as all the digits there are.
+    const digitsOf = one => { const text = squash(one.text); return /^\d{1,7}$/.test(text) ? text : ''; };
     for (let i = 0, end; i < lines.length; i = end + 1) {
-      for (end = i; end < lines.length && /^\d{1,7}$/.test(squash(lines[end].text)); end++);
-      const pieces = lines.slice(i, end);
-      if (pieces.length > 1 && isCardNumber(pieces.map(one => squash(one.text)).join(''))) for (const one of pieces) one.text = '[hidden]';
+      for (end = i; end < lines.length && digitsOf(lines[end]); end++);
+      const pieces = lines.slice(i, end), digits = pieces.map(digitsOf);
+      const hide = (from, to) => { if (isCardNumber(digits.slice(from, to).join(''))) for (const one of pieces.slice(from, to)) one.text = '[hidden]'; };
+      if (pieces.length > 1) hide(0, pieces.length);
+      for (let from = 0; from < pieces.length; from++) for (const groups of ['4,4,4,4', '4,6,5', '4,6,4']) {
+        const to = from + groups.split(',').length;
+        if (digits.slice(from, to).map(one => one.length).join() === groups) hide(from, to);
+      }
     }
 
     // MARK: What to report
@@ -194,7 +209,7 @@ enum BrowserReaderScript {
         const text = contentOf(element), secret = state.secrets.get(element) ?? copied(text);
         report.isFilled = text !== '';
         if (secret) report.secret = secret;
-        else if (text) report.value = clean(text, 200);
+        else if (text && !heldBack.has(element)) report.value = clean(text, 200);
         if (hint && hint !== name && !text) report.hint = clean(hint, 80);
         if (type && !['text', 'password'].includes(type)) report.type = type;
       }

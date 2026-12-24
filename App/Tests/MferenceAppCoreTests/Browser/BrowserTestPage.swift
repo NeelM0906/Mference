@@ -36,6 +36,11 @@ final class BrowserTestPage: NSObject, WKNavigationDelegate {
         }
     }
 
+    /// Another page body in the same document, much faster than a new page.
+    func replaceBody(_ html: String) async throws {
+        _ = try await webView.callAsyncJavaScript("document.body.innerHTML = html; scrollTo(0, 0)", arguments: ["html": html], in: nil, contentWorld: .page)
+    }
+
     /// Runs a script as the page itself would.
     @discardableResult
     func asPage(_ script: String) async throws -> Any? {
