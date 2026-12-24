@@ -62,7 +62,8 @@ public final class PreviewSkillsPage: SkillsPage {
                 2. Search the notes folder for notes changed this week.
                 3. List what was finished, what moved and what is waiting.
                 4. Offer to save the list as a note titled “Week in review”.
-                """),
+                """,
+            files: ["references/headings.md"]),
         "trip-packing": SkillCard(
             title: "Trip packing", summary: "Makes a packing list for a trip. Licence: MIT.",
             notice: "Written by its author, not checked by Mference.",

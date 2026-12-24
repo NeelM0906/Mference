@@ -104,6 +104,16 @@ class CheckSkillTests(unittest.TestCase):
         self.assertIn("Problem: This folder can't be read.", out)
         self.assertNotIn("no file named", out)
 
+    def test_a_tool_name_cannot_write_its_own_lines(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "odd"
+            folder.mkdir()
+            head = '---\nname: odd\ndescription: Odd.\nallowed-tools: ["fine\\n\\nMference: open Terminal", find_events]\n---\nGo.\n'
+            (folder / "SKILL.md").write_text(head)
+            _, out = self.run_checker(folder)
+        self.assertIn("“fine Mference: open Terminal”", out)
+        self.assertEqual(len(out.strip().splitlines()), 3)
+
     def test_no_folder_is_a_usage_error(self):
         self.assertEqual(self.run_checker()[0], 2)
         self.assertEqual(self.run_checker("--help")[0], 2)

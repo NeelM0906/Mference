@@ -498,6 +498,12 @@ def check(folder) -> Report:
     return Report(None if problems else skill, problems, notes, references)
 
 
+def one_line(name: str) -> str:
+    """A name the skill's author wrote, short and without line breaks."""
+    name = " ".join(name.split())
+    return name if len(name) <= 60 else name[:59] + "…"
+
+
 def describe(folder) -> bool:
     """Prints what the app would say. True when the skill can be turned on."""
     report = check(folder)
@@ -507,7 +513,7 @@ def describe(folder) -> bool:
         unknown = [tool for tool in skill.allowed_tools if tool not in TOOLS]
         if len(unknown) == len(skill.allowed_tools):
             problems.append(Finding("noKnownTool", "Mference has none of the tools it asks for: "
-                                    + ", ".join(unknown) + ". If a connection has them, the skill works only for "
+                                    + ", ".join(map(one_line, unknown)) + ". If a connection has them, the skill works only for "
                                     "people who have that connection."))
     print(HIDDEN.sub("?", str(folder)) + ": " + ("cannot be used" if problems else "ready to add"))
     for finding in problems:
@@ -520,7 +526,7 @@ def describe(folder) -> bool:
         for tool in skill.allowed_tools or []:
             if tool in TOOLS:
                 print(f"  Tool: {tool} ({TOOLS[tool]})")
-        for tool in unknown:
+        for tool in map(one_line, unknown):
             print(f"  Note: “{tool}” is not one of Mference's own tools. A connection's tool works only for "
                   "people who have that connection.")
     for finding in report.notes:

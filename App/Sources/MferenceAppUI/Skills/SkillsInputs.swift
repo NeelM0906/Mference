@@ -58,13 +58,16 @@ public struct SkillCard: Sendable, Hashable {
     /// What holds for its tools, scripts and unknown names.
     public var toolNote: String
     public var instructions: String
+    /// The files the model can read beside them.
+    public var files: [String]
     /// Why it cannot be turned on. Not empty: there is no Turn on.
     public var problems: [String]
     public var isOn: Bool
     public var isBuiltIn: Bool
 
     public init(title: String, summary: String, notice: String? = nil, does: [String] = [], never: [String] = [],
-                tools: [Tool] = [], toolNote: String = "", instructions: String = "", problems: [String] = [],
+                tools: [Tool] = [], toolNote: String = "", instructions: String = "", files: [String] = [],
+                problems: [String] = [],
                 isOn: Bool = false, isBuiltIn: Bool = false) {
         self.title = title
         self.summary = summary
@@ -74,6 +77,7 @@ public struct SkillCard: Sendable, Hashable {
         self.tools = tools
         self.toolNote = toolNote
         self.instructions = instructions
+        self.files = files
         self.problems = problems
         self.isOn = isOn
         self.isBuiltIn = isBuiltIn

@@ -88,12 +88,16 @@ public final class LiveSkillsPage: SkillsPage {
             note.append("Includes scripts, which Mference doesn't run.")
         }
         if !unknown.isEmpty {
-            note.append("Asks for " + unknown.map { "“\($0)”" }.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+            // Its author wrote these names too.
+            let shown = unknown.prefix(5).map { "“\(ToolPresentation.line($0, limit: 60))”" }
+                + (unknown.count > 5 ? ["\(unknown.count - 5) more"] : [])
+            note.append("Asks for " + shown.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
                 + ", which Mference doesn't have.")
         }
         return SkillCard(title: skill.title, summary: summary, notice: notice, does: document.does,
                          never: document.never, tools: chips, toolNote: note.joined(separator: " "),
-                         instructions: document.instructions, problems: [staysOff].compactMap { $0 },
+                         instructions: document.instructions,
+                         files: skill.references.map { ToolPresentation.line($0, limit: 120) }, problems: [staysOff].compactMap { $0 },
                          isOn: skill.state == .on, isBuiltIn: skill.isBuiltIn)
     }
 

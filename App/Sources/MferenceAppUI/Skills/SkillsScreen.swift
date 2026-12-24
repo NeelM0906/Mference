@@ -281,6 +281,9 @@ struct SkillCardView: View {
                         .background(MFColor.canvas, in: RoundedRectangle(cornerRadius: MFRadius.l))
                         .overlay(RoundedRectangle(cornerRadius: MFRadius.l)
                             .strokeBorder(MFColor.hairline, lineWidth: MFLayout.hairline))
+                    if !card.files.isEmpty {
+                        secondary("It can also read: " + card.files.joined(separator: ", "))
+                    }
                 }
             }
             HStack(spacing: MFSpacing.compact) {
