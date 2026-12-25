@@ -602,6 +602,27 @@ struct Inkling2Shape {
         #expect(verified.expertTensors == 4)
     }
 
+    /// A staging folder left by a hard kill before the first checkpoint does
+    /// not stop the next fresh install.
+    @Test func freshInstallReplacesAStagingFolderWithoutACheckpoint() async throws {
+        let gguf = try Self.writeToy()
+        let output = Self.tmp("orphan") + ".gturbo"
+        let paths = try RemoteInstallPaths(outputDirectory: output)
+        defer {
+            for path in [output, paths.partialDirectory, paths.lockFile,
+                         (gguf.path as NSString).deletingLastPathComponent] {
+                try? FileManager.default.removeItem(atPath: path)
+            }
+        }
+        try FileManager.default.createDirectory(atPath: paths.partialDirectory, withIntermediateDirectories: true)
+        try Data("stale".utf8).write(to: URL(fileURLWithPath: paths.partialDirectory + "/stale.bin"))
+
+        _ = try await Self.install(gguf, output: output, pin: Self.pin(for: gguf.data))
+        #expect(!FileManager.default.fileExists(atPath: output + "/stale.bin"))
+        let verified = try GGUFCopyVerifier.run(installDirectory: output, ggufPath: gguf.path)
+        #expect(verified.expertTensors == 4)
+    }
+
     // MARK: - Remote (pinned Hub) path
 
     /// The pinned remote path installs the same bytes as the local one, and

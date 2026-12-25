@@ -243,6 +243,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// Test-only failure seam. Prior layer work is drained at this boundary;
     /// production leaves it nil and adds no GPU synchronization.
     var prefillWillEncodeLayer: ((Int) throws -> Void)?
+    /// Test-only failure seam: a finished decode command buffer it returns
+    /// true for is handled as one Metal failed. Production leaves it nil.
+    var decodeCommandBufferFails: ((MTLCommandBuffer) -> Bool)?
 
     /// Shared chunked-path stage timing, on only under the existing
     /// `MFERENCE_PREFILL_BREAKDOWN=1` diagnostic toggle (see `PrefillStageBreakdown`).
@@ -2437,43 +2440,42 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         let embedOutScale = cfg.embeddingScaledBySqrtHidden
             ? Float(cfg.hiddenSize).squareRoot()
             : 1.0
-        struct PendingRoutedCommand {
-            let cb: MTLCommandBuffer
-            /// The layer's attention+router+shared-expert buffer. Always
-            /// completed before `cb` (same queue, committed first); retained
-            /// only so its error surfaces.
-            let attentionCB: MTLCommandBuffer?
-            let phase1HitCB: MTLCommandBuffer?
-            let encodeAndCommitNanos: UInt64
-        }
-        var pendingRoutedCommand: PendingRoutedCommand?
+        // Encode-and-commit time of the previous layer's routed buffer, added
+        // to the cb2 total once that buffer is known to be finished.
+        var pendingRoutedNanos: UInt64?
 
-        func finishPendingRoutedCommand(_ pending: PendingRoutedCommand,
-                                        waitIfNeeded: Bool) {
-            if waitIfNeeded {
-                func wait(_ cb: MTLCommandBuffer) {
-                    waitForCompletion(cb)
-                }
-                if let attentionCB = pending.attentionCB {
-                    wait(attentionCB)
-                }
-                if let phase1HitCB = pending.phase1HitCB {
-                    wait(phase1HitCB)
-                }
-                wait(pending.cb)
-            } else if let err = pending.cb.error {
-                print("CB error: \(err)")
+        // Every buffer this step committed and has not yet seen complete, in
+        // commit order.
+        var inFlight: [MTLCommandBuffer] = []
+        func commit(_ cb: MTLCommandBuffer) {
+            cb.commit()
+            inFlight.append(cb)
+        }
+        /// Waits for all of them, then throws the first failure, so a step
+        /// never throws with its own work still on the GPU.
+        func finishInFlight() throws {
+            let finished = inFlight
+            inFlight = []
+            for cb in finished { waitForCompletion(cb) }
+            for cb in finished { try checkDecodeCommandBuffer(cb) }
+        }
+        /// Looks at the buffers already known to have ended, without waiting:
+        /// the router signal proves the GPU is past the earlier layers, but
+        /// their status can still be on its way to the CPU.
+        func checkInFlight() throws {
+            let ended = inFlight.filter { $0.status == .completed || $0.status == .error }
+            guard !ended.isEmpty else { return }
+            if ended.contains(where: { decodeCommandBufferFailure($0) != nil }) {
+                try finishInFlight()
             }
-            if let attentionCB = pending.attentionCB {
-                if let err = attentionCB.error {
-                    print("CB error: \(err)")
-                }
-            }
-            if let phase1HitCB = pending.phase1HitCB,
-               let err = phase1HitCB.error {
-                print("CB error: \(err)")
-            }
-            totalCb2Nanos &+= pending.encodeAndCommitNanos
+            inFlight.removeAll { cb in ended.contains { $0 === cb } }
+        }
+        func runSync(_ label: String, _ body: (MTLCommandBuffer) -> Void) throws {
+            let cb = ctx.queue.makeCommandBuffer()!
+            cb.label = label
+            body(cb)
+            commit(cb)
+            try finishInFlight()
         }
 
         func writeActiveSlots(_ slots: [UInt32], into buffer: MTLBuffer) {
@@ -2481,10 +2483,14 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             for i in 0..<slots.count { ptr[i] = slots[i] }
         }
 
+        // From here the step writes sequence state in place (recurrent state
+        // and KV rows); a throw leaves the runner dirty until reset().
+        prefillChunkState.markDirty(startPosition: position, tokenCount: 1)
+
         // Embed lookup + sqrt(H) fused.
         let emb = model.embedding
         do {
-            runSync { cb in
+            try runSync("decode embedding") { cb in
                 embedInt4.encode(commandBuffer: cb,
                                  table:  emb.buffer, tableOffset:  Int(emb.offset),
                                  scales: emb.buffer, scalesOffset: Int(emb.scaleOffset),
@@ -2522,6 +2528,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             // the only reason to break is the CPU readback of router indices
             // needed to issue I/O for the routed-expert blobs.
             let cb = ctx.queue.makeCommandBuffer()!
+            cb.label = "decode attention"
             rms.encodeBF16W(commandBuffer: cb,
                             x: hidden,
                             weight: inNorm.buffer, weightOffset: Int(inNorm.offset),
@@ -2738,6 +2745,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             if slotMapArmed, let binding = slotMapBinding {
                 let debug = Self.slotMapDebugCompare
                 let guardCB = ctx.queue.makeCommandBuffer()!
+                guardCB.label = "decode slot map"
                 moe.encodeSlotMapGuardedFFN(commandBuffer: guardCB,
                     slab: binding.slab,
                     slotOffsets: slotMapOffsets,
@@ -2795,17 +2803,18 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             let overlapProbe = Self.phaseInstrumentationEnabled ? GPUOverlapProbe() : nil
             overlapProbe?.track(cb)
             trackGpuInterval(cb)
-            cb.commit()
+            commit(cb)
             if let guardCB = slotMapGuardCB {
                 trackGpuInterval(guardCB)
-                guardCB.commit()
+                commit(guardCB)
             }
             let tWait = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             waitForRouterSignal(routerSignal, fallback: cb)
             let waitNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tWait
-            if let pending = pendingRoutedCommand {
-                finishPendingRoutedCommand(pending, waitIfNeeded: false)
-                pendingRoutedCommand = nil
+            try checkInFlight()
+            if let nanos = pendingRoutedNanos {
+                totalCb2Nanos &+= nanos
+                pendingRoutedNanos = nil
             }
             totalCb1Nanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tCb1Start - waitNanos
 
@@ -2929,6 +2938,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 if let argBuf = phase1HitSplitArgBuf, plan.hits > 0, !plan.misses.isEmpty {
                     writeActiveSlots(phase1HitSlots, into: moeHitActiveSlots)
                     let cb = ctx.queue.makeCommandBuffer()!
+                    cb.label = "decode routed hits"
                     encodeRoutedPhase1Subset(
                         cb,
                         argBuf: argBuf,
@@ -2946,7 +2956,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             if let hitCB = phase1HitCB {
                 overlapProbe?.track(hitCB)
                 trackGpuInterval(hitCB)
-                hitCB.commit()
+                commit(hitCB)
             }
             if rdadviseEnabled && rdadvisePolicyMode != .off {
                 let requestedMisses = plannedFetch?.misses.count ?? experts.count
@@ -3033,6 +3043,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 }
             }
             let routedCB = ctx.queue.makeCommandBuffer()!
+            routedCB.label = "decode routed"
             if let seq = eagerSeq, let event = eagerFetchEvent {
                 routedCB.encodeWaitForEvent(event, value: seq)
             }
@@ -3069,7 +3080,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                                    topK: topK)
             gTail(routedCB)
             trackGpuInterval(routedCB)
-            routedCB.commit()
+            commit(routedCB)
             if let seq = eagerSeq, let plannedFetch {
                 try model.fillRoutedExpertsAsync(plan: plannedFetch) {
                     [weak self, layer = plannedFetch.layer] success in
@@ -3097,18 +3108,14 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             // GPU is busy with routed work and the next layer's attention, CPU
             // is idle: the natural window for the speculative read.
             issueSpeculativePrefetch(layer: L + 1)
-            precondition(pendingRoutedCommand == nil,
+            precondition(pendingRoutedNanos == nil,
                          "routed command-buffer pipeline drained before queuing the next layer")
-            pendingRoutedCommand = PendingRoutedCommand(
-                cb: routedCB,
-                attentionCB: cb,
-                phase1HitCB: phase1HitCB,
-                encodeAndCommitNanos: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tCb2Start)
+            pendingRoutedNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tCb2Start
             continue
         }
-        if let pending = pendingRoutedCommand {
-            finishPendingRoutedCommand(pending, waitIfNeeded: true)
-            pendingRoutedCommand = nil
+        if let nanos = pendingRoutedNanos {
+            try finishInFlight()
+            totalCb2Nanos &+= nanos
         }
         try throwIfEagerFillFailed()
 
@@ -3144,11 +3151,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             let useFusedHeadForThisToken = useFusedGreedyHead && outputMode == .greedyIfAvailable
             let tHead = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             if useFusedHeadForThisToken {
-                runSync(gFusionHead)
+                try runSync("decode head", gFusionHead)
                 totalHeadFusedNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tHead
                 lastGreedyToken = greedyTokenBuf.contents().load(as: UInt32.self)
             } else {
-                runSync { cb in
+                try runSync("decode head") { cb in
                     gFinalNorm(cb)
                     gLmHead(cb)
                 }
@@ -3156,7 +3163,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             }
         }
 
+        // Without a head, trailing all-hit layers are still running here.
+        try finishInFlight()
+
         kv?.advance()
+        prefillChunkState.markCommitted()
     }
 
     /// The chunked-prefill attention kernels, for the tolerance gate's control
@@ -3400,12 +3411,14 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         try kv?.ensureCapacity(for: tokens, headroom: headroom)
     }
 
-    private func runSync(_ body: (MTLCommandBuffer) -> Void) {
-        let cb = ctx.queue.makeCommandBuffer()!
-        body(cb)
-        cb.commit()
-        cb.waitUntilCompleted()
-        reportCommandBufferFailure(cb)
+    /// The failure of a decode command buffer that has ended, or nil.
+    private func decodeCommandBufferFailure(_ cb: MTLCommandBuffer) -> String? {
+        if decodeCommandBufferFails?(cb) == true { return "label=\(cb.label ?? "<none>") status=injected" }
+        return metalCommandBufferFailureDetail(label: cb.label, status: cb.status, error: cb.error)
+    }
+
+    private func checkDecodeCommandBuffer(_ cb: MTLCommandBuffer) throws {
+        if let detail = decodeCommandBufferFailure(cb) { throw MetalError.commandBufferFailed(detail) }
     }
 
     /// `MFERENCE_PREFILL_BREAKDOWN=1` only: commits and waits the command
