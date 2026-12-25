@@ -12,10 +12,10 @@
 </p>
 
 <p align="center">
-  <b>Mac 0.4 beta</b> · Apple silicon, 16 GB or more, macOS 26 or later<br>
-  <a href="#get-started">Offline installation</a> ·
-  <a href="https://github.com/NeelM0906/Mference/releases">Previously published releases</a>
-  <br><sub>The public 0.3 release has a different model library and setup flow.</sub>
+  <b>Mac 0.4</b> · Apple silicon, 16 GB or more, macOS 26 or later<br>
+  <a href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg">Download</a> ·
+  <a href="#get-started">Get started</a> ·
+  <a href="https://github.com/NeelM0906/Mference/releases">All releases</a>
 </p>
 
 <p align="center">
