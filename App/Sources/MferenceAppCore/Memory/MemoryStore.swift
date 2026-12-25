@@ -299,6 +299,9 @@ public final class MemoryStore {
             try saveRemoval(matches, change: .invalidation, afterCommit: {})
         } catch {
             context.rollback()
+            // On macOS 26 the first read after a rollback still gives the
+            // rejected state: the next try would find nothing to delete.
+            _ = try? context.fetch(FetchDescriptor<MemoryItem>())
             throw error
         }
     }

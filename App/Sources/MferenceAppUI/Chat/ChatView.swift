@@ -67,6 +67,8 @@ struct ChatDetail: View {
     let actions: ChatActions
     /// The seat menu hanging over the messages, if one is open.
     @State private var menu: ComposerMenu?
+    /// The "/" menu, open while the message is a command.
+    @State private var slash = SlashMenu()
     @State private var harness: LiveChatHarness
 
     init(model: ChatViewModel, actions: ChatActions, presentation: ChatPresentation) {
@@ -114,7 +116,7 @@ struct ChatDetail: View {
                     ModelNoteNotice(note: note, openModelLibrary: actions.openModelLibrary)
                 }
                 if let load = model.visibleLoad { ModelLoadCard(model: model, load: load) }
-                Composer(model: model, harness: harness, menu: $menu, actions: actions,
+                Composer(model: model, harness: harness, menu: $menu, slash: $slash, actions: actions,
                          homeHeight: home ? detailHeight : nil)
             }
             .frame(maxWidth: home ? MFLayout.contentMaxWidth : ChatMetrics.columnWidth)
@@ -136,16 +138,19 @@ struct ChatDetail: View {
             }
             Color.clear.frame(height: 0)
                 .overlay(alignment: .bottom) {
-                    if menu != nil {
+                    if ComposerLayout.closesOnClick(menu: menu, slash: slash, skills: harness,
+                                                    isAnswering: harness.isAnswering, draft: model.draft) {
                         Color.clear.frame(height: detailHeight)
                             .contentShape(Rectangle())
-                            .onTapGesture { menu = nil }
+                            .onTapGesture { ComposerLayout.clickBeside(menu: &menu, slash: &slash) }
                             .accessibilityHidden(true)
                     }
                 }
                 .zIndex(1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // Escape in one chat closes nothing in the next.
+        .onChange(of: model.selectedID) { slash = SlashMenu() }
         .background(alignment: .top) {
             // Keep the horizon in place and soften the art where messages scroll.
             Landscape()

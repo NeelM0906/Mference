@@ -90,6 +90,12 @@ Rules that follow from them:
   (no chat model, as in snapshots) Tools stays out of the sidebar and the
   page (`SettingsView.hiddenPanes`), and Settings opened at a hidden pane
   starts at Models.
+- The composer reads skills through `SkillPickerModel` (2026-12-24:
+  `skillChoices`, `skillInUse`, `useSkill(_:)`). "/" opens the menu only while
+  it and the start of a name, or of a later word in one, are the whole message. Return, Tab, a click, or
+  Space after a whole name picks, and only then is the message emptied.
+  Sending never changes the text and never turns a skill on. The live chat has
+  no skills yet, so "/" is a character there.
 - Rich per-feature values (citations, steps, scan fields) are Codable types
   owned by the feature and stored as `Data` in the schema's `*JSON` fields, so
   a feature can evolve them without a schema migration.
@@ -322,6 +328,16 @@ title, a scope's name and the usual line, which repeats the arguments, can be
 cut: they keep their start and end around "… 1,234 characters left out …". A
 plugin's own preview, and the outgoing text when private text is in it, are
 shown as they are.
+
+A card can hold boxes to tick (`ToolPresentation.choices`). The approval then
+covers the ticked ones alone: the tool reads them in `ToolRunContext.chosen`,
+nothing can be approved with none ticked, and the card has no "Allow for this
+chat". The ticks are kept with the waiting question, so the card shows the same
+ones when it is drawn again. `chosen` is nil when no card with boxes was
+answered, and a tool that offers boxes must then do nothing: offer them only
+from a tool whose effect always asks, each with an id of its own. The outgoing
+check sees every box; the record asks `outbound(for:chosen:)` and names the
+ticked ones.
 
 ## What leaves the Mac (2026-12-23)
 
