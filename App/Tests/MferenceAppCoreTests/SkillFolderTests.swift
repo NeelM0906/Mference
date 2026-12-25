@@ -152,6 +152,18 @@ import Testing
         }
     }
 
+    /// Its names can be listed, but nothing can be asked about them.
+    @Test func aFolderThatOnlyShowsItsNamesSaysSo() throws {
+        try Self.temporary { parent in
+            let folder = parent.appending(path: "trip-packing"), references = folder.appending(path: "references")
+            try Self.write(["SKILL.md": .string("---\nname: trip-packing\ndescription: A list.\n---\nList.\n"),
+                            "references/sizes.md": .string("Sizes.\n")], to: folder)
+            try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: references.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: references.path) }
+            #expect(SkillFolder(folder).problems.map(\.message) == ["“references/sizes.md” can't be read."])
+        }
+    }
+
     @Test func aNarrowerFormOfAToolIsUnknown() {
         let document = SkillDocument.read(Data("""
             ---

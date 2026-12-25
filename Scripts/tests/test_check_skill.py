@@ -107,6 +107,21 @@ class CheckSkillTests(unittest.TestCase):
         self.assertIn("Problem: This folder can't be read.", out)
         self.assertNotIn("no file named", out)
 
+    def test_a_folder_that_only_shows_its_names_says_so(self):
+        """Its names can be listed, but nothing can be asked about them."""
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "trip-packing"
+            (folder / "references").mkdir(parents=True)
+            (folder / "SKILL.md").write_text("---\nname: trip-packing\ndescription: A list.\n---\nList.\n")
+            (folder / "references/sizes.md").write_text("Sizes.\n")
+            (folder / "references").chmod(0o400)
+            try:
+                code, out = self.run_checker(folder)
+            finally:
+                (folder / "references").chmod(0o700)
+        self.assertEqual(code, 1)
+        self.assertIn("Problem: “references/sizes.md” can't be read.", out)
+
     def test_no_folder_is_a_usage_error(self):
         self.assertEqual(self.run_checker()[0], 2)
         self.assertEqual(self.run_checker("--help")[0], 2)
