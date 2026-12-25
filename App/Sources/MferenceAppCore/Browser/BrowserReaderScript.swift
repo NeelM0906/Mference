@@ -333,7 +333,7 @@ enum BrowserReaderScript {
         }));
       }
       const isClean = [...spelled].every(one => clean(one, Infinity) === squash(one)
-        && !/[?&#;](?:[\w-]*(?:token|session|auth|csrf|signature|password)[\w-]*|sid|sig|key)=/i.test(one));
+        && !/[?&#;][^=?&#;]*(?:(?:token|session|auth|csrf|signature|passw|passcode|secret|credential|sess_?id|saml|assertion)[^=?&#;]*|sid|sig|jwt|pwd|otp|key(?:_?id)?\]?)=/i.test(one));
       return isClean ? text : undefined;
     };
     let number = first;
