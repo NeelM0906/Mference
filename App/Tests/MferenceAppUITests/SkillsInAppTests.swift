@@ -217,11 +217,15 @@ import Testing
         ])
         _ = try HarnessSnapshotTests.render(SectionContent(section: .skills).environment(runtime.screenModels),
                                             name: "skills-section" + suffix, size: size, colorScheme: scheme)
+        // Drawing the chat starts its look for the models. Nothing is sent until it has them.
+        runtime.chat.start()
+        await waitUntil { !runtime.chat.isReadingFirstModelList }
         let chat = ChatView(model: runtime.chat, skills: library)
         runtime.chat.draft = "/we"
         let menu = try HarnessSnapshotTests.render(chat, name: "skills-chat-menu" + suffix, size: size, colorScheme: scheme)
         LiveChatHarness(chat: runtime.chat, skills: library).useSkill("weekly-review")
         await ask(runtime.chat, "What is still open?")
+        #expect(runtime.chat.messages.map(\.role) == [.user, .assistant])
         let inUse = try HarnessSnapshotTests.render(chat, name: "skills-chat" + suffix, size: size, colorScheme: scheme)
         #expect(try Data(contentsOf: menu) != Data(contentsOf: inUse))
         library.use(nil, in: runtime.chat.selectedID)
