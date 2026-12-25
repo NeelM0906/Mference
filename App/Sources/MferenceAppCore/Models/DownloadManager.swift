@@ -231,7 +231,9 @@ public actor DownloadManager {
     }
 
     private func checkPolicyAndRun(_ source: DownloadSource, quotedBytes: UInt64?, resuming: Bool) async throws -> URL {
-        if !source.isIncluded, await policy.isOffline() { throw DownloadError.offline }
+        // Checking files that are all here already needs no network.
+        let needsNetwork = !pinnedFiles(source).allSatisfy { FileManager.default.fileExists(atPath: $0.destination.path) }
+        if needsNetwork, await policy.isOffline() { throw DownloadError.offline }
         if let reason = policy.memoryFit.notOfferedReason(source.model) { throw DownloadError.notOffered(reason) }
         if !source.parts.isEmpty {
             if resuming, !splitProgress(source).resumable { throw DownloadError.approvalMismatch }
@@ -374,9 +376,7 @@ public actor DownloadManager {
         if receipt?.recorded == stamps || cache?.matches(url, stamps) == true { return nil }
         guard (try? files.map({ try $0.verifyBytes() })) == stamps,
               (try? files.map({ try $0.stamp() })) == stamps else {
-            return source.isIncluded
-                ? "The installed file does not match Mference R4. Open “Install Mference” to restore it."
-                : "The installed files changed. Choose Retry in Settings > Models to verify them."
+            return "The installed files changed. Choose Retry in Settings > Models to verify them."
         }
         cache?.record(url, stamps)
         receipt?.save(stamps)
@@ -567,9 +567,6 @@ public actor DownloadManager {
                 checked[file.destination] = try await file.verifyExisting()
                 continue
             }
-            if source.isIncluded {
-                throw DownloadError.file("Open “Install Mference” again to restore " + file.destination.lastPathComponent + ".")
-            }
             let stages = SplitStage.candidates(file)
             guard let stage = stages.first(where: { $0.owned != nil }) ?? stages.first(where: { $0.available })
             else { throw DownloadError.existingFile(file.partURL.lastPathComponent) }
@@ -618,14 +615,17 @@ public actor DownloadManager {
         let manager = FileManager.default
         let main = pinnedFiles(source)[0]
         let hasMain = manager.fileExists(atPath: final.path)
-        if source.isIncluded && !hasMain {
-            throw DownloadError.file("Open “Install Mference” again to restore " + source.localFileName + ".")
-        }
         if hasMain {
             setState(.verifying, for: source.model)
             checked[final] = try await main.verifyExisting()
             try recordVerified(source, receipt: receipt)
             return final
+        }
+        // A link to a drive that is away keeps its name: stop before
+        // gigabytes arrive that could not be put in place.
+        if (try? manager.destinationOfSymbolicLink(atPath: final.path)) != nil {
+            throw DownloadError.file("\(final.lastPathComponent) is a link to a file that isn’t there. "
+                + "Reconnect its drive, or move the link away and download again")
         }
         do {
             try manager.createDirectory(at: destination, withIntermediateDirectories: true)

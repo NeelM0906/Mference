@@ -4,7 +4,7 @@ import MferenceAppCore
 import SwiftUI
 import Testing
 
-/// All states use fixtures. The welcome screen has no permission or download step.
+/// All states use fixtures. A download starts only from the approval dialog; there is no permission step.
 @MainActor
 @Suite struct OnboardingViewTests {
     private func row(_ model: AppModel = .gemma4_12b, _ state: ModelEntryState) -> ModelEntry {
@@ -55,25 +55,26 @@ import Testing
         #expect(library.downloads.isEmpty && library.loadRetries.isEmpty)
     }
 
-    @Test func missingOrUnusableFilesOfferOfflineRecoveryWithoutStartingTransfers() {
+    @Test func missingOrUnusableFilesSayWhatToDoWithoutStartingTransfers() {
         let library = fixture(.notInstalled)
         let view = OnboardingView(library: library, onFinish: {})
         let size = Int64(7_381_377_792)
         library.entries[0].imageUnderstanding?.state = .notInstalled
         library.machine.freeDiskBytes = size + MachineSummary.diskMarginBytes
         #expect(view.status.detail.contains("space"))
+        #expect(view.status.downloadID == nil)
         library.machine.freeDiskBytes = size + 122_031_040 + MachineSummary.diskMarginBytes
-        #expect(view.status.detail.contains("Install Mference"))
+        #expect(view.status.downloadID == AppModel.gemma4_12b.modelID)
         library.machine.freeDiskBytes = nil
-        // A local-only missing file can be ineligible for download. That
-        // says nothing about whether this Mac can run the installed file.
-        library.entries[0].fit = .tooLarge("Install from disk image")
-        #expect(view.status.detail.contains("Install Mference"))
+        library.entries[0].fit = .tooLarge("Not offered")
+        #expect(view.status.downloadID == nil)
+        library.entries[0].fit = .fits
         library.entries[0].unusableReason = "Damaged file at /Users/example/filename"
         #expect(view.status.detail.contains("move"))
         #expect(!view.status.detail.contains("/Users/"))
+        #expect(view.status.downloadID == nil)
         library.entries = [row(.minicpm5_15b, .notInstalled)]
-        #expect(view.status.detail.contains("Install Mference"))
+        #expect(view.status.title.contains("missing"))
         view.finish()
         #expect(library.downloads.isEmpty && library.imageDownloads.isEmpty)
     }
@@ -109,18 +110,27 @@ import Testing
         #expect(view.status.readyID == AppModel.gemma4_12b.modelID)
     }
 
-    @Test func freshCheckoutExplainsHowToChooseAnOptionalModel() {
-        let library = FixtureModelLibrary(memoryGB: 16, gemma: .notInstalled,
-                                          mini: .notInstalled, swift: .notInstalled)
+    /// Someone who updated or downloaded the app without the offline
+    /// installer: Gemma is offered here, with the size of both its files.
+    @Test func aMacWithoutGemmaIsOfferedItsDownload() throws {
+        let library = fixture(.notInstalled)
+        library.entries[0].imageUnderstanding?.state = .notInstalled
+        library.entries.append(row(.minicpm5_15b, .notInstalled))
         var opened = false
         let view = OnboardingView(library: library, onModels: { opened = true }, onFinish: {})
+        let both = ModelFormat.bytes(Int64(DownloadSource.gemma4_12b.sizeBytes + DownloadSource.gemmaImageUnderstanding.sizeBytes))
         #expect(view.status.readyID == nil)
-        #expect(view.status.detail.contains("Install Mference"))
-        #expect(view.status.detail.contains("Open Models"))
-        #expect(view.status.detail.contains("MiniCPM5"))
+        #expect(view.status.detail.contains(both))
+        let entry = try #require(view.downloadEntry)
+        #expect(entry.id == AppModel.gemma4_12b.modelID)
+        #expect(ModelLibraryView.approvalMessage(for: entry).contains(both))
+        #expect(library.downloads.isEmpty, "looking starts nothing")
+        #expect(OnboardingView(library: library, downloadsAllowed: false, onFinish: {}).downloadEntry == nil)
         view.openModels()
         #expect(opened)
-        #expect(library.downloads.isEmpty && library.imageDownloads.isEmpty && library.loadRetries.isEmpty)
+        #expect(ModelLibraryView.approveDownload(entry, in: library))
+        #expect(library.downloads == [entry.id])
+        #expect(view.status.progress != nil && view.downloadEntry == nil)
     }
 
     @Test func firstRefreshDoesNotTellAnInstalledUserToReinstall() {
@@ -130,7 +140,7 @@ import Testing
         let view = OnboardingView(library: library, onFinish: {})
         #expect(view.status.title.contains("Checking"))
         #expect(!view.status.canReviewModels)
-        #expect(!view.status.detail.contains("Install Mference"))
+        #expect(view.status.downloadID == nil)
         library.entries = installed
         #expect(view.finishTitle == "Start chatting")
         #expect(library.downloads.isEmpty && library.imageDownloads.isEmpty && library.loadRetries.isEmpty)
@@ -142,14 +152,14 @@ import Testing
         let text = Int64(DownloadSource.gemma4_12b.sizeBytes)
         let image = Int64(DownloadSource.gemmaImageUnderstanding.sizeBytes)
         library.machine.freeDiskBytes = text + MachineSummary.diskMarginBytes
-        #expect(view.status.title.contains("missing"))
-        library.entries[0].imageUnderstanding = nil
+        #expect(view.status.downloadID != nil)
+        library.entries[0].imageUnderstanding?.state = .notInstalled
         #expect(view.status.title.contains("space"))
         #expect(view.status.detail.contains(ModelFormat.bytes(text + image)))
         library.machine.freeDiskBytes = text + image + MachineSummary.diskMarginBytes - 1
         #expect(view.status.title.contains("space"))
         library.machine.freeDiskBytes = text + image + MachineSummary.diskMarginBytes
-        #expect(view.status.title.contains("missing"))
+        #expect(view.status.downloadID != nil)
     }
 
     @Test func directRecoveryOpensModelsOnlyWhenThereIsSomethingToRepair() {
@@ -215,7 +225,7 @@ import Testing
         let view = OnboardingView(library: library, onFinish: {})
         #expect(view.finishTitle == "Start chatting")
         #expect(view.status.detail.contains("images"))
-        #expect(view.status.detail.contains("Install Mference"))
+        #expect(view.status.detail.contains("Settings › Models"))
         #expect(library.imageDownloads.isEmpty)
     }
 
@@ -244,7 +254,10 @@ import Testing
     @Test(arguments: [ColorScheme.light, .dark])
     func firstRunAtMinimumWindowAndNormalSizes(colorScheme: ColorScheme) throws {
         for (name, library) in [("ready", fixture(.ready)), ("memory", fixture(.notInstalled, memory: 8)),
-                                 ("missing", fixture(.notInstalled)), ("verify", fixture(.downloadFailed("Bad file"))),
+                                 ("missing", fixture(.notInstalled)),
+                                 ("downloading", fixture(.downloading(TransferProgress(completedBytes: 2_100_000_000,
+                                                                                       totalBytes: 7_381_377_792)))),
+                                 ("verify", fixture(.downloadFailed("Bad file"))),
                                  ("repair", fixture(.loadFailed("Load error")))] {
             let view = OnboardingView(library: library, updates: FakeUpdateService(), onModels: {}, onFinish: {})
             try Snapshot.render(view, name: "01-first-run-\(name)", framing: .fill,

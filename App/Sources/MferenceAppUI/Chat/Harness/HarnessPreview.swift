@@ -56,7 +56,7 @@ public final class HarnessPreviewChat: ModelSeatModel, PermissionSeatModel, Chat
     // Model seat
 
     public func fact(for model: AppModel) -> ModelSeatFact {
-        facts[model] ?? LiveChatMapping.fact(nil, for: model)
+        facts[model] ?? LiveChatMapping.fact(nil)
     }
 
     public var thinkingChoices: [ThinkingLevel] {

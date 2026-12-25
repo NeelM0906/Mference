@@ -27,7 +27,7 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
 
     public func fact(for model: AppModel) -> ModelSeatFact {
         if chat.isReadingFirstModelList { return .unavailable("Checking models…") }
-        return LiveChatMapping.fact(chat.option(for: model), for: model)
+        return LiveChatMapping.fact(chat.option(for: model))
     }
 
     /// On / Off for models with a thinking switch; none for the rest (D5).
@@ -574,14 +574,12 @@ enum LiveChatMapping {
                                    })
     }
 
-    static func fact(_ option: ModelOption?, for model: AppModel? = nil) -> ModelSeatFact {
+    static func fact(_ option: ModelOption?) -> ModelSeatFact {
         if option?.isMemoryLimited == true { return .unavailable("Needs more memory") }
         if case .notInstalled(let reason) = option?.availability, UnusableInstall.isUnusable(reason) {
             return .manage
         }
-        let fact = option.map { ModelSeatFact($0.availability) } ?? .download
-        if fact == .download, (option?.model ?? model) == .gemma4_12b { return .manage }
-        return fact
+        return option.map { ModelSeatFact($0.availability) } ?? .download
     }
 
     static func isAnswering(isGenerating: Bool, selected: UUID?, generating: UUID?) -> Bool {

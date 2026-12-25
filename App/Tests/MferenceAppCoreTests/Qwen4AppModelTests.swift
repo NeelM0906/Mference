@@ -83,12 +83,11 @@ import Testing
         #expect(library.downloadSource(for: .swiftQwen4) == DownloadSource.swiftQwen4)
     }
 
-    /// R4 comes from the installer. The optional models download in Settings.
+    /// Every current model downloads in Settings.
     @Test func thePickerSaysWhereAMissingModelComesFrom() {
         let download = "Not installed. Download it in Settings > Models."
-        let included = "Import the R4 file in Settings › Models, or quit Mference and open “Install Mference” from the disk image."
         let expected: [AppModel: String] = [
-            .gemma4_12b: included, .minicpm5_15b: download, .swiftQwen4: download,
+            .gemma4_12b: download, .minicpm5_15b: download, .swiftQwen4: download,
         ]
         #expect(Set(expected.keys) == Set(AppModel.engineModels))
         let rows = EngineService.options(catalog: EngineCatalog(models: []), status: EngineHostStatus(),
@@ -130,7 +129,7 @@ import Testing
             await library.refresh()
             let options = EngineService.options(catalog: EngineCatalog(models: []), status: EngineHostStatus(),
                                                 physicalMemory: gigabytes << 30)
-            for model in AppModel.engineModels where DownloadSource.product[model]?.isIncluded == false {
+            for model in AppModel.engineModels {
                 guard let row = library.row(for: model),
                       case .notInstalled(let reason)? = options.first(where: { $0.model == model })?.availability
                 else { Issue.record("\(model) at \(gigabytes) GB: no row or option"); continue }
