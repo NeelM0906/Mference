@@ -467,7 +467,7 @@ def short(link: str) -> str:
 def without_code_in(line: str) -> str:
     """`Code` as a row of backticks. Not if one backtick is left over: code that
     goes on in the next line would turn what is code and what is not around."""
-    runs = list(re.finditer(r"(\\*)(`+)", line))
+    runs = list(re.finditer(r"(?<!\\)(\\*)(`+)", line))
     parts, end, index = [], 0, 0
     while index < len(runs):
         start, size = runs[index].start(2), len(runs[index][2])
