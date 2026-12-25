@@ -58,7 +58,8 @@ import Testing
     @Test func theMenuSaysWhichKindIsChosen() {
         let detection = RecordingKindDetection(kind: .talk, reason: "One speaker, no tasks heard")
         let switcher = SummaryKindSwitcher(selected: .talk, detection: detection, isEnabled: true) { _ in }
-        let view = NSHostingView(rootView: switcher.laidOut(.menu))
+        // Without accessibilityEnabled the tree was empty on macOS 26.7.3.
+        let view = NSHostingView(rootView: switcher.laidOut(.menu).environment(\.accessibilityEnabled, true))
         view.frame = CGRect(origin: .zero, size: view.fittingSize)
         view.layoutSubtreeIfNeeded()
         // Every value and title in the view's accessibility tree.
