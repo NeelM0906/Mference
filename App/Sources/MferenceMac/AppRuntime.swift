@@ -166,7 +166,9 @@ final class AppRuntime {
                              // approval card asks before each one in Ask first.
                              toolApprovals: services.toolApprovals,
                              toolSettings: services.toolSettings,
-                             plugins: services.changeTools)
+                             plugins: services.changeTools,
+                             livePlugins: { [skills = services.skills] in [skills?.plugin].compactMap { $0 } },
+                             limits: services.skills)
         chat.usage = usage
         screenModels = ScreenModels.live(services: services, memoryFit: memoryFit)
         voice = VoiceModels.live(services: services)
@@ -184,6 +186,12 @@ final class AppRuntime {
         // A chat answer is "generating" from send to finish, tool calls
         // included; the engine is idle while a web or file tool runs.
         let chatModel = chat
+        if let skills = services.skills {
+            skills.knownTools = { [weak chatModel] in chatModel?.settingsRegistry().listing.flatMap(\.tools) ?? [] }
+            skills.onChange = { [weak chatModel] in chatModel?.pluginsChanged() }
+            // After both, so the chat hears of the skills it finds.
+            Task { await skills.reload() }
+        }
         let review = review
         updates.addActivity { [weak review] in review?.flow?.running == true ? [.generating] : [] }
         updates.addActivity { [weak chatModel] in chatModel?.isGenerating == true ? [.generating] : [] }

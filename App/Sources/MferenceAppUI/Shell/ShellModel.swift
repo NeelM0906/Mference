@@ -171,15 +171,16 @@ public final class ShellModel {
         show(selection == .settings ? sectionBeforeSettings : .settings)
     }
 
-    /// Keep the original six shortcuts stable as the workspace grows.
-    public static let sections: [AppSection] = [.chat, .find, .mail, .calendar, .notes, .scan, .meetings, .errands]
+    /// Keep the original shortcuts stable as the workspace grows: a new section goes last.
+    public static let sections = AppSection.offered([.chat, .find, .mail, .calendar, .notes, .scan, .meetings, .errands,
+                                                     .skills])
 
     /// A section the shell does not offer opens Chat instead.
-    static func shown(_ section: AppSection) -> AppSection {
-        section.isComingLater ? .chat : section
+    static func shown(_ section: AppSection, skills: Bool = OpenAgentFeatures.skills) -> AppSection {
+        section.isComingLater || AppSection.offered([section], skills: skills).isEmpty ? .chat : section
     }
 
-    /// The keyboard shortcut for a section: ⌘1-⌘8 for the pills, ⌘, for Settings.
+    /// The keyboard shortcut for a section: ⌘1-⌘9 for the pills, ⌘, for Settings.
     public static func shortcut(for section: AppSection) -> KeyEquivalent {
         if let index = sections.firstIndex(of: section) {
             return KeyEquivalent(Character(String(index + 1)))
