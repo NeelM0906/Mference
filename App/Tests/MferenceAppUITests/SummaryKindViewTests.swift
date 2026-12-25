@@ -55,7 +55,9 @@ import Testing
     }
 
     /// Folded into a menu, the switcher still says which kind is chosen.
-    @Test func theMenuSaysWhichKindIsChosen() {
+    @Test(.enabled(if: ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27,
+                   "On macOS 26.7.3 a lone menu that nobody reads has no accessibility tree"))
+    func theMenuSaysWhichKindIsChosen() {
         let detection = RecordingKindDetection(kind: .talk, reason: "One speaker, no tasks heard")
         let switcher = SummaryKindSwitcher(selected: .talk, detection: detection, isEnabled: true) { _ in }
         let view = NSHostingView(rootView: switcher.laidOut(.menu))

@@ -184,6 +184,26 @@ import Testing
         let result = try #require(service.requests[1].turns.last?.content)
         #expect(result.contains("set to Read only"))
         #expect(chat.permissionMode == .readOnly)
+        try Self.expectOneFailure(in: chat, refused: true)
+    }
+
+    /// A tool that ran and failed is not one that never started.
+    @Test func aToolThatRanAndFailedWasNotRefused() async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [toolCall("look_up")]), .init(content: "It did not work."),
+        ])
+        var lookUp = FakeToolPlugin(id: "look", tools: [FakeToolPlugin.spec("look_up", .reads)])
+        lookUp.handler = { _ in ToolOutcome(content: "No", steps: [ChatStep(kind: .failed, detail: "No")]) }
+        let (chat, _) = try Self.viewModel(service, plugins: [lookUp])
+        await Self.ask(chat, "Look it up")
+        try Self.expectOneFailure(in: chat, refused: false)
+    }
+
+    /// The chat's only tool result failed, and whether its tool never started.
+    private static func expectOneFailure(in chat: ChatViewModel, refused: Bool) throws {
+        let conversation = try #require(chat.selectedConversation), record = try #require(chat.chatRecords[conversation.id])
+        let result = try #require(conversation.orderedMessages.first { $0.role == .tool })
+        #expect(record.toolResult(at: result.index) == .failed && record.wasRefused(at: result.index) == refused)
     }
 
     @Test func stopWhileAQuestionWaitsIsNotADecline() async throws {
