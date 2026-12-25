@@ -29,7 +29,7 @@ import Testing
         let gemma = try #require(models.first { $0.model == .gemma4_12b })
         guard case .notInstalled(let reason) = gemma.availability else { Issue.record("Invalid Gemma accepted"); return }
         #expect(UnusableInstall.isUnusable(reason))
-        #expect(reason.contains("Install Mference"))
+        #expect(reason.contains("Settings > Models"))
         #expect(!reason.contains(root.path))
     }
 

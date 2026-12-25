@@ -815,14 +815,6 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
     @Test func productSourcesArePinned() {
         #expect(Set(DownloadSource.product.keys) == Set(AppModel.engineModels))
         for source in DownloadSource.product.values {
-            if source.isIncluded {
-                #expect(source.model == .gemma4_12b)
-                #expect(source.url.isFileURL)
-                #expect(source.sha256 == ProductWeights.gemmaR4.sha256)
-                #expect(source.totalBytes == ProductWeights.gemmaR4.sizeBytes)
-                #expect(EngineCatalogDiscovery.productGGUFFiles[source.localFileName]?.modelID == source.model.modelID)
-                continue
-            }
             #expect(source.url.scheme == "https")
             #expect(source.url.host() == "huggingface.co")
             #expect(source.url.path().contains("/resolve/\(source.revision)/"))

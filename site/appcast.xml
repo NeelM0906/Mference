@@ -3,6 +3,30 @@
     <channel>
         <title>Mference</title>
         <item>
+            <title>0.4.0</title>
+            <pubDate>Fri, 25 Dec 2026 04:35:01 -0500</pubDate>
+            <link>https://neelm0906.github.io/Mference/</link>
+            <sparkle:phasedRolloutInterval>86400</sparkle:phasedRolloutInterval>
+            <sparkle:version>15</sparkle:version>
+            <sparkle:shortVersionString>0.4.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>Mference 0.4</h2>
+<p><b>Needs at least 16 GB of memory.</b> On a Mac with less, no model in this version can run. Please stay on 0.3.</p>
+<ul>
+  <li><b>One main model: Gemma 4 12B.</b> Mference now answers with Gemma, tuned for Mference. If it isn't on your Mac yet, Mference offers the download (7.5 GB, once). An update alone doesn't include it.</li>
+  <li><b>Fewer models.</b> For stability there are now three: Gemma, MiniCPM5 15B, and Swift-Qwen4 35B for Macs with 32 GB or more. Older models such as Quick are no longer offered. Your chats stay, and the old model files stay on your disk until you delete them.</li>
+  <li><b>Ask about sources.</b> Choose File › Ask About Sources… to compare selected excerpts, check citations and edit an unsent draft.</li>
+  <li><b>Saved memories.</b> Inspect a fact and its source in Settings, correct it or remove it.</li>
+  <li><b>Long approval cards.</b> A long mail draft or note scrolls inside the card, so the question and the buttons stay in view.</li>
+  <li><b>Text from outside.</b> Web pages, files, mail and event titles are cleaned more strictly before a model reads them, so hidden control text in them can't pass for instructions from Mference.</li>
+  <li><b>When a chat can't be saved.</b> On macOS 26, a full disk could close Mference or leave a message on screen that wasn't saved. The chat now goes back to what is on disk, and so does your list of saved facts.</li>
+</ul>
+<p>Requires Apple silicon and macOS 26 or later. Back up your Mac before upgrading.</p>
+]]></description>
+            <enclosure url="https://github.com/NeelM0906/Mference/releases/download/v0.4.0/Mference-0.4.0.zip" length="110355259" type="application/octet-stream" sparkle:edSignature="QrMIRubTiZo+YBxH2/LJNMrHbuQqp6LIe58G3hYVbTEYp9wF4x431mMB0f57cN3pBin5XkHe5pQ8Dp7OQ4SiDw=="/>
+        </item>
+        <item>
             <title>0.3.0</title>
             <pubDate>Fri, 11 Dec 2026 21:01:59 -0500</pubDate>
             <link>https://neelm0906.github.io/Mference/</link>
@@ -41,27 +65,6 @@
 </ul>
 ]]></description>
             <enclosure url="https://github.com/NeelM0906/Mference/releases/download/v0.2.6/Mference-0.2.6.zip" length="97638308" type="application/octet-stream" sparkle:edSignature="Xsvt5EVfdMmF6a2jlqIqMr7dvxTiGJnSife0r7nRqSfc5+Cwc+0DBiGLLY4Z8Quj5Ort5RWzLb7U7qXj4V/NBQ=="/>
-        </item>
-        <item>
-            <title>0.2.5</title>
-            <pubDate>Wed, 09 Dec 2026 11:01:21 -0500</pubDate>
-            <link>https://neelm0906.github.io/Mference/</link>
-            <sparkle:phasedRolloutInterval>86400</sparkle:phasedRolloutInterval>
-            <sparkle:version>7</sparkle:version>
-            <sparkle:shortVersionString>0.2.5</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description><![CDATA[<h2>What's new in Mference 0.2.5</h2>
-<ul>
-  <li><b>No more blank answers.</b> When a model spent its whole reply thinking, the answer could come back empty. Mference now asks the model for the answer itself, and says so when a reply runs out of room.</li>
-  <li><b>Web search reads the pages.</b> Answers from the web draw on the pages Mference opens, not only the search snippets, and a progress card shows what it is reading. You can stop it at any point and get an answer from what it has read so far.</li>
-  <li><b>Questions about your files find the right passage.</b> When you ask about a document, the chat gets the page with your question's words and the lines around it, so answers quote the part you meant.</li>
-  <li><b>Models and first run.</b> Send is never left greyed out while the model list loads, and a chat whose model is gone opens on one you have installed.</li>
-  <li><b>Notes fit the recording.</b> Summaries follow the kind of recording (a meeting, a talk, a lecture or a memo), to-dos keep their due dates, and opening the transcript stops dictation into the note.</li>
-  <li><b>Speaker labels in imported files.</b> The Transcribe file sheet offers the one-time 67 MB speaker-labels download. Until it is installed, an imported file is transcribed without labels and the note says so.</li>
-</ul>
-]]></description>
-            <enclosure url="https://github.com/NeelM0906/Mference/releases/download/v0.2.5/Mference-0.2.5.zip" length="97626506" type="application/octet-stream" sparkle:edSignature="OE5Klcx0fNm9jdd6/ChR7hb3H+x/bDZYITFGQvAy82b0eL1v/dlkmdyeqbrIbWVoNWyeanLhv2+ex9WrAywNCw=="/>
         </item>
     </channel>
 </rss>

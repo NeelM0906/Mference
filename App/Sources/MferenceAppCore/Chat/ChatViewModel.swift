@@ -344,8 +344,8 @@ public final class ChatViewModel {
                     ? "Choose another model to reply." : "You can still read this chat."
                 return "\(model.shortName) is unavailable. \(reason) \(next)"
             }
-            guard selectionNote == nil, !seesImages,
-                  DownloadSource.imageUnderstanding[model]?.isIncluded == true,
+            guard selectionNote == nil, !seesImages, imageUnderstandingOffer == nil,
+                  model.supportsImageUnderstanding,
                   pendingAttachments.contains(where: { $0.kind == .image }),
                   let option = option(for: model) else { return selectionNote }
             if case .notInstalled = option.availability { return nil }
@@ -354,7 +354,7 @@ public final class ChatViewModel {
             }
             let fallback = empty ? "I couldn’t read any text in an attached image."
                 : "Only text recognized in images is available."
-            return "Gemma’s image support is missing. \(fallback) Run the Mference installer again to restore it."
+            return "Gemma’s image support is missing. \(fallback) Download it in Settings > Models."
         }
         set { selectionNote = newValue }
     }
@@ -724,10 +724,8 @@ public final class ChatViewModel {
         imageUnderstandingOffer = nil
     }
 
-    /// Only separately downloadable encoders can trigger this offer.
     private func offerImageUnderstandingIfNeeded() {
-        guard DownloadSource.imageUnderstanding[model]?.isIncluded == false,
-              let offering = imageUnderstanding, !offering.hasOffered, imageUnderstandingOffer == nil,
+        guard let offering = imageUnderstanding, !offering.hasOffered, imageUnderstandingOffer == nil,
               model.supportsImageUnderstanding, !seesImages,
               let option = option(for: model) else { return }
         if case .notInstalled = option.availability { return }
@@ -1752,7 +1750,8 @@ public final class ChatViewModel {
         var request = toolSettings.request(conversation: conversationID, chips: chips, sources: sources)
         request.areas = conversationID.flatMap { chatRecords[$0]?.toolAreas } ?? ToolAreasInUse()
         if conversationID == nil { request.mode = permissionMode }
-        if !webEnabled, !filesEnabled, sources.isEmpty,
+        // A skill in use says itself which tools it needs.
+        if !webEnabled, !filesEnabled, sources.isEmpty, limits?.limit(for: conversationID) == nil,
            personWrote.allSatisfy(ChatActionContext.isPlainText) {
             // Change just this request. Keep registered names, custom
             // plugins, saved settings and per-chat permissions intact.
@@ -2272,7 +2271,7 @@ public final class ImageUnderstandingDownloads: ImageUnderstandingOffering {
 
     private func downloadableSource(for model: AppModel) -> DownloadSource? {
         guard model.supportsImageUnderstanding, memoryFit.isOffered(model),
-              let source = downloads.source(for: model), !source.isIncluded else { return nil }
+              let source = downloads.source(for: model) else { return nil }
         return source
     }
 

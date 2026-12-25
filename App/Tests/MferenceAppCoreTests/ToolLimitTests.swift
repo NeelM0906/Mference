@@ -200,6 +200,21 @@ import Testing
         #expect(result.outcome.content.contains("the skill “packing”"))
     }
 
+    /// Every tool off in Settings: a skill that only writes still holds.
+    @Test func theInstructionsComeAlsoWithoutAnyTool() throws {
+        let limit = Switch(), registry = ToolRegistry()
+        _ = try registry.register(ToolAreaTests.notes)
+        let off = Dictionary(uniqueKeysWithValues: ToolAreaTests.notes.tools.map { ($0.name, ToolSetting.off) })
+        func answer() -> ToolAnswer? {
+            registry.makeAnswer(for: ToolRequest(conversation: UUID(), chips: [], settings: off),
+                                limit: { limit.now.withLock { $0 } }, mayLeaveMac: { .open })
+        }
+        #expect(answer() == nil)
+        limit.set(Self.skill([]))
+        let limited = try #require(answer())
+        #expect(limited.tools.isEmpty && limited.systemPrompt(now: .now) == "pack well")
+    }
+
     @Test func theInstructionsComeWithTheLimit() throws {
         let limit = Switch()
         let answer = try Self.answer(limit)

@@ -48,7 +48,7 @@ After a power loss, reopen the installer. Setup can reuse a completed copy in it
 
 **Open Mference** checks that the installed bundle still matches the expected identity, version, signature and Gemma file pins. It asks macOS to open this location with running-app substitution disabled, then checks the returned app's identifier and location. If another instance has started, quit it and try again.
 
-If an existing model fails verification, check it in Settings › Models. Move the damaged file aside before retrying. The installer leaves conflicting user files in place. The installed app retains the model change notice and license texts under `Contents/Resources/Licenses`.
+If an existing model fails verification, check it in Settings › Models. Move the damaged file aside before retrying. Without the installer, the app can download the same two Gemma files after approval. The installer leaves conflicting user files in place. The installed app retains the model change notice and license texts under `Contents/Resources/Licenses`.
 
 ## Qualification
 

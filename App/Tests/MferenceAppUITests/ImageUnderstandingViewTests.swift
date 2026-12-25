@@ -18,17 +18,16 @@ import Testing
         return (library, entry)
     }
 
-    @Test func aMissingOrUnpairedGemmaEncoderCannotBeDownloaded() {
+    @Test func aMissingGemmaEncoderDownloadsAfterApproval() {
         let library = FixtureModelLibrary()
         var entry = LiveModelLibraryModel.entry(ModelLibraryRow(
             model: .gemma4_12b, state: .installed, sizeBytes: DownloadSource.gemma4_12b.sizeBytes,
             isDefault: true, fit: .fits, availability: .ready))
-        #expect(entry.isIncluded)
         #expect(!ModelLibraryView.approveImageUnderstanding(entry, in: library))
         entry.imageUnderstanding = ImageUnderstandingEntry(
             state: .notInstalled, sizeBytes: Int64(DownloadSource.gemmaImageUnderstanding.sizeBytes))
-        #expect(!ModelLibraryView.approveImageUnderstanding(entry, in: library))
-        #expect(library.imageDownloads.isEmpty)
+        #expect(ModelLibraryView.approveImageUnderstanding(entry, in: library))
+        #expect(library.imageDownloads == [entry.id])
     }
 
     @Test func settingsExplainsTextOnlyRecoveryAndCountsVerifiedFiles() throws {
@@ -38,7 +37,6 @@ import Testing
         let text = Int64(DownloadSource.gemma4_12b.sizeBytes)
         let image = Int64(DownloadSource.gemmaImageUnderstanding.sizeBytes)
         func subtitle() -> String { SettingsView.modelRowSubtitle(entry).replacingOccurrences(of: "\u{00A0}", with: " ") }
-        #expect(subtitle().contains("Text only") && subtitle().contains("Install Mference"))
         #expect(subtitle().contains(ModelFormat.bytes(text)))
         entry.imageUnderstanding = ImageUnderstandingEntry(state: .notInstalled, sizeBytes: image)
         #expect(subtitle().contains("Text only"))
@@ -56,7 +54,7 @@ import Testing
         #expect(subtitle().contains("Image support installed"))
         #expect(subtitle().contains(ModelFormat.bytes(text + image)))
         entry.state = .notInstalled
-        #expect(!subtitle().contains("download") && !subtitle().contains("Image support installed"))
+        #expect(subtitle().contains("download") && !subtitle().contains("Image support installed"))
         #expect(subtitle().contains(ModelFormat.bytes(text)))
         entry.imageUnderstanding?.state = .notInstalled
         #expect(subtitle().contains(ModelFormat.bytes(text + image)))

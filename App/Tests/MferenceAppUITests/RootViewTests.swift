@@ -11,6 +11,7 @@ import Testing
     }
 
     @Test func pillsFollowTheMockupOrder() {
-        #expect(AppSection.pills.map(\.title) == ["Chat", "Find", "Mail", "Calendar", "Notes", "Errands", "Scan", "Meetings"])
+        #expect(AppSection.pills.map(\.title) == ["Chat", "Find", "Mail", "Calendar", "Notes", "Errands", "Scan", "Meetings"]
+                + (OpenAgentFeatures.skills ? ["Skills"] : []))
     }
 }

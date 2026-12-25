@@ -7,7 +7,7 @@ import Testing
 @Suite struct ShellTests {
     @Test func sectionShortcuts() {
         let keys = ShellModel.sections.map { String(ShellModel.shortcut(for: $0).character) }
-        #expect(keys == ["1", "2", "3", "4", "5", "6", "7", "8"])
+        #expect(keys == ["1", "2", "3", "4", "5", "6", "7", "8"] + (OpenAgentFeatures.skills ? ["9"] : []))
         #expect(ShellModel.shortcut(for: .scan).character == "6")
         #expect(ShellModel.shortcut(for: .settings).character == ",")
     }

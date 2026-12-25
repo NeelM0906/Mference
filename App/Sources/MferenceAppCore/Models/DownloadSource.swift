@@ -1,6 +1,6 @@
 import Foundation
 
-/// The exact file identity for a bundled or optional GGUF. All parts must
+/// The exact file identity for a downloadable GGUF. All parts must
 /// verify before the app offers a model, including Swift-Qwen4's table.
 public struct DownloadSource: Sendable, Hashable {
     public let model: AppModel
@@ -15,7 +15,6 @@ public struct DownloadSource: Sendable, Hashable {
     public let licence: String
     /// The file's URL; `resolve` URLs redirect to Hugging Face's CDN.
     public let url: URL
-    public var isIncluded: Bool { url.isFileURL }
     /// The other parts of a split GGUF (llama.cpp's `-0000N-of-0000M`
     /// names), saved beside the main file. The main file is part 1, the one
     /// the engine lists the model by, so the download writes it last.

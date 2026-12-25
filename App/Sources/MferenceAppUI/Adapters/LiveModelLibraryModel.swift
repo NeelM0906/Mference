@@ -186,7 +186,7 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         switch row.fit {
         case .tooLarge: return .tooLarge(MemoryFit.tooLargeReason)
         case .fits, .tight:
-            return row.model.isCurrent && row.model != .gemma4_12b && row.state != .installed
+            return row.model.isCurrent && row.state != .installed
                 ? .offerWithApproval : .fits
         }
     }

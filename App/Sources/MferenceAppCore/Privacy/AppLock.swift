@@ -42,9 +42,8 @@ public struct DeviceOwnerCheck: OwnerChecking {
 /// Hides Mference until the person unlocks it, at launch and after a time
 /// without use. It does not encrypt anything. Every way into the app asks
 /// `isLocked` before it shows or takes content: the window, the ⌥Space panel,
-/// the menu bar items, the main menu's own commands ("Ask About Sources…",
-/// Dictate, Record Meeting…, Transcribe Audio File…) and the "Ask Mference"
-/// service. The main window calls `lock()` when it closes. What runs goes on;
+/// the menu bar items, the main menu's own commands and the "Ask Mference"
+/// service (App/CONTRACTS.md, "App Lock"). The main window calls `lock()` when it closes. What runs goes on;
 /// its next question waits for `waitUntilUnlocked()`.
 @MainActor
 @Observable
@@ -63,9 +62,8 @@ public final class AppLock {
     /// The last try to unlock did not work; the person can try again.
     public private(set) var needsAnotherTry = false
 
-    /// Runs once each time it locks, for what is open outside the window:
-    /// close the ⌥Space panel, hide "Ask about sources" (closing it would lose
-    /// an unsaved draft) and show it again after `waitUntilUnlocked()`.
+    /// Runs once each time it locks, for what is open outside the window.
+    /// `AppRuntime.hideForLock()` is its only owner.
     @ObservationIgnored public var onLock: () -> Void = {}
 
     @ObservationIgnored private let store: any SettingsStore
@@ -103,13 +101,21 @@ public final class AppLock {
     /// is over, also when no timer has fired yet (the Mac slept).
     public var isLocked: Bool { isOn && (locked || isIdle) }
 
-    /// The person used Mference: a click or a key in one of its windows.
-    /// While locked it opens nothing.
-    public func noteUse() {
-        guard isOn else { return }
-        guard !isLocked else { return lock() }
+    /// The person used Mference: a click, a key or scrolling in one of its
+    /// windows, or a phrase they dictated. While locked it opens nothing.
+    /// False for the one that finds the idle time over: it was aimed at what
+    /// is hidden now, so it must do nothing else.
+    @discardableResult
+    public func noteUse() -> Bool {
+        guard isOn else { return true }
+        guard !isLocked else {
+            let isTheFirst = !locked
+            lock()
+            return !isTheFirst
+        }
         lastUse = now()
         waitForIdle()
+        return true
     }
 
     /// Locks now, if the lock is on.

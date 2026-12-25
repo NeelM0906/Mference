@@ -2,17 +2,17 @@ import Foundation
 import MferenceEngine
 
 /// Resolve the engine's file identities here so the UI and installer use the
-/// same pins. The two R4 files travel in the offline installer. They have no
-/// public download URL. A file URL is used only to verify a local copy.
+/// same pins. The offline installer carries the same two R4 files.
 extension DownloadSource {
-    private static func included(_ file: ProductWeights.File) -> DownloadSource {
-        DownloadSource(model: .gemma4_12b, repository: "Mference", revision: "v2-r4",
+    private static func gemmaR4(_ file: ProductWeights.File) -> DownloadSource {
+        DownloadSource(model: .gemma4_12b, repository: "LordNeel/gemma4-12b-mference-v2-r4-GGUF",
+                       revision: "713e28af1d89f7c1554ec48d92773c3fd0e3acc5",
                        fileName: file.fileName, sizeBytes: file.sizeBytes, sha256: file.sha256,
-                       licence: "Apache 2.0", url: defaultDestination.appending(path: file.fileName))
+                       licence: "Apache 2.0")
     }
 
-    public static let gemma4_12b = included(ProductWeights.gemmaR4)
-    public static let gemmaImageUnderstanding = included(ProductWeights.gemmaR4Vision)
+    public static let gemma4_12b = gemmaR4(ProductWeights.gemmaR4)
+    public static let gemmaImageUnderstanding = gemmaR4(ProductWeights.gemmaR4Vision)
 
     public static let minicpm5_15b: DownloadSource = {
         let file = ProductWeights.miniCPM15
