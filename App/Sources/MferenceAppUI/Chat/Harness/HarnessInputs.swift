@@ -1042,6 +1042,10 @@ public struct ToolStepGroup: Sendable, Hashable, Identifiable {
 
     public var title: String { ToolStepGroup.title(for: rows.map(\.kind)) }
 
+    /// Something may have been sent: the group shows even when the answer was
+    /// stopped before it wrote anything.
+    public var holdsSend: Bool { rows.contains { [.unsubscribe, .sendInBrowser].contains($0.kind) } }
+
     /// The rows a folded group still shows: changes that can be opened, so
     /// "Draft ready · Open in Mail" stays in view after the answer arrives.
     public var rowsShownFolded: [ToolStepRow] { rows.filter { $0.open != nil } }
