@@ -350,9 +350,15 @@ enum BrowserCommonScript {
       const seen = withoutCopies(text), letters = bare(seen), rest = withoutCopies(letters);
       return rest === letters ? seen : rest;
     };
+    /** `text` without the long numbers typed on the page, also right beside other digits ("424242424242424212/34"). The longest first: one is noted while it is typed. */
+    const withoutTypedNumbers = text => {
+      const digits = cards.size ? text.replace(/\D/g, '') : '';
+      const found = [...cards].filter(one => digits.includes(one)).sort((a, b) => b.length - a.length);
+      return found.reduce((rest, one) => rest.replace(new RegExp([...one].join('[ -]?'), 'g'), '[hidden]'), text);
+    };
     /** Whole card numbers first, then the longest of the rest, then parts of long numbers. */
     const withoutCopies = text => {
-      text = withoutCards(text);
+      text = withoutCards(withoutTypedNumbers(text));
       // Most lines hold none: looking for the letters and digits alone is much faster than every pattern.
       const word = text.replace(/[^\p{L}\p{N}\p{M}]+/gu, '').toLowerCase(), letters = bare(word);
       for (const { pattern } of [...copies.values()].filter(({ signs }) => word.includes(signs) || letters.includes(signs)).sort((a, b) => b.length - a.length)) text = text.replace(pattern, '[hidden]');
