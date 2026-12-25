@@ -272,6 +272,8 @@ extension BrowserNavigationGuard.Stop {
         case .newSite(let url):
             "The page wanted to go to another site, and stays here. If the task needs that address, call browser_open with it; it asks the person."
                 + Self.fenced(url.absoluteString, limit: 500)
+        // Its name is the page's to choose.
+        case .refused(.notFound): "The page wanted to go to a site that does not exist."
         case .refused(let refusal): refusal.message
         case .download: "The page started a download. Mference's browser never downloads."
         case .upload: "The page asked for a file. Mference's browser never gives one."

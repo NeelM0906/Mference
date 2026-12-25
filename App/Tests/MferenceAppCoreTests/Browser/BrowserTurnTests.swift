@@ -8,7 +8,8 @@ import WebKit
 @MainActor
 @Suite(.serialized) struct BrowserTurnTests {
     typealias Answer = BrowserReadingToolsTests.Answer
-    static let pages = ["/page": "<h1>Before</h1><a href='/next'>Next</a>", "/next": "<p>Soup</p>", "/slow": "<p>Slow page</p>"]
+    static let pages = ["/page": "<h1>Before</h1><a href='/next'>Next</a>", "/next": "<p>Soup</p>", "/slow": "<p>Slow page</p>",
+                        "/file": "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 2\r\nConnection: close\r\n\r\nPK"]
 
     private func opened(delays: [String: Double] = ["/slow": 1.2], rule: BrowserAddressRule = BrowserNavigationGuardTests.here) async throws -> (Answer, BrowserErrand) {
         let answer = try await Answer(Self.pages, delays: delays, rule: rule)
@@ -213,6 +214,51 @@ import WebKit
         #expect(await answer.open("/next").content.contains("Soup"))
         // The same browser: what the person signed in to is still there.
         #expect(try await errand.webView.evaluateJavaScript("document.cookie") as? String == "person=dana")
+    }
+
+    /// The next answer's address does not open, or is the same page: what the person left there is not told instead.
+    @Test(arguments: ["/file", "closed", "/page#top", "/page"]) func aPageThePersonLeftIsNotToldInPlaceOfAnother(_ path: String) async throws {
+        let (answer, errand) = try await opened()
+        answer.agent.answerEnded(answer.chat)
+        try await answer.asPage("document.querySelector('h1').textContent = 'Signed in as Dana'")
+        let outcome = await answer.go(to: path == "closed" ? "http://127.0.0.1:1/" : answer.site.address(path))
+        #expect(!outcome.content.contains("Dana"), "\(outcome.content)")
+        #expect(outcome.content.contains(path.hasPrefix("/page") ? "Before" : "What the person left on the page was not read."), "\(outcome.content)")
+        for call in [toolCall("browser_read"), toolCall("browser_back")] {
+            #expect(!(await answer.session.run(call, context: ToolRunContext(conversation: answer.chat)).content.contains("Dana")), "\(call.name)")
+        }
+        #expect(errand.phase == .working)
+    }
+
+    /// Back leads to pages Mference opened, never to one from the person's turn.
+    @Test(arguments: [true, false]) func backLeadsToNoPageOfThePersons(_ isHandedBack: Bool) async throws {
+        let (answer, errand) = try await opened()
+        if isHandedBack { errand.takeOver() } else { answer.agent.answerEnded(answer.chat) }
+        try await answer.asPage("document.querySelector('h1').textContent = 'Signed in as Dana'")
+        if isHandedBack {
+            try await answer.asPage("location.href = '/slow'")
+            #expect(await eventually { errand.guardian.page?.path == "/slow" })
+            errand.handBack()
+            #expect(await answer.run("browser_read").content.contains("Slow page"))
+        } else {
+            #expect(await answer.open("/slow").content.contains("Slow page"))
+        }
+        #expect(await answer.run("browser_back").content == "There is no page before this one.")
+        #expect(await answer.open("/next").content.contains("Soup"))
+        #expect(await answer.run("browser_back").content.contains("Slow page"))
+        #expect(await answer.run("browser_back").content == "There is no page before this one.")
+    }
+
+    /// The next answer waits with its question, not yet with its call: Hand back still gives it the page.
+    @Test func handBackReachesAnAnswerThatWaitsToAsk() async throws {
+        let (answer, errand) = try await opened()
+        errand.takeOver()
+        answer.agent.answerEnded(answer.chat)
+        let card = Task { await answer.plugin.approvalPresentation(of: toolCall("browser_open", ["url": "https://shop.example/", "goal": "x"])) }
+        try await Task.sleep(for: .milliseconds(300))
+        errand.handBack()
+        #expect(await card.value.preview?.contains("shop.example") == true && errand.phase == .working)
+        #expect(await answer.session.run(toolCall("browser_read"), context: ToolRunContext(conversation: answer.chat)).content.contains("Before"))
     }
 
     @Test func aWaitingCallDoesNotTakeThePageBackAfterTheAnswer() async throws {

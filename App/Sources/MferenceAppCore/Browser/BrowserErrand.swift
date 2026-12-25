@@ -42,6 +42,10 @@ final class BrowserErrand: BrowserWindowModel {
     /// The site of the page the person handed back: that page may be read,
     /// also where `browser_open` was never allowed to go.
     @ObservationIgnored private var handedOver: String?
+    /// `guardian.pageCount` of a page the person left without handing it back. Nothing of that page is told, whatever becomes of the next one.
+    @ObservationIgnored private var leftPage: Int?
+    /// Where the pages begin that Mference may go back to: those before are from the person's turn, or from before it.
+    @ObservationIgnored private var firstOwnPage = 0
     /// What the call under way waits for. The end of its turn ends it.
     @ObservationIgnored private var underWay: [UUID: @MainActor () -> Void] = [:]
     @ObservationIgnored let guardian: BrowserNavigationGuard
@@ -107,6 +111,7 @@ final class BrowserErrand: BrowserWindowModel {
         takeBack()
         // The page they see, not one still on its way.
         handedOver = BrowserSite.allowed(by: guardian.page)
+        firstOwnPage = webView.backForwardList.backList.count
     }
 
     /// Ends at once: the page stops loading, and no further call does
@@ -172,6 +177,8 @@ final class BrowserErrand: BrowserWindowModel {
 
     /// Returns when the person no longer has the page.
     func waitForTurn() async {
+        // An answer waits for the page, so Hand back gives it to that one.
+        isAnswerOver = false
         while phase == .personHasPage, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(150)) }
     }
 
@@ -191,7 +198,6 @@ final class BrowserErrand: BrowserWindowModel {
 
     func run(_ call: BrowserCall, scope: String?, progress: @Sendable (ToolProgress) -> Void) async -> ToolOutcome {
         isAsking(false)
-        isAnswerOver = false
         let hadToWait = phase == .personHasPage, isOpen = if case .open = call { true } else { false }
         await waitForTurn()
         // Only a new answer takes the page back, not one that ended while it waited.
@@ -202,6 +208,7 @@ final class BrowserErrand: BrowserWindowModel {
                 return Self.failed("The person used the page since the last answer, so nothing was opened over it. Ask them whether you may, then call browser_open again.")
             }
             takeBack()
+            (leftPage, firstOwnPage) = (guardian.pageCount, webView.backForwardList.backList.count + 1)
         }
         guard phase == .working, !Task.isCancelled else { return over }
         let turn = turns
@@ -253,7 +260,7 @@ final class BrowserErrand: BrowserWindowModel {
             guard result != "done" else { return await afterwards(nil, .done, since: turn) }
             return await afterwards("The page does not scroll further \(direction.rawValue).", .looked, since: turn)
         }
-        guard webView.canGoBack else { return Self.failed("There is no page before this one.") }
+        guard webView.canGoBack, webView.backForwardList.backList.count > firstOwnPage else { return Self.failed("There is no page before this one.") }
         let count = guardian.pageCount
         webView.goBack()
         let outcome = await afterwards(nil, .done, since: turn)
@@ -276,7 +283,9 @@ final class BrowserErrand: BrowserWindowModel {
         guardian.beginAction()
         progress(.started(.reading([url])))
         let count = guardian.pageCount
-        webView.load(URLRequest(url: url))
+        if leftPage != nil { leftPage = count }
+        // From the site, also when only the place on the page is another: that alone would keep the page as it is.
+        webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
         var outcome = await afterwards(nil, .done, since: turn, isOpening: true)
         guard turn == turns else { return outcome }
         if guardian.pageCount == count { return outcome.failing("The page did not open.") }
@@ -348,6 +357,10 @@ final class BrowserErrand: BrowserWindowModel {
             pages.set(BrowserPage(), of: chat)
             return Self.failed((lines + guardian.stopped.map(\.message) + ["No page is open."]).joined(separator: "\n"))
         }
+        guard guardian.pageCount != leftPage else {
+            return Self.failed((lines + guardian.stopped.map(\.message) + ["The address did not open. What the person left on the page was not read."]).joined(separator: "\n"))
+        }
+        leftPage = nil
         do {
             let reading = try await settledReading(didAct: didAct, since: turn)
             // Taken over while the page was being read: that reading is not told.
