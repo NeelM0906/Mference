@@ -45,6 +45,10 @@ struct BrowserControl: Sendable, Hashable, Decodable {
     var isInvalid: Bool?
     /// The other site a link leads to, or its scheme ("mailto:").
     var leadsTo: String?
+    /// Links only: the whole address, when it may be told.
+    var address: String?
+    /// It stands in the site's own menus, header or footer.
+    var isAround: Bool?
 }
 
 /// What `BrowserPageReader` found on a page. Every text in it was written by
@@ -101,6 +105,54 @@ extension BrowserPageReading {
         return parts.joined(separator: "\n")
     }
 
+    /// The same page to a person: numbers are new in every reading.
+    func saysTheSame(as other: BrowserPageReading) -> Bool {
+        func plain(_ reading: BrowserPageReading) -> BrowserPageReading {
+            var reading = reading
+            for index in reading.controls.indices { reading.controls[index].number = 0 }
+            return reading
+        }
+        return plain(self) == plain(other)
+    }
+
+    /// Characters of links in one reading that only looks.
+    static let maxLinkCharacters = 4_000
+
+    /// The reading for a browser that cannot press or fill in anything: the
+    /// text, where the links lead, and what the menus offer. No numbers, and
+    /// no word of buttons and fields.
+    var forLookingUp: String {
+        var parts = [Self.fenced("Page:", ["Address: \(Self.line(address))", "Title: \(Self.line(title))"])]
+        if !urgent.isEmpty { parts.append(Self.fenced("In front of the page, or just announced on it:", Self.lines(urgent))) }
+        let written = Self.lines(text)
+        if written.isEmpty {
+            parts.append("The page has no text Mference can read.")
+        } else {
+            parts.append(Self.fenced(startsLater ? "Text, from where the page is scrolled to:" : "Text:", written))
+        }
+        if endsEarlier { parts.append("The text goes on. Scroll down for more.") }
+        if isCut { parts.append("The page is very large: its end was not read.") }
+        let menus = controls.compactMap(\.menuForLookingUp)
+        if !menus.isEmpty { parts.append(Self.fenced("Menus, with their choices:", menus)) }
+        let links = linksForLookingUp
+        if !links.told.isEmpty { parts.append(Self.fenced("Links, to open with browser_open:", links.told)) }
+        if links.isCut { parts.append("The page has more links. Scroll to reach the others.") }
+        if !embedded.isEmpty { parts.append(Self.fenced("Parts of the page Mference cannot read come from:", embedded.map(Self.line))) }
+        return parts.joined(separator: "\n")
+    }
+
+    /// Each address once, the page's own before the site's menus.
+    private var linksForLookingUp: (told: [String], isCut: Bool) {
+        var told: [String] = [], seen: Set<String> = [], room = Self.maxLinkCharacters
+        for link in controls.filter({ $0.isAround != true }) + controls.filter({ $0.isAround == true }) {
+            guard let line = link.linkForLookingUp, let address = link.address, seen.insert(address).inserted else { continue }
+            room -= line.count
+            if room < 0 { return (told, true) }
+            told.append(line)
+        }
+        return (told, controlCount > controls.count)
+    }
+
     private static func fenced(_ label: String, _ lines: [String]) -> String {
         let markers = WebToolbox.markers()
         return ([label, markers.start] + lines + [markers.end]).joined(separator: "\n")
@@ -147,6 +199,17 @@ extension BrowserControl {
             if let choiceCount, choiceCount > choices.count { text += " and \(choiceCount - choices.count) more" }
         }
         return text
+    }
+
+    fileprivate var linkForLookingUp: String? {
+        guard let address else { return nil }
+        return "\(Self.quoted(name))\(near.map { ", near \(Self.quoted($0))" } ?? ""): \(BrowserPageReading.line(address))"
+    }
+
+    fileprivate var menuForLookingUp: String? {
+        guard let choices, !choices.isEmpty else { return nil }
+        let more = (choiceCount ?? 0) - choices.count
+        return "\(Self.quoted(name)): " + choices.map(Self.quoted).joined(separator: ", ") + (more > 0 ? " and \(more) more" : "")
     }
 
     /// A name cannot end its own quotes and add words of its own after them.

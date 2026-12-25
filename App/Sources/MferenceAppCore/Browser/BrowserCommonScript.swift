@@ -136,7 +136,7 @@ enum BrowserCommonScript {
 
     // MARK: What was typed, wherever the page shows it
 
-    const TYPED = new Set(['text', 'password', 'tel', 'number', 'email', 'search', 'url']);
+    const TYPED = new Set(['text', 'password', 'tel', 'number', 'email', 'search', 'url', 'month']);
     const FIELDS = 'input, textarea, [contenteditable], [role="textbox"], [role="searchbox"], [role="spinbutton"]';
     const roleOf = element => squash(attribute(element, 'role')).toLowerCase().split(' ')[0];
     const isEditable = element => has(element, 'contenteditable') && attribute(element, 'contenteditable').toLowerCase() !== 'false';

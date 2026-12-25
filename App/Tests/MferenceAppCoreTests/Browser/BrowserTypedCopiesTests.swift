@@ -144,6 +144,15 @@ import WebKit
         #expect(text.contains("valid until [hidden] or [hidden]. Delivery 8/\(year), $2.\(year.suffix(2))."), "\(text)")
     }
 
+    /// The same for a field that takes a month and a year in one, filled in or found filled.
+    @Test(arguments: [true, false]) func anExpiryFromAMonthFieldThatIsGoneStaysHidden(_ isRead: Bool) async throws {
+        let page = try await BrowserTestPage.showing("<label>Valid until <input type='month' autocomplete='cc-exp'\(isRead ? " value='2031-08'" : "")></label>")
+        if isRead { _ = try await reading(page) } else { try await type(["2031-08"], in: "document.querySelector('input')", on: page) }
+        try await page.asPage("document.body.innerHTML = '<p>Visa ending 1111, valid until 08/31, 8/2031 or 2031-08. Delivery 9/2031.</p>'; return 1")
+        let text = try await reading(page)
+        #expect(text.contains("valid until [hidden], [hidden] or [hidden]. Delivery 9/2031."), "\(text)")
+    }
+
     /// Only so much of a page is looked at. A copy at its end is not told in part, nor one from a frame that comes after thousands of hidden elements.
     @Test func whatStandsAtTheEndOfAHugePageIsHidden() async throws {
         // The copy lies across the end, or right where the last part is dropped.

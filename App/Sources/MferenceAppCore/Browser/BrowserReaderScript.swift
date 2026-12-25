@@ -275,6 +275,7 @@ enum BrowserReaderScript {
       const { element, kind } = control, tag = localName(element), type = tag === 'input' ? inputType(element) : '';
       const label = labelled(element), words = wordsOn(element, kind), hint = squash(attribute(element, 'placeholder')), name = nameOf(control);
       const report = { kind, name: clean(name, 160) };
+      if (control.region === 'around') report.isAround = true;
       const letters = text => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
       // The label a page gives its scripts and the words the person sees can disagree.
       if (label && words && letters(label) !== letters(words)) report.shownAs = clean(words, 160);
@@ -305,9 +306,35 @@ enum BrowserReaderScript {
       if (matches(element, ':required') || flag(element, 'aria-required')) report.isRequired = true;
       if (flag(element, 'aria-invalid')) report.isInvalid = true;
       if (tag === 'a' && has(element, 'href')) {
-        try { const to = new URL(linkAddress(element)); if (!/^https?:$/.test(to.protocol)) report.leadsTo = to.protocol.slice(0, 40); else if (to.hostname !== location.hostname) report.leadsTo = clean(endOf(to.hostname), 120); } catch {}
+        try {
+          const to = new URL(linkAddress(element));
+          if (!/^https?:$/.test(to.protocol)) report.leadsTo = to.protocol.slice(0, 40);
+          else {
+            if (to.hostname !== location.hostname) report.leadsTo = clean(endOf(to.hostname), 120);
+            report.address = addressOf(to);
+          }
+        } catch {}
       }
       return report;
+    };
+    /**
+     * Where a link leads, for opening it. Not for a place on this page, nor with what looks like a sign-in or a copy of what was
+     * typed in it: the reading tells neither, and without it the address leads elsewhere.
+     */
+    const addressOf = to => {
+      const text = to.href, page = one => one.replace(/#.*$/s, '');
+      if (page(text) === page(location.href) || text.length > 400 || to.username || to.password) return;
+      // As a site may read it, too: "%40" is an "@", "+" can be a space, and one address can stand in another, so again and again.
+      const spelled = new Set([text]);
+      for (const one of spelled) {
+        if (spelled.size > 40) return;
+        spelled.add(one.replace(/\+/g, ' ')).add(one.replace(/(?:%[0-9a-f]{2})+/gi, run => {
+          try { return decodeURIComponent(run); } catch { return run.replace(/%(..)/g, (_, byte) => String.fromCharCode(parseInt(byte, 16))); }
+        }));
+      }
+      const isClean = [...spelled].every(one => clean(one, Infinity) === squash(one)
+        && !/[?&#;][^=?&#;]*(?:(?:token|session|auth|csrf|signature|passw|passcode|secret|credential|sess_?id|saml|assertion)[^=?&#;]*|sid|sig|jwt|pwd|otp|key(?:_?id)?\]?)=/i.test(one));
+      return isClean ? text : undefined;
     };
     let number = first;
     const controls = chosen.map(control => {
@@ -362,12 +389,18 @@ enum BrowserReaderScript {
       start = text.findIndex(one => one.top >= 0 && !(moves && one.isPinned));
       if (start < 0) start = text.length;
       if (text.slice(0, start).every(one => one.isPinned)) start = 0;
+      // Scrolling could not bring what is unread into view. Not once the page shows something else there.
+      const { moved, at, index, words } = state.goesOn ?? {};
+      if (index < text.length && text[index].text === words && Math.abs(at - moved.deref()?.scrollTop) < 1) start = index;
       let rest = length(text.slice(start));
       while (start > 0 && rest + text[start - 1].text.length + 1 <= maxText) rest += text[--start].text.length + 1;
     }
     let end = start, used = 0;
     while (end < text.length && used + text[end].text.length <= maxText) used += text[end++].text.length + 1;
 
+    // Where the text goes on, so that scrolling can move on to it (`BrowserScrollScript`).
+    state.next = end < text.length ? text[end].top + scrollY : null;
+    state.unread = end < text.length ? { index: end, words: text[end].text } : null;
     const height = scroller(document)?.scrollHeight ?? 0;
     const readable = path => { try { return decodeURIComponent(path); } catch { return path; } };
     return JSON.stringify({
