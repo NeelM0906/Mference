@@ -74,7 +74,23 @@ import Testing
             .notice == nil)
     }
 
-    /// Added, turned on, off and removed through the page the screen uses.
+    /// With no row clicked the page shows the first skill that waits. Turning
+    /// it on must not bring the next one that waits, unread, in its place.
+    @Test func turningOnASkillKeepsItOnScreen() {
+        let rows = ["first", "second"].map {
+            SkillRow(id: $0, title: $0, detail: "", systemImage: "doc", isBuiltIn: false, status: .review)
+        }
+        let page = PreviewSkillsPage(rows: rows, cards: [:])
+        var selected: SkillRow.ID?
+        #expect(SkillsScreen.shown(selected, in: page.rows) == "first")
+        SkillsScreen.setOn(true, for: "first", on: page, selected: &selected)
+        #expect(page.rows.map(\.status) == [.on, .review])
+        #expect(SkillsScreen.shown(selected, in: page.rows) == "first")
+        // A chosen skill that is gone gives way.
+        #expect(SkillsScreen.shown("removed", in: page.rows) == "second")
+    }
+
+    /// Added, turned on and off through the page the screen uses.
     @Test func thePageWorksOnTheLibrary() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "page-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -19,7 +19,7 @@ public struct SkillsScreen: View {
     }
 
     public var body: some View {
-        SkillsSplit { list } detail: { detail }
+        SkillsSplit(item: failure == nil ? shown : nil) { list } detail: { detail }
             .overlay {
                 if isTargeted {
                     Rectangle().strokeBorder(MFColor.accent, lineWidth: MFLayout.strokeEmphasis).allowsHitTesting(false)
@@ -33,7 +33,11 @@ public struct SkillsScreen: View {
             .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { result in
                 if case .success(let folder) = result { add(folder) }
             }
-            .task { await page.refresh() }
+            .task {
+                hold()
+                await page.refresh()
+                hold()
+            }
     }
 
     private func add(_ folder: URL) {
@@ -82,10 +86,22 @@ public struct SkillsScreen: View {
         }
     }
 
+    private var shown: SkillRow.ID? { Self.shown(selected, in: page.rows) }
+
+    /// The skill on screen stays there when others come or change.
+    private func hold() { selected = shown }
+
     /// The chosen skill, or the first one that waits for the person.
-    private var shown: SkillRow.ID? {
-        let rows = page.rows
-        return rows.first { $0.id == selected }?.id ?? (rows.first { $0.status == .review } ?? rows.first)?.id
+    static func shown(_ selected: SkillRow.ID?, in rows: [SkillRow]) -> SkillRow.ID? {
+        rows.first { $0.id == selected }?.id ?? (rows.first { $0.status == .review } ?? rows.first)?.id
+    }
+
+    /// The switch beside a skill's instructions. That skill stays on screen:
+    /// the next one that waits, with a Turn on of its own, must not take its
+    /// place under the pointer.
+    static func setOn(_ on: Bool, for id: SkillRow.ID, on page: any SkillsPage, selected: inout SkillRow.ID?) {
+        selected = id
+        page.setOn(on, for: id)
     }
 
     // MARK: Detail
@@ -104,10 +120,9 @@ public struct SkillsScreen: View {
                 }
             }
         } else if let id = shown, let card = page.card(for: id) {
-            SkillCardView(card: card) { page.setOn($0, for: id) } onShowFolder: { page.showFolder(of: id) } onRemove: {
+            SkillCardView(card: card) { Self.setOn($0, for: id, on: page, selected: &selected) } onShowFolder: { page.showFolder(of: id) } onRemove: {
                 Task { if await page.remove(id) { selected = nil } }
             }
-            .id(id)
         } else {
             VStack(alignment: .leading, spacing: MFSpacing.s) {
                 Text("A skill is a set of instructions for one kind of task")
@@ -126,6 +141,8 @@ public struct SkillsScreen: View {
 
 /// A list on the left and the chosen item on the right.
 struct SkillsSplit<List: View, Detail: View>: View {
+    /// The chosen item: another one starts at its top.
+    var item: SkillRow.ID?
     @ViewBuilder let list: List
     @ViewBuilder let detail: Detail
 
@@ -141,6 +158,7 @@ struct SkillsSplit<List: View, Detail: View>: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(MFSpacing.xl)
                 }
+                .id(item)
                 .background(MFColor.surface)
             }
         }
