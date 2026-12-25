@@ -85,6 +85,10 @@ import Testing
         ("is $1950.25 a good rent", "Rent: $1950.25", "1950.25"),
         ("is 1250000 a good salary", "CTC 12,50,000 per annum", "1250000"),
         ("is 12,50,000 good", "Salary 1250000", "12,50,000"),
+        ("7561234567897", "AHV-Nr. 756.1234.5678.97", "7561234567897"),
+        ("85073003328", "Rijksregisternummer 85.07.30-033.28", "85073003328"),
+        ("20-12-34", "24/12/2026,20-12-34,55779911,rent", "20-12-34"),
+        ("46 03 28", "Marta,34,46 03 28", "46 03 28"),
         ("1234 5678 9012 3456 7890 1234 5678 9012 34", "No. 1234567890123456789012345678901234",
          "1234 5678 9012 3456 7890 1234 5678 9012 34"),
     ]
@@ -148,6 +152,12 @@ import Testing
         #expect(copied("call 5550100142", typed: ["my number is 555 010 0142"]).isEmpty)
         #expect(copied("the deposit is held until", typed: ["Why? \"the deposit is held until\""]).isEmpty)
         #expect(copied("Harbour Lane VX24", typed: ["harbour lane"]) == ["VX24"])
+    }
+
+    /// 200 KB in one line took minutes while each comma looked at all that followed.
+    @Test(.timeLimit(.minutes(1))) func aLongListOfNumbersIsReadQuickly() {
+        let list = (0..<66_000).map { String($0 % 90 + 10) }.joined(separator: ",")
+        #expect(copied("nothing of it", held: [list]).isEmpty)
     }
 
     @Test func nothingHeldFindsNothing() {

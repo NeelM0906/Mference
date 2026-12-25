@@ -176,7 +176,7 @@ struct PrivateText: Sendable {
     /// amount has one: 84,500 and 12,50,000 and 3.450,75. A "+" can be a space
     /// in a page's address.
     private static var numberPattern: Regex<Substring> {
-        #/\+?\(?\d(?:(?:[\d \u{A0}\u{202F}().\/+\-\u{2011}\u{2013}]|,(?=(?:\d{2},)*\d{2,3}(?!\d)))*\d)?/#
+        #/\+?\(?\d(?:(?:[\d \u{A0}\u{202F}().\/+\-\u{2011}\u{2013}]|,(?=\d{2,3}(?!\d)))*\d)?/#
     }
 
     /// Reads outward from each "@", so text without one costs nothing. In a
@@ -218,7 +218,7 @@ struct PrivateText: Sendable {
         var isCents = false
 
         var isYear: Bool { !isAmount && digits.count == 4 && (digits.hasPrefix("19") || digits.hasPrefix("20")) }
-        var isDayOrMonth: Bool { !isCents && digits.count <= 2 && (1...31).contains(Int(digits) ?? 0) }
+        var isDayOrMonth: Bool { !(isCents && gap == ".") && digits.count <= 2 && (1...31).contains(Int(digits) ?? 0) }
         var isAfterDateSign: Bool { gap.count == 1 && gap.allSatisfy { "./-\u{2011}\u{2013}".contains($0) } }
     }
 
@@ -232,19 +232,20 @@ struct PrivateText: Sendable {
             guard match.output.count >= shortestNumber else { return [] }
             let groups = groups(in: match.output), dates = dates(in: groups)
             var found: [Number] = []
-            for first in groups.indices where !dates.contains(first) && !groups[first].isCents {
+            for first in groups.indices where !dates.contains(first) && !(groups[first].isCents && groups[first].gap == ".") {
                 let start = first == 0 ? match.range.lowerBound : groups[first].range.lowerBound
                 var digits = "", here: [Number] = []
                 for place in groups[first...].indices.prefix(mostGroups) {
                     let group = groups[place]
                     guard !dates.contains(place), digits.isEmpty || digits.count + group.digits.count <= longestNumber else { break }
                     let count = digits.count + group.digits.count
-                    digits += group.isCents ? "." + group.digits : group.digits
+                    let isCents = group.isCents && place > first
+                    digits += isCents ? "." + group.digits : group.digits
                     if count >= shortestNumber {
                         here.append(Number(range: start..<group.range.upperBound, digits: digits,
                                            isOneGroup: place == first, isFromStart: first == 0))
                     }
-                    if group.isCents { break }
+                    if isCents { break }
                 }
                 found += here.reversed()
             }
@@ -259,20 +260,23 @@ struct PrivateText: Sendable {
             end = part.endIndex
         }
         // 1,250,000 and 12,50,000: groups of three, or of two and a last one of three.
-        var first = 0
+        var joined: [Group] = [], first = 0
         while first < groups.count {
-            let rest = groups[(first + 1)...].prefix { $0.gap == "," && (2...3).contains($0.digits.count) }
-            if let last = rest.lastIndex(where: { $0.digits.count == 3 }), groups[first].digits.count <= 3, !groups[first].digits.hasPrefix("0"),
+            var group = groups[first]
+            let rest = groups[(first + 1)...].prefix(mostGroups).prefix { $0.gap == "," && (2...3).contains($0.digits.count) }
+            if let last = rest.lastIndex(where: { $0.digits.count == 3 }), group.digits.count <= 3, !group.digits.hasPrefix("0"),
                Set(groups[(first + 1)..<last].map(\.digits.count)).count <= 1 {
-                groups[first].digits = groups[first...last].map(\.digits).joined()
-                groups[first].range = groups[first].range.lowerBound..<groups[last].range.upperBound
-                groups[first].isAmount = true
-                groups.removeSubrange((first + 1)...last)
+                group.digits = groups[first...last].map(\.digits).joined()
+                group.range = group.range.lowerBound..<groups[last].range.upperBound
+                group.isAmount = true
+                first = last
             }
+            joined.append(group)
             first += 1
         }
+        groups = joined
         for place in groups.indices.dropFirst() where groups[place].digits.count == 2 {
-            let isInDate = groups[place].gap == "." && (groups[place - 1].gap == "." && groups[place - 1].digits.count < 3
+            let isInDate = groups[place].gap == "." && (groups[place - 1].gap == "-" || groups[place - 1].gap == "." && groups[place - 1].digits.count != 3
                 || place + 1 < groups.count && groups[place + 1].isAfterDateSign)
             groups[place].isCents = groups[place].gap == "," || groups[place].gap == "." && !isInDate
         }
