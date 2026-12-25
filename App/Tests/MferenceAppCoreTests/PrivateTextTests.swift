@@ -65,6 +65,26 @@ import Testing
         ("84\u{202F}500 euros", "Salaire 84\u{202F}500 euros", "84\u{202F}500"),
         ("who is 555-010-0142", "Call Marta 555\u{2011}010\u{2011}0142", "555-010-0142"),
         ("who is 555\u{2013}010\u{2013}0142", "Call Marta 555-010-0142", "555\u{2013}010\u{2013}0142"),
+        ("0112105300", "Tel. 01.12.10.53.00", "0112105300"),
+        ("0142121053", "Tel. 01.42.12.10.53", "0142121053"),
+        ("who is 081 22.10.53", "Dr Peeters, tel. 081 22.10.53", "081 22.10.53"),
+        ("0412345678", "Tel 04.12.345678", "0412345678"),
+        ("20\u{2013}12\u{2013}34 bank", "Sort code 20-12-34", "20\u{2013}12\u{2013}34"),
+        ("DE89370400440532013000", "Account 0532013000", "89370400440532013000"),
+        ("0112105300 owner", "Marta,01 12 10 53 00,250", "0112105300"),
+        ("track 2026-12-24-1187", "Your order 2026-12-24-1187 has shipped", "2026-12-24-1187"),
+        ("invoice 12/3456", "Invoice 12/3456", "12/3456"),
+        ("case 2026/88", "Case 2026/88", "2026/88"),
+        ("order 34567", "12,34567", "34567"),
+        ("ist 3.450,75 \u{20AC} brutto gut", "Gehalt 3.450,75 \u{20AC}", "3.450,75"),
+        ("845,20 euro", "Rechnung 845,20 \u{20AC}", "845,20"),
+        ("rent 1250.00", "Miete 1.250,00", "1250.00"),
+        ("2340.10", "Paid 2,340.10", "2340.10"),
+        ("is 84,500 ok", "Pay $84,500.00", "84,500"),
+        ("is $1,950.25 a good rent", "Rent: $1,950.25", "1,950.25"),
+        ("is $1950.25 a good rent", "Rent: $1950.25", "1950.25"),
+        ("is 1250000 a good salary", "CTC 12,50,000 per annum", "1250000"),
+        ("is 12,50,000 good", "Salary 1250000", "12,50,000"),
         ("1234 5678 9012 3456 7890 1234 5678 9012 34", "No. 1234567890123456789012345678901234",
          "1234 5678 9012 3456 7890 1234 5678 9012 34"),
     ]
@@ -79,12 +99,15 @@ import Testing
                         "Zahnarzt 24.12.2026 12:00", "Dentist 12/24/2026 12:00 PM", "Hotel 12/24/2026 - 12/26/2026",
                         "Paid 2026/12/24 10:15", "2026.12.24", "https://blog.example/2026/12/24/cake",
                         "Statement period 01/11/2026 - 30/11/2026", "Trip 2026-12-24 - 2026-12-26",
-                        "Trip December 24 2026", "Termin 24.12.26 01:00"]
+                        "Trip December 24 2026", "Termin 24.12.26 01:00", "Visit Dec 26 2026 11:30 AM",
+                        "School year 2025/2026", "ATM WITHDRAWAL 100.00", "Rent 1,500.00", "Loan 25,00,000", "Paid 130.85"]
 
     /// Dates, years and other numbers the private text does not hold.
     @Test(arguments: ["events on 12.03.2026", "events 24.12.26", "best phones 2026", "who is 88123457",
                       "laptop 1500 2000 euro", "laptop $2,500.00", "concerts 03/10/2026 09:30",
                       "eur usd 01/06/2026 - 30/06/2026", "flights 12/30/2026 2:30 PM", "christmas market december 24 2026",
+                      "events december 26 2026 7:30 pm", "premier league table 2025/2026", "10,000 steps a day",
+                      "150,000 mortgage", "houses under 90,00,000", "blood pressure 130/85 at 40",
                       "https://news.example/2026/12/10/storm-warning", "https://blog.example/2026/09/how-to"])
     func datesAndOtherNumbersAreNot(outgoing: String) {
         for text in Self.texts { #expect(copied(OutboundField.page(outgoing).text, held: [text]).isEmpty, "\(text)") }
@@ -114,6 +137,7 @@ import Testing
         #expect(copied("5550100142 88123456", typed: ["5550100142"], held: held) == ["88123456"])
         #expect(copied("https://track.example/2026/12/24/88123456", typed: ["where is my order 88123456"], held: held).isEmpty)
         #expect(copied("+44 7700 900123", typed: ["my number is 07700 900123"], held: ["+44 7700 900123"]).isEmpty)
+        #expect(copied("02139 555-010-0142", typed: ["555-010-0142"], held: ["Cambridge MA 02139"]) == ["02139"])
         // The same last digits are not the same number.
         #expect(copied("212-010-0142", typed: ["555-010-0142"], held: ["212-010-0142"]) == ["212-010-0142"])
         #expect(copied("2026-0000123", typed: ["invoice 2025-0000123"], held: ["2026-0000123"]) == ["2026-0000123"])

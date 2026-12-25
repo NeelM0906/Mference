@@ -50,12 +50,12 @@ struct PrivateText: Sendable {
         /// Equal, or one is the other with more digits in front. `inFront` is
         /// how many more `digits` may have.
         func contains(_ digits: String, inFront: Int) -> Bool {
-            let digits = Self.plain(digits)
+            let written = digits.count, digits = Self.plain(digits)
             guard let same = byEnding[String(digits.suffix(7))] else { return false }
             if same.contains(digits) { return true }
             guard digits.count >= 7 else { return false }
             return same.contains {
-                $0.hasSuffix(digits) || (digits.hasSuffix($0) && digits.count - $0.count <= inFront)
+                $0.hasSuffix(digits) || (digits.hasSuffix($0) && written - $0.count <= inFront)
             }
         }
     }
@@ -172,10 +172,11 @@ struct PrivateText: Sendable {
         return gap.allSatisfy { " ,\"“(‘'’-".contains($0) }
     }
 
-    /// Digits, and what people write between them. A comma only before
-    /// exactly three digits (84,500). A "+" can be a space in a page's address.
+    /// Digits, and what people write between them. A comma only where an
+    /// amount has one: 84,500 and 12,50,000 and 3.450,75. A "+" can be a space
+    /// in a page's address.
     private static var numberPattern: Regex<Substring> {
-        #/\+?\(?\d(?:(?:[\d \u{A0}\u{202F}().\/+\-\u{2011}\u{2013}]|,(?=\d{3}(?!\d)))*\d)?/#
+        #/\+?\(?\d(?:(?:[\d \u{A0}\u{202F}().\/+\-\u{2011}\u{2013}]|,(?=(?:\d{2},)*\d{2,3}(?!\d)))*\d)?/#
     }
 
     /// Reads outward from each "@", so text without one costs nothing. In a
@@ -213,9 +214,11 @@ struct PrivateText: Sendable {
         /// What stands between it and the group before.
         let gap: Substring
         var isAmount = false
+        /// The 75 of 3.450,75: it ends its number, and 100.00 is not 10,000.
+        var isCents = false
 
-        var isYear: Bool { digits.count == 4 && (digits.hasPrefix("19") || digits.hasPrefix("20")) }
-        var isDayOrMonth: Bool { digits.count <= 2 && (1...31).contains(Int(digits) ?? 0) }
+        var isYear: Bool { !isAmount && digits.count == 4 && (digits.hasPrefix("19") || digits.hasPrefix("20")) }
+        var isDayOrMonth: Bool { !isCents && digits.count <= 2 && (1...31).contains(Int(digits) ?? 0) }
         var isAfterDateSign: Bool { gap.count == 1 && gap.allSatisfy { "./-\u{2011}\u{2013}".contains($0) } }
     }
 
@@ -229,16 +232,19 @@ struct PrivateText: Sendable {
             guard match.output.count >= shortestNumber else { return [] }
             let groups = groups(in: match.output), dates = dates(in: groups)
             var found: [Number] = []
-            for first in groups.indices where !dates.contains(first) {
+            for first in groups.indices where !dates.contains(first) && !groups[first].isCents {
                 let start = first == 0 ? match.range.lowerBound : groups[first].range.lowerBound
                 var digits = "", here: [Number] = []
                 for place in groups[first...].indices.prefix(mostGroups) {
                     let group = groups[place]
                     guard !dates.contains(place), digits.isEmpty || digits.count + group.digits.count <= longestNumber else { break }
-                    digits += group.digits
-                    guard digits.count >= shortestNumber else { continue }
-                    here.append(Number(range: start..<group.range.upperBound, digits: digits,
-                                       isOneGroup: place == first, isFromStart: first == 0))
+                    let count = digits.count + group.digits.count
+                    digits += group.isCents ? "." + group.digits : group.digits
+                    if count >= shortestNumber {
+                        here.append(Number(range: start..<group.range.upperBound, digits: digits,
+                                           isOneGroup: place == first, isFromStart: first == 0))
+                    }
+                    if group.isCents { break }
                 }
                 found += here.reversed()
             }
@@ -249,31 +255,50 @@ struct PrivateText: Sendable {
     private static func groups(in run: Substring) -> [Group] {
         var groups: [Group] = [], end = run.startIndex
         for part in run.split(whereSeparator: { !$0.isNumber }) {
-            let gap = run[end..<part.startIndex]
+            groups.append(Group(range: part.startIndex..<part.endIndex, digits: String(part), gap: run[end..<part.startIndex]))
             end = part.endIndex
-            if gap == ",", let last = groups.last, last.isAmount || last.digits.count <= 3 {
-                groups[groups.count - 1].digits += part
-                groups[groups.count - 1].range = last.range.lowerBound..<end
-                groups[groups.count - 1].isAmount = true
-            } else {
-                groups.append(Group(range: part.startIndex..<end, digits: String(part), gap: gap))
+        }
+        // 1,250,000 and 12,50,000: groups of three, or of two and a last one of three.
+        var first = 0
+        while first < groups.count {
+            let rest = groups[(first + 1)...].prefix { $0.gap == "," && (2...3).contains($0.digits.count) }
+            if let last = rest.lastIndex(where: { $0.digits.count == 3 }), groups[first].digits.count <= 3, !groups[first].digits.hasPrefix("0"),
+               Set(groups[(first + 1)..<last].map(\.digits.count)).count <= 1 {
+                groups[first].digits = groups[first...last].map(\.digits).joined()
+                groups[first].range = groups[first].range.lowerBound..<groups[last].range.upperBound
+                groups[first].isAmount = true
+                groups.removeSubrange((first + 1)...last)
             }
+            first += 1
+        }
+        for place in groups.indices.dropFirst() where groups[place].digits.count == 2 {
+            let isInDate = groups[place].gap == "." && (groups[place - 1].gap == "." && groups[place - 1].digits.count < 3
+                || place + 1 < groups.count && groups[place + 1].isAfterDateSign)
+            groups[place].isCents = groups[place].gap == "," || groups[place].gap == "." && !isInDate
         }
         return groups
     }
 
     /// The places of the groups that are a date: 24.12.2026, 2026/12/24, and
-    /// 24.12.26 unless it goes on like a phone number (01.12.10.53.00). A year
-    /// with a month or a day (2026/12) only when nothing else stands there.
+    /// 24.12.26 unless it is part of a phone number (01.12.10.53.00). A year
+    /// with a month, a day or a year (2026/12, 2025/2026) only on its own.
     private static func dates(in groups: [Group]) -> Set<Int> {
-        if groups.count == 2, groups[0].isYear && groups[1].isDayOrMonth || groups[0].isDayOrMonth && groups[1].isYear { return [0, 1] }
+        if groups.count == 2 || groups.count == 3 && groups[1].isYear && groups[1].gap == " " && groups[2].digits.count <= 2 {
+            let (a, b) = (groups[0], groups[1])
+            if a.isDayOrMonth && b.isYear || groups.count == 2 && a.isYear && (b.isDayOrMonth || b.isYear && b.isAfterDateSign) { return [0, 1] }
+        }
         guard groups.count > 2 else { return [] }
         var dates: Set<Int> = []
         for first in 0..<(groups.count - 2) {
             let (a, b, c) = (groups[first], groups[first + 1], groups[first + 2])
             guard b.isAfterDateSign, b.gap == c.gap, b.isDayOrMonth else { continue }
-            let goesOn = first > 0 && a.isAfterDateSign || first + 3 < groups.count && groups[first + 3].isAfterDateSign
-            if a.isYear && c.isDayOrMonth || a.isDayOrMonth && (c.isYear || c.digits.count == 2 && c.gap != "-" && !goesOn) {
+            let next = first + 3 < groups.count ? groups[first + 3] : nil
+            // An order number: 2026-12-24-1187.
+            if b.gap != "/", first > 0 && a.gap == b.gap || next?.gap == b.gap { continue }
+            let isPhone = first > 0 && (a.isAfterDateSign || groups[first - 1].digits.count > 2 && groups[first - 1].digits.hasPrefix("0"))
+                || next?.isAfterDateSign == true
+            let isShort = c.digits.count == 2 && (b.gap == "." || b.gap == "/") && !isPhone
+            if a.isYear && c.isDayOrMonth || a.isDayOrMonth && (c.isYear || isShort) {
                 dates.formUnion([first, first + 1, first + 2])
             }
         }
