@@ -184,26 +184,20 @@ nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
         variantName.isEmpty ? productName : "\(productName) · \(variantName)"
     }
 
-    /// Gemma and its image encoder are provided by the signed installer.
-    public var isIncluded: Bool { id == AppModel.gemma4_12b.modelID }
-
-    static let restoreGemmaInstructions = "To restore Gemma, quit Mference and open “Install Mference” from the disk image."
-
-    /// An installed row counts files in use. Recovery counts only the files
-    /// still needed. Optional models keep their own download sizes.
+    /// An installed row counts files in use. A missing model counts only the
+    /// files still needed: Gemma's download brings its image encoder.
     var displayedFileBytes: Int64? {
-        if !state.isInstalled, !isIncluded, !installsNatively, let downloadBytes { return downloadBytes }
-        guard isIncluded, let sizeBytes else { return sizeBytes }
-        let imageInstalled = imageUnderstanding?.state.isInstalled == true
-        guard state.isInstalled == imageInstalled else { return sizeBytes }
-        return sizeBytes + (imageUnderstanding?.sizeBytes ?? Int64(DownloadSource.gemmaImageUnderstanding.sizeBytes))
+        if !state.isInstalled, !installsNatively, let downloadBytes { return downloadBytes }
+        guard let sizeBytes, let image = imageUnderstanding,
+              state.isInstalled == image.state.isInstalled else { return sizeBytes }
+        return sizeBytes + image.sizeBytes
     }
 
-    var includedImageStatus: String? {
-        guard isIncluded, state.isInstalled else { return nil }
-        let image = imageUnderstanding?.state
-        return image == .ready || image == .loaded
-            ? "Image support installed" : "Text only. " + ImageUnderstandingRow.restoreInstructions
+    /// Settings' line on image support; the library shows its own controls.
+    var imageStatus: String? {
+        guard state.isInstalled, let image = imageUnderstanding else { return nil }
+        return image.state.isInstalled ? "Image support installed"
+            : "Text only until image support is downloaded"
     }
 
     var isSplit: Bool { id == AppModel.swiftQwen4.modelID && !installsNatively && downloadBytes != nil }

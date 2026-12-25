@@ -2,19 +2,23 @@ import MferenceAppCore
 import MferenceDesign
 import SwiftUI
 
-/// The installer already copied and verified Gemma. First run only observes
-/// the library. It never starts a transfer or asks for access to user data.
+/// First run shows whether Gemma is on this Mac (the offline installer copies
+/// it) and offers its download when it is not. A transfer starts only from the
+/// approval dialog. It never asks for access to user data.
 public struct OnboardingView: View {
     private let library: any ModelLibraryModel
     private let updates: (any UpdateServicing)?
+    private let downloadsAllowed: Bool
     private let onModels: (() -> Void)?
     private let onFinish: () -> Void
     @State private var showUpdatePrivacy = false
+    @State private var pendingDownload: ModelEntry?
 
-    public init(library: any ModelLibraryModel, updates: (any UpdateServicing)? = nil, onModels: (() -> Void)? = nil,
-                onFinish: @escaping () -> Void) {
+    public init(library: any ModelLibraryModel, updates: (any UpdateServicing)? = nil,
+                downloadsAllowed: Bool = true, onModels: (() -> Void)? = nil, onFinish: @escaping () -> Void) {
         self.library = library
         self.updates = updates
+        self.downloadsAllowed = downloadsAllowed
         self.onModels = onModels
         self.onFinish = onFinish
     }
@@ -34,6 +38,13 @@ public struct OnboardingView: View {
 
     func retryLoad() {
         if let id = status.retryID { library.retryLoad(id) }
+    }
+
+    /// The row the download button asks about; nil when there is nothing to
+    /// download or it may not start now.
+    var downloadEntry: ModelEntry? {
+        guard downloadsAllowed, let id = status.downloadID else { return nil }
+        return library.entries.first { $0.id == id }
     }
 
     func openModels() {
@@ -68,6 +79,16 @@ public struct OnboardingView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(MFColor.surface)
+        .confirmationDialog(
+            pendingDownload.map { "Download \($0.title)?" } ?? "",
+            isPresented: Binding(get: { pendingDownload != nil }, set: { if !$0 { pendingDownload = nil } }),
+            presenting: pendingDownload
+        ) { entry in
+            Button("Download") { ModelLibraryView.approveDownload(entry, in: library) }
+            Button("Not now", role: .cancel) {}
+        } message: { entry in
+            Text(ModelLibraryView.approvalMessage(for: entry))
+        }
     }
 
     private func statusLine(_ status: FirstRunStatus) -> some View {
@@ -96,6 +117,13 @@ public struct OnboardingView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if status.downloadID != nil {
+                Button("Download Gemma…") { pendingDownload = downloadEntry }
+                    .buttonStyle(MFButtonStyle(.primary, size: .medium))
+                    .disabled(downloadEntry == nil)
+                    .help(downloadsAllowed ? "Download Gemma, after you approve" : "Offline mode is on.")
+                    .accessibilityIdentifier("onboarding.download")
+            }
             if status.retryID != nil {
                 Button("Try loading again", action: retryLoad)
                     .buttonStyle(MFButtonStyle(.secondary, size: .medium))
@@ -165,6 +193,8 @@ struct FirstRunStatus {
     let symbol: String
     var readyID: String?
     var retryID: String?
+    /// The missing model the person can download from here.
+    var downloadID: String?
     var progress: TransferProgress?
     var canReviewModels = false
     var finishTitle: String { readyID == nil ? "Open Mference" : "Start chatting" }
@@ -214,10 +244,10 @@ struct FirstRunStatus {
                         detail: "Check that the drive with Gemma’s files is connected. Free up memory if needed and try again.",
                         symbol: "exclamationmark.circle", retryID: entry.id)
         case .downloading(let progress):
-            return Self(title: "Setting up Gemma", detail: "You can open Mference while setup finishes.",
+            return Self(title: "Downloading Gemma", detail: "You can open Mference while the download finishes.",
                         symbol: "clock", progress: progress)
         case .paused(let progress):
-            return Self(title: "Gemma setup is paused", detail: "Check the transfer in Settings › Models.",
+            return Self(title: "Gemma’s download is paused", detail: "Resume it in Settings › Models.",
                         symbol: "pause.circle", progress: progress, canReviewModels: true)
         case .downloadFailed:
             return repair
@@ -231,18 +261,14 @@ struct FirstRunStatus {
             }
             if let needed = entry.displayedFileBytes, !machine.hasRoom(for: needed) {
                 return Self(title: "Make space for Gemma",
-                            detail: "Free up space for \(ModelFormat.bytes(needed)) of model files plus installation space. Then quit Mference and open “Install Mference” again.",
+                            detail: "Free up space for \(ModelFormat.bytes(needed)) of model files, then download Gemma in Settings › Models.",
                             symbol: "internaldrive", canReviewModels: true)
             }
-            if let option = offered.first(where: {
-                !$0.isIncluded && $0.state == .notInstalled && $0.unusableReason == nil
-                    && machine.hasRoom(for: $0.displayedFileBytes)
-            }) {
-                return Self(title: "Choose a model",
-                            detail: "To install Gemma, quit Mference and run “Install Mference” from the disk image. Without the disk image, select “Open Models” to review \(option.title) and its download size.",
-                            symbol: "externaldrive", canReviewModels: true)
-            }
-            return missing
+            let size = entry.displayedFileBytes.map { " (\(ModelFormat.bytes($0)))" } ?? ""
+            return Self(title: "Gemma 4 12B isn’t on this Mac yet",
+                        detail: "Mference needs this model to answer. It downloads once\(size) and then runs on this Mac.",
+                        symbol: "arrow.down.circle",
+                        downloadID: entry.isOffered(on: machine) ? entry.id : nil, canReviewModels: true)
         }
     }
 
@@ -257,20 +283,20 @@ struct FirstRunStatus {
         let textOnly = isGemma && image != .ready && image != .loaded
         return Self(title: "\(title) is ready",
                     detail: textOnly
-                        ? "You can chat with text. To restore support for images, quit Mference and open “Install Mference” again."
+                        ? "You can chat with text. Add support for images in Settings › Models."
                         : "You can chat offline. Change models anytime in Settings › Models.",
                     symbol: "checkmark.circle.fill", readyID: entry.id)
     }
 
     private static var missing: Self {
         Self(title: "Gemma 4 12B is missing",
-             detail: "Quit Mference and open “Install Mference” on the original disk image. It includes Gemma and keeps your chats.",
-             symbol: "externaldrive", canReviewModels: true)
+             detail: "Check it in Settings › Models. Your chats are kept.",
+             symbol: "exclamationmark.circle", canReviewModels: true)
     }
 
     private static var repair: Self {
-        Self(title: "Gemma needs verification",
-             detail: "Check Gemma in Settings › Models. If a file is damaged, move it aside, quit Mference and open “Install Mference” again.",
+        Self(title: "Gemma needs attention",
+             detail: "Settings › Models says what happened and lets you retry. If a file is damaged, move it aside and download Gemma again.",
              symbol: "exclamationmark.circle", canReviewModels: true)
     }
 }

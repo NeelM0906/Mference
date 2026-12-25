@@ -212,14 +212,10 @@ import Testing
         #expect(LiveChatMapping.thinkingChoices(.maple).isEmpty, "Historical model without a thinking switch")
     }
 
-    @Test func missingBundledGemmaOpensModelsWithoutAdvertisingADownload() {
+    @Test func everyMissingModelOffersItsDownload() {
         let missing = ModelAvailability.notInstalled(reason: "Missing file")
-        let gemma = LiveChatMapping.fact(ModelOption(model: .gemma4_12b, availability: missing))
-        #expect(gemma.title == "Open Models")
-        #expect(gemma.opensLibrary)
-        #expect(LiveChatMapping.fact(nil, for: .gemma4_12b) == .manage)
-        #expect(!gemma.isPickable)
-        for model in [AppModel.minicpm5_15b, .swiftQwen4] {
+        #expect(LiveChatMapping.fact(nil) == .download)
+        for model in AppModel.engineModels {
             #expect(LiveChatMapping.fact(ModelOption(model: model, availability: missing)) == .download)
         }
     }

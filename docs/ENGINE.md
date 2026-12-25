@@ -34,9 +34,9 @@ backend and the chat template stored in its main file.
 | `swift-qwen4-35b-a3b-iq2_s` | `qwen4exp` | IQ2_S weights and the companion table | 32 GiB |
 
 [ProductWeights.swift](../Sources/MferenceEngine/ProductWeights.swift) pins
-the exact names, byte counts and SHA-256 digests. The installer includes
-the first model and encoder. For the second and third, the app downloads
-only after approval. The decoder retains historical IDs so earlier
+the exact names, byte counts and SHA-256 digests. The app
+downloads each of them only after approval. The offline installer also
+carries the first model and encoder. The decoder retains historical IDs so earlier
 transcripts can still describe what generated them.
 
 Gemma uses its own turn, reasoning and function-call delimiters. The

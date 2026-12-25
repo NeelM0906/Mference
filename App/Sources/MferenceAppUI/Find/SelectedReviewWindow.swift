@@ -84,6 +84,14 @@ public final class SelectedReviewWindow: NSObject, NSWindowDelegate {
         if closing === window { closing.close() }
     }
 
+    /// While Mference is locked nobody may read the sources or the draft.
+    /// Hidden and not closed, because closing discards the draft; an answer
+    /// under way goes on.
+    public func setHidden(_ hides: Bool) {
+        guard let window else { return }
+        if hides { window.orderOut(nil) } else { show(window) }
+    }
+
     /// AppKit lists presented sheets before queued ones, excluding nested
     /// sheets. Cancel the queue first so dismissing the inspector cannot
     /// present another sheet containing the previous session's excerpts.

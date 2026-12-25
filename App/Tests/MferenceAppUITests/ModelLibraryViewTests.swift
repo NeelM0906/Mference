@@ -71,10 +71,11 @@ import Testing
     }
 
     @Test(arguments: [UInt64(8), 16, 24, 32])
-    func onlyCompatibleOptionalModelsCanDownload(memoryGB: UInt64) {
+    func onlyCompatibleModelsCanDownload(memoryGB: UInt64) {
         let library = FixtureModelLibrary(memoryGB: memoryGB, gemma: .notInstalled, mini: .notInstalled, swift: .notInstalled)
         let models = ModelLibraryView.downloadable(library.entries, on: library.machine).map(\.id)
-        let expected: [AppModel] = memoryGB >= 32 ? [.minicpm5_15b, .swiftQwen4] : memoryGB >= 16 ? [.minicpm5_15b] : []
+        let expected: [AppModel] = memoryGB >= 32 ? [.gemma4_12b, .minicpm5_15b, .swiftQwen4]
+            : memoryGB >= 16 ? [.gemma4_12b, .minicpm5_15b] : []
         #expect(models == expected.map(\.modelID))
         var huge = library.entries[1]
         huge.fit = .tooLarge("Needs more memory")
@@ -113,13 +114,21 @@ import Testing
         #expect(library.downloads == [AppModel.swiftQwen4.modelID])
     }
 
-    @Test func theBundledModelCannotStartANetworkRetry() throws {
-        let library = FixtureModelLibrary()
-        var bundled = try #require(library.entries.first)
-        bundled.state = .downloadFailed("Missing installation")
-        #expect(!ModelLibraryView.canRetry(bundled, on: library.machine, downloadsAllowed: true))
-        #expect(!ModelLibraryView.approveDownload(bundled, in: library))
+    @Test func gemmaDownloadsWithRoomForBothItsFilesAndNeverOffline() throws {
+        let library = FixtureModelLibrary(gemma: .downloadFailed("Network"))
+        var gemma = try #require(library.entries.first)
+        #expect(gemma.id == AppModel.gemma4_12b.modelID)
+        gemma.imageUnderstanding = ImageUnderstandingEntry(
+            state: .notInstalled, sizeBytes: Int64(DownloadSource.gemmaImageUnderstanding.sizeBytes))
+        #expect(!ModelLibraryView.canRetry(gemma, on: library.machine, downloadsAllowed: false))
+        let both = Int64(DownloadSource.gemma4_12b.sizeBytes + DownloadSource.gemmaImageUnderstanding.sizeBytes)
+        library.machine.freeDiskBytes = both + MachineSummary.diskMarginBytes - 1
+        #expect(!ModelLibraryView.approveDownload(gemma, in: library))
         #expect(library.downloads.isEmpty)
+        library.machine.freeDiskBytes = both + MachineSummary.diskMarginBytes
+        #expect(ModelLibraryView.canRetry(gemma, on: library.machine, downloadsAllowed: true))
+        #expect(ModelLibraryView.approveDownload(gemma, in: library))
+        #expect(library.downloads == [gemma.id])
     }
 
     /// Simulate a resumable installer using a current ID. The provider can
@@ -208,12 +217,11 @@ import Testing
         #expect(library.downloads == [AppModel.swiftQwen4.modelID])
     }
 
-    @Test func bannerSaysApprovedOnlyForApprovedDownloads() throws {
+    @Test func bannerSaysTheDownloadWasApproved() throws {
         let library = FixtureModelLibrary(gemma: .downloading(TransferProgress(completedBytes: 0, totalBytes: 1)))
-        let included = try #require(library.entries.first)
+        let gemma = try #require(library.entries.first)
         let swiftQwen = try #require(library.entries.first { $0.id == AppModel.swiftQwen4.modelID })
-        #expect(DownloadBanner(entry: included, library: library).detail.contains("included"))
-        #expect(!DownloadBanner(entry: included, library: library).detail.contains("approved"))
+        #expect(DownloadBanner(entry: gemma, library: library).detail.contains("approved by you"))
         #expect(DownloadBanner(entry: swiftQwen, library: library).detail.contains("approved by you"))
     }
 

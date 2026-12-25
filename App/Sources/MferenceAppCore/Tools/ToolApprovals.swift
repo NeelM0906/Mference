@@ -124,8 +124,13 @@ public final class ToolApprovals {
     /// What is allowed for the rest of a chat, by chat.
     public private(set) var grants: [UUID: Set<ToolGrant>] = [:]
     @ObservationIgnored private var waiting: [UUID: CheckedContinuation<ToolApprovalReply, Never>] = [:]
+    /// Returns when the person can see a question (App Lock); false when the
+    /// asking task was cancelled first.
+    @ObservationIgnored private let waitUntilOpen: @MainActor () async -> Bool
 
-    public init() {}
+    public init(waitUntilOpen: @escaping @MainActor () async -> Bool = { true }) {
+        self.waitUntilOpen = waitUntilOpen
+    }
 
     /// The request the composer shows for a chat: its oldest.
     public func current(for conversation: UUID?) -> ToolApprovalRequest? {
@@ -150,6 +155,8 @@ public final class ToolApprovals {
 
     func askForReply(_ request: ToolApprovalRequest) async -> ToolApprovalReply {
         if Task.isCancelled { return ToolApprovalReply(.cancelled) }
+        // The same grant may be given while this waits, so it is looked up after.
+        guard await waitUntilOpen() else { return ToolApprovalReply(.cancelled) }
         if request.mayAllowForChat, isAllowedForChat(request.grant, in: request.conversation) {
             return ToolApprovalReply(.approveOnce)
         }

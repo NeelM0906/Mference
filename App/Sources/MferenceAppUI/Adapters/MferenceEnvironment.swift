@@ -20,6 +20,8 @@ struct MferenceEnvironment: ViewModifier {
         let base = content
             .environment(screens)
             .environment(services.find)
+            // Settings › Privacy shows App Lock only while it is offered.
+            .environment(OpenAgentFeatures.appLock ? services.appLock : nil)
             .modelContainer(services.modelContainer)
         if let apple = services.apple {
             base

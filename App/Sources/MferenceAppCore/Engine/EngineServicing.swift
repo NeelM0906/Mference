@@ -132,7 +132,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     /// One-line description in the picker.
     public var summary: String {
         switch self {
-        case .gemma4_12b: "Everyday chat, email, search and working with files. Included with Mference."
+        case .gemma4_12b: "Everyday chat, email, search and working with files."
         case .swiftQwen4: "A larger model for research, planning and complex text tasks."
         case .quick: "Everyday chat, mail and web answers. Runs on every Mac and iPhone."
         case .deep: "Harder reasoning and long documents. Drafts several tokens at once."

@@ -75,13 +75,8 @@ import Testing
             let row = try #require(library.row(for: model))
             #expect(!row.isNativeInstall)
             #expect(library.installSource(for: model) == nil)
-            if model == .gemma4_12b {
-                #expect(row.state == .notInstalled(reason: EngineService.notInstalledReason(model)))
-                #expect(library.downloadSource(for: model) == nil)
-            } else {
-                #expect(row.state == .downloadable)
-                #expect(library.downloadSource(for: model) == DownloadSource.product[model])
-            }
+            #expect(row.state == .downloadable)
+            #expect(library.downloadSource(for: model) == DownloadSource.product[model])
         }
         await engine.shutdown()
     }

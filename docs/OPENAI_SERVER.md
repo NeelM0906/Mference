@@ -12,10 +12,10 @@ models when a client requests a different ID.
 
 ## Start the server
 
-Install Gemma R4 with the [offline installer](../App/docs/OFFLINE_INSTALLER.md).
-If you built the app from source without that disk image, open
-**Settings › Models** for MiniCPM5 15B on a Mac with at least 16 GB, or Swift-Qwen4
-on a Mac with at least 32 GB. You only need one installed model.
+Download a model in the app under **Settings › Models**: Gemma R4 or MiniCPM5 15B
+on a Mac with at least 16 GB, or Swift-Qwen4 on a Mac with at least 32 GB. The
+[offline installer](../App/docs/OFFLINE_INSTALLER.md) also places Gemma. You only
+need one installed model.
 
 Quit the app before using the server. Follow the
 [preflight checks](../AGENTS.md#test-rules) and check for existing processes.

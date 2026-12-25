@@ -87,10 +87,8 @@ import Testing
             let source = try #require(DownloadSource.product[model])
             if Self.allowed(at: gigabytes).contains(model) {
                 #expect(row.fit == .fits)
-                if !source.isIncluded {
-                    #expect(library.downloadSource(for: model) == source)
-                    #expect(row.state == .downloadable)
-                }
+                #expect(library.downloadSource(for: model) == source)
+                #expect(row.state == .downloadable)
                 continue
             }
             let reason = try #require(fit.notOfferedReason(model))

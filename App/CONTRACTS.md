@@ -7,7 +7,7 @@ first-run choices recorded below. Existing transcripts and stored
 preferences can refer to retired IDs. New requests use only
 `AppModel.engineModels`, in this order.
 
-1. Gemma 4 12B · Mference v2 R4 Q4_K_M ships with its F16 image encoder.
+1. Gemma 4 12B · Mference v2 R4 Q4_K_M and its F16 image encoder, under one download approval.
 2. MiniCPM5 15B-A2.5B Q4_K_M is an optional text download.
 3. Swift-Qwen4 35B-A3B IQ2_S requires both of its GGUF parts.
 
@@ -505,6 +505,32 @@ that names it then opens Chat.
 The composer reads skills through `SkillPickerModel`, and offers only those that
 are on. A chat that follows a skill keeps the tools the skill lists for a plain
 question as well. Test: `SkillsInAppTests`.
+
+## App Lock (2026-12-24)
+
+`AppServices.appLock` (`AppLock`) is the one lock of the app. It hides Mference
+until the person unlocks it with Touch ID or the Mac password: at launch, when
+its window was closed, after a chosen time without use, and at once with "Lock
+Now". It encrypts nothing. It is off by default, and always open while
+`OpenAgentFeatures.appLock` is off: then no saved setting for it is read, nothing
+watches for use, and Settings › Privacy does not show it.
+
+Every way into the app asks `isLocked` before it shows or takes anything. A
+window puts its content in `AppLockGate`. A window that is not the main one is
+also hidden, and shown again, in `AppRuntime.hideForLock()`, the only owner of
+`AppLock.onLock`. A new menu command, service or shortcut rests while locked. The
+menu bar items offer Open and Quit, and the one of a recording also Stop.
+
+Use is a click, a key or scrolling in one of the app's windows, and a dictated
+phrase (`AppRuntime.watchUse()`). The click or key that finds the idle time over
+does nothing else.
+
+Locking removes the windows' content: sheets and file panels close, text typed in
+a sheet is lost, and a dictation ends with its last phrase saved. Answers,
+downloads, file transcriptions and a recording meeting go on. The next question
+of an answer (`ToolApprovals`) and the reason for a macOS permission wait for
+`waitUntilUnlocked()`; Stop ends the wait. Tests: `AppLockTests`,
+`AppLockServicesTests`, `AppLockWiringTests`, `LockViewTests`.
 
 ## Usage counts outside the SwiftData store (2026-12-10)
 

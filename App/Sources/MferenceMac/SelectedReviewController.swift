@@ -28,7 +28,8 @@ final class SelectedReviewController {
     }
 
     func open(_ selection: AskSelection, services: AppServices, chat: ChatViewModel) async {
-        guard !shuttingDown else { return }
+        // Also for a selection that was on its way when the lock fell.
+        guard !shuttingDown, !services.appLock.isLocked else { return }
         let privacy = chat.isPrivate
         let session = chat.reviewSession
         if let flow, flow.isPrivate != privacy { close() }
@@ -51,7 +52,7 @@ final class SelectedReviewController {
         }
         flow = review
         let view = SelectedReviewView(flow: review, services: services)
-        let content = ReviewContent(view: view, review: review, chat: chat)
+        let content = ReviewContent(view: view, review: review, chat: chat, lock: services.appLock)
         window.present(content: content, shouldDiscard: { review.editing && !review.isSaved }) { [weak self] in
             review.close()
             guard let self else { return }
@@ -65,6 +66,8 @@ final class SelectedReviewController {
 
     func close() { window.close() }
 
+    func setHidden(_ hides: Bool) { window.setHidden(hides) }
+
     func shutdown() async {
         shuttingDown = true
         close()
@@ -74,9 +77,14 @@ final class SelectedReviewController {
         let view: SelectedReviewView
         let review: SelectedReview
         let chat: ChatViewModel
+        let lock: AppLock
 
         var body: some View {
-            view.onChange(of: chat.model) { _, model in review.selectModel(model) }
+            // The window is hidden too. This covers its sheets, and a
+            // minimized window's picture in the Dock.
+            AppLockGate(lock: lock) {
+                view.onChange(of: chat.model) { _, model in review.selectModel(model) }
+            }
         }
     }
 }
