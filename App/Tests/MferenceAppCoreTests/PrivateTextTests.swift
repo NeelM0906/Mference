@@ -40,6 +40,41 @@ import Testing
         #expect(copied(outgoing).isEmpty)
     }
 
+    static let numbersBesideNumbers: [(outgoing: String, held: String, part: String)] = [
+        ("who called from 555-010-0142 2026", "Call Marta at 555-010-0142", "555-010-0142"),
+        ("4111 1111 1111 1111", "Card 4111 1111 1111 1111 12/27", "4111 1111 1111 1111"),
+        ("who is 88123456", "Customer 88123456 12.03.2026", "88123456"),
+        ("clinic.example/booking/88123456/2", "Booking 88123456", "88123456"),
+        ("who has 555-010-0142", "Office 555-010-0142 9am to 5pm", "555-010-0142"),
+        ("555-010-0142", "Tel 555-010-0142 / 555-010-0199", "555-010-0142"),
+        ("search 12345678", "12/04 12345678 1200.00 340.10", "12345678"),
+        ("order 88123", "Order 88123 (2 items)", "88123"),
+        ("bank 12-34-56", "12-34-56 12345678", "12-34-56"),
+        ("555 010 0142", "Tel +15550100142", "555 010 0142"),
+        ("account 0532013000", "DE89370400440532013000", "0532013000"),
+        ("01 12 10 53 00", "Tel. 01.12.10.53.00", "01 12 10 53 00"),
+    ]
+
+    /// A number is found whatever stands beside it, in either text.
+    @Test(arguments: numbersBesideNumbers)
+    func aNumberBesideANumberIsFound(outgoing: String, held: String, part: String) {
+        #expect(copied(outgoing, held: [held]) == [part])
+    }
+
+    @Test(arguments: ["events on 12.03.2026", "best phones 2026", "who is 88123457", "laptop 1500 2000 euro"])
+    func datesAndOtherNumbersAreNot(outgoing: String) {
+        #expect(copied(outgoing, held: ["Customer 88123456 12.03.2026", "Paid 12.03.2026", "Rent 1500, deposit 2000"]).isEmpty)
+    }
+
+    /// The person's own number does not cover a private one beside it.
+    @Test func aTypedNumberCoversOnlyItself() {
+        let held = ["Call Marta at 555-010-0142. Customer 88123456"]
+        #expect(copied("call 555-010-0142", typed: ["5550100142"], held: held).isEmpty)
+        #expect(copied("+1 555-010-0142", typed: ["555-010-0142"], held: held).isEmpty)
+        #expect(copied("88123456 5550100142", typed: ["5550100142"], held: held) == ["88123456"])
+        #expect(!copied("5550100142 88123456", typed: ["5550100142"], held: held).isEmpty)
+    }
+
     @Test func whatThePersonTypedIsTheirs() {
         #expect(copied("plumber harbour lane portland", typed: ["I live on harbour lane in Portland"]).isEmpty)
         #expect(copied("call 5550100142", typed: ["my number is 555 010 0142"]).isEmpty)

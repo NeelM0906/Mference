@@ -12,6 +12,7 @@ struct PrivateText: Sendable {
     static let phraseLength = 5
     static let shortestWord = 4
     static let shortestNumber = 5
+    static let longestNumber = 34
 
     private var held = Pieces()
     private var typed = Pieces()
@@ -22,8 +23,30 @@ struct PrivateText: Sendable {
         /// Hashes of `phraseLength` words in a row.
         var phrases: Set<Int> = []
         var words: Set<String> = []
-        var numbers: Set<String> = []
+        var numbers = Numbers()
         var emails: Set<String> = []
+    }
+
+    /// Numbers by their last seven digits, so that one with a country code in
+    /// front is found without reading them all.
+    private struct Numbers: Sendable {
+        private var byEnding: [String: Set<String>] = [:]
+        var isEmpty: Bool { byEnding.isEmpty }
+
+        mutating func insert(_ digits: String) {
+            byEnding[String(digits.suffix(7)), default: []].insert(digits)
+        }
+
+        /// Equal, or one is the other with more digits in front. `inFront` is
+        /// how many more `digits` may have.
+        func contains(_ digits: String, inFront: Int = .max) -> Bool {
+            guard let same = byEnding[String(digits.suffix(7))] else { return false }
+            if same.contains(digits) { return true }
+            guard digits.count >= 7 else { return false }
+            return same.contains {
+                $0.hasSuffix(digits) || (digits.hasSuffix($0) && digits.count - $0.count <= inFront)
+            }
+        }
     }
 
     var isEmpty: Bool {
@@ -37,7 +60,7 @@ struct PrivateText: Sendable {
         for (index, word) in words.enumerated() where Self.standsOut(word, after: index > 0 ? words[index - 1] : nil, in: text) {
             held.words.insert(word.folded)
         }
-        held.numbers.formUnion(Self.numbers(in: text).map(\.digits))
+        for number in Self.numbers(in: text) { held.numbers.insert(number.digits) }
         held.emails.formUnion(Self.emails(in: text).map(\.address))
     }
 
@@ -46,7 +69,7 @@ struct PrivateText: Sendable {
         let words = Self.words(in: text)
         typed.phrases.formUnion(Self.phrases(words))
         typedWords.formUnion(words.map(\.folded))
-        typed.numbers.formUnion(Self.numbers(in: text).map(\.digits))
+        for number in Self.numbers(in: text) { typed.numbers.insert(number.digits) }
         typed.emails.formUnion(Self.emails(in: text).map(\.address))
     }
 
@@ -58,9 +81,15 @@ struct PrivateText: Sendable {
         where held.emails.contains(email.address) && !typed.emails.contains(email.address) {
             found.append(email.range)
         }
-        for number in Self.numbers(in: text)
-        where Self.contains(held.numbers, number.digits) && !Self.contains(typed.numbers, number.digits) {
-            found.append(number.range)
+        // A part of a number the person typed is theirs too. Fewer digits in
+        // front of it than a number has, a country code, change nothing.
+        var typedEnd = text.startIndex
+        for number in Self.numbers(in: text) where number.range.upperBound > typedEnd {
+            if typed.numbers.contains(number.digits, inFront: Self.shortestNumber - 1) {
+                typedEnd = number.range.upperBound
+            } else if held.numbers.contains(number.digits) {
+                found.append(number.range)
+            }
         }
         let words = Self.words(in: text)
         for word in words where held.words.contains(word.folded) && !typedWords.contains(word.folded) {
@@ -146,20 +175,33 @@ struct PrivateText: Sendable {
         }
     }
 
+    /// Every number `text` can be read to hold, by place, the longest first.
+    /// People write one number in groups (555-010-0142) and several side by
+    /// side (88123456 12.03.2026), so any groups in a row count as one, up to
+    /// the length of the longest bank account number. A date is no number.
     private static func numbers(in text: String) -> [(range: Range<String.Index>, digits: String)] {
         let date = datePattern
-        return text.matches(of: numberPattern).compactMap { match in
-            let digits = String(match.output.filter(\.isNumber))
-            guard digits.count >= shortestNumber, match.output.wholeMatch(of: date) == nil else { return nil }
-            return (match.range, digits)
+        return text.matches(of: numberPattern).flatMap { match -> [(range: Range<String.Index>, digits: String)] in
+            guard match.output.count >= shortestNumber else { return [] }
+            let groups = match.output.split { !$0.isNumber }
+            var found: [(range: Range<String.Index>, digits: String)] = []
+            var dateEnd = text.startIndex
+            for first in groups.indices {
+                let start = first == 0 ? match.range.lowerBound : groups[first].startIndex
+                var digits = "", here: [(range: Range<String.Index>, digits: String)] = []
+                for (place, group) in groups[first...].enumerated() {
+                    guard digits.isEmpty || digits.count + group.count <= longestNumber else { break }
+                    digits += group
+                    guard digits.count >= shortestNumber else { continue }
+                    if place == 2, digits.count <= 8, text[groups[first].startIndex..<group.endIndex].wholeMatch(of: date) != nil {
+                        dateEnd = max(dateEnd, group.endIndex)
+                    }
+                    here.append((start..<group.endIndex, digits))
+                }
+                found += here.reversed().filter { $0.range.upperBound > dateEnd }
+            }
+            return found
         }
-    }
-
-    /// Equal, or one is the other with a country code in front.
-    private static func contains(_ numbers: Set<String>, _ digits: String) -> Bool {
-        if numbers.contains(digits) { return true }
-        guard digits.count >= 7 else { return false }
-        return numbers.contains { $0.count >= 7 && ($0.hasSuffix(digits) || digits.hasSuffix($0)) }
     }
 
     static func merged(_ ranges: [Range<String.Index>]) -> [Range<String.Index>] {
