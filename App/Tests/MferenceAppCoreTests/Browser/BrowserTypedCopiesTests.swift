@@ -134,6 +134,18 @@ import WebKit
         #expect(try await reading(page).contains("[hidden] is not right"))
     }
 
+    /// Filled in before the page's scripts, or Mference, heard anything.
+    @Test func aCodeThatStandsInShadowTreesFromTheStartIsHidden() async throws {
+        let page = try await BrowserTestPage.showing("""
+            <div>\("884213".map { "<code-box><template shadowrootmode='open'><input maxlength=1 value='\($0)'></template></code-box>" }.joined())</div><p>You typed 884213</p>
+            """)
+        try await page.asPage("""
+            for (const box of document.querySelectorAll('code-box')) { const inside = box.querySelector('template'); if (inside && !box.shadowRoot) box.attachShadow({ mode: 'open' }).append(inside.content); }
+            return 1
+            """)
+        #expect(try await reading(page).contains("You typed [hidden]"))
+    }
+
     // MARK: The known limit
 
     /// What was typed stays in its page and goes with it (accepted by the
