@@ -17,13 +17,15 @@ enum BrowserScrollScript {
       return scroller(document) ?? document.documentElement;
     };
     const moved = mainScroller(), before = moved.scrollTop, step = 0.85 * Math.min(moved.clientHeight, innerHeight);
+    // How far the unread text stands below the top of what moves, the window or a part of the page.
+    const top = moved === scroller(document) ? 0 : Math.max(0, moved.getBoundingClientRect().top);
+    const rest = Number.isFinite(state.next) ? state.next - scrollY - top : NaN;
     // Less than two lines is no step at all.
-    const rest = moved === scroller(document) && Number.isFinite(state.next) ? state.next - before - 20 : 0;
-    moved.scrollBy({ top: isUp ? -step : rest >= 40 ? rest : step, behavior: 'instant' });
-    const stays = Math.abs(moved.scrollTop - before) < 1;
+    moved.scrollBy({ top: isUp ? -step : rest >= 60 ? rest - 20 : step, behavior: 'instant' });
+    const way = moved.scrollTop - before, stays = Math.abs(way) < 1;
     // At its foot a page moves no further, and one that snaps to its parts moves back or too far. The next reading then goes on in the text itself.
-    const isLeft = !isUp && Number.isFinite(state.next) && (stays || state.next < scrollY);
-    state.goesOn = isLeft ? { at: scrollY, ...state.unread } : null;
+    const isLeft = !isUp && Number.isFinite(rest) && (stays || rest < way);
+    state.goesOn = isLeft ? { moved: new WeakRef(moved), at: moved.scrollTop, ...state.unread } : null;
     return stays && !isLeft ? 'unchanged' : 'done';
     """#
 }

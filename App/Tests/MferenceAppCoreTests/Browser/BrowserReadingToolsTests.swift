@@ -262,8 +262,9 @@ import WebKit
     }
 
     /// So much small text that one reading ends before the screen does: scrolling goes on where it ended, and no line is passed over.
-    /// Not at the page's foot either, where nothing moves any more, nor on a page that snaps from part to part.
-    @Test(arguments: ["", "html { scroll-snap-type: y mandatory } section { min-height: 100vh; scroll-snap-align: start; scroll-snap-stop: always }"])
+    /// Not at the page's foot either, where nothing moves any more, nor on a page that snaps from part to part or scrolls in a panel.
+    @Test(arguments: ["", "html { scroll-snap-type: y mandatory } section { min-height: 100vh; scroll-snap-align: start; scroll-snap-stop: always }",
+                      "body { margin: 0; overflow: hidden } main { position: fixed; top: 60px; bottom: 0; width: 100%; overflow: auto }"])
     func denseTextIsReadWithoutAGap(_ style: String) async throws {
         let parts = (0..<4).map { part in "<section>" + (1...60).map { "<div>Row \(part * 60 + $0). \(String(repeating: "abcd ", count: 30))</div>" }.joined() + "</section>" }.joined()
         let answer = try await Answer(["/dense": "<style>\(style)</style><main style='font: 8px/9px Helvetica; white-space: nowrap'>\(parts)</main>"])

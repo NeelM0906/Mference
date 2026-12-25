@@ -390,8 +390,8 @@ enum BrowserReaderScript {
       if (start < 0) start = text.length;
       if (text.slice(0, start).every(one => one.isPinned)) start = 0;
       // Scrolling could not bring what is unread into view. Not once the page shows something else there.
-      const { at, index, words } = state.goesOn ?? {};
-      if (index < text.length && text[index].text === words && Math.abs(at - scrollY) < 1) start = index;
+      const { moved, at, index, words } = state.goesOn ?? {};
+      if (index < text.length && text[index].text === words && Math.abs(at - moved.deref()?.scrollTop) < 1) start = index;
       let rest = length(text.slice(start));
       while (start > 0 && rest + text[start - 1].text.length + 1 <= maxText) rest += text[--start].text.length + 1;
     }
