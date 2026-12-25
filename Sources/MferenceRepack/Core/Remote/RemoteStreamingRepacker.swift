@@ -130,8 +130,14 @@ public final class RemoteStreamingRepacker {
             throw RepackError.configurationInvalid(detail:
                 "output directory already exists: \(paths.finalDirectory)")
         }
-        let hasPartial = try Posix.entryKind(paths.partialDirectory) == .directory
+        var hasPartial = try Posix.entryKind(paths.partialDirectory) == .directory
         let hasCheckpoint = try Posix.entryKind(paths.checkpointFile) == .regular
+        if hasPartial, !hasCheckpoint, !options.resume {
+            // A run killed before its first checkpoint: nothing here can be
+            // resumed, so a fresh run starts over. `--resume` stays strict.
+            try FileManager.default.removeItem(atPath: paths.partialDirectory)
+            hasPartial = false
+        }
         guard hasPartial == hasCheckpoint else {
             throw RepackError.installStateCorrupt(
                 path: paths.partialDirectory,
