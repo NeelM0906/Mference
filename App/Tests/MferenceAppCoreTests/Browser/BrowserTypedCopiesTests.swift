@@ -39,6 +39,15 @@ import WebKit
         ("open list of rows to press", { chosen in
             "<div role='combobox' tabindex='0' aria-label='Expiry year'>\(years[chosen])</div><ul>\(years.map { "<li style='cursor:pointer'>\($0)</li>" }.joined())</ul>"
         }),
+        ("open list at the end of the page", { chosen in
+            "<span role='combobox' tabindex='0' aria-label='Expiry year'>\(years[chosen])</span><footer>Secure shopping</footer><ul role='presentation'>\(years.map { "<li><div role='option' tabindex='-1'>\($0)</div></li>" }.joined())</ul>"
+        }),
+        ("open list of links with a tick", { chosen in
+            "<div role='combobox' tabindex='0' aria-label='Expiry year'>\(years[chosen])</div><ul>\(years.map { "<li><a href='#y'>\($0)</a></li>" }.joined())</ul>"
+        }),
+        ("years in one line", { chosen in
+            "<div role='combobox' tabindex='0' aria-label='Expiry year'>\(years[chosen])</div><p>\(years.joined(separator: " "))</p>"
+        }),
         ("open list without a role", { chosen in
             "<p>Card number</p><button aria-haspopup='listbox' aria-label='Expiry year'>\(years[chosen])</button><div style='display:grid'>\(years.map { "<div>\($0)</div>" }.joined())</div>"
         }),
@@ -65,6 +74,15 @@ import WebKit
         #expect(try await BrowserPageReader().read(plain.webView).controls.last?.choices == ["1000", "8842", "9000"])
     }
 
+    /// Only a series says what is missing from it. Suggestions for what was
+    /// searched stay readable.
+    @Test func oneHiddenChoiceDoesNotHideAListOfWords() async throws {
+        let words = ["rtx4090", "rtx4090 laptop", "graphics cards", "power supplies"]
+        let page = try await BrowserTestPage.showing("<input type='search' aria-label='Search' value='rtx4090'><div role='listbox'>\(words.map { "<div role='option' tabindex='0'>\($0)</div>" }.joined())</div>")
+        let names = try await BrowserPageReader().read(page.webView).controls.filter { $0.kind == .option }.map(\.name)
+        #expect(names == ["[hidden]", "[hidden] laptop", "graphics cards", "power supplies"])
+    }
+
     // MARK: One sign too many
 
     /// The page takes the field away and shows what was typed.
@@ -82,22 +100,36 @@ import WebKit
         }
     }
 
-    /// The page has sent it by itself and says so, while the person erases the rest.
-    @Test func whatWasSentStaysHiddenWhileItIsErased() async throws {
-        let page = try await BrowserTestPage.showing("<label>Verification code <input></label><p>884213 is not right</p>")
-        try await type(beginnings("8842133") + beginnings("884213").reversed() + [""], in: "document.querySelector('input')", on: page)
+    /// The page has sent it by itself and says so, while the person erases it.
+    /// What stood for a moment was meant; what is passed while erasing was not.
+    @Test(arguments: [1, 5]) func whatWasSentStaysHiddenWhileItIsErased(_ extra: Int) async throws {
+        let page = try await BrowserTestPage.showing("<label>Verification code <input></label><p>884213 is not right</p>"), field = "document.querySelector('input')"
+        let tooLong = "884213" + String(repeating: "3", count: extra)
+        try await type(beginnings(tooLong) + beginnings(tooLong, from: 6).dropLast().reversed(), in: field, on: page)
+        try await Task.sleep(for: .milliseconds(700))
+        try await type(beginnings("88421").reversed() + [""], in: field, on: page)
         #expect(!(try await reading(page)).contains("884213"))
         // The next one is a new text, and the first is not forgotten.
-        try await type(beginnings("555111"), in: "document.querySelector('input')", on: page)
+        try await type(beginnings("555111"), in: field, on: page)
         try await page.asPage("document.querySelector('p').textContent = '884213 and 555111 are not right'; return 1")
         #expect(try await reading(page).contains("[hidden] and [hidden] are not right"))
     }
 
+    /// The page empties the field itself, before what was left stood for long.
+    @Test func aCodeThePageClearsAtOnceStaysHidden() async throws {
+        let page = try await BrowserTestPage.showing("<label>Verification code <input></label><p>884213 is not right</p>")
+        try await type(beginnings("8842133") + ["884213", ""], in: "document.querySelector('input')", on: page)
+        #expect(try await reading(page).contains("[hidden] is not right"))
+    }
+
     /// Hiding more than was typed makes pages useless.
-    @Test func erasingATextHidesNoOtherWords() async throws {
-        let page = try await BrowserTestPage.showing("<label>Password <input type='password'></label><p>Our kettle boils in 90 seconds</p>")
-        try await type(beginnings("kettle-boils-in-2049") + beginnings("kettle-boils-in-2049").reversed() + [""], in: "document.querySelector('input')", on: page)
-        #expect(try await reading(page).contains("Our kettle boils in 90 seconds"))
+    @Test(arguments: [("Password", "kettle-boils-in-2049", "Our kettle boils in 90 seconds"), ("Security question answer", "the red kettle", "The kettle: the best of the new red ones")])
+    func erasingATextHidesNoOtherWords(_ label: String, _ typed: String, _ said: String) async throws {
+        for steps in [Array(beginnings(typed).reversed()), typed.split(separator: " ").indices.reversed().map { typed.split(separator: " ")[...$0].joined(separator: " ") }] {
+            let page = try await BrowserTestPage.showing("<label>\(label) <input></label><p>\(said)</p>")
+            try await type(beginnings(typed) + steps + [""], in: "document.querySelector('input')", on: page)
+            #expect(try await reading(page).contains(said))
+        }
     }
 
     // MARK: A code over several boxes
@@ -122,9 +154,32 @@ import WebKit
         #expect(try await reading(page).contains("[hidden] is not right"))
     }
 
-    /// Each box is a component with a shadow tree of its own.
-    @Test(arguments: [true, false]) func aCodeInBoxesWithShadowTreesStaysHidden(_ isGone: Bool) async throws {
-        let page = try await BrowserTestPage.showing("<div id='d'></div><p>Enter it above</p>")
+    /// Other short fields stand right before the code, or another code does.
+    @Test(arguments: ["<input value='12'><input value='04'><input value='1987'><input value='CA'><input value='+1'>", String(repeating: "<input type='number' value='1'>", count: 14),
+                      "<div>" + String(repeating: "<input maxlength='1' value='7'>", count: 9) + "</div><div>" + String(repeating: "<input maxlength='1' value='6'>", count: 8) + "</div>"])
+    func aCodeAfterOtherShortFieldsStaysHidden(_ others: String) async throws {
+        let page = try await BrowserTestPage.showing("""
+            <form>\(others)<div><h3>Code</h3><div class="otp">\(boxes(6) { $0 })</div></div><div><h3>Second code</h3><div class="otp">\(boxes(6) { $0.replacingOccurrences(of: "class='b", with: "class='c") })</div></div></form><p>Enter them above</p>
+            """)
+        for (code, name) in [("884213", "b"), ("551234", "c")] {
+            for (index, sign) in code.enumerated() { try await type([String(sign)], in: "document.querySelector('.\(name)\(index)')", on: page) }
+        }
+        try await page.asPage("document.querySelector('form').remove(); document.querySelector('p').textContent = '884213 or 551234 is not right'; return 1")
+        #expect(try await reading(page).contains("[hidden] or [hidden] is not right"))
+    }
+
+    /// No wrapper at all: every field of the form stands in one row.
+    @Test(arguments: [String(repeating: "<input type='number' value='1'>", count: 14), (0..<60).map { "<input value='text number \($0)'>" }.joined()])
+    func aCodeInOneRowWithManyFieldsStaysHidden(_ others: String) async throws {
+        let page = try await BrowserTestPage.showing("<form>\(others)\(boxes(6) { $0 })</form><p>Enter it above</p>")
+        for (index, sign) in "884213".enumerated() { try await type([String(sign)], in: "document.querySelector('.b\(index)')", on: page) }
+        try await page.asPage("document.querySelector('form').remove(); document.querySelector('p').textContent = '884213 is not right'; return 1")
+        #expect(try await reading(page).contains("[hidden] is not right"))
+    }
+
+    /// Each box is a component with a shadow tree of its own, also after a long form.
+    @Test(arguments: [true, false], [0, 50]) func aCodeInBoxesWithShadowTreesStaysHidden(_ isGone: Bool, _ others: Int) async throws {
+        let page = try await BrowserTestPage.showing("<form>\((0..<others).map { "<input value='text number \($0)'>" }.joined())</form><div id='d'></div><p>Enter it above</p>")
         try await page.asPage("""
             for (let i = 0; i < 6; i++) { const box = document.createElement('code-box'); document.getElementById('d').append(box); box.attachShadow({ mode: 'open' }).innerHTML = '<div><input maxlength=1></div>'; }
             return 1
