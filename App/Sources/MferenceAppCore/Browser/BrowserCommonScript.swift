@@ -206,11 +206,14 @@ enum BrowserCommonScript {
     // The first ones say enough: a list of years to be born in starts now, but goes back.
     const choicesOf = element => localName(element) === 'select' ? Array.from({ length: Math.min(selectOptions(element).length, 40) }, (_, i) => squash(selectOptions(element)[i].label)) : [];
     const areYears = choices => { const years = choices.filter(one => /\d/.test(one)); return years.length > 4 && years.every(isYear); };
-    /** Remembers what may be a card's expiry in a menu, because a page can take the menu away and say what was chosen. */
+    const areMonths = choices => choices.filter(one => /\d/.test(one)).map(one => parseInt(one)).join() === '1,2,3,4,5,6,7,8,9,10,11,12';
+    /** Remembers what may be a card's expiry in a menu, because a page can take the menu away and say what was chosen. Not a number of guests: "$2.31" is a price. */
     const hearMenu = menu => {
-      const text = contentOf(menu), month = /^(\d{1,2})\b/.exec(text)?.[1];
-      if (month > 0 && month < 13) state.months.add(+month);
-      else if (isYear(text) && (areYears(choicesOf(menu)) || kindByHeading(menu) === 'card' || judge(menu, labelled(menu)) === 'card') && state.years.size < 20) state.years.add(text);
+      const text = contentOf(menu), month = +/^(\d{1,2})\b/.exec(text)?.[1];
+      if (!isYear(text) && !(month > 0 && month < 13)) return;
+      const choices = choicesOf(menu), mayBe = isYear(text) ? areYears(choices) : areMonths(choices);
+      if (!mayBe && kindByHeading(menu) !== 'card' && judge(menu, labelled(menu)) !== 'card') return;
+      if (month < 13) state.months.add(month); else if (state.years.size < 20) state.years.add(text);
     };
 
     const MOST_AROUND = 40;
