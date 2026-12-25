@@ -367,11 +367,17 @@ final class BrowserErrand: BrowserWindowModel {
             (leftPage, firstOwnPage) = (nil, webView.backForwardList.backList.count)
         }
         do {
+            // However a page got there: what stands before Mference's own pages is the person's.
+            func isPersons() -> Bool { webView.backForwardList.backList.count < firstOwnPage }
             let reading = try await settledReading(didAct: didAct, since: turn)
             // Taken over while the page was being read: that reading is not told.
             if turn != turns { return await afterTheirTurn(note, .looked) }
             lines += guardian.stopped.map(\.message)
             if isOpening, guardian.pageCount == count { lines.append("The address did not open. What follows is the page from before.") }
+            guard !isPersons() else {
+                pages.set(BrowserPage(), of: chat)
+                return Self.failed("The page went back by itself to one the person had. That was not read. Open the address you need with browser_open.")
+            }
             // Told by the page at the moment it was read, not by the address asked for.
             let site = BrowserSite.allowed(by: URL(string: reading.address))
             guard let site, guardian.allowedSites.contains(site) || site == handedOver else {

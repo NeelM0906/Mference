@@ -8,7 +8,7 @@ import WebKit
 @MainActor
 @Suite(.serialized) struct BrowserTurnTests {
     typealias Answer = BrowserReadingToolsTests.Answer
-    static let pages = ["/page": "<h1>Before</h1><a href='/next'>Next</a>", "/next": "<p>Soup</p>", "/slow": "<p>Slow page</p>", "/bounce": "<p>Bounce</p><script>setTimeout(() => history.back(), 100)</script>",
+    static let pages = ["/page": "<h1>Before</h1><a href='/next'>Next</a>", "/next": "<p>Soup</p>", "/slow": "<p>Slow page</p>", "/catch": "<p>Caught</p>", "/bounce": "<p>Bounce</p><script>setTimeout(() => history.back(), 100)</script>",
                         "/file": "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 2\r\nConnection: close\r\n\r\nPK"]
 
     private func opened(delays: [String: Double] = ["/slow": 1.2], rule: BrowserAddressRule = BrowserNavigationGuardTests.here) async throws -> (Answer, BrowserErrand) {
@@ -259,11 +259,29 @@ import WebKit
         if !script.isEmpty { try await answer.asPage("setTimeout(() => setInterval(() => { \(script) }, 100), 300)") }
         let call = Task { await answer.open(script.isEmpty ? "/bounce" : "/slow") }
         let content = await call.value.content
-        #expect(content.contains(script.isEmpty ? "Bounce" : "Slow page") && !content.contains("Dana"), "\(content)")
+        #expect(!content.contains("Dana"), "\(content)")
         try await Task.sleep(for: .milliseconds(300))
-        let back = await answer.run("browser_back").content
-        #expect(back == "There is no page before this one.", "\(back)")
-        #expect(!(await answer.run("browser_read").content.contains("Dana")) && errand.guardian.page?.path == (script.isEmpty ? "/bounce" : "/slow"))
+        for tool in ["browser_back", "browser_read"] {
+            let content = await answer.session.run(toolCall(tool), context: ToolRunContext(conversation: answer.chat)).content
+            #expect(!content.contains("Dana"), "\(tool): \(content)")
+        }
+        // One that keeps going back can only keep the next address from opening.
+        guard script != "history.back()" else { return #expect(content.contains("What the person left on the page was not read.")) }
+        #expect(content.contains(script.isEmpty ? "Bounce" : "Slow page") && errand.guardian.page?.path == (script.isEmpty ? "/bounce" : "/slow"))
+    }
+
+    /// A page that catches browser_back and goes further back by itself.
+    @Test func aPageDoesNotUseBrowserBackToReachThePersons() async throws {
+        let (answer, errand) = try await opened()
+        answer.agent.answerEnded(answer.chat)
+        try await answer.asPage("document.querySelector('h1').textContent = 'Signed in as Dana'")
+        #expect(await answer.open("/catch").content.contains("Caught"))
+        try await answer.asPage("history.pushState({}, '', '/catch?2'); addEventListener('popstate', () => history.go(-1))")
+        for tool in ["browser_back", "browser_read", "browser_back"] {
+            let content = await answer.session.run(toolCall(tool), context: ToolRunContext(conversation: answer.chat)).content
+            #expect(!content.contains("Dana"), "\(tool): \(content)")
+        }
+        #expect(await answer.open("/next").content.contains("Soup") && errand.phase == .working)
     }
 
     /// The next answer waits with its question, not yet with its call: Hand back still gives it the page.
