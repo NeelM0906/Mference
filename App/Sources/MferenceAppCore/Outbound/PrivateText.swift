@@ -182,7 +182,7 @@ struct PrivateText: Sendable {
     /// Reads outward from each "@", so text without one costs nothing. In a
     /// page's address a "+" can be a space, so ann+news@a.example is also
     /// news@a.example.
-    private static func emails(in text: String) -> [(range: Range<String.Index>, address: String)] {
+    static func emails(in text: String) -> [(range: Range<String.Index>, address: String)] {
         func isName(_ character: Character) -> Bool {
             character.isLetter || character.isNumber || "._%+-".contains(character)
         }

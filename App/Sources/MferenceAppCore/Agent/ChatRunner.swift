@@ -1418,6 +1418,7 @@ public final class ChatRunner {
             let saved = try store.appendQuestion(to: conversation, content: message.text, now: now()) {
                 $0.createdAt = message.sentAt
                 $0.attachments = message.attachments
+                $0.finishRawValue = ChatAction.steeredMark
             }
             committed += 1
             tools?.personWrote(saved.content, attachments: saved.attachments.flatMap(\.privateText))

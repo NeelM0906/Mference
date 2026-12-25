@@ -382,6 +382,9 @@ public final class ChatViewModel {
     public private(set) var newChatContext: ContextUsage?
     /// Older messages are being summarized (mid-answer, or Summarize now).
     public private(set) var isSummarizing = false
+    /// How many writes finished after their answer had stopped. The rows of
+    /// tool steps are read again when it changes: no message is added then.
+    public private(set) var lateResultCount = 0
     /// Messages sent while the answer was written, oldest first: sent in
     /// turn when it ends by itself, kept when it is stopped (spec 3.1).
     public private(set) var queuedMessages: [QueuedMessage] = []
@@ -1904,6 +1907,7 @@ public final class ChatViewModel {
         chatRecords.load(conversation)
         chatRecords.update(conversationID) { $0.markToolResult(mark, at: call.index) }
         chatRecords.save(conversation, in: store)
+        lateResultCount += 1
         guard !result.outcome.steps.isEmpty,
               let answer = ordered.first(where: {
                   $0.index > call.index && $0.role == .assistant && $0.toolCalls.isEmpty
