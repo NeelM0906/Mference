@@ -58,7 +58,7 @@ enum BrowserReaderScript {
     const endOf = host => host.length > 100 ? '…' + host.slice(-100) : host;
     /** Characters of text that are looked at. */
     const MOST_LETTERS = 400000;
-    const found = [], embedded = new Set(), designMode = get(Document, 'designMode'), scrollHeight = get(Element, 'scrollHeight'), clientHeight = get(Element, 'clientHeight');
+    const shownRoots = [document], found = [], embedded = new Set(), designMode = get(Document, 'designMode'), scrollHeight = get(Element, 'scrollHeight'), clientHeight = get(Element, 'clientHeight');
     let lines = [], line = null, visited = 0, letters = 0, isCut = false;
     const started = performance.now();
     const endLine = () => { if (line && line.text.trim()) lines.push(line); line = null; };
@@ -124,6 +124,7 @@ enum BrowserReaderScript {
         if (body && designMode(page) === 'on') return;
         if (body) {
           endLine();
+          shownRoots.push(page);
           visit(body, { ...inner, top: at.top + place.top, view: viewOf(page), style: null, control: null, isInScroller: false });
           return endLine();
         }
@@ -131,6 +132,9 @@ enum BrowserReaderScript {
         if (embedded.size < 5) embedded.add(host ? endOf(host) : 'an unknown site');
         return;
       }
+
+      const shadow = shadowRoot(node);
+      if (shadow) shownRoots.push(shadow);
 
       const kind = kindOf(node, style, at.style?.cursor);
       if (kind && !(kind === 'clickable' && (at.control || textContent(node).length > 300))) {
@@ -166,6 +170,8 @@ enum BrowserReaderScript {
     const body = bodyOf(document);
     if (body) visit(body, { view: window, top: 0, depth: 0, region: 'page', style: null, isFaint: false, isInert: false, isPinned: false, isInScroller: false, control: null, isShortCell: false, opacity: 1, isContent: false, isInField: false });
     endLine();
+    // Where the reading stops, a copy of what was typed can be cut in two, and half of it is not recognised.
+    if (isCut && lines.length) lines.at(-1).text = lines.at(-1).text.slice(0, -400);
 
     // MARK: What was typed, before anything is said about the page
 
@@ -204,7 +210,7 @@ enum BrowserReaderScript {
     };
     const expiry = found.filter(isMenu).slice(0, MOST_FIELDS).map(one => [one.element, contentOf(one.element)])
       .filter(([element, text]) => state.secrets.get(element) === 'card' || mayBeExpiry(element, text)).map(([, text]) => text);
-    const roots = everyRoot();
+    const roots = everyRoot(shownRoots);
     noteTyped(roots);
     for (const { element } of found) if (state.secrets.has(element)) note(state.secrets.get(element), contentOf(element));
     for (const month of expiry) for (const year of expiry) if (/^\d{1,2}\b/.test(month) && isYear(year)) note('card', `${parseInt(month)}/${year}`);

@@ -144,6 +144,18 @@ import WebKit
         #expect(text.contains("valid until [hidden] or [hidden]. Delivery 8/\(year), $2.\(year.suffix(2))."), "\(text)")
     }
 
+    /// Only so much of a page is looked at. A copy at its end is not told in part, nor one from a frame that comes after thousands of hidden elements.
+    @Test func whatStandsAtTheEndOfAHugePageIsHidden() async throws {
+        let cut = try await BrowserTestPage.showing("<input type='password' value='hunter2secret'><p>Kettle\(String(repeating: " ", count: 399_984))hun<b>ter2secret</b></p>")
+        let end = try await reading(cut)
+        #expect(!end.contains("hun") && end.contains("its end was not read"), "\(end)")
+
+        let frame = "<iframe srcdoc=\"<p>Sign in</p><input type='password' value='hunter2secret' style='display:none'>\"></iframe>"
+        let deep = try await BrowserTestPage.showing("<p>You typed hunter2secret here</p><div style='display:none'>\(String(repeating: "<i></i>", count: 41_000))</div>" + frame)
+        let text = try await reading(deep)
+        #expect(text.contains("You typed [hidden] here") && text.contains("Sign in"), "\(text)")
+    }
+
     /// Typed in a frame of the same site, or in a shadow tree, that nobody sees any more.
     @Test func whatStandsInAHiddenPartOfThePageIsHidden() async throws {
         let page = try await BrowserTestPage.showing("<p></p><iframe srcdoc=\"<label>Verification code <input></label>\"></iframe><div id='host' style='display:none'></div>")

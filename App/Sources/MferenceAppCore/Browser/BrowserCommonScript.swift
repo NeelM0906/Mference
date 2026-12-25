@@ -276,18 +276,21 @@ enum BrowserCommonScript {
       const [, month, year] = (kind === 'card' && /^0?(\d{1,2})\D{0,3}(?:20)?(\d\d)$/.exec(text.replace(/^(\d{4})-(\d\d)$/, '$2/$1'))) || [];
       if (year) find(`0?${month}[^\\p{L}\\p{N}]{0,3}(?:20)?${year}`, true, false);
     };
-    /** Every document of this site and every open shadow tree, shown or not: a copy of what was typed there can stand anywhere. */
-    const everyRoot = () => {
-      const all = [document];
+    /**
+     * `shown` and every other document of this site and open shadow tree, shown or not, as far as 40,000 elements go: a copy of
+     * what was typed there can stand anywhere.
+     */
+    const everyRoot = shown => {
+      const all = new Set(shown);
       let left = 40000;
       for (const root of all) {
         for (const one of (nodeType(root) === 9 ? findInDocument : findInShadow)(root, '*')) {
-          if (--left < 0) return all;
+          if (--left < 0) return [...all];
           const inside = localName(one) === 'iframe' ? frameDocument(one) : shadowRoot(one);
-          if (inside) all.push(inside);
+          if (inside) all.add(inside);
         }
       }
-      return all;
+      return [...all];
     };
     /** Hears every typed field under `roots`, shown or not (pages keep hidden twins of a password field), and notes all that was ever typed. */
     const noteTyped = roots => {
