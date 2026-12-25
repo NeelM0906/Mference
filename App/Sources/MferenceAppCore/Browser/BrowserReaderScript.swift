@@ -262,6 +262,7 @@ enum BrowserReaderScript {
       const { element, kind } = control, tag = localName(element), type = tag === 'input' ? inputType(element) : '';
       const label = labelled(element), words = wordsOn(element, kind), hint = squash(attribute(element, 'placeholder')), name = nameOf(control);
       const report = { kind, name: clean(name, 160) };
+      if (control.region === 'around') report.isAround = true;
       const letters = text => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
       // The label a page gives its scripts and the words the person sees can disagree.
       if (label && words && letters(label) !== letters(words)) report.shownAs = clean(words, 160);
@@ -292,9 +293,26 @@ enum BrowserReaderScript {
       if (matches(element, ':required') || flag(element, 'aria-required')) report.isRequired = true;
       if (flag(element, 'aria-invalid')) report.isInvalid = true;
       if (tag === 'a' && has(element, 'href')) {
-        try { const to = new URL(linkAddress(element)); if (!/^https?:$/.test(to.protocol)) report.leadsTo = to.protocol.slice(0, 40); else if (to.hostname !== location.hostname) report.leadsTo = clean(endOf(to.hostname), 120); } catch {}
+        try {
+          const to = new URL(linkAddress(element));
+          if (!/^https?:$/.test(to.protocol)) report.leadsTo = to.protocol.slice(0, 40);
+          else {
+            if (to.hostname !== location.hostname) report.leadsTo = clean(endOf(to.hostname), 120);
+            report.address = addressOf(to);
+          }
+        } catch {}
       }
       return report;
+    };
+    /**
+     * Where a link leads, for opening it. Not for a place on this page, nor with what looks like a sign-in or a copy of what was
+     * typed in it: the reading tells neither, and without it the address leads elsewhere.
+     */
+    const addressOf = to => {
+      const text = to.href, page = one => one.replace(/#.*$/s, '');
+      const isKept = page(text) === page(location.href) || text.length > 400 || to.username || to.password
+        || /[?&#;](?:[\w-]*(?:token|session|auth|csrf|signature|password)[\w-]*|sid|sig|key)=/i.test(text) || clean(text, Infinity) !== text;
+      return isKept ? undefined : text;
     };
     let number = first;
     const controls = chosen.map(control => {
@@ -344,6 +362,8 @@ enum BrowserReaderScript {
     let end = start, used = 0;
     while (end < text.length && used + text[end].text.length <= maxText) used += text[end++].text.length + 1;
 
+    // Where the text goes on, so that scrolling can move on to it (`BrowserScrollScript`).
+    state.next = end < text.length ? text[end].top + scrollY : null;
     const height = scroller(document)?.scrollHeight ?? 0;
     const readable = path => { try { return decodeURIComponent(path); } catch { return path; } };
     return JSON.stringify({

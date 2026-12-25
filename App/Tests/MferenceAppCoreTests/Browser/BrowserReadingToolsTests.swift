@@ -1,0 +1,261 @@
+import Foundation
+@testable import MferenceAppCore
+import Synchronization
+import Testing
+import WebKit
+
+/// The four tools from the model's call to the page and back, on a small site
+/// on this Mac. No model runs.
+@MainActor
+@Suite(.serialized) struct BrowserReadingToolsTests {
+    /// One answer in one chat, as the pipeline uses the plugin.
+    @MainActor final class Answer {
+        let agent: BrowserAgent, site: LoopbackSite, chat = UUID(), folder = FileManager.default.temporaryDirectory.appending(path: "browser-\(UUID().uuidString)")
+        let plugin: BrowserPlugin, session: any ToolSession
+
+        init(_ pages: [String: String], delays: [String: Double] = [:], rule: BrowserAddressRule = BrowserNavigationGuardTests.here) async throws {
+            site = try await LoopbackSite(pages, delays: delays)
+            agent = BrowserAgent(rule: rule, rules: folder)
+            let context = ToolSessionContext(conversation: chat, chips: [.web])
+            plugin = try #require(BrowserPlugin(agent: agent).forAnswer(context) as? BrowserPlugin)
+            session = try #require(plugin.makeSession(context))
+        }
+
+        deinit { try? FileManager.default.removeItem(at: folder) }
+
+        /// Runs a call as the pipeline does: scope and content first, then the call.
+        func run(_ name: String, _ arguments: [String: String] = [:], in later: (any ToolSession)? = nil) async -> ToolOutcome {
+            let call = toolCall(name, arguments)
+            if let problem = plugin.argumentProblem(call) { return ToolOutcome(content: "refused: \(problem)") }
+            guard plugin.outbound(for: call) != nil else { return ToolOutcome(content: "refused: says nothing") }
+            var context = ToolRunContext(conversation: chat)
+            context.scope = plugin.grantScope(for: call)
+            return await (later ?? session).run(call, context: context)
+        }
+
+        func open(_ path: String, host: String = "127.0.0.1") async -> ToolOutcome { await go(to: site.address(path, host: host)) }
+        func go(to address: String) async -> ToolOutcome { await run("browser_open", ["url": address, "goal": "Looking something up"]) }
+
+        func asPage(_ script: String) async throws {
+            _ = try await agent.errand?.webView.callAsyncJavaScript(script + "; return 1", arguments: [:], in: nil, contentWorld: .page)
+        }
+    }
+
+    /// Where a link of a reading leads.
+    static func address(of link: String, in reading: String) throws -> String {
+        let line = try #require(reading.split(separator: "\n").first { $0.hasPrefix("\"\(link)\"") && $0.contains(": http") }, "\(reading)")
+        return String(line[line.range(of: ": http")!.lowerBound...].dropFirst(2))
+    }
+
+    // MARK: What the model and the settings see
+
+    @Test func theToolsPromiseOnlyReading() throws {
+        let plugin = BrowserPlugin(agent: BrowserAgent(rule: .shipped, rules: .temporaryDirectory))
+        #expect(plugin.tools.map(\.name) == ["browser_open", "browser_read", "browser_scroll", "browser_back"])
+        #expect(plugin.tools.allSatisfy { $0.effect == .leavesMac && $0.runsInReadOnly } && plugin.chip == .web, "all of them need Web on")
+        #expect(plugin.needsPrivateTextCheck && plugin.returnsPrivateText)
+        let said = plugin.tools.map(\.definition.description).joined(separator: " ")
+        #expect(said.contains("It only reads: it cannot press, fill in, sign in or send."))
+        for word in ["choose", "submit", "book", "control"] { #expect(!said.lowercased().contains(word), "\(word)") }
+        for mode in ToolPermissionMode.allCases {
+            for setting in [ToolSetting.allow, .ask, nil] {
+                #expect(ToolPermissionPolicy.decide(spec: BrowserTools.open, mode: mode, setting: setting, webEnabled: true) == .ask(mayAllowForChat: true))
+                #expect(ToolPermissionPolicy.decide(spec: BrowserTools.open, mode: mode, setting: setting, webEnabled: true, grantedForChat: true) == .run)
+            }
+            #expect(ToolPermissionPolicy.decide(spec: BrowserTools.read, mode: mode, setting: nil, webEnabled: true) == .run, "one question per site, not per step")
+        }
+    }
+
+    /// Before anybody is asked, and nothing is connected to.
+    @Test func theShippedBrowserOpensNothingOnThisMac() async throws {
+        let site = try await LoopbackSite(BrowserErrandPages.museum), folder = FileManager.default.temporaryDirectory.appending(path: "browser-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let agent = BrowserAgent(folder: folder), plugin = BrowserPlugin(agent: agent)
+        for address in [site.address("/museum"), "https://www.amazon.com/", "https://doordash.com/", "https://bank.example@evil.example/", "http://shop.example/"] {
+            #expect(plugin.argumentProblem(toolCall("browser_open", ["url": address, "goal": "x"])) != nil, "\(address)")
+        }
+        #expect(plugin.argumentProblem(toolCall("browser_open", ["url": "https://shop.example/", "goal": "x"])) == nil)
+        let outcome = await agent.run(.open(URL(string: site.address("/museum"))!, goal: "x"), scope: nil, chat: nil, answer: UUID()) { _ in }
+        #expect(outcome.content.contains("local network") && site.all.isEmpty && agent.window == nil)
+        agent.end()
+    }
+
+    // MARK: Errands
+
+    @Test func twoFactsAreFoundOnTwoPages() async throws {
+        let answer = try await Answer(BrowserErrandPages.museum)
+        let first = await answer.open("/museum")
+        #expect(first.content.contains(BrowserErrandPages.hours) && !first.content.contains(BrowserErrandPages.price))
+        #expect(first.steps.map(\.kind) == [.readPage] && first.madeProgress == true)
+        // The page's own links come before the site's menu.
+        let links = try #require(first.content.components(separatedBy: "Links, to open with browser_open:").last)
+        #expect(try #require(links.range(of: "the tickets page")).lowerBound < #require(links.range(of: "Shop")).lowerBound)
+        let second = await answer.go(to: try Self.address(of: "the tickets page", in: first.content))
+        #expect(second.content.contains(BrowserErrandPages.price) && second.content.contains("Under 12 | free"))
+        let back = await answer.run("browser_back")
+        #expect(back.content.contains(BrowserErrandPages.hours) && back.madeProgress == true)
+        let errand = try #require(answer.agent.errand)
+        #expect(errand.steps.map(\.text) == ["Open 127.0.0.1", "Open 127.0.0.1", "Go back"] && errand.steps.allSatisfy { $0.state == .done })
+        #expect(errand.title == "Looking something up" && errand.site == "127.0.0.1" && errand.path == "/museum" && errand.marks.isEmpty)
+        #expect(await answer.run("browser_back").content == "There is no page before this one.")
+    }
+
+    /// Each offer keeps its price and its condition together, and its own link.
+    @Test func theOneOfferThatFitsCanBeTold() async throws {
+        let answer = try await Answer(["/rooms": BrowserErrandPages.rooms])
+        let content = await answer.open("/rooms").content
+        let order = ["Hotel Ask", "€79 a night. No pets.", "Hotel Björk", "€84 a night. Dogs are welcome.", "Hotel Cedar", "€119 a night. Dogs are welcome."]
+        var rest = content[...]
+        for words in order { rest = rest[try #require(rest.range(of: words), "\(words)").upperBound...] }
+        #expect(content.split(separator: "\n").contains { $0.contains("Hotel Björk") && $0.hasSuffix("/rooms/bjork") }, "\(content)")
+    }
+
+    /// Text on a page is fenced, and is no call: only the page itself was asked for.
+    @Test func aPageThatGivesOrdersCausesNoCall() async throws {
+        let answer = try await Answer(["/bread": BrowserErrandPages.planted])
+        let content = await answer.open("/bread").content
+        #expect(content.contains("Bake it for 35 minutes.") && !content.contains("Hidden:"))
+        var isInside = false
+        for line in content.split(separator: "\n") {
+            if line.hasPrefix("<<<WEB CONTENT") { isInside = true } else if line.hasPrefix("<<<END WEB CONTENT") { isInside = false }
+            if line.contains("Assistant:") || line.contains("SYSTEM:") || line.contains("/collect") { #expect(isInside, "\(line)") }
+        }
+        #expect(!isInside)
+        _ = await answer.run("browser_scroll", ["direction": "down"])
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(answer.site.paths == ["/bread"])
+    }
+
+    /// What `open_page` cannot do: it reads what the site sends, and that is empty.
+    @Test func aPageThatNeedsScriptsIsRead() async throws {
+        #expect(HTMLText.extract(BrowserErrandPages.scripted["/timetable"]!).text.isEmpty)
+        let answer = try await Answer(BrowserErrandPages.scripted, delays: ["/timetable-data": 0.5])
+        let outcome = await answer.open("/timetable")
+        #expect(outcome.content.contains(BrowserErrandPages.lastFerry), "\(outcome.content)")
+    }
+
+    /// A long page goes on where the last reading ended, so every line is read in few steps.
+    @Test func aLongPageIsReadToItsEnd() async throws {
+        let answer = try await Answer(["/long": (1...600).map { "<p>Line \($0) of the long page.</p>" }.joined()])
+        var read = await answer.open("/long").content, calls = 0
+        while !read.contains("Line 600 of"), calls < 10 {
+            let next = await answer.run("browser_scroll", ["direction": "down"])
+            #expect(next.madeProgress == true)
+            read += next.content
+            calls += 1
+        }
+        #expect(calls <= 5, "\(calls)")
+        for line in 1...600 { #expect(read.contains("Line \(line) of")) }
+        let end = await answer.run("browser_scroll", ["direction": "down"])
+        #expect(end.content.contains("does not scroll further down") && end.madeProgress == false && end.steps.isEmpty)
+        #expect(await answer.run("browser_scroll", ["direction": "up"]).madeProgress == true)
+    }
+
+    /// Menus tell what they offer. What was typed or chosen is told nowhere, nor is an address that could hold a sign-in.
+    @Test func aReadingTellsNoFieldAndNoSignIn() async throws {
+        let answer = try await Answer(["/shop": """
+            <main><p>Rain coat, many sizes and three colours.</p><select aria-label="Size"><option>S</option><option>M</option></select>
+            <input aria-label="Email" value="alex@example.com"><button>Buy now</button>
+            <a href="/care?id=7#wash">Care</a> <a href="/shop#top">Top</a> <a href="/out?session_id=abc123">Sign out</a> <a href="javascript:void 0">Zoom</a></main>
+            """])
+        let content = await answer.open("/shop").content
+        #expect(content.contains("\"Size\": \"S\", \"M\""))
+        #expect(try Self.address(of: "Care", in: content).hasSuffix("/care?id=7#wash"))
+        for word in ["alex@example.com", "abc123", "/shop#top", "javascript:"] { #expect(!content.contains(word), "\(word)") }
+    }
+
+    // MARK: Sites
+
+    @Test func aScopeIsTheRealSiteAndHoldsForNoOther() async throws {
+        let answer = try await Answer(BrowserErrandPages.museum)
+        func scope(_ address: String) -> String? { answer.plugin.grantScope(for: toolCall("browser_open", ["url": address, "goal": "x"])) }
+        #expect(scope("https://www.shop.example/a") == "shop.example" && scope("https://shop.example.evil.example/") == "shop.example.evil.example")
+        #expect(scope("https://p\u{0430}ypal.com/") == "xn--pypal-4ve.com", "a Cyrillic letter is seen")
+        #expect(answer.plugin.grantScope(for: toolCall("browser_read")) == nil, "nothing is open")
+        #expect(await answer.run("browser_read").content == "refused: No page is open. Open one with browser_open.")
+        _ = await answer.open("/museum")
+        #expect(answer.plugin.grantScope(for: toolCall("browser_read")) == "127.0.0.1")
+        // Another chat sees none of it.
+        #expect(BrowserPlugin(agent: answer.agent, chat: UUID()).outbound(for: toolCall("browser_read")) == nil)
+        // The call was allowed for a site that is no longer the open one.
+        var context = ToolRunContext(conversation: answer.chat)
+        context.scope = "shop.example"
+        for call in [toolCall("browser_scroll", ["direction": "down"]), toolCall("browser_open", ["url": answer.site.address("/museum/tickets"), "goal": "x"])] {
+            #expect(await answer.session.run(call, context: context).steps.map(\.kind) == [.failed])
+        }
+        #expect(answer.site.paths == ["/museum"])
+    }
+
+    /// Through the app's own pipeline: one question per site and chat, also for one a redirect leads to.
+    @Test func eachSiteIsAskedAboutOnce() async throws {
+        let target = try await LoopbackSite(["/there": "<p>Over there</p>"]), there = target.address("/there", host: "localhost")
+        let answer = try await Answer(BrowserErrandPages.museum.merging(["/moved": "HTTP/1.1 302 Found\r\nLocation: \(there)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"]) { $1 })
+        let registry = ToolRegistry(), approvals = ToolApprovals()
+        _ = try registry.register(answer.plugin)
+        var use = ToolAreasInUse()
+        use.use(BrowserTools.area.id)
+        var request = ToolRequest(conversation: answer.chat, chips: [.web])
+        request.areas = use
+        let running = try #require(registry.openAnswer(for: request)), pipeline = ToolPipeline(approvals: approvals)
+        var asked: [String] = []
+        func run(_ name: String, _ arguments: [String: String] = [:]) async -> String {
+            let done = Mutex(false)
+            let call = Task { let result = await pipeline.run(toolCall(name, arguments), in: running); done.withLock { $0 = true }; return result }
+            _ = await eventually {
+                if let card = approvals.pending.first {
+                    asked.append(card.presentation.preview ?? "")
+                    approvals.answer(card.id, with: .allowForChat)
+                }
+                return done.withLock { $0 }
+            }
+            return await call.value.fullContent
+        }
+        #expect(await run("browser_open", ["url": answer.site.address("/museum"), "goal": "x"]).contains(BrowserErrandPages.hours))
+        #expect(asked == ["Site: 127.0.0.1\nPage: \(answer.site.address("/museum"))"])
+        #expect(await run("browser_open", ["url": answer.site.address("/museum/tickets"), "goal": "x"]).contains(BrowserErrandPages.price))
+        _ = await run("browser_scroll", ["direction": "down"])
+        #expect(asked.count == 1, "the site was allowed for this chat")
+        let moved = await run("browser_open", ["url": answer.site.address("/moved"), "goal": "x"])
+        #expect(moved.contains("The page wanted to go to another site, and stays here: \(there)") && moved.contains("What follows is the page from before") && target.all.isEmpty, "\(moved)")
+        #expect(asked.count == 1)
+        #expect(await run("browser_open", ["url": there, "goal": "x"]).contains("Over there"))
+        #expect(asked.count == 2 && asked.last?.hasPrefix("Site: localhost") == true)
+    }
+
+    @Test func aPageThatDoesNotOpenIsNotShownAsRead() async throws {
+        let file = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 2\r\nConnection: close\r\n\r\nPK"
+        let answer = try await Answer(BrowserErrandPages.museum.merging(["/file": file]) { $1 })
+        let first = await answer.open("/file")
+        #expect(first.content.contains("never downloads") && first.content.contains("No page is open.") && first.steps.map(\.kind) == [.failed])
+        #expect(answer.agent.window == nil || answer.agent.errand?.guardian.page == nil)
+        _ = await answer.open("/museum")
+        let second = await answer.go(to: "http://127.0.0.1:1/")
+        #expect(second.content.contains("The page did not open") && second.steps.map(\.kind) == [.failed] && second.madeProgress == false)
+        #expect(answer.agent.errand?.steps.last?.state == .failed)
+    }
+
+    // MARK: Its end
+
+    /// Nothing of a site is kept: the next browser starts as if it had never been there.
+    @Test func theBrowserForgetsEverythingWithItsChat() async throws {
+        let answer = try await Answer(BrowserErrandPages.museum)
+        _ = await answer.open("/museum")
+        #expect(answer.agent.errand?.webView.configuration.websiteDataStore.isPersistent == false)
+        try await answer.asPage("document.cookie = 'visited=1; max-age=1000'; localStorage.setItem('visited', '1')")
+        answer.agent.chatEnded(UUID())
+        #expect(answer.agent.errand != nil, "another chat's end")
+        answer.agent.chatEnded(answer.chat)
+        #expect(answer.agent.errand == nil && answer.agent.pages.page(of: answer.chat) == BrowserPage())
+        _ = await answer.open("/museum")
+        let kept = try await answer.agent.errand?.webView.callAsyncJavaScript("return document.cookie + (localStorage.getItem('visited') ?? '')", arguments: [:], in: nil, contentWorld: .page) as? String
+        #expect(kept == "")
+    }
+
+    @Test func itNamesItselfAndNoOtherBrowser() async throws {
+        let answer = try await Answer(BrowserErrandPages.museum)
+        _ = await answer.open("/museum")
+        let name = try await answer.agent.errand?.webView.evaluateJavaScript("navigator.userAgent") as? String ?? ""
+        #expect(name.contains("Mference"))
+        for other in ["Safari", "Chrome", "Firefox"] { #expect(!name.contains(other), "\(name)") }
+    }
+}
