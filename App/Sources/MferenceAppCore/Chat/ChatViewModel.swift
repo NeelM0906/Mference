@@ -178,6 +178,8 @@ public final class ChatViewModel {
     /// Plugins that come and go while the app runs (a skill, a connection),
     /// read for each answer. Call `pluginsChanged()` after a change.
     @ObservationIgnored private let livePlugins: @MainActor () -> [any ToolPlugin]
+    /// The skill each chat uses, which limits its tools.
+    @ObservationIgnored private let limits: (any ChatLimiting)?
     /// Checks and records what tool calls send out of the Mac.
     @ObservationIgnored private let outbound: any OutboundChecking
     @ObservationIgnored private let asksBeforePrivateTextLeaves: Bool
@@ -445,6 +447,7 @@ public final class ChatViewModel {
                 toolSettings: ToolSettings? = nil,
                 plugins: [any ToolPlugin] = [],
                 livePlugins: @escaping @MainActor () -> [any ToolPlugin] = { [] },
+                limits: (any ChatLimiting)? = nil,
                 outbound: any OutboundChecking = UncheckedOutbound(),
                 asksBeforePrivateTextLeaves: Bool = OpenAgentFeatures.asksBeforePrivateTextLeaves) {
         self.service = service
@@ -454,6 +457,7 @@ public final class ChatViewModel {
         self.toolSettings = toolSettings ?? ToolSettings(store: InMemorySettingsStore())
         self.plugins = plugins
         self.livePlugins = livePlugins
+        self.limits = limits
         self.attachmentReader = attachmentReader
         self.imageUnderstanding = imageUnderstanding
         self.store = store
@@ -591,6 +595,7 @@ public final class ChatViewModel {
         selectedID = nil
         newChatPermissionMode = nil
         draftPermissionLimit = nil
+        limits?.startedNewChat()
         thinking = nil
         messages = []
         errorMessage = nil
@@ -674,6 +679,7 @@ public final class ChatViewModel {
             return
         }
         toolSettings.forgetChat(id)
+        limits?.forgetChat(id)
         toolApprovals.revokeGrants(in: id)
         lateNotes[id] = nil
         retryNotes[id] = nil
@@ -1266,6 +1272,7 @@ public final class ChatViewModel {
                 } else {
                     toolSettings.useDefault(for: conversation.id)
                 }
+                limits?.savedNewChat(as: conversation.id)
             }
             if let thinking, chatRecords[conversation.id]?.thinking != thinking {
                 chatRecords.update(conversation.id) { $0.setThinking(thinking) }
@@ -1754,7 +1761,9 @@ public final class ChatViewModel {
             }
         }
         let provider = tools
-        return registry.makeAnswer(for: request, chatText: chatText, mayLeaveMac: {
+        return registry.makeAnswer(for: request, chatText: chatText, limit: { [limits] in
+            limits?.limit(for: conversationID)
+        }, mayLeaveMac: {
             await MainActor.run {
                 guard let provider, !provider.needsWebConsent else { return .offInSettings }
                 return provider.webUnavailableReason == nil ? .open : .offline
