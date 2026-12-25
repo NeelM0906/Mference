@@ -220,7 +220,8 @@ public final class ToolRegistry: Sendable {
         parts.removeAll { part in
             part.alwaysListed.isEmpty && tooLarge.contains { $0.area.id == part.area?.id }
         }
-        guard !parts.isEmpty else { return nil }
+        // A limit brings its instructions also when Settings leaves no tool.
+        guard !parts.isEmpty || limit() != nil else { return nil }
         if areas.count > tooLarge.count {
             let plugin = FindToolsPlugin(areas: areas.filter(\.fits).map(\.area))
             known[FindToolsPlugin.toolName] = ToolAnswer.Known(plugin: plugin, spec: plugin.tools[0], live: nil,

@@ -60,6 +60,9 @@ struct ChatSidebar: View {
     @State private var pendingDestination: PendingDestination?
     @State private var hovered: String?
 
+    /// The workspace's sections, in the sidebar's order.
+    static let sections = AppSection.offered([.mail, .meetings, .calendar, .notes, .errands, .find, .scan, .skills])
+
     var body: some View {
         VStack(alignment: .leading, spacing: MFSpacing.s) {
             HStack(spacing: MFSpacing.s) {
@@ -76,7 +79,7 @@ struct ChatSidebar: View {
                         destination("Today", "house", selected: shell.selection == .chat && model.selectedID == nil) {
                             if model.selectedID != nil { start(false) } else { shell.show(.chat) }
                         }
-                        ForEach([AppSection.mail, .meetings, .calendar, .notes, .errands, .find, .scan]) { section in
+                        ForEach(Self.sections) { section in
                             destination(section == .mail ? "Inbox" : section.title, section.systemImage,
                                         key: section == .mail ? unread : "", selected: shell.selection == section) {
                                 shell.show(section)

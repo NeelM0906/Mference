@@ -1752,7 +1752,8 @@ public final class ChatViewModel {
         var request = toolSettings.request(conversation: conversationID, chips: chips, sources: sources)
         request.areas = conversationID.flatMap { chatRecords[$0]?.toolAreas } ?? ToolAreasInUse()
         if conversationID == nil { request.mode = permissionMode }
-        if !webEnabled, !filesEnabled, sources.isEmpty,
+        // A skill in use says itself which tools it needs.
+        if !webEnabled, !filesEnabled, sources.isEmpty, limits?.limit(for: conversationID) == nil,
            personWrote.allSatisfy(ChatActionContext.isPlainText) {
             // Change just this request. Keep registered names, custom
             // plugins, saved settings and per-chat permissions intact.

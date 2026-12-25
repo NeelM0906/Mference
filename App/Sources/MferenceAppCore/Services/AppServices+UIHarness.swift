@@ -303,7 +303,8 @@ extension AppServices {
                                                                 calendar: calendar, mail: mail, defaults: defaults),
                                    speech: FakeSpeechService(),
                                    noteAttachments: .temporary(),
-                                   find: FindService.preview(settings: findSettings))
+                                   find: FindService.preview(settings: findSettings),
+                                   skills: .offered(store: settings.store, folder: scratch.appending(path: "skills")))
         if let notes = fixture.notes { try seed(notes, into: services.notes, now: now) }
         return UIHarnessRuntime(services: services, web: UIHarnessWebAnswers(settings: settings, web: fixture.web),
                                 memoryFit: policy.memoryFit)
