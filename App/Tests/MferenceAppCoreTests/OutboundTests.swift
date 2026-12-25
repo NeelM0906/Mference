@@ -456,12 +456,12 @@ final class ScriptedOutbound: OutboundChecking {
                                                                  fields: [OutboundField("Page", "clinic.example")])])
     }
 
-    /// A number inside the site's name is no name of the site.
-    @Test func aNumberInsideTheSitesNameIsStillPrivate() async throws {
-        var browser = browser(on: { "booking88123456.example" }, says: "Booking 88123456")
-        browser.onRun = { context in
-            URL(string: "https://booking88123456.example/find/88123456").map { context.opened($0) }
-        }
+    /// A number inside the site's name is no name of the site, and neither is
+    /// an address made of the words in it.
+    @Test(arguments: [("booking88123456.example", "88123456"), ("clinic.example.test", "example@clinic.test")])
+    func partsOfTheSitesNameAreStillPrivate(site: String, own: String) async throws {
+        var browser = browser(on: { site }, says: "Yours: \(own)")
+        browser.onRun = { context in URL(string: "https://\(site)/find/\(own)").map { context.opened($0) } }
         let outbound = ScriptedOutbound(), answer = try answer([browser])
         let pipeline = ToolPipeline(outbound: outbound, asksBeforePrivateTextLeaves: true)
         #expect(await pipeline.run(toolCall("press", ["name": "Your booking"]), in: answer).status == .ran)
