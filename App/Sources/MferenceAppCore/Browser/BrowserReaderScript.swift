@@ -170,8 +170,6 @@ enum BrowserReaderScript {
     const body = bodyOf(document);
     if (body) visit(body, { view: window, top: 0, depth: 0, region: 'page', style: null, isFaint: false, isInert: false, isPinned: false, isInScroller: false, control: null, isShortCell: false, opacity: 1, isContent: false, isInField: false });
     endLine();
-    // Where the reading stops, a copy of what was typed can be cut in two, and half of it is not recognised.
-    if (isCut && lines.length) lines.at(-1).text = lines.at(-1).text.slice(0, -400);
 
     // MARK: What was typed, before anything is said about the page
 
@@ -214,6 +212,8 @@ enum BrowserReaderScript {
     noteTyped(roots);
     for (const { element } of found) if (state.secrets.has(element)) note(state.secrets.get(element), contentOf(element));
     for (const month of expiry) for (const year of expiry) if (/^\d{1,2}\b/.test(month) && isYear(year)) note('card', `${parseInt(month)}/${year}`);
+    // Where the reading stops, a copy of what was typed can be cut in two, and half of it is not recognised: the end goes, after the whole ones are hidden.
+    if (isCut && lines.length) lines.at(-1).text = withoutSecrets(squash(lines.at(-1).text)).slice(0, -400);
     // For what is done on the page afterwards.
     state.roots = roots;
     // A card number can be drawn in pieces, each a line of nothing but digits: in a card's own groups, or as all the digits there are.
