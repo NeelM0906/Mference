@@ -109,7 +109,7 @@ public struct ModelLibraryView: View {
         case .notInstalled, .downloadFailed: break
         default: return false
         }
-        guard !entry.isIncluded, entry.isOffered(on: library.machine),
+        guard entry.isOffered(on: library.machine),
               hasRoom(for: entry, on: library.machine) else { return false }
         if !entry.installsNatively, let quote = entry.downloadBytes {
             guard let current = library.entries.first(where: { $0.id == entry.id }),
@@ -123,7 +123,7 @@ public struct ModelLibraryView: View {
     /// Whether the row's Download or Retry may start: downloads allowed (not
     /// offline) and room on the disk.
     static func canRetry(_ entry: ModelEntry, on machine: MachineSummary, downloadsAllowed: Bool) -> Bool {
-        downloadsAllowed && !entry.isIncluded && entry.isOffered(on: machine) && hasRoom(for: entry, on: machine)
+        downloadsAllowed && entry.isOffered(on: machine) && hasRoom(for: entry, on: machine)
     }
 
     /// Keep the margin on bytes still needed. The manager verifies the
@@ -133,7 +133,7 @@ public struct ModelLibraryView: View {
         if !entry.installsNatively, let remaining = entry.downloadBytes {
             return remaining == 0 || machine.hasRoom(for: remaining)
         }
-        return machine.hasRoom(for: entry.sizeBytes)
+        return machine.hasRoom(for: entry.installsNatively ? entry.sizeBytes : entry.displayedFileBytes)
     }
 
     @discardableResult
@@ -177,7 +177,7 @@ public struct ModelLibraryView: View {
     /// disk margin. Returns whether it started.
     @discardableResult
     static func approveImageUnderstanding(_ entry: ModelEntry, in library: any ModelLibraryModel) -> Bool {
-        guard !entry.isIncluded, let addOn = entry.imageUnderstanding, entry.state.isInstalled else { return false }
+        guard let addOn = entry.imageUnderstanding, entry.state.isInstalled else { return false }
         switch addOn.state {
         case .notInstalled, .downloadFailed, .paused: break
         default: return false
@@ -209,16 +209,16 @@ public struct ModelLibraryView: View {
                     + "Mference will verify the files already on this Mac. Your chats and files stay here."
             }
         }
-        let size = entry.sizeBytes.map { " (\(ModelFormat.bytes($0)))" } ?? ""
+        let size = entry.displayedFileBytes.map { " (\(ModelFormat.bytes($0)))" } ?? ""
         return "\(entry.productName) downloads\(size) from Hugging Face and runs on this Mac. "
             + "Your chats and files stay here. You can pause and resume the download."
     }
 
-    /// Optional downloads this Mac can run.
+    /// Downloads this Mac can run.
     static func downloadable(_ entries: [ModelEntry], on machine: MachineSummary) -> [ModelEntry] {
         entries.filter { entry in
             switch entry.state {
-            case .notInstalled, .downloadFailed: !entry.isIncluded && entry.isOffered(on: machine)
+            case .notInstalled, .downloadFailed: entry.isOffered(on: machine)
             default: false
             }
         }
@@ -292,13 +292,7 @@ public struct ModelLibraryView: View {
                                   onCancel: { pendingDiscard = entry },
                                   onDefault: { library.defaultModelID = entry.id },
                                   onRetryLoad: { library.retryLoad(entry.id) })
-                    if let status = entry.includedImageStatus {
-                        Divider()
-                        Text(status)
-                            .font(MFFont.callout)
-                            .foregroundStyle(MFColor.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else if !entry.isIncluded, entry.state.isInstalled, let addOn = entry.imageUnderstanding {
+                    if entry.state.isInstalled, let addOn = entry.imageUnderstanding {
                         Divider()
                         ImageUnderstandingLine(
                             entry: entry, addOn: addOn,
@@ -459,11 +453,7 @@ struct ModelTableRow: View {
                     Button("Retry load", action: onRetryLoad).buttonStyle(.mfSecondary)
                 }
                 Spacer(minLength: 0)
-                if entry.isIncluded && !entry.state.isInstalled {
-                    Text(ModelEntry.restoreGemmaInstructions)
-                        .font(MFFont.callout).foregroundStyle(MFColor.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if entry.isSplit, Self.offersCancel(entry.state), !entry.canDiscardSplit {
+                if entry.isSplit, Self.offersCancel(entry.state), !entry.canDiscardSplit {
                     Button(entry.downloadBytes == 0 ? "Verify…" : "Retry…", action: onRetry)
                         .buttonStyle(.mfSecondary).disabled(!canRetry)
                 } else if Self.offersCancel(entry.state) {
@@ -543,8 +533,7 @@ extension ModelTableRow {
     }
 }
 
-/// Controls for separately installed image support. The included Gemma
-/// encoder uses the installer recovery instructions instead.
+/// Controls for a model's image support.
 struct ImageUnderstandingLine: View {
     let entry: ModelEntry
     let addOn: ImageUnderstandingEntry
@@ -667,7 +656,7 @@ struct DownloadBanner: View {
 
     var detail: String {
         [entry.formatDetail, entry.sizeBytes.map(ModelFormat.bytes),
-         entry.isIncluded ? "included with Mference" : "approved by you"]
+         "approved by you"]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 

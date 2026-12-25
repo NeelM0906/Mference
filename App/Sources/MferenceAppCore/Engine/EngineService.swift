@@ -131,9 +131,6 @@ public actor EngineService: EngineServicing {
     /// Settings > Models (`DownloadManager`, `NativeInstallManager`), so the
     /// row says where.
     static func notInstalledReason(_ model: AppModel) -> String {
-        if DownloadSource.product[model]?.isIncluded == true {
-            return "Import the R4 file in Settings › Models, or quit Mference and open “Install Mference” from the disk image."
-        }
         if DownloadSource.product[model] != nil { return "Not installed. Download it in Settings > Models." }
         if NativeInstallSource.product[model] != nil { return "Not installed. Install it in Settings > Models." }
         return "Not installed on this Mac."
@@ -145,7 +142,7 @@ public actor EngineService: EngineServicing {
     /// already in place. Any other reason passes through unchanged.
     static func unavailableReason(_ engineReason: String, for model: AppModel) -> String {
         if model == .gemma4_12b {
-            return UnusableInstall.prefix + "Gemma’s files are unavailable or failed verification. Keep the files on this Mac or open “Install Mference” again."
+            return UnusableInstall.prefix + "Gemma’s files are unavailable or failed verification. Check them in Settings > Models."
         }
         if model.isCurrent, engineReason.hasPrefix("unreadable GGUF") {
             return UnusableInstall.prefix + "Keep the model files on this Mac and check them in Settings > Models."

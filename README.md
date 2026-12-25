@@ -33,8 +33,8 @@
 
 ## What it does
 
-- **Start with Gemma 4 12B.** The offline installer includes Mference R4
-  and its image encoder. The two [other models](#models) are optional.
+- **Start with Gemma 4 12B.** Mference offers its download on first run:
+  Mference R4 and its image encoder. The two [other models](#models) are optional.
 - **Check an answer against your sources.** Open **File › Ask About Sources…**
   to compare meeting notes with a price table, inspect citations, verify a
   column total and edit an unsent draft. [Try it with local files](docs/SELECTED_SOURCES.md).
@@ -87,7 +87,7 @@ local services also need storage and memory.
 
 | Model | Use | Format | Download | Mac memory |
 | --- | --- | --- | --- | --- |
-| [Gemma 4 12B](https://huggingface.co/google/gemma-4-12B-it) · Mference R4 | Default for chat, mail, search, files and images | Q4_K_M with F16 image encoder | Included, 7.50 GB | 16 GB or more |
+| [Gemma 4 12B](https://huggingface.co/google/gemma-4-12B-it) · Mference R4 | Default for chat, mail, search, files and images | Q4_K_M with F16 image encoder | 7.50 GB, two files | 16 GB or more |
 | [MiniCPM5 15B-A2.5B](https://huggingface.co/bartowski/MiniCPM5-15B-A2.5B-GGUF) | Optional text model | Q4_K_M | 9.78 GB | 16 GB or more |
 | [Swift-Qwen4 35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF) | Optional text model for larger Macs | IQ2_S, two files | 25.54 GB | 32 GB or more |
 
@@ -99,10 +99,9 @@ keeps those messages intact. Existing model files stay on disk.
 
 ## Get started
 
-1. Open the offline beta disk image and double-click **Install Mference**.
-   Keep the disk image mounted until the checks and installation finish.
-2. Choose **Open Mference**, then **Start chatting**. You can ask a question
-   without an account or a second model download.
+1. Open the disk image and drag Mference to Applications.
+2. Open Mference and choose **Download Gemma…** (7.5 GB, once). You can look
+   around while it downloads. Then ask a question. You need no account.
 3. To try a file, choose a folder in Find, let it index, then turn on Files
    in a chat. Ask for the source and check it before relying on a date or
    amount. Web search, Mail, Calendar and speech are optional. Connected
@@ -112,9 +111,9 @@ keeps those messages intact. Existing model files stay on disk.
    one encrypted checkpoint of up to 8 GiB. Private chats are excluded.
    Turn the option off to clear the checkpoint.
 
-If a copy is interrupted, run the installer again. A missing or damaged
-Gemma file requires the original installer or a matching verified local
-file. See [installation and recovery](App/docs/OFFLINE_INSTALLER.md).
+An interrupted download continues in **Settings › Models**. To set up a Mac
+without a network, use the offline installer, which carries Gemma. See
+[installation and recovery](App/docs/OFFLINE_INSTALLER.md).
 Optional models need your approval in **Settings › Models** and use
 `~/llm-models/gguf/` by default.
 
@@ -154,7 +153,7 @@ checkout because the installer records the source revision.
 The checkout contains no weights. The Google link above identifies the
 base model. The [offline installer](App/docs/OFFLINE_INSTALLER.md)
 requires Mference R4 and its matching projector from an existing verified
-installation or the corresponding beta distribution.
+installation or [Hugging Face](https://huggingface.co/LordNeel/gemma4-12b-mference-v2-r4-GGUF).
 
 - [Engine API](docs/ENGINE.md)
 - [Local OpenAI-compatible server](docs/OPENAI_SERVER.md) and

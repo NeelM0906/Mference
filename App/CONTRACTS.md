@@ -7,7 +7,7 @@ first-run choices recorded below. Existing transcripts and stored
 preferences can refer to retired IDs. New requests use only
 `AppModel.engineModels`, in this order.
 
-1. Gemma 4 12B · Mference v2 R4 Q4_K_M ships with its F16 image encoder.
+1. Gemma 4 12B · Mference v2 R4 Q4_K_M and its F16 image encoder, under one download approval.
 2. MiniCPM5 15B-A2.5B Q4_K_M is an optional text download.
 3. Swift-Qwen4 35B-A3B IQ2_S requires both of its GGUF parts.
 

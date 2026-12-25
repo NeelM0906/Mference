@@ -44,6 +44,7 @@ public struct RootView: View {
     private var content: some View {
         if showsOnboarding, let library = screenModels?.library {
             OnboardingView(library: library, updates: screenModels?.updates,
+                           downloadsAllowed: screenModels?.settings?.offlineMode != true,
                            onModels: { model.openSettings(.models) }) { model.completeOnboarding() }
                 .ignoresSafeArea(edges: .top)
                 .frame(minWidth: MFLayout.minimumWindow.width, minHeight: MFLayout.minimumWindow.height)

@@ -115,7 +115,6 @@ public struct ImageUnderstandingRow: Sendable, Hashable {
     }
 
     public static let title = "Image understanding"
-    public static let restoreInstructions = "Quit Mference and open “Install Mference” again to restore image support."
 
     public var isInstalled: Bool { state == .installed }
 }
@@ -282,12 +281,6 @@ public final class ModelLibrary {
                 state = .installed
             } else if let reason = memoryFit.notOfferedReason(model) {
                 state = .notOffered(reason: reason)
-            } else if source?.isIncluded == true {
-                if case .notInstalled(let reason) = option?.availability {
-                    state = .notInstalled(reason: reason)
-                } else {
-                    state = .notInstalled(reason: EngineService.notInstalledReason(model))
-                }
             } else if source != nil {
                 state = Self.state(downloadStates[model] ?? .notStarted)
             } else if install != nil, let reason = unusableReason(model, option: option),
@@ -344,19 +337,7 @@ public final class ModelLibrary {
             return ImageUnderstandingRow(state: .installed,
                                          sizeBytes: option?.imageUnderstandingBytes ?? source.sizeBytes,
                                          location: location,
-                                         isRemovable: !source.isIncluded && inDestination)
-        }
-        if source.isIncluded {
-            // If the main file is absent, the installer can still reuse a
-            // verified projector. Once Gemma is present, a receipt alone
-            // cannot say that the engine paired the two files.
-            if case .notInstalled? = option?.availability,
-               case .installed(let url)? = imageDownloadStates[model] {
-                return ImageUnderstandingRow(state: .installed, sizeBytes: source.sizeBytes,
-                                             location: url, isRemovable: false)
-            }
-            return ImageUnderstandingRow(state: .notInstalled(reason: ImageUnderstandingRow.restoreInstructions),
-                                         sizeBytes: source.sizeBytes, isRemovable: false)
+                                         isRemovable: inDestination)
         }
         let download = imageDownloadStates[model] ?? .notStarted
         if case .installed = download {
@@ -382,17 +363,22 @@ public final class ModelLibrary {
     /// The approval dialog's facts for `model`: nil when it cannot download.
     public func downloadSource(for model: AppModel) -> DownloadSource? {
         guard memoryFit.isOffered(model) else { return nil }
-        guard let source = downloads?.source(for: model), !source.isIncluded else { return nil }
-        return source
+        return downloads?.source(for: model)
     }
 
     /// Starts or continues an approved download; errors land in the row.
+    /// Gemma's approval names the size of both its files, so its image
+    /// encoder comes along unless it is here already.
     public func startDownload(_ approval: DownloadApproval) {
         guard let downloads else { return }
         let quote = splitBytes[approval.source.model]
         let resuming: Bool
         if case .paused? = downloadStates[approval.source.model] { resuming = true } else { resuming = false }
         Task { try? await downloads.download(approval, quotedBytes: quote, resuming: resuming) }
+        let model = approval.source.model
+        if let encoder = imageUnderstandingSource(for: model), row(for: model)?.imageUnderstanding?.isInstalled != true {
+            startImageUnderstandingDownload(DownloadApproval(confirming: encoder))
+        }
     }
 
     /// The approval dialog's facts for a native `model`: nil when the app
@@ -509,8 +495,7 @@ public final class ModelLibrary {
     /// when it has none on this Mac.
     public func imageUnderstandingSource(for model: AppModel) -> DownloadSource? {
         guard model.supportsImageUnderstanding, memoryFit.isOffered(model) else { return nil }
-        guard let source = imageDownloads?.source(for: model), !source.isIncluded else { return nil }
-        return source
+        return imageDownloads?.source(for: model)
     }
 
     /// Starts or continues an approved image-understanding download.
@@ -529,7 +514,7 @@ public final class ModelLibrary {
     /// keeps seeing until it is unloaded. A projector outside the Mference
     /// models folder is never deleted (`isRemovable` is false).
     public func removeImageUnderstanding(_ model: AppModel) {
-        guard let imageDownloads, imageDownloads.source(for: model)?.isIncluded == false,
+        guard let imageDownloads,
               let addOn = row(for: model)?.imageUnderstanding, addOn.isRemovable else { return }
         let paired = addOn.location
         Task { try? await imageDownloads.remove(model, file: paired) }
@@ -543,6 +528,7 @@ public final class ModelLibrary {
         }
         guard let downloads else { return }
         Task { await downloads.pause(model) }
+        pauseImageUnderstanding(model)
     }
 
     /// Stops a download or a native install and removes what it saved.
@@ -552,6 +538,10 @@ public final class ModelLibrary {
             return
         }
         guard let downloads else { return }
-        Task { await downloads.discard(model) }
+        let imageDownloads = self.imageDownloads
+        Task {
+            await downloads.discard(model)
+            await imageDownloads?.discard(model)
+        }
     }
 }

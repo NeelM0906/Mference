@@ -150,7 +150,7 @@ import UniformTypeIdentifiers
         return chat
     }
 
-    @Test @MainActor func aMissingIncludedEncoderExplainsTextRecognitionAndNeverOffersADownload() async throws {
+    @Test @MainActor func aMissingEncoderIsOfferedOnceAndThenExplained() async throws {
         let folder = try FindTempFolder()
         let sign = try FindSpeedTests.textImage(folder.url.appending(path: "sign.png"), lines: ["STOP"])
         let notes = try folder.write("notes.txt", "text")
@@ -161,16 +161,17 @@ import UniformTypeIdentifiers
         #expect(!chat.seesImages)
         #expect(chat.imageCaption == "Images are read as text on this Mac")
         chat.attach([notes])
-        #expect(chat.modelNote == nil)
+        #expect(chat.modelNote == nil && chat.imageUnderstandingOffer == nil)
         chat.attach([sign])
         await chat.waitForAttachments()
-        #expect(chat.imageUnderstandingOffer == nil)
+        #expect(chat.imageUnderstandingOffer?.model == .gemma4_12b)
+        #expect(chat.modelNote == nil, "the offer says it")
+        chat.declineImageUnderstandingOffer()
+        #expect(offering.hasOffered && offering.downloads.isEmpty)
         #expect(chat.modelNote?.contains("text") == true)
-        #expect(chat.modelNote?.contains("installer") == true)
+        #expect(chat.modelNote?.contains("Settings > Models") == true)
         let chip = try #require(chat.pendingAttachments.first { $0.kind == .image })
         #expect(chip.attachment?.text.contains("STOP") == true)
-        chat.acceptImageUnderstandingOffer()
-        #expect(!offering.hasOffered && offering.downloads.isEmpty)
         chat.removeAttachment(chip.id)
         #expect(chat.modelNote == nil)
     }
@@ -238,13 +239,13 @@ import UniformTypeIdentifiers
 
     // MARK: Downloads and the library
 
-    @Test func theImageEncoderIsPinnedBesideGemmaWithoutAnExternalURL() throws {
+    @Test func theImageEncoderIsPinnedBesideGemma() throws {
         #expect(DownloadSource.imageUnderstanding.keys.sorted(by: { $0.modelID < $1.modelID }) == [.gemma4_12b])
         let product = try #require(DownloadSource.product[.gemma4_12b])
         let encoder = try #require(DownloadSource.imageUnderstanding[.gemma4_12b])
         #expect(encoder.model == product.model)
         #expect(encoder.repository == product.repository && encoder.revision == product.revision)
-        #expect(encoder.url.isFileURL && encoder.isIncluded)
+        #expect(encoder.url.absoluteString == "https://huggingface.co/\(encoder.repository)/resolve/\(encoder.revision)/\(encoder.fileName)")
         #expect(encoder.localFileName == ProductWeights.gemmaR4Vision.fileName)
         #expect(encoder.sha256 == ProductWeights.gemmaR4Vision.sha256)
         #expect(encoder.sizeBytes == ProductWeights.gemmaR4Vision.sizeBytes)
@@ -273,7 +274,7 @@ import UniformTypeIdentifiers
         #expect(installed.models == [.gemma4_12b, .gemma4_12b])
     }
 
-    @Test @MainActor func libraryReportsAnUnpairedIncludedEncoderWithoutOfferingDownloads() async throws {
+    @Test @MainActor func theLibraryOffersAMissingEncoderAndReusesOneAlreadyHere() async throws {
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
         for paired in [true, false] {
@@ -285,48 +286,56 @@ import UniformTypeIdentifiers
                                        memoryFit: MemoryFit(physicalMemory: 32 << 30), chipName: nil)
             await library.refresh()
             let entry = try #require(library.row(for: .gemma4_12b)?.imageUnderstanding)
-            #expect(entry.isInstalled == paired)
-            #expect(!entry.isRemovable)
+            #expect(entry.state == (paired ? .installed : .downloadable))
             #expect(entry.sizeBytes == DownloadSource.gemmaImageUnderstanding.sizeBytes)
-            if !paired {
-                guard case .notInstalled(let reason) = entry.state else {
-                    Issue.record("An included encoder cannot be downloaded")
-                    return
-                }
-                #expect(reason.contains("Install Mference"))
-            }
-            for model in AppModel.engineModels {
+            #expect(library.imageUnderstandingSource(for: .gemma4_12b) == .gemmaImageUnderstanding)
+            for model in AppModel.engineModels where model != .gemma4_12b {
                 #expect(library.imageUnderstandingSource(for: model) == nil)
-                if model != .gemma4_12b { #expect(library.row(for: model)?.imageUnderstanding == nil) }
+                #expect(library.row(for: model)?.imageUnderstanding == nil)
             }
             await engine.shutdown()
         }
+        // The installer's verified encoder counts before Gemma is there.
+        let bytes = fakeModelBytes(256)
+        let pin = DownloadSource(model: .gemma4_12b, repository: "fixture", revision: "local",
+                                 fileName: "fixture-mmproj.gguf", sizeBytes: UInt64(bytes.count),
+                                 sha256: sha256Hex(bytes), licence: "Apache 2.0")
+        let file = destination.appending(path: pin.localFileName)
+        try bytes.write(to: file)
+        #expect(DownloadManager.discoveryProblem(pin, at: file, in: destination) == nil)
+        let engine = AppServices.fakeEngine(installed: [], seeing: [])
+        let library = ModelLibrary(engine: engine, downloads: DownloadManager(destination: destination, allowedHosts: []),
+                                   imageDownloads: DownloadManager(destination: destination, sources: [.gemma4_12b: pin], allowedHosts: []),
+                                   settings: AppSettings(store: InMemorySettingsStore()),
+                                   memoryFit: MemoryFit(physicalMemory: 16 << 30), chipName: nil)
+        await library.refresh()
+        #expect(library.row(for: .gemma4_12b)?.imageUnderstanding?.isInstalled == true)
+        await engine.shutdown()
     }
 
-    @Test @MainActor func aVerifiedLocalEncoderSavesSpaceButDoesNotImplyPairing() async throws {
+    /// One approval brings both of Gemma's files, and Cancel drops both.
+    @Test @MainActor func gemmasApprovalBringsItsEncoder() async throws {
+        let main = fakeModelBytes(60_000), encoder = fakeModelBytes(20_000, seed: 2)
+        let server = try await LoopbackHTTPServer(routes: ["/m": .init(body: main), "/e": .init(body: encoder)])
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
-        let file = destination.appending(path: "fixture-mmproj.gguf")
-        let bytes = fakeModelBytes(256)
-        try bytes.write(to: file)
-        let pin = DownloadSource(model: .gemma4_12b, repository: "fixture", revision: "local",
-                                 fileName: file.lastPathComponent, sizeBytes: UInt64(bytes.count),
-                                 sha256: sha256Hex(bytes), licence: "Apache 2.0", url: file)
-        #expect(DownloadManager.discoveryProblem(pin, at: file, in: destination) == nil)
-        for present in [false, true] {
-            let engine = AppServices.fakeEngine(installed: present ? [.gemma4_12b] : [], seeing: [])
-            let images = DownloadManager(destination: destination, sources: [.gemma4_12b: pin], allowedHosts: [])
-            let library = ModelLibrary(engine: engine, downloads: DownloadManager(destination: destination, allowedHosts: []),
-                                       imageDownloads: images, settings: AppSettings(store: InMemorySettingsStore()),
-                                       memoryFit: MemoryFit(physicalMemory: 16 << 30), chipName: nil)
-            await library.refresh()
-            let image = try #require(library.row(for: .gemma4_12b)?.imageUnderstanding)
-            // If Gemma is absent we can reuse the verified bytes. If Gemma
-            // is installed, only the engine can confirm a working pairing.
-            #expect(image.isInstalled == !present)
-            #expect(!image.isRemovable && library.imageUnderstandingSource(for: .gemma4_12b) == nil)
-            await engine.shutdown()
+        func pin(_ name: String, _ body: Data, _ path: String) -> DownloadSource {
+            DownloadSource(model: .gemma4_12b, repository: "t/t", revision: "abc", fileName: name,
+                           sizeBytes: UInt64(body.count), sha256: sha256Hex(body), licence: "Apache 2.0", url: server.url(path))
         }
+        let model = pin("gemma.gguf", main, "/m"), vision = pin("mmproj.gguf", encoder, "/e")
+        let engine = AppServices.fakeEngine(installed: [])
+        let images = manager([vision], destination: destination)
+        let library = ModelLibrary(engine: engine, downloads: manager([model], destination: destination),
+                                   imageDownloads: images, settings: AppSettings(store: InMemorySettingsStore()),
+                                   memoryFit: MemoryFit(physicalMemory: 16 << 30), chipName: nil)
+        await library.refresh()
+        library.startDownload(DownloadApproval(confirming: try #require(library.downloadSource(for: .gemma4_12b))))
+        let files = [model, vision].map { destination.appending(path: $0.localFileName) }
+        await waitUntil { files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) } }
+        #expect(try Data(contentsOf: files[0]) == main)
+        #expect(try Data(contentsOf: files[1]) == encoder)
+        await engine.shutdown()
     }
 
     /// An engine whose catalog pairs Gemma with `projector`.
@@ -338,7 +347,7 @@ import UniformTypeIdentifiers
         }, physicalMemory: 32 << 30)
     }
 
-    @Test @MainActor func anIncludedEncoderCannotBeDeletedAsAnOptionalDownload() async throws {
+    @Test @MainActor func theEncoderInTheModelsFolderCanBeRemoved() async throws {
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
         // The repository's own name, not the name the app downloads to.
@@ -353,11 +362,11 @@ import UniformTypeIdentifiers
                                    memoryFit: MemoryFit(physicalMemory: 32 << 30), chipName: nil)
         await library.refresh()
         let addOn = try #require(library.row(for: .gemma4_12b)?.imageUnderstanding)
-        #expect(addOn.isInstalled && !addOn.isRemovable)
+        #expect(addOn.isInstalled && addOn.isRemovable)
         #expect(addOn.location == paired)
         library.removeImageUnderstanding(.gemma4_12b)
-        await Task.yield()
-        #expect(FileManager.default.fileExists(atPath: paired.path))
+        await waitUntil { !FileManager.default.fileExists(atPath: paired.path) }
+        #expect(!FileManager.default.fileExists(atPath: paired.path))
         await engine.shutdown()
     }
 
@@ -385,7 +394,7 @@ import UniformTypeIdentifiers
         await engine.shutdown()
     }
 
-    @Test @MainActor func includedImageSupportNeverOffersTheLiveDownloader() async throws {
+    @Test @MainActor func theOfferNamesTheEncodersSizeForGemmaOnly() async throws {
         let settings = AppSettings(store: InMemorySettingsStore())
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -396,6 +405,9 @@ import UniformTypeIdentifiers
         #expect(!offering.hasOffered)
         offering.hasOffered = true
         #expect(settings.hasOfferedImageUnderstanding)
-        for model in AppModel.engineModels { #expect(offering.downloadBytes(for: model) == nil) }
+        for model in AppModel.engineModels {
+            #expect(offering.downloadBytes(for: model)
+                == (model == .gemma4_12b ? DownloadSource.gemmaImageUnderstanding.sizeBytes : nil))
+        }
     }
 }

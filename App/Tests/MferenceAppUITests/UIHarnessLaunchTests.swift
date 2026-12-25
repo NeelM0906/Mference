@@ -44,7 +44,7 @@ import Testing
         } else {
             #expect(view.finishTitle == "Open Mference")
             #expect(view.status.readyID == nil)
-            #expect(view.status.detail.contains(name == "models-limited" ? "16 GB" : "Install Mference"))
+            #expect(view.status.detail.contains(name == "models-limited" ? "16 GB" : "downloads once"))
         }
         view.finish()
         for current in AppModel.engineModels {

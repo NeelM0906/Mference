@@ -197,7 +197,7 @@ fixture starts with Web search off, no Mail account and no Calendar access.
 - `models-firstrun` offers **Start chatting** with installed Gemma and its
   image support. Swift-Qwen4 takes 30 seconds to load. MiniCPM5 15B has
   an incomplete file.
-- `models-missing` shows how to restore Gemma from the offline installer.
+- `models-missing` offers the Gemma download. The harness never reaches the network.
 - `models-limited` shows the chat limit for an 8 GB Mac. This exercises
   interface logic only. It cannot qualify physical hardware.
 - `empty` skips first run and opens a workspace with no models or sample data.

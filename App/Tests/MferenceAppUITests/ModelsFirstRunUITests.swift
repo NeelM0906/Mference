@@ -96,7 +96,7 @@ import Testing
         #expect(ChatGreetingView.setupText(for: .minicpm5_15b, state: .downloading(complete)).contains("Checking"))
 
         let service = ScriptedEngineService(options: [
-            ModelOption(model: .gemma4_12b, availability: .notInstalled(reason: "Open “Install Mference”.")),
+            ModelOption(model: .gemma4_12b, availability: .notInstalled(reason: "Not installed. Download it in Settings > Models.")),
             ModelOption(model: .apple, availability: .ready),
         ])
         let chat = ChatViewModel(service: service,
@@ -107,7 +107,7 @@ import Testing
         await waitUntil { chat.needsFirstModel }
         #expect(!chat.isReadingFirstModelList)
         let library = FixtureModelLibrary()
-        let missing = "Open “Install Mference”."
+        let missing = "Not installed. Download it in Settings > Models."
         let gemma = ModelLibraryRow(model: .gemma4_12b, state: .notInstalled(reason: missing),
                                      sizeBytes: 7_381_377_792, isDefault: true, fit: .fits,
                                      availability: .notInstalled(reason: missing))
@@ -119,16 +119,8 @@ import Testing
                                         size: CGSize(width: 760, height: 640))
         #expect(!chat.canSend)
         #expect(chat.model == .gemma4_12b)
-        #expect(ChatGreetingView.setupText(for: .gemma4_12b, state: .notInstalled).contains("Install Mference"))
+        #expect(ChatGreetingView.setupText(for: .gemma4_12b, state: .notInstalled).contains("Download it in Models"))
         #expect(library.downloads.isEmpty && service.requests.isEmpty)
-    }
-
-    @Test func offlineRecoveryDoesNotPromiseToKeepAnUnsentDraftAcrossQuit() {
-        let text = ChatGreetingView.setupText(for: .gemma4_12b, state: .notInstalled)
-        #expect(text.contains("installed model"))
-        #expect(text.contains("“Install Mference”"))
-        #expect(text.lowercased().contains("copy your draft before quitting"))
-        #expect(!text.contains("stay here"))
     }
 
     @Test func firstChatPreservesMemoryAndLocalRepairAdvice() {
@@ -147,8 +139,7 @@ import Testing
         let interrupted = TransferProgress(completedBytes: 1, totalBytes: 4)
         for state in [ModelEntryState.downloadFailed("/Users/example/file"), .paused(interrupted)] {
             let message = ChatGreetingView.setupText(for: .gemma4_12b, state: state)
-            #expect(message.contains("Install Mference"))
-            #expect(!message.contains("ownload") && !message.contains("/Users/"))
+            #expect(message.contains("Models") && !message.contains("/Users/"))
         }
     }
 
@@ -236,7 +227,7 @@ import Testing
     }
 
     @Test func anUnusableInstallThatCannotBeReinstalledHereOnlyExplains() {
-        let reason = UnusableInstall.prefix + "Gemma could not be verified. Open “Install Mference”."
+        let reason = UnusableInstall.prefix + "Gemma could not be verified."
         let row = ModelLibraryRow(model: .gemma4_12b, state: .notInstalled(reason: reason), sizeBytes: 0, isDefault: false,
                                   fit: .fits, availability: .notInstalled(reason: reason))
         let entry = LiveModelLibraryModel.entry(row)

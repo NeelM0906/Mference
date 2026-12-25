@@ -21,7 +21,7 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: managed.path))
     }
 
-    @Test func localVerificationIsOfflineAndCannotSourceAMissingModel() async throws {
+    @Test func localVerificationWorksOfflineAndAMissingModelWaitsForTheNetwork() async throws {
         let folder = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }
         let bytes = fakeModelBytes(4_096)
@@ -33,7 +33,7 @@ import Testing
             _ = try await manager.download(approval)
             Issue.record("A missing offline file appeared ready")
         } catch let error as DownloadError {
-            #expect(error.userMessage.contains("Install Mference"))
+            #expect(error == .offline)
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
         try bytes.write(to: file)
@@ -43,11 +43,10 @@ import Testing
 
     @Test func pinsAndPartsMatchTheDistributedFiles() {
         let gemma = DownloadSource.gemma4_12b
-        #expect(gemma.isIncluded)
         #expect(gemma.totalBytes == 7_381_377_792)
         #expect(gemma.sha256 == "353689371aa274a6f697d68e81894b2909449139fdc817c9c96b9fd15cd91fa5")
         #expect(DownloadSource.imageUnderstanding == [.gemma4_12b: .gemmaImageUnderstanding])
-        #expect(DownloadSource.gemmaImageUnderstanding.isIncluded)
+        #expect(DownloadSource.gemmaImageUnderstanding.sha256 == "c98c069a7979eebb2b76429876b0d907d0f4153a0ac73458dc6f12e1c79f45d6")
         #expect(DownloadSource.gemmaImageUnderstanding.totalBytes == 122_031_040)
         let swift = DownloadSource.swiftQwen4
         #expect(swift.totalBytes == 25_540_333_728)

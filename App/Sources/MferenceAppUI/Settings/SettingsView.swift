@@ -367,9 +367,6 @@ public struct SettingsView: View {
                     .buttonStyle(.mfSecondary)
                     .disabled(offline)
                     .accessibilityLabel("Resume downloading \(entry.title)")
-            case .notInstalled where entry.isIncluded, .downloadFailed where entry.isIncluded:
-                Text(ModelEntry.restoreGemmaInstructions)
-                    .font(MFFont.callout).foregroundStyle(MFColor.secondary)
             case .downloadFailed:
                 ModelStatusBadge(state: entry.state)
                 Button(entry.isSplit && entry.downloadBytes == 0 ? "Verify" : "Retry") { pendingDownload = entry }
@@ -411,12 +408,12 @@ public struct SettingsView: View {
         if let status = entry.splitStatus { parts.append(status) }
         if let size = entry.displayedFileBytes, !entry.checkingSplit, !entry.isSplit || size > 0 {
             let bytes = ModelFormat.bytes(size).replacingOccurrences(of: " ", with: "\u{00A0}")
-            let use = entry.state.isInstalled ? "on disk" : entry.isIncluded ? "to restore" : "download"
+            let use = entry.state.isInstalled ? "on disk" : "download"
             parts.append("\(bytes) \(use)")
         }
         if let licence = entry.licence { parts.append(licence) }
         var subtitle = parts.joined(separator: " · ")
-        if let status = entry.includedImageStatus { subtitle += "\n" + status }
+        if let status = entry.imageStatus { subtitle += "\n" + status }
         // Why a load or download failed (the badge stays short).
         if let reason = ModelTableRow.failureLine(entry.state) {
             subtitle += "\n" + reason
