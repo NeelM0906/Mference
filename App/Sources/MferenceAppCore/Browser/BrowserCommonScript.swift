@@ -329,19 +329,17 @@ enum BrowserCommonScript {
       }
       return sum % 10 === 0;
     };
-    /** `text` without card numbers, also when other digits follow one ("4242 4242 4242 4242 12/34"). */
-    const withoutCards = text => text.replace(/\d+(?:[ -]\d+)*/g, run => {
-      if (run.length < 13) return run;
-      const parts = run.split(/([ -])/), kept = [];
-      for (let i = 0; i < parts.length; i += 2) {
+    /** Where card numbers stand in `text`, each as [from, to], also when other digits follow one ("4242 4242 4242 4242 12/34"). */
+    const cardsIn = text => [...text.matchAll(/\d+(?:[ -]\d+)*/g)].flatMap(({ 0: run, index }) => {
+      const parts = run.length < 13 ? [] : [...run.matchAll(/\d+/g)], found = [];
+      for (let i = 0; i < parts.length; i++) {
         let digits = '', end = i;
-        while (end < parts.length && digits.length < 19 && !isCardNumber(digits += parts[end])) end += 2;
-        const isCard = isCardNumber(digits);
-        kept.push(isCard ? '[hidden]' : parts[i]);
-        if (isCard) i = end;
-        if (i + 1 < parts.length) kept.push(parts[i + 1]);
+        while (end < parts.length && digits.length < 19 && !isCardNumber(digits += parts[end][0])) end++;
+        if (!isCardNumber(digits)) continue;
+        found.push([index + parts[i].index, index + parts[end].index + parts[end][0].length]);
+        i = end;
       }
-      return kept.join('');
+      return found;
     });
     /** Letters and digits as they look, without accents and in one width: "4\u0301" is a 4 to a reader. */
     const bare = text => squash(text.normalize('NFKD').replace(/\p{M}/gu, ''));
@@ -350,19 +348,29 @@ enum BrowserCommonScript {
       const seen = withoutCopies(text), letters = bare(seen), rest = withoutCopies(letters);
       return rest === letters ? seen : rest;
     };
-    /** `text` without the long numbers typed on the page, also right beside other digits ("424242424242424212/34"). The longest first: one is noted while it is typed. */
-    const withoutTypedNumbers = text => {
-      const digits = cards.size ? text.replace(/\D/g, '') : '';
-      const found = [...cards].filter(one => digits.includes(one)).sort((a, b) => b.length - a.length);
-      return found.reduce((rest, one) => rest.replace(new RegExp([...one].join('[ -]?'), 'g'), '[hidden]'), text);
-    };
-    /** Whole card numbers first, then the longest of the rest, then parts of long numbers. */
-    const withoutCopies = text => {
-      text = withoutCards(withoutTypedNumbers(text));
+    /**
+     * `text` with `mark` in place of every card number, every copy of a typed text and every part of a typed long number. All are
+     * looked for in the text as it is, and what they cover together goes: taking one out first would leave the rest of another.
+     */
+    const marked = (text, mark) => {
+      const found = cardsIn(text), add = pattern => { for (const one of text.matchAll(pattern)) found.push([one.index, one.index + one[0].length]); };
       // Most lines hold none: looking for the letters and digits alone is much faster than every pattern.
-      const word = text.replace(/[^\p{L}\p{N}\p{M}]+/gu, '').toLowerCase(), letters = bare(word);
-      for (const { pattern } of [...copies.values()].filter(({ signs }) => word.includes(signs) || letters.includes(signs)).sort((a, b) => b.length - a.length)) text = text.replace(pattern, '[hidden]');
-      return cards.size ? text.replace(/\d{4,}/g, part => [...cards].some(one => one.includes(part)) ? '[hidden]' : part) : text;
+      const word = text.replace(/[^\p{L}\p{N}\p{M}]+/gu, '').toLowerCase(), letters = bare(word), digits = text.replace(/\D/g, '');
+      for (const { pattern, signs } of copies.values()) if (word.includes(signs) || letters.includes(signs)) add(pattern);
+      // Also right beside other digits: "424242424242424212/34".
+      for (const one of cards) if (digits.includes(one)) add(new RegExp([...one].join('[ -]?'), 'g'));
+      if (cards.size) for (const one of text.matchAll(/\d{4,}/g)) if ([...cards].some(card => card.includes(one[0]))) found.push([one.index, one.index + one[0].length]);
+      let rest = '', at = 0;
+      for (const [from, to] of found.sort((a, b) => a[0] - b[0])) {
+        if (from >= at) rest += text.slice(at, from) + mark;
+        at = Math.max(at, to);
+      }
+      return rest + text.slice(at);
+    };
+    /** Twice, as what stood right beside a copy can be one of its own: the "12/34" after a card number. The mark is no character of any text. */
+    const withoutCopies = text => {
+      const once = marked(text, '\uFFFF');
+      return once === text ? text : marked(once, '\uFFFF').replaceAll('\uFFFF', '[hidden]');
     };
     /** A number of three or four signs that is all a text says, like a year: "2029 ✓". Beside its like, one that is hidden tells what it is. */
     const numberIn = text => /^\d{3,4}$/.exec(squash(text).replace(/[^\p{L}\p{N}]+/gu, ''))?.[0] ?? '';
