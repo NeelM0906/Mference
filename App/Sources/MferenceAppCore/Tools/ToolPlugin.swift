@@ -210,6 +210,9 @@ public struct ToolRunContext: Sendable {
     public internal(set) var chosen: Set<String>?
     /// What the call is doing as it goes (the answer's step list).
     public var progress: @Sendable (ToolProgress) -> Void
+    /// The call led to a page it was not asked to open, such as a link it
+    /// pressed: the page gets a row of its own in "What Mference sent".
+    public internal(set) var opened: @Sendable (URL) -> Void = { _ in }
     /// Brings an area into the answer; only `find_tools` gets it.
     var bringIn: (@Sendable (_ area: String) async -> ToolOutcome)?
 
@@ -287,6 +290,16 @@ public protocol ToolPlugin: Sendable {
     /// Whether the tools' results are the person's own data (files, mail,
     /// events). True unless the plugin reads only public pages.
     var returnsPrivateText: Bool { get }
+    /// Whether a call gets a row in "What Mference sent" when nobody was asked
+    /// and it takes no private text to a new place. True unless it only looks
+    /// around where the person can see it already (reading, scrolling or
+    /// pressing on a page).
+    func isRecorded(_ call: ToolCall) -> Bool
+    /// The tools read what others wrote (a mail, a page, a service's answer)
+    /// without asking. A text in it could talk the model into sending private
+    /// text away, so they are offered, and run, only where the chat looks for
+    /// that (`OpenAgentFeatures.asksBeforePrivateTextLeaves`).
+    var needsPrivateTextCheck: Bool { get }
 }
 
 extension ToolPlugin {
@@ -308,6 +321,8 @@ extension ToolPlugin {
     public func outbound(for call: ToolCall) -> OutboundContent? { nil }
     public func outbound(for call: ToolCall, chosen: Set<String>) -> OutboundContent? { outbound(for: call) }
     public var returnsPrivateText: Bool { true }
+    public var needsPrivateTextCheck: Bool { false }
+    public func isRecorded(_ call: ToolCall) -> Bool { true }
 
     /// The grant that covers `call`; nil when none may (a change inside a
     /// scope: its card has no words for "this tool, on this site only").

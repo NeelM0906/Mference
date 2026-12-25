@@ -428,6 +428,7 @@ public final class ChatRunner {
                 // Writes that finished after an earlier answer stopped: the
                 // model hears what they did before this request.
                 let late = host?.takeLateNotes(conversationID: conversation.id) ?? []
+                for text in late { tools?.hold(text) }
                 // Late completions must reach the next model request with
                 // their timing and context, even on a status question.
                 if late.isEmpty, usesRecord, round == 0, carried == nil, !answerNowRequested, let tools,
@@ -1437,7 +1438,7 @@ public final class ChatRunner {
                 $0.finishRawValue = ChatAction.steeredMark
             }
             committed += 1
-            tools?.personWrote(saved.content, attachments: saved.attachments.map(\.text))
+            tools?.personWrote(saved.content, attachments: saved.attachments.flatMap(\.privateText))
             if usesRecord, message.id != steered.last?.id, let anchor = ChatSystemPrompt.dateAnchor(for: saved) {
                 let date = ChatSystemPrompt.dateNote(now: saved.createdAt)
                 records.update(conversation.id) { $0.noteDate(date, after: anchor) }
