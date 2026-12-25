@@ -37,6 +37,8 @@ final class BrowserErrand: BrowserWindowModel {
     /// The person pressed or typed on the page since it was last read.
     @ObservationIgnored private var isTouched = false
     @ObservationIgnored private var isClosed = false
+    /// The answer ended while the person had the page. It stays theirs until they hand it back.
+    @ObservationIgnored private var isAnswerOver = false
     /// The site of the page the person handed back: that page may be read,
     /// also where `browser_open` was never allowed to go.
     @ObservationIgnored private var handedOver: String?
@@ -99,10 +101,12 @@ final class BrowserErrand: BrowserWindowModel {
 
     func handBack() {
         guard phase == .personHasPage else { return }
+        finishStep(.done, saying: "You handed the page back")
+        // Nobody waits for it any more.
+        guard !isAnswerOver else { return leave(.finished) }
         takeBack()
         // The page they see, not one still on its way.
         handedOver = BrowserSite.allowed(by: guardian.page)
-        finishStep(.done, saying: "You handed the page back")
     }
 
     /// Ends at once: the page stops loading, and no further call does
@@ -114,16 +118,17 @@ final class BrowserErrand: BrowserWindowModel {
             webView.stopLoading()
         }
         leave(.stopped)
-        pages.clear(chat)
         finishStep(.failed)
         addStep("You stopped this", .failed)
         onStop()
     }
 
-    /// The answer is over. The page stays open for the person, and the next
-    /// answer in this chat can go on with it.
+    /// The answer is over, and the page is the person's: another answer may
+    /// open an address here, but does not read what they left.
     func finish() {
         guard phase.isRunning else { return }
+        pages.clear(chat)
+        guard phase != .personHasPage else { return isAnswerOver = true }
         leave(.finished)
         finishStep(.done)
     }
@@ -149,7 +154,7 @@ final class BrowserErrand: BrowserWindowModel {
         for end in underWay.values { end() }
         var page = pages.page(of: chat)
         page.isOutOfDate = true
-        pages.set(page, of: chat)
+        next == .personHasPage ? pages.set(page, of: chat) : pages.clear(chat)
     }
 
     private func takeBack() {
@@ -186,10 +191,18 @@ final class BrowserErrand: BrowserWindowModel {
 
     func run(_ call: BrowserCall, scope: String?, progress: @Sendable (ToolProgress) -> Void) async -> ToolOutcome {
         isAsking(false)
+        isAnswerOver = false
         let hadToWait = phase == .personHasPage, isOpen = if case .open = call { true } else { false }
         await waitForTurn()
         // Only a new answer takes the page back, not one that ended while it waited.
-        if phase == .finished, !hadToWait, !Task.isCancelled { takeBack() }
+        if phase == .finished, !hadToWait, !Task.isCancelled {
+            guard isOpen else { return Self.failed(BrowserTools.nothingOpen) }
+            if isTouched {
+                isTouched = false
+                return Self.failed("The person used the page since the last answer, so nothing was opened over it. Ask them whether you may, then call browser_open again.")
+            }
+            takeBack()
+        }
         guard phase == .working, !Task.isCancelled else { return over }
         let turn = turns
         // With all its windows covered the Mac would let the app doze, and the page with it.

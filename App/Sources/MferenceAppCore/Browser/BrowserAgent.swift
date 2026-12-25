@@ -69,6 +69,8 @@ public final class BrowserAgent {
                 let next = try await BrowserErrand(chat: chat, rule: rule, store: store(), rules: ruleStore, pages: pages)
                 // The answer or its chat ended while the browser was opening.
                 guard !Task.isCancelled, opening?.isWanted == true else { return BrowserErrand.failed("The browser was not opened.") }
+                // Its chat went on with it meanwhile.
+                if let errand, errand.chat != chat, errand.phase.isRunning { return BrowserErrand.failed("Another chat is using the browser. The person can stop it there.") }
                 next.onStop = { [weak self] in self?.stopAnswer(chat) }
                 next.onTakeOver = { [weak self] in self?.withdrawQuestion(chat) }
                 // One for the other, so the window stays where it is.

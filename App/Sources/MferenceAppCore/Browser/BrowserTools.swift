@@ -18,8 +18,8 @@ enum BrowserTools {
 
     static let all = [open, read, scroll, back]
 
-    static let nothingOpen = "No page is open. Open one with browser_open."
-    static let askThem = "If it is needed, ask the person to press Take over in the browser window and do it, and end your answer there."
+    static let nothingOpen = "No page is open for you. Open one with browser_open."
+    static let askThem = "If it is needed, ask the person to do it in the browser window, and end your answer there."
 
     private enum Property {
         case text(String), choice([String])

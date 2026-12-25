@@ -27,6 +27,14 @@ import WebKit
         errand.webView.evaluateJavaScript("for (const end = Date.now() + 3000; Date.now() < end;);") { _, _ in }
     }
 
+    /// What reading the page tells within a time. It may wait for the person.
+    private func read(_ answer: Answer, for time: Duration) async -> String {
+        let call = Task { await answer.session.run(toolCall("browser_read"), context: ToolRunContext(conversation: answer.chat)) }
+        let end = Task { try? await Task.sleep(for: time); call.cancel() }
+        defer { end.cancel() }
+        return await call.value.content
+    }
+
     // MARK: Take over
 
     @Test func nothingIsReadWhileThePersonHasThePage() async throws {
@@ -86,17 +94,15 @@ import WebKit
     /// The page the person hands back may be read, wherever it is. One they went to without handing it back may not.
     @Test(arguments: [true, false]) func aSiteThePersonWentToIsReadOnlyWhenHandedBack(_ isHandedBack: Bool) async throws {
         let (answer, errand) = try await opened()
-        if isHandedBack { errand.takeOver() } else { answer.agent.answerEnded(answer.chat) }
+        errand.takeOver()
         try await answer.asPage("location.href = `http://localhost:${location.port}/next`")
         #expect(await eventually { errand.guardian.page?.host() == "localhost" && !errand.webView.isLoading })
-        if isHandedBack { errand.handBack() }
-        let content = await answer.run("browser_read").content
-        #expect(content.contains("Soup") == isHandedBack && content.contains("Call browser_open") != isHandedBack, "\(content)")
-        if isHandedBack {
-            // That was no permission to go further there by itself.
-            answer.agent.answerEnded(answer.chat)
-            #expect(!(await answer.run("browser_read").content.contains("Soup")))
-        }
+        if isHandedBack { errand.handBack() } else { answer.agent.answerEnded(answer.chat) }
+        #expect(await read(answer, for: .milliseconds(1_500)).contains("Soup") == isHandedBack)
+        // That was no permission to read it again later.
+        errand.handBack()
+        answer.agent.answerEnded(answer.chat)
+        #expect(!(await answer.run("browser_read").content.contains("Soup")))
     }
 
     /// The person's own move ends after Hand back: it leads Mference nowhere new.
@@ -174,6 +180,41 @@ import WebKit
 
     // MARK: The answer's end, and other chats
 
+    /// Taken over, and then the answer ends: the page is still theirs, also for the next answer, until they hand it back.
+    @Test func thePageStaysThePersonsWhenTheAnswerEnds() async throws {
+        let (answer, errand) = try await opened()
+        errand.takeOver()
+        answer.agent.answerEnded(answer.chat)
+        #expect(errand.phase == .personHasPage, "the window still offers Hand back")
+        try await answer.asPage("document.querySelector('h1').textContent = 'Signed in as Dana'")
+        #expect(await answer.run("browser_read").content.hasPrefix("refused:"))
+        #expect(!(await read(answer, for: .milliseconds(800)).contains("Dana")))
+        answer.agent.answerEnded(answer.chat)
+        errand.handBack()
+        #expect(errand.phase == .finished, "nobody waits for it")
+        #expect(!(await read(answer, for: .milliseconds(800)).contains("Dana")))
+        // An answer that asks for the page again gets it from the site.
+        #expect(await answer.open("/page").content.contains("Before") && errand.phase == .working)
+    }
+
+    /// "It is yours until you close the window", says the window after an answer.
+    @Test func whatThePersonDoesAfterAnAnswerIsNotRead() async throws {
+        let (answer, errand) = try await opened()
+        answer.agent.answerEnded(answer.chat)
+        #expect(errand.phase == .finished && errand.phase.isPersonsPage)
+        try await answer.asPage("document.querySelector('h1').textContent = 'Signed in as Dana'; document.cookie = 'person=dana'")
+        press(errand)
+        for (tool, arguments) in [("browser_read", [:]), ("browser_scroll", ["direction": "down"]), ("browser_back", [:])] {
+            #expect(await answer.run(tool, arguments).content == "refused: \(BrowserTools.nothingOpen)")
+            #expect(await answer.session.run(toolCall(tool, arguments), context: ToolRunContext(conversation: answer.chat)).content == BrowserTools.nothingOpen)
+        }
+        let first = await answer.open("/next")
+        #expect(first.content.contains("nothing was opened over it") && !first.content.contains("Dana") && errand.guardian.page?.path == "/page")
+        #expect(await answer.open("/next").content.contains("Soup"))
+        // The same browser: what the person signed in to is still there.
+        #expect(try await errand.webView.evaluateJavaScript("document.cookie") as? String == "person=dana")
+    }
+
     @Test func aWaitingCallDoesNotTakeThePageBackAfterTheAnswer() async throws {
         let (answer, errand) = try await opened()
         errand.takeOver()
@@ -182,7 +223,7 @@ import WebKit
         answer.agent.answerEnded(answer.chat)
         call.cancel()
         _ = await call.value
-        #expect(errand.phase == .finished && errand.phase.isPersonsPage)
+        #expect(errand.phase == .personHasPage)
     }
 
     /// The chat's own Stop cancels a call in the middle. The page is still there afterwards.
@@ -193,7 +234,7 @@ import WebKit
         call.cancel()
         _ = await call.value
         answer.agent.answerEnded(answer.chat)
-        #expect(await answer.run("browser_read").content.contains("Address: 127.0.0.1") || errand.guardian.page != nil)
+        #expect(await answer.open("/page").content.contains("Before"))
         #expect(errand.phase == .working)
     }
 

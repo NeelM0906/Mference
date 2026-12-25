@@ -270,24 +270,25 @@ extension BrowserNavigationGuard.Stop {
     var message: String {
         switch self {
         case .newSite(let url):
-            "The page wanted to go to another site, and stays here: " + WebToolbox.neutralize(ToolPresentation.line(url.absoluteString, limit: 500))
-                + "\nTo go there, call browser_open with that address; it asks the person."
+            "The page wanted to go to another site, and stays here. If the task needs that address, call browser_open with it; it asks the person."
+                + Self.fenced(url.absoluteString, limit: 500)
         case .refused(let refusal): refusal.message
         case .download: "The page started a download. Mference's browser never downloads."
         case .upload: "The page asked for a file. Mference's browser never gives one."
         case .newWindow: "The page tried to open a new window, which stays closed."
         case .form: "The page tried to send a form by itself. It was not sent. \(BrowserTools.askThem)"
-        case .question(let text): "The page asked \(Self.quoted(text)) and was told no. Only the person answers such a question. \(BrowserTools.askThem)"
-        case .said(let text): "The page said \(Self.quoted(text))."
+        case .question(let text): "The page asked a question and was told no. Only the person answers it. \(BrowserTools.askThem)" + Self.fenced(text, limit: 200)
+        case .said(let text): "The page put up a message." + Self.fenced(text, limit: 200)
         case .signInBox: "The site asks for a name and password before it opens, which Mference's browser never gives."
         case .failed(let reason): "The page did not open: \(reason)"
         }
     }
 
-    /// The page's own words outside its fenced text: on one line, and unable
-    /// to end their own quotation marks.
-    private static func quoted(_ text: String) -> String {
-        "“" + WebToolbox.neutralize(ToolPresentation.line(text.replacing(/[“”"]/, with: "'"), limit: 200)) + "”"
+    /// What the page wrote, an address it chose too, stands inside the
+    /// untrusted-content markers like the page's text.
+    private static func fenced(_ text: String, limit: Int) -> String {
+        let markers = WebToolbox.markers()
+        return "\n\(markers.start)\n\(WebToolbox.neutralize(ToolPresentation.line(text, limit: limit)))\n\(markers.end)"
     }
 }
 
