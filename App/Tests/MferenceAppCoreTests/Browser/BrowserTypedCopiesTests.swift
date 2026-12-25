@@ -144,6 +144,15 @@ import WebKit
         #expect(text.contains("valid until [hidden] or [hidden]. Delivery 8/\(year), $2.\(year.suffix(2))."), "\(text)")
     }
 
+    /// The same for a field that takes a month and a year in one, filled in or found filled.
+    @Test(arguments: [true, false]) func anExpiryFromAMonthFieldThatIsGoneStaysHidden(_ isRead: Bool) async throws {
+        let page = try await BrowserTestPage.showing("<label>Valid until <input type='month' autocomplete='cc-exp'\(isRead ? " value='2031-08'" : "")></label>")
+        if isRead { _ = try await reading(page) } else { try await type(["2031-08"], in: "document.querySelector('input')", on: page) }
+        try await page.asPage("document.body.innerHTML = '<p>Visa ending 1111, valid until 08/31, 8/2031 or 2031-08. Delivery 9/2031.</p>'; return 1")
+        let text = try await reading(page)
+        #expect(text.contains("valid until [hidden], [hidden] or [hidden]. Delivery 9/2031."), "\(text)")
+    }
+
     /// Typed in a frame of the same site, or in a shadow tree, that nobody sees any more.
     @Test func whatStandsInAHiddenPartOfThePageIsHidden() async throws {
         let page = try await BrowserTestPage.showing("<p></p><iframe srcdoc=\"<label>Verification code <input></label>\"></iframe><div id='host' style='display:none'></div>")
