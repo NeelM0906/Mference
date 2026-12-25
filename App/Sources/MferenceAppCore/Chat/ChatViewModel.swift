@@ -970,16 +970,17 @@ public final class ChatViewModel {
         newChat()
         if filesBlockedReason == nil { filesEnabled = true }
         // The name may be someone else's, and is sent as the person's words.
-        draft = Self.aboutFile.start + ToolEvidenceText.escapingControls(file.lastPathComponent) + Self.aboutFile.end
+        draft = Self.aboutFile.start + ToolEvidenceText.escapingControls(file.lastPathComponent) + Self.aboutFile.end + " "
     }
 
-    private static let aboutFile = (start: "About “", end: "”: ")
+    private static let aboutFile = (start: "About “", end: "”:")
 
     /// The file's name in a first message Find's "Ask about this" began, and
-    /// what the person wrote after it.
+    /// what the person wrote after it, if anything. The name ends at the last
+    /// mark: one inside it must not pass its end off as their words.
     private static func askedFile(in text: String) -> (name: String, rest: String)? {
-        guard text.hasPrefix(aboutFile.start), let end = text.range(of: aboutFile.end) else { return nil }
-        return (String(text[..<end.lowerBound].dropFirst(aboutFile.start.count)), String(text[end.upperBound...]))
+        guard text.hasPrefix(aboutFile.start), let end = text.range(of: aboutFile.end, options: .backwards) else { return nil }
+        return (String(text[..<end.lowerBound].dropFirst(aboutFile.start.count)), String(text[end.upperBound...].drop(while: \.isWhitespace)))
     }
 
     /// A review uses a fresh private draft, never a silent tool call. Preserve

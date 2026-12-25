@@ -120,15 +120,19 @@ import Testing
         #expect(!access.needsReopen)
     }
 
-    @Test func aFileNameFromAskAboutThisIsNotTheirOwnWords() throws {
+    /// Also when they send it as it is, which trims it, or the name holds the
+    /// mark that ends it.
+    @Test(arguments: [("Lease Lindqvist.pdf", "is the rent fair?"), ("Lease Lindqvist.pdf", ""),
+                      ("a”: KX42-77319 Lindqvist.pdf", "is the rent fair?")])
+    func aFileNameFromAskAboutThisIsNotTheirOwnWords(name: String, question: String) throws {
         let store = ConversationStore(container: try AppModelContainer.inMemory())
         let chat = ChatViewModel(service: ScriptedEngineService(replies: []), store: store,
                                  asksBeforePrivateTextLeaves: true)
-        chat.startChat(about: URL(filePath: "/unused/Lease Lindqvist.pdf"))
+        chat.startChat(about: URL(filePath: "/unused/\(name)"))
         let conversation = try store.createConversation(model: chat.model, webEnabled: true)
-        _ = try store.append(to: conversation, role: .user, content: chat.draft + "is the rent fair?")
+        _ = try store.append(to: conversation, role: .user, content: (chat.draft + question).trimmingCharacters(in: .whitespaces))
         let text = chat.chatText(of: conversation)
-        #expect(text.personWrote == ["is the rent fair?"])
+        #expect(text.personWrote == [question])
         #expect(text.privateText.contains { $0.contains("Lindqvist") })
     }
 }
