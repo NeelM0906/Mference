@@ -538,6 +538,8 @@ import WebKit
         try await page.asPage("""
         document.querySelector('textarea').value = 'x1'.repeat(500000);
         document.querySelector('main').innerHTML = Array.from({ length: 30000 }, (_, i) => `<input value="a${i}b">`).join('');
+        // Laying all of it out is the page's work, not the reader's.
+        document.body.offsetHeight;
         """)
         let started = ContinuousClock.now
         #expect(try await reader.read(page.webView).controls.count == BrowserPageReader.maxControls)

@@ -263,7 +263,7 @@ enum BrowserCommonScript {
       const find = (source, isWord, isExact = true) => {
         // As words of their own: a CVC of 737 is not in "7370", but is in "CVC737".
         const edge = /\p{L}/u.test(text) ? '[\\p{L}\\p{N}]' : '\\d', whole = isWord ? `(?<!${edge})${source}(?!${edge})` : source;
-        copies.set(whole, { signs: isExact ? word : '', length: signs.length, pattern: new RegExp(whole, 'giu') });
+        copies.set(whole, { signs: isExact ? word : '' });
       };
       // Also in pieces that stand beside each other.
       const escaped = [...text].map(one => one.replace(/[.*+?^${}()|[\]\\\/]/, '\\$&'));
@@ -356,7 +356,8 @@ enum BrowserCommonScript {
       const found = cardsIn(text), add = pattern => { for (const one of text.matchAll(pattern)) found.push([one.index, one.index + one[0].length]); };
       // Most lines hold none: looking for the letters and digits alone is much faster than every pattern.
       const word = text.replace(/[^\p{L}\p{N}\p{M}]+/gu, '').toLowerCase(), letters = bare(word), digits = text.replace(/\D/g, '');
-      for (const { pattern, signs } of copies.values()) if (word.includes(signs) || letters.includes(signs)) add(pattern);
+      // So each is made when it is first needed: a page can have thousands of fields.
+      for (const [source, copy] of copies) if (word.includes(copy.signs) || letters.includes(copy.signs)) add(copy.pattern ??= new RegExp(source, 'giu'));
       // Also right beside other digits: "424242424242424212/34".
       for (const one of cards) if (digits.includes(one)) add(new RegExp([...one].join('[ -]?'), 'g'));
       if (cards.size) for (const one of text.matchAll(/\d{4,}/g)) if ([...cards].some(card => card.includes(one[0]))) found.push([one.index, one.index + one[0].length]);
