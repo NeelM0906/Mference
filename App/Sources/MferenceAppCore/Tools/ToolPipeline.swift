@@ -463,7 +463,11 @@ public struct ToolPipeline: Sendable {
             answer.hold(raw.content, from: ToolPlace(plugin: known.plugin.id, name: raw.readAt))
         }
         let approval: OutboundRow.Answer = asked ? .approved : .notAsked, callIsPrivate = holdsPrivateText
-        await recordPages(opened(), plugin: known.plugin.id, callIsPrivate: callIsPrivate, approval: approval, in: answer)
+        // Without a result there is nothing to compare the pages with yet: they
+        // wait for it below.
+        if raw != nil || !known.plugin.returnsPrivateText {
+            await recordPages(opened(), plugin: known.plugin.id, callIsPrivate: callIsPrivate, approval: approval, in: answer)
+        }
         // A tool that is stopped can still open a page before it notices.
         if ending != .finished {
             Task {

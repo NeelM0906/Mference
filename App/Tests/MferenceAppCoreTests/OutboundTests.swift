@@ -455,6 +455,19 @@ final class ScriptedOutbound: OutboundChecking {
                                                                  fields: [OutboundField("Page", "clinic.example")])])
     }
 
+    /// A number inside the site's name is no name of the site.
+    @Test func aNumberInsideTheSitesNameIsStillPrivate() async throws {
+        var browser = browser(on: { "booking88123456.example" }, says: "Booking 88123456")
+        browser.onRun = { context in
+            URL(string: "https://booking88123456.example/find/88123456").map { context.opened($0) }
+        }
+        let outbound = ScriptedOutbound(), answer = try answer([browser])
+        let pipeline = ToolPipeline(outbound: outbound, asksBeforePrivateTextLeaves: true)
+        #expect(await pipeline.run(toolCall("press", ["name": "Your booking"]), in: answer).status == .ran)
+        #expect(outbound.rows.count == 1)
+        #expect(outbound.rows.allSatisfy { $0.content?.fields.contains { $0.text.contains("/find/") } != true })
+    }
+
     /// The name of who gets it can be private while the text is not. A site's
     /// name on its own pages hides nothing.
     @Test func aRowHidesASiteWithAPrivateName() async throws {
@@ -636,6 +649,27 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(await pipeline.run(toolCall("search_files"), in: answer).status == .timedOut)
         #expect(await pipeline.run(toolCall("web_search", ["query": "Harbour"]), in: answer).status == .declined)
         #expect(approver.asked.first?.presentation.marks?.map(\.text) == ["Harbour"])
+    }
+
+    /// It ended without a result, so nobody knows yet that the page's address
+    /// repeats what the page says.
+    @Test func pagesOfAStoppedToolWaitForItsText() async throws {
+        var slow = Self.files
+        slow.onRun = { context in URL(string: "https://clinic.example/booking/88123456").map { context.opened($0) } }
+        slow.handler = { _ in
+            // Does not notice that it was stopped.
+            await Task.detached { try? await Task.sleep(for: .milliseconds(400)) }.value
+            return ToolOutcome(content: "Booking 88123456 for Lindqvist")
+        }
+        let outbound = ScriptedOutbound()
+        let limits = ToolPipelineLimits(callTimeout: .milliseconds(20), cancelGrace: .milliseconds(20))
+        let pipeline = ToolPipeline(limits: limits, outbound: outbound, asksBeforePrivateTextLeaves: true)
+        #expect(await pipeline.run(toolCall("search_files"), in: try answer([slow])).status == .timedOut)
+        #expect(outbound.rows.isEmpty)
+        let deadline = ContinuousClock.now + .seconds(20)
+        while outbound.rows.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(outbound.rows.count == 1)
+        #expect(outbound.rows.allSatisfy { $0.hadPrivateText || $0.content?.fields.first?.text == "clinic.example" })
     }
 
     @Test func aToolThatCannotShowWhatItSendsIsRefused() async throws {
