@@ -21,7 +21,8 @@ public struct MailToolsPlugin: ToolPlugin {
     public var id: String { "mail-tools" }
     public var title: String { "Your mail" }
     public var symbol: String { "envelope.open" }
-    public var area: ToolArea? { ToolArea(id: "mail", summary: "search and read the person's email") }
+    public var area: ToolArea? { ToolArea(id: "mail", summary: "search and read the person's email: what people and companies "
+        + "wrote to them, such as orders, bookings and bills") }
     /// Fenced, and bounded by the tools themselves.
     public var mayShortenResults: Bool { false }
     /// Others wrote what these tools read.
