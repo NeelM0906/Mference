@@ -151,8 +151,9 @@ struct MIMEPart {
             guard let (name, value) = current else { return }
             if headers[name] == nil {
                 headers[name] = value
-            } else if name == "reply-to" {
-                // Preserve presence but never choose one of several reply destinations.
+            } else if name == "reply-to" || name == "from" {
+                // Preserve presence but never choose one of several reply
+                // destinations or senders.
                 headers[name] = ""
             }
         }

@@ -246,6 +246,58 @@ private final class SelectionStore71: DataStore {
         #expect(try reader.context.fetchCount(FetchDescriptor<StoredMessage>()) == 2)
     }
 
+    /// The same for a rejected cut, and for a rejected delete of the whole chat.
+    @Test(arguments: [false, true])
+    func rejectedRemovalKeepsTheLiveRows(whole: Bool) throws {
+        let f = try Fixture()
+        let store = f.store
+        let chat = try store.createConversation(model: .gemma4_12b)
+        let other = try store.createConversation(model: .gemma4_12b)
+        let rows = try ["One", "Two", "Three"].map { try store.append(to: chat, role: .user, content: $0) }
+        let apart = try store.append(to: other, role: .user, content: "Apart")
+        f.fault.arm(whole ? chat.persistentModelID : rows[1].persistentModelID)
+        var rejected = false
+        do {
+            if whole { try store.delete(chat) } else { try store.deleteMessages(in: chat, from: 1) }
+        } catch { rejected = true }
+        try #require(rejected && f.fault.count == 1)
+        #expect(!store.context.hasChanges && !chat.isDeleted)
+        try #require(Set(chat.messages.map(ObjectIdentifier.init)) == Set(rows.map(ObjectIdentifier.init)))
+        let next = try store.append(to: chat, role: .assistant, content: "Next")
+        #expect(chat.orderedMessages.map(\.id) == rows.map(\.id) + [next.id])
+        #expect(other.messages.map(ObjectIdentifier.init) == [ObjectIdentifier(apart)])
+        let reader = ConversationStore(context: ModelContext(store.container))
+        let saved = try #require(try reader.conversation(id: chat.id)).orderedMessages
+        #expect(saved.map(\.id) == rows.map(\.id) + [next.id])
+    }
+
+    /// A receipt that could not be settled on disk must not look settled.
+    @Test func rejectedEditOfAMessageIsUndoneInTheLiveChat() throws {
+        let f = try Fixture()
+        let store = f.store
+        let chat = try store.createConversation(model: .gemma4_12b)
+        try store.append(to: chat, role: .user, content: "Earlier")
+        let receipt = try store.append(to: chat, role: .tool, content: "Pending") { $0.finishRawValue = "pending" }
+        try store.update(chat) { $0.recordJSON = Data("before".utf8) }
+        f.fault.arm(receipt.persistentModelID)
+        var rejected = false
+        do {
+            try store.update(chat) {
+                (receipt.content, receipt.finishRawValue) = ("Settled", "settled")
+                $0.recordJSON = Data("after".utf8)
+            }
+        } catch { rejected = true }
+        try #require(rejected && f.fault.count == 1)
+        #expect(!store.context.hasChanges)
+        #expect(receipt.content == "Pending" && receipt.finishRawValue == "pending")
+        #expect(chat.recordJSON == Data("before".utf8))
+        let next = try store.append(to: chat, role: .assistant, content: "Next")
+        let reader = ConversationStore(context: ModelContext(store.container))
+        let saved = try #require(try reader.conversation(id: chat.id))
+        #expect(saved.orderedMessages.map(\.content) == ["Earlier", "Pending", "Next"])
+        #expect(saved.orderedMessages.last?.id == next.id && saved.recordJSON == Data("before".utf8))
+    }
+
     @Test(arguments: ["linked", "paused", "none"])
     func replacementSavesLinkedFactsWithTheNewBranch(_ mode: String) throws {
         let f = try Fixture()
