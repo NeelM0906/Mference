@@ -621,6 +621,12 @@ public actor DownloadManager {
             try recordVerified(source, receipt: receipt)
             return final
         }
+        // A link to a drive that is away keeps its name: stop before
+        // gigabytes arrive that could not be put in place.
+        if (try? manager.destinationOfSymbolicLink(atPath: final.path)) != nil {
+            throw DownloadError.file("\(final.lastPathComponent) is a link to a file that isn’t there. "
+                + "Reconnect its drive, or move the link away and download again")
+        }
         do {
             try manager.createDirectory(at: destination, withIntermediateDirectories: true)
             // Bytes left by another revision of this file start over.

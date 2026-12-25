@@ -157,7 +157,7 @@ import UniformTypeIdentifiers
         let offering = FakeOffering()
         let chat = try Self.chat(options: [ModelOption(model: .gemma4_12b, availability: .ready)], offering: offering)
         defer { chat.stopObserving() }
-        await waitUntil { chat.option(for: .gemma4_12b) != nil }
+        await waitUntil { chat.option(for: .gemma4_12b)?.availability == .ready }
         #expect(!chat.seesImages)
         #expect(chat.imageCaption == "Images are read as text on this Mac")
         chat.attach([notes])

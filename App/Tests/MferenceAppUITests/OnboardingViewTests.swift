@@ -126,11 +126,11 @@ import Testing
         #expect(ModelLibraryView.approvalMessage(for: entry).contains(both))
         #expect(library.downloads.isEmpty, "looking starts nothing")
         #expect(OnboardingView(library: library, downloadsAllowed: false, onFinish: {}).downloadEntry == nil)
+        view.openModels()
+        #expect(opened)
         #expect(ModelLibraryView.approveDownload(entry, in: library))
         #expect(library.downloads == [entry.id])
         #expect(view.status.progress != nil && view.downloadEntry == nil)
-        view.openModels()
-        #expect(opened)
     }
 
     @Test func firstRefreshDoesNotTellAnInstalledUserToReinstall() {

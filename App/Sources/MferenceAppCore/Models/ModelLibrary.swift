@@ -43,7 +43,7 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
     /// The engine's message when the last load of this installed model
     /// failed; cleared by the next successful load.
     public var loadFailure: String?
-    /// Included Gemma image support. Nil for text-only products and on Macs
+    /// Gemma’s image support. Nil for text-only products and on Macs
     /// where the corresponding model is unavailable due to memory.
     public var imageUnderstanding: ImageUnderstandingRow?
 

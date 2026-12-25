@@ -41,6 +41,22 @@ import Testing
         #expect(await manager.state(of: .gemma4_12b) == .installed(file))
     }
 
+    @Test func aLinkToAMissingFileStopsTheDownloadBeforeItStarts() async throws {
+        let folder = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let bytes = fakeModelBytes(4_096)
+        let server = try await LoopbackHTTPServer(routes: ["/g": .init(body: bytes)])
+        let pin = source(.gemma4_12b, url: server.url("/g"), body: bytes)
+        let file = folder.appending(path: pin.localFileName)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: "/Volumes/not-connected/gemma.gguf")
+        await #expect(throws: DownloadError.self) {
+            try await manager([pin], destination: folder).download(DownloadApproval(confirming: pin))
+        }
+        #expect(server.requests.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [pin.localFileName])
+    }
+
     @Test func pinsAndPartsMatchTheDistributedFiles() {
         let gemma = DownloadSource.gemma4_12b
         #expect(gemma.totalBytes == 7_381_377_792)

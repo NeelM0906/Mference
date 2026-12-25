@@ -655,8 +655,7 @@ struct DownloadBanner: View {
     }
 
     var detail: String {
-        [entry.formatDetail, entry.sizeBytes.map(ModelFormat.bytes),
-         "approved by you"]
+        [entry.formatDetail, entry.sizeBytes.map(ModelFormat.bytes), "approved by you"]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
@@ -735,7 +734,7 @@ struct ModelDetailsSheet: View {
                         MFListRow("Licence") { value(licence) }
                     }
                     MFListRow("Size") { value(entry.displayedFileBytes.map(ModelFormat.bytes) ?? "Unknown") }
-                    if let status = entry.includedImageStatus {
+                    if let status = entry.imageStatus {
                         MFListRow("Images", subtitle: status)
                     }
                     MFListRow("Status", subtitle: Self.failure(entry.state) ?? entry.unusableReason) { ModelStatusBadge(state: entry.state) }
