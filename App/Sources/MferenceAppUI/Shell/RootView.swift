@@ -257,10 +257,12 @@ private struct SettingsSection: View {
 public struct ShellCommands: Commands {
     let model: ShellModel
     let updates: (any UpdateServicing)?
+    let lock: AppLock?
 
-    public init(model: ShellModel, updates: (any UpdateServicing)? = nil) {
+    public init(model: ShellModel, updates: (any UpdateServicing)? = nil, lock: AppLock? = nil) {
         self.model = model
         self.updates = updates
+        self.lock = lock
     }
 
     public var body: some Commands {
@@ -268,7 +270,7 @@ public struct ShellCommands: Commands {
             Button("About Mference") { AboutPanel.show() }
             if let updates {
                 Button("Check for Updates…") { Self.checkForUpdates(updates, shell: model) }
-                    .disabled(updates.status == .checking)
+                    .disabled(updates.status == .checking || lock?.isLocked == true)
             }
         }
         CommandGroup(replacing: .help) {
@@ -277,8 +279,21 @@ public struct ShellCommands: Commands {
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") { model.show(.settings) }
                 .keyboardShortcut(ShellModel.shortcut(for: .settings), modifiers: .command)
+                .disabled(lock?.isLocked == true)
+            if let lock { LockNowItem(lock: lock) }
         }
-        CommandMenu("Go") {
+        CommandMenu("Go") { GoMenuItems(model: model, lock: lock) }
+    }
+}
+
+/// The Go menu's items. While Mference is locked they rest: they show nothing,
+/// but they would change where the person lands after the unlock.
+struct GoMenuItems: View {
+    let model: ShellModel
+    let lock: AppLock?
+
+    var body: some View {
+        Group {
             ForEach(ShellModel.sections) { section in
                 Button(section.title) { model.show(section) }
                     .keyboardShortcut(ShellModel.shortcut(for: section), modifiers: .command)
@@ -286,6 +301,19 @@ public struct ShellCommands: Commands {
             Divider()
             Button("Search…") { model.isSearchPresented = true }
                 .keyboardShortcut("k", modifiers: .command)
+        }
+        .disabled(lock?.isLocked == true)
+    }
+}
+
+/// "Lock Now", only while App Lock is on.
+struct LockNowItem: View {
+    let lock: AppLock
+
+    var body: some View {
+        if lock.isOn {
+            Button("Lock Now") { lock.lock() }
+                .disabled(lock.isLocked)
         }
     }
 }

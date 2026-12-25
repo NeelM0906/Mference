@@ -9,16 +9,18 @@ import SwiftUI
 public struct VoiceCommands: Commands {
     let voice: VoiceModels
     let shell: ShellModel
+    let lock: AppLock?
 
-    public init(voice: VoiceModels, shell: ShellModel) {
+    public init(voice: VoiceModels, shell: ShellModel, lock: AppLock? = nil) {
         self.voice = voice
         self.shell = shell
+        self.lock = lock
     }
 
     public var body: some Commands {
         CommandGroup(after: .textEditing) {
             Divider()
-            VoiceMenuItems(voice: voice, shell: shell)
+            VoiceMenuItems(voice: voice, shell: shell, lock: lock)
         }
     }
 }
@@ -29,8 +31,13 @@ public struct VoiceCommands: Commands {
 struct VoiceMenuItems: View {
     let voice: VoiceModels
     let shell: ShellModel
+    var lock: AppLock?
 
     var body: some View {
+        items.disabled(lock?.isLocked == true)
+    }
+
+    @ViewBuilder private var items: some View {
         Button(voice.dictation.isActive ? "Stop Dictating" : "Dictate") { voice.toggleDictation() }
             .keyboardShortcut("d", modifiers: [.command, .shift])
             .disabled(!voice.canToggleDictation)

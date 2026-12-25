@@ -9,7 +9,6 @@ struct MferenceMacApp: App {
     /// Owns the app's services, chat and screen models, and runs the quit
     /// sequence.
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @Environment(\.openWindow) private var openWindow
     @State private var shell = ShellModel(
         selection: ProcessInfo.processInfo.environment[WindowCapture.sectionVariable]
             .flatMap(AppSection.init(rawValue:)) ?? .chat,
@@ -25,56 +24,65 @@ struct MferenceMacApp: App {
     var body: some Scene {
         Window("Mference", id: "main") {
             if let runtime = delegate.runtime {
-                RootView(model: shell)
-                    .defaultAppStorage(AppRuntime.shellDefaults)
-                    // ScreenModels, U4's Scan, Calendar and Mail models and the
-                    // model container, in one call (U2's helper).
-                    .mferenceEnvironment(services: runtime.services,
-                                         screens: runtime.screenModels)
-                    .environment(runtime.services)
-                    .environment(runtime.chat)
-                    .environment(runtime.voice)
-                    .environment(runtime.usage)
-                    // ⌘W closes the window: a dictation stops (the microphone is
-                    // released, its last phrase lands); a meeting keeps going (D7).
-                    .onDisappear {
-                        let voice = runtime.voice
-                        Task { await voice.stopDictation() }
+                AppLockGate(lock: runtime.services.appLock, minimumSize: MFLayout.minimumWindow) {
+                    RootView(model: shell)
+                        .defaultAppStorage(AppRuntime.shellDefaults)
+                        // ScreenModels, U4's Scan, Calendar and Mail models and the
+                        // model container, in one call (U2's helper).
+                        .mferenceEnvironment(services: runtime.services,
+                                             screens: runtime.screenModels)
+                        .environment(runtime.services)
+                        .environment(runtime.chat)
+                        .environment(runtime.voice)
+                        .environment(runtime.usage)
+                        // ⌘W closes the window: a dictation stops (the microphone is
+                        // released, its last phrase lands); a meeting keeps going (D7).
+                        // App Lock takes the content away with the same effect, and
+                        // a window that was closed asks when it opens again.
+                        .onDisappear {
+                            runtime.services.appLock.lock()
+                            let voice = runtime.voice
+                            Task { await voice.stopDictation() }
+                        }
+                }
+                // On the gate and not on RootView, which a locked launch does not
+                // build: ⌥Space and "Ask Mference" need an owner from the start.
+                .onAppear {
+                    // Leaving Notes mid-dictation: the last phrase lands first.
+                    let voice = runtime.voice
+                    shell.finishBeforeLeaving = { section in
+                        VoiceModels.finishBeforeLeaving(section, voice: voice)
                     }
-                    .onAppear {
-                        // Leaving Notes mid-dictation: the last phrase lands first.
-                        let voice = runtime.voice
-                        shell.finishBeforeLeaving = { section in
-                            VoiceModels.finishBeforeLeaving(section, voice: voice)
-                        }
-                        // Calendar's "Open Settings" goes to Settings > Connections.
-                        let shell = shell
-                        runtime.services.apple?.calendar.openSettings = {
-                            shell.openSettings(.connections)
-                        }
-                        // Find's quick panel on ⌥Space, from any app.
-                        if AppRuntime.globalShortcuts, let find = runtime.services.find {
-                            let chat = runtime.chat
-                            let review: (AskSelection) -> Void = { [weak runtime = runtime] selection in
-                                guard let runtime else { return }
-                                runtime.review.enqueue(selection, services: runtime.services, chat: runtime.chat)
-                            }
-                            SelectionService.shared.install(review: review)
-                            FindPanelController.shared.install(
-                                find: find,
-                                isPrivate: { chat.isPrivate },
-                                askAbout: { url in
-                                    chat.startChat(about: url)
-                                    shell.show(.chat)
-                                },
-                                openFind: { shell.show(.find) }, review: review)
-                        }
+                    // Calendar's "Open Settings" goes to Settings > Connections.
+                    let shell = shell
+                    runtime.services.apple?.calendar.openSettings = {
+                        shell.openSettings(.connections)
                     }
-                    .task {
-                        if let path = WindowCapture.requestedPath {
-                            await WindowCapture.captureAndQuit(to: path)
+                    // Find's quick panel on ⌥Space, from any app.
+                    if AppRuntime.globalShortcuts, let find = runtime.services.find {
+                        let chat = runtime.chat
+                        let review: (AskSelection) -> Void = { [weak runtime = runtime] selection in
+                            guard let runtime else { return }
+                            runtime.review.enqueue(selection, services: runtime.services, chat: runtime.chat)
                         }
+                        let lock = runtime.services.appLock
+                        SelectionService.shared.install(review: review, isLocked: { lock.isLocked })
+                        FindPanelController.shared.install(
+                            find: find,
+                            isPrivate: { chat.isPrivate },
+                            isLocked: { lock.isLocked },
+                            askAbout: { url in
+                                chat.startChat(about: url)
+                                shell.show(.chat)
+                            },
+                            openFind: { shell.show(.find) }, review: review)
                     }
+                }
+                .task {
+                    if let path = WindowCapture.requestedPath {
+                        await WindowCapture.captureAndQuit(to: path)
+                    }
+                }
             } else {
                 StoreRecoveryView()
             }
@@ -83,29 +91,22 @@ struct MferenceMacApp: App {
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             if let runtime = delegate.runtime {
-                ShellCommands(model: shell, updates: runtime.services.updates)
+                let lock = runtime.services.appLock
+                ShellCommands(model: shell, updates: runtime.services.updates, lock: lock)
                 CommandGroup(after: .newItem) {
                     Button("Ask About Sources…") {
                         runtime.review.enqueue(.empty, services: runtime.services, chat: runtime.chat)
                     }
+                    .disabled(lock.isLocked)
                 }
-                VoiceCommands(voice: runtime.voice, shell: shell)
+                VoiceCommands(voice: runtime.voice, shell: shell, lock: lock)
             }
         }
 
         // While a meeting records: the time, Open, Pause or Resume, Stop (D7).
         MenuBarExtra(isInserted: Binding(get: { delegate.runtime?.voice.liveMeeting != nil }, set: { _ in })) {
-            if let voice = delegate.runtime?.voice, let live = voice.liveMeeting {
-                RecordingMenuContent(live: live, controls: voice.recordingControls,
-                                     callAudioHint: voice.callAudioHint.map { message in
-                                         .init(message: message, openSettings: { voice.openCallAudioSettings() },
-                                               dismiss: { voice.dismissCallAudioHint() })
-                                     }) {
-                    openWindow(id: "main")
-                    NSApp.activate()
-                    shell.show(.notes)
-                    voice.openLiveMeeting()
-                }
+            if let runtime = delegate.runtime {
+                RecordingMenuBarContent(runtime: runtime, shell: shell)
             }
         } label: {
             if let live = delegate.runtime?.voice.liveMeeting {
@@ -151,6 +152,40 @@ struct StoreRecoveryView: View {
     }
 }
 
+/// The recording item's menu. Its label stays as it is while Mference is
+/// locked, so nobody is recorded without a sign of it.
+private struct RecordingMenuBarContent: View {
+    let runtime: AppRuntime
+    let shell: ShellModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let voice = runtime.voice
+        if let live = voice.liveMeeting {
+            if runtime.services.appLock.isLocked {
+                LockedMenuBarMenu(open: showWindow,
+                                  stopRecording: { Task { await voice.recordingControls?.stopRecording() } },
+                                  quit: { NSApp.terminate(nil) })
+            } else {
+                RecordingMenuContent(live: live, controls: voice.recordingControls,
+                                     callAudioHint: voice.callAudioHint.map { message in
+                                         .init(message: message, openSettings: { voice.openCallAudioSettings() },
+                                               dismiss: { voice.dismissCallAudioHint() })
+                                     }) {
+                    showWindow()
+                    shell.show(.notes)
+                    voice.openLiveMeeting()
+                }
+            }
+        }
+    }
+
+    private func showWindow() {
+        openWindow(id: "main")
+        NSApp.activate()
+    }
+}
+
 /// The menu's content, with the actions pointed at the window, the chat and
 /// the app's quit sequence.
 private struct MenuBarContent: View {
@@ -159,6 +194,14 @@ private struct MenuBarContent: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        if runtime.services.appLock.isLocked {
+            LockedMenuBarMenu(open: showWindow, quit: { NSApplication.shared.terminate(nil) })
+        } else {
+            menu
+        }
+    }
+
+    private var menu: some View {
         MenuBarMenu(model: runtime.menuBar, library: runtime.screenModels.library,
                     settings: runtime.services.settings,
                     actions: MenuBarActions(

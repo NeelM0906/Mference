@@ -56,6 +56,8 @@ public struct SettingsView: View {
     @Environment(FindService.self) private var find: FindService?
     /// Settings › Usage's counts; nil shows its empty state.
     @Environment(UsageLog.self) private var usage: UsageLog?
+    /// Settings › Privacy › App lock; nil while it is not offered.
+    @Environment(AppLock.self) private var appLock: AppLock?
 
     /// A nil input shows that section's honest "not available yet" state.
     public init(library: (any ModelLibraryModel)? = nil, memory: (any MemoryListModel)? = nil,
@@ -502,6 +504,9 @@ public struct SettingsView: View {
                         .buttonStyle(.mfSecondary)
                         .disabled(tools == nil)
                 }
+            }
+            if let appLock {
+                AppLockSettings(lock: appLock).padding(.top, MFSpacing.l)
             }
         }
     }

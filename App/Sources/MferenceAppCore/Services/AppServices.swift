@@ -26,6 +26,9 @@ public final class AppServices {
     /// The chat tools' permission mode (default and per chat) and per-tool
     /// Off, Ask or Allow, kept in the same store as `settings`.
     public let toolSettings: ToolSettings
+    /// Hides Mference until the person unlocks it: the one lock every way into
+    /// the app asks. Always open while `OpenAgentFeatures.appLock` is off.
+    public let appLock: AppLock
     public let modelContainer: ModelContainer
     /// GGUF product model downloads (Quick, Deep, Bonsai); nil where none are offered.
     public let downloads: DownloadManager?
@@ -90,9 +93,12 @@ public final class AppServices {
                 appleChat: (any AppleChatModeling)? = nil,
                 updater: (any UpdaterDriving)? = nil,
                 toolSettings: ToolSettings? = nil,
+                appLock: AppLock? = nil,
                 idleUnload: IdleUnloadControl? = nil) {
         self.engine = engine
-        toolApprovals = ToolApprovals()
+        let lock = appLock ?? Self.makeAppLock(settings)
+        self.appLock = lock
+        toolApprovals = ToolApprovals(waitUntilOpen: { await lock.waitUntilUnlocked() })
         self.toolSettings = toolSettings ?? ToolSettings(store: settings.store)
         if let appleChat {
             let routing = AppleChatRouting(engine: engine, apple: appleChat,
@@ -248,7 +254,8 @@ public final class AppServices {
         let systemAudio = SystemAudioPermission()
         let speech = SpeechService.live(isOffline: { await MainActor.run { settings.offlineMode } },
                                         systemAudio: systemAudio)
-        let permissions = LivePermissionBroker(presentReason: presentPermissionReason,
+        let appLock = makeAppLock(settings)
+        let permissions = LivePermissionBroker(presentReason: reason(presentPermissionReason, behind: appLock),
                                                systemAudio: systemAudio.access)
         let services = AppServices(engine: engine,
                                    settings: settings,
@@ -265,6 +272,7 @@ public final class AppServices {
                                                           permissions: permissions,
                                                           isOffline: { settings.offlineMode }),
                                    updater: SparkleUpdaterDriver(),
+                                   appLock: appLock,
                                    idleUnload: idleUnload)
         // Close meetings and re-queue files the app quit in first; only then
         // purge Recently deleted (notes kept 30 days, with their audio), so
@@ -322,7 +330,8 @@ public final class AppServices {
                                idleUnload: IdleUnloadControl = IdleUnloadControl(delay: nil),
                                physicalMemory: UInt64 = fakePhysicalMemory,
                                appleChat: (any AppleChatModeling)? = nil,
-                               updater: (any UpdaterDriving)? = nil) -> AppServices {
+                               updater: (any UpdaterDriving)? = nil,
+                               appLock: AppLock? = nil) -> AppServices {
         let settings = settings ?? AppSettings(store: InMemorySettingsStore())
         let engine = fakeEngine(installed: installed, seeing: seeing, scripts: scripts, journal: journal,
                                 idleUnload: idleUnload, physicalMemory: physicalMemory)
@@ -351,6 +360,7 @@ public final class AppServices {
                            find: FindService.preview(settings: FindSettings(store: InMemorySettingsStore())),
                            appleChat: appleChat,
                            updater: updater,
+                           appLock: appLock,
                            idleUnload: idleUnload)
     }
 
