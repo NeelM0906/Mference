@@ -160,18 +160,23 @@ struct PrivateText: Sendable {
     private static var numberPattern: Regex<Substring> { #/\+?\(?\d(?:[\d \u{A0}().\/\-]*\d)?/# }
     private static var datePattern: Regex<Substring> { #/\d{4}-\d{2}-\d{2}|\d{1,2}[.\/]\d{1,2}[.\/]\d{2,4}/# }
 
-    /// Reads outward from each "@", so text without one costs nothing.
+    /// Reads outward from each "@", so text without one costs nothing. In a
+    /// page's address a "+" can be a space, so ann+news@a.example is also
+    /// news@a.example.
     private static func emails(in text: String) -> [(range: Range<String.Index>, address: String)] {
         func isName(_ character: Character) -> Bool {
             character.isLetter || character.isNumber || "._%+-".contains(character)
         }
-        return text.indices(where: { $0 == "@" }).ranges.flatMap { Array(text[$0].indices) }.compactMap { at in
+        return text.indices(where: { $0 == "@" }).ranges.flatMap { Array(text[$0].indices) }.flatMap { at -> [(range: Range<String.Index>, address: String)] in
             let name = text[..<at].reversed().prefix(while: isName).count
             let start = text.index(at, offsetBy: -name)
             let host = text[text.index(after: at)...].prefix { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" }
             let end = host.lastIndex { $0.isLetter || $0.isNumber }.map(text.index(after:)) ?? at
-            guard name > 0, end > at, text[at..<end].contains(".") else { return nil }
-            return (start..<end, text[start..<end].lowercased())
+            guard name > 0, end > at, text[at..<end].contains(".") else { return [] }
+            let whole = (range: start..<end, address: text[start..<end].lowercased())
+            guard let plus = text[start..<at].lastIndex(of: "+"), text.index(after: plus) < at else { return [whole] }
+            let ending = text.index(after: plus)..<end
+            return [whole, (ending, text[ending].lowercased())]
         }
     }
 

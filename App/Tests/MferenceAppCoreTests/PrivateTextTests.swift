@@ -66,6 +66,17 @@ import Testing
         #expect(copied(outgoing, held: ["Customer 88123456 12.03.2026", "Paid 12.03.2026", "Rent 1500, deposit 2000"]).isEmpty)
     }
 
+    /// A "+" in a page's address can be a space or itself.
+    @Test func aPlusInAPageAddressHidesNothing() {
+        let held = ["Sent to anna+news@post.example. Call +15550100142"]
+        func page(_ address: String) -> String { OutboundField.page(address).text }
+        #expect(copied(page("https://shop.example/find?email=anna+news@post.example"), held: held) == ["news@post.example"])
+        #expect(copied(page("https://shop.example/find?email=anna%2Bnews@post.example"), held: held) == ["anna+news@post.example"])
+        #expect(page("https://who.example/call/+15550100142").hasSuffix("/call/+15550100142"))
+        #expect(page("https://who.example/s?tel=+15550100142&q=Harbour+Lane+14").hasSuffix("tel=+15550100142&q=Harbour Lane 14"))
+        #expect(copied(page("https://who.example/call/+15550100142"), held: held) == ["+15550100142"])
+    }
+
     /// The person's own number does not cover a private one beside it.
     @Test func aTypedNumberCoversOnlyItself() {
         let held = ["Call Marta at 555-010-0142. Customer 88123456"]
