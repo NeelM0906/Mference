@@ -56,13 +56,16 @@ enum BrowserReaderScript {
     };
     /** The end of a site's name says whose it is. */
     const endOf = host => host.length > 100 ? '…' + host.slice(-100) : host;
-    const roots = [document], found = [], embedded = new Set(), designMode = get(Document, 'designMode'), scrollHeight = get(Element, 'scrollHeight'), clientHeight = get(Element, 'clientHeight');
-    let lines = [], line = null, visited = 0, isCut = false;
+    /** Characters of text that are looked at. */
+    const MOST_LETTERS = 400000;
+    const found = [], embedded = new Set(), designMode = get(Document, 'designMode'), scrollHeight = get(Element, 'scrollHeight'), clientHeight = get(Element, 'clientHeight');
+    let lines = [], line = null, visited = 0, letters = 0, isCut = false;
     const started = performance.now();
     const endLine = () => { if (line && line.text.trim()) lines.push(line); line = null; };
-    const addText = (text, top, at) => {
+    const addText = (text, top, bottom, at) => {
       if (line && line.region !== at.region) endLine();
-      line ??= { text: '', top, region: at.region, isPinned: at.isPinned };
+      line ??= { text: '', top, bottom, region: at.region, isPinned: at.isPinned };
+      line.bottom = Math.max(line.bottom, bottom);
       line.text += text;
     };
     const isClear = color => /^rgba\(.*, 0(?:\.0\d*)?\)$|\/ 0(?:\.0\d*)?%?\)$/.test(color);
@@ -73,7 +76,9 @@ enum BrowserReaderScript {
 
     const visitText = (node, at) => {
       if (!at.style || at.isFaint || at.isContent || at.style.visibility !== 'visible' || isThin(at.style)) return;
-      const text = node.data;
+      let text = node.data;
+      if (text.length > MOST_LETTERS - letters) { text = text.slice(0, MOST_LETTERS - letters); isCut = true; }
+      letters += text.length;
       if (!/\S/.test(text)) { if (line && !line.text.endsWith(' ')) line.text += ' '; return; }
       const range = new Range();
       range.selectNodeContents(node);
@@ -82,7 +87,8 @@ enum BrowserReaderScript {
       const parts = /^(?:pre|break-spaces)/.test(at.style.whiteSpace) ? text.split('\n') : [text];
       // "$24" and a small raised "99" are not $2499.
       if (line && /\d$/.test(line.text) && /^\d/.test(text) && line.style !== at.style.fontSize + at.style.verticalAlign) line.text += /[$€£¥]\s?[\d,]+$/.test(line.text) ? '.' : ' ';
-      parts.forEach((part, index) => { if (index) endLine(); addText(part.replace(/\s+/g, ' '), place.top + at.top, at); });
+      const top = place.top + at.top, height = place.height / parts.length;
+      parts.forEach((part, index) => { if (index) endLine(); addText(part.replace(/\s+/g, ' '), top + height * index, top + height * (index + 1), at); });
       if (line) line.style = at.style.fontSize + at.style.verticalAlign;
     };
     /** One odd element must not make the whole page unreadable. */
@@ -118,7 +124,6 @@ enum BrowserReaderScript {
         if (body && designMode(page) === 'on') return;
         if (body) {
           endLine();
-          roots.push(page);
           visit(body, { ...inner, top: at.top + place.top, view: viewOf(page), style: null, control: null, isInScroller: false });
           return endLine();
         }
@@ -126,8 +131,6 @@ enum BrowserReaderScript {
         if (embedded.size < 5) embedded.add(host ? endOf(host) : 'an unknown site');
         return;
       }
-      const shadow = shadowRoot(node);
-      if (shadow) roots.push(shadow);
 
       const kind = kindOf(node, style, at.style?.cursor);
       if (kind && !(kind === 'clickable' && (at.control || textContent(node).length > 300))) {
@@ -188,10 +191,6 @@ enum BrowserReaderScript {
      * A menu tells what is chosen unless it may be a card's expiry: a month or a year, in a group for a card or on a page that
      * mentions one or has a menu of nothing but years to come.
      */
-    const isYear = text => /^20\d\d$/.test(text) && +text >= new Date().getFullYear() - 1;
-    // The first ones say enough: a list of years to be born in starts now, but goes back.
-    const choicesOf = element => localName(element) === 'select' ? Array.from({ length: Math.min(selectOptions(element).length, 40) }, (_, i) => squash(selectOptions(element)[i].label)) : [];
-    const areYears = choices => { const years = choices.filter(one => /\d/.test(one)); return years.length > 4 && years.every(isYear); };
     let mention;
     const mentionsCard = () => mention ??= found.some(({ element }) => state.secrets.get(element) === 'card' || areYears(choicesOf(element)))
       || lines.some(one => kindBy(plain(one.text)) === 'card');
@@ -205,6 +204,7 @@ enum BrowserReaderScript {
     };
     const expiry = found.filter(isMenu).slice(0, MOST_FIELDS).map(one => [one.element, contentOf(one.element)])
       .filter(([element, text]) => state.secrets.get(element) === 'card' || mayBeExpiry(element, text)).map(([, text]) => text);
+    const roots = everyRoot();
     noteTyped(roots);
     for (const { element } of found) if (state.secrets.has(element)) note(state.secrets.get(element), contentOf(element));
     for (const month of expiry) for (const year of expiry) if (/^\d{1,2}\b/.test(month) && isYear(year)) note('card', `${parseInt(month)}/${year}`);
@@ -276,10 +276,10 @@ enum BrowserReaderScript {
         if (hint && hint !== name && !text) report.hint = clean(hint, 80);
         if (type && !['text', 'password'].includes(type)) report.type = type;
       }
-      const choices = tag === 'select' ? [...selectOptions(element)] : [];
+      const options = tag === 'select' ? selectOptions(element) : [], choices = Array.from({ length: Math.min(options.length, 1000) }, (_, i) => options[i]);
       if (tag === 'select') {
         const open = choices.filter(one => !one.disabled && squash(one.label)), first = open.slice(0, 30), told = first.map(one => clean(one.label, 60));
-        report.choiceCount = open.length;
+        report.choiceCount = open.length + options.length - choices.length;
         // Which number is missing from a list would tell which one was chosen, or typed elsewhere.
         if (!first.some((one, i) => numberIn(one.label) && told[i].includes('[hidden]'))) report.choices = told.filter(one => (room -= one.length) > 0);
       }
@@ -299,6 +299,8 @@ enum BrowserReaderScript {
     let number = first;
     const controls = chosen.map(control => {
       state.controls.set(number, new WeakRef(control.element));
+      // The last few readings' numbers: older ones mean nothing any more.
+      if (state.controls.size > maxControls * 4) state.controls.delete(state.controls.keys().next().value);
       const report = { number: number++, kind: control.kind, name: '' };
       try { Object.assign(report, describe(control)); } catch {}
       return report;
@@ -327,7 +329,16 @@ enum BrowserReaderScript {
     if (size(text) < 200) text = from('main', 'page');
     if (size(text) < 200) text = from('main', 'page', 'around');
     // A long paragraph in pieces, so the part that fits is read instead of none of it.
-    text = text.flatMap(one => (clean(one.text, Infinity).match(/.{1,1000}(?:\s|$)|.{1,1000}/gu) ?? []).map(piece => ({ text: piece.trim(), top: one.top, isPinned: one.isPinned })));
+    // Each piece stands about where its share of the paragraph is, or scrolling would skip the middle.
+    text = text.flatMap(one => {
+      const whole = clean(one.text, Infinity);
+      let before = 0;
+      return (whole.match(/.{1,1000}(?:\s|$)|.{1,1000}/gu) ?? []).map(piece => {
+        const top = one.top + (one.bottom - one.top) * before / whole.length;
+        before += piece.length;
+        return { text: piece.trim(), top, isPinned: one.isPinned };
+      });
+    });
     const urgent = from('dialog', 'notice').map(one => clean(one.text, 500)).filter(Boolean).join('\n');
     // A long page is read from where it is scrolled to, and its last part whole.
     const length = part => part.reduce((sum, one) => sum + one.text.length + 1, 0);
