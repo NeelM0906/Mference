@@ -152,7 +152,8 @@ import Testing
         }
     }
 
-    /// Its names can be listed, but nothing can be asked about them.
+    /// Its names can be listed, but nothing can be asked about them. The app
+    /// names the folder then, the checker the first file in it.
     @Test func aFolderThatOnlyShowsItsNamesSaysSo() throws {
         try Self.temporary { parent in
             let folder = parent.appending(path: "trip-packing"), references = folder.appending(path: "references")
@@ -160,7 +161,7 @@ import Testing
                             "references/sizes.md": .string("Sizes.\n")], to: folder)
             try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: references.path)
             defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: references.path) }
-            #expect(SkillFolder(folder).problems.map(\.message) == ["“references/sizes.md” can't be read."])
+            #expect(SkillFolder(folder).problems.map(\.code) == [.notText])
         }
     }
 

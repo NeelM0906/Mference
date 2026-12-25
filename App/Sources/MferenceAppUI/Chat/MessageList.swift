@@ -108,8 +108,7 @@ struct MessageList: View {
                 if old.chat != new.chat { follow.reset() } else { follow.jumpToLatest() }
                 proxy.scrollTo(Self.bottomID, anchor: .bottom)
             }
-            .onChange(of: LayoutKey(chat: model.selectedID, messages: model.messages.map(\.id),
-                                    summarizing: model.isSummarizing), initial: true) {
+            .onChange(of: LayoutKey(model), initial: true) {
                 if let harness { layout = harness.longChatLayout() }
             }
             // The answer's text, reasoning and tool rows grow it; the list
@@ -269,10 +268,18 @@ struct ErrorLine: View {
 
 /// One user bubble or one answer.
 /// What the long-chat layout is read again for.
-private struct LayoutKey: Equatable {
+struct LayoutKey: Equatable {
     var chat: UUID?
     var messages: [UUID]
     var summarizing: Bool
+    var lateResults: Int
+
+    init(_ model: ChatViewModel) {
+        chat = model.selectedID
+        messages = model.messages.map(\.id)
+        summarizing = model.isSummarizing
+        lateResults = model.lateResultCount
+    }
 }
 
 /// Parsing a large export belongs to the sent message, never a streaming
@@ -425,8 +432,11 @@ struct MessageView: View {
     @ViewBuilder
     private var answer: some View {
         if message.isStoppedBeforeAnswering {
-            StoppedBeforeAnsweringCard(steps: message.steps, onAnswer: onAnswerFromGathered,
-                                       onRetry: isLastAnswer ? onRegenerate : nil)
+            VStack(alignment: .leading, spacing: MFSpacing.m) {
+                if let toolGroup, toolGroup.holdsSend { ToolStepGroupView(group: toolGroup, isExpanded: true) }
+                StoppedBeforeAnsweringCard(steps: message.steps, onAnswer: onAnswerFromGathered,
+                                           onRetry: isLastAnswer ? onRegenerate : nil)
+            }
         } else {
             writtenAnswer
         }

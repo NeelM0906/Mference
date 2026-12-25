@@ -709,8 +709,9 @@ import Testing
         #expect(service.requests.count == 2)
         #expect(service.requests[1].turns.last?.role == .user)
         #expect(service.requests[1].turns.last?.content == "Under $500 please")
-        let stored = try ChatViewModelTests.storedMessages(container).map(\.role)
-        #expect(stored == [.user, .assistant, .tool, .user, .assistant])
+        let stored = try ChatViewModelTests.storedMessages(container)
+        #expect(stored.map(\.role) == [.user, .assistant, .tool, .user, .assistant])
+        #expect(stored.map(\.isSteered) == [false, false, false, true, false])
         #expect(chat.messages.map(\.content).suffix(2) == ["Under $500 please", "Under $500: the Duo [1]."])
         ChatRecordTests.expectEachRequestExtendsTheLast(service, try Self.record(chat))
     }

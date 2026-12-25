@@ -185,7 +185,7 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
             LongChatLayout.Stored(id: $0.id, index: $0.index, role: $0.role, content: $0.content,
                                   toolCalls: $0.toolCalls, toolCallID: $0.toolCallID, toolName: $0.toolName,
                                   steps: $0.steps, finish: $0.finish, isPending: $0.isPendingAction,
-                                  wasRefused: record?.wasRefused(at: $0.index) == true)
+                                  wasRefused: record?.wasRefused(at: $0.index) == true, isSteered: $0.isSteered)
         }
         var reminders: [Int: Int] = [:]
         var results: [Int: ToolResultMark] = [:]
@@ -216,6 +216,8 @@ struct LongChatLayout: Equatable {
         var isPending = false
         /// `ChatRecord.wasRefused(at:)`.
         var wasRefused = false
+        /// `StoredMessage.isSteered`.
+        var isSteered = false
     }
 
     /// Tool steps by the id of the answer they led to.
@@ -240,7 +242,10 @@ struct LongChatLayout: Equatable {
         for message in messages {
             switch message.role {
             case .user:
-                pending = []
+                // The steps before a message moved into a running answer belong
+                // to that answer. Any others here are of one that ended without
+                // a row of its own, and never of the next.
+                if !message.isSteered { pending = [] }
                 if let summary, message.index <= summary.through { covered.append(message.id) }
             case .assistant where message.toolCalls.isEmpty || message.finish == .cancelled
                 || message.finish == .failed:
