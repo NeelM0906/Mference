@@ -60,11 +60,13 @@ final class MailShelf: Sendable {
         if let message = Self.message(for: status) { throw Unavailable(message: message) }
     }
 
+    static let noAccess = "Mail was not read: Mference does not have Full Disk Access."
+
     private static func message(for status: MailStoreStatus) -> String? {
         switch status {
         case .available: nil
         case .needsFullDiskAccess:
-            "Mail was not read: Mference does not have Full Disk Access. The person can turn it on in System "
+            noAccess + " The person can turn it on in System "
                 + "Settings › Privacy & Security › Full Disk Access, then quit and reopen Mference. Tell them "
                 + "that, and do not guess what their mail says."
         case .notFound:

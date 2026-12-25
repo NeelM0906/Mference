@@ -536,15 +536,18 @@ public struct ApprovalCardRequest: Sendable, Hashable, Identifiable {
     /// What "Allow for this chat" covers when it is not just this tool: one
     /// site or connection, for every tool that looks something up there.
     public var allowScope: String?
+    /// Said under the buttons in place of the words for a site or connection.
+    public var allowDetail: String?
     /// Boxes to tick. Approving covers the ticked ones, and needs one.
     public var choices: [ToolChoice]
 
     public init(id: UUID = UUID(), question: String, systemImage: String, previewTitle: String? = nil,
                 previewDetail: String? = nil, position: Int = 1, total: Int = 1, mayAllowForChat: Bool = true,
-                allowScope: String? = nil, choices: [ToolChoice] = []) {
+                allowScope: String? = nil, allowDetail: String? = nil, choices: [ToolChoice] = []) {
         self.choices = choices
         self.mayAllowForChat = mayAllowForChat && choices.isEmpty
         self.allowScope = allowScope
+        self.allowDetail = allowDetail
         self.id = id
         self.question = question
         self.systemImage = systemImage
@@ -572,6 +575,7 @@ public struct ApprovalCardRequest: Sendable, Hashable, Identifiable {
     /// Said on the card when the button covers more than this tool.
     public var allowNote: String? {
         guard mayAllowForChat, let scopeName else { return nil }
+        if let allowDetail { return allowDetail }
         return "In this chat, Mference won’t ask again before looking something up on \(scopeName). "
             + "This covers every tool that does."
     }
@@ -936,6 +940,8 @@ public enum ToolOpenTarget: Sendable, Hashable {
     case todos(day: Date?)
     /// The newest note with this title.
     case note(title: String)
+    /// Full Disk Access is on, and macOS applies it from the next launch.
+    case reopenMference
 
     public var buttonTitle: String {
         switch self {
@@ -943,6 +949,7 @@ public enum ToolOpenTarget: Sendable, Hashable {
         case .calendar: "Open in Calendar"
         case .todos: "Open in To-dos"
         case .note: "Open in Notes"
+        case .reopenMference: "Reopen Mference"
         }
     }
 
@@ -953,6 +960,7 @@ public enum ToolOpenTarget: Sendable, Hashable {
         case .calendar: "Shows the event in Calendar"
         case .todos: "Shows the to-do list"
         case .note: "Shows the note in Notes"
+        case .reopenMference: "Quits Mference and opens it again, so that it can read Mail"
         }
     }
 }

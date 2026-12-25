@@ -1,0 +1,8 @@
+[
+  {
+    "url": "https://parcels.example/codes",
+    "title": "How parcel codes work",
+    "snippet": "What the letters and digits in a parcel code mean.",
+    "text": "A parcel code has letters for the depot and digits for the parcel.\n\nOnly the carrier can say where a parcel is."
+  }
+]

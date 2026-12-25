@@ -49,15 +49,17 @@ public struct ChatAttachment: Sendable, Hashable, Codable, Identifiable {
 
     /// What a chat holds as private because of this file: its text, and its
     /// name, which the model reads too.
-    var privateText: [String] {
+    var privateText: [String] { [text] + Self.privateText(ofName: filename) }
+
+    static func privateText(ofName filename: String) -> [String] {
         // The ending ("HEIC") says nothing about a person, nor do the words
         // many names are made of. A word in front lets the first one count.
         let name = (filename as NSString).deletingPathExtension
         let words = name.split { !$0.isLetter && !$0.isNumber && !"-'’".contains($0) }.map { word in
-            Self.ordinaryNames.contains(word.lowercased()) ? word.lowercased() : String(word)
+            ordinaryNames.contains(word.lowercased()) ? word.lowercased() : String(word)
         }
         // Whole as well, for an address or a number in it.
-        return [text, name.lowercased(), "file " + words.joined(separator: " ")]
+        return [name.lowercased(), "file " + words.joined(separator: " ")]
     }
 
     private static let ordinaryNames: Set<String> = [

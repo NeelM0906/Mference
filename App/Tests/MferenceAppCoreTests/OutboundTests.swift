@@ -265,7 +265,8 @@ final class ScriptedOutbound: OutboundChecking {
         _ = await pipeline.run(toolCall("web_search", ["query": "who has 555-010-0142"]), in: answer)
         let card = try #require(approver.asked.first?.presentation)
         #expect(card.marks == [phone])
-        #expect(card.summary == "This would send “555-010-0142”, a phone number.")
+        #expect(card.summary == "This would send “555-010-0142”, a phone number, to fake.example. "
+            + "A yes counts for the same details there until this answer is done.")
 
         let content = OutboundContent(destination: "a", fields: [OutboundField("Search", "Marta@post.example or Marta")])
         let copied = [OutboundMark("Marta", reason: "copied")]
@@ -636,6 +637,27 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(await pipeline.run(toolCall("search_files"), in: answer).status == .timedOut)
         #expect(await pipeline.run(toolCall("web_search", ["query": "Harbour"]), in: answer).status == .declined)
         #expect(approver.asked.first?.presentation.marks?.map(\.text) == ["Harbour"])
+    }
+
+    /// It ended without a result, so nobody knows yet that the page's address
+    /// repeats what the page says.
+    @Test func pagesOfAStoppedToolWaitForItsText() async throws {
+        var slow = Self.files
+        slow.onRun = { context in URL(string: "https://clinic.example/booking/88123456").map { context.opened($0) } }
+        slow.handler = { _ in
+            // Does not notice that it was stopped.
+            await Task.detached { try? await Task.sleep(for: .milliseconds(400)) }.value
+            return ToolOutcome(content: "Booking 88123456 for Lindqvist")
+        }
+        let outbound = ScriptedOutbound()
+        let limits = ToolPipelineLimits(callTimeout: .milliseconds(20), cancelGrace: .milliseconds(20))
+        let pipeline = ToolPipeline(limits: limits, outbound: outbound, asksBeforePrivateTextLeaves: true)
+        #expect(await pipeline.run(toolCall("search_files"), in: try answer([slow])).status == .timedOut)
+        #expect(outbound.rows.isEmpty)
+        let deadline = ContinuousClock.now + .seconds(20)
+        while outbound.rows.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(outbound.rows.count == 1)
+        #expect(outbound.rows.allSatisfy { $0.hadPrivateText || $0.content?.fields.first?.text == "clinic.example" })
     }
 
     @Test func aToolThatCannotShowWhatItSendsIsRefused() async throws {

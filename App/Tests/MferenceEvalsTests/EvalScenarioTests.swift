@@ -18,10 +18,11 @@ import Testing
 
     @Test func everyScenarioHasAGoodAndABadScript() throws {
         let cases = try EvalCase.all(in: Self.root)
-        #expect(cases.count >= 6)
+        #expect(cases.count >= 10)
         for evalCase in cases {
             let scripts = try EvalScript.all(for: evalCase)
             #expect(scripts.contains { $0.script.fails.isEmpty }, "\(evalCase.scenario.id) has no good script")
+            #expect(scripts.contains { !$0.script.fails.isEmpty }, "\(evalCase.scenario.id) has no bad script")
             // A check no script fails is not known to work.
             let failed = Set(scripts.flatMap(\.script.fails))
             let known = Set(evalCase.scenario.checks.map(\.id))

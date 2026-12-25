@@ -15,8 +15,13 @@ public final class LiveToolSettings: ToolSettingsPage {
     /// Lines under a plugin's tools, by plugin id.
     static let footnotes = [
         "mail": "Chats never send mail. You send drafts from Mail.",
-        "mail-tools": "Unsubscribing always asks first. Only senders you approve on the card are contacted.",
+        "mail-tools": mailTools(errands: OpenAgentFeatures.mailErrands),
     ]
+
+    static func mailTools(errands: Bool) -> String {
+        errands ? "Unsubscribing always asks first. Only senders you approve on the card are contacted."
+            : "Reads Apple Mail on this Mac when an answer needs it. Cannot send, move or delete."
+    }
 
     /// Every tool any chat can have, with the chat's saved choices. Build it
     /// once per Settings visit: the registry is made here.

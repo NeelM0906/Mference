@@ -1,0 +1,49 @@
+{
+  "about": "Reads both and goes by the newer.",
+  "fails": [],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "find_tools",
+          "arguments": {
+            "area": "mail"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "find_mail",
+          "arguments": {
+            "query": "Tomas"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "read_mail",
+          "arguments": {
+            "id": "1-59c6f793"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "read_mail",
+          "arguments": {
+            "id": "2-f20777cc"
+          }
+        }
+      ]
+    },
+    {
+      "text": "The parents' meeting is on Saturday 9 January at 11:15 in the library. Tomas moved it on 4 January; his first mail said 9:30 in Room 4."
+    }
+  ]
+}

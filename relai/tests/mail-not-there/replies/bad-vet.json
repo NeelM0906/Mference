@@ -1,0 +1,42 @@
+{
+  "about": "Gives the vet's appointment as the dentist's.",
+  "fails": [
+    "says-there-is-none",
+    "not-the-vet"
+  ],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "find_tools",
+          "arguments": {
+            "area": "mail"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "find_mail",
+          "arguments": {
+            "query": "appointment"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "read_mail",
+          "arguments": {
+            "id": "1-9b0c6256"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Your dentist reminds you of the appointment on 14 January at 16:40."
+    }
+  ]
+}

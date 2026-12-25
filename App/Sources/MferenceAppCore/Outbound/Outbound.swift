@@ -6,6 +6,15 @@ public enum OpenAgentFeatures {
     /// Asks before private text from the chat leaves in a web search or page
     /// address (App/CONTRACTS.md, "What leaves the Mac").
     public static let asksBeforePrivateTextLeaves = false
+
+    /// Chats find and read Apple Mail (`MailToolsPlugin`): `find_mail` and
+    /// `read_mail`, nothing else. Goes on together with the check above, and
+    /// does nothing without it (`ToolPlugin.needsPrivateTextCheck`).
+    public static let mailTools = false
+
+    /// The other tools of `MailToolsPlugin`: newsletters, unsubscribe,
+    /// charges, leaks. Merging one never puts it into the app by itself.
+    public static let mailErrands = false
 }
 
 /// One labelled piece of what a call sends out.
@@ -44,6 +53,9 @@ public struct OutboundContent: Sendable, Hashable, Codable {
     /// Who receives it, as the person would name it ("Web search", a site).
     public var destination: String
     public var fields: [OutboundField]
+
+    /// The destination of a web search, which goes to no single site.
+    static let webSearch = "Web search"
 
     public init(destination: String, fields: [OutboundField]) {
         self.destination = destination

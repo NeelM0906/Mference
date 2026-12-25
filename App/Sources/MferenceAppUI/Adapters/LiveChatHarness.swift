@@ -9,6 +9,8 @@ import Observation
 public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMetricsSource, ToolApprovalModel,
     ChatQueueModel, SkillPickerModel {
     @ObservationIgnored let chat: ChatViewModel
+    /// Set by the chat's view; nil without Apple services.
+    @ObservationIgnored var mailAccess: MailToolsAccess?
     /// Chats where Allow changes was confirmed in this run of the app.
     private var confirmedAllowChanges: Set<UUID> = []
 
@@ -194,7 +196,8 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
             if let mark = record?.toolResult(at: message.index) { results[message.index] = mark }
         }
         return LongChatLayout(turns, summary: summary.map { ($0.text, $0.through) }, reminders: reminders,
-                              shortened: chat.contextUsage?.shortenedResults ?? [], results: results)
+                              shortened: chat.contextUsage?.shortenedResults ?? [], results: results,
+                              offersReopen: mailAccess?.needsReopen == true)
     }
 }
 
@@ -234,8 +237,14 @@ struct LongChatLayout: Equatable {
     /// tool rows once the runtime reports them. `results` (stored index to
     /// how the call ended) decides what a change's row says and whether it
     /// offers to open what it made; a change without one shows as before.
+    /// `offersReopen`: the last mail step that lacked Full Disk Access offers
+    /// to reopen Mference.
     init(_ messages: [Stored], summary: (text: String, through: Int)?,
-         reminders: [Int: Int] = [:], shortened: Set<Int> = [], results: [Int: ToolResultMark] = [:]) {
+         reminders: [Int: Int] = [:], shortened: Set<Int> = [], results: [Int: ToolResultMark] = [:],
+         offersReopen: Bool = false) {
+        let lacksAccess = offersReopen ? messages.last {
+            $0.role == .tool && results[$0.index] == .failed && MailToolsPlugin.lacksAccess($0.content)
+        }?.id : nil
         var calls: [String: ToolCall] = [:]
         var pending: [(index: Int, row: ToolStepRow)] = []
         var covered: [UUID] = []
@@ -283,7 +292,7 @@ struct LongChatLayout: Equatable {
                 pending.append((message.index, ToolStepRow(id: message.id, kind: kind,
                                                            subject: Self.subject(call, tool: name),
                                                            outcome: outcome, output: message.content,
-                                                           open: change?.open)))
+                                                           open: message.id == lacksAccess ? .reopenMference : change?.open)))
             default:
                 break
             }
@@ -542,6 +551,7 @@ enum LiveChatMapping {
                                    previewTitle: summary.isEmpty ? nil : summary,
                                    previewDetail: presentation.preview, position: position, total: total,
                                    mayAllowForChat: request.mayAllowForChat, allowScope: scope(of: request.grant),
+                                   allowDetail: request.pluginID == "mail-tools" ? MailToolsPlugin.grantNote : nil,
                                    choices: (presentation.choices ?? []).map {
                                        ToolChoice(id: $0.id, title: ToolPresentation.line($0.title, limit: nil),
                                                   detail: ToolPresentation.line($0.detail, limit: nil), isOn: $0.isOn)

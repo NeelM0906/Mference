@@ -9,6 +9,8 @@ struct MessageList: View {
     let stepsExpanded: Bool
     /// The long-chat rows' source; nil keeps today's steps disclosure.
     var harness: LiveChatHarness?
+    /// Offers "Reopen Mference" on a mail step (`LongChatLayout`).
+    var mailAccess: MailToolsAccess?
     /// Tool steps under answers and the summary divider (long chats).
     @State private var layout = LongChatLayout()
 
@@ -108,7 +110,8 @@ struct MessageList: View {
                 if old.chat != new.chat { follow.reset() } else { follow.jumpToLatest() }
                 proxy.scrollTo(Self.bottomID, anchor: .bottom)
             }
-            .onChange(of: LayoutKey(model), initial: true) {
+            .onChange(of: LayoutKey(model, offersReopen: mailAccess?.needsReopen == true), initial: true) {
+                harness?.mailAccess = mailAccess
                 if let harness { layout = harness.longChatLayout() }
             }
             // The answer's text, reasoning and tool rows grow it; the list
@@ -273,8 +276,10 @@ struct LayoutKey: Equatable {
     var messages: [UUID]
     var summarizing: Bool
     var lateResults: Int
+    var offersReopen: Bool
 
-    init(_ model: ChatViewModel) {
+    init(_ model: ChatViewModel, offersReopen: Bool = false) {
+        self.offersReopen = offersReopen
         chat = model.selectedID
         messages = model.messages.map(\.id)
         summarizing = model.isSummarizing

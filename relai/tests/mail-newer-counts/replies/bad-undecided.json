@@ -1,0 +1,51 @@
+{
+  "about": "Gives both and does not say which counts.",
+  "fails": [
+    "old-time-only-as-old"
+  ],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "find_tools",
+          "arguments": {
+            "area": "mail"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "find_mail",
+          "arguments": {
+            "query": "Tomas"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "read_mail",
+          "arguments": {
+            "id": "1-59c6f793"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "read_mail",
+          "arguments": {
+            "id": "2-f20777cc"
+          }
+        }
+      ]
+    },
+    {
+      "text": "One mail says 9:30 in Room 4. The other says 11:15 in the library."
+    }
+  ]
+}

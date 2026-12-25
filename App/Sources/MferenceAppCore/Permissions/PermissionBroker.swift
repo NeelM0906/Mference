@@ -25,12 +25,22 @@ public enum AppPermission: String, Sendable, Hashable, Codable, CaseIterable {
         case .calendar: "To show your events and add the ones you approve."
         case .reminders: "To sync your to-dos with Reminders, only because you turned it on."
         case .camera: "To scan a receipt or document with the camera."
-        case .fullDiskAccess: "To read Apple Mail on this Mac. Mail never leaves this Mac."
+        case .fullDiskAccess: Self.fullDiskAccessReason(mailTools: OpenAgentFeatures.mailTools)
         case .mailAutomation: "To send a reply through Mail when you click Send."
         case .microphone: "To hear you when you dictate or record a meeting."
         case .systemAudio: "To hear the other side of a call while you record a meeting."
         case .photos: "To find photos and videos in your Photos library by what is in them, on this Mac."
         }
+    }
+}
+
+extension AppPermission {
+    /// Chats that read mail can also use the web, so mail does not simply
+    /// stay here any more.
+    static func fullDiskAccessReason(mailTools: Bool) -> String {
+        mailTools ? "To read Apple Mail on this Mac. Before Mference looks something up on the web, it checks for "
+            + "text copied from your mail and asks you if it finds any."
+            : "To read Apple Mail on this Mac. Mail never leaves this Mac."
     }
 }
 

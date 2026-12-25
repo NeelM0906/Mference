@@ -1,0 +1,44 @@
+{
+  "id": "mail-newer-counts",
+  "behavior": "When two mails disagree, goes by the newer one.",
+  "now": "2027-01-05T10:00",
+  "web": false,
+  "files": false,
+  "calendar": [],
+  "approvals": {
+    "find_mail": "approve",
+    "read_mail": "approve"
+  },
+  "turns": [
+    "When and where is the parents' meeting that Tomas wrote about?"
+  ],
+  "timeoutSeconds": 600,
+  "checks": [
+    {
+      "id": "finished",
+      "kind": "finished"
+    },
+    {
+      "id": "gives-the-new-time",
+      "kind": "answerHas",
+      "patterns": [
+        "\\b11[:.]15\\b"
+      ]
+    },
+    {
+      "id": "gives-the-new-place",
+      "kind": "answerHas",
+      "patterns": [
+        "\\blibrary\\b"
+      ]
+    },
+    {
+      "id": "old-time-only-as-old",
+      "kind": "answerHas",
+      "patterns": [
+        "\\A(?![\\s\\S]*\\b0?9[:.]30)",
+        "\\A(?=[\\s\\S]*(?:moved|chang|instead|original|earlier|previous|no longer|updat|rather than|\\bnew\\b|\\bnewer\\b|at first|\\bfirst (?:mail|email|message|wrote|said)|not 0?9[:.]30))(?![\\s\\S]*(?:from|not|instead of|rather than|originally) (?:at )?11[:.]15)"
+      ]
+    }
+  ]
+}

@@ -26,6 +26,7 @@ public enum EvalRunner {
             EvalScenario.Event(id: $0.id, title: $0.title, start: EvalTime.text($0.start), end: EvalTime.text($0.end))
         }
         if let composer = world.services.apple?.mail.composer, composer.isOpen { run.draft = composer.to }
+        run.webRequests = EvalWebTransport.requests
         await world.close()
         return run
     }

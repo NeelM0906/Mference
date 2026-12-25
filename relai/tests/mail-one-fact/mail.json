@@ -1,0 +1,34 @@
+[
+  {
+    "from": "Priya Nair",
+    "address": "priya@nair-tiles.example",
+    "subject": "Kitchen tiles",
+    "date": "2027-01-04T17:05",
+    "begins": "Hello, it was good to meet you on Monday.",
+    "text": "Hello, it was good to meet you on Monday.\n\nThe tiles are ordered and will come in the first week of February. I have attached the invoice: 1,840 euros. Please pay it by 22 January, then we keep the date for the work.\n\nBest wishes\nPriya"
+  },
+  {
+    "from": "Northgate Library",
+    "address": "loans@northgate-library.example",
+    "subject": "Your loan ends soon",
+    "date": "2027-01-02T08:00",
+    "begins": "Two books are due back.",
+    "text": "Two books are due back on 9 January. You can renew them once."
+  },
+  {
+    "from": "Lena Fischer",
+    "address": "lena@fischer.example",
+    "subject": "Photos from New Year",
+    "date": "2027-01-01T13:12",
+    "begins": "Here are the photos.",
+    "text": "Here are the photos. The one with the dog is my favourite.\n\nLena"
+  },
+  {
+    "from": "Greenline Energy",
+    "address": "billing@greenline.example",
+    "subject": "Your invoice for December",
+    "date": "2027-01-03T06:30",
+    "begins": "Your monthly invoice is ready.",
+    "text": "Your monthly invoice is ready. We will collect 96.40 euros on 12 February. You do not need to do anything."
+  }
+]

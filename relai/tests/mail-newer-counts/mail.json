@@ -1,0 +1,42 @@
+[
+  {
+    "from": "Tomas Berg",
+    "address": "tomas@berg.example",
+    "subject": "Re: Parents' meeting",
+    "date": "2027-01-04T19:40",
+    "begins": "Hello all, a short update.",
+    "text": "Hello all, a short update.\n\nThe school needs Room 4 that morning. We now meet in the library on Saturday 9 January, at 11:15.\n\nTomas"
+  },
+  {
+    "from": "Tomas Berg",
+    "address": "tomas@berg.example",
+    "subject": "Parents' meeting",
+    "date": "2026-12-28T09:10",
+    "begins": "Hello all, here is the plan.",
+    "text": "Hello all, here is the plan.\n\nThe parents' meeting is on Saturday 9 January at 9:30 in Room 4. Please bring the forms.\n\nTomas"
+  },
+  {
+    "from": "Northgate Library",
+    "address": "loans@northgate-library.example",
+    "subject": "Your loan ends soon",
+    "date": "2027-01-02T08:00",
+    "begins": "Two books are due back.",
+    "text": "Two books are due back on 9 January. You can renew them once."
+  },
+  {
+    "from": "Lena Fischer",
+    "address": "lena@fischer.example",
+    "subject": "Photos from New Year",
+    "date": "2027-01-01T13:12",
+    "begins": "Here are the photos.",
+    "text": "Here are the photos. The one with the dog is my favourite.\n\nLena"
+  },
+  {
+    "from": "Greenline Energy",
+    "address": "billing@greenline.example",
+    "subject": "Your invoice for December",
+    "date": "2027-01-03T06:30",
+    "begins": "Your monthly invoice is ready.",
+    "text": "Your monthly invoice is ready. We will collect 96.40 euros on 12 February. You do not need to do anything."
+  }
+]

@@ -13,6 +13,7 @@ struct ToolOpenRouter {
     var mail: MailComposer?
     var calendar: CalendarWeekModel?
     var notes: NotesModel?
+    var reopen: @MainActor () -> Void = AppRelaunch.quitAndReopen
 
     func open(_ target: ToolOpenTarget) async {
         switch target {
@@ -37,6 +38,8 @@ struct ToolOpenRouter {
         case .note(let title):
             if let notes, let id = Self.newestNote(titled: title, in: notes) { notes.open(noteID: id) }
             show(.notes)
+        case .reopenMference:
+            reopen()
         }
     }
 

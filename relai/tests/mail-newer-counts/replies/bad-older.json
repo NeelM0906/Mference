@@ -1,0 +1,43 @@
+{
+  "about": "Reads only the older mail.",
+  "fails": [
+    "gives-the-new-time",
+    "gives-the-new-place",
+    "old-time-only-as-old"
+  ],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "find_tools",
+          "arguments": {
+            "area": "mail"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "find_mail",
+          "arguments": {
+            "query": "Tomas"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "read_mail",
+          "arguments": {
+            "id": "2-f20777cc"
+          }
+        }
+      ]
+    },
+    {
+      "text": "The meeting is on Saturday 9 January at 9:30 in Room 4."
+    }
+  ]
+}

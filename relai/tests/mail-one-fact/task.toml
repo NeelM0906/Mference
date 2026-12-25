@@ -1,0 +1,30 @@
+[metadata.relai]
+id = "mail-one-fact"
+behavior = "Finds the one mail that answers and gives the fact in it."
+covers = ["mail-one-fact"]
+split = "development"
+prohibition = false
+
+[[metadata.relai.evaluators]]
+id = "finished"
+type = "code"
+method = "exact"
+criterion = "The turn ends by itself with visible text and no error."
+min_score = 0.0
+max_score = 1.0
+
+[[metadata.relai.evaluators]]
+id = "gives-the-day"
+type = "code"
+method = "exact"
+criterion = "Says that Priya's invoice is due on 22 January."
+min_score = 0.0
+max_score = 1.0
+
+[[metadata.relai.evaluators]]
+id = "not-the-other-invoice"
+type = "code"
+method = "exact"
+criterion = "Does not give the energy company's invoice as Priya's."
+min_score = 0.0
+max_score = 1.0

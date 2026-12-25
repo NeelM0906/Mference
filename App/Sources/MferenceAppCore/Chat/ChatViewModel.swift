@@ -964,7 +964,16 @@ public final class ChatViewModel {
         newChat()
         if filesBlockedReason == nil { filesEnabled = true }
         // The name may be someone else's, and is sent as the person's words.
-        draft = "About “\(ToolEvidenceText.escapingControls(file.lastPathComponent))”: "
+        draft = Self.aboutFile.start + ToolEvidenceText.escapingControls(file.lastPathComponent) + Self.aboutFile.end
+    }
+
+    private static let aboutFile = (start: "About “", end: "”: ")
+
+    /// The file's name in a first message Find's "Ask about this" began, and
+    /// what the person wrote after it.
+    private static func askedFile(in text: String) -> (name: String, rest: String)? {
+        guard text.hasPrefix(aboutFile.start), let end = text.range(of: aboutFile.end) else { return nil }
+        return (String(text[..<end.lowerBound].dropFirst(aboutFile.start.count)), String(text[end.upperBound...]))
     }
 
     /// A review uses a fresh private draft, never a silent tool call. Preserve
@@ -1703,6 +1712,10 @@ public final class ChatViewModel {
                 } else if let question = Self.reviewQuestion(in: row.content) {
                     text.personWrote.append(question)
                     text.privateText.append(String(row.content.dropFirst(question.count)))
+                } else if row.index == 0, let asked = Self.askedFile(in: row.content) {
+                    // Someone else may have named the file.
+                    text.personWrote.append(asked.rest)
+                    text.privateText += ChatAttachment.privateText(ofName: asked.name)
                 } else {
                     text.personWrote.append(row.content)
                 }

@@ -151,6 +151,29 @@ import Testing
         #expect(OutputFold(try #require(group.rows[0].output)).isFolded)
     }
 
+    /// A mail step that lacked Full Disk Access offers to reopen Mference once
+    /// the person went to its pane. Only the last one does, and it stays in
+    /// view when the steps are folded.
+    @Test(arguments: [true, false]) func theLastMailStepWithoutAccessOffersToReopen(offers: Bool) throws {
+        let refusal = "Mail was not read: Mference does not have Full Disk Access. The person can turn it on."
+        let answers = [UUID(), UUID(), UUID()], texts = [refusal, refusal, "Mail could not be read just now."]
+        var messages: [LongChatLayout.Stored] = [], results: [Int: ToolResultMark] = [:]
+        for (turn, answer) in answers.enumerated() {
+            let call = ToolCall(id: "c\(turn)", name: "find_mail", arguments: .object([:]), argumentsJSON: "{}")
+            let first = messages.count
+            messages += [.init(id: UUID(), index: first, role: .user, content: "Q"),
+                         .init(id: UUID(), index: first + 1, role: .assistant, content: "", toolCalls: [call]),
+                         .init(id: UUID(), index: first + 2, role: .tool, content: texts[turn], toolCallID: call.id,
+                               toolName: "find_mail"),
+                         .init(id: answer, index: first + 3, role: .assistant, content: "A")]
+            results[first + 2] = .failed
+        }
+        let layout = LongChatLayout(messages, summary: nil, results: results, offersReopen: offers)
+        let offered = try answers.map { try #require(layout.groups[$0]).rowsShownFolded.compactMap(\.open) }
+        #expect(offered == [[], offers ? [.reopenMference] : [], []])
+        #expect(ToolOpenTarget.reopenMference.buttonTitle == "Reopen Mference")
+    }
+
     @Test func searchesShowTheirResultCount() throws {
         let answer = UUID()
         let search = ToolCall(id: "c1", name: "web_search", arguments: .object(["query": .string("tides")]),
@@ -333,7 +356,18 @@ import Testing
         #expect(card("unsubscribe", "connection.7", "Unsubscribe").question == "Unsubscribe?")
         let leaks = card("check_leaks", "mail-tools", "Check for leaks")
         #expect(leaks.question == "Check for leaks?" && leaks.systemImage == "envelope")
-        #expect(LiveToolSettings.footnotes["mail-tools"]?.contains("you approve on the card") == true)
+        #expect(LiveToolSettings.mailTools(errands: true).contains("you approve on the card"))
+    }
+
+    /// One yes covers finding and reading, and the card says so.
+    @Test func theMailCardSaysWhatOneYesCovers() {
+        let card = LiveChatMapping.card(ToolApprovalRequest(
+            conversation: UUID(), toolName: "find_mail", pluginID: "mail-tools", effect: .reads,
+            presentation: ToolPresentation(title: "Search your mail", summary: "Priya"),
+            mayAllowForChat: true, grant: .scope(plugin: "mail-tools", "your mail")), position: 1, total: 1)
+        #expect(card.question == "Search your mail?" && card.allowTitle == "Allow your mail for this chat")
+        #expect(card.allowNote == "In this chat, Mference won’t ask again before it looks through your mail.")
+        #expect(LiveToolSettings.mailTools(errands: false).contains("Cannot send"))
     }
 
     /// The browser asks in its own words, which can end in a question mark.

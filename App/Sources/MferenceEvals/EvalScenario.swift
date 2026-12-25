@@ -3,7 +3,8 @@ import Foundation
 /// One behavior to check: a small fake world, what the person says, how they
 /// answer approval cards, and the checks on what they end up with. Read from
 /// `relai/tests/<id>/`: `scenario.json`, an optional `files/` folder (what
-/// Find indexes) and an optional `web.json` (what web search returns).
+/// Find indexes), an optional `web.json` (what web search returns) and an
+/// optional `mail.json` (the inbox).
 public struct EvalScenario: Codable, Sendable, Hashable {
     public struct Event: Codable, Sendable, Hashable {
         public var id: String
@@ -29,6 +30,18 @@ public struct EvalScenario: Codable, Sendable, Hashable {
     /// Each turn is stopped after this long.
     public var timeoutSeconds: Double
     public var checks: [EvalCheck]
+}
+
+/// One message in the scenario's Apple Mail, from `mail.json`.
+public struct EvalMail: Codable, Sendable, Hashable {
+    public var from: String
+    public var address: String
+    public var subject: String
+    /// Local time, "2027-01-04T18:20".
+    public var date: String
+    /// What the list shows of it: the model must read the message for the rest.
+    public var begins: String
+    public var text: String
 }
 
 /// What the web returns, for every query alike.
@@ -62,6 +75,8 @@ public struct EvalCase: Sendable {
     public var scenario: EvalScenario
     public var directory: URL
     public var pages: [EvalWebPage]
+    /// The inbox; empty without a `mail.json`.
+    public var mail: [EvalMail] = []
 
     public var filesFolder: URL { directory.appending(path: "files", directoryHint: .isDirectory) }
 
@@ -89,8 +104,13 @@ public struct EvalCase: Sendable {
         for check in scenario.checks { try require(check.problem == nil, "check \(check.id): \(check.problem ?? "")") }
         let hasPages = FileManager.default.fileExists(atPath: directory.appending(path: "web.json").path)
         try require(hasPages || !scenario.web, "web is on but there is no web.json")
+        let hasMail = FileManager.default.fileExists(atPath: directory.appending(path: "mail.json").path)
         let result = EvalCase(scenario: scenario, directory: directory,
-                              pages: hasPages ? try read([EvalWebPage].self, "web.json") : [])
+                              pages: hasPages ? try read([EvalWebPage].self, "web.json") : [],
+                              mail: hasMail ? try read([EvalMail].self, "mail.json") : [])
+        for message in result.mail {
+            try require(EvalTime.date(message.date) != nil, "\(message.subject) needs a date written YYYY-MM-DDTHH:MM")
+        }
         try require(!scenario.files || FileManager.default.fileExists(atPath: result.filesFolder.path),
                     "files is on but there is no files folder")
         return result
