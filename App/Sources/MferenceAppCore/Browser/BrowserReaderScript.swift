@@ -212,8 +212,6 @@ enum BrowserReaderScript {
     noteTyped(roots);
     for (const { element } of found) if (state.secrets.has(element)) note(state.secrets.get(element), contentOf(element));
     for (const month of expiry) for (const year of expiry) if (/^\d{1,2}\b/.test(month) && isYear(year)) note('card', `${parseInt(month)}/${year}`);
-    // Where the reading stops, a copy of what was typed can be cut in two, and half of it is not recognised: the end goes, after the whole ones are hidden.
-    if (isCut && lines.length) lines.at(-1).text = withoutSecrets(squash(lines.at(-1).text)).slice(0, -400);
     // For what is done on the page afterwards.
     state.roots = roots;
     // A card number can be drawn in pieces, each a line of nothing but digits: in a card's own groups, or as all the digits there are.
@@ -244,6 +242,15 @@ enum BrowserReaderScript {
         drawn += signs[end];
         if (codes.has(drawn)) { for (const one of lines.slice(i, end + 1)) one.text = '[hidden]'; break; }
       }
+    }
+
+    // Where the reading stops, a copy of what was typed can be cut in two, also between lines, and half of it is not recognised.
+    // So the end goes, after every whole copy is hidden.
+    for (let left = 400; isCut && left > 0 && lines.length;) {
+      const last = lines.at(-1), whole = withoutSecrets(squash(last.text));
+      last.text = whole.slice(0, -left);
+      if (!last.text) lines.pop();
+      left -= whole.length;
     }
 
     // MARK: What to report

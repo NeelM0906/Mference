@@ -163,10 +163,27 @@ import WebKit
             #expect(!end.contains("hun") && end.contains("kettle steam") && end.contains("its end was not read"), "\(after)")
         }
 
+        // A code in boxes, whole or not, right before the reading stops: at the limit of letters, and at the one of elements.
+        for (before, after) in [("", "<p>" + String(repeating: "steam ", count: 80_000) + "</p>"), ("", String(repeating: "<i></i>", count: 41_000)),
+                                        ("<p>\(String(repeating: " ", count: 399_300))\(String(repeating: "steam ", count: 115))</p>", ""), ("<div>\(String(repeating: "<i></i>", count: 39_982))</div>", "")] {
+            let boxes = "884213".map { "<p>\($0)</p>" }.joined()
+            let page = try await BrowserTestPage.showing("<main><p>\(String(repeating: "Kettle. ", count: 90))</p>\(before)<label>Verification code <input value='884213'></label>\(boxes)\(after)</main>")
+            let text = try await reading(page)
+            #expect(text.contains("its end was not read") && text.contains("Kettle.") && !text.contains("8\n8") && !text.contains("4\n2") && !text.contains("2\n1"), "\(before.count) \(text.suffix(300))")
+        }
+
         let frame = "<iframe srcdoc=\"<p>Sign in</p><input type='password' value='hunter2secret' style='display:none'>\"></iframe>"
         let deep = try await BrowserTestPage.showing("<p>You typed hunter2secret here</p><div style='display:none'>\(String(repeating: "<i></i>", count: 41_000))</div>" + frame)
         let text = try await reading(deep)
         #expect(text.contains("You typed [hidden] here") && text.contains("Sign in"), "\(text)")
+    }
+
+    /// A field for rich text holds its words in many pieces, and more of them than a name may have.
+    @Test func theEndOfALongRichTextStaysHidden() async throws {
+        let words = (1...120).map { "word\($0)x" }
+        let page = try await BrowserTestPage.showing("<div contenteditable aria-label='Recovery phrase'>\(words.map { "<b>\($0)</b> " }.joined())</div><p>You wrote \(words.joined(separator: " ")) there</p>")
+        let text = try await reading(page)
+        #expect(text.contains("You wrote") && !text.contains("word90x") && !text.contains("word115x"), "\(text.suffix(400))")
     }
 
     /// Typed in a frame of the same site, or in a shadow tree, that nobody sees any more.
