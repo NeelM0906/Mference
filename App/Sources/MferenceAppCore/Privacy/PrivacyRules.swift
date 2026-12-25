@@ -3,7 +3,7 @@ import Foundation
 /// A personal detail or a secret, found by an exact rule.
 struct PersonalDetail: Sendable, Hashable {
     enum Kind: String, Sendable, Hashable, CaseIterable {
-        case key, cardNumber, iban, socialSecurityNumber, ipAddress, email, phone
+        case key, iban, cardNumber, socialSecurityNumber, ipAddress, email, phone
     }
 
     var kind: Kind
@@ -20,8 +20,9 @@ enum PrivacyRules {
         let numbers = DigitGroups(text)
         let candidates: [(PersonalDetail.Kind, [Range<String.Index>])] = [
             (.key, KeyFormats.find(in: text)),
-            (.cardNumber, cardNumbers(in: numbers)),
+            // Before cards: 16 digits inside one can pass for a card's.
             (.iban, ibans(in: text)),
+            (.cardNumber, cardNumbers(in: numbers)),
             (.socialSecurityNumber, socialSecurityNumbers(in: numbers)),
             (.ipAddress, ipAddresses(in: text)),
             (.email, emails(in: text)),

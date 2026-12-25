@@ -36,6 +36,11 @@ import Testing
         #expect(taken.isEmpty, "\(taken.count), \(taken.prefix(5))")
     }
 
+    @Test func noBankNumberIsTakenForACard() {
+        let wrong = PrivacyExamples.bankNumbers.filter { parts("pay to \($0) today") != [.init(.iban, $0)] }
+        #expect(PrivacyExamples.bankNumbers.count == 4_000 && wrong.isEmpty, "\(wrong.count), \(wrong.prefix(3))")
+    }
+
     /// Every key before every other. With nothing between two of them, one may
     /// take the start of the next; a private key block is always whole.
     @Test func noKeyHidesTheNextOne() {

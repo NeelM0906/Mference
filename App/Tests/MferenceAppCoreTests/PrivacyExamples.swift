@@ -45,6 +45,9 @@ enum PrivacyExamples {
         Example("iban:de89370400440532013000.", Part(.iban, "de89370400440532013000")),
         Example("NO93 8601 1117 947", Part(.iban, "NO93 8601 1117 947")),
         Example("MT84MALT011000012345MTLCAST001S", Part(.iban, "MT84MALT011000012345MTLCAST001S")),
+        Example("RS35 2600 0560 1001 6113 79", Part(.iban, "RS35 2600 0560 1001 6113 79")),
+        Example("DE95 4242 4242 4242 4242 42 or 4242 4242 4242 4242", Part(.iban, "DE95 4242 4242 4242 4242 42"),
+                Part(.cardNumber, "4242 4242 4242 4242")),
         // Emails
         Example("who owns marta.lindqvist+shop@post.example?", Part(.email, "marta.lindqvist+shop@post.example")),
         Example("mail J\u{F6}rg@m\u{FC}ller-praxis.example.", Part(.email, "J\u{F6}rg@m\u{FC}ller-praxis.example")),
@@ -111,6 +114,27 @@ enum PrivacyExamples {
     static let labelledPrivateAddresses: [String] = labels.flatMap { label in
         ["fd00:2001:db8::1", "fdaa:2600::1", "fe80::1", "fe80:0:0:0:2001:db8:0:1", "192.168.1.1"].map { "from \(label)\($0) x" }
     }
+
+    /// Bank numbers with the right checksum and made-up digits, in groups of
+    /// four and in one piece. Some hold 16 digits that pass for a card's.
+    static let bankNumbers: [String] = {
+        var state: UInt64 = 2_026
+        func digit() -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int(state >> 33) % 10
+        }
+        let lengths = ["DE": 22, "ES": 24, "PL": 28, "AT": 20, "PT": 25, "SE": 24, "DK": 18, "BE": 16, "RS": 22, "HU": 28]
+        return lengths.sorted { $0.key < $1.key }.flatMap { country, length in
+            (0..<200).flatMap { _ in
+                let account = (0..<(length - 4)).map { _ in digit() }
+                let letters = country.utf8.flatMap { [Int($0 - 55) / 10, Int($0 - 55) % 10] }
+                let check = 98 - (account + letters + [0, 0]).reduce(0) { ($0 * 10 + $1) % 97 }
+                let whole = Array(country + String(check + 100).suffix(2) + account.map(String.init).joined())
+                let groups = stride(from: 0, to: whole.count, by: 4).map { String(whole[$0..<min($0 + 4, whole.count)]) }
+                return [String(whole), groups.joined(separator: " ")]
+            }
+        }
+    }()
 
     /// Put together here, so that no scanner takes this file for a leak.
     static let keys: [String] = [
