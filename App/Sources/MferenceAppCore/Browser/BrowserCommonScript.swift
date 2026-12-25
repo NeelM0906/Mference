@@ -5,11 +5,12 @@
 enum BrowserCommonScript {
     /// What is kept per document: the numbered controls, the kind of each secret
     /// field, what Mference typed itself, and what anybody else typed (now in a
-    /// field, earlier, and in a row of short boxes). A symbol, because a page
+    /// field, earlier, and in a row of short boxes), and the months and years
+    /// chosen in menus that may be a card's expiry. A symbol, because a page
     /// can name an element after any string.
     private static let state = #"""
     const KEY = Symbol.for('mference.browser');
-    const state = globalThis[KEY] ??= { controls: new Map(), secrets: new WeakMap(), own: new WeakMap(), typed: new Map(), earlier: new Map(), boxes: [], roots: [document] };
+    const state = globalThis[KEY] ??= { controls: new Map(), secrets: new WeakMap(), own: new WeakMap(), typed: new Map(), earlier: new Map(), boxes: [], months: new Set(), years: new Set(), roots: [document] };
     """#
 
     /// Runs when a document starts, before anything can be typed: what is typed
@@ -23,6 +24,7 @@ enum BrowserCommonScript {
       const typed = event => {
         try {
           const field = event.composedPath()[0];
+          if (isElement(field) && localName(field) === 'select') return hearMenu(field);
           if (!isElement(field) || !takesText(field)) return;
           hear(field);
           if (contentOf(field).length <= 4) hearAround(field);
@@ -200,6 +202,20 @@ enum BrowserCommonScript {
       end();
     };
 
+    const isYear = text => /^20\d\d$/.test(text) && +text >= new Date().getFullYear() - 1;
+    // The first ones say enough: a list of years to be born in starts now, but goes back.
+    const choicesOf = element => localName(element) === 'select' ? Array.from({ length: Math.min(selectOptions(element).length, 40) }, (_, i) => squash(selectOptions(element)[i].label)) : [];
+    const areYears = choices => { const years = choices.filter(one => /\d/.test(one)); return years.length > 4 && years.every(isYear); };
+    const areMonths = choices => choices.filter(one => /\d/.test(one)).map(one => parseInt(one)).join() === '1,2,3,4,5,6,7,8,9,10,11,12';
+    /** Remembers what may be a card's expiry in a menu, because a page can take the menu away and say what was chosen. Not a number of guests: "$2.31" is a price. */
+    const hearMenu = menu => {
+      const text = contentOf(menu), month = +/^(\d{1,2})\b/.exec(text)?.[1];
+      if (!isYear(text) && !(month > 0 && month < 13)) return;
+      const choices = choicesOf(menu), mayBe = isYear(text) ? areYears(choices) : areMonths(choices);
+      if (!mayBe && kindByHeading(menu) !== 'card' && judge(menu, labelled(menu)) !== 'card') return;
+      if (month < 13) state.months.add(month); else if (state.years.size < 20) state.years.add(text);
+    };
+
     const MOST_AROUND = 40;
     /** The typed fields under `root`, open shadow trees included, in the page's order; as far as `left` elements go. */
     const fieldsUnder = (root, left = { elements: 2000 }, found = []) => {
@@ -260,6 +276,19 @@ enum BrowserCommonScript {
       const [, month, year] = (kind === 'card' && /^0?(\d{1,2})\D{0,3}(?:20)?(\d\d)$/.exec(text.replace(/^(\d{4})-(\d\d)$/, '$2/$1'))) || [];
       if (year) find(`0?${month}[^\\p{L}\\p{N}]{0,3}(?:20)?${year}`, true, false);
     };
+    /** Every document of this site and every open shadow tree, shown or not: a copy of what was typed there can stand anywhere. */
+    const everyRoot = () => {
+      const all = [document];
+      let left = 40000;
+      for (const root of all) {
+        for (const one of (nodeType(root) === 9 ? findInDocument : findInShadow)(root, '*')) {
+          if (--left < 0) return all;
+          const inside = localName(one) === 'iframe' ? frameDocument(one) : shadowRoot(one);
+          if (inside) all.push(inside);
+        }
+      }
+      return all;
+    };
     /** Hears every typed field under `roots`, shown or not (pages keep hidden twins of a password field), and notes all that was ever typed. */
     const noteTyped = roots => {
       for (const root of roots) {
@@ -267,9 +296,11 @@ enum BrowserCommonScript {
         for (const field of fields) {
           hear(field);
           // At once, as there may be more fields than are remembered.
-          if (state.secrets.has(field)) note(state.secrets.get(field), contentOf(field));
+          const text = contentOf(field), kind = state.secrets.get(field);
+          if (kind || !mayTell(field, text)) note(kind, text);
         }
         hearBoxes(fields);
+        [...(nodeType(root) === 9 ? findInDocument : findInShadow)(root, 'select')].slice(0, MOST_FIELDS).forEach(hearMenu);
       }
       // Boxes with a shadow tree each stand beside each other all the same.
       hearBoxes(roots.filter(root => nodeType(root) === 11).slice(0, MOST_FIELDS).flatMap(root => [...findInShadow(root, FIELDS)].slice(0, MOST_AROUND)));
@@ -278,6 +309,7 @@ enum BrowserCommonScript {
         if (!heard) continue;
         for (const { kind, text } of heard.typed.values()) note(kind, text);
         for (const [text, kind] of heard.earlier) note(kind, text);
+        for (const month of heard.months) for (const year of heard.years) note('card', `${month}/${year}`);
         for (const { kind, row } of heard.boxes) {
           for (let from = 0; from < row.length - 1; from++) for (let to = from + 2; to <= row.length && to <= from + 10; to++) note(kind, row.slice(from, to).join(''));
         }

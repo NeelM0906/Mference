@@ -342,6 +342,33 @@ import WebKit
         #expect(!end.endsEarlier && end.isAtBottom)
     }
 
+    /// However often a page is read and however much it holds, a reading keeps and copies only so much.
+    @Test func aReadingHasItsLimits() async throws {
+        let buttons = (1...160).map { "<button>Button \($0)</button>" }.joined()
+        let page = try await BrowserTestPage.showing(buttons + "<select aria-label='Size'>\((1...3_000).map { "<option>Size \($0)</option>" }.joined())</select>"), reader = BrowserPageReader()
+        var last: BrowserPageReading?
+        for _ in 0..<8 { last = try await reader.read(page.webView) }
+        let kept = try await BrowserScript.run("return String(globalThis[Symbol.for('mference.browser')].controls.size)", in: page.webView)
+        #expect(try #require(Int(kept)) <= 600 && last?.controls.count == 150)
+        try await page.replaceBody("<select aria-label='Size'>\((1...3_000).map { "<option>Size \($0)</option>" }.joined())</select>" + String(repeating: "<p>\(String(repeating: "kettle ", count: 20_000))</p>", count: 5))
+        let long = try await reader.read(page.webView)
+        #expect(long.isCut && long.text.hasPrefix("kettle") && long.controls.first?.choices?.count == 30 && long.controls.first?.choiceCount == 3_000)
+    }
+
+    /// A paragraph, or a listing, longer than one reading: scrolling skips none of it.
+    @Test(arguments: ["p", "pre"]) func aLongParagraphIsReadWholeByScrolling(_ tag: String) async throws {
+        let words = (1...2_000).map { "word\($0)." }
+        let page = try await BrowserTestPage.showing("<\(tag)>\(words.joined(separator: tag == "p" ? " " : "\n"))</\(tag)>"), reader = BrowserPageReader()
+        var seen: Set<Substring> = [], isDone = false
+        for _ in 0..<200 where !isDone {
+            let reading = try await reader.read(page.webView)
+            seen.formUnion(reading.text.split(whereSeparator: \.isWhitespace))
+            isDone = reading.isAtBottom
+            try await page.asPage("scrollBy(0, 300)")
+        }
+        #expect(isDone && words.filter { !seen.contains($0[...]) }.isEmpty, "\(words.filter { !seen.contains($0[...]) }.count) words were never read")
+    }
+
     @Test func aParagraphLongerThanAReadingIsReadUpToTheLimit() async throws {
         let words = (1...2_000).map { "word\($0)" }.joined(separator: " ")
         let reading = try await reading("<p>\(words)</p>")

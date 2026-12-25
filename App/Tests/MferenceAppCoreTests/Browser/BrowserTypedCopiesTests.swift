@@ -122,6 +122,37 @@ import WebKit
         #expect(try await reading(page).contains("[hidden] is not right"))
     }
 
+    /// More filled fields than are remembered, all of them still on the page.
+    @Test func whatStandsInAnyOfManyFieldsIsHidden() async throws {
+        let fields = (1000..<1450).map { "<input aria-label='Item' value='part-\($0)-x'>" }.joined()
+        let text = try await reading(try await BrowserTestPage.showing("<p>First part-1000-x, last part-1449-x, never typed part-2000-x</p>" + fields))
+        #expect(text.contains("First [hidden], last [hidden], never typed part-2000-x"), "\(text.prefix(300))")
+    }
+
+    /// The menus of a card's expiry are gone, and the same document says what was chosen: heard as it was chosen, or as it stood when it was read.
+    @Test(arguments: [true, false]) func anExpiryChosenInMenusThatAreGoneStaysHidden(_ isRead: Bool) async throws {
+        let year = Self.years[3]
+        func months(_ chosen: Int) -> String { (1...12).map { "<option\($0 == chosen ? " selected" : "")>\($0)</option>" }.joined() }
+        let page = try await BrowserTestPage.showing("<select aria-label='Guests'><option>1</option><option selected>2</option></select><select id='m' aria-label='Month'>\(months(isRead ? 7 : 1))</select><select id='y' aria-label='Year'>\(Self.options(isRead ? 3 : 0))</select>")
+        if isRead {
+            _ = try await reading(page)
+        } else {
+            try await page.asPage("m.value = '7'; m.dispatchEvent(new Event('change', { bubbles: true })); y.value = '\(year)'; y.dispatchEvent(new Event('change', { bubbles: true })); return 1")
+        }
+        try await page.asPage("document.body.innerHTML = '<p>Visa ending 1111, valid until 07/\(year.suffix(2)) or 7/\(year). Delivery 8/\(year), $2.\(year.suffix(2)).</p>'; return 1")
+        let text = try await reading(page)
+        #expect(text.contains("valid until [hidden] or [hidden]. Delivery 8/\(year), $2.\(year.suffix(2))."), "\(text)")
+    }
+
+    /// Typed in a frame of the same site, or in a shadow tree, that nobody sees any more.
+    @Test func whatStandsInAHiddenPartOfThePageIsHidden() async throws {
+        let page = try await BrowserTestPage.showing("<p></p><iframe srcdoc=\"<label>Verification code <input></label>\"></iframe><div id='host' style='display:none'></div>")
+        try await page.asPage("host.attachShadow({ mode: 'open' }).innerHTML = `<input type='password' value='kettle-boils'>`; return 1")
+        try await type(beginnings("884213"), in: "document.querySelector('iframe').contentDocument.querySelector('input')", on: page)
+        try await page.asPage("document.querySelector('iframe').style.display = 'none'; document.querySelector('p').textContent = 'You sent 884213 and kettle-boils to us'; return 1")
+        #expect(try await reading(page).contains("You sent [hidden] and [hidden] to us"))
+    }
+
     /// Hiding more than was typed makes pages useless.
     @Test(arguments: [("Password", "kettle-boils-in-2049", "Our kettle boils in 90 seconds"), ("Security question answer", "the red kettle", "The kettle: the best of the new red ones")])
     func erasingATextHidesNoOtherWords(_ label: String, _ typed: String, _ said: String) async throws {
