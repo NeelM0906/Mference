@@ -217,6 +217,8 @@ enum BrowserReaderScript {
       const pieces = lines.slice(i, end), digits = pieces.map(digitsOf);
       const hide = (from, to) => { if (isCardNumber(digits.slice(from, to).join(''))) for (const one of pieces.slice(from, to)) one.text = '[hidden]'; };
       if (pieces.length > 1) hide(0, pieces.length);
+      // A list of years with a gap in it says which one was chosen.
+      if (pieces.length > 1 && digits.every(isYear) && digits.some(one => clean(one, 9) !== one)) for (const one of pieces) one.text = '[hidden]';
       for (let from = 0; from < pieces.length; from++) for (const groups of ['4,4,4,4', '4,6,5', '4,6,4']) {
         const to = from + groups.split(',').length;
         if (digits.slice(from, to).map(one => one.length).join() === groups) hide(from, to);
@@ -271,9 +273,10 @@ enum BrowserReaderScript {
       }
       const choices = tag === 'select' ? [...selectOptions(element)] : [];
       if (tag === 'select') {
-        const open = choices.filter(one => !one.disabled && squash(one.label));
-        report.choices = open.slice(0, 30).map(one => clean(one.label, 60)).filter(one => (room -= one.length) > 0);
+        const open = choices.filter(one => !one.disabled && squash(one.label)), first = open.slice(0, 30).map(one => clean(one.label, 60));
         report.choiceCount = open.length;
+        // Which choice is missing from a list would tell which one was made, or typed elsewhere.
+        if (!report.secret && !first.includes('[hidden]')) report.choices = first.filter(one => (room -= one.length) > 0);
       }
       const isOn = ['checkbox', 'radio', 'switch'].includes(kind) ? (tag === 'input' ? inputChecked(element) : flag(element, 'aria-checked') ?? false) : flag(element, 'aria-pressed') ?? flag(element, 'aria-selected');
       // Which card, or which month of its expiry, is chosen among boxes or drawn choices.
@@ -295,6 +298,10 @@ enum BrowserReaderScript {
       try { Object.assign(report, describe(control)); } catch {}
       return report;
     });
+    // The same for a list the page draws: if one of its choices is hidden, all are.
+    for (const list of Map.groupBy(controls.keys().filter(index => ['option', 'radio', 'menuItem', 'clickable'].includes(controls[index].kind)), index => up(chosen[index].element)).values()) {
+      if (list.length > 1 && list.some(index => controls[index].name === '[hidden]')) for (const index of list) Object.assign(controls[index], { name: '[hidden]', shownAs: undefined, isOn: undefined });
+    }
     // Three buttons called "Add to cart" say nothing: add the words around each.
     const alike = Map.groupBy(controls.map((report, index) => ({ report, element: chosen[index].element })), one => one.report.kind + '\n' + one.report.name);
     for (const group of alike.values()) {

@@ -19,8 +19,11 @@ import WebKit
 /// number of four digits or more. It cannot catch a copy that is spelled
 /// backwards or encoded, words without a digit from a field it does not know
 /// for a secret one ("Rex", the answer to a question), or a text spread over
-/// several lines, unless it is a short code or a card number. It looks at the
-/// first 5,000 fields of a page and 8,000 characters of each.
+/// several lines, unless it is a short code or a card number. Nor anything
+/// typed on an earlier page, but for card numbers, which are known by their
+/// check digit: what was typed never leaves its page, so "Check your answers"
+/// shows a passport number as the site wrote it. It looks at the first 5,000
+/// fields of a page and 8,000 characters of each.
 ///
 /// It reads the page and same-origin frames, open shadow trees included. What
 /// it cannot read: frames from other sites (named in the reading), closed

@@ -1,0 +1,149 @@
+import Foundation
+@testable import MferenceAppCore
+import Testing
+import WebKit
+
+/// Slips and wrappers of ordinary forms: what a person typed or chose stays
+/// out of a reading also when they erased a sign, when each box of a code
+/// stands deep in the page, and when a list would tell by what it leaves out.
+@MainActor
+@Suite struct BrowserTypedCopiesTests {
+    /// Leaves each text in the field, one after the other, as keys would.
+    private func type(_ texts: [String], in field: String, on page: BrowserTestPage) async throws {
+        for text in texts {
+            try await page.asPage("const f = \(field); f.value = '\(text)'; f.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true })); return 1")
+        }
+    }
+
+    private func beginnings(_ text: String, from first: Int = 1) -> [String] { (first...text.count).map { String(text.prefix($0)) } }
+
+    private func reading(_ page: BrowserTestPage) async throws -> String { try await BrowserPageReader().read(page.webView).forModel }
+
+    // MARK: A list with a gap
+
+    nonisolated static let years = (0..<6).map { String(Calendar.current.component(.year, from: .now) + $0) }
+
+    /// Each list with one of `years` chosen in it.
+    nonisolated static let lists: [(String, @Sendable (Int) -> String)] = [
+        ("menu for a card's expiry", { chosen in "<label>Expiry year <select>\(options(chosen))</select></label>" }),
+        ("menus under a heading", { chosen in
+            "<fieldset><legend>Expiration date</legend><label>Month <select>\((1...12).map { "<option\($0 == 3 ? " selected" : "")>\($0)</option>" }.joined())</select></label><label>Year <select>\(options(chosen))</select></label></fieldset>"
+        }),
+        ("menu on a page with a card", { chosen in "<label>Card number <input></label><select aria-label='Year'>\(options(chosen))</select>" }),
+        ("open list the page draws", { chosen in
+            "<p>Card number</p><button aria-haspopup='listbox' aria-label='Expiry year'>\(years[chosen])</button><div role='listbox'>\(years.map { "<div role='option' tabindex='0'>\($0)</div>" }.joined())</div>"
+        }),
+        ("open list of choices alone", { chosen in
+            "<div role='combobox' tabindex='0' aria-label='Expiry year'>\(years[chosen])</div><ul>\(years.map { "<li role='option' tabindex='0'>\($0)</li>" }.joined())</ul>"
+        }),
+        ("open list of rows to press", { chosen in
+            "<div role='combobox' tabindex='0' aria-label='Expiry year'>\(years[chosen])</div><ul>\(years.map { "<li style='cursor:pointer'>\($0)</li>" }.joined())</ul>"
+        }),
+        ("open list without a role", { chosen in
+            "<p>Card number</p><button aria-haspopup='listbox' aria-label='Expiry year'>\(years[chosen])</button><div style='display:grid'>\(years.map { "<div>\($0)</div>" }.joined())</div>"
+        }),
+    ]
+    nonisolated static func options(_ chosen: Int) -> String { years.enumerated().map { "<option\($0 == chosen ? " selected" : "")>\($1)</option>" }.joined() }
+
+    /// The one that is missing is the one that was chosen, so a reading must
+    /// be the same whatever that is.
+    @Test(arguments: lists.indices) func aListIsReadTheSameWhateverIsChosen(_ index: Int) async throws {
+        let (what, html) = Self.lists[index]
+        var seen: Set<String> = []
+        for chosen in [1, 3, 5] {
+            // The markers of the fenced text are new each time.
+            seen.insert(try await reading(try await BrowserTestPage.showing(html(chosen))).replacing(/(?m)^<<<.*$/, with: ""))
+        }
+        #expect(seen.count == 1, "\(what): \(seen.sorted().joined(separator: "\n---\n"))")
+    }
+
+    /// A typed text that is also one of a menu's choices.
+    @Test func aMenuDoesNotShowWhatIsMissingFromIt() async throws {
+        let menu = "<label>Batch <select><option>1000</option><option>8842</option><option>9000</option></select></label>"
+        let typed = try await BrowserTestPage.showing("<label>PIN <input value='8842'></label>\(menu)"), plain = try await BrowserTestPage.showing(menu)
+        #expect(try await BrowserPageReader().read(typed.webView).controls.last?.choices == nil)
+        #expect(try await BrowserPageReader().read(plain.webView).controls.last?.choices == ["1000", "8842", "9000"])
+    }
+
+    // MARK: One sign too many
+
+    /// The page takes the field away and shows what was typed.
+    @Test(arguments: [("<label>Verification code <input></label>", "884213", "884213 is not right"), ("<label>Password <input type='password'></label>", "hunter2secret", "Your password is hunter2secret"),
+                      ("<label>CVC <input></label>", "737", "CVC 737"), ("<label>SSN <input></label>", "987-65-4321", "SSN: 987-65-4321"), ("<label>Qwertz <input></label>", "884213", "884213 is not right")])
+    func aTextThatWasTooLongForAMomentStaysHidden(_ field: String, _ value: String, _ said: String) async throws {
+        for extra in 1...3 {
+            let page = try await BrowserTestPage.showing("\(field)<p>Welcome back to the shop</p>")
+            let tooLong = beginnings(value + String("999".prefix(extra)))
+            try await type(tooLong + beginnings(value + String("999".prefix(extra)), from: value.count).dropLast().reversed(), in: "document.querySelector('input')", on: page)
+            #expect(!(try await reading(page)).contains(value), "\(extra) too many, field on the page")
+            try await page.asPage("document.querySelector('label').remove(); document.querySelector('p').textContent = '\(said)'; return 1")
+            let text = try await reading(page)
+            #expect(text.contains(said.replacingOccurrences(of: value, with: "[hidden]")), "\(extra) too many: \(text)")
+        }
+    }
+
+    /// The page has sent it by itself and says so, while the person erases the rest.
+    @Test func whatWasSentStaysHiddenWhileItIsErased() async throws {
+        let page = try await BrowserTestPage.showing("<label>Verification code <input></label><p>884213 is not right</p>")
+        try await type(beginnings("8842133") + beginnings("884213").reversed() + [""], in: "document.querySelector('input')", on: page)
+        #expect(!(try await reading(page)).contains("884213"))
+        // The next one is a new text, and the first is not forgotten.
+        try await type(beginnings("555111"), in: "document.querySelector('input')", on: page)
+        try await page.asPage("document.querySelector('p').textContent = '884213 and 555111 are not right'; return 1")
+        #expect(try await reading(page).contains("[hidden] and [hidden] are not right"))
+    }
+
+    /// Hiding more than was typed makes pages useless.
+    @Test func erasingATextHidesNoOtherWords() async throws {
+        let page = try await BrowserTestPage.showing("<label>Password <input type='password'></label><p>Our kettle boils in 90 seconds</p>")
+        try await type(beginnings("kettle-boils-in-2049") + beginnings("kettle-boils-in-2049").reversed() + [""], in: "document.querySelector('input')", on: page)
+        #expect(try await reading(page).contains("Our kettle boils in 90 seconds"))
+    }
+
+    // MARK: A code over several boxes
+
+    /// - Parameter wrap: a box in what the page puts around it.
+    private func boxes(_ count: Int, _ wrap: (String) -> String) -> String { (0..<count).map { wrap("<input maxlength='1' class='b\($0)'>") }.joined() }
+
+    @Test(arguments: 0...8) func aCodeInBoxesStaysHiddenHoweverDeepTheyStand(_ depth: Int) async throws {
+        let open = String(repeating: "<div class='w'>", count: depth), close = String(repeating: "</div>", count: depth)
+        let page = try await BrowserTestPage.showing("<main><div id='d'>\(boxes(6) { open + $0 + close })</div><p>Enter it above</p></main>")
+        for (index, sign) in "884213".enumerated() { try await type([String(sign)], in: "document.querySelector('.b\(index)')", on: page) }
+        try await page.asPage("document.getElementById('d').remove(); document.querySelector('p').textContent = '884213 is not right'; return 1")
+        #expect(try await reading(page).contains("[hidden] is not right"), "\(depth) deep")
+    }
+
+    /// Two groups with a dash, on a page with many other fields.
+    @Test func aCodeInTwoGroupsOnALongFormStaysHidden() async throws {
+        let others = (0..<60).map { "<label>Field \($0) <input value='text number \($0)'></label>" }.joined()
+        let page = try await BrowserTestPage.showing("<form>\(others)<div id='d'><div>\(boxes(6) { "<span><b><i><u>\($0)</u></i></b></span>" })</div></div>\(others)</form><p>Enter it above</p>")
+        for (index, sign) in "884213".enumerated() { try await type([String(sign)], in: "document.querySelector('.b\(index)')", on: page) }
+        try await page.asPage("document.querySelector('form').remove(); document.querySelector('p').textContent = '884213 is not right'; return 1")
+        #expect(try await reading(page).contains("[hidden] is not right"))
+    }
+
+    /// Each box is a component with a shadow tree of its own.
+    @Test(arguments: [true, false]) func aCodeInBoxesWithShadowTreesStaysHidden(_ isGone: Bool) async throws {
+        let page = try await BrowserTestPage.showing("<div id='d'></div><p>Enter it above</p>")
+        try await page.asPage("""
+            for (let i = 0; i < 6; i++) { const box = document.createElement('code-box'); document.getElementById('d').append(box); box.attachShadow({ mode: 'open' }).innerHTML = '<div><input maxlength=1></div>'; }
+            return 1
+            """)
+        for (index, sign) in "884213".enumerated() { try await type([String(sign)], in: "document.querySelectorAll('code-box')[\(index)].shadowRoot.querySelector('input')", on: page) }
+        try await page.asPage("\(isGone ? "document.getElementById('d').remove();" : "") document.querySelector('p').textContent = '884213 is not right'; return 1")
+        #expect(try await reading(page).contains("[hidden] is not right"))
+    }
+
+    // MARK: The known limit
+
+    /// What was typed stays in its page and goes with it (accepted by the
+    /// owner, 2026-12-24). Whoever changes that should see it here.
+    @Test func theNextPageKnowsOnlyCardNumbers() async throws {
+        let page = try await BrowserTestPage.showing("<label>Passport number <input></label><label>Card number <input id='c'></label>")
+        try await type(["X1234567"], in: "document.querySelector('input')", on: page)
+        try await type(["4242424242424242"], in: "document.getElementById('c')", on: page)
+        try await page.show("<h1>Check your answers</h1><p>Passport number X1234567</p><p>Card 4242 4242 4242 4242</p>")
+        let text = try await reading(page)
+        #expect(text.contains("Passport number X1234567") && text.contains("Card [hidden]"))
+    }
+}

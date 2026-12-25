@@ -25,10 +25,7 @@ enum BrowserCommonScript {
           const field = event.composedPath()[0];
           if (!isElement(field) || !takesText(field)) return;
           hear(field);
-          if (contentOf(field).length > 4) return;
-          let around = field;
-          for (let i = 0; i < 3 && isElement(up(around)); i++) around = up(around);
-          hearBoxes([...findIn(around, FIELDS)].slice(0, 60));
+          if (contentOf(field).length <= 4) hearBoxes(boxesAround(field));
         } catch {}
       };
       for (const kind of ['input', 'change']) addEventListener(kind, typed, true);
@@ -164,21 +161,23 @@ enum BrowserCommonScript {
       || (localName(field) === 'input' && (inputType(field) === 'email' || /(?:^| )email$/i.test(squash(attribute(field, 'autocomplete')))) && /^[^\s@]+@[^\s@]+\.[^\s@.]+$/.test(text));
 
     /** A page can hold any number of fields with any amount of text in them: this many are looked at, and this much of each is remembered. */
-    const MOST_FIELDS = 5000, MOST_TEXT = 8000;
+    const MOST_FIELDS = 5000, MOST_TEXT = 8000, MOST_ERASED = 4;
     const keep = ({ text, kind }) => {
       state.earlier.set(text, kind ?? state.earlier.get(text) ?? null);
       // Full: what no word list knows for a secret goes first.
       if (state.earlier.size > 200) state.earlier.delete(([...state.earlier].find(([, one]) => !one) ?? [state.earlier.keys().next().value])[0]);
     };
-    /** Remembers what stands in a typed field: the longest text while it is typed or erased, and every text it is replaced with. */
+    /**
+     * Remembers what stands in a typed field, and every text that stood there, but for mere beginnings of the next one. While a
+     * text is erased sign by sign the first steps count: who typed one sign too many takes it back, and what is left is the real one.
+     */
     const hear = field => {
       const whole = contentOf(field), text = whole.slice(0, MOST_TEXT), kind = judge(field, labelled(field)), last = state.typed.get(field);
       if (mayTell(field, whole) && !kind) return;
-      const goesOn = !last || last.text.startsWith(text) || text.startsWith(last.text);
-      if (!goesOn) keep(last);
+      const grows = !last || text.startsWith(last.text), shrinks = !grows && last.text.startsWith(text), isStep = shrinks && last.text.length === text.length + 1;
+      if (!grows && !(isStep && last.erased >= MOST_ERASED)) keep(last);
       state.typed.delete(field);
-      const longest = goesOn && last && last.text.length > text.length ? last.text : text;
-      if (longest) state.typed.set(field, { text: longest, kind: kind ?? (goesOn ? last?.kind : null) ?? null });
+      if (text) state.typed.set(field, { text, kind: kind ?? (grows || shrinks ? last?.kind : null) ?? null, erased: isStep ? last.erased + 1 : last?.text === text ? last.erased : 0 });
       if (state.typed.size > 200) { const [oldest, what] = state.typed.entries().next().value; keep(what); state.typed.delete(oldest); }
     };
     /** One number typed over several boxes: every row of short texts, as far as it was filled in. */
@@ -198,6 +197,31 @@ enum BrowserCommonScript {
         kind ??= state.secrets.get(field) ?? null;
       }
       end();
+    };
+
+    /** The typed fields under `root`, open shadow trees included, in the page's order. */
+    const fieldsUnder = (root, found = []) => {
+      const inside = isElement(root) && shadowRoot(root);
+      if (inside) fieldsUnder(inside, found);
+      for (const one of (isElement(root) ? findIn : findInShadow)(root, '*')) {
+        if (found.length > MOST_AROUND) break;
+        if (matches(one, FIELDS)) found.push(one);
+        const shadow = shadowRoot(one);
+        if (shadow) fieldsUnder(shadow, found);
+      }
+      return found;
+    };
+    const MOST_AROUND = 40;
+    /** The fields beside a short one. Each box of a code can stand deep in wrappers, or in a shadow tree of its own: go up while there are few. */
+    const boxesAround = field => {
+      const isDeep = nodeType(rootOf(field)) === 11;
+      let row = [field];
+      for (let around = up(field), i = 0; isElement(around) && i < 16; around = up(around), i++) {
+        const all = isDeep ? fieldsUnder(around) : [...findIn(around, FIELDS)], at = all.indexOf(field);
+        row = all.slice(Math.max(0, at - 20), at + 20);
+        if (all.length > MOST_AROUND) break;
+      }
+      return row;
     };
 
     /** Digits of the card and ID numbers typed on the page, everything else typed by the pattern that finds it, and codes without signs between. */
@@ -242,6 +266,8 @@ enum BrowserCommonScript {
         }
         hearBoxes(fields);
       }
+      // Boxes with a shadow tree each stand beside each other all the same.
+      hearBoxes(roots.filter(root => nodeType(root) === 11).slice(0, MOST_FIELDS).flatMap(root => [...findInShadow(root, FIELDS)].slice(0, MOST_AROUND)));
       // Each frame has watched its own fields.
       for (const heard of new Set([state, ...roots.filter(root => nodeType(root) === 9).map(root => viewOf(root)?.[KEY])])) {
         if (!heard) continue;
