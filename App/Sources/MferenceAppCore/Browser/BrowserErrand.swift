@@ -111,7 +111,7 @@ final class BrowserErrand: BrowserWindowModel {
         takeBack()
         // The page they see, not one still on its way.
         handedOver = BrowserSite.allowed(by: guardian.page)
-        firstOwnPage = webView.backForwardList.backList.count
+        (leftPage, firstOwnPage) = (nil, webView.backForwardList.backList.count)
     }
 
     /// Ends at once: the page stops loading, and no further call does
@@ -178,7 +178,7 @@ final class BrowserErrand: BrowserWindowModel {
     /// Returns when the person no longer has the page.
     func waitForTurn() async {
         // An answer waits for the page, so Hand back gives it to that one.
-        isAnswerOver = false
+        if !Task.isCancelled { isAnswerOver = false }
         while phase == .personHasPage, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(150)) }
     }
 
@@ -262,6 +262,7 @@ final class BrowserErrand: BrowserWindowModel {
         }
         guard webView.canGoBack, webView.backForwardList.backList.count > firstOwnPage else { return Self.failed("There is no page before this one.") }
         let count = guardian.pageCount
+        guardian.mayGoBack = true
         webView.goBack()
         let outcome = await afterwards(nil, .done, since: turn)
         return turn == turns && guardian.pageCount == count ? outcome.failing("The page before did not open.") : outcome
@@ -361,7 +362,10 @@ final class BrowserErrand: BrowserWindowModel {
         guard guardian.pageCount != leftPage else {
             return Self.failed((lines + guardian.stopped.map(\.message) + ["The address did not open. What the person left on the page was not read."]).joined(separator: "\n"))
         }
-        leftPage = nil
+        if leftPage != nil {
+            // The page that was left could still add to the history while the next one was on its way.
+            (leftPage, firstOwnPage) = (nil, webView.backForwardList.backList.count)
+        }
         do {
             let reading = try await settledReading(didAct: didAct, since: turn)
             // Taken over while the page was being read: that reading is not told.

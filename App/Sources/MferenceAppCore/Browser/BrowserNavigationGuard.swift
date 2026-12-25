@@ -43,6 +43,8 @@ final class BrowserNavigationGuard: NSObject {
     /// The person has the page: they may go to any public site, send forms,
     /// and answer what the page asks.
     var personHasPage = false { didSet { if !personHasPage { closeBoxes() } } }
+    /// `browser_back` is under way. Otherwise no page moves in the history while Mference has it: that could lead back to one the person left.
+    var mayGoBack = false
     /// A page can ask for the same thing without end.
     static let maxStopped = 20, maxLookUps = 4
     private var lookUps = 0
@@ -75,7 +77,7 @@ final class BrowserNavigationGuard: NSObject {
 
     func allow(_ url: URL) { BrowserSite.allowed(by: url).map { _ = allowedSites.insert($0) } }
     func isAllowed(_ url: URL?) -> Bool { BrowserSite.allowed(by: url).map(allowedSites.contains) ?? false }
-    func beginAction() { stopped = [] }
+    func beginAction() { (stopped, mayGoBack) = ([], false) }
 
     /// No move that has begun goes on: after Stop nothing new opens.
     func endMoves() { newestMove += 1 }
@@ -107,6 +109,10 @@ extension BrowserNavigationGuard: WKNavigationDelegate, WKUIDelegate {
         // A page may show nothing, never a script or a file.
         if url.absoluteString == "about:blank" { return decisionHandler(.allow) }
         let wasPersons = personHasPage
+        if action.navigationType == .backForward, !wasPersons {
+            guard mayGoBack else { return decisionHandler(.cancel) }
+            mayGoBack = false
+        }
         guard isGet || wasPersons else { return stop(.form, decisionHandler) }
 
         newestMove += 1

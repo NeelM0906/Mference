@@ -8,7 +8,7 @@ import WebKit
 @MainActor
 @Suite(.serialized) struct BrowserTurnTests {
     typealias Answer = BrowserReadingToolsTests.Answer
-    static let pages = ["/page": "<h1>Before</h1><a href='/next'>Next</a>", "/next": "<p>Soup</p>", "/slow": "<p>Slow page</p>",
+    static let pages = ["/page": "<h1>Before</h1><a href='/next'>Next</a>", "/next": "<p>Soup</p>", "/slow": "<p>Slow page</p>", "/bounce": "<p>Bounce</p><script>setTimeout(() => history.back(), 100)</script>",
                         "/file": "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 2\r\nConnection: close\r\n\r\nPK"]
 
     private func opened(delays: [String: Double] = ["/slow": 1.2], rule: BrowserAddressRule = BrowserNavigationGuardTests.here) async throws -> (Answer, BrowserErrand) {
@@ -247,6 +247,23 @@ import WebKit
         #expect(await answer.open("/next").content.contains("Soup"))
         #expect(await answer.run("browser_back").content.contains("Slow page"))
         #expect(await answer.run("browser_back").content == "There is no page before this one.")
+    }
+
+    /// Nor does a page lead there by itself: the one that was left, while the next is on its way, or the next one.
+    @Test(arguments: ["history.pushState({}, '', '/page?' + Math.random())", "history.back()", ""]) func noPageMovesInTheHistoryByItself(_ script: String) async throws {
+        let (answer, errand) = try await opened()
+        _ = await answer.open("/next")
+        answer.agent.answerEnded(answer.chat)
+        try await answer.asPage("document.body.innerHTML = '<p>Signed in as Dana</p>'")
+        // Only once the next answer has the page: until then the person's page may do as it likes.
+        if !script.isEmpty { try await answer.asPage("setTimeout(() => setInterval(() => { \(script) }, 100), 300)") }
+        let call = Task { await answer.open(script.isEmpty ? "/bounce" : "/slow") }
+        let content = await call.value.content
+        #expect(content.contains(script.isEmpty ? "Bounce" : "Slow page") && !content.contains("Dana"), "\(content)")
+        try await Task.sleep(for: .milliseconds(300))
+        let back = await answer.run("browser_back").content
+        #expect(back == "There is no page before this one.", "\(back)")
+        #expect(!(await answer.run("browser_read").content.contains("Dana")) && errand.guardian.page?.path == (script.isEmpty ? "/bounce" : "/slow"))
     }
 
     /// The next answer waits with its question, not yet with its call: Hand back still gives it the page.
