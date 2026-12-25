@@ -43,6 +43,8 @@ final class BrowserNavigationGuard: NSObject {
     /// The person has the page: they may go to any public site, send forms,
     /// and answer what the page asks.
     var personHasPage = false { didSet { if !personHasPage { closeBoxes() } } }
+    /// The person sent a form that has not arrived yet: where the site's answer to it leads is still theirs.
+    private var isPersonsForm = false
     /// `browser_back` is under way. Otherwise no page moves in the history while Mference has it: that could lead back to one the person left.
     var mayGoBack = false
     /// A page can ask for the same thing without end.
@@ -97,6 +99,8 @@ extension BrowserNavigationGuard: WKNavigationDelegate, WKUIDelegate {
         guard !action.shouldPerformDownload else { return stop(.download, decisionHandler) }
         guard let url = action.request.url else { return decisionHandler(.cancel) }
         let isGet = (action.request.httpMethod?.uppercased() ?? "GET") == "GET"
+        // Also one that only asks for a page: what is in its fields goes with it.
+        let isForm = !isGet || [.formSubmitted, .formResubmitted].contains(action.navigationType)
         guard let frame = action.targetFrame else {
             // A new window never opens. The person's link meant for one opens here instead (`createWebViewWith`).
             return personHasPage && isGet ? decisionHandler(.allow) : stop(.newWindow, decisionHandler)
@@ -104,7 +108,7 @@ extension BrowserNavigationGuard: WKNavigationDelegate, WKUIDelegate {
         guard frame.isMainFrame else {
             // Frames a page writes itself have no address of their own. One that stays closed is nothing the page around it did.
             let isWritten = ["about", "blob", "data"].contains(url.scheme?.lowercased())
-            return decisionHandler(isWritten || rule.refusal(for: url) == nil ? .allow : .cancel)
+            return decisionHandler((isWritten || rule.refusal(for: url) == nil) && (personHasPage || !isForm) ? .allow : .cancel)
         }
         // A page may show nothing, never a script or a file.
         if url.absoluteString == "about:blank" { return decisionHandler(.allow) }
@@ -113,7 +117,8 @@ extension BrowserNavigationGuard: WKNavigationDelegate, WKUIDelegate {
             guard mayGoBack else { return decisionHandler(.cancel) }
             mayGoBack = false
         }
-        guard isGet || wasPersons else { return stop(.form, decisionHandler) }
+        guard wasPersons || !isForm || (isGet && isPersonsForm) else { return stop(.form, decisionHandler) }
+        isPersonsForm = isForm
 
         newestMove += 1
         let move = newestMove
@@ -125,7 +130,10 @@ extension BrowserNavigationGuard: WKNavigationDelegate, WKUIDelegate {
             let refusal = await refusal(moving: url, wasPersons: wasPersons)
             lookUps -= 1
             guard move == newestMove else { return decisionHandler(.cancel) }
-            if let refusal { return stop(refusal, decisionHandler) }
+            if let refusal {
+                isPersonsForm = false
+                return stop(refusal, decisionHandler)
+            }
             decisionHandler(.allow)
         }
     }
@@ -135,6 +143,7 @@ extension BrowserNavigationGuard: WKNavigationDelegate, WKUIDelegate {
         let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
         guard response.canShowMIMEType, !disposition.hasPrefix("attachment") else {
             note(.download)
+            isPersonsForm = false
             return decisionHandler(.cancel)
         }
         decisionHandler(.allow)
@@ -169,9 +178,11 @@ extension BrowserNavigationGuard: WKNavigationDelegate, WKUIDelegate {
         if webView.url?.absoluteString.withoutFragment != page?.absoluteString.withoutFragment { (boxCount, isSilenced) = (0, false) }
         page = webView.url
         pageCount += 1
+        isPersonsForm = false
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        isPersonsForm = false
         let error = error as NSError
         // Not failures: a move this guard stopped, and one replaced by the next.
         let isOwn = (error.domain == "WebKitErrorDomain" && error.code == 102) || (error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled)
@@ -277,7 +288,7 @@ extension BrowserNavigationGuard.Stop {
         switch self {
         case .newSite(let url):
             "The page wanted to go to another site, and stays here. If the task needs that address, call browser_open with it; it asks the person."
-                + Self.fenced(url.absoluteString, limit: 500)
+                + Self.fenced(Self.siteAndPath(url), limit: 500) + (Self.siteAndPath(url) == url.absoluteString ? "" : "\nThe rest of the address was left out: it can hold a sign-in.")
         // Its name is the page's to choose.
         case .refused(.notFound): "The page wanted to go to a site that does not exist."
         case .refused(let refusal): refusal.message
@@ -290,6 +301,13 @@ extension BrowserNavigationGuard.Stop {
         case .signInBox: "The site asks for a name and password before it opens, which Mference's browser never gives."
         case .failed(let reason): "The page did not open: \(reason)"
         }
+    }
+
+    /// The rest can hold a sign-in, or a copy of what the person typed.
+    private static func siteAndPath(_ url: URL) -> String {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return url.host() ?? "" }
+        (parts.query, parts.fragment, parts.user, parts.password) = (nil, nil, nil, nil)
+        return parts.string ?? url.host() ?? ""
     }
 
     /// What the page wrote, an address it chose too, stands inside the

@@ -180,6 +180,17 @@ import WebKit
         for word in ["alex@example.com", "abc123", "/shop#top", "javascript:"] { #expect(!content.contains(word), "\(word)") }
     }
 
+    /// Nor a copy of what was typed, however an address spells it, or a sign-in inside another address.
+    @Test func aLinkTellsNoTypedTextInAnySpelling() async throws {
+        let copies = ["?q=p%40ss%20w0rd!", "?q=p%40ss+w0rd!", "?q=p%2540ss%2520w0rd%21", "/p%40ss%20w0rd!/x", "?next=%2Fin%3Fq%3Dp%2540ss%252Bw0rd!", "#p@ss%20w0rd!", "?q=p%40ss%A0w0rd!"]
+        let signIns = ["?next=%2Fin%3Ftoken%3Dabc123", "?next=%252Fin%253Fa%253D1%2526session_id%253Dabc123"]
+        let links = (copies + signIns).enumerated().map { "<p><a href='/out\($1)'>Out \($0)</a></p>" }.joined()
+        let answer = try await Answer(["/in": "<main><input type='password' value='p@ss w0rd!'>\(links)<p><a href='/find?q=rain%20coat+%26%20hat&in=%C3%A9t%C3%A9&old=%E9'>Coats</a></p></main>"])
+        let content = await answer.open("/in").content
+        #expect(content.contains("Out 0") && !content.contains("/out"), "\(content)")
+        #expect(try Self.address(of: "Coats", in: content).hasSuffix("/find?q=rain%20coat+%26%20hat&in=%C3%A9t%C3%A9&old=%E9"))
+    }
+
     // MARK: Sites
 
     @Test func aScopeIsTheRealSiteAndHoldsForNoOther() async throws {

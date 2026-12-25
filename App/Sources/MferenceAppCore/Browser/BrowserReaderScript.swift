@@ -323,9 +323,18 @@ enum BrowserReaderScript {
      */
     const addressOf = to => {
       const text = to.href, page = one => one.replace(/#.*$/s, '');
-      const isKept = page(text) === page(location.href) || text.length > 400 || to.username || to.password
-        || /[?&#;](?:[\w-]*(?:token|session|auth|csrf|signature|password)[\w-]*|sid|sig|key)=/i.test(text) || clean(text, Infinity) !== text;
-      return isKept ? undefined : text;
+      if (page(text) === page(location.href) || text.length > 400 || to.username || to.password) return;
+      // As a site may read it, too: "%40" is an "@", "+" can be a space, and one address can stand in another, so again and again.
+      const spelled = new Set([text]);
+      for (const one of spelled) {
+        if (spelled.size > 40) return;
+        spelled.add(one.replace(/\+/g, ' ')).add(one.replace(/(?:%[0-9a-f]{2})+/gi, run => {
+          try { return decodeURIComponent(run); } catch { return run.replace(/%(..)/g, (_, byte) => String.fromCharCode(parseInt(byte, 16))); }
+        }));
+      }
+      const isClean = [...spelled].every(one => clean(one, Infinity) === squash(one)
+        && !/[?&#;](?:[\w-]*(?:token|session|auth|csrf|signature|password)[\w-]*|sid|sig|key)=/i.test(one));
+      return isClean ? text : undefined;
     };
     let number = first;
     const controls = chosen.map(control => {

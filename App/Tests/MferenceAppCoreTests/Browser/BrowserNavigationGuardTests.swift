@@ -20,8 +20,8 @@ import WebKit
         let guardian: BrowserNavigationGuard, webView: WKWebView, site: LoopbackSite
         private let store = FileManager.default.temporaryDirectory.appending(path: "browser-rules-\(UUID().uuidString)")
 
-        init(_ pages: [String: String] = [:], rule: BrowserAddressRule = here) async throws {
-            site = try await LoopbackSite(pages.merging(["/page": "<p>Here</p>"]) { given, _ in given })
+        init(_ pages: [String: String] = [:], delays: [String: Double] = [:], rule: BrowserAddressRule = here) async throws {
+            site = try await LoopbackSite(pages.merging(["/page": "<p>Here</p>"]) { given, _ in given }, delays: delays)
             guardian = BrowserNavigationGuard(rule: rule)
             try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
             let configuration = WKWebViewConfiguration()
@@ -116,11 +116,10 @@ import WebKit
 
     // MARK: Moves
 
-    /// By link, script, redirect or form: the page stays, nothing is asked of
+    /// By link, script or redirect: the page stays, nothing is asked of
     /// the other site, and the address is there for the person's question.
     @Test(arguments: [
         "const a = document.createElement('a'); a.href = OTHER; document.body.append(a); a.click()", "location.href = OTHER",
-        "document.body.innerHTML = `<form action='${OTHER}'><input name=q></form>`; document.forms[0].submit()",
         "document.head.innerHTML = `<meta http-equiv='refresh' content='0;url=${OTHER}'>`", "location.href = '/redirect'",
     ]) func everyMoveToANewSiteIsStoppedAndKept(_ script: String) async throws {
         let target = try await LoopbackSite([:]), address = target.address("/other", host: "localhost")
@@ -160,6 +159,62 @@ import WebKit
         // What was meant for a new window opens in this one.
         try await browser.asPage("window.open('/other')")
         #expect(await eventually { browser.guardian.page?.path == "/other" })
+    }
+
+    /// Whatever way it is sent and wherever it goes, into a frame too.
+    @Test(arguments: ["method='get' action='/sent'", "method='get' action='OTHER'", "method='get' action='/sent' target='inside'", "method='post' action='/sent' target='inside'"])
+    func noFormLeavesThePageInMferencesTurn(_ form: String) async throws {
+        let browser = try await Browser(["/sent": "<p>Sent</p>", "/frame": "<p>Frame</p>"])
+        browser.guardian.allow(URL(string: browser.other("/"))!)
+        let send = "document.body.innerHTML = `<iframe name='inside' src='/frame'></iframe><form \(form.replacing("OTHER", with: browser.other("/sent")))><input name=q value=1></form>`; "
+            + "await new Promise(done => { document.querySelector('iframe').onload = done }); document.forms[0].submit()"
+        func sent() -> [LoopbackSite.Request] { browser.site.all.filter { $0.path.hasPrefix("/sent") } }
+        browser.guardian.beginAction()
+        try await browser.asPage(send)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(sent().isEmpty && browser.guardian.page?.path == "/page")
+        #expect(browser.guardian.stopped == (form.contains("inside") ? [] : [.form]))
+        browser.guardian.personHasPage = true
+        try await browser.asPage(send)
+        #expect(await eventually { sent().count == 1 })
+    }
+
+    /// The person sent it, and the site's answer to it leads on after Hand back.
+    @Test func thePersonsFormArrivesAfterHandBack() async throws {
+        let browser = try await Browser(["/sent": "HTTP/1.1 303 See Other\r\nLocation: /thanks\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "/thanks": "<p>Thanks</p>"], delays: ["/sent": 0.4])
+        browser.guardian.personHasPage = true
+        try await browser.asPage("document.body.innerHTML = `<form method='post' action='/sent'><input name=q value=1></form>`; document.forms[0].submit()")
+        #expect(await eventually { browser.site.paths.contains("/sent") })
+        browser.guardian.beginAction()
+        browser.guardian.personHasPage = false
+        #expect(await eventually { browser.guardian.page?.path == "/thanks" })
+        #expect(browser.guardian.stopped.isEmpty)
+    }
+
+    /// One that never arrived leaves nothing open for the page's own.
+    @Test(arguments: ["HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+                      "HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=a.txt\r\nContent-Length: 1\r\nConnection: close\r\n\r\na", "HTTP/1.1 303 See Other\r\nLocation: https://www.amazon.com/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"])
+    func aFormThatNeverArrivedOpensNothing(_ response: String) async throws {
+        let browser = try await Browser(["/sent": response])
+        func send(_ method: String, _ path: String) async throws {
+            try await browser.asPage("document.body.innerHTML = `<form method='\(method)' action='\(path)'><input name=q value=1></form>`; document.forms[0].submit()")
+        }
+        browser.guardian.personHasPage = true
+        try await send("post", "/sent")
+        #expect(await eventually { browser.site.paths.contains("/sent") })
+        try await Task.sleep(for: .milliseconds(300))
+        browser.guardian.personHasPage = false
+        browser.guardian.beginAction()
+        try await send("get", "/own")
+        #expect(await eventually { browser.guardian.stopped == [.form] })
+        #expect(!browser.site.paths.contains { $0.hasPrefix("/own") })
+    }
+
+    /// What follows the path can hold a sign-in or a copy of what the person typed.
+    @Test func whereThePageWantedToGoIsToldWithoutItsQuery() {
+        let said = BrowserNavigationGuard.Stop.newSite(URL(string: "https://id.example/in?login_hint=alex%40example.com&state=abc123#x")!).message
+        #expect(said.contains("\nhttps://id.example/in\n") && said.contains("left out") && !said.contains("alex") && !said.contains("abc123"))
+        #expect(!BrowserNavigationGuard.Stop.newSite(URL(string: "https://id.example/in")!).message.contains("left out"))
     }
 
     /// The person may go anywhere public. The sites the owner ruled out stay closed for them here too.
