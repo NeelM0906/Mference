@@ -106,6 +106,10 @@ public final class ChatRunner {
         "Tools are no longer available for this answer. Write the answer now as this tool result said: \u{201C}"
             + ToolEvidenceText.escapingControls(result) + "\u{201D}"
     }
+    /// Told to the model instead when the chat's limit left no tool: a skill
+    /// can be one that only writes, and its instructions still hold.
+    public static let noToolsInLimitNote = "This chat has no tools now. Answer the person, following the system "
+        + "message and using what the tool results above say."
     /// Told to the model instead when no tool ran before they were withdrawn
     /// (Answer now while it was still deciding what to look up).
     public static let noToolResultsNote = "Tools are no longer available for this answer, and none was used. "
@@ -236,8 +240,9 @@ public final class ChatRunner {
     /// whether that left none.
     private var withdrawnToolNames: Set<String> = []
     private var toolUseEnded = false
-    /// The result of the call that withdrew the last tools.
-    private var toolUseEndedBy = ""
+    /// The result of the call that withdrew the last tools; nil when none did
+    /// and the chat's limit left none.
+    private var toolUseEndedBy: String?
     /// The session stopped making progress (`ToolRoundGuard`), or the
     /// model's context is full of results: the model answers now.
     private var toolSessionEnded = false
@@ -411,7 +416,7 @@ public final class ChatRunner {
                 // have changed since the stop).
                 var withdrawn: String? = (tools != nil && !offerTools)
                     || (tools == nil && (answerNowRequested || toolSessionEnded))
-                    ? (toolUseEnded ? Self.toolsEndedNote(after: toolUseEndedBy)
+                    ? (toolUseEnded ? toolUseEndedBy.map(Self.toolsEndedNote) ?? Self.noToolsInLimitNote
                         : hasResults ? Self.toolsWithdrawnNote : Self.noToolResultsNote) : nil
                 // Answer now: a short answer, with thinking off where the
                 // model allows it.
@@ -596,9 +601,10 @@ public final class ChatRunner {
                     }
                     unavailableNote = name.map { name in
                         // One this chat can still bring in: the model hears how.
-                        (offerTools ? tools?.waitingArea(of: name) : nil)
+                        tools?.limitRefusal(of: name)
+                            ?? (offerTools ? tools?.waitingArea(of: name) : nil)
                             .map { FindToolsPlugin.waitingNote(tool: name, area: $0) }
-                            ?? tools?.limitRefusal(of: name) ?? Self.toolUnavailableNote(named: name)
+                            ?? Self.toolUnavailableNote(named: name)
                     }
                     discardRound()
                     continue
@@ -755,7 +761,10 @@ public final class ChatRunner {
                             withdrawnToolNames.formUnion(outcome.withdrawnTools)
                             if offered(tools).isEmpty {
                                 toolUseEnded = true
-                                toolUseEndedBy = outcome.content
+                                // Only a result that took the tools away says
+                                // how to go on. A chat's limit can empty the
+                                // list during a call that read a web page.
+                                toolUseEndedBy = outcome.withdrawnTools.isEmpty ? nil : outcome.content
                             }
                         }
                         // The sources a result showed stay with it, so later
