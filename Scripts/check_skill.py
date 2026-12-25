@@ -48,6 +48,9 @@ LINK = re.compile(r"\]\((?=\s*(?:<([^<>\n]*)>|((?!\[)(?:[^\s()]|\([^\s()]*\))+))
                   r"|(?m:^)[ ]{0,3}\[[^\]\n^][^\]\n]*\]:"
                   r"(?=[ \t]*(?:<([^<>\n]*)>|([^\s<\[]\S*)(?!\S))[ \t]*(?:[\"'(\n]|\Z))"
                   r"|<(?=([Ff][Ii][Ll][Ee]:[^<>\s]*)>)", re.ASCII)
+# Lines that open and close a block of code, also inside a list or a quotation.
+CODE_OPENS = re.compile(r"(?:[ \t>]|[-+*][ \t]|[0-9]{1,9}[.)][ \t])*(`{3,}(?=[^`]*\Z)|~{3,})")
+CODE_CLOSES = re.compile(r"[ \t>]*(`{3,}|~{3,})[ \t\r]*\Z")
 SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*):")
 # Characters nobody sees on the card but the model would read; more in a row of
 # those that emoji and some scripts need than any of them takes; and those
@@ -461,10 +464,48 @@ def short(link: str) -> str:
     return link if len(link) <= 100 else link[:100] + "…"
 
 
+def without_code_in(line: str) -> str:
+    """`Code` as a row of backticks. Not if one backtick is left over: code that
+    goes on in the next line would turn what is code and what is not around."""
+    runs = list(re.finditer(r"(?<!\\)(\\*)(`+)", line))
+    parts, end, index = [], 0, 0
+    while index < len(runs):
+        start, size = runs[index].start(2), len(runs[index][2])
+        if len(runs[index][1]) % 2:  # \` is only a sign.
+            start, size = start + 1, size - 1
+        if size:
+            index = next((n for n in range(index + 1, len(runs)) if len(runs[n][2]) == size), -1)
+            if index < 0:
+                return line
+            parts += [line[end:start], "`" * (runs[index].end() - start)]
+            end = runs[index].end()
+        index += 1
+    return "".join(parts) + line[end:]
+
+
+def without_code(text: str) -> str:
+    """Code as a row of backticks: what a skill only shows is no link."""
+    if "`" not in text and "~~~" not in text:
+        return text
+    lines, fence = text.split("\n"), ""
+    for number, line in enumerate(lines):
+        if fence:
+            closes = CODE_CLOSES.match(line)
+            fence = "" if closes and closes[1].startswith(fence) else fence
+            lines[number] = "`" * len(line)
+        elif opens := CODE_OPENS.match(line):
+            fence = opens[1]
+            lines[number] = "`" * len(line)
+        elif "`" in line:
+            lines[number] = without_code_in(line)
+    return "\n".join(lines)
+
+
 def links(text: str) -> List[str]:
     found = []
-    for groups in LINK.findall(text):
-        target = "".join(groups)
+    for match in LINK.finditer(without_code(text)):
+        # Code inside a place is part of the place.
+        target = text[slice(*match.span(match.lastindex))]
         scheme = SCHEME.match(target)
         if target and not target.startswith("#") and (scheme is None or scheme[1].lower() == "file"):
             found.append(target)

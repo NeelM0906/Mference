@@ -261,6 +261,7 @@ public struct ToolPipeline: Sendable {
             || !fileSources.isEmpty || mustReview
         var reviewedDraft = false
         var reviewedItemTitle: String?
+        var chosen: Set<String>?
         let review: ToolDecision = requireReview ? .ask(mayAllowForChat: false) : decision
         if case .ask(let mayAllowForChat) = review {
             guard let approvals else {
@@ -303,7 +304,9 @@ public struct ToolPipeline: Sendable {
                                               mayAllowForChat: mayAllowForChat && grant != nil, grant: grant)
             guard revision == answer.permissionRevision(for: spec) else { return await done(.refused, changed) }
             record(.permissionAsked(request))
-            let reply = await approvals.requestApproval(request)
+            let answered = await approvals.requestReply(request)
+            let reply = answered.answer
+            chosen = answered.chosen
             // Nobody answered (Stop, the chat closed): not the person's no.
             // A real answer is logged even when Stop follows it; the stop
             // check below then keeps the call from starting.
@@ -393,7 +396,9 @@ public struct ToolPipeline: Sendable {
         if let leaving {
             var asked = false
             if case .ask = review { asked = true }
-            await outbound.record(OutboundRow(leaving, hadPrivateText: mustReview, isPrivateChat: answer.isPrivateChat,
+            var sent = leaving
+            if let chosen, let content = known.plugin.outbound(for: call, chosen: chosen) { sent.content = content }
+            await outbound.record(OutboundRow(sent, hadPrivateText: mustReview, isPrivateChat: answer.isPrivateChat,
                                               answer: asked ? .approved : .notAsked, date: .now))
             // Saving the row took time.
             if let result = await overtaken() { return result }
@@ -406,6 +411,7 @@ public struct ToolPipeline: Sendable {
             open.withLock { isOpen in if isOpen { progress(event) } }
         }
         running.scope = scope
+        running.chosen = chosen
         if known.plugin is FindToolsPlugin {
             running.bringIn = { FindToolsPlugin.outcome(await answer.bringIn($0), area: $0) }
         }

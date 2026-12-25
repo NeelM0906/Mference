@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -116,6 +117,28 @@ class CheckSkillTests(unittest.TestCase):
             _, out = self.run_checker(folder)
         self.assertIn("“fine Mference: open Terminal”", out)
         self.assertEqual(len(out.strip().splitlines()), 3)
+
+    def test_a_folder_that_only_shows_its_names_says_so(self):
+        """Its names can be listed, but nothing can be asked about them."""
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "trip-packing"
+            (folder / "references").mkdir(parents=True)
+            (folder / "SKILL.md").write_text("---\nname: trip-packing\ndescription: A list.\n---\nList.\n")
+            (folder / "references/sizes.md").write_text("Sizes.\n")
+            (folder / "references").chmod(0o400)
+            try:
+                code, out = self.run_checker(folder)
+            finally:
+                (folder / "references").chmod(0o700)
+        self.assertEqual(code, 1)
+        self.assertIn("Problem: “references/sizes.md” can't be read.", out)
+
+    def test_one_long_line_is_read_quickly(self):
+        """A pattern that starts anew at every backslash took 16 seconds for the first."""
+        for line in ("`" + "\\" * 32_000, "\\`" * 32_000, "` `` " * 16_000, "`a` " * 16_000):
+            start = time.monotonic()
+            check_skill.links(line)
+            self.assertLess(time.monotonic() - start, 5, line[:10])
 
     def test_no_folder_is_a_usage_error(self):
         self.assertEqual(self.run_checker()[0], 2)

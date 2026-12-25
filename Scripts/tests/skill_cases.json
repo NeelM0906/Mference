@@ -1505,6 +1505,108 @@
    "expect": {
     "allowedTools": null
    }
+  },
+  {
+   "name": "links shown as code",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nWrite a link as `[notes](../notes.md)` or ``[a `b`](../b.md)``, never `[c]: ../c.md`.\n\n```markdown\n[notes](../notes.md)\n[gone](references/gone.md)\n[d]: ../d.md\n```\n\n1. Like this:\n   ~~~~\n   [notes](../notes.md)\n   ~~~\n   ```\n   [e](/etc/hosts)\n   ~~~~\n- ```\n  [f](../f.md)\n  ```\n\n> ```\n> [g](../g.md)\n> ```\n\nSee [sizes](references/sizes.md).\n",
+    "references/sizes.md": "Write `<file:///etc/hosts>`.\n\n~~~\n[a](../../a.md)\n~~~\n"
+   },
+   "expect": {
+    "problems": [],
+    "notes": [],
+    "references": [
+     "references/sizes.md"
+    ]
+   }
+  },
+  {
+   "name": "a link between two pieces of code",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nRun `one` [notes](../notes.md) `two`.\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a link after a block of code",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\n```\ncode\n```\n[notes](../notes.md)\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a link after a sign that opens no code",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nIt is 5` wide, see [notes](../notes.md) and `code`.\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a link between backticks that are only signs",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\n\\`[notes](../notes.md)\\`\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a link with code in its text",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\n[`notes`](../notes.md)\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a link after code that ends on the next line",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\nRun `one\ntwo` then [notes](../notes.md) or `three`.\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a link after three backticks inside a line",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\n```code``` [notes](../notes.md)\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
+  },
+  {
+   "name": "a link with code in its place",
+   "files": {
+    "SKILL.md": "---\nname: trip-packing\ndescription: Makes a packing list for a trip.\n---\n[notes](x`/../../notes.md`)\n"
+   },
+   "expect": {
+    "problems": [
+     "linkLeavesFolder"
+    ]
+   }
   }
  ]
 }

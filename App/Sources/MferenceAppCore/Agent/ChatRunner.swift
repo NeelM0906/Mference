@@ -665,6 +665,7 @@ public final class ChatRunner {
                         // After Answer now or a runaway, the rest are not run.
                         var outcome: ToolOutcome
                         var mark = ToolResultMark.notRun
+                        var started = true
                         var receipt: StoredMessage?
                         var stillRunning = false
                         let spec = tools.known[call.name]?.spec
@@ -718,6 +719,7 @@ public final class ChatRunner {
                             }
                             outcome = result.outcome
                             mark = ToolResultMark(result)
+                            started = result.status.ranTheTool
                             if result.requiredLocalCommit != nil, result.status == .ran,
                                receipt.map({ result.confirmsWrite($0.id, tool: call.name) }) != true {
                                 mark = .failed
@@ -782,7 +784,7 @@ public final class ChatRunner {
                                         receipt.finishRawValue = ChatAction.settled.rawValue
                                     }
                                 }
-                                markToolResult(mark, at: receipt.index)
+                                markToolResult(mark, at: receipt.index, started: started)
                             }
                         } else {
                             let stored = try store.append(to: conversation, role: .tool, content: outcome.content,
@@ -792,7 +794,7 @@ public final class ChatRunner {
                                 $0.citations = shownSources
                             }
                             lastResult = stored.index
-                            markToolResult(mark, at: stored.index)
+                            markToolResult(mark, at: stored.index, started: started)
                             unanswered.removeFirst()
                         }
                         if direct != nil {
@@ -1737,8 +1739,8 @@ public final class ChatRunner {
 
     /// How the call of the stored tool result `index` ended, for its row
     /// (every model: the record keeps it even where it holds nothing else).
-    private func markToolResult(_ mark: ToolResultMark, at index: Int) {
-        records.update(conversation.id) { $0.markToolResult(mark, at: index) }
+    private func markToolResult(_ mark: ToolResultMark, at index: Int, started: Bool = true) {
+        records.update(conversation.id) { $0.markToolResult(mark, at: index, started: started) }
     }
 
     private func savePartial(content: String, reasoning: String,
