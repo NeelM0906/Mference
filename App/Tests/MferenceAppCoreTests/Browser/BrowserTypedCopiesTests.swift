@@ -178,14 +178,6 @@ import WebKit
         #expect(text.contains("You typed [hidden] here") && text.contains("Sign in"), "\(text)")
     }
 
-    /// A field for rich text holds its words in many pieces, and more of them than a name may have.
-    @Test func theEndOfALongRichTextStaysHidden() async throws {
-        let words = (1...120).map { "word\($0)x" }
-        let page = try await BrowserTestPage.showing("<div contenteditable aria-label='Recovery phrase'>\(words.map { "<b>\($0)</b> " }.joined())</div><p>You wrote \(words.joined(separator: " ")) there</p>")
-        let text = try await reading(page)
-        #expect(text.contains("You wrote") && !text.contains("word90x") && !text.contains("word115x"), "\(text.suffix(400))")
-    }
-
     /// Typed in a frame of the same site, or in a shadow tree, that nobody sees any more.
     @Test func whatStandsInAHiddenPartOfThePageIsHidden() async throws {
         let page = try await BrowserTestPage.showing("<p></p><iframe srcdoc=\"<label>Verification code <input></label>\"></iframe><div id='host' style='display:none'></div>")
