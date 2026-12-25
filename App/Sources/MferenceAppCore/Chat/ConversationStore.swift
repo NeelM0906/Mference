@@ -60,31 +60,32 @@ public final class ConversationStore {
 
     /// Memory cleanup can change several records or throw during the initial
     /// fetch. Keep earlier edits outside the rollback, as in appendReply.
-    private func commitChatChange<Value>(_ conversation: Conversation, insertingMessage: Bool = false,
+    private func commitChatChange<Value>(_ conversation: Conversation,
                                          _ change: () throws -> Value) throws -> Value {
         guard conversation.modelContext === context, !conversation.isDeleted else {
             throw ConversationStoreError.conversationDeleted
         }
         if context.hasChanges { try context.save() }
         let id = conversation.id
-        let previousMessages = insertingMessage ? conversation.messages : nil
         do {
             return try change()
         } catch {
-            // On macOS 26 a failed insert can leave the inverse pointing
-            // at an invalid temporary ID. Restore the parent from the
-            // committed rows without reading or deleting the failed child.
-            if let previousMessages {
-                conversation.messages = previousMessages
-                context.processPendingChanges()
-            }
             context.rollback()
-            // After a failed disk save, the in-memory relationship can look
-            // restored while the writer still holds an uncommitted message.
-            // Re-read on this context before it can save a partial reply.
-            _ = try? self.conversation(id: id)
+            readAgain(id)
             throw error
         }
+    }
+
+    /// Rollback alone does not bring the live chat back: the next message is
+    /// lost. On macOS 26 the rejected message also stays in it, the first read
+    /// after the rollback still gives the rejected state, and using that
+    /// message then ends the app. So the rows are read first, and then the
+    /// chat together with them, which also puts back a rejected edit of a row.
+    private func readAgain(_ id: UUID) {
+        _ = try? context.fetch(FetchDescriptor<StoredMessage>(predicate: #Predicate { $0.conversation?.id == id }))
+        var chat = FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == id })
+        chat.relationshipKeyPathsForPrefetching = [\.messages]
+        _ = try? context.fetch(chat)
     }
 
     /// An uncommitted question must never be saved by the next chat edit.
@@ -187,7 +188,7 @@ public final class ConversationStore {
         let record = try records[conversation.id].map { try JSONEncoder().encode($0) }
         let removed = rows.filter { $0.index >= retry.first }
         let messageIDs = Set(removed.map(\.id))
-        return try commitChatChange(conversation, insertingMessage: true) {
+        return try commitChatChange(conversation) {
             for row in removed { context.delete(row) }
             conversation.recordJSON = record
             let saved = try stageMessage(to: conversation, role: role, content: content, reasoning: reasoning,
@@ -210,7 +211,7 @@ public final class ConversationStore {
     public func append(to conversation: Conversation, role: ChatTurn.Role, content: String,
                        reasoning: String? = nil, model: AppModel? = nil, now: Date = .now,
                        configure: (StoredMessage) throws -> Void = { _ in }) throws -> StoredMessage {
-        try commitChatChange(conversation, insertingMessage: true) {
+        try commitChatChange(conversation) {
             let message = try stageMessage(to: conversation, role: role, content: content, reasoning: reasoning,
                                            model: model, now: now, configure: configure)
             try context.save()
