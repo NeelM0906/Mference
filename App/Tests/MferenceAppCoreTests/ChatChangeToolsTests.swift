@@ -308,15 +308,22 @@ import Testing
     @Test func marksFollowTheStoredMessages() throws {
         var record = ChatRecord()
         record.markToolResult(.done, at: 2)
-        record.markToolResult(.failed, at: 5)
+        record.markToolResult(.failed, at: 5, started: false)
         let decoded = try JSONDecoder().decode(ChatRecord.self, from: try #require(record.saved))
         #expect(decoded.toolResult(at: 2) == .done && decoded.toolResult(at: 5) == .failed)
+        #expect(!decoded.wasRefused(at: 2) && decoded.wasRefused(at: 5))
 
         let restored = try #require(ChatRecord.restored(from: record.saved, lastIndex: 4))
         #expect(restored.toolResult(at: 2) == .done && restored.toolResult(at: 5) == nil)
+        #expect(!restored.wasRefused(at: 5))
 
         record.rewind(from: 3)
         #expect(record.toolResult(at: 2) == .done && record.toolResult(at: 5) == nil)
+        #expect(!record.wasRefused(at: 5))
+        // The place can be taken by another call.
+        record.markToolResult(.failed, at: 5, started: false)
+        record.markToolResult(.done, at: 5)
+        #expect(!record.wasRefused(at: 5))
 
         let old = try JSONEncoder().encode(ChatRecord())
         #expect(!String(decoding: old, as: UTF8.self).contains("toolResults"), "nothing new in records without marks")
