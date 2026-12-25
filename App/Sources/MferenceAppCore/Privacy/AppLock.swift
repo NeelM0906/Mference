@@ -39,8 +39,10 @@ public struct DeviceOwnerCheck: OwnerChecking {
 /// Hides Mference until the person unlocks it, at launch and after a time
 /// without use. It does not encrypt anything. Every way into the app asks
 /// `isLocked` before it shows or takes content: the window, the ⌥Space panel,
-/// the menu bar items and the "Ask Mference" service. What runs goes on; its
-/// next question waits for `waitUntilUnlocked()`.
+/// the menu bar items, the main menu's own commands ("Ask About Sources…",
+/// Dictate, Record Meeting…, Transcribe Audio File…) and the "Ask Mference"
+/// service. The main window calls `lock()` when it closes. What runs goes on;
+/// its next question waits for `waitUntilUnlocked()`.
 @MainActor
 @Observable
 public final class AppLock {
@@ -59,7 +61,8 @@ public final class AppLock {
     public private(set) var needsAnotherTry = false
 
     /// Runs once each time it locks, for what is open outside the window:
-    /// close the ⌥Space panel, hide "Ask about sources".
+    /// close the ⌥Space panel, hide "Ask about sources" (closing it would lose
+    /// an unsaved draft) and show it again after `waitUntilUnlocked()`.
     @ObservationIgnored public var onLock: () -> Void = {}
 
     @ObservationIgnored private let store: any SettingsStore
@@ -137,6 +140,7 @@ public final class AppLock {
         guard isLocked else { return true }
         // The question is on screen already, and nobody has answered it.
         guard !isAsking else { return false }
+        needsAnotherTry = false
         guard await confirm("unlock Mference") else {
             needsAnotherTry = true
             return false
@@ -157,12 +161,21 @@ public final class AppLock {
         return true
     }
 
-    /// Ignored while locked, like everything else in Settings.
-    public func setIdleMinutes(_ minutes: Int) {
-        guard !isLocked, Self.idleChoices.contains(minutes) else { return }
+    /// A longer time, or none, asks first: it makes the lock weaker, like
+    /// turning it off. A shorter one does not. Ignored while locked, like
+    /// everything else in Settings, and while a question is on screen: its
+    /// answer would overwrite this choice.
+    @discardableResult
+    public func setIdleMinutes(_ minutes: Int) async -> Bool {
+        guard !isLocked, !isAsking, Self.idleChoices.contains(minutes) else { return false }
+        let isWeaker = idleMinutes != 0 && (minutes == 0 || minutes > idleMinutes)
+        if isOn, isWeaker, await !confirm("change when it locks") { return false }
         idleMinutes = minutes
         store.set(minutes, forKey: Self.idleKey)
-        noteUse()
+        // Counts from here. After a yes it is also open: the timer may have
+        // locked it while the question was on screen.
+        open()
+        return true
     }
 
     private var isIdle: Bool {
