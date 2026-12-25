@@ -51,6 +51,7 @@ swift build -j 4 -c release --package-path App --force-resolved-versions --produ
 Scripts/test.sh -j 4 --package-path App --disable-automatic-resolution
 MFERENCE_SIGN_IDENTITY=- App/Scripts/bundle.sh --no-build
 # For debug iterations, use swift build --package-path App -j 4.
+App/Scripts/ui-harness.sh                       # the real UI on a fake engine and sample data (debug)
 ```
 
 ## Architecture
@@ -224,6 +225,12 @@ and app work must never gate it. So for all frontend, UI and application work
   app.
 - Never take the machine lock for app work; app builds and model-free tests
   run unlocked in their own worktree with `-j 4`.
+- Check your own work in the app window: after a change that a person could see
+  or click, run the app on its fake engine with `App/Scripts/ui-harness.sh`,
+  look at the changed screens, use them where you can, and fix what is wrong
+  before calling it done ([App/docs/UI_HARNESS.md](App/docs/UI_HARNESS.md); the
+  maintainers' `app-check` skill has the steps). Say what you did not click
+  through. Never use the installed app for this.
 - Real-model app checks happen only at program checkpoints, scheduled around
   engine work, and then follow the model-run rules in
   [AGENTS.md](AGENTS.md) (one model process, swap guard, and AC power for
