@@ -67,7 +67,7 @@
     theme = 0,
     tw = 0,
     ram = 16,
-    chosen = 3,
+    chosen = 0,
     anim = null,
     last = 0,
     playing = false,
@@ -92,7 +92,7 @@
   legend.forEach((a, i) => btn(".steps", a[0], () => go(keys[i])));
   const data = window.MF.FAMS.slice();
   data.sort((a, b) => a.disk - b.disk);
-  const fits = (f, r) => window.MF.status(f, { ram: r }) === "fits";
+  const fits = window.MF.fits;
   function details() {
     prev = -1;
     const f = data[chosen];
@@ -101,9 +101,14 @@
       f.short +
       "</h2><p>" +
       f.blurb +
-      "</p></div><div><small>Install size</small><strong>" +
+      ". For Macs with " +
+      f.minRam +
+      " GB or more.</p></div><div><small>Download</small><strong>" +
       f.disk +
       " GB</strong></div>";
+    $("#fit").textContent = data.some((f) => fits(f, ram))
+      ? "Choose your Mac’s memory to highlight compatible models."
+      : "Mference 0.4 needs a Mac with 16 GB of memory or more. No model runs on " + ram + " GB.";
     $$(".modes button").forEach((b, i) => b.setAttribute("aria-pressed", ram == [8, 16, 24, 32][i]));
     $$("#summits button").forEach((b, i) => {
       b.setAttribute("aria-pressed", i === chosen);
@@ -114,7 +119,7 @@
     btn(".modes", r + " GB", () => {
       stopTour(6000);
       ram = r;
-      chosen = data.findLastIndex((f) => fits(f, r));
+      chosen = 0;
       details();
     });
   data.forEach((m, i) => {
@@ -250,9 +255,7 @@
       });
       if (peaks[i].dataset.layout != String(mobile)) {
         peaks[i].dataset.layout = String(mobile);
-        peaks[i].textContent = mobile
-          ? { minicpm1b: "1B", minicpm: "2B", minicpm15b: "15B", inkling: "Inkling" }[f.id] || f.short
-          : f.short;
+        peaks[i].textContent = mobile ? f.tiny : f.short;
       }
       return [x, y];
     });

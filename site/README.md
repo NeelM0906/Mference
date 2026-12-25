@@ -11,7 +11,7 @@ Mference is a static site with one shared lake scene and no build step. All asse
 | `assets/film/mference-launch.mp4` | Standalone 37-second app preview linked from the project README |
 | `assets/css/guides.css` | Reading layout, transitions, terminal and offline demo |
 | `assets/js/site.js` | Offline switch and copy buttons |
-| `data.js` | Model sizes from the [README](../README.md), and the memory each needs by the app's `MemoryFit` rule |
+| `data.js` | The app's models: download sizes from the [README](../README.md) and the Mac memory each one asks for |
 | `assets/shots/` | Native Mac window captures with public project documents and no connected accounts |
 | `assets/fonts/` | Geist (OFL, see `OFL.txt`), copied from `App/Resources/Fonts/` |
 
@@ -21,16 +21,18 @@ Run the preview from the repository root.
 python3 -m http.server 8080 --bind 127.0.0.1 --directory site
 ```
 
-When a size in the README changes, change it in `data.js` and recompute that
-model's `need` (install x resident share + headroom, as in
-`App/Sources/MferenceAppCore/Models/MemoryFit.swift`).
+When a model or size in the README changes, change it in `data.js`. `minRam` is
+the memory floor in `EngineProductSlot.minimumPhysicalMemory`
+(`Sources/MferenceEngine/EngineTypes.swift`). Raise the `?v=` numbers in
+`index.html` when `data.js` or a script changes.
 
 The six feature tabs reuse full-window WebP captures from the Mac app. The film
 adds a seventh view of Notes. These captures come from an isolated debug build
 of the Mac sources at `7447582f` with in-memory stores, no models loaded, no
 account connections and the local name omitted from the greeting. Find uses
 word search for “chat” in text exports of the five public release notes in
-`App/ReleaseNotes/`. The same text is open in Notes.
+`App/ReleaseNotes/`. The same text is open in Notes. Today comes from the UI
+harness at 0.4.0 with its scripted model and no local name.
 Mail shows excerpts from six real [IETF announcements](https://mailarchive.ietf.org/arch/browse/ietf-announce/),
 including the [DAWN meeting notice](https://mailarchive.ietf.org/arch/msg/ietf-announce/QhDdZd6z0aiaOFWS55p5qIIOaNw/).
 Calendar shows 23 selected sessions from the [IETF 124 agenda](https://datatracker.ietf.org/meeting/124/agenda.ics)
