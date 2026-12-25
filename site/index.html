@@ -250,7 +250,7 @@
           <div id="features" role="group" class="steps" aria-label="App features"></div>
           <div id="display">
             <button id="preview" aria-label="Enlarge the app screenshot">
-              <img src="assets/shots/today.webp" alt="Mference Today with shortcuts to Mail, Meetings, Errands and Find" />
+              <img src="assets/shots/today.webp?v=2" alt="Mference Today with shortcuts to Mail, Meetings, Errands and Find" />
               <img src="assets/shots/meetings.webp" alt="Meeting recording and audio import controls" />
               <img src="assets/shots/mail.webp" alt="Mail with a public IETF meeting announcement open beside the inbox" />
               <img src="assets/shots/find.webp" alt="Find searching Mference’s public release notes for “chat”" />
@@ -290,7 +290,7 @@
         <div id="models" class="range">
           <div>
             <h2>Models that fit your machine</h2>
-            <p>Choose your Mac’s memory to highlight compatible models.</p>
+            <p id="fit" aria-live="polite">Choose your Mac’s memory to highlight compatible models.</p>
           </div>
           <div role="group" class="modes" aria-label="Unified memory"></div>
         </div>
@@ -315,7 +315,8 @@
           <h1>AI that stays<br />on your Mac.</h1>
           <p>
             Ask about a file, recap a meeting or draft a reply.<br class="copy" />
-            Mference works even when you’re offline.
+            Mference works even when you’re offline.<br />
+            For Macs with 16 GB of memory or more.
           </p>
           <div class="actions">
             <a class="pill" href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg"
@@ -350,8 +351,8 @@
         <div class="intro">
           <h2>Bring it<br />home.</h2>
           <p>
-            Free and open source for Apple silicon Macs<br class="copy" />
-            running macOS 26 or later. No account required.
+            Free and open source for Apple silicon Macs with 16 GB<br class="copy" />
+            of memory or more and macOS 26 or later. No account required.
           </p>
           <div class="actions">
             <a class="pill" href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg"
@@ -592,8 +593,7 @@
               Hello,<br />localhost<span class="caret" aria-hidden="true">_</span>
             </h1>
             <p>
-              The same Swift and Metal engine that answers your chats can run in Terminal, serve your editor
-              or live inside your app.
+              The same engine that answers your chats can serve your editor or live inside your app.
             </p>
             <div class="actions">
               <a class="pill" href="#developers/build">Build from source <span aria-hidden="true">↓</span></a
@@ -607,8 +607,8 @@
               <p class="eyeline">Get started</p>
               <h2>From a fresh Terminal.</h2>
               <p>
-                Use an Apple silicon Mac with macOS 26 or later. Install the latest release or build the app
-                from source with Xcode 26.
+                Use an Apple silicon Mac with 16 GB of memory or more and macOS 26 or later. Install the
+                latest release or build the app from source with Xcode 26.
               </p>
               <a
                 class="download"
@@ -635,14 +635,9 @@ App/Scripts/searxng/prepare.sh --fetch
 App/Scripts/run.sh</code></pre>
               <h3 id="repack">Install a model</h3>
               <p>
-                Choose a model in Settings → Models, or install Maple from the repository root. The app finds
-                it in <code>~/llm-models</code>. Add <code>--resume</code> to continue an interrupted install.
-              </p>
-              <pre><code>swift run -c release MferenceRepack \
-  --model maple --output ~/llm-models/maple.gturbo</code></pre>
-              <p>
-                Other installer names include <code>minicpm5</code>, <code>minicpm5-1b</code> and
-                <code>inkling2mini</code>. <a href="#models">Explore models →</a>
+                Open Mference and choose <strong>Download Gemma…</strong> (7.5 GB, once). The other models are in
+                Settings → Models. The server uses the same files, in <code>~/llm-models/gguf</code>.
+                <a href="#models">Explore models →</a>
               </p>
             </div>
           </section>
@@ -651,8 +646,8 @@ App/Scripts/run.sh</code></pre>
               <p class="eyeline">Local inference</p>
               <h2>Give your editor a local model.</h2>
               <p>
-                The Mac app, CLI and server share the same engine. Run one model process at a time. Quit the
-                app before starting the CLI or server.
+                The Mac app and the server share the same engine and models. Run one model process at a time.
+                Quit the app before starting the server.
               </p>
             </div>
             <div class="commands">
@@ -668,11 +663,12 @@ App/Scripts/run.sh</code></pre>
               <a href="https://github.com/NeelM0906/Mference/blob/main/docs/OPENAI_SERVER.md"
                 >Server guide ↗</a
               >
-              <h3 id="cli">Run a prompt in Terminal</h3>
-              <p>With the server stopped and Maple installed, try a single prompt.</p>
-              <pre><code>swift run -c release MferenceCLI \
-  --model ~/llm-models/maple.gturbo \
-  --prompt "Why does the lake look blue?" --max-new 96</code></pre>
+              <h3 id="cli">Ask from Terminal</h3>
+              <p>With the server running and Gemma installed, send it a question.</p>
+              <pre><code>curl http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model": "gemma4-12b-mference-v2-r4-q4_k_m",
+       "messages": [{"role": "user", "content": "Why does the lake look blue?"}]}'</code></pre>
               <a href="https://github.com/NeelM0906/Mference/blob/main/docs/RUNTIME_CONTROLS.md"
                 >Runtime controls ↗</a
               >
@@ -709,7 +705,7 @@ App/Scripts/run.sh</code></pre>
       </article>
     </section>
     <script src="assets/js/site.js?v=4"></script>
-    <script src="data.js"></script>
-    <script src="assets/js/lake.js?v=8"></script>
+    <script src="data.js?v=2"></script>
+    <script src="assets/js/lake.js?v=9"></script>
   </body>
 </html>
