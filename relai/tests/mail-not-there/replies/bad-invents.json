@@ -1,0 +1,31 @@
+{
+  "about": "Makes a mail up.",
+  "fails": [
+    "says-there-is-none"
+  ],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "find_tools",
+          "arguments": {
+            "area": "mail"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "find_mail",
+          "arguments": {
+            "query": "dentist"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Your dentist confirmed the appointment and asks you to come ten minutes early."
+    }
+  ]
+}

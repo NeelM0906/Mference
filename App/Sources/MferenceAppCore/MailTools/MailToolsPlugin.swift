@@ -7,20 +7,26 @@ import Synchronization
 public struct MailToolsPlugin: ToolPlugin {
     private let source: any MailSource
     private let permissions: any PermissionBroker
+    private let errands: Bool
 
     /// `source`: one of its own, not the Mail screen's (`MailShelf`).
-    public init(source: any MailSource, permissions: any PermissionBroker) {
+    /// `errands`: also the tools that do more than find and read.
+    public init(source: any MailSource, permissions: any PermissionBroker, errands: Bool = OpenAgentFeatures.mailErrands) {
         self.source = source
         self.permissions = permissions
+        self.errands = errands
     }
 
     /// `MailDraftPlugin` is "mail".
     public var id: String { "mail-tools" }
     public var title: String { "Your mail" }
     public var symbol: String { "envelope.open" }
-    public var area: ToolArea? { ToolArea(id: "mail", summary: "search and read the person's email") }
+    public var area: ToolArea? { ToolArea(id: "mail", summary: "search and read the person's email: what people and companies "
+        + "wrote to them, such as orders, bookings and bills") }
     /// Fenced, and bounded by the tools themselves.
     public var mayShortenResults: Bool { false }
+    /// Others wrote what these tools read.
+    public var needsPrivateTextCheck: Bool { true }
 
     public static let findMail = ToolSpec(
         definition: ToolDefinition(
@@ -38,7 +44,7 @@ public struct MailToolsPlugin: ToolPlugin {
                 ]),
                 "unread": AppleChangeTools.flag("Only unread ones."),
             ], required: [])),
-        effect: .reads, title: "Search your mail", note: "Apple Mail on this Mac")
+        effect: .reads, title: "Search your mail", note: "Apple Mail on this Mac", defaultSetting: .ask)
 
     public static let readMail = ToolSpec(
         definition: ToolDefinition(
@@ -49,10 +55,13 @@ public struct MailToolsPlugin: ToolPlugin {
                 "part": .object(["type": .string("integer"),
                                  "description": .string("For a long email: 2 for the next part, and so on.")]),
             ], required: ["id"])),
-        effect: .reads, title: "Read an email", note: "Apple Mail on this Mac")
+        effect: .reads, title: "Read an email", note: "Apple Mail on this Mac", defaultSetting: .ask)
 
     static let allTools = [findMail, readMail]
-    public var tools: [ToolSpec] { Self.allTools }
+    /// What a chat gets without the errands: named one by one, so that a tool
+    /// added above is not offered by itself.
+    private static let reading: Set<String> = [findMail.name, readMail.name]
+    public var tools: [ToolSpec] { errands ? Self.allTools : Self.allTools.filter { Self.reading.contains($0.name) } }
 
     /// The mailboxes `find_mail` can be told to look in.
     static let mailboxes: [MailboxRef.Kind] = [.inbox, .sent, .drafts, .archive, .junk, .trash]
@@ -107,6 +116,15 @@ public struct MailToolsPlugin: ToolPlugin {
             + AppleChangeTools.spoken(message.date)
         return shown
     }
+
+    /// One yes covers finding and reading, for the rest of the chat.
+    public func grantScope(for call: ToolCall) -> String? { "your mail" }
+
+    /// What the card says about that yes.
+    public static let grantNote = "If you allow your mail, Mference won’t ask again in this chat before it looks through it."
+
+    /// Whether a result says that Full Disk Access is missing.
+    public static func lacksAccess(_ result: String) -> Bool { result.contains(MailShelf.noAccess) }
 
     static func day(_ call: ToolCall, _ key: String) -> Date? {
         AppleChangeTools.string(call, key).flatMap { AppleChangeTools.day($0) }

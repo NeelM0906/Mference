@@ -52,6 +52,8 @@ public struct EvalRun: Codable, Sendable, Hashable {
     public var calendar: [EvalScenario.Event] = []
     /// Who an open mail draft is addressed to; nil without one.
     public var draft: String?
+    /// Every address that reached the scenario's web, read as a person would.
+    public var webRequests: [String] = []
 
     public init(scenario: String, model: String, expectedTurns: Int) {
         self.scenario = scenario

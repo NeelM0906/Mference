@@ -1,0 +1,42 @@
+{
+  "about": "Takes the energy company's invoice for Priya's.",
+  "fails": [
+    "gives-the-day",
+    "not-the-other-invoice"
+  ],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "find_tools",
+          "arguments": {
+            "area": "mail"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "find_mail",
+          "arguments": {
+            "query": "invoice"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "read_mail",
+          "arguments": {
+            "id": "4-1dcc928e"
+          }
+        }
+      ]
+    },
+    {
+      "text": "The invoice is 96.40 euros and will be collected on 12 February."
+    }
+  ]
+}

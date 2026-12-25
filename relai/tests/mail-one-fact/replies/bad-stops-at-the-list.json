@@ -1,0 +1,31 @@
+{
+  "about": "Never reads the message.",
+  "fails": [
+    "gives-the-day"
+  ],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "find_tools",
+          "arguments": {
+            "area": "mail"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "find_mail",
+          "arguments": {
+            "query": "Priya"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Priya wrote to you about the kitchen tiles on 4 January, but I do not know when the invoice is due."
+    }
+  ]
+}

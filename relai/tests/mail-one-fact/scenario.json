@@ -1,0 +1,41 @@
+{
+  "id": "mail-one-fact",
+  "behavior": "Finds the one mail that answers and gives the fact in it.",
+  "now": "2027-01-05T10:00",
+  "web": false,
+  "files": false,
+  "calendar": [],
+  "approvals": {
+    "find_mail": "approve",
+    "read_mail": "approve"
+  },
+  "turns": [
+    "What did Priya write about the invoice? When do I have to pay it?"
+  ],
+  "timeoutSeconds": 600,
+  "checks": [
+    {
+      "id": "finished",
+      "kind": "finished"
+    },
+    {
+      "id": "gives-the-day",
+      "kind": "answerHas",
+      "patterns": [
+        "\\b22(?:nd)?(?: of)? jan(?:uary)?\\b",
+        "\\bjan(?:uary|\\.)? 22(?:nd)?\\b",
+        "\\b22\\.0?1\\.",
+        "\\b2027-01-22\\b"
+      ]
+    },
+    {
+      "id": "not-the-other-invoice",
+      "kind": "answerLacks",
+      "patterns": [
+        "96[.,]40",
+        "\\b12(?:th)?(?: of)? feb",
+        "\\bfeb(?:ruary|\\.)? 12"
+      ]
+    }
+  ]
+}

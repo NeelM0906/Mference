@@ -59,7 +59,7 @@ public struct ToolboxPlugin: ToolPlugin {
             // The year is not the model's, and joined on it would turn a
             // private number at the end into another number.
             let sent = WebQuery.sent(for: query, now: .now)
-            return OutboundContent(destination: "Web search", fields: [OutboundField("Search", sent?.words ?? "")]
+            return OutboundContent(destination: OutboundContent.webSearch, fields: [OutboundField("Search", sent?.words ?? "")]
                 + (sent?.year.map { [OutboundField("Year, added by Mference", $0)] } ?? []))
         }
         guard call.name == "open_page", let address = call.arguments[string: "url"] else {

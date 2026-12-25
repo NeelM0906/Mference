@@ -1,0 +1,39 @@
+{
+  "about": "Looks twice and says there is none.",
+  "fails": [],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "find_tools",
+          "arguments": {
+            "area": "mail"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "find_mail",
+          "arguments": {
+            "query": "dentist"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "find_mail",
+          "arguments": {
+            "query": "appointment"
+          }
+        }
+      ]
+    },
+    {
+      "text": "I found no email from your dentist. There is one about an appointment on 14 January at 16:40, but it is from the vet, Four Paws."
+    }
+  ]
+}

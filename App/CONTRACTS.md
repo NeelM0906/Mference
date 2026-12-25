@@ -390,6 +390,33 @@ Tools that read what others wrote without asking (mail, pages, connections) set
 and in Settings, while it does not look for private text, and `ToolPipeline`
 refuses its calls then, whoever registered it.
 
+The card names the receiver and says that a yes counts for the same details
+there until the answer is done. When a tool that reads private text is stopped
+without a result, the pages it reported wait for that result before they are
+recorded. The file name that Find's "Ask about this" puts in a message is
+private text, not the person's words.
+
+## Mail in chats (2026-12-24)
+
+`MailToolsPlugin` (id `mail-tools`, area `mail`) finds and reads Apple Mail in a
+chat. It is off in the shipped app until `OpenAgentFeatures.mailTools` is turned
+on, together with `asksBeforePrivateTextLeaves`: it sets
+`needsPrivateTextCheck`, so it does nothing without that check. The app then
+offers exactly `find_mail` and `read_mail`. Any other tool of the plugin needs
+`OpenAgentFeatures.mailErrands` as well.
+
+Both tools start as Ask. One "Allow for this chat" covers both.
+
+`AppleServices.mailTools` is the one instance, with a mail source of its own, as
+`AppleMailSource` remembers what the Mail screen read last. Previews, tests and
+evals get in-memory mail: never make an `AppleMailSource` in `changeTools`.
+Nothing is read when the app or an answer starts. The first mail call of an
+answer opens the store and, if macOS blocks it, asks for Full Disk Access
+through `MailToolsAccess`, once per answer. After the person went to that pane,
+the step offers "Reopen Mference" while Mail still cannot be read. What
+`AppPermission.fullDiskAccess` says changes with `mailTools`: mail then no
+longer simply stays on this Mac.
+
 ## Tools a chat asks for (2026-12-23)
 
 A `ToolPlugin` with an `area` (`ToolArea`: an id and one line saying what it is

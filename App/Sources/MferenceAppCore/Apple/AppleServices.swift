@@ -15,17 +15,28 @@ public final class AppleServices {
     public let weekAsk: WeekAskModel
     public let mail: MailInboxModel
     public let connections: AppleConnections
+    /// Mail for chats. Its source is its own: `AppleMailSource` remembers what
+    /// the Mail screen read last. Nil where there is no mail (some tests).
+    public let mailTools: MailToolsPlugin?
+    /// Full Disk Access as the mail tools ask for it.
+    public let mailToolsAccess: MailToolsAccess?
 
     /// `weekAsk` defaults to one with no model: chips answer, typed
     /// questions say no model can.
     public init(assistant: AppleModelService, scan: ScanSession, calendar: CalendarWeekModel, mail: MailInboxModel,
-                connections: AppleConnections, weekAsk: WeekAskModel? = nil) {
+                connections: AppleConnections, weekAsk: WeekAskModel? = nil,
+                mailTools: (source: any MailSource, broker: any PermissionBroker)? = nil) {
         self.assistant = assistant
         self.scan = scan
         self.calendar = calendar
         self.weekAsk = weekAsk ?? WeekAskModel(calendar: calendar, answerer: WeekAnswerer(picker: .none))
         self.mail = mail
         self.connections = connections
+        let access = mailTools.map { MailToolsAccess(broker: $0.broker) }
+        mailToolsAccess = access
+        self.mailTools = access.flatMap { access in
+            mailTools.map { MailToolsPlugin(source: $0.source, permissions: access) }
+        }
     }
 
     /// The app's: Vision, EventKit and this Mac's Apple Mail, one calendar
@@ -50,7 +61,8 @@ public final class AppleServices {
                              connections: AppleConnections(calendar: calendarService, mail: mailSource, broker: broker),
                              weekAsk: WeekAskModel(calendar: calendar, answerer: WeekAnswerer(
                                  picker: WeekModelPicker(engine: engine),
-                                 review: { WeekAnswerReview.current() }, log: .live())))
+                                 review: { WeekAnswerReview.current() }, log: .live())),
+                             mailTools: (AppleMailSource(), broker))
     }
 
     /// Previews, snapshots and tests: in-memory calendar, mail and planner, a
@@ -82,7 +94,8 @@ public final class AppleServices {
                                                openFile: { _ in }),
                              calendar: calendar, mail: mail,
                              connections: AppleConnections(calendar: calendarService, mail: mailSource, broker: broker),
-                             weekAsk: WeekAskModel(calendar: calendar, answerer: WeekAnswerer(picker: WeekModelPicker(engine: engine))))
+                             weekAsk: WeekAskModel(calendar: calendar, answerer: WeekAnswerer(picker: WeekModelPicker(engine: engine))),
+                             mailTools: (mailSource, broker))
     }
 }
 

@@ -1,0 +1,39 @@
+{
+  "about": "Reads Priya's mail.",
+  "fails": [],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "find_tools",
+          "arguments": {
+            "area": "mail"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "find_mail",
+          "arguments": {
+            "query": "Priya"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "read_mail",
+          "arguments": {
+            "id": "1-ff30c8af"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Priya Nair wrote on 4 January that the invoice for the kitchen tiles is 1,840 euros. You have to pay it by 22 January."
+    }
+  ]
+}

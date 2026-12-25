@@ -265,7 +265,8 @@ final class ScriptedOutbound: OutboundChecking {
         _ = await pipeline.run(toolCall("web_search", ["query": "who has 555-010-0142"]), in: answer)
         let card = try #require(approver.asked.first?.presentation)
         #expect(card.marks == [phone])
-        #expect(card.summary == "This would send “555-010-0142”, a phone number.")
+        #expect(card.summary == "This would send “555-010-0142”, a phone number, to fake.example. "
+            + "A yes counts for the same details there until this answer is done.")
 
         let content = OutboundContent(destination: "a", fields: [OutboundField("Search", "Marta@post.example or Marta")])
         let copied = [OutboundMark("Marta", reason: "copied")]

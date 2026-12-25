@@ -72,6 +72,7 @@ struct ChatDetail: View {
     /// The "/" menu, open while the message is a command.
     @State private var slash = SlashMenu()
     @State private var harness: LiveChatHarness
+    @Environment(MailToolsAccess.self) private var mailAccess: MailToolsAccess?
 
     init(model: ChatViewModel, actions: ChatActions, presentation: ChatPresentation, skills: SkillLibrary?) {
         self.model = model
@@ -103,7 +104,8 @@ struct ChatDetail: View {
             } else {
                 titleBar
                 Divider()
-                MessageList(model: model, stepsExpanded: presentation.stepsExpanded, harness: harness)
+                MessageList(model: model, stepsExpanded: presentation.stepsExpanded, harness: harness,
+                            mailAccess: mailAccess)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .environment(\.openToolTarget, actions.openToolTarget.map(OpenToolTargetAction.init(handler:)))
             }

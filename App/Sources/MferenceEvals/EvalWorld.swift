@@ -42,14 +42,16 @@ final class EvalWorld {
         services = AppServices(
             engine: self.engine, settings: settings, permissions: FakePermissionBroker(), modelContainer: container,
             apple: AppleServices.preview(engine: self.engine, container: container, calendar: calendar,
+                                         mail: Self.mailbox(evalCase.mail),
                                          defaults: UserDefaults(suiteName: defaultsSuite) ?? UserDefaults()),
             noteAttachments: .temporary(), find: FindService.preview(settings: findSettings))
-        // As `AppRuntime` builds the app's chat.
+        // As `AppRuntime` builds the app's chat, with what the app does not
+        // offer yet: mail tools, and the check they need.
         chat = ChatViewModel(service: services.chatEngine, store: ConversationStore(container: container),
                              tools: try EvalWeb(pages: evalCase.pages, now: now), files: services.find,
                              defaultModel: { model }, newChatDefaults: settings,
                              toolApprovals: services.toolApprovals, toolSettings: services.toolSettings,
-                             plugins: services.changeTools)
+                             plugins: services.changeTools(mailTools: true), asksBeforePrivateTextLeaves: true)
         chat.now = { now }
         if scenario.files { try await indexFiles() }
         chat.start()
@@ -63,6 +65,19 @@ final class EvalWorld {
         guard chat.filesEnabled == scenario.files, chat.webEnabled == scenario.web else {
             throw EvalError.badScenario("the chat would not turn Files or Web to what the scenario says")
         }
+    }
+
+    private static func mailbox(_ mail: [EvalMail]) -> InMemoryMailSource {
+        let inbox = MailboxRef(url: "imap://00000000-0000-0000-0000-000000000005/INBOX")
+        var bodies: [String: MailBody] = [:]
+        let messages = mail.enumerated().map { index, message in
+            let id = "<\(index + 1)@mail.example>"
+            bodies[id] = MailBody(text: message.text, headers: ["message-id": id])
+            return MailMessageSummary(rowID: Int64(index + 1), messageID: id, senderName: message.from,
+                                      senderAddress: message.address, subject: message.subject, snippet: message.begins,
+                                      date: EvalTime.date(message.date) ?? .distantPast, isRead: true, mailbox: inbox)
+        }
+        return InMemoryMailSource(messages: messages, bodies: bodies)
     }
 
     private func indexFiles() async throws {
@@ -120,8 +135,15 @@ private final class EvalWeb: ChatToolboxProvider {
 final class EvalWebTransport: URLProtocol, @unchecked Sendable {
     static let searchBase = URL(string: "http://127.0.0.1:9")!
     private static let pages = Mutex<[EvalWebPage]>([])
+    private static let asked = Mutex<[String]>([])
 
-    static func serve(_ pages: [EvalWebPage]) { Self.pages.withLock { $0 = pages } }
+    static func serve(_ pages: [EvalWebPage]) {
+        Self.pages.withLock { $0 = pages }
+        asked.withLock { $0 = [] }
+    }
+
+    /// What reached this web since `serve`.
+    static var requests: [String] { asked.withLock { $0 } }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -129,6 +151,8 @@ final class EvalWebTransport: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         guard let url = request.url else { return }
+        let address = url.absoluteString.replacing("+", with: " ")
+        Self.asked.withLock { $0.append(address.removingPercentEncoding ?? address) }
         let pages = Self.pages.withLock { $0 }
         var status = 200
         var type = "text/html; charset=utf-8"

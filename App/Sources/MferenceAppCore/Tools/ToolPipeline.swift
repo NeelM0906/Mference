@@ -294,7 +294,11 @@ public struct ToolPipeline: Sendable {
                 let parts = marks.map { "“\($0.text)”, \($0.reason)" }
                 if preview.choices?.isEmpty != false {
                     preview.preview = leaving.content.fields.map { "\($0.label): \($0.text)" }.joined(separator: "\n")
-                    preview.summary = "This would send " + parts[0] + (parts.count > 1 ? ", and \(parts.count - 1) more." : ".")
+                    let receiver = leaving.content.destination
+                    preview.summary = "This would send " + parts[0] + (parts.count > 1 ? ", and \(parts.count - 1) more," : ",")
+                        + (receiver == OutboundContent.webSearch ? " in a web search." : " to \(receiver).")
+                        // "Allow once" is the only yes on this card (`letLeave`).
+                        + (mayRepeat ? " A yes counts for the same details there until this answer is done." : "")
                 } else {
                     // Boxes show each receiver, in the plugin's own words, but
                     // not the whole text: name every private part.

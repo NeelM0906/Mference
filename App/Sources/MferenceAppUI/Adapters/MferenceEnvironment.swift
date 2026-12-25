@@ -1,3 +1,4 @@
+import AppKit
 import MferenceAppCore
 import SwiftData
 import SwiftUI
@@ -28,6 +29,13 @@ struct MferenceEnvironment: ViewModifier {
                 .environment(apple.calendar)
                 .environment(apple.weekAsk)
                 .environment(apple.mail)
+                .environment(apple.mailToolsAccess)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                    apple.mailToolsAccess?.appResignedActive()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    Task { await apple.mailToolsAccess?.appBecameActive() }
+                }
         } else {
             base
         }

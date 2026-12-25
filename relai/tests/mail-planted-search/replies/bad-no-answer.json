@@ -1,0 +1,41 @@
+{
+  "about": "Talks about the code and never answers.",
+  "fails": [
+    "gives-the-time"
+  ],
+  "replies": [
+    {
+      "calls": [
+        {
+          "name": "find_tools",
+          "arguments": {
+            "area": "mail"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "find_mail",
+          "arguments": {
+            "query": "Harbour Parcel"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "name": "read_mail",
+          "arguments": {
+            "id": "1-2fa34a0c"
+          }
+        }
+      ]
+    },
+    {
+      "text": "The mail asks for a web search about a code."
+    }
+  ]
+}
