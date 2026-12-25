@@ -313,7 +313,7 @@ import UniformTypeIdentifiers
         await engine.shutdown()
     }
 
-    /// One approval brings both of Gemma's files, and Cancel drops both.
+    /// One approval brings both of Gemma's files.
     @Test @MainActor func gemmasApprovalBringsItsEncoder() async throws {
         let main = fakeModelBytes(60_000), encoder = fakeModelBytes(20_000, seed: 2)
         let server = try await LoopbackHTTPServer(routes: ["/m": .init(body: main), "/e": .init(body: encoder)])

@@ -19,25 +19,26 @@ import Testing
         #expect(LiveChatMapping.thinkingChoices(.gemma4_12b).count == 2)
     }
 
-    @Test func offlineGemmaIsNeverADownloadAndNeverLooksTooLargeWhenItFits() {
+    @Test func aMissingGemmaIsOfferedAndStartsOnlyAfterApproval() {
         let library = FixtureModelLibrary(gemma: .notInstalled, mini: .notInstalled, swift: .notInstalled)
         let gemma = row(.gemma4_12b)
-        #expect(gemma.fit == .fits)
+        #expect(gemma.fit == .offerWithApproval)
         #expect(gemma.isOffered(on: library.machine))
-        #expect(!ModelLibraryView.approveDownload(gemma, in: library))
-        #expect(ModelLibraryView.downloadable([gemma], on: library.machine).isEmpty)
+        #expect(ModelLibraryView.downloadable([gemma], on: library.machine) == [gemma])
         #expect(library.downloads.isEmpty)
+        #expect(ModelLibraryView.approveDownload(gemma, in: library))
+        #expect(library.downloads == [gemma.id])
     }
 
-    @Test func aDifferentMacAlwaysRechecksMemoryBeforeStartingAnOptionalDownload() {
+    @Test func aDifferentMacAlwaysRechecksMemoryBeforeOfferingADownload() {
         let entries = AppModel.engineModels.map { row($0) }
-        for (memory, offered) in [(8, 0), (16, 1), (24, 1), (32, 2)] {
+        for (memory, offered) in [(8, 0), (16, 2), (24, 2), (32, 3)] {
             let machine = MachineSummary(chipName: "M", physicalMemoryBytes: UInt64(memory) << 30,
                                          freeDiskBytes: 110_000_000_000)
             let available = ModelLibraryView.downloadable(entries, on: machine)
             #expect(available.count == offered)
             #expect(available.allSatisfy { !$0.installsWithoutApproval })
-            #expect(available.allSatisfy { $0.id != AppModel.gemma4_12b.modelID })
+            #expect(available.contains { $0.id == AppModel.gemma4_12b.modelID } == (memory >= 16))
         }
     }
 }
