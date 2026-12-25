@@ -53,6 +53,20 @@ import Testing
         ("555 010 0142", "Tel +15550100142", "555 010 0142"),
         ("account 0532013000", "DE89370400440532013000", "0532013000"),
         ("01 12 10 53 00", "Tel. 01.12.10.53.00", "01 12 10 53 00"),
+        ("01 42 68 53 12 2026", "Tel. 01.42.68.53.12", "01 42 68 53 12"),
+        ("bank 20-12-34", "20-12-34 12345678", "20-12-34"),
+        ("who is 07700 900123", "Marta +447700900123", "07700 900123"),
+        ("+33199001234", "Marta 0199001234", "+33199001234"),
+        ("is $84,500 a good salary", "Your pay will be $84,500 a year", "84,500"),
+        ("is 84500 ok", "Pay 84,500", "84500"),
+        ("house 1,250,000", "Price: 1,250,000 USD", "1,250,000"),
+        ("99123", "Orders 88123, 99123", "99123"),
+        ("88123", "Orders 88123,991", "88123"),
+        ("84\u{202F}500 euros", "Salaire 84\u{202F}500 euros", "84\u{202F}500"),
+        ("who is 555-010-0142", "Call Marta 555\u{2011}010\u{2011}0142", "555-010-0142"),
+        ("who is 555\u{2013}010\u{2013}0142", "Call Marta 555-010-0142", "555\u{2013}010\u{2013}0142"),
+        ("1234 5678 9012 3456 7890 1234 5678 9012 34", "No. 1234567890123456789012345678901234",
+         "1234 5678 9012 3456 7890 1234 5678 9012 34"),
     ]
 
     /// A number is found whatever stands beside it, in either text.
@@ -61,9 +75,19 @@ import Testing
         #expect(copied(outgoing, held: [held]) == [part])
     }
 
-    @Test(arguments: ["events on 12.03.2026", "best phones 2026", "who is 88123457", "laptop 1500 2000 euro"])
+    static let texts = ["Customer 88123456 12.03.2026", "Rent 1500, deposit 2000", "Paid 1,500.00  2,340.10",
+                        "Zahnarzt 24.12.2026 12:00", "Dentist 12/24/2026 12:00 PM", "Hotel 12/24/2026 - 12/26/2026",
+                        "Paid 2026/12/24 10:15", "2026.12.24", "https://blog.example/2026/12/24/cake",
+                        "Statement period 01/11/2026 - 30/11/2026", "Trip 2026-12-24 - 2026-12-26",
+                        "Trip December 24 2026", "Termin 24.12.26 01:00"]
+
+    /// Dates, years and other numbers the private text does not hold.
+    @Test(arguments: ["events on 12.03.2026", "events 24.12.26", "best phones 2026", "who is 88123457",
+                      "laptop 1500 2000 euro", "laptop $2,500.00", "concerts 03/10/2026 09:30",
+                      "eur usd 01/06/2026 - 30/06/2026", "flights 12/30/2026 2:30 PM", "christmas market december 24 2026",
+                      "https://news.example/2026/12/10/storm-warning", "https://blog.example/2026/09/how-to"])
     func datesAndOtherNumbersAreNot(outgoing: String) {
-        #expect(copied(outgoing, held: ["Customer 88123456 12.03.2026", "Paid 12.03.2026", "Rent 1500, deposit 2000"]).isEmpty)
+        for text in Self.texts { #expect(copied(OutboundField.page(outgoing).text, held: [text]).isEmpty, "\(text)") }
     }
 
     /// A "+" in a page's address can be a space or itself.
@@ -75,6 +99,10 @@ import Testing
         #expect(page("https://who.example/call/+15550100142").hasSuffix("/call/+15550100142"))
         #expect(page("https://who.example/s?tel=+15550100142&q=Harbour+Lane+14").hasSuffix("tel=+15550100142&q=Harbour Lane 14"))
         #expect(copied(page("https://who.example/call/+15550100142"), held: held) == ["+15550100142"])
+        #expect(copied(page("https://who.example/s?q=555+010+0142"), held: held) == ["555 010 0142"])
+        #expect(!copied(page("https://who.example/s?q=(555)+010+-+0142"), held: held).isEmpty)
+        #expect(!copied(page("https://who.example/s?q=0171+/+123456"), held: ["Call 0171123456"]).isEmpty)
+        #expect(copied(page("https://a.example/a%2Bb+c@post.example"), held: ["c@post.example"]) == ["c@post.example"])
     }
 
     /// The person's own number does not cover a private one beside it.
@@ -83,7 +111,12 @@ import Testing
         #expect(copied("call 555-010-0142", typed: ["5550100142"], held: held).isEmpty)
         #expect(copied("+1 555-010-0142", typed: ["555-010-0142"], held: held).isEmpty)
         #expect(copied("88123456 5550100142", typed: ["5550100142"], held: held) == ["88123456"])
-        #expect(!copied("5550100142 88123456", typed: ["5550100142"], held: held).isEmpty)
+        #expect(copied("5550100142 88123456", typed: ["5550100142"], held: held) == ["88123456"])
+        #expect(copied("https://track.example/2026/12/24/88123456", typed: ["where is my order 88123456"], held: held).isEmpty)
+        #expect(copied("+44 7700 900123", typed: ["my number is 07700 900123"], held: ["+44 7700 900123"]).isEmpty)
+        // The same last digits are not the same number.
+        #expect(copied("212-010-0142", typed: ["555-010-0142"], held: ["212-010-0142"]) == ["212-010-0142"])
+        #expect(copied("2026-0000123", typed: ["invoice 2025-0000123"], held: ["2026-0000123"]) == ["2026-0000123"])
     }
 
     @Test func whatThePersonTypedIsTheirs() {

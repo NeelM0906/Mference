@@ -363,7 +363,7 @@ The pipeline also compares the outgoing text with the chat's private text
 (`PrivateText`): results of plugins whose `returnsPrivateText` is true,
 attachments, memories, Calendar's hidden context and Review in Chat's excerpts.
 A copied address, number, name, code or five-word phrase that the person did not
-type asks first, whatever the chat allows. It misses text that was reworded,
+type asks first, whatever the chat allows. A date is no number. It misses text that was reworded,
 translated, encoded or split over several calls. This stays off in the shipped
 app until `OpenAgentFeatures.asksBeforePrivateTextLeaves` is turned on.
 

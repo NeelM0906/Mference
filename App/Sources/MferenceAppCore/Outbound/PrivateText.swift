@@ -13,6 +13,7 @@ struct PrivateText: Sendable {
     static let shortestWord = 4
     static let shortestNumber = 5
     static let longestNumber = 34
+    static let mostGroups = 12
 
     private var held = Pieces()
     private var typed = Pieces()
@@ -24,6 +25,8 @@ struct PrivateText: Sendable {
         var phrases: Set<Int> = []
         var words: Set<String> = []
         var numbers = Numbers()
+        /// Those of `numbers` that begin where a number was begun.
+        var wholeNumbers = Numbers()
         var emails: Set<String> = []
     }
 
@@ -34,12 +37,20 @@ struct PrivateText: Sendable {
         var isEmpty: Bool { byEnding.isEmpty }
 
         mutating func insert(_ digits: String) {
+            let digits = Self.plain(digits)
             byEnding[String(digits.suffix(7)), default: []].insert(digits)
+        }
+
+        /// 07700 900123 and +44 7700 900123 are one number: a country code
+        /// takes the place of the zeros in front.
+        private static func plain(_ digits: String) -> String {
+            String(digits.dropFirst(min(digits.prefix { $0 == "0" }.count, max(0, digits.count - 7))))
         }
 
         /// Equal, or one is the other with more digits in front. `inFront` is
         /// how many more `digits` may have.
-        func contains(_ digits: String, inFront: Int = .max) -> Bool {
+        func contains(_ digits: String, inFront: Int) -> Bool {
+            let digits = Self.plain(digits)
             guard let same = byEnding[String(digits.suffix(7))] else { return false }
             if same.contains(digits) { return true }
             guard digits.count >= 7 else { return false }
@@ -69,7 +80,10 @@ struct PrivateText: Sendable {
         let words = Self.words(in: text)
         typed.phrases.formUnion(Self.phrases(words))
         typedWords.formUnion(words.map(\.folded))
-        for number in Self.numbers(in: text) { typed.numbers.insert(number.digits) }
+        for number in Self.numbers(in: text) {
+            typed.numbers.insert(number.digits)
+            if number.isFromStart { typed.wholeNumbers.insert(number.digits) }
+        }
         typed.emails.formUnion(Self.emails(in: text).map(\.address))
     }
 
@@ -81,13 +95,14 @@ struct PrivateText: Sendable {
         where held.emails.contains(email.address) && !typed.emails.contains(email.address) {
             found.append(email.range)
         }
-        // A part of a number the person typed is theirs too. Fewer digits in
-        // front of it than a number has, a country code, change nothing.
+        // A part of a number the person typed is theirs too, and so is that
+        // number with a country code: fewer digits in front than a number has.
+        let few = Self.shortestNumber - 1
         var typedEnd = text.startIndex
         for number in Self.numbers(in: text) where number.range.upperBound > typedEnd {
-            if typed.numbers.contains(number.digits, inFront: Self.shortestNumber - 1) {
+            if typed.numbers.contains(number.digits, inFront: 0) || typed.wholeNumbers.contains(number.digits, inFront: few) {
                 typedEnd = number.range.upperBound
-            } else if held.numbers.contains(number.digits) {
+            } else if held.numbers.contains(number.digits, inFront: number.isOneGroup ? .max : few) {
                 found.append(number.range)
             }
         }
@@ -157,8 +172,11 @@ struct PrivateText: Sendable {
         return gap.allSatisfy { " ,\"“(‘'’-".contains($0) }
     }
 
-    private static var numberPattern: Regex<Substring> { #/\+?\(?\d(?:[\d \u{A0}().\/\-]*\d)?/# }
-    private static var datePattern: Regex<Substring> { #/\d{4}-\d{2}-\d{2}|\d{1,2}[.\/]\d{1,2}[.\/]\d{2,4}/# }
+    /// Digits, and what people write between them. A comma only before
+    /// exactly three digits (84,500). A "+" can be a space in a page's address.
+    private static var numberPattern: Regex<Substring> {
+        #/\+?\(?\d(?:(?:[\d \u{A0}\u{202F}().\/+\-\u{2011}\u{2013}]|,(?=\d{3}(?!\d)))*\d)?/#
+    }
 
     /// Reads outward from each "@", so text without one costs nothing. In a
     /// page's address a "+" can be a space, so ann+news@a.example is also
@@ -180,33 +198,86 @@ struct PrivateText: Sendable {
         }
     }
 
+    private struct Number {
+        let range: Range<String.Index>
+        let digits: String
+        /// Written without a gap, so what stands in front may be part of it.
+        let isOneGroup: Bool
+        let isFromStart: Bool
+    }
+
+    /// Digits without a gap. An amount with commas (1,250,000) is one group.
+    private struct Group {
+        var range: Range<String.Index>
+        var digits: String
+        /// What stands between it and the group before.
+        let gap: Substring
+        var isAmount = false
+
+        var isYear: Bool { digits.count == 4 && (digits.hasPrefix("19") || digits.hasPrefix("20")) }
+        var isDayOrMonth: Bool { digits.count <= 2 && (1...31).contains(Int(digits) ?? 0) }
+        var isAfterDateSign: Bool { gap.count == 1 && gap.allSatisfy { "./-\u{2011}\u{2013}".contains($0) } }
+    }
+
     /// Every number `text` can be read to hold, by place, the longest first.
     /// People write one number in groups (555-010-0142) and several side by
     /// side (88123456 12.03.2026), so any groups in a row count as one, up to
-    /// the length of the longest bank account number. A date is no number.
-    private static func numbers(in text: String) -> [(range: Range<String.Index>, digits: String)] {
-        let date = datePattern
-        return text.matches(of: numberPattern).flatMap { match -> [(range: Range<String.Index>, digits: String)] in
+    /// the length of the longest bank account number. A date is no number, and
+    /// no number goes across one.
+    private static func numbers(in text: String) -> [Number] {
+        text.matches(of: numberPattern).flatMap { match -> [Number] in
             guard match.output.count >= shortestNumber else { return [] }
-            let groups = match.output.split { !$0.isNumber }
-            var found: [(range: Range<String.Index>, digits: String)] = []
-            var dateEnd = text.startIndex
-            for first in groups.indices {
-                let start = first == 0 ? match.range.lowerBound : groups[first].startIndex
-                var digits = "", here: [(range: Range<String.Index>, digits: String)] = []
-                for (place, group) in groups[first...].enumerated() {
-                    guard digits.isEmpty || digits.count + group.count <= longestNumber else { break }
-                    digits += group
+            let groups = groups(in: match.output), dates = dates(in: groups)
+            var found: [Number] = []
+            for first in groups.indices where !dates.contains(first) {
+                let start = first == 0 ? match.range.lowerBound : groups[first].range.lowerBound
+                var digits = "", here: [Number] = []
+                for place in groups[first...].indices.prefix(mostGroups) {
+                    let group = groups[place]
+                    guard !dates.contains(place), digits.isEmpty || digits.count + group.digits.count <= longestNumber else { break }
+                    digits += group.digits
                     guard digits.count >= shortestNumber else { continue }
-                    if place == 2, digits.count <= 8, text[groups[first].startIndex..<group.endIndex].wholeMatch(of: date) != nil {
-                        dateEnd = max(dateEnd, group.endIndex)
-                    }
-                    here.append((start..<group.endIndex, digits))
+                    here.append(Number(range: start..<group.range.upperBound, digits: digits,
+                                       isOneGroup: place == first, isFromStart: first == 0))
                 }
-                found += here.reversed().filter { $0.range.upperBound > dateEnd }
+                found += here.reversed()
             }
             return found
         }
+    }
+
+    private static func groups(in run: Substring) -> [Group] {
+        var groups: [Group] = [], end = run.startIndex
+        for part in run.split(whereSeparator: { !$0.isNumber }) {
+            let gap = run[end..<part.startIndex]
+            end = part.endIndex
+            if gap == ",", let last = groups.last, last.isAmount || last.digits.count <= 3 {
+                groups[groups.count - 1].digits += part
+                groups[groups.count - 1].range = last.range.lowerBound..<end
+                groups[groups.count - 1].isAmount = true
+            } else {
+                groups.append(Group(range: part.startIndex..<end, digits: String(part), gap: gap))
+            }
+        }
+        return groups
+    }
+
+    /// The places of the groups that are a date: 24.12.2026, 2026/12/24, and
+    /// 24.12.26 unless it goes on like a phone number (01.12.10.53.00). A year
+    /// with a month or a day (2026/12) only when nothing else stands there.
+    private static func dates(in groups: [Group]) -> Set<Int> {
+        if groups.count == 2, groups[0].isYear && groups[1].isDayOrMonth || groups[0].isDayOrMonth && groups[1].isYear { return [0, 1] }
+        guard groups.count > 2 else { return [] }
+        var dates: Set<Int> = []
+        for first in 0..<(groups.count - 2) {
+            let (a, b, c) = (groups[first], groups[first + 1], groups[first + 2])
+            guard b.isAfterDateSign, b.gap == c.gap, b.isDayOrMonth else { continue }
+            let goesOn = first > 0 && a.isAfterDateSign || first + 3 < groups.count && groups[first + 3].isAfterDateSign
+            if a.isYear && c.isDayOrMonth || a.isDayOrMonth && (c.isYear || c.digits.count == 2 && c.gap != "-" && !goesOn) {
+                dates.formUnion([first, first + 1, first + 2])
+            }
+        }
+        return dates
     }
 
     static func merged(_ ranges: [Range<String.Index>]) -> [Range<String.Index>] {
