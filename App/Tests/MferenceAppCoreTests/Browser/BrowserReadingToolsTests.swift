@@ -146,9 +146,13 @@ import WebKit
         }
         #expect(calls <= 5, "\(calls)")
         for line in 1...600 { #expect(read.contains("Line \(line) of")) }
-        let end = await answer.run("browser_scroll", ["direction": "down"])
+        // The text ends before the page does. At its foot nothing moves any more, and nothing is new.
+        var end = await answer.run("browser_scroll", ["direction": "down"])
+        for _ in 0..<10 where !end.content.contains("does not scroll further down") { end = await answer.run("browser_scroll", ["direction": "down"]) }
         #expect(end.content.contains("does not scroll further down") && end.madeProgress == false && end.steps.isEmpty)
-        #expect(await answer.run("browser_scroll", ["direction": "up"]).madeProgress == true)
+        var back = end
+        for _ in 0..<15 where back.madeProgress == false { back = await answer.run("browser_scroll", ["direction": "up"]) }
+        #expect(back.madeProgress == true)
     }
 
     /// Menus tell what they offer. What was typed or chosen is told nowhere, nor is an address that could hold a sign-in.

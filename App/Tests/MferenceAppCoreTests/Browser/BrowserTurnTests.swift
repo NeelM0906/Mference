@@ -22,6 +22,11 @@ import WebKit
         errand.webView.mouseDown(with: event)
     }
 
+    /// Without waiting for its end.
+    private func keepBusy(_ errand: BrowserErrand) {
+        errand.webView.evaluateJavaScript("for (const end = Date.now() + 3000; Date.now() < end;);") { _, _ in }
+    }
+
     // MARK: Take over
 
     @Test func nothingIsReadWhileThePersonHasThePage() async throws {
@@ -148,7 +153,7 @@ import WebKit
     /// A name that takes long to look up, and a page whose script never ends, hold nobody up.
     @Test(arguments: ["look-up", "busy page"]) func stopWaitsForNothing(_ what: String) async throws {
         let (answer, errand) = try await opened(rule: BrowserNavigationGuardTests.rule { if $0 == "localhost" { try? await Task.sleep(for: .seconds(3)) } })
-        if what == "busy page" { errand.webView.evaluateJavaScript("for (const end = Date.now() + 3000; Date.now() < end;);") { _, _ in } }
+        if what == "busy page" { keepBusy(errand) }
         let call = Task { what == "look-up" ? await answer.open("/next", host: "localhost") : await answer.run("browser_scroll", ["direction": "down"]) }
         try await Task.sleep(for: .milliseconds(400))
         let start = ContinuousClock.now
