@@ -17,14 +17,21 @@ public final class ScreenModels {
     /// The app's own updates: Settings › Updates, first run, the app menu.
     /// Nil shows Updates as not available.
     public var updates: (any UpdateServicing)?
+    /// The Skills page, and the library behind it for the chat's "/" menu;
+    /// nil while the app does not offer skills.
+    public var skills: (any SkillsPage)?
+    public var skillLibrary: SkillLibrary?
 
     public init(library: (any ModelLibraryModel)? = nil, memory: (any MemoryListModel)? = nil,
                 settings: (any AppSettingsModel)? = nil, notes: NotesModel? = nil,
-                updates: (any UpdateServicing)? = nil) {
+                updates: (any UpdateServicing)? = nil, skills: (any SkillsPage)? = nil,
+                skillLibrary: SkillLibrary? = nil) {
         self.library = library
         self.memory = memory
         self.settings = settings
         self.notes = notes
         self.updates = updates
+        self.skills = skills
+        self.skillLibrary = skillLibrary
     }
 }

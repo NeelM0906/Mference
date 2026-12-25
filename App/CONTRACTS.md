@@ -475,6 +475,37 @@ three rounds in a row without progress, tool use ends. The repeat reminder
 counts identical calls whatever they say. Test: `ToolAreaTests`,
 `ToolAreaChatTests`.
 
+### A chat's tool limit (2026-12-24)
+
+While a chat uses a skill, `ToolLimit` leaves it only the tools the skill names,
+or, when it names none, those that only look. `ChatViewModel(limits:)` takes a
+`ChatLimiting`, which says which limit a chat has. A limit only takes tools away:
+the permission, Settings, Web, Offline mode, grants and the outgoing check decide
+about the rest as before. It is read again for every request and right before
+every call, so it also holds for tools `find_tools` added and for a call whose
+card was just answered. Tools it names are listed at once, whatever their area.
+Another limit takes the first one's place, never the sum of both. An answer that
+had a limit keeps one until it ends, also when the person turned the skill off
+meanwhile. The next answer reads the chat's limit anew. Nothing of it stays in the
+chat's permission.
+
+### Skills in the app (2026-12-24)
+
+`OpenAgentFeatures.skills` offers skills. While it is off `AppServices.skills` is
+nil: no folder is read, nothing is saved, and `ScreenModels.skills` and
+`.skillLibrary` are nil too. There is one `SkillLibrary` per app, made in `live()`.
+Previews have none, and tests give theirs a temporary folder. `AppRuntime` gives
+the chat its plugin and its limits, and the library the chat's tools.
+
+`AppSection.skills` stands last in the sidebar and in `ShellModel.sections`
+(Command-9), so no other shortcut moves. Every list of sections goes through
+`AppSection.offered(_:)`, which leaves it out while skills are off. A selection
+that names it then opens Chat.
+
+The composer reads skills through `SkillPickerModel`, and offers only those that
+are on. A chat that follows a skill keeps the tools the skill lists for a plain
+question as well. Test: `SkillsInAppTests`.
+
 ## Usage counts outside the SwiftData store (2026-12-10)
 
 Settings › Usage reads `UsageLog`. It is an append-only file of

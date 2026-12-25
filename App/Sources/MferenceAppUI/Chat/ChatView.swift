@@ -45,16 +45,18 @@ public struct ChatView: View {
     @Bindable var model: ChatViewModel
     let actions: ChatActions
     let presentation: ChatPresentation
+    let skills: SkillLibrary?
 
     public init(model: ChatViewModel, actions: ChatActions = ChatActions(),
-                presentation: ChatPresentation = ChatPresentation()) {
+                presentation: ChatPresentation = ChatPresentation(), skills: SkillLibrary? = nil) {
         self.model = model
+        self.skills = skills
         self.actions = actions
         self.presentation = presentation
     }
 
     public var body: some View {
-        ChatDetail(model: model, actions: actions, presentation: presentation)
+        ChatDetail(model: model, actions: actions, presentation: presentation, skills: skills)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(MFColor.surface)
             .task { model.start() }
@@ -72,12 +74,12 @@ struct ChatDetail: View {
     @State private var harness: LiveChatHarness
     @Environment(MailToolsAccess.self) private var mailAccess: MailToolsAccess?
 
-    init(model: ChatViewModel, actions: ChatActions, presentation: ChatPresentation) {
+    init(model: ChatViewModel, actions: ChatActions, presentation: ChatPresentation, skills: SkillLibrary?) {
         self.model = model
         self.actions = actions
         self.presentation = presentation
         _menu = State(initialValue: presentation.pickerOpen ? .model(.models) : nil)
-        _harness = State(initialValue: LiveChatHarness(chat: model))
+        _harness = State(initialValue: LiveChatHarness(chat: model, skills: skills))
     }
 
     let presentation: ChatPresentation

@@ -11,11 +11,14 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
     @ObservationIgnored let chat: ChatViewModel
     /// Set by the chat's view; nil without Apple services.
     @ObservationIgnored var mailAccess: MailToolsAccess?
+    @ObservationIgnored let skills: SkillLibrary?
     /// Chats where Allow changes was confirmed in this run of the app.
     private var confirmedAllowChanges: Set<UUID> = []
 
-    public init(chat: ChatViewModel) {
+    /// `skills`: nil while the app does not offer them, so "/" stays a character.
+    public init(chat: ChatViewModel, skills: SkillLibrary? = nil) {
         self.chat = chat
+        self.skills = skills
     }
 
     // MARK: Model seat
@@ -84,12 +87,29 @@ public final class LiveChatHarness: ModelSeatModel, PermissionSeatModel, ChatMet
 
     // MARK: Skills
 
-    /// None until the app has a skill library, so "/" stays a character.
-    public var skillChoices: [SkillChoice] { [] }
-    public var skillInUse: SkillInUse? { nil }
+    /// Apple's model answers without tools and without a skill's
+    /// instructions, so while it is chosen the chat follows none.
+    private var skillsHere: SkillLibrary? { chat.model.isEngineModel ? skills : nil }
 
+    /// Only those that are on.
+    public var skillChoices: [SkillChoice] {
+        (skillsHere?.skills ?? []).filter { $0.state == .on }.map(LiveChatMapping.skill)
+    }
+
+    public var skillInUse: SkillInUse? {
+        guard let skills = skillsHere, let name = skills.skillInUse(in: chat.selectedID) else { return nil }
+        return SkillInUse(title: SkillLibrary.title(of: name),
+                          needsReview: skills.isLoaded && skills.skill(named: name)?.state != .on)
+    }
+
+    /// None is picked while this chat's answer is written: its tools would
+    /// change under it. One can be turned off then, as a running answer keeps
+    /// the limit it had.
     @discardableResult
-    public func useSkill(_ id: SkillChoice.ID?) -> Bool { false }
+    public func useSkill(_ id: SkillChoice.ID?) -> Bool {
+        guard let skills = skillsHere, id == nil || !isAnswering else { return false }
+        return skills.use(id, in: chat.selectedID)
+    }
 
     // MARK: Metrics
 
@@ -482,6 +502,12 @@ struct LongChatLayout: Equatable {
 
 /// The pure part of `LiveChatHarness`, tested without a chat.
 enum LiveChatMapping {
+    static func skill(_ skill: SkillLibrary.Skill) -> SkillChoice {
+        let row = LiveSkillsPage.row(skill)
+        return SkillChoice(id: skill.name, title: row.title, detail: skill.isBuiltIn ? row.detail : "Added by you",
+                           systemImage: row.systemImage)
+    }
+
     static func thinkingChoices(_ model: AppModel) -> [ThinkingLevel] {
         model.supportsThinking ? ThinkingLevel.switchChoices : []
     }
