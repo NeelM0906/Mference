@@ -153,7 +153,7 @@ enum BrowserCommonScript {
     /** What a field holds now, as the person sees it. */
     const contentOf = field => {
       const tag = localName(field);
-      return squash(tag === 'input' ? inputValue(field) : tag === 'textarea' ? areaValue(field) : tag === 'select' ? selected(field)?.label : wordsIn(field, null, MOST_TEXT, true));
+      return squash(tag === 'input' ? inputValue(field) : tag === 'textarea' ? areaValue(field) : tag === 'select' ? selected(field)?.label : wordsIn(field, null, 400, true));
     };
     /**
      * The only typed words that may be told: the ones Mference typed there itself, while they are all the field holds, and an

@@ -23,7 +23,8 @@ import WebKit
 /// typed on an earlier page, but for card numbers, which are known by their
 /// check digit: what was typed never leaves its page, so "Check your answers"
 /// shows a passport number as the site wrote it. It looks at the first 5,000
-/// fields of a page and 8,000 characters of each.
+/// fields of a page and 8,000 characters of each, or about 400 of a field for
+/// rich text.
 ///
 /// It reads the page and same-origin frames, open shadow trees included. What
 /// it cannot read: frames from other sites (named in the reading), closed
