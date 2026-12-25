@@ -228,6 +228,8 @@ extension ScreenModels {
             memory: LiveMemoryListModel(store: MemoryStore(context: services.modelContainer.mainContext)),
             settings: LiveAppSettingsModel(settings: services.settings, connections: connections),
             notes: NotesModel(services: services),
-            updates: services.updates)
+            updates: services.updates,
+            skills: services.skills.map { LiveSkillsPage(library: $0) },
+            skillLibrary: services.skills)
     }
 }

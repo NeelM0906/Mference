@@ -29,6 +29,9 @@ public final class AppServices {
     /// Hides Mference until the person unlocks it: the one lock every way into
     /// the app asks. Always open while `OpenAgentFeatures.appLock` is off.
     public let appLock: AppLock
+    /// The person's skills, and which chat uses which; nil while the app does
+    /// not offer them.
+    public let skills: SkillLibrary?
     public let modelContainer: ModelContainer
     /// GGUF product model downloads (Quick, Deep, Bonsai); nil where none are offered.
     public let downloads: DownloadManager?
@@ -94,12 +97,14 @@ public final class AppServices {
                 updater: (any UpdaterDriving)? = nil,
                 toolSettings: ToolSettings? = nil,
                 appLock: AppLock? = nil,
+                skills: SkillLibrary? = nil,
                 idleUnload: IdleUnloadControl? = nil) {
         self.engine = engine
         let lock = appLock ?? Self.makeAppLock(settings)
         self.appLock = lock
         toolApprovals = ToolApprovals(waitUntilOpen: { await lock.waitUntilUnlocked() })
         self.toolSettings = toolSettings ?? ToolSettings(store: settings.store)
+        self.skills = skills
         if let appleChat {
             let routing = AppleChatRouting(engine: engine, apple: appleChat,
                                            isEnabled: { await MainActor.run { settings.useAppleModel } })
@@ -273,6 +278,7 @@ public final class AppServices {
                                                           isOffline: { settings.offlineMode }),
                                    updater: SparkleUpdaterDriver(),
                                    appLock: appLock,
+                                   skills: .offered(store: settings.store),
                                    idleUnload: idleUnload)
         // Close meetings and re-queue files the app quit in first; only then
         // purge Recently deleted (notes kept 30 days, with their audio), so
@@ -313,7 +319,8 @@ public final class AppServices {
     /// Previews and tests: an in-memory store and settings, fake permissions,
     /// and the real `EngineService` over `FakeEngineBackend`s with `installed`
     /// discovered. Nothing touches the disk, the network, TCC or a model.
-    /// Updates are unavailable unless `updater` (a `FakeUpdaterDriver`) is given.
+    /// Updates are unavailable unless `updater` (a `FakeUpdaterDriver`) is given,
+    /// and so are skills: a library made here would read the person's own.
     /// A speech package moving bytes (paused ones wait for Resume anyway).
     nonisolated static func isDownloading(_ state: SpeechModelState) -> Bool {
         if case .downloading = state { return true }
@@ -331,7 +338,8 @@ public final class AppServices {
                                physicalMemory: UInt64 = fakePhysicalMemory,
                                appleChat: (any AppleChatModeling)? = nil,
                                updater: (any UpdaterDriving)? = nil,
-                               appLock: AppLock? = nil) -> AppServices {
+                               appLock: AppLock? = nil,
+                               skills: SkillLibrary? = nil) -> AppServices {
         let settings = settings ?? AppSettings(store: InMemorySettingsStore())
         let engine = fakeEngine(installed: installed, seeing: seeing, scripts: scripts, journal: journal,
                                 idleUnload: idleUnload, physicalMemory: physicalMemory)
@@ -361,6 +369,7 @@ public final class AppServices {
                            appleChat: appleChat,
                            updater: updater,
                            appLock: appLock,
+                           skills: skills,
                            idleUnload: idleUnload)
     }
 

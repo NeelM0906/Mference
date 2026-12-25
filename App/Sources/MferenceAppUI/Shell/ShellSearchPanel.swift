@@ -22,7 +22,9 @@ struct ShellSearchPanel: View {
         }
     }
 
-    private var matches: [AppSection] {
+    private var matches: [AppSection] { Self.matches(query) }
+
+    static func matches(_ query: String) -> [AppSection] {
         let all = ShellModel.sections + [.settings]
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return all }

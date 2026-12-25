@@ -439,6 +439,23 @@ had a limit keeps one until it ends, also when the person turned the skill off
 meanwhile. The next answer reads the chat's limit anew. Nothing of it stays in the
 chat's permission.
 
+### Skills in the app (2026-12-24)
+
+`OpenAgentFeatures.skills` offers skills. While it is off `AppServices.skills` is
+nil: no folder is read, nothing is saved, and `ScreenModels.skills` and
+`.skillLibrary` are nil too. There is one `SkillLibrary` per app, made in `live()`.
+Previews have none, and tests give theirs a temporary folder. `AppRuntime` gives
+the chat its plugin and its limits, and the library the chat's tools.
+
+`AppSection.skills` stands last in the sidebar and in `ShellModel.sections`
+(Command-9), so no other shortcut moves. Every list of sections goes through
+`AppSection.offered(_:)`, which leaves it out while skills are off. A selection
+that names it then opens Chat.
+
+The composer reads skills through `SkillPickerModel`, and offers only those that
+are on. A chat that follows a skill keeps the tools the skill lists for a plain
+question as well. Test: `SkillsInAppTests`.
+
 ## App Lock (2026-12-24)
 
 `AppServices.appLock` (`AppLock`) is the one lock of the app. It hides Mference

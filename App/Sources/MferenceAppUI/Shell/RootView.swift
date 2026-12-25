@@ -158,7 +158,7 @@ struct SectionContent: View {
             switch section {
             case .chat:
                 if let chat {
-                    ChatView(model: chat, actions: chatActions)
+                    ChatView(model: chat, actions: chatActions, skills: screenModels?.skillLibrary)
                 } else {
                     SectionPlaceholderView(section: .chat)
                 }
@@ -173,6 +173,12 @@ struct SectionContent: View {
             case .errands:
                 if let calendar {
                     ErrandsHome(model: calendar)
+                } else {
+                    SectionPlaceholderView(section: section)
+                }
+            case .skills:
+                if let skills = screenModels?.skills {
+                    SkillsScreen(page: skills)
                 } else {
                     SectionPlaceholderView(section: section)
                 }
