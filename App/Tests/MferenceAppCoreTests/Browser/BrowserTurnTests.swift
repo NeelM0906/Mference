@@ -223,10 +223,15 @@ import WebKit
         try await answer.asPage("document.querySelector('h1').textContent = 'Signed in as Dana'")
         let outcome = await answer.go(to: path == "closed" ? "http://127.0.0.1:1/" : answer.site.address(path))
         #expect(!outcome.content.contains("Dana"), "\(outcome.content)")
-        #expect(outcome.content.contains(path.hasPrefix("/page") ? "Before" : "What the person left on the page was not read."), "\(outcome.content)")
+        // Gone with the empty page a failure can leave behind, the page is not read either.
+        let isGone = path == "closed" && outcome.content.contains("The page did not open.\nNo page is open.")
+        #expect(isGone || outcome.content.contains(path.hasPrefix("/page") ? "Before" : "What the person left on the page was not read."), "\(outcome.content)")
         for call in [toolCall("browser_read"), toolCall("browser_back")] {
             #expect(!(await answer.session.run(call, context: ToolRunContext(conversation: answer.chat)).content.contains("Dana")), "\(call.name)")
         }
+        // Nor from the next page that does open.
+        #expect(await answer.open("/next").content.contains("Soup"))
+        #expect(!(await answer.run("browser_back").content.contains("Dana")))
         #expect(errand.phase == .working)
     }
 

@@ -362,6 +362,13 @@ final class BrowserErrand: BrowserWindowModel {
         guard guardian.pageCount != leftPage else {
             return Self.failed((lines + guardian.stopped.map(\.message) + ["The address did not open. What the person left on the page was not read."]).joined(separator: "\n"))
         }
+        // An address that fails can leave an empty page behind (seen on macOS 26, not on 27). It is no page of Mference's: what the
+        // person left still counts as left.
+        func nothingOpen(_ said: [String]) -> ToolOutcome {
+            pages.set(BrowserPage(), of: chat)
+            return Self.failed((said + [isOpening ? "The page did not open." : "The page is gone.", "No page is open."]).joined(separator: "\n"))
+        }
+        guard BrowserSite.allowed(by: guardian.page) != nil else { return nothingOpen(lines + guardian.stopped.map(\.message)) }
         if leftPage != nil {
             // The page that was left could still add to the history while the next one was on its way.
             (leftPage, firstOwnPage) = (nil, webView.backForwardList.backList.count)
@@ -380,6 +387,7 @@ final class BrowserErrand: BrowserWindowModel {
             }
             // Told by the page at the moment it was read, not by the address asked for.
             let site = BrowserSite.allowed(by: URL(string: reading.address))
+            guard site != nil else { return nothingOpen(lines) }
             guard let site, guardian.allowedSites.contains(site) || site == handedOver else {
                 pages.set(BrowserPage(site: site), of: chat)
                 return Self.failed((lines + ["The page is on a site nobody asked Mference to read. Call browser_open with the address you need; it asks the person."])

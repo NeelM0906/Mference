@@ -257,8 +257,19 @@ import WebKit
         #expect(answer.agent.window == nil || answer.agent.errand?.guardian.page == nil)
         _ = await answer.open("/museum")
         let second = await answer.go(to: "http://127.0.0.1:1/")
-        #expect(second.content.contains("The page did not open") && second.steps.map(\.kind) == [.failed] && second.madeProgress == false)
+        #expect(second.content.contains("The page did not open") && second.steps.map(\.kind) == [.failed] && second.madeProgress == false, "\(second.content)")
         #expect(answer.agent.errand?.steps.last?.state == .failed)
+    }
+
+    /// Nor is a page that left itself empty, as an address that fails can do.
+    @Test func anEmptyPageIsNoPage() async throws {
+        let answer = try await Answer(BrowserErrandPages.museum)
+        _ = await answer.open("/museum")
+        try await answer.asPage("location.href = 'about:blank'")
+        #expect(await eventually { answer.agent.errand?.guardian.page?.absoluteString == "about:blank" })
+        let outcome = await answer.run("browser_read")
+        #expect(outcome.content == "The page is gone.\nNo page is open." && outcome.steps.map(\.kind) == [.failed], "\(outcome.content)")
+        #expect(await answer.open("/museum").content.contains(BrowserErrandPages.hours))
     }
 
     // MARK: Its end
