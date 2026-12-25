@@ -176,6 +176,30 @@ public struct MenuBarMenu: View {
     }
 }
 
+/// All that a menu bar item offers while Mference is locked. A recording can
+/// be stopped, so that the microphone never stays on behind the lock.
+public struct LockedMenuBarMenu: View {
+    let open: () -> Void
+    let stopRecording: (() -> Void)?
+    let quit: () -> Void
+
+    public init(open: @escaping () -> Void, stopRecording: (() -> Void)? = nil, quit: @escaping () -> Void) {
+        self.open = open
+        self.stopRecording = stopRecording
+        self.quit = quit
+    }
+
+    public var body: some View {
+        Button("Open Mference", action: open)
+            .keyboardShortcut("0")
+        if let stopRecording {
+            Button("Stop and summarize", action: stopRecording)
+        }
+        Button("Quit Mference", action: quit)
+            .keyboardShortcut("q")
+    }
+}
+
 /// The icon in the menu bar; it changes with the engine's state.
 public struct MenuBarLabel: View {
     let model: MenuBarModel

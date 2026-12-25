@@ -200,7 +200,8 @@ import Testing
         #expect(!lock.isLocked)
         clock.pass(1)
         #expect(lock.isLocked, "read from the clock: no timer has fired")
-        lock.noteUse()
+        #expect(!lock.noteUse(), "the click that finds the idle time over goes nowhere")
+        #expect(lock.noteUse(), "the next one is for the lock screen")
         #expect(lock.isLocked, "a click on the locked window does not open it")
     }
 

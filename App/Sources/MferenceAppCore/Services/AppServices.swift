@@ -26,6 +26,9 @@ public final class AppServices {
     /// The chat tools' permission mode (default and per chat) and per-tool
     /// Off, Ask or Allow, kept in the same store as `settings`.
     public let toolSettings: ToolSettings
+    /// Hides Mference until the person unlocks it: the one lock every way into
+    /// the app asks. Always open while `OpenAgentFeatures.appLock` is off.
+    public let appLock: AppLock
     /// The person's skills, and which chat uses which; nil while the app does
     /// not offer them.
     public let skills: SkillLibrary?
@@ -93,10 +96,13 @@ public final class AppServices {
                 appleChat: (any AppleChatModeling)? = nil,
                 updater: (any UpdaterDriving)? = nil,
                 toolSettings: ToolSettings? = nil,
+                appLock: AppLock? = nil,
                 skills: SkillLibrary? = nil,
                 idleUnload: IdleUnloadControl? = nil) {
         self.engine = engine
-        toolApprovals = ToolApprovals()
+        let lock = appLock ?? Self.makeAppLock(settings)
+        self.appLock = lock
+        toolApprovals = ToolApprovals(waitUntilOpen: { await lock.waitUntilUnlocked() })
         self.toolSettings = toolSettings ?? ToolSettings(store: settings.store)
         self.skills = skills
         if let appleChat {
@@ -229,7 +235,7 @@ public final class AppServices {
     /// whether the person went on; the system prompt follows only then (L6).
     /// `findHelper` is the executable that serves `--find-extract-worker`
     /// (the app itself); nil reads files in this process.
-    public static func live(presentPermissionReason: @escaping LivePermissionBroker.ReasonPresenter,
+    public static func live(presentPermissionReason: @escaping @MainActor @Sendable (AppPermission) -> Bool,
                             findHelper: URL? = nil) throws -> AppServices {
         // Launch recovery, updates, model discovery and all writable services
         // require the person's real database. Previews have their own entry.
@@ -253,7 +259,8 @@ public final class AppServices {
         let systemAudio = SystemAudioPermission()
         let speech = SpeechService.live(isOffline: { await MainActor.run { settings.offlineMode } },
                                         systemAudio: systemAudio)
-        let permissions = LivePermissionBroker(presentReason: presentPermissionReason,
+        let appLock = makeAppLock(settings)
+        let permissions = LivePermissionBroker(presentReason: reason(presentPermissionReason, behind: appLock),
                                                systemAudio: systemAudio.access)
         let services = AppServices(engine: engine,
                                    settings: settings,
@@ -270,6 +277,7 @@ public final class AppServices {
                                                           permissions: permissions,
                                                           isOffline: { settings.offlineMode }),
                                    updater: SparkleUpdaterDriver(),
+                                   appLock: appLock,
                                    skills: .offered(store: settings.store),
                                    idleUnload: idleUnload)
         // Close meetings and re-queue files the app quit in first; only then
@@ -330,6 +338,7 @@ public final class AppServices {
                                physicalMemory: UInt64 = fakePhysicalMemory,
                                appleChat: (any AppleChatModeling)? = nil,
                                updater: (any UpdaterDriving)? = nil,
+                               appLock: AppLock? = nil,
                                skills: SkillLibrary? = nil) -> AppServices {
         let settings = settings ?? AppSettings(store: InMemorySettingsStore())
         let engine = fakeEngine(installed: installed, seeing: seeing, scripts: scripts, journal: journal,
@@ -359,6 +368,7 @@ public final class AppServices {
                            find: FindService.preview(settings: FindSettings(store: InMemorySettingsStore())),
                            appleChat: appleChat,
                            updater: updater,
+                           appLock: appLock,
                            skills: skills,
                            idleUnload: idleUnload)
     }

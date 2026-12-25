@@ -9,7 +9,7 @@ import MferenceAppUI
 @MainActor
 final class AppRuntime {
     let services: AppServices
-    let review = SelectedReviewController()
+    let review: SelectedReviewController
     /// The chat's web tools: `WebAnswers` (SearXNG) in the app, canned
     /// results in the UI harness.
     let web: any ChatToolboxProvider
@@ -23,6 +23,15 @@ final class AppRuntime {
     /// model is listed while Settings allows it).
     let menuBar: MenuBarModel
     private var menuBarTask: Task<Void, Never>?
+    /// What counts as using Mference for App Lock's idle time. Scrolling is
+    /// how a long answer is read.
+    private static let useEvents: NSEvent.EventTypeMask = [
+        .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel,
+    ]
+    /// App Lock's one watch for use; nil while the lock is not offered.
+    private(set) var useMonitor: Any?
+    /// Brings back after the unlock what `hideForLock()` hid.
+    private var showAfterUnlock: Task<Void, Never>?
 
     /// Quit steps, run in order: speech first (a recording ends and its
     /// files close, Notes spec 6.1), then web answers (SearXNG), then Find,
@@ -148,10 +157,12 @@ final class AppRuntime {
 
     /// `shutDownWeb` is the web step of quit (tests watch it).
     init(services: AppServices, web: any ChatToolboxProvider, usage: UsageLog? = nil, memoryFit: MemoryFit = MemoryFit(),
-         shutDownWeb: @escaping @MainActor () async -> Void) {
+         review: SelectedReviewController? = nil, shutDownWeb: @escaping @MainActor () async -> Void) {
         self.services = services
         self.web = web
         self.usage = usage
+        let review = review ?? SelectedReviewController()
+        self.review = review
         chat = ChatViewModel(service: services.chatEngine,
                              store: ConversationStore(container: services.modelContainer),
                              tools: web,
@@ -192,7 +203,6 @@ final class AppRuntime {
             // After both, so the chat hears of the skills it finds.
             Task { await skills.reload() }
         }
-        let review = review
         updates.addActivity { [weak review] in review?.flow?.running == true ? [.generating] : [] }
         updates.addActivity { [weak chatModel] in chatModel?.isGenerating == true ? [.generating] : [] }
         // Spec 6.1: voice (dictation, the speech service, the meeting's save),
@@ -231,6 +241,60 @@ final class AppRuntime {
         // Find picks up where it left off (nothing runs while it is off).
         Task { await find?.start() }
         menuBarTask = Task { await menuBar.run() }
+        services.appLock.onLock = { [weak self] in self?.hideForLock() }
+        if OpenAgentFeatures.appLock { watchUse() }
+    }
+
+    /// App Lock's idle time starts again with each click, key, scroll and
+    /// dictated phrase.
+    func watchUse() {
+        guard useMonitor == nil else { return }
+        let lock = services.appLock
+        useMonitor = NSEvent.addLocalMonitorForEvents(matching: Self.useEvents) { event in
+            // The one that finds the idle time over goes nowhere: it could
+            // press Allow on a card that is hidden now.
+            MainActor.assumeIsolated { lock.noteUse() } ? event : nil
+        }
+        watchDictation()
+    }
+
+    /// A phrase that was heard is use. An open microphone in a silent room is
+    /// not, so a forgotten dictation still locks.
+    private func watchDictation() {
+        withObservationTracking {
+            _ = services.dictation.pendingPhrases
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.useMonitor != nil else { return }
+                self.services.appLock.noteUse()
+                self.watchDictation()
+            }
+        }
+    }
+
+    /// Everything open outside the main window, when Mference locks: the only
+    /// owner of `AppLock.onLock`. A new window is hidden here, and shown again
+    /// in the task below.
+    func hideForLock() {
+        FindPanelController.shared.close()
+        // An open or save panel left behind could still read or write the
+        // person's files; any other modal question is answered with "no".
+        for case let panel as NSSavePanel in NSApplication.shared.windows where panel.isVisible {
+            panel.cancel(nil)
+        }
+        if let modal = NSApplication.shared.modalWindow, !(modal is NSSavePanel) {
+            NSApplication.shared.abortModal()
+        }
+        review.setHidden(true)
+        // The browser window's place (hide).
+        let lock = services.appLock
+        // Locked again before the last one ran: once is enough.
+        showAfterUnlock?.cancel()
+        showAfterUnlock = Task { [review] in
+            guard await lock.waitUntilUnlocked(), !lock.isLocked else { return }
+            review.setHidden(false)
+            // The browser window's place (show).
+        }
     }
 
     /// How long quit waits for a stopped chat answer to end (inside the
@@ -240,6 +304,9 @@ final class AppRuntime {
     /// Runs every quit step in order.
     func shutdown() async {
         menuBarTask?.cancel()
+        if let useMonitor { NSEvent.removeMonitor(useMonitor) }
+        useMonitor = nil
+        showAfterUnlock?.cancel()
         for step in shutdownSteps {
             await step()
         }
@@ -249,15 +316,14 @@ final class AppRuntime {
 /// Shows a permission's one-line reason before macOS asks (L6). Returns
 /// whether the person chose to continue to the system prompt.
 enum PermissionReasonAlert {
-    static let present: LivePermissionBroker.ReasonPresenter = { permission in
-        await MainActor.run {
-            let alert = NSAlert()
-            alert.messageText = title(for: permission)
-            alert.informativeText = permission.reason
-            alert.addButton(withTitle: "Continue")
-            alert.addButton(withTitle: "Not now")
-            return alert.runModal() == .alertFirstButtonReturn
-        }
+    @MainActor
+    static func present(_ permission: AppPermission) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title(for: permission)
+        alert.informativeText = permission.reason
+        alert.addButton(withTitle: "Continue")
+        alert.addButton(withTitle: "Not now")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     static func title(for permission: AppPermission) -> String {

@@ -12,25 +12,29 @@ import UniformTypeIdentifiers
 public final class FindPanelController {
     public static let shared = FindPanelController()
 
-    private var panel: FindFloatingPanel?
+    private(set) var panel: FindFloatingPanel?
     private var hotKey: GlobalHotKey?
     private var find: FindService?
     private var model: FindViewModel?
     private var askAbout: (URL) -> Void = { _ in }
     private var openFind: () -> Void = {}
     private var isPrivate: () -> Bool = { true }
+    private var isLocked: () -> Bool = { false }
     private var review: ((AskSelection) -> Void)?
 
-    /// Wires the panel to Find and registers ⌥Space. Call once at launch.
+    /// Wires the panel to Find and registers ⌥Space (tests leave the shortcut
+    /// to the real app). Call once at launch.
     public func install(find: FindService, isPrivate: @escaping () -> Bool = { true },
+                        isLocked: @escaping () -> Bool = { false }, takesHotKey: Bool = true,
                         askAbout: @escaping (URL) -> Void, openFind: @escaping () -> Void,
                         review: ((AskSelection) -> Void)? = nil) {
         self.find = find
         self.isPrivate = isPrivate
+        self.isLocked = isLocked
         self.askAbout = askAbout
         self.openFind = openFind
         self.review = review
-        guard hotKey == nil else { return }
+        guard takesHotKey, hotKey == nil else { return }
         hotKey = GlobalHotKey(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey)) { [weak self] in
             self?.toggle()
         }
@@ -45,7 +49,7 @@ public final class FindPanelController {
     }
 
     public func show() {
-        guard let find else { return }
+        guard let find, !isLocked() else { return }
         let panel = self.panel ?? makePanel(find: find)
         self.panel = panel
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
