@@ -19,7 +19,10 @@ public struct DeviceOwnerCheck: OwnerChecking {
     /// Why macOS cannot ask now; nil when it can.
     var problem: @MainActor () -> (any Error)? = {
         var error: NSError?
-        return LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) ? nil : error ?? LAError(.authenticationFailed)
+        // In steps: the compiler of Xcode 26 does not find one type for both errors.
+        if LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) { return nil }
+        if let error { return error }
+        return LAError(.authenticationFailed)
     }
     var ask: @MainActor (String) async throws -> Bool = { reason in
         // A new context each time: a used one stays unlocked. Held until the
