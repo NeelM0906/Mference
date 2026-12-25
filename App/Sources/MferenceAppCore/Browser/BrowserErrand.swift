@@ -284,8 +284,9 @@ final class BrowserErrand: BrowserWindowModel {
         progress(.started(.reading([url])))
         let count = guardian.pageCount
         if leftPage != nil { leftPage = count }
-        // From the site, also when only the place on the page is another: that alone would keep the page as it is.
-        webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+        // Another place on the page that is there would keep it as it is, with all that was done on it.
+        let isSamePage = url.absoluteString.withoutFragment == guardian.page?.absoluteString.withoutFragment
+        webView.load(URLRequest(url: isSamePage ? URL(string: String(url.absoluteString.withoutFragment)) ?? url : url, cachePolicy: .reloadIgnoringLocalCacheData))
         var outcome = await afterwards(nil, .done, since: turn, isOpening: true)
         guard turn == turns else { return outcome }
         if guardian.pageCount == count { return outcome.failing("The page did not open.") }

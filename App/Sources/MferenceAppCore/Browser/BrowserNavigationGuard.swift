@@ -296,5 +296,5 @@ extension BrowserNavigationGuard.Stop {
 
 extension String {
     /// An address without the place on its page.
-    fileprivate var withoutFragment: Substring { prefix { $0 != "#" } }
+    var withoutFragment: Substring { prefix { $0 != "#" } }
 }
