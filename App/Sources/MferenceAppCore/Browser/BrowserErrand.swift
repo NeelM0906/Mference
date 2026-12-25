@@ -261,11 +261,12 @@ final class BrowserErrand: BrowserWindowModel {
             return await afterwards("The page does not scroll further \(direction.rawValue).", .looked, since: turn)
         }
         guard webView.canGoBack, webView.backForwardList.backList.count > firstOwnPage else { return Self.failed("There is no page before this one.") }
-        let count = guardian.pageCount
+        // A page that changes its view itself goes back without loading another.
+        let count = guardian.pageCount, place = webView.backForwardList.currentItem
         guardian.mayGoBack = true
         webView.goBack()
         let outcome = await afterwards(nil, .done, since: turn)
-        return turn == turns && guardian.pageCount == count ? outcome.failing("The page before did not open.") : outcome
+        return turn == turns && guardian.pageCount == count && webView.backForwardList.currentItem === place ? outcome.failing("The page before did not open.") : outcome
     }
 
     private func open(_ url: URL, scope: String?, since turn: Int, progress: @Sendable (ToolProgress) -> Void) async -> ToolOutcome {

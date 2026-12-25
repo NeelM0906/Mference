@@ -389,6 +389,9 @@ enum BrowserReaderScript {
       start = text.findIndex(one => one.top >= 0 && !(moves && one.isPinned));
       if (start < 0) start = text.length;
       if (text.slice(0, start).every(one => one.isPinned)) start = 0;
+      // Scrolling could not bring what is unread into view. Not once the page shows something else there.
+      const { at, index, words } = state.goesOn ?? {};
+      if (index < text.length && text[index].text === words && Math.abs(at - scrollY) < 1) start = index;
       let rest = length(text.slice(start));
       while (start > 0 && rest + text[start - 1].text.length + 1 <= maxText) rest += text[--start].text.length + 1;
     }
@@ -397,6 +400,7 @@ enum BrowserReaderScript {
 
     // Where the text goes on, so that scrolling can move on to it (`BrowserScrollScript`).
     state.next = end < text.length ? text[end].top + scrollY : null;
+    state.unread = end < text.length ? { index: end, words: text[end].text } : null;
     const height = scroller(document)?.scrollHeight ?? 0;
     const readable = path => { try { return decodeURIComponent(path); } catch { return path; } };
     return JSON.stringify({

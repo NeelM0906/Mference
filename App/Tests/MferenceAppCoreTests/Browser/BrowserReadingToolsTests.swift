@@ -261,6 +261,45 @@ import WebKit
         #expect(answer.agent.errand?.steps.last?.state == .failed)
     }
 
+    /// So much small text that one reading ends before the screen does: scrolling goes on where it ended, and no line is passed over.
+    /// Not at the page's foot either, where nothing moves any more, nor on a page that snaps from part to part.
+    @Test(arguments: ["", "html { scroll-snap-type: y mandatory } section { min-height: 100vh; scroll-snap-align: start; scroll-snap-stop: always }"])
+    func denseTextIsReadWithoutAGap(_ style: String) async throws {
+        let parts = (0..<4).map { part in "<section>" + (1...60).map { "<div>Row \(part * 60 + $0). \(String(repeating: "abcd ", count: 30))</div>" }.joined() + "</section>" }.joined()
+        let answer = try await Answer(["/dense": "<style>\(style)</style><main style='font: 8px/9px Helvetica; white-space: nowrap'>\(parts)</main>"])
+        var told = await answer.open("/dense").content, isAtEnd = false
+        for _ in 0..<30 where !isAtEnd {
+            let next = await answer.run("browser_scroll", ["direction": "down"]).content
+            told += next
+            isAtEnd = next.contains("does not scroll further down")
+        }
+        let missing = (1...240).filter { !told.contains("Row \($0). ") }
+        #expect(missing.isEmpty && isAtEnd, "\(missing) \(isAtEnd)")
+    }
+
+    /// Where the text went on means nothing once the page shows another one.
+    @Test func anotherViewIsReadFromItsBeginning() async throws {
+        let answer = try await Answer(["/views": "<body style='margin: 0'><main style='height: 100vh; overflow: clip; font: 8px/9px Helvetica'></main></body>"])
+        func fill(_ word: String) -> String { "document.querySelector('main').innerHTML = Array.from({ length: 70 }, (_, i) => `<div>\(word) ${i + 1}. ${'abcd '.repeat(30)}</div>`).join('')" }
+        _ = await answer.open("/views")
+        try await answer.asPage(fill("First"))
+        #expect(await answer.run("browser_read").content.contains("First 1. "))
+        #expect(!(await answer.run("browser_scroll", ["direction": "down"]).content.contains("First 1. ")), "it went on in the text")
+        try await answer.asPage(fill("Second"))
+        #expect(await answer.run("browser_read").content.contains("Second 1. "))
+    }
+
+    /// A page can change its view without loading. Back is back there too.
+    @Test func backWorksOnAPageThatChangesItsViewItself() async throws {
+        let answer = try await Answer(["/app": "<h1>List</h1>"])
+        _ = await answer.open("/app")
+        try await answer.asPage("addEventListener('popstate', () => { document.querySelector('h1').textContent = 'List again' }); history.pushState({}, '', '/app?item=1'); document.querySelector('h1').textContent = 'Item'")
+        #expect(await answer.run("browser_read").content.contains("Item"))
+        let back = await answer.run("browser_back")
+        #expect(back.content.contains("List again") && back.madeProgress == true && !back.steps.contains { $0.kind == .failed }, "\(back)")
+        #expect(answer.agent.errand?.steps.last?.state == .done)
+    }
+
     /// Nor is a page that left itself empty, as an address that fails can do.
     @Test func anEmptyPageIsNoPage() async throws {
         let answer = try await Answer(BrowserErrandPages.museum)
