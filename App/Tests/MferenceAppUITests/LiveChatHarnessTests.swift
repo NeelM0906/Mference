@@ -366,7 +366,7 @@ import Testing
             presentation: ToolPresentation(title: "Search your mail", summary: "Priya"),
             mayAllowForChat: true, grant: .scope(plugin: "mail-tools", "your mail")), position: 1, total: 1)
         #expect(card.question == "Search your mail?" && card.allowTitle == "Allow your mail for this chat")
-        #expect(card.allowNote == "In this chat, Mference won’t ask again before it looks through your mail.")
+        #expect(card.allowNote == "If you allow your mail, Mference won’t ask again in this chat before it looks through it.")
         #expect(LiveToolSettings.mailTools(errands: false).contains("Cannot send"))
     }
 

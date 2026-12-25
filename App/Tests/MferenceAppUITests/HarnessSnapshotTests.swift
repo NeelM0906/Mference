@@ -100,6 +100,33 @@ import Testing
                             name: "harness-approval-narrow", size: CGSize(width: 360, height: 420))
     }
 
+    /// Mail in a chat: the first look, a search that holds something from a
+    /// mail, and the step that needs Mference opened again.
+    @Test(arguments: [ColorScheme.light, .dark]) func mailInAChatDraws(scheme: ColorScheme) throws {
+        func card(_ tool: String, _ plugin: String, _ shown: ToolPresentation, grant: ToolGrant? = nil) -> some View {
+            ComposerApprovalCard(request: LiveChatMapping.card(ToolApprovalRequest(
+                conversation: UUID(), toolName: tool, pluginID: plugin, effect: .reads, presentation: shown,
+                mayAllowForChat: grant != nil, grant: grant), position: 1, total: 1)) { _ in }.frame(width: 640)
+        }
+        let suffix = scheme == .dark ? "-dark" : ""
+        _ = try Self.render(card("find_mail", "mail-tools", ToolPresentation(title: "Search your mail", summary: "Priya invoice"),
+                                 grant: .scope(plugin: "mail-tools", "your mail")),
+                            name: "mail-first-look" + suffix, size: CGSize(width: 720, height: 260), colorScheme: scheme)
+        _ = try Self.render(card("web_search", "web", ToolPresentation(
+            title: "Search the web",
+            summary: "This would send “KX42-77319”, from your files, notes or messages, in a web search. "
+                + "A yes counts for the same details there until this answer is done.",
+            kind: .web, preview: "Search: KX42-77319")),
+            name: "mail-code-leaves" + suffix, size: CGSize(width: 720, height: 280), colorScheme: scheme)
+        let group = ToolStepGroup(rows: [
+            ToolStepRow(kind: .findTools, subject: "mail", outcome: .done(nil)),
+            ToolStepRow(kind: .searchMail, subject: "Priya", outcome: .failed("Did not work"), open: .reopenMference)],
+            duration: 3)
+        _ = try Self.render(ToolStepGroupView(group: group).environment(\.openToolTarget, OpenToolTargetAction { _ in })
+            .padding(MFSpacing.xl).frame(width: 640), name: "mail-reopen" + suffix,
+                            size: CGSize(width: 720, height: 160), colorScheme: scheme)
+    }
+
     @Test func arrowKeysMoveALongApprovalWithinItsText() {
         #expect(!ApprovalTextScroll(offset: 0, room: 0.5).isLong)
         let start = ApprovalTextScroll(offset: 0, room: 50)

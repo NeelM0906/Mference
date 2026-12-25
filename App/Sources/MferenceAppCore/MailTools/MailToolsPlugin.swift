@@ -120,7 +120,7 @@ public struct MailToolsPlugin: ToolPlugin {
     public func grantScope(for call: ToolCall) -> String? { "your mail" }
 
     /// What the card says about that yes.
-    public static let grantNote = "In this chat, Mference won’t ask again before it looks through your mail."
+    public static let grantNote = "If you allow your mail, Mference won’t ask again in this chat before it looks through it."
 
     /// Whether a result says that Full Disk Access is missing.
     public static func lacksAccess(_ result: String) -> Bool { result.contains(MailShelf.noAccess) }
