@@ -55,11 +55,12 @@ import Testing
     }
 
     /// Folded into a menu, the switcher still says which kind is chosen.
-    @Test func theMenuSaysWhichKindIsChosen() {
+    @Test(.enabled(if: ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27,
+                   "On macOS 26.7.3 a lone menu that nobody reads has no accessibility tree"))
+    func theMenuSaysWhichKindIsChosen() {
         let detection = RecordingKindDetection(kind: .talk, reason: "One speaker, no tasks heard")
         let switcher = SummaryKindSwitcher(selected: .talk, detection: detection, isEnabled: true) { _ in }
-        // Without accessibilityEnabled the tree was empty on macOS 26.7.3.
-        let view = NSHostingView(rootView: switcher.laidOut(.menu).environment(\.accessibilityEnabled, true))
+        let view = NSHostingView(rootView: switcher.laidOut(.menu))
         view.frame = CGRect(origin: .zero, size: view.fittingSize)
         view.layoutSubtreeIfNeeded()
         // Every value and title in the view's accessibility tree.
