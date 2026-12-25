@@ -97,7 +97,7 @@ import Testing
         let shown = Mutex(0)
         let reason = AppServices.reason({ _ in
             let times = shown.withLock { $0 += 1; return $0 }
-            if times == 1 { await lock.lock() }
+            if times == 1 { lock.lock() }
             return times == 2
         }, behind: lock)
         let task = Task { await reason(.camera) }
@@ -105,6 +105,25 @@ import Testing
         await lock.unlock()
         #expect(await task.value)
         #expect(shown.withLock { $0 } == 2)
+    }
+
+    /// The lock fell while the alert was up. Whoever pressed Continue then may
+    /// be somebody else, so it does not count.
+    @Test func aYesGivenWhileLockedIsNotTaken() async {
+        let lock = lock([true, true])
+        await lock.unlock()
+        let shown = Mutex(0)
+        let reason = AppServices.reason({ _ in
+            if shown.withLock({ $0 += 1; return $0 }) == 1 { lock.lock() }
+            return true
+        }, behind: lock)
+        let task = Task { await reason(.camera) }
+        await waitUntil { shown.withLock { $0 } == 1 && lock.isLocked }
+        await settle()
+        #expect(lock.isLocked && shown.withLock { $0 } == 1)
+        await lock.unlock()
+        #expect(await task.value)
+        #expect(shown.withLock { $0 } == 2, "asked again after the unlock")
     }
 
     @Test func notNowIsAnAnswerAndIsNotAskedAgain() async {

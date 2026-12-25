@@ -308,19 +308,8 @@ final class AppRuntime {
 /// Shows a permission's one-line reason before macOS asks (L6). Returns
 /// whether the person chose to continue to the system prompt.
 enum PermissionReasonAlert {
-    static let present: LivePermissionBroker.ReasonPresenter = { permission in
-        guard OpenAgentFeatures.appLock else { return await MainActor.run { ask(permission) } }
-        // From the run loop and not inside a main-actor job: a modal alert in
-        // one holds up all others, and with them App Lock's idle time.
-        return await withCheckedContinuation { answer in
-            RunLoop.main.perform(inModes: [.common]) {
-                MainActor.assumeIsolated { answer.resume(returning: ask(permission)) }
-            }
-        }
-    }
-
     @MainActor
-    private static func ask(_ permission: AppPermission) -> Bool {
+    static func present(_ permission: AppPermission) -> Bool {
         let alert = NSAlert()
         alert.messageText = title(for: permission)
         alert.informativeText = permission.reason

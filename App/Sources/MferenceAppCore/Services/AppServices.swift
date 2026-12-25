@@ -230,7 +230,7 @@ public final class AppServices {
     /// whether the person went on; the system prompt follows only then (L6).
     /// `findHelper` is the executable that serves `--find-extract-worker`
     /// (the app itself); nil reads files in this process.
-    public static func live(presentPermissionReason: @escaping LivePermissionBroker.ReasonPresenter,
+    public static func live(presentPermissionReason: @escaping @MainActor @Sendable (AppPermission) -> Bool,
                             findHelper: URL? = nil) throws -> AppServices {
         // Launch recovery, updates, model discovery and all writable services
         // require the person's real database. Previews have their own entry.
