@@ -97,11 +97,11 @@ public struct SkillFolder: Sendable, Hashable {
         self.notes = notes
     }
 
-    /// Where the Markdown links of `text` go, web addresses and places in the
-    /// same page aside. By hand and in one pass: a pattern took a minute for
+    /// Where the Markdown links of `text` go, web addresses, places in the same
+    /// page and what stands in code aside. By hand and in one pass: a pattern took a minute for
     /// a large file. `LINK` in Scripts/check_skill.py finds the same.
     static func links(in text: String) -> [String] {
-        let bytes = Array(text.utf8), end = bytes.count
+        let written = Array(text.utf8), bytes = withoutCode(written), end = bytes.count
         var found: [String] = [], at = 0
         func isSpace(_ byte: UInt8) -> Bool { byte == 0x20 || (0x09...0x0D).contains(byte) }
         func skip(_ start: Int, while isPart: (UInt8) -> Bool) -> Int {
@@ -163,7 +163,8 @@ public struct SkillFolder: Sendable, Hashable {
                 continue
             }
             at = link.opening
-            let place = bytes[link.place]
+            // Code inside a place is part of the place.
+            let place = written[link.place]
             guard let first = place.first, first != UInt8(ascii: "#") else { continue }
             let scheme = place.prefix { byte in
                 (0x61...0x7A).contains(byte | 0x20) || (0x30...0x39).contains(byte) || [0x2B, 0x2D, 0x2E].contains(byte)
@@ -172,6 +173,71 @@ public struct SkillFolder: Sendable, Hashable {
             if (0x61...0x7A).contains(first | 0x20), scheme.endIndex < place.endIndex,
                place[scheme.endIndex] == UInt8(ascii: ":"), !isFile(link.place.lowerBound) { continue }
             found.append(String(decoding: place, as: UTF8.self))
+        }
+        return found
+    }
+
+    /// Code as a row of backticks: what a skill only shows is no link. Code is
+    /// a block between fences, also inside a list or a quotation, and what
+    /// begins and ends in one line.
+    private static func withoutCode(_ text: [UInt8]) -> [UInt8] {
+        let tick = UInt8(ascii: "`"), tilde = UInt8(ascii: "~")
+        func isBlank(_ byte: UInt8) -> Bool { byte == 0x20 || byte == 0x09 }
+        var bytes = text, fence: (sign: UInt8, count: Int)?, next = 0
+        while next < text.count {
+            let line = next..<(text[next...].firstIndex(of: 0x0A) ?? text.count)
+            next = line.upperBound + 1
+            var start = line.lowerBound
+            while start < line.upperBound {
+                if isBlank(text[start]) || text[start] == UInt8(ascii: ">") {
+                    start += 1
+                    continue
+                }
+                // "- " or "1. ". Inside a block it is code like the rest.
+                let digits = text[start..<line.upperBound].prefix(10).prefix { (0x30...0x39).contains($0) }.count
+                let mark = start + digits, marks = digits == 0 ? "-+*".utf8 : ".)".utf8
+                guard fence == nil, digits < 10, mark + 1 < line.upperBound, marks.contains(text[mark]),
+                      isBlank(text[mark + 1]) else { break }
+                start = mark + 2
+            }
+            let sign = start < line.upperBound ? text[start] : 0
+            let count = text[start..<line.upperBound].prefix { $0 == sign }.count
+            let rest = text[(start + count)..<line.upperBound]
+            var code = [line]
+            if let open = fence {
+                if sign == open.sign, count >= open.count, rest.allSatisfy({ isBlank($0) || $0 == 0x0D }) { fence = nil }
+            } else if count >= 3, sign == tilde || (sign == tick && !rest.contains(tick)) {
+                fence = (sign, count)
+            } else {
+                code = codeInLine(text[line])
+            }
+            for index in code.joined() { bytes[index] = tick }
+        }
+        return bytes
+    }
+
+    /// Where `code` stands in a line. Nowhere if a backtick is left over: code
+    /// that goes on in the next line would turn what is code and what is not
+    /// around.
+    private static func codeInLine(_ line: ArraySlice<UInt8>) -> [Range<Int>] {
+        let tick = UInt8(ascii: "`")
+        var runs: [Range<Int>] = [], found: [Range<Int>] = [], at = line.startIndex
+        while let start = line[at...].firstIndex(of: tick) {
+            at = line[start...].firstIndex { $0 != tick } ?? line.endIndex
+            runs.append(start..<at)
+        }
+        var index = 0
+        while index < runs.count {
+            var open = runs[index], before = open.lowerBound
+            while before > line.startIndex, line[before - 1] == UInt8(ascii: "\\") { before -= 1 }
+            // After a backslash it is only a sign.
+            if !(open.lowerBound - before).isMultiple(of: 2) { open = open.dropFirst() }
+            if !open.isEmpty {
+                guard let close = runs[(index + 1)...].firstIndex(where: { $0.count == open.count }) else { return [] }
+                found.append(open.lowerBound..<runs[close].upperBound)
+                index = close
+            }
+            index += 1
         }
         return found
     }
