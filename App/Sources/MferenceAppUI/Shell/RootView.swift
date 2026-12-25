@@ -269,21 +269,38 @@ public struct ShellCommands: Commands {
         CommandGroup(replacing: .appInfo) {
             Button("About Mference") { AboutPanel.show() }
             if let updates {
-                Button("Check for Updates…") { Self.checkForUpdates(updates, shell: model) }
-                    .disabled(updates.status == .checking || lock?.isLocked == true)
+                LockedMenuItem(lock: lock) {
+                    Button("Check for Updates…") { Self.checkForUpdates(updates, shell: model) }
+                        .disabled(updates.status == .checking)
+                }
             }
         }
         CommandGroup(replacing: .help) {
             Link("Mference Website", destination: MferenceLinks.website)
         }
         CommandGroup(replacing: .appSettings) {
-            Button("Settings…") { model.show(.settings) }
-                .keyboardShortcut(ShellModel.shortcut(for: .settings), modifiers: .command)
-                .disabled(lock?.isLocked == true)
+            LockedMenuItem(lock: lock) {
+                Button("Settings…") { model.show(.settings) }
+                    .keyboardShortcut(ShellModel.shortcut(for: .settings), modifiers: .command)
+            }
             if let lock { LockNowItem(lock: lock) }
         }
         CommandMenu("Go") { GoMenuItems(model: model, lock: lock) }
     }
+}
+
+/// Menu items that rest while Mference is locked. A view, so that it follows
+/// the lock as any view does.
+public struct LockedMenuItem<Content: View>: View {
+    private let lock: AppLock?
+    private let content: Content
+
+    public init(lock: AppLock?, @ViewBuilder content: () -> Content) {
+        self.lock = lock
+        self.content = content()
+    }
+
+    public var body: some View { content.disabled(lock?.isLocked == true) }
 }
 
 /// The Go menu's items. While Mference is locked they rest: they show nothing,
@@ -293,7 +310,7 @@ struct GoMenuItems: View {
     let lock: AppLock?
 
     var body: some View {
-        Group {
+        LockedMenuItem(lock: lock) {
             ForEach(ShellModel.sections) { section in
                 Button(section.title) { model.show(section) }
                     .keyboardShortcut(ShellModel.shortcut(for: section), modifiers: .command)
@@ -302,7 +319,6 @@ struct GoMenuItems: View {
             Button("Search…") { model.isSearchPresented = true }
                 .keyboardShortcut("k", modifiers: .command)
         }
-        .disabled(lock?.isLocked == true)
     }
 }
 

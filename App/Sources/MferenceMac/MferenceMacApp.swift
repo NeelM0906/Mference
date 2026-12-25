@@ -94,10 +94,11 @@ struct MferenceMacApp: App {
                 let lock = runtime.services.appLock
                 ShellCommands(model: shell, updates: runtime.services.updates, lock: lock)
                 CommandGroup(after: .newItem) {
-                    Button("Ask About Sources…") {
-                        runtime.review.enqueue(.empty, services: runtime.services, chat: runtime.chat)
+                    LockedMenuItem(lock: lock) {
+                        Button("Ask About Sources…") {
+                            runtime.review.enqueue(.empty, services: runtime.services, chat: runtime.chat)
+                        }
                     }
-                    .disabled(lock.isLocked)
                 }
                 VoiceCommands(voice: runtime.voice, shell: shell, lock: lock)
             }

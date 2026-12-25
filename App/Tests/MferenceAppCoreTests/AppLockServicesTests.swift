@@ -47,7 +47,7 @@ import Testing
 
     /// Two calls wait for the unlock. "Allow for this chat" on the first
     /// covers the second.
-    @Test func questionsThatWaitedKeepTheirOrderAndTheirGrant() async {
+    @Test func aGrantCoversTheOtherQuestionThatWaited() async {
         let lock = lock([true])
         let approvals = AppServices.preview(appLock: lock).toolApprovals
         let chat = UUID()
