@@ -84,7 +84,19 @@ struct PrivateText: Sendable {
             typed.numbers.insert(number.digits)
             if number.isFromStart { typed.wholeNumbers.insert(number.digits) }
         }
-        typed.emails.formUnion(Self.emails(in: text).map(\.address))
+        // Whole ones only: who types ann+news@a.example has not typed
+        // news@a.example, which can be someone else's.
+        typed.emails.formUnion(Self.emails(in: text).filter { !text[..<$0.range.lowerBound].hasSuffix("+") }.map(\.address))
+    }
+
+    /// The person typed this address, or the one it is the end of here: its
+    /// "+" can be a space in a page's address.
+    private func isTyped(_ email: (range: Range<String.Index>, address: String), in text: String) -> Bool {
+        typed.emails.contains(email.address) || typed.emails.contains { whole in
+            guard whole.hasSuffix("+" + email.address) else { return false }
+            let front = whole.dropLast(email.address.count)
+            return text[..<email.range.lowerBound].suffix(front.count).lowercased().replacing(" ", with: "+") == front
+        }
     }
 
     /// The copied parts of `text`, in order, never overlapping.
@@ -92,7 +104,7 @@ struct PrivateText: Sendable {
         guard !isEmpty else { return [] }
         var found: [Range<String.Index>] = []
         for email in Self.emails(in: text)
-        where held.emails.contains(email.address) && !typed.emails.contains(email.address) {
+        where held.emails.contains(email.address) && !isTyped(email, in: text) {
             found.append(email.range)
         }
         // A part of a number the person typed is theirs too, and so is that

@@ -480,8 +480,11 @@ public final class ToolAnswer: Sendable {
             if !copiedPrivateText(in: site, besides: place).isEmpty { return true }
         }
         if !copiedPrivateText(in: content, besides: place).isEmpty { return true }
-        // A site's name on its own pages says nothing new.
-        return countsOwn && copiedPrivateText(in: content).contains { !receiver.contains($0.text.lowercased()) }
+        // A site's name on its own pages says nothing new. Whole words only:
+        // booking88123456.example does not tell its own number.
+        func words(_ text: String) -> Set<Substring> { Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }) }
+        let name = words(receiver)
+        return countsOwn && copiedPrivateText(in: content).contains { !words($0.text).isSubset(of: name) }
     }
 
     /// Why a call of `spec` may not leave the Mac now; nil when it may, or

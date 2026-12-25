@@ -456,6 +456,19 @@ final class ScriptedOutbound: OutboundChecking {
                                                                  fields: [OutboundField("Page", "clinic.example")])])
     }
 
+    /// A number inside the site's name is no name of the site.
+    @Test func aNumberInsideTheSitesNameIsStillPrivate() async throws {
+        var browser = browser(on: { "booking88123456.example" }, says: "Booking 88123456")
+        browser.onRun = { context in
+            URL(string: "https://booking88123456.example/find/88123456").map { context.opened($0) }
+        }
+        let outbound = ScriptedOutbound(), answer = try answer([browser])
+        let pipeline = ToolPipeline(outbound: outbound, asksBeforePrivateTextLeaves: true)
+        #expect(await pipeline.run(toolCall("press", ["name": "Your booking"]), in: answer).status == .ran)
+        #expect(outbound.rows.count == 1)
+        #expect(outbound.rows.allSatisfy { $0.content?.fields.contains { $0.text.contains("/find/") } != true })
+    }
+
     /// The name of who gets it can be private while the text is not. A site's
     /// name on its own pages hides nothing.
     @Test func aRowHidesASiteWithAPrivateName() async throws {

@@ -160,6 +160,16 @@ import Testing
         #expect(copied("nothing of it", held: [list]).isEmpty)
     }
 
+    /// Who types anna+news@ has not typed news@, which can be someone else's.
+    @Test func aTypedPlusAddressExemptsOnlyItself() {
+        let typed = ["Write to anna+news@post.example"]
+        #expect(copied("news@post.example", typed: typed, held: ["Or news@post.example"]) == ["news@post.example"])
+        #expect(copied("first+news@post.example", typed: typed, held: ["Or news@post.example"]) == ["news@post.example"])
+        for own in ["anna+news@post.example", "email=Anna news@post.example"] {
+            #expect(copied(own, typed: typed, held: ["Sent to anna+news@post.example"]).isEmpty)
+        }
+    }
+
     @Test func nothingHeldFindsNothing() {
         #expect(copied("Marta Lindqvist 555 010 0142", held: []).isEmpty)
     }
