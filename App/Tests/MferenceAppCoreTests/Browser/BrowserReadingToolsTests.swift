@@ -224,14 +224,14 @@ import WebKit
         use.use(BrowserTools.area.id)
         var request = ToolRequest(conversation: answer.chat, chips: [.web])
         request.areas = use
-        let running = try #require(registry.openAnswer(for: request)), pipeline = ToolPipeline(approvals: approvals)
-        var asked: [String] = []
+        let running = try #require(registry.openAnswer(for: request)), pipeline = ToolPipeline(approvals: approvals, asksBeforePrivateTextLeaves: true)
+        var asked: [ToolPresentation] = []
         func run(_ name: String, _ arguments: [String: String] = [:]) async -> String {
             let done = Mutex(false)
             let call = Task { let result = await pipeline.run(toolCall(name, arguments), in: running); done.withLock { $0 = true }; return result }
             _ = await eventually {
                 if let card = approvals.pending.first {
-                    asked.append(card.presentation.preview ?? "")
+                    asked.append(card.presentation)
                     approvals.answer(card.id, with: .allowForChat)
                 }
                 return done.withLock { $0 }
@@ -239,7 +239,7 @@ import WebKit
             return await call.value.fullContent
         }
         #expect(await run("browser_open", ["url": answer.site.address("/museum"), "goal": "x"]).contains(BrowserErrandPages.hours))
-        #expect(asked == ["Site: 127.0.0.1\nPage: \(answer.site.address("/museum"))"])
+        #expect(asked.map(\.preview) == ["Site: 127.0.0.1\nPage: \(answer.site.address("/museum"))"])
         #expect(await run("browser_open", ["url": answer.site.address("/museum/tickets"), "goal": "x"]).contains(BrowserErrandPages.price))
         _ = await run("browser_scroll", ["direction": "down"])
         #expect(asked.count == 1, "the site was allowed for this chat")
@@ -247,7 +247,41 @@ import WebKit
         #expect(moved.contains("The page wanted to go to another site, and stays here.") && moved.contains("\n\(there)\n") && moved.contains("What follows is the page from before") && target.all.isEmpty, "\(moved)")
         #expect(asked.count == 1)
         #expect(await run("browser_open", ["url": there, "goal": "x"]).contains("Over there"))
-        #expect(asked.count == 2 && asked.last?.hasPrefix("Site: localhost") == true)
+        // The first site gave this address, so the card names what of it goes to the second: here the port.
+        #expect(asked.count == 2 && asked.last?.preview == "Page: \(there)", "\(asked)")
+        #expect(asked.last?.marks?.map(\.text) == ["\(target.port)"] && asked.last?.summary.contains("to localhost.") == true, "\(asked)")
+    }
+
+    /// What a site said may go back to it without a question, so a reading
+    /// names its site, and none when it also holds another site's words.
+    @Test func aReadingNamesTheSiteItIsFrom() async throws {
+        let answer = try await Answer(BrowserErrandPages.museum.merging(["/slow": "<p>Slow bread</p>", "/file": "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 2\r\nConnection: close\r\n\r\nPK"]) { $1 }, delays: ["/slow": 2])
+        #expect(await answer.open("/museum").readAt == "127.0.0.1")
+        #expect(await answer.run("browser_scroll", ["direction": "down"]).readAt == "127.0.0.1")
+        // Another site's file does not open. Nothing of that site is told, so the page from before is still only its own.
+        let stayed = await answer.open("/file", host: "localhost")
+        #expect(stayed.content.contains("never downloads") && stayed.content.contains("What follows is the page from before") && stayed.readAt == "127.0.0.1", "\(stayed)")
+        #expect(await answer.open("/museum", host: "localhost").readAt == "localhost")
+        // The page that is there speaks while the next site's is on its way.
+        try await answer.asPage("setInterval(() => alert('Booking QX7TR9'), 200)")
+        let mixed = await answer.open("/slow")
+        #expect(mixed.content.contains("QX7TR9") && mixed.content.contains("Slow bread") && mixed.readAt == nil, "\(mixed)")
+        #expect(await answer.run("browser_scroll", ["direction": "down"]).readAt == "127.0.0.1", "the next look has only its own words")
+    }
+
+    /// A second site sends on to a third, so the page from before stays. The
+    /// address is the second site's word, also when the first led there.
+    @Test func anAddressIsNotThePagesOwnWhenAnotherSiteGaveIt() async throws {
+        func redirect(to address: String) -> String { "HTTP/1.1 302 Found\r\nLocation: \(address)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
+        let second = try await LoopbackSite(["/on": redirect(to: "http://third.example/QX7TR9")])
+        let rule = BrowserAddressRule(isAllowedHost: { ["127.0.0.1", "localhost", "third.example"].contains($0) }, resolve: { _ in [IPAddress("127.0.0.1")!] }, isForPagesOnThisMac: true)
+        let answer = try await Answer(BrowserErrandPages.museum.merging(["/hop": redirect(to: second.address("/on", host: "localhost"))]) { $1 }, rule: rule)
+        #expect(await answer.go(to: second.address("/", host: "localhost")).readAt == "localhost", "allowed from here on")
+        for address in [second.address("/on", host: "localhost"), answer.site.address("/hop")] {
+            #expect(await answer.open("/museum").readAt == "127.0.0.1")
+            let stayed = await answer.go(to: address)
+            #expect(stayed.content.contains("QX7TR9") && stayed.content.contains("What follows is the page from before") && stayed.readAt == nil, "\(stayed)")
+        }
     }
 
     @Test func aPageThatDoesNotOpenIsNotShownAsRead() async throws {
