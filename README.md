@@ -166,12 +166,8 @@ installation or [Hugging Face](https://huggingface.co/LordNeel/gemma4-12b-mferen
 
 ## License
 
-New Mference code is [MIT](LICENSE). Its foundation comes from
-[TurboFieldfare](https://github.com/drumih/turbo-fieldfare) by Andrey
-Mikhaylov ([Apache 2.0](LICENSE-APACHE)). Vendored llama.cpp and ggml are
-under [LICENSE-GGML](LICENSE-GGML) and Maple's MLX-derived kernels under
-[LICENSE-MLX](LICENSE-MLX). The app bundles SearXNG (AGPL-3.0, shipped with
-its source) and the Geist font (OFL). See
+Mference is released under the [MIT License](LICENSE). Bundled third-party
+components keep their own licenses, listed in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Model weights retain their own licenses. The offline installer supplies
