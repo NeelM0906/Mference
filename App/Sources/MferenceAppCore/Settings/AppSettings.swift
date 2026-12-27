@@ -39,7 +39,7 @@ public final class InMemorySettingsStore: SettingsStore, Sendable {
 
 /// The app's settings (spec sections 2 and 4.4), each saved as soon as it
 /// changes. Defaults follow the locked decisions: idle unload after 10
-/// minutes (L13), web search off (L7), Reminders sync off (L9), Quick as the
+/// minutes (L13), web search off (L7), Reminders sync off (L9), Gemma as the
 /// model for new chats (L1).
 @MainActor
 @Observable
@@ -142,7 +142,7 @@ public final class AppSettings {
     }
 
     /// Apple's on-device model does mail sorting, titles, short summaries and
-    /// scan fields when Apple Intelligence is on; Quick does them otherwise
+    /// scan fields when Apple Intelligence is on; an engine model does them otherwise
     /// (L12). While on, it can also be picked for chats.
     public var useAppleModel: Bool {
         didSet {
@@ -157,7 +157,7 @@ public final class AppSettings {
     }
 
     /// The chat already offered image understanding once (the first picture
-    /// attached on Quick or Deep without it); later it is only in the library.
+    /// attached on Gemma without it); later it is only in the library.
     public var hasOfferedImageUnderstanding: Bool {
         didSet { store.set(hasOfferedImageUnderstanding, forKey: Key.hasOfferedImageUnderstanding) }
     }

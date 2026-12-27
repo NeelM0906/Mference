@@ -210,11 +210,11 @@ import Testing
         #expect(ModelStatusBadge.kind(for: .downloadFailed("x")).title == "Download failed")
     }
 
-    /// A failed download or install may have left bytes it cannot resume
+    /// A failed download may have left bytes it cannot resume
     /// (one saved by another version): its row offers Cancel,
     /// which removes them, next to Retry.
     @Test func aFailedRowOffersCancel() {
-        #expect(ModelTableRow.offersCancel(.downloadFailed("A saved install of this model can't be continued.")))
+        #expect(ModelTableRow.offersCancel(.downloadFailed("A saved download of this model can't be continued.")))
         #expect(!ModelTableRow.offersCancel(.notInstalled))
         #expect(!ModelTableRow.offersCancel(.ready))
         #expect(!ModelTableRow.offersCancel(.loadFailed("Metal error")))

@@ -446,9 +446,9 @@ public enum OpenAIRequestValidator {
         }
 
         let tools = try (includeTools ? request.tools ?? [] : []).map {
-            try validateTool($0, dialect: dialect)
+            try validateTool($0)
         }
-        let messages = try validateMessages(request.messages, dialect: dialect)
+        let messages = try validateMessages(request.messages)
         let config = GenerationConfig(maxNewTokens: maximum,
                                       temperature: temperature,
                                       topK: topK == 0 ? nil : topK,
@@ -472,8 +472,7 @@ public enum OpenAIRequestValidator {
                                     maximumCompletionTokens: maximum)
     }
 
-    private static func validateTool(_ tool: OpenAITool,
-                                     dialect: ChatDialect) throws -> MFTokenizer.FunctionDefinition {
+    private static func validateTool(_ tool: OpenAITool) throws -> MFTokenizer.FunctionDefinition {
         guard tool.type == "function" else {
             throw invalid("only function tools are supported", "tools", "unsupported_tool")
         }
@@ -486,7 +485,7 @@ public enum OpenAIRequestValidator {
             throw invalid("tool parameters must be an object schema",
                           "tools", "invalid_tool_schema")
         }
-        try validateSchemaKeys(tool.function.parameters, dialect: dialect)
+        try validateSchemaKeys(tool.function.parameters)
         guard (try? tool.function.parameters.jinjaSendableValue()) != nil else {
             throw invalid("tool schema contains a number that cannot be represented exactly",
                           "tools", "invalid_tool_schema")
@@ -496,8 +495,7 @@ public enum OpenAIRequestValidator {
                                               parameters: tool.function.parameters)
     }
 
-    private static func validateSchemaKeys(_ schema: JSONValue,
-                                           dialect: ChatDialect) throws {
+    private static func validateSchemaKeys(_ schema: JSONValue) throws {
         switch schema {
         case .object(let object):
             for (schemaKey, value) in object {
@@ -509,23 +507,22 @@ public enum OpenAIRequestValidator {
                     for (_, definition) in definitions {
                         // ChatML and MiniCPM tool calls take free-form
                         // parameter names.
-                        try validateSchemaKeys(definition, dialect: dialect)
+                        try validateSchemaKeys(definition)
                     }
                 } else {
-                    try validateSchemaKeys(value, dialect: dialect)
+                    try validateSchemaKeys(value)
                 }
             }
         case .array(let values):
             for value in values {
-                try validateSchemaKeys(value, dialect: dialect)
+                try validateSchemaKeys(value)
             }
         default:
             break
         }
     }
 
-    private static func validateMessages(_ input: [OpenAIChatMessage],
-                                         dialect: ChatDialect) throws -> [MFTokenizer.Message] {
+    private static func validateMessages(_ input: [OpenAIChatMessage]) throws -> [MFTokenizer.Message] {
         guard !input.isEmpty else {
             throw invalid("messages must not be empty", "messages", "invalid_message")
         }
@@ -563,8 +560,8 @@ public enum OpenAIRequestValidator {
                                   "messages", "invalid_tool_call")
                 }
                 let data = Data(call.function.arguments.utf8)
-                let arguments = try JSONDecoder().decode(JSONValue.self, from: data)
-                guard arguments.objectValue != nil else {
+                guard let arguments = try? JSONDecoder().decode(JSONValue.self, from: data),
+                      arguments.objectValue != nil else {
                     throw invalid("historical tool arguments must be a JSON object",
                                   "messages", "invalid_tool_arguments")
                 }

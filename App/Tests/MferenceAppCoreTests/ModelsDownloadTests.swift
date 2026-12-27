@@ -215,7 +215,7 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         let downloads = manager([src], destination: destination, installed: installed)
 
         let url = try await downloads.download(DownloadApproval(confirming: src))
-        #expect(url == destination.appending(path: "quick.gguf"))
+        #expect(url == destination.appending(path: src.localFileName))
         #expect(try Data(contentsOf: url) == body)
         #expect(!FileManager.default.fileExists(atPath: url.path + ".part"))
         #expect(await downloads.state(of: .minicpm5_15b) == .installed(url))
@@ -247,8 +247,8 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
         let src = source(url: server.url("/q"), body: body)
-        try body.write(to: destination.appending(path: "quick.gguf.part"))
-        try Data(src.sha256.utf8).write(to: destination.appending(path: "quick.gguf.part.sha256"))
+        try body.write(to: destination.appending(path: src.localFileName + ".part"))
+        try Data(src.sha256.utf8).write(to: destination.appending(path: src.localFileName + ".part.sha256"))
         let downloads = manager([src], destination: destination, available: 0)
         let url = try await downloads.download(DownloadApproval(confirming: src))
         #expect(try Data(contentsOf: url) == body)
@@ -306,7 +306,7 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         defer { try? FileManager.default.removeItem(at: destination) }
         let src = source(url: server.url("/q"), body: body)
         let downloads = manager([src], destination: destination)
-        let part = destination.appending(path: "quick.gguf.part")
+        let part = destination.appending(path: src.localFileName + ".part")
 
         let first = Task { try await downloads.download(DownloadApproval(confirming: src)) }
         let deadline = ContinuousClock.now + .seconds(10)
@@ -607,8 +607,8 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         defer { try? FileManager.default.removeItem(at: destination) }
         // Leave a partial file of the right first bytes, of this source.
         let src = source(url: server.url("/q"), body: body)
-        try body.prefix(50_000).write(to: destination.appending(path: "quick.gguf.part"))
-        try Data(src.sha256.utf8).write(to: destination.appending(path: "quick.gguf.part.sha256"))
+        try body.prefix(50_000).write(to: destination.appending(path: src.localFileName + ".part"))
+        try Data(src.sha256.utf8).write(to: destination.appending(path: src.localFileName + ".part.sha256"))
         let url = try await manager([src], destination: destination).download(DownloadApproval(confirming: src))
         #expect(try Data(contentsOf: url) == body)
         #expect(server.requests.last?.rangeStart == 50_000)
@@ -620,8 +620,8 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
         let src = source(url: server.url("/q"), body: body)
-        try body.write(to: destination.appending(path: "quick.gguf.part"))
-        try Data(src.sha256.utf8).write(to: destination.appending(path: "quick.gguf.part.sha256"))
+        try body.write(to: destination.appending(path: src.localFileName + ".part"))
+        try Data(src.sha256.utf8).write(to: destination.appending(path: src.localFileName + ".part.sha256"))
         let url = try await manager([src], destination: destination).download(DownloadApproval(confirming: src))
         #expect(try Data(contentsOf: url) == body)
     }
@@ -636,8 +636,8 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         await #expect(throws: DownloadError.checksumMismatch) {
             try await downloads.download(DownloadApproval(confirming: src))
         }
-        #expect(!FileManager.default.fileExists(atPath: destination.appending(path: "quick.gguf").path))
-        #expect(!FileManager.default.fileExists(atPath: destination.appending(path: "quick.gguf.part").path))
+        #expect(!FileManager.default.fileExists(atPath: destination.appending(path: src.localFileName).path))
+        #expect(!FileManager.default.fileExists(atPath: destination.appending(path: src.localFileName + ".part").path))
         #expect(await downloads.state(of: .minicpm5_15b) == .failed(DownloadError.checksumMismatch.userMessage))
     }
 
@@ -716,7 +716,7 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
             }
             #expect(finished, "a paused download must return")
             await downloads.discard(.minicpm5_15b)
-            try? FileManager.default.removeItem(at: destination.appending(path: "quick.gguf"))
+            try? FileManager.default.removeItem(at: destination.appending(path: src.localFileName))
         }
     }
 
@@ -726,8 +726,8 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
         let src = source(url: server.url("/q"), body: body)
-        try fakeModelBytes(30_000, seed: 9).write(to: destination.appending(path: "quick.gguf.part"))
-        try Data(String(repeating: "a", count: 64).utf8).write(to: destination.appending(path: "quick.gguf.part.sha256"))
+        try fakeModelBytes(30_000, seed: 9).write(to: destination.appending(path: src.localFileName + ".part"))
+        try Data(String(repeating: "a", count: 64).utf8).write(to: destination.appending(path: src.localFileName + ".part.sha256"))
         let downloads = manager([src], destination: destination)
         #expect(await downloads.state(of: .minicpm5_15b) == .notStarted)
         let url = try await downloads.download(DownloadApproval(confirming: src))
@@ -741,8 +741,8 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
         let src = source(url: server.url("/q"), body: body)
-        try body.prefix(20_000).write(to: destination.appending(path: "quick.gguf.part"))
-        try Data(src.sha256.utf8).write(to: destination.appending(path: "quick.gguf.part.sha256"))
+        try body.prefix(20_000).write(to: destination.appending(path: src.localFileName + ".part"))
+        try Data(src.sha256.utf8).write(to: destination.appending(path: src.localFileName + ".part.sha256"))
         await #expect(throws: DownloadError.network("the server sent a different part of the file")) {
             try await manager([src], destination: destination).download(DownloadApproval(confirming: src))
         }
@@ -764,7 +764,7 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
                                    permissions: FakePermissionBroker(),
                                    modelContainer: try AppModelContainer.inMemory(), downloads: downloads)
         let run = Task { try await downloads.download(DownloadApproval(confirming: src)) }
-        let part = destination.appending(path: "quick.gguf.part")
+        let part = destination.appending(path: src.localFileName + ".part")
         let deadline = ContinuousClock.now + .seconds(10)
         while DownloadManager.fileSize(part) < 120_000, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))

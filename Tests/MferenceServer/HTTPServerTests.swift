@@ -161,7 +161,7 @@ private actor RejectingBackend: ServerInferenceBackend {
 }
 
 /// Rejects during `prepare`, the way an overlong prompt does. Mirrors the
-/// actor-isolated, non-`async` shape `ServerModelSession` uses, so a witness
+/// actor-isolated, non-`async` shape a backend may use, so a witness
 /// that silently fell back to the pass-through default would fail this test.
 private actor RejectingPrepareBackend: ServerInferenceBackend {
     func prepare(_ request: ValidatedChatRequest) throws -> PreparedGeneration {

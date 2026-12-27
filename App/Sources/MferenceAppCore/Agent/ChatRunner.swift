@@ -123,7 +123,7 @@ public final class ChatRunner {
     /// Told to the model after each batch of tool results, so at the end of
     /// every request that follows them (never stored or logged: the record's
     /// requests render it in the same place every time). A model
-    /// that answers without a thinking channel (Quick's template default)
+    /// that answers without a thinking channel (a template default)
     /// otherwise writes its working notes into the answer after a long tool
     /// run: checks it means to make, self-corrections, more searches it plans.
     nonisolated public static let answerOnlyNote = "Anything you write outside a tool call is the final answer the person "

@@ -300,14 +300,13 @@ Chat Completions supports JSON and Server-Sent Events responses. Set
 `"stream": true` for streaming. Set
 `"stream_options": {"include_usage": true}` to receive a final usage chunk.
 
-For Swift-Qwen4 and MiniCPM5, usage also includes
+Usage also includes
 `completion_tokens_details.reasoning_tokens` and the Mference extension
 `visible_tokens`. These count generated payload tokens in each channel,
 including whitespace and buffered byte tokens, not re-tokenized rendered text.
 They exclude channel markers, tool payloads and EOS; their sum need not equal
-`completion_tokens`. Visible counts are omitted when a string stop trims an
-answer inside a token. When the counts are not known, as for Gemma, the
-details object is omitted rather than reporting invented zeros.
+`completion_tokens`. `visible_tokens` is omitted when a string stop trims an
+answer inside a token.
 
 Every completion also carries a llama.cpp-style `timings` object, unasked: at
 the top level of a JSON response, and on the last chunk of a stream (the usage

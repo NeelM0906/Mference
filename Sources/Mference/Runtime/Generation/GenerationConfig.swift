@@ -13,7 +13,6 @@ public struct GenerationConfig: Sendable {
     public var minP: Float
     public var seed: UInt64?               // nil = nondeterministic
     public var stopStrings: [String]
-    public var extraStopTokens: Set<Int32>
 
     /// The sampling defaults are declared once, in `init` below (llama.cpp's
     /// built-in preset). The app and server use them only for a parameter the
@@ -30,8 +29,7 @@ public struct GenerationConfig: Sendable {
                 repeatLastN: Int = 64,
                 minP: Float = 0.05,
                 seed: UInt64? = nil,
-                stopStrings: [String] = [],
-                extraStopTokens: Set<Int32> = []) {
+                stopStrings: [String] = []) {
         self.maxNewTokens = maxNewTokens
         self.temperature = temperature
         self.topK = topK
@@ -43,7 +41,6 @@ public struct GenerationConfig: Sendable {
         self.minP = minP
         self.seed = seed
         self.stopStrings = stopStrings
-        self.extraStopTokens = extraStopTokens
     }
 
     public func validate() throws {

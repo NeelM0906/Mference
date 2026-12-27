@@ -57,7 +57,7 @@ public struct SpeechSetupCard: View {
         }
     }
 
-    /// The download approval, worded as for Quick and Deep.
+    /// The download approval, worded as for the chat models.
     static func approvalMessage(bytes: Int64) -> String {
         let size = bytes > 0 ? " (\(VoiceFormat.size(bytes)))" : ""
         return "Fluid Speech Pro downloads\(size) from Hugging Face to this Mac and runs here. Nothing else is sent."

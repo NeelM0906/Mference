@@ -92,6 +92,10 @@ jobs:
         run: |
           if [ "$SCOPE" = t0 ]; then
             Scripts/test.sh --skip '^MferenceTestsCore\.'
+            # The one MferenceTestsCore suite that reads the whole Sources/
+            # tree (no Metal device outside MetalContext), so it applies to
+            # engine, server and llama.cpp code too.
+            Scripts/test.sh --skip-build --filter '^MferenceTestsCore\.MetalContextDeviceCreationTests'
           else
             Scripts/test.sh
           fi

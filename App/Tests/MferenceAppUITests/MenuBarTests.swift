@@ -13,12 +13,6 @@ import Testing
         ModelOption(model: .swiftQwen4, availability: .ready, sizeBytes: DownloadSource.swiftQwen4.totalBytes),
     ]
 
-    /// "8.7 GB": what the pinned files of `source` keep in memory.
-    static func memory(_ source: DownloadSource) -> String {
-        MenuBarSummary.gigabytes(MemoryFit(physicalMemory: memory32)
-            .estimatedResidentBytes(source.model, sizeBytes: source.totalBytes))
-    }
-
     static func summary(_ status: EngineServiceStatus, memory: UInt64 = memory32, idle: Int = 10,
                         entries: [ModelEntry] = []) -> MenuBarSummary {
         MenuBarSummary(status: status, options: options, entries: entries, idleUnloadMinutes: idle,
@@ -28,12 +22,12 @@ import Testing
     @Test func loadedShowsModelMemoryAndIdleUnload() {
         let summary = Self.summary(EngineServiceStatus(phase: .ready, residentModel: .gemma4_12b))
         #expect(summary.headline == "Gemma 4 12B · Loaded")
-        #expect(summary.details == ["Idle", "About \(Self.memory(.gemma4_12b)) in memory · unloads after 10 min idle"])
+        #expect(summary.details == ["Idle", "About 10.0 GB in memory · unloads after 10 min idle"])
         #expect(summary.unloadDisabledReason == nil)
         #expect(summary.switchDisabledReason == nil)
         #expect(summary.symbol == "cpu.fill")
         let never = Self.summary(EngineServiceStatus(phase: .ready, residentModel: .gemma4_12b), idle: 0)
-        #expect(never.details.last == "About \(Self.memory(.gemma4_12b)) in memory · stays loaded")
+        #expect(never.details.last == "About 10.0 GB in memory · stays loaded")
     }
 
     @Test func answeringCountsWaitingRequests() {
@@ -47,7 +41,7 @@ import Testing
     @Test func loadingDisablesUnloadAndSwitchWithTheReason() {
         let summary = Self.summary(EngineServiceStatus(phase: .loading, targetModel: .swiftQwen4, queuedRequests: 1))
         #expect(summary.headline == "Loading Swift-Qwen4 35B")
-        #expect(summary.details == ["About \(Self.memory(.swiftQwen4)) in memory when loaded", "1 request waiting, then answers"])
+        #expect(summary.details == ["About 17.6 GB in memory when loaded", "1 request waiting, then answers"])
         #expect(summary.unloadDisabledReason == "Unload after this load")
         #expect(summary.switchDisabledReason == "Switch after this load")
         #expect(summary.modelRows.allSatisfy { !$0.isEnabled })
@@ -74,10 +68,10 @@ import Testing
     @Test func modelRowsShowFitAndInstallState() {
         let rows = Self.summary(EngineServiceStatus(phase: .ready, residentModel: .gemma4_12b)).modelRows
         func row(_ model: AppModel) -> MenuBarSummary.ModelRow? { rows.first { $0.model == model } }
-        #expect(row(.gemma4_12b)?.detail == "Loaded · \(Self.memory(.gemma4_12b))")
+        #expect(row(.gemma4_12b)?.detail == "Loaded · 10.0 GB")
         #expect(row(.gemma4_12b)?.isResident == true)
         #expect(row(.gemma4_12b)?.isEnabled == false, "already resident")
-        #expect(row(.swiftQwen4)?.detail == "Fits · \(Self.memory(.swiftQwen4))")
+        #expect(row(.swiftQwen4)?.detail == "Fits · 17.6 GB")
         #expect(row(.minicpm5_15b)?.detail == "Not installed")
         #expect(row(.minicpm5_15b)?.isEnabled == false)
 

@@ -227,7 +227,7 @@ import Testing
 
     /// A fake engine stands for a Mac with room for every product model, so a
     /// test's gating never depends on the memory of the host it runs on (CI
-    /// runners have 16 GB, where the real gate refuses Swift-Qwen4 and Bonsai).
+    /// runners have 16 GB, where the real gate refuses Swift-Qwen4).
     @Test func fakeEnginesDoNotDependOnTheHostsMemory() async {
         let options = await AppServices.fakeEngine().models()
         #expect(options.first { $0.model == .swiftQwen4 }?.availability == .ready)

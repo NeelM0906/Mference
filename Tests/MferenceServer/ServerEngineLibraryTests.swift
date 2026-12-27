@@ -451,6 +451,27 @@ struct ServerEngineLibraryTests {
         #expect((response as? HTTPURLResponse)?.statusCode == 400)
         #expect(String(decoding: data, as: UTF8.self).contains("model_not_runnable"))
 
+        // A tool call in the history whose arguments are not JSON is the
+        // client's mistake, not the server's.
+        for arguments in ["{", "[]"] {
+            var malformed = declined
+            malformed.httpBody = try JSONSerialization.data(withJSONObject: [
+                "model": "gguf",
+                "messages": [
+                    ["role": "user", "content": "hi"],
+                    ["role": "assistant", "content": "", "tool_calls": [
+                        ["id": "call_1", "type": "function",
+                         "function": ["name": "look", "arguments": arguments]],
+                    ]],
+                    ["role": "tool", "tool_call_id": "call_1", "content": "ok"],
+                ],
+            ] as [String: Any])
+            let (body, reply) = try await URLSession.shared.data(for: malformed)
+            let text = String(decoding: body, as: UTF8.self)
+            #expect((reply as? HTTPURLResponse)?.statusCode == 400, "\(text)")
+            #expect(text.contains(#""code":"invalid_tool_arguments""#), "\(text)")
+        }
+
         try await server.shutdown()
         #expect(library.snapshot.health.model == nil)
     }

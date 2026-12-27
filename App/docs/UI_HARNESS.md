@@ -47,7 +47,7 @@ In harness mode the engine is a `ScriptedEngineService` answering from
 `chat.json`; stores and settings are in memory (each launch starts from the
 fixture); Find indexes the fixture's folder in memory with the hashing
 embedder; Mail, Calendar and speech are the in-memory fakes; downloads allow
-no host and installs fail at once; permissions are a `FakePermissionBroker`
+no host; permissions are a `FakePermissionBroker`
 that never asks for a privacy permission. The harness takes no system-wide
 shortcut (Find's ⌥Space stays the real app's). Launched from a shell, macOS may
 attribute the app's file access to the terminal, so the terminal's own grants

@@ -153,7 +153,7 @@ public struct MFProgressBar: View {
     let fraction: Double?
     let label: String
 
-    /// - Parameter label: what is progressing, for VoiceOver ("Downloading Deep").
+    /// - Parameter label: what is progressing, for VoiceOver ("Downloading Gemma").
     public init(_ fraction: Double?, label: String) {
         self.fraction = MFProgress.fraction(fraction)
         self.label = label

@@ -8,8 +8,8 @@ import Synchronization
 /// `prepare` renders the GGUF's own chat template and tokenizes with the
 /// model's vocabulary; `generate` prefills (reusing whatever prefix of the
 /// prompt the context already holds), samples one token at a time, and turns
-/// the tokens into the same events, finish reasons and usage as the native
-/// path (`StructuredAssistantDecoder`, `StreamingStopMatcher`).
+/// the tokens into events, a finish reason and usage
+/// (`StructuredAssistantDecoder`, `StreamingStopMatcher`).
 ///
 /// With a vision projector, a request that carries images is tokenized by
 /// `mtmd_tokenize` and prefilled chunk by chunk as llama.cpp's `mtmd-helper`
@@ -504,8 +504,7 @@ actor LlamaModel: EngineColdContextModel {
             lastSampledTokens.append(token)
             generated += 1
             if vocabulary.isEndOfGeneration(token)
-                || tokenizer.stopTokenIDs.contains(token)
-                || config.extraStopTokens.contains(token) {
+                || tokenizer.stopTokenIDs.contains(token) {
                 return false
             }
             let delta = utf8.push(vocabulary.pieceBytes(token, special: false))

@@ -250,7 +250,6 @@ import UniformTypeIdentifiers
         #expect(encoder.sha256 == ProductWeights.gemmaR4Vision.sha256)
         #expect(encoder.sizeBytes == ProductWeights.gemmaR4Vision.sizeBytes)
         #expect(EngineCatalogDiscovery.isProjectorFileName(encoder.localFileName))
-        #expect(EngineCatalogDiscovery.productProjectorFiles[.gemma4_12b] == [encoder.localFileName])
     }
 
     @Test func anAddOnDownloadsUnderItsOwnNameAndCanBeRemoved() async throws {

@@ -49,7 +49,7 @@ public struct MFComponentGallery: View {
             .disabled(true)
             MFSectionHeader("Today")
             MFCard {
-                MFListRow("Quick", subtitle: "Default for chat, mail, web answers and scanning.") {
+                MFListRow("Gemma 4 12B", subtitle: "Default for chat, mail, web answers and scanning.") {
                     MFBadge(.custom("Installed · default", .success))
                     Button("Details") {}.buttonStyle(.mfSecondary)
                 }

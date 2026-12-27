@@ -21,7 +21,7 @@ public struct WeekModelReply: Sendable, Hashable {
 /// thread and answers. Thinking is always off and temperature 0, so the same
 /// week and question give the same answer.
 public protocol WeekLanguageModel: Sendable {
-    /// Shown under the answer ("Quick 4B", "Deep 27B", "Apple on-device").
+    /// Shown under the answer ("Gemma 4 12B", "Apple on-device").
     var label: String { get }
     /// Another answer (Chat's) runs first: the step reads "Waiting for
     /// Chat" until `started`.

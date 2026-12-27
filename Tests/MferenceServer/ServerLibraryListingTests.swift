@@ -110,7 +110,7 @@ struct ServerLibraryDefaultRootsTests {
 
     /// The checkout is recognized by `Package.swift` beside the runtime and
     /// server source trees. `Sources/MferenceApp` is absent here on purpose:
-    /// the Mac app is gone, and `scratch/` must still be scanned without it.
+    /// `scratch/` must be scanned without it.
     @Test func scratchIsFoundWithNoAppSourcesOnDisk() {
         let present: Set<String> = [
             "/checkout/Package.swift",

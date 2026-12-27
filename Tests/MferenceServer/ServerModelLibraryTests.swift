@@ -375,8 +375,7 @@ struct LibraryHTTPServerTests {
         try await server.shutdown()
     }
 
-    /// The unknown-model envelope is the one single-model mode already returns,
-    /// and it still arrives as a real `404` because the check needs no load.
+    /// The unknown-model envelope arrives as a real `404` because the check needs no load.
     @Test func unknownModelReturnsTheUnchanged404Envelope() async throws {
         let log = LibraryEventLog()
         let library = makeLibrary(["alpha"], log: log)

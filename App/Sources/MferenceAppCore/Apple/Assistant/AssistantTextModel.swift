@@ -4,11 +4,11 @@ import Foundation
 public enum AssistantModelKind: String, Sendable, Hashable, Codable {
     /// Apple's on-device model (FoundationModels).
     case appleOnDevice
-    /// Quick 4B through the in-process engine.
+    /// The chat model through the in-process engine.
     case quick
     case gemma4_12b, minicpm5_15b, swiftQwen4
 
-    /// The label shown with the result ("Apple on-device", "Quick 4B").
+    /// The label shown with the result ("Apple on-device", "Gemma 4 12B").
     public var label: String {
         switch self {
         case .appleOnDevice: "Apple on-device"
@@ -47,7 +47,7 @@ public struct AssistantRequest: Sendable, Hashable {
 
 /// Errors from the assistant jobs, each with one user-facing sentence.
 public enum AssistantModelError: Error, Sendable, Hashable {
-    /// Neither Apple's model nor Quick can run; `reason` says why.
+    /// Neither Apple's model nor the engine's can run; `reason` says why.
     case noModelAvailable(reason: String)
     /// The model answered, but not in the shape the job needs.
     case unreadableAnswer

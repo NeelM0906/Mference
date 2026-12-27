@@ -307,11 +307,6 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
         return delta.isEmpty ? [] : [.content(delta)]
     }
 
-    /// Release any withheld text. Every supported dialect frames tool calls
-    /// with special tokens, so nothing is ever withheld; kept so callers can
-    /// drain before deciding whether to finish.
-    public func drain() -> [StructuredAssistantEvent] { [] }
-
     /// End of stream: validates that no tool-call block was left unclosed.
     public func finish() throws -> [StructuredAssistantEvent] {
         guard !failed, toolTokens == nil else {

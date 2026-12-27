@@ -12,8 +12,8 @@ public struct ModelPickerRow: Sendable, Hashable, Identifiable {
         /// Being released (idle unload, swap or quit).
         case unloading
         case notInstalled(reason: String)
-        /// Installed or not, it cannot run on this Mac (Deep on 16 GB or
-        /// less, L4).
+        /// Installed or not, it cannot run on this Mac (Swift-Qwen4 on less
+        /// than 32 GB, L4).
         case needsMoreMemory(reason: String)
     }
 

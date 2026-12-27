@@ -174,7 +174,7 @@ public final class ScanSession {
             let printed = ReceiptHeuristics.read(reading)
             let detected = reading.detectedData(reference: now())
             // The text decides when it is clear; Apple's model only when it
-            // is not (never Quick, so a scan never swaps out the chat model).
+            // is not (never the engine's, so a scan never swaps out the chat model).
             let verdict = ScanClassifier.classify(reading, receipt: printed, detected: detected)
             var kind = verdict.kind
             if !verdict.isSure, let result = try? await assistant.classifyScan(reading.modelText, allowFallback: false) {
@@ -193,7 +193,7 @@ public final class ScanSession {
     }
 
     /// Fills what `kind` shows. Receipts work as they always did (the
-    /// receipt model, with Quick when Apple's is off); the other kinds use
+    /// receipt model, with the engine's when Apple's is off); the other kinds use
     /// what the text and detectors found, asking Apple's model only for
     /// what they miss.
     private func prepare(_ kind: ScanKind, reading: ScanReading, printed: ReceiptDraft,

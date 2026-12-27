@@ -46,7 +46,7 @@ public final class ServerLibrarySnapshot: Sendable {
 
     /// `("loading", target)` while a model is being loaded or swapped in,
     /// otherwise `("ok", loaded model or nil)`. Reported so a client can tell a
-    /// minutes-long first-touch verification from a wedged server.
+    /// long load from a wedged server.
     public var health: (status: String, model: String?) {
         let health = host.status.health
         return (health.status, health.modelID)
@@ -61,7 +61,7 @@ public final class ServerLibrarySnapshot: Sendable {
 ///
 /// Exactly one model is resident at a time and no second model process is
 /// ever spawned: a request for a different model releases the resident one —
-/// Metal buffers, expert cache, and KV with it — before the replacement is
+/// Metal buffers and KV with it — before the replacement is
 /// loaded, so peak memory is one model, not two. The host serializes requests,
 /// loads, and unloads through one gate; the HTTP layer additionally runs every
 /// library request inside its generation coordinator's turn, which keeps the

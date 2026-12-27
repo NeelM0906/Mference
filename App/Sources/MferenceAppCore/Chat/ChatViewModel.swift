@@ -49,7 +49,7 @@ public struct ChatMessageItem: Sendable, Hashable, Identifiable {
 
     /// The chip over an answer: "Thinking…" while reasoning streams ahead of
     /// the answer, then `stepsTitle`. Nil when there is nothing to disclose,
-    /// so a model that answers without reasoning (Maple) shows no
+    /// so a model that answers without reasoning shows no
     /// chip while it reads the prompt, only the progress indicator.
     public var disclosureTitle: String? {
         guard let title = stepsTitle else { return nil }
@@ -157,7 +157,7 @@ public final class ChatViewModel {
     @ObservationIgnored private var pastedDirectory: URL?
     /// Files this model wrote for pasted pictures, deleted once read.
     @ObservationIgnored private var pastedFiles: Set<URL> = []
-    /// Offers Quick's or Deep's image understanding on the first picture;
+    /// Offers the model's image understanding on the first picture;
     /// nil where it cannot be downloaded (tests, previews).
     @ObservationIgnored private let imageUnderstanding: (any ImageUnderstandingOffering)?
     /// How often streamed text reaches the view.
@@ -798,8 +798,8 @@ public final class ChatViewModel {
     /// Web is off because of the chosen model, not offline mode.
     public var webBlockedByModel: Bool { model == .apple && tools != nil }
 
-    /// The model the trimmed-chat notice offers: Deep where it can run, else
-    /// Quick; nil when neither can.
+    /// The model the trimmed-chat notice offers: the first that can run;
+    /// nil when none can.
     public var longChatModel: AppModel? {
         AppModel.engineModels.first { candidate in
             guard let availability = option(for: candidate)?.availability else { return false }
