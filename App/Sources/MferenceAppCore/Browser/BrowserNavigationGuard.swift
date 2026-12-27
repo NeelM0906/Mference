@@ -35,6 +35,10 @@ final class BrowserNavigationGuard: NSObject {
     private(set) var allowedSites: Set<String> = []
     /// What was stopped since the last action, oldest first.
     private(set) var stopped: [Stop] = []
+    /// The sites whose words or addresses `stopped` holds. Nil for a page of no site.
+    private(set) var saidBy: Set<String?> = []
+    /// The sites that can have named the next address: the page's, and those its move has gone through since.
+    private var movedThrough: Set<String?> = []
     /// The page that is there now. The web view gives the next one's address
     /// while that is still on its way.
     private(set) var page: URL?
@@ -79,7 +83,7 @@ final class BrowserNavigationGuard: NSObject {
 
     func allow(_ url: URL) { BrowserSite.allowed(by: url).map { _ = allowedSites.insert($0) } }
     func isAllowed(_ url: URL?) -> Bool { BrowserSite.allowed(by: url).map(allowedSites.contains) ?? false }
-    func beginAction() { (stopped, mayGoBack) = ([], false) }
+    func beginAction() { (stopped, saidBy, mayGoBack) = ([], [], false) }
 
     /// No move that has begun goes on: after Stop nothing new opens.
     func endMoves() { newestMove += 1 }
@@ -121,7 +125,8 @@ extension BrowserNavigationGuard: WKNavigationDelegate, WKUIDelegate {
         isPersonsForm = isForm
 
         newestMove += 1
-        let move = newestMove
+        // Another page can come while the name is looked up.
+        let move = newestMove, namedBy = movedThrough
         Task {
             // A page that moves to one new name after another must not keep every look-up of the app busy. The last move wins.
             while lookUps >= Self.maxLookUps, move == newestMove { try? await Task.sleep(for: .milliseconds(50)) }
@@ -132,8 +137,10 @@ extension BrowserNavigationGuard: WKNavigationDelegate, WKUIDelegate {
             guard move == newestMove else { return decisionHandler(.cancel) }
             if let refusal {
                 isPersonsForm = false
+                if case .newSite = refusal { saidBy.formUnion(namedBy) }
                 return stop(refusal, decisionHandler)
             }
+            movedThrough.insert(BrowserSite.allowed(by: url))
             decisionHandler(.allow)
         }
     }
@@ -168,6 +175,7 @@ extension BrowserNavigationGuard: WKNavigationDelegate, WKUIDelegate {
     /// any length, so it is cut before anything looks at it.
     func heard(_ message: String, isQuestion: Bool) {
         let line = Self.line(message)
+        saidBy.insert(BrowserSite.allowed(by: page))
         note(isQuestion ? .question(line) : .said(line))
     }
 
@@ -177,6 +185,7 @@ extension BrowserNavigationGuard: WKNavigationDelegate, WKUIDelegate {
         // A page that loads itself again stays silenced.
         if webView.url?.absoluteString.withoutFragment != page?.absoluteString.withoutFragment { (boxCount, isSilenced) = (0, false) }
         page = webView.url
+        movedThrough = [BrowserSite.allowed(by: page)]
         pageCount += 1
         isPersonsForm = false
     }

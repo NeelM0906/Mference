@@ -396,8 +396,11 @@ final class BrowserErrand: BrowserWindowModel {
             }
             pages.set(BrowserPage(site: site, reading: reading), of: chat)
             isTouched = false
-            return ToolOutcome(content: (lines + [reading.forLookingUp]).joined(separator: "\n\n"),
-                               madeProgress: before.reading.map { !$0.saysTheSame(as: reading) } ?? true)
+            var outcome = ToolOutcome(content: (lines + [reading.forLookingUp]).joined(separator: "\n\n"),
+                                      madeProgress: before.reading.map { !$0.saysTheSame(as: reading) } ?? true)
+            // What this site said may go back to it. With another site's words among it, it is private everywhere.
+            if guardian.saidBy.isSubset(of: [site]) { outcome.readAt = site }
+            return outcome
         } catch {
             if turn != turns { return await afterTheirTurn(note, .looked) }
             if Task.isCancelled { return over }
