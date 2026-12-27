@@ -70,17 +70,20 @@ public actor FindModelStore {
     /// Offline mode: checked inside the download's own task, so a cancel
     /// that comes before the task is in place cannot be missed.
     private let isOffline: @Sendable () async -> Bool
+    private let availableBytes: @Sendable (URL) -> UInt64?
     private(set) var state: FindModelState
     private var task: Task<URL, Error>?
 
     public init(directory: URL, file: FindModelFile = .text, allowedHosts: [String] = DownloadSource.allowedHosts,
                 configuration: URLSessionConfiguration = .default,
-                isOffline: @escaping @Sendable () async -> Bool = { false }) {
+                isOffline: @escaping @Sendable () async -> Bool = { false },
+                availableBytes: @escaping @Sendable (URL) -> UInt64? = DownloadManager.availableCapacity) {
         self.directory = directory
         self.file = file
         self.allowedHosts = allowedHosts
         self.configuration = configuration
         self.isOffline = isOffline
+        self.availableBytes = availableBytes
         let final = directory.appending(path: file.fileName)
         state = FileManager.default.fileExists(atPath: final.path) ? .ready(final) : .notDownloaded
     }
@@ -159,7 +162,7 @@ public actor FindModelStore {
             _ = manager.createFile(atPath: part.path, contents: nil)
             existing = 0
         }
-        if let available = DownloadManager.availableCapacity(directory),
+        if let available = availableBytes(directory),
            available < file.sizeBytes - existing + 200_000_000 {
             throw DownloadError.insufficientDisk(neededBytes: file.sizeBytes - existing,
                                                  availableBytes: available)

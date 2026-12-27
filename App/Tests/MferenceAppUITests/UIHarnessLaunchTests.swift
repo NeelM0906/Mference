@@ -34,7 +34,8 @@ import Testing
                                    imageDownloads: services.imageDownloads,
                                    settings: services.settings, memoryFit: MemoryFit(physicalMemory: expectedMemory))
         await library.refresh()
-        let model = LiveModelLibraryModel(library: library, settings: services.settings, downloads: services.downloads)
+        let model = LiveModelLibraryModel(library: library, settings: services.settings, downloads: services.downloads,
+                                          freeDisk: { 500_000_000_000 })
         let view = OnboardingView(library: model, onFinish: {})
         #expect(model.defaultModelID == AppModel.gemma4_12b.modelID)
         if name == "models-firstrun" {
