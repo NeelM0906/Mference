@@ -1,4 +1,4 @@
-# Third-party software in the bundled SearXNG runtime
+# Open Source Licenses: bundled SearXNG runtime
 
 Shipped inside the app at `Contents/Resources/SearXNG/runtime/` (paths below are
 relative to it; see `SOURCES.md` for

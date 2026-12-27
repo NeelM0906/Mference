@@ -50,7 +50,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   [[ -z "$path" ]] && continue
   seen=1
   case "$path" in
-    Sources/*|Tests/*|Vendor/*|Scripts/*|App/Sources/*|App/Tests/*|App/Scripts/*|THIRD_PARTY_NOTICES.md)
+    Sources/*|Tests/*|Vendor/*|Scripts/*|App/Sources/*|App/Tests/*|App/Scripts/*|OPEN_SOURCE_LICENSES.md)
       kind=code ;;
     *.md|.github/ISSUE_TEMPLATE/*)
       kind=docs ;;

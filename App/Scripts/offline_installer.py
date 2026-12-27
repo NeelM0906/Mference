@@ -80,7 +80,7 @@ def prepare(resources):
     json_file(resources / "Gemma.json", engine_pins())
     for directory, names in [
         (SOURCE, ("Gemma.txt",)),
-        (ROOT, ("LICENSE", "LICENSE-APACHE", "LICENSE-GGML", "LICENSE-MLX", "THIRD_PARTY_NOTICES.md")),
+        (ROOT, ("LICENSE", "LICENSE-APACHE", "LICENSE-GGML", "LICENSE-MLX", "OPEN_SOURCE_LICENSES.md")),
         (ROOT / "Sources/LlamaCpp/vendoring", ("LICENSE-llama.cpp", "LICENSE-nlohmann-json")),
     ]:
         for name in names:

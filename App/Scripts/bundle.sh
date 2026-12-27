@@ -282,7 +282,7 @@ python3 -B "$APP_DIR/Scripts/offline_installer.py" prepare "$STAGING/Contents/Re
 # SearXNG hook (U3), see the header.
 if [[ -d "$RESOURCES_SRC/SearXNG" ]]; then
     mkdir -p "$STAGING/Contents/Resources/SearXNG"
-    for item in runtime licenses settings.yml SOURCES.md THIRD_PARTY_NOTICES.md; do
+    for item in runtime licenses settings.yml SOURCES.md OPEN_SOURCE_LICENSES.md; do
         [[ -e "$RESOURCES_SRC/SearXNG/$item" ]] || continue
         ditto --norsrc --noextattr "$RESOURCES_SRC/SearXNG/$item" "$STAGING/Contents/Resources/SearXNG/$item"
     done

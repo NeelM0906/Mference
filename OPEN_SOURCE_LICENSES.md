@@ -1,7 +1,7 @@
-# Third-party software and model terms
+# Open Source Licenses
 
 Mference is licensed under the [MIT License](LICENSE). It does not relicense
-model weights or third-party packages.
+model weights or the open source software listed here.
 
 This file records the dependency review performed on 2026-08-09. It is an
 attribution aid, not legal advice. Anyone distributing a compiled product must

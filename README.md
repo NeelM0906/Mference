@@ -166,9 +166,9 @@ installation or [Hugging Face](https://huggingface.co/LordNeel/gemma4-12b-mferen
 
 ## License
 
-Mference is released under the [MIT License](LICENSE). Bundled third-party
-components keep their own licenses, listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Mference is released under the [MIT License](LICENSE). Bundled open
+source components are listed in
+[Open Source Licenses](OPEN_SOURCE_LICENSES.md).
 
 Model weights retain their own licenses. The offline installer supplies
 the [Gemma modification notice](App/Scripts/OfflineInstaller/Gemma.txt)

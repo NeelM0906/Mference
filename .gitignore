@@ -50,7 +50,7 @@ scratch/
 tmp/
 
 # Internal working notes. The shipped documentation set is README, CONTRIBUTING,
-# AGENTS, SECURITY, THIRD_PARTY_NOTICES, docs/, and the .github templates;
+# AGENTS, SECURITY, OPEN_SOURCE_LICENSES, docs/, and the .github templates;
 # anything below is process scaffolding that should not reach the public tree.
 design/PORTING_BRIEF.md
 *_SPEC.md

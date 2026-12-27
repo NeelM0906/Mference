@@ -82,7 +82,7 @@ class CIScopeTests(unittest.TestCase):
             "App/Scripts/OfflineInstaller/Package.swift",
             "App/Scripts/OfflineInstaller/Gemma.txt",
             "App/Scripts/offline_installer.py",
-            "THIRD_PARTY_NOTICES.md",
+            "OPEN_SOURCE_LICENSES.md",
             "Package.swift",
             "Package.resolved",
             ".github/workflows/ci.yml",

@@ -15,12 +15,12 @@ from package_source_release import package
 
 BUNDLE_FILES = [
     "App/Scripts/check-no-ui-harness.sh", "App/Scripts/searxng/stage_python.py",
-    "THIRD_PARTY_NOTICES.md", "Vendor/swift-jinja/LICENSE",
+    "OPEN_SOURCE_LICENSES.md", "Vendor/swift-jinja/LICENSE",
     "App/Resources/SearXNG/settings.yml", "Vendor/swift-jinja/Tests/JinjaTests/probe.swift",
     "Sources/LlamaCpp/vendoring/LICENSE-llama.cpp", "Sources/LlamaCpp/vendoring/LICENSE-nlohmann-json",
     "App/Resources/Info.plist", "App/Resources/AppIcon.icns", "App/Resources/Mference.entitlements",
     "App/Resources/Scenery/Moonrise.png", "App/Resources/Scenery/Morning.png", "App/Resources/Fonts/OFL.txt",
-    "App/Resources/SearXNG/THIRD_PARTY_NOTICES.md", "App/Resources/SearXNG/SOURCES.md",
+    "App/Resources/SearXNG/OPEN_SOURCE_LICENSES.md", "App/Resources/SearXNG/SOURCES.md",
     "App/Scripts/OfflineInstaller/Gemma.txt", "App/Scripts/OfflineInstaller/Package.swift",
     "App/Scripts/OfflineInstaller/Sources/MferenceInstaller/Installer.swift",
     "App/Scripts/OfflineInstaller/Sources/MferenceInstaller/InstallerApp.swift",
