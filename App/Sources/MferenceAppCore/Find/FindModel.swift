@@ -3,7 +3,7 @@ import Foundation
 
 /// The search model Find downloads when it is turned on: the text part of
 /// EmbeddingGemma 2 (Apache 2.0), Q8_0 GGUF, pinned by revision, size and
-/// SHA-256 (THIRD_PARTY_NOTICES.md).
+/// SHA-256 (OPEN_SOURCE_LICENSES.md).
 public enum FindModel {
     public static let repository = "ggml-org/embeddinggemma-2-GGUF"
     public static let revision = "6ea3e3a309d12a4779cfda98b8c19800d2d5da71"

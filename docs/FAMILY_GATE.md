@@ -30,7 +30,7 @@ document becomes its specification.
    A/Bs will be judged against.
 7. **Approximate or optional features** (e.g. FlashHead-style heads) are
    opt-in flags, clearly labeled, with no default-path claims.
-8. **Provenance:** licenses and `THIRD_PARTY_NOTICES.md` updated for any
+8. **Provenance:** licenses and `OPEN_SOURCE_LICENSES.md` updated for any
    imported reference code; no credentials, private paths, or weights in
    logs or fixtures.
 9. **Merge-compatibility note:** the reviewer records the file overlap

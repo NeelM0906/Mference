@@ -167,7 +167,7 @@ EOF
 cp "$CACHE/$SEARXNG_FILE" "$OUT/source/$SEARXNG_FILE"
 cp "$SRC/LICENSE" "$OUT/licenses/SearXNG-AGPL-3.0.txt"
 cp "$OUT/python/lib/python$PY_MINOR/LICENSE.txt" "$OUT/licenses/Python-PSF.txt"
-cp "$APP_DIR/Resources/SearXNG/THIRD_PARTY_NOTICES.md" "$OUT/licenses/THIRD_PARTY_NOTICES.md"
+cp "$APP_DIR/Resources/SearXNG/OPEN_SOURCE_LICENSES.md" "$OUT/licenses/OPEN_SOURCE_LICENSES.md"
 # Every wheel's own licence files, gathered in one place.
 for dist in "$SITE"/*.dist-info; do
     name="$(basename "$dist" .dist-info)"

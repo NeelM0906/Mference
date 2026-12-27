@@ -233,7 +233,7 @@ Agent-written code is welcome and meets the same bar.
 Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes,
 never in a public issue or PR. Keep the server on its loopback default. Pin
 every download with its SHA-256 next to its source. Licenses and
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) are updated for any imported
+[OPEN_SOURCE_LICENSES.md](OPEN_SOURCE_LICENSES.md) are updated for any imported
 code.
 
 ## 14. How this is enforced
