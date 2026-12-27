@@ -4,7 +4,7 @@ import Foundation
 public enum AssistantModelKind: String, Sendable, Hashable, Codable {
     /// Apple's on-device model (FoundationModels).
     case appleOnDevice
-    /// The chat model through the in-process engine.
+    /// The retired Quick 4B; no current model reports it.
     case quick
     case gemma4_12b, minicpm5_15b, swiftQwen4
 

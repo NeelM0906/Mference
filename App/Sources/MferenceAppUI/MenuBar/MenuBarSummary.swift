@@ -5,7 +5,7 @@ import MferenceAppCore
 /// engine's model list and the model library's downloads. A value, so every
 /// state is testable without a menu.
 nonisolated public struct MenuBarSummary: Sendable, Hashable {
-    /// The top row: "Gemma 4 12B · Loaded", "Loading Swift-Qwen4", "No model in memory".
+    /// The top row: "Gemma 4 12B · Loaded", "Loading Swift-Qwen4 35B", "No model in memory".
     public var headline: String
     /// The lines under it: what is running, memory, idle unload, a failure.
     public var details: [String]

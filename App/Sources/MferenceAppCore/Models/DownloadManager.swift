@@ -68,7 +68,7 @@ public enum DownloadError: Error, Sendable, Hashable {
 ///
 /// - **Approval first.** `download` takes a `DownloadApproval` the UI makes
 ///   from the confirmation dialog; nothing starts without one. Offline mode
-///   and the memory gate (Swift-Qwen4 from 32 GB) refuse before any request.
+///   and the memory gate (each model's floor) refuse before any request.
 /// - **Resumable.** Bytes go to `<file>.part`; a later `download` (also
 ///   after a relaunch) asks for the rest with an HTTP `Range` request and
 ///   hashes the bytes already there first.

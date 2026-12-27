@@ -23,8 +23,8 @@ public protocol AppleModelServicing: Sendable {
     func summary(of text: String) async throws -> AssistantResult<String>
     /// Message-ID to bucket key. Messages the model left out or put in an
     /// unknown bucket, or whose batch failed, are missing from the map.
-    /// `allowFallback` false sorts with Apple's model only, so background
-    /// sorting never loads a model over the person's chat model.
+    /// `allowFallback` false loads nothing, so background sorting never
+    /// puts another model over the person's chat model.
     func sortMail(_ messages: [MailSortItem], into buckets: [MailSortBucket], allowFallback: Bool) async throws
         -> AssistantResult<[String: String]>
     /// Receipt fields read from recognized text; the person confirms them.
@@ -40,8 +40,8 @@ public protocol AppleModelServicing: Sendable {
     func fillContact(from recognizedText: String, allowFallback: Bool) async throws -> AssistantResult<ContactDraft>
 }
 
-/// Apple's on-device model first; the chat model through the engine when Apple
-/// Intelligence is off, not ready, declines, or answers unreadably (L12).
+/// The app's everyday jobs. `live(engine:)` runs them on an engine model;
+/// `init(primary:fallback:)` asks `primary` first, then `fallback` (L12).
 public struct AppleModelService: AppleModelServicing {
     /// Messages per sorting request, so the prompt fits Apple's context.
     public static let mailBatchSize = 8
@@ -264,13 +264,13 @@ public struct AppleModelService: AppleModelServicing {
 }
 
 extension AppleModelServicing {
-    /// Asks any available model (Apple's, else the engine's).
+    /// Asks any available model.
     public func suggestEvent(subject: String, body: String, received: Date, timeZone: TimeZone) async throws
         -> AssistantResult<MailEventSuggestion?> {
         try await suggestEvent(subject: subject, body: body, received: received, timeZone: timeZone, allowFallback: true)
     }
 
-    /// Sorts with any available model (Apple's, else the engine's).
+    /// Sorts with any available model.
     public func sortMail(_ messages: [MailSortItem], into buckets: [MailSortBucket]) async throws
         -> AssistantResult<[String: String]> {
         try await sortMail(messages, into: buckets, allowFallback: true)

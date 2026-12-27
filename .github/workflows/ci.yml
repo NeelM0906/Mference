@@ -26,7 +26,7 @@ jobs:
   # section 12, changes 2 and 5):
   #   pull_request  path-scoped by .github/scripts/ci-scope.sh: docs-only PRs
   #                 skip the test job; engine, server, llama.cpp and script PRs
-  #                 run without MferenceTestsCore (t0); anything else runs the
+  #                 run MferenceTestsCore's source audit only (t0); anything else runs the
   #                 default suite (full).
   #   push          main and mference-app run t0; the full suite on the merged
   #                 tip is the coordinator's local G12 run.
@@ -94,7 +94,7 @@ jobs:
             Scripts/test.sh --skip '^MferenceTestsCore\.'
             # The one MferenceTestsCore suite that reads the whole Sources/
             # tree (no Metal device outside MetalContext), so it applies to
-            # engine, server and llama.cpp code too.
+            # engine and server code too.
             Scripts/test.sh --skip-build --filter '^MferenceTestsCore\.MetalContextDeviceCreationTests'
           else
             Scripts/test.sh

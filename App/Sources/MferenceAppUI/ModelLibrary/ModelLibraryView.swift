@@ -450,7 +450,7 @@ struct ModelTableRow: View {
                         .buttonStyle(.mfSecondary).disabled(!canRetry)
                 } else if Self.offersCancel(entry.state) {
                     // Retry, with Cancel in its menu: a failure may have left
-                    // bytes that cannot be continued (a saved install of
+                    // bytes that cannot be continued (a saved download of
                     // another version), and only Cancel removes them.
                     // When Retry cannot start (offline, or no room), the button
                     // only opens its menu, where Retry shows disabled: a

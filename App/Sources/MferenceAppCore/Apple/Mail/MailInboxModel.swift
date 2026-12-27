@@ -455,7 +455,7 @@ public final class MailInboxModel {
 
     private func suggestEvent(for message: MailMessageSummary, body: MailBody) async {
         let opening = replyOpening
-        // Automatic: Apple's model only, never another over the chat model.
+        // Automatic: loads no model, so never another over the chat model.
         guard let result = try? await assistant.suggestEvent(subject: message.subject, body: body.text,
                                                               received: message.date, timeZone: timeZone,
                                                               allowFallback: false),

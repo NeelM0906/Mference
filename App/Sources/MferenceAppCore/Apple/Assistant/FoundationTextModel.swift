@@ -3,7 +3,7 @@ import FoundationModels
 
 /// Apple's on-device model (FoundationModels), decision L12. No permission is
 /// asked; when Apple Intelligence is off or not ready, `availability()` says
-/// so and `AppleModelService` uses the engine instead.
+/// so and `AppleModelService` asks its next model.
 public struct FoundationTextModel: AssistantTextModel {
     public init() {}
 

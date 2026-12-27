@@ -204,7 +204,7 @@ struct ModelRow: View {
         return model.summary
     }
 
-    /// "Qwen3.5 4B · default · 2.9 GB": the detail, then the size on disk.
+    /// "Gemma 4 12B · default · 7.4 GB": the detail, then the size on disk.
     static func detailLine(_ model: AppModel, sizeBytes: UInt64) -> String {
         guard sizeBytes > 0 else { return model.detail }
         return "\(model.detail) · \(ModelFormat.bytes(Int64(clamping: sizeBytes)))"

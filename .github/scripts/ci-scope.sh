@@ -5,7 +5,8 @@
 #
 #   docs  every path is documentation; only the docs job runs.
 #   t0    every path is engine, server, llama.cpp, script or documentation
-#         code; the suite runs without MferenceTestsCore.
+#         code; the suite runs without MferenceTestsCore,
+#         except its audit of the whole Sources/ tree.
 #   full  anything else (shared runtime types, Package.swift, workflows,
 #         vendored packages, the app); the default suite runs.
 #

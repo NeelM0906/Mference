@@ -336,7 +336,7 @@ final class EndingStatusService: EngineServicing {
     }
 
     /// Codex review on PR 298: with the model picked last and the default
-    /// both gone, a new chat goes to an installed model (Deep, then Gemma,
+    /// both gone, a new chat goes to an installed model (Gemma,
     /// then any other), never to a Gemma that is not installed.
     @Test func theFallbackIsAnInstalledModel() async throws {
         func fallback(installed: [AppModel]) async throws -> AppModel {

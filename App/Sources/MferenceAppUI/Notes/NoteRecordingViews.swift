@@ -6,7 +6,7 @@ import SwiftUI
 /// the player, the date / length / speaker chips (click one to rename the
 /// speaker), "Summarised as" with the kind switcher and the Summary /
 /// Transcript toggle, and one slim line for the summary ("Summary written
-/// by Gemma on this Mac · Redo", its progress, or its failure with Retry)
+/// by Mference on this Mac · Redo", its progress, or its failure with Retry)
 /// with Add to To-dos. The summary is the note's body; the Transcript tab
 /// shows the whole transcript instead. N3's views over N4's MeetingSession
 /// and MeetingSummaries.
@@ -167,7 +167,7 @@ struct NoteRecordingHeader: View {
         }
     }
 
-    /// "Written by Gemma on this Mac" → "Summary written by Gemma on this Mac".
+    /// "Written by Mference on this Mac" → "Summary written by Mference on this Mac".
     static func writtenLine(_ label: String) -> String {
         guard let first = label.first else { return "Summary" }
         return "Summary " + first.lowercased() + label.dropFirst()
