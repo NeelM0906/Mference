@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import Mference
+import MferenceEngine
 @testable import MferenceServerCore
 
 // MARK: - Fakes
@@ -65,435 +66,21 @@ private actor FakeLibraryModel: ServerLoadedModel {
     }
 }
 
-private func makeIndex(_ pairs: [(id: String, path: String)]) -> ServerLibraryIndex {
-    ServerLibraryIndex(entries: pairs.map {
-        ServerLibraryEntry(modelID: $0.id,
-                           familyModelID: $0.id,
-                           basename: $0.id,
-                           directory: URL(fileURLWithPath: $0.path, isDirectory: true),
-                           family: .qwen36)
-    })
-}
-
 /// Library whose loads are instant and recorded.
 private func makeLibrary(
-    _ index: ServerLibraryIndex,
+    _ ids: [String],
     log: LibraryEventLog,
-    maxContext: Int? = ServerArguments.defaultMaxContext,
-    beforeLoad: @escaping @Sendable (URL) async -> Void = { _ in },
+    maxContext: Int? = nil,
+    beforeLoad: @escaping @Sendable () async -> Void = {},
     beforeGenerate: @escaping @Sendable (String) async -> Void = { _ in }
 ) -> ServerModelLibrary {
-    ServerModelLibrary(index: index, maxContext: maxContext) { directory in
-        await beforeLoad(directory)
-        let modelID = directory.lastPathComponent
+    ServerModelLibrary(ids: ids, maxContext: maxContext) { modelID in
+        await beforeLoad()
         log.append("load \(modelID)")
         return FakeLibraryModel(modelID: modelID,
                                 chatDialect: .chatml,
                                 log: log,
                                 beforeGenerate: { await beforeGenerate(modelID) })
-    }
-}
-
-// MARK: - Identifiers
-
-@Suite("Library model identifiers")
-struct ServerFamilyModelIDTests {
-    /// Every family the runtime knows has its own identifier: library mode
-    /// has to be able to name every install it lists or declines.
-    @Test func everyKnownFamilyHasAnIdentifier() {
-        var identifiers = Set<String>()
-        for family in ModelFamily.allCases {
-            let identifier = ServerFamilyModelID.modelID(for: family)
-            #expect(!identifier.isEmpty)
-            #expect(identifiers.insert(identifier).inserted,
-                    "\(family.rawValue) reuses identifier \(identifier)")
-            #expect(ServerFamilyModelID.modelID(forRawFamily: family.rawValue) == identifier)
-        }
-    }
-
-    /// The identifiers `ServerArguments.usage` advertises and the ones library
-    /// mode derives are the same strings.
-    @Test func identifiersMatchTheDocumentedDefaults() {
-        #expect(ServerFamilyModelID.modelID(for: .qwen36) == "qwen3.6-35b-a3b")
-        #expect(ServerFamilyModelID.modelID(for: .qwen38) == "qwen3.8-27b-4bit")
-        #expect(ServerFamilyModelID.modelID(for: .maple) == "maple-preview-2bit-mlx")
-        #expect(ServerFamilyModelID.modelID(for: .minicpm5) == "minicpm5-2b-int4g64")
-        #expect(ServerFamilyModelID.modelID(for: .minicpm5_1b) == "minicpm5-1b-mlx-4bit")
-        for identifier in ["minicpm5-2b-int4g64", "minicpm5-1b-mlx-4bit"] {
-            #expect(ServerArguments.usage.contains(identifier), Comment(rawValue: identifier))
-        }
-    }
-
-    @Test func unknownRawFamilyHasNoIdentifier() {
-        #expect(ServerFamilyModelID.modelID(forRawFamily: "llama9") == nil)
-    }
-
-    /// A retired family is not a runtime family any more, so it has no API
-    /// identifier either; discovery names its skip by the raw family string.
-    @Test func retiredRawFamilyHasNoIdentifier() {
-        for raw in ManifestReader.retiredFamilies {
-            #expect(ServerFamilyModelID.modelID(forRawFamily: raw) == nil, "\(raw)")
-        }
-    }
-}
-
-// MARK: - Probe
-
-@Suite("Library install probe")
-struct ServerLibraryProbeTests {
-    @Test func plainDirectoryIsNotAModelDirectory() throws {
-        let root = try ServerLibraryFixture.makeRoot("plain")
-        let directory = root.appendingPathComponent("notes", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        #expect(ServerLibraryProbe.probe(directory: directory) == .notAModelDirectory)
-    }
-
-    @Test func completeInstallIsAccepted() throws {
-        let root = try ServerLibraryFixture.makeRoot("complete")
-        let directory = try ServerLibraryFixture.makeCompleteInstall(in: root, named: "qwen36")
-        #expect(ServerLibraryProbe.probe(directory: directory) == .complete(family: .qwen36))
-    }
-
-    /// The repacker holds `<name>.gturbo.install.lock` next to the directory it
-    /// is writing, so a complete-looking install under an active lock is still
-    /// refused.
-    @Test func heldInstallLockRejectsTheDirectory() throws {
-        let root = try ServerLibraryFixture.makeRoot("locked")
-        let directory = try ServerLibraryFixture.makeCompleteInstall(in: root, named: "qwen36")
-        let held = try ServerLibraryFixture.holdInstallLock(in: root, named: "qwen36")
-        defer { close(held) }
-        guard case .partial(let reason) = ServerLibraryProbe.probe(directory: directory) else {
-            Issue.record("a locked install must not be advertised")
-            return
-        }
-        #expect(reason.contains("install.lock"))
-    }
-
-    /// `InstallLock` leaves its zero-byte lock file behind after every
-    /// completed install, so the file alone must not hide a complete install;
-    /// only a held `flock` does.
-    @Test func staleInstallLockFileIsIgnored() throws {
-        let root = try ServerLibraryFixture.makeRoot("stale-lock")
-        let directory = try ServerLibraryFixture.makeCompleteInstall(in: root, named: "qwen36")
-        try ServerLibraryFixture.leaveStaleInstallLock(in: root, named: "qwen36")
-        #expect(ServerLibraryProbe.probe(directory: directory) == .complete(family: .qwen36))
-    }
-
-    @Test func stagingDirectoryIsRejected() throws {
-        let root = try ServerLibraryFixture.makeRoot("staging")
-        let staging = root.appendingPathComponent("qwen36.gturbo.partial", isDirectory: true)
-        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
-        guard case .partial = ServerLibraryProbe.probe(directory: staging) else {
-            Issue.record("a .partial staging directory must not be advertised")
-            return
-        }
-    }
-
-    @Test func missingReceiptIsPartialNotComplete() throws {
-        let root = try ServerLibraryFixture.makeRoot("no-receipt")
-        let directory = try ServerLibraryFixture.makeCompleteInstall(in: root, named: "qwen36")
-        try FileManager.default.removeItem(
-            at: directory.appendingPathComponent("verified-install.json"))
-        guard case .partial = ServerLibraryProbe.probe(directory: directory) else {
-            Issue.record("an install without a receipt must not be advertised")
-            return
-        }
-    }
-
-    @Test func missingExpertLayoutIsPartial() throws {
-        let root = try ServerLibraryFixture.makeRoot("no-layout")
-        let directory = try ServerLibraryFixture.makeCompleteInstall(in: root, named: "qwen36")
-        try FileManager.default.removeItem(
-            at: directory.appendingPathComponent("packed_experts/layout.json"))
-        guard case .partial(let reason) = ServerLibraryProbe.probe(directory: directory) else {
-            Issue.record("an install without an expert layout must not be advertised")
-            return
-        }
-        #expect(reason.contains("layout.json"))
-    }
-
-    /// A family the repacker installs but no runner executes is reported as
-    /// such, not as a corrupt install, so the skip line names the real reason.
-    @Test func gatedFamilyIsReportedAsNotRunnable() throws {
-        let root = try ServerLibraryFixture.makeRoot("gated")
-        let directory = try ServerLibraryFixture.makeGatedInstall(
-            in: root, named: "future", family: "not-yet-family")
-        guard case .notRunnable(let family, let detail) =
-            ServerLibraryProbe.probe(directory: directory,
-                                     gatedFamilies: ServerLibraryFixture.gate) else {
-            Issue.record("a gated family must be reported as not runnable")
-            return
-        }
-        #expect(family == "not-yet-family")
-        #expect(detail.contains("no runner"))
-        #expect(detail.contains("someAxis"))
-    }
-
-    /// The runtime's gate table ships empty, so a manifest naming a family
-    /// with a runner is never "not runnable"; it falls through to the strict
-    /// probe like any other install.
-    @Test func liftedFamilyIsNotReportedAsGated() throws {
-        let root = try ServerLibraryFixture.makeRoot("lifted")
-        let directory = try ServerLibraryFixture.makeGatedInstall(
-            in: root, named: "qwen36", family: ModelFamily.qwen36.rawValue)
-        if case .notRunnable = ServerLibraryProbe.probe(directory: directory) {
-            Issue.record("qwen36 has a runner and must not be reported as gated")
-        }
-    }
-
-    /// An install of a retired family stays on disk but is never served: the
-    /// probe names it as not runnable even when everything else about the
-    /// install is complete, and a legacy manifest with no `arch.family` (a
-    /// Gemma 4 install) is not complete either.
-    @Test func retiredFamilyInstallIsNotRunnableAndNeverComplete() throws {
-        let root = try ServerLibraryFixture.makeRoot("retired")
-        let directory = try ServerLibraryFixture.makeRetiredInstall(
-            in: root, named: "flashnext-iq3", family: "qwen38flashnextudiq3xxs")
-        guard case .notRunnable(let family, let detail) =
-            ServerLibraryProbe.probe(directory: directory) else {
-            Issue.record("a retired-family install must be reported as not runnable")
-            return
-        }
-        #expect(family == "qwen38flashnextudiq3xxs")
-        #expect(detail.contains("retired family"))
-
-        // No arch.family: the original Gemma 4 format. Not runnable, listed
-        // under its modelID, never an incomplete install.
-        let legacy = try ServerLibraryFixture.makeRetiredInstall(
-            in: root, named: "legacy", family: nil)
-        guard case .notRunnable(let legacyID, let legacyDetail) =
-            ServerLibraryProbe.probe(directory: legacy) else {
-            Issue.record("a manifest without arch.family must be reported as not runnable")
-            return
-        }
-        #expect(legacyID == "test/legacy")
-        #expect(legacyDetail.contains("no arch.family") && legacyDetail.contains("retired family"))
-    }
-
-    /// Swift-Qwen3.8 is a `qwen38` install, so its family alone would run it
-    /// as base Qwen 3.8 and collide with a base install's ID. It is refused by
-    /// checkpoint ID instead.
-    @Test func retiredSwiftQwenCheckpointIsNotRunnable() throws {
-        let root = try ServerLibraryFixture.makeRoot("swift-qwen")
-        let directory = try ServerLibraryFixture.makeRetiredInstall(
-            in: root, named: "swift-qwen", family: "qwen38",
-            modelID: "swift-qwen3.8-27b-int4g64")
-        guard case .notRunnable(let identifier, let detail) =
-            ServerLibraryProbe.probe(directory: directory) else {
-            Issue.record("a Swift-Qwen3.8 install must be reported as not runnable")
-            return
-        }
-        #expect(identifier == "swift-qwen3.8-27b-int4g64")
-        #expect(detail.contains("Swift-Qwen3.8") && detail.contains("retired family"))
-    }
-
-    @Test func corruptManifestIsPartial() throws {
-        let root = try ServerLibraryFixture.makeRoot("corrupt")
-        let directory = try ServerLibraryFixture.makeCorruptInstall(in: root, named: "broken")
-        guard case .partial = ServerLibraryProbe.probe(directory: directory) else {
-            Issue.record("a corrupt manifest must be reported as an incomplete install")
-            return
-        }
-    }
-}
-
-// MARK: - Discovery
-
-@Suite("Library discovery")
-struct ServerLibraryDiscoveryTests {
-    /// Fake probe keyed by basename, so identifier assignment can be exercised
-    /// across families without building a manifest for each one.
-    private static func probe(_ families: [String: ModelFamily])
-        -> @Sendable (URL) -> ServerLibraryProbeResult {
-        { url in
-            guard let family = families[url.lastPathComponent] else {
-                return .notAModelDirectory
-            }
-            return .complete(family: family)
-        }
-    }
-
-    private static func children(_ tree: [String: [String]])
-        -> @Sendable (URL) -> [URL] {
-        { root in
-            (tree[root.path] ?? []).map {
-                root.appendingPathComponent($0, isDirectory: true)
-            }
-        }
-    }
-
-    @Test func oneInstallPerFamilyKeepsTheBareFamilyIdentifier() {
-        let root = URL(fileURLWithPath: "/library", isDirectory: true)
-        let index = ServerLibraryDiscovery.discover(
-            roots: [root],
-            childDirectories: Self.children(["/library": ["maple.gturbo", "qwen36.gturbo"]]),
-            probe: Self.probe(["maple.gturbo": .maple, "qwen36.gturbo": .qwen36]))
-        #expect(index.entries.map(\.modelID) == ["maple-preview-2bit-mlx", "qwen3.6-35b-a3b"])
-        #expect(index.skipped.isEmpty)
-    }
-
-    /// The documented rule: two installs of the same family are both suffixed
-    /// with their directory basename, and neither keeps the bare identifier.
-    @Test func installsSharingAFamilyAreSuffixedWithTheirBasename() {
-        let root = URL(fileURLWithPath: "/library", isDirectory: true)
-        let index = ServerLibraryDiscovery.discover(
-            roots: [root],
-            childDirectories: Self.children([
-                "/library": ["qwen36.gturbo", "qwen36-ourquant.gturbo", "maple.gturbo"],
-            ]),
-            probe: Self.probe([
-                "qwen36.gturbo": .qwen36,
-                "qwen36-ourquant.gturbo": .qwen36,
-                "maple.gturbo": .maple,
-            ]))
-        #expect(index.entries.map(\.modelID) == [
-            "maple-preview-2bit-mlx",
-            "qwen3.6-35b-a3b@qwen36",
-            "qwen3.6-35b-a3b@qwen36-ourquant",
-        ])
-        #expect(index.entry(for: "qwen3.6-35b-a3b") == nil)
-    }
-
-    /// Same family, same basename, two roots: the collision still resolves to
-    /// two distinct identifiers rather than one shadowing the other.
-    @Test func identicalBasenamesUnderTwoRootsStillGetDistinctIdentifiers() {
-        let first = URL(fileURLWithPath: "/a", isDirectory: true)
-        let second = URL(fileURLWithPath: "/b", isDirectory: true)
-        let index = ServerLibraryDiscovery.discover(
-            roots: [first, second],
-            childDirectories: Self.children([
-                "/a": ["qwen36.gturbo"],
-                "/b": ["qwen36.gturbo"],
-            ]),
-            probe: Self.probe(["qwen36.gturbo": .qwen36]))
-        #expect(index.entries.map(\.modelID) == [
-            "qwen3.6-35b-a3b@qwen36",
-            "qwen3.6-35b-a3b@qwen36#2",
-        ])
-        #expect(Set(index.entries.map(\.directory.path)).count == 2)
-    }
-
-    /// Identifiers depend on the set of installs, not on the order the roots
-    /// were listed, so a restart with a reordered `--library` keeps the model
-    /// picker's entries pointing at the same models.
-    @Test func identifiersDoNotDependOnRootOrder() {
-        let tree = ["/a": ["qwen36.gturbo"], "/b": ["qwen36-ourquant.gturbo"]]
-        let probe = Self.probe([
-            "qwen36.gturbo": .qwen36,
-            "qwen36-ourquant.gturbo": .qwen36,
-        ])
-        let forward = ServerLibraryDiscovery.discover(
-            roots: [URL(fileURLWithPath: "/a"), URL(fileURLWithPath: "/b")],
-            childDirectories: Self.children(tree),
-            probe: probe)
-        let reversed = ServerLibraryDiscovery.discover(
-            roots: [URL(fileURLWithPath: "/b"), URL(fileURLWithPath: "/a")],
-            childDirectories: Self.children(tree),
-            probe: probe)
-        #expect(forward == reversed)
-    }
-
-    @Test func aRootThatIsItselfAnInstallIsListed() {
-        let root = URL(fileURLWithPath: "/library/qwen36.gturbo", isDirectory: true)
-        let index = ServerLibraryDiscovery.discover(
-            roots: [root],
-            childDirectories: Self.children([:]),
-            probe: Self.probe(["qwen36.gturbo": .qwen36]))
-        #expect(index.entries.map(\.modelID) == ["qwen3.6-35b-a3b"])
-    }
-
-    /// `--model` alongside `--library` may point outside every root; it still
-    /// has to be listed, or the preloaded model would be unreachable.
-    @Test func explicitModelDirectoryOutsideEveryRootIsListed() {
-        let index = ServerLibraryDiscovery.discover(
-            roots: [URL(fileURLWithPath: "/library", isDirectory: true)],
-            explicitModelDirectory: URL(fileURLWithPath: "/elsewhere/maple.gturbo",
-                                        isDirectory: true),
-            childDirectories: Self.children(["/library": ["qwen36.gturbo"]]),
-            probe: Self.probe(["qwen36.gturbo": .qwen36, "maple.gturbo": .maple]))
-        #expect(index.entries.map(\.modelID) == [
-            "maple-preview-2bit-mlx", "qwen3.6-35b-a3b",
-        ])
-    }
-
-    @Test func theSameDirectoryReachedTwiceIsListedOnce() {
-        let index = ServerLibraryDiscovery.discover(
-            roots: [URL(fileURLWithPath: "/library", isDirectory: true),
-                    URL(fileURLWithPath: "/library/", isDirectory: true)],
-            explicitModelDirectory: URL(fileURLWithPath: "/library/qwen36.gturbo",
-                                        isDirectory: true),
-            childDirectories: Self.children(["/library": ["qwen36.gturbo"]]),
-            probe: Self.probe(["qwen36.gturbo": .qwen36]))
-        #expect(index.entries.count == 1)
-        #expect(index.entries[0].modelID == "qwen3.6-35b-a3b")
-    }
-
-    /// End to end over real directories: only the complete install is
-    /// advertised, and the other two are recorded with a reason.
-    @Test func realRootAdvertisesOnlyCompleteInstalls() throws {
-        let root = try ServerLibraryFixture.makeRoot("discovery")
-        let complete = try ServerLibraryFixture.makeCompleteInstall(in: root, named: "qwen36")
-        try ServerLibraryFixture.makeGatedInstall(in: root, named: "future",
-                                                  family: "not-yet-family")
-        try ServerLibraryFixture.makeCorruptInstall(in: root, named: "broken")
-        let notes = root.appendingPathComponent("notes", isDirectory: true)
-        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
-
-        let index = ServerLibraryDiscovery.discover(
-            roots: [root],
-            probe: { ServerLibraryProbe.probe(directory: $0,
-                                              gatedFamilies: ServerLibraryFixture.gate) })
-        #expect(index.entries.map(\.modelID) == ["qwen3.6-35b-a3b"])
-        #expect(index.entries[0].directory == complete)
-        #expect(index.skipped.count == 2)
-        let reasons = index.skipped.map(\.reason).sorted()
-        #expect(reasons.contains { $0.contains("not runnable") })
-        #expect(reasons.contains { $0.contains("incomplete install") })
-        // A directory with no manifest is not a skipped install, just a
-        // directory, and must not appear in the report at all.
-        #expect(!index.skipped.contains { $0.directory == notes })
-    }
-
-    /// A retired-family install in a library root is skipped with its reason
-    /// and never listed, while a kept install beside it still is.
-    @Test func retiredFamilyInstallIsSkippedNotListed() throws {
-        let root = try ServerLibraryFixture.makeRoot("discovery-retired")
-        let kept = try ServerLibraryFixture.makeCompleteInstall(in: root, named: "qwen36")
-        let retired = try ServerLibraryFixture.makeRetiredInstall(
-            in: root, named: "flashnext-iq3", family: "qwen38flashnextudiq3xxs")
-
-        let index = ServerLibraryDiscovery.discover(roots: [root])
-        #expect(index.entries.map(\.directory) == [kept])
-        #expect(!index.entries.contains { $0.directory == retired })
-        let skip = try #require(index.skipped.first { $0.directory == retired })
-        #expect(skip.reason.contains("not runnable"))
-        #expect(skip.reason.contains("retired family"))
-        #expect(skip.modelID == "qwen38flashnextudiq3xxs")
-    }
-
-    /// Real discovery over a root with a kept install, a Swift-Qwen3.8
-    /// install (kept `qwen38` family, retired checkpoint) and a family-less
-    /// Gemma 4 install: only the kept one is listed; the other two are
-    /// skipped as not runnable under their own checkpoint IDs, so Swift-Qwen
-    /// never takes the base Qwen 3.8 identifier.
-    @Test func retiredCheckpointAndFamilylessInstallsAreSkippedByID() throws {
-        let root = try ServerLibraryFixture.makeRoot("discovery-retired-ids")
-        let swift = try ServerLibraryFixture.makeRetiredInstall(
-            in: root, named: "swift-qwen", family: "qwen38",
-            modelID: "swift-qwen3.8-27b-int4g64")
-        let legacy = try ServerLibraryFixture.makeRetiredInstall(
-            in: root, named: "legacy", family: nil, modelID: "gemma-4-26b-a4b-it-qat-q4_0-mlx-aligned")
-        let kept = try ServerLibraryFixture.makeCompleteInstall(in: root, named: "qwen36")
-
-        let index = ServerLibraryDiscovery.discover(roots: [root])
-        #expect(index.entries.map(\.directory) == [kept])
-        #expect(!index.entries.contains { $0.modelID == "swift-qwen3.8-27b-int4g64" || $0.modelID == "qwen3.8-27b-4bit" })
-        let swiftSkip = try #require(index.skipped.first { $0.directory == swift })
-        #expect(swiftSkip.modelID == "swift-qwen3.8-27b-int4g64")
-        #expect(swiftSkip.reason.contains("not runnable") && swiftSkip.reason.contains("Swift-Qwen3.8"))
-        let legacySkip = try #require(index.skipped.first { $0.directory == legacy })
-        #expect(legacySkip.modelID == "gemma-4-26b-a4b-it-qat-q4_0-mlx-aligned")
-        #expect(legacySkip.reason.contains("no arch.family"))
     }
 }
 
@@ -504,7 +91,7 @@ struct ServerModelLibrarySwapTests {
     @Test func firstResolveLoadsLazilyAndTheSecondReusesIt() async throws {
         let log = LibraryEventLog()
         let library = makeLibrary(
-            makeIndex([(id: "alpha", path: "/models/alpha")]),
+            ["alpha"],
             log: log)
         #expect(library.snapshot.health.status == "ok")
         #expect(library.snapshot.health.model == nil)
@@ -521,8 +108,7 @@ struct ServerModelLibrarySwapTests {
     @Test func residentModelIsReleasedBeforeTheReplacementLoads() async throws {
         let log = LibraryEventLog()
         let library = makeLibrary(
-            makeIndex([(id: "alpha", path: "/models/alpha"),
-                       (id: "beta", path: "/models/beta")]),
+            ["alpha", "beta"],
             log: log)
         _ = try await library.resolve(modelID: "alpha")
         _ = try await library.resolve(modelID: "beta")
@@ -532,7 +118,7 @@ struct ServerModelLibrarySwapTests {
     @Test func unknownModelIsRejectedWithoutLoading() async throws {
         let log = LibraryEventLog()
         let library = makeLibrary(
-            makeIndex([(id: "alpha", path: "/models/alpha")]),
+            ["alpha"],
             log: log)
         await #expect(throws: ServerRequestError.unknownModel) {
             _ = try await library.resolve(modelID: "not-installed")
@@ -541,14 +127,14 @@ struct ServerModelLibrarySwapTests {
     }
 
     /// `/health` has to stay answerable while a load holds the library, because
-    /// first-touch SHA-256 verification can run for minutes.
+    /// reading a large model can take a while.
     @Test func healthReportsLoadingWhileASwapIsInFlight() async throws {
         let log = LibraryEventLog()
         let gate = LoadGate()
         let library = makeLibrary(
-            makeIndex([(id: "alpha", path: "/models/alpha")]),
+            ["alpha"],
             log: log,
-            beforeLoad: { _ in await gate.wait() })
+            beforeLoad: { await gate.wait() })
 
         async let resolved: Void = {
             _ = try await library.resolve(modelID: "alpha")
@@ -570,15 +156,13 @@ struct ServerModelLibrarySwapTests {
         struct LoadFailure: Error {}
         let attempts = Mutex(0)
         let log = LibraryEventLog()
-        let library = ServerModelLibrary(
-            index: makeIndex([(id: "alpha", path: "/models/alpha")])
-        ) { directory in
+        let library = ServerModelLibrary(ids: ["alpha"]) { modelID in
             let attempt = attempts.withLock { value -> Int in
                 value += 1
                 return value
             }
             if attempt == 1 { throw LoadFailure() }
-            return FakeLibraryModel(modelID: directory.lastPathComponent,
+            return FakeLibraryModel(modelID: modelID,
                                     chatDialect: .chatml,
                                     log: log)
         }
@@ -625,21 +209,21 @@ private actor LoadGate {
 
 @Suite("Library arguments")
 struct ServerLibraryArgumentTests {
-    /// Absent `--library` is the untouched single-model shape.
-    @Test func libraryIsOffByDefaultAndModelStaysRequired() throws {
-        let single = try ServerArguments.parse(["--model", "model.gturbo"])
-        #expect(single.library == nil)
-        #expect(single.model == "model.gturbo")
-        #expect(throws: ServerArgumentError.self) {
-            try ServerArguments.parse(["--port", "8080"])
-        }
+    /// Without `--library` the default roots are scanned, and nothing is
+    /// required: the first request loads the model it names.
+    @Test func noArgumentsMeansTheDefaultRoots() throws {
+        let plain = try ServerArguments.parse([])
+        #expect(plain.library == ServerLibraryOption(roots: [], includesDefaultRoots: true))
+        #expect(plain.model == nil)
+        #expect(try ServerArguments.parse(["--library", "/a"]).library
+                == ServerLibraryOption(roots: ["/a"], includesDefaultRoots: false))
     }
 
     /// Bare `--library` means the default library roots; it must not swallow the
     /// flag that follows it.
     @Test func bareLibraryRequestsDefaultRootsWithoutEatingTheNextFlag() throws {
         let arguments = try ServerArguments.parse(["--library", "--port", "9001"])
-        let library = try #require(arguments.library)
+        let library = arguments.library
         #expect(library.includesDefaultRoots)
         #expect(library.roots.isEmpty)
         #expect(arguments.port == 9001)
@@ -648,7 +232,7 @@ struct ServerLibraryArgumentTests {
 
     @Test func bareLibraryAtTheEndOfTheArgumentListIsAccepted() throws {
         let arguments = try ServerArguments.parse(["--library"])
-        let library = try #require(arguments.library)
+        let library = arguments.library
         #expect(library.includesDefaultRoots)
     }
 
@@ -658,7 +242,7 @@ struct ServerLibraryArgumentTests {
             "--library", "/b",
             "--library",
         ])
-        let library = try #require(arguments.library)
+        let library = arguments.library
         #expect(library.roots == ["/a", "/b"])
         #expect(library.includesDefaultRoots)
         let resolved = library.resolvedRoots(
@@ -669,7 +253,7 @@ struct ServerLibraryArgumentTests {
 
     @Test func relativeLibraryRootsResolveAgainstTheWorkingDirectory() throws {
         let arguments = try ServerArguments.parse(["--library", "scratch"])
-        let library = try #require(arguments.library)
+        let library = arguments.library
         let resolved = library.resolvedRoots(
             currentDirectoryURL: URL(fileURLWithPath: "/checkout", isDirectory: true),
             defaultRoots: { [] })
@@ -681,26 +265,24 @@ struct ServerLibraryArgumentTests {
             "--library", "/a",
             "--library", "/a",
         ])
-        let library = try #require(arguments.library)
+        let library = arguments.library
         #expect(library.resolvedRoots(defaultRoots: { [] }).map(\.path) == ["/a"])
     }
 
-    /// `--model` alongside `--library` is a preload, not a mode switch.
-    @Test func modelAlongsideLibraryIsAccepted() throws {
-        let arguments = try ServerArguments.parse([
-            "--library", "/a",
-            "--model", "/a/qwen36.gturbo",
-        ])
-        #expect(arguments.library != nil)
-        #expect(arguments.model == "/a/qwen36.gturbo")
+    /// `--model` names the file to load at startup.
+    @Test func modelIsAcceptedWithAndWithoutLibrary() throws {
+        for prefix in [[], ["--library", "/a"]] {
+            let arguments = try ServerArguments.parse(prefix + ["--model", "/a/model.gguf"])
+            #expect(arguments.model == "/a/model.gguf")
+        }
     }
 
-    /// One override cannot name several models, so the combination is refused
-    /// rather than silently applying to whichever loads first.
-    @Test func modelIDOverrideIsRefusedInLibraryMode() throws {
-        #expect(throws: ServerArgumentError.self) {
-            try ServerArguments.parse(["--library", "/a", "--model-id", "custom"])
-        }
+    /// The flags of the retired native engine and of single-model mode are
+    /// unknown, not silently ignored.
+    @Test(arguments: ["--catalog", "--model-id", "--kv-reserve", "--shadow-budget", "--prefill-chunk", "--verify"])
+    func removedFlagsAreRefused(flag: String) {
+        #expect(throws: ServerArgumentError.self) { _ = try ServerArguments.parse([flag, "1"]) }
+        #expect(!ServerArguments.usage.contains(flag + " "))
     }
 
     @Test func emptyLibraryRootIsRejected() throws {
@@ -729,11 +311,10 @@ struct LibraryHTTPServerTests {
         return (data, response as! HTTPURLResponse)
     }
 
-    @Test func modelsListsEveryDiscoveredInstall() async throws {
+    @Test func modelsListsEveryCatalogModel() async throws {
         let log = LibraryEventLog()
         let library = makeLibrary(
-            makeIndex([(id: "alpha", path: "/models/alpha"),
-                       (id: "beta", path: "/models/beta")]),
+            ["alpha", "beta"],
             log: log)
         let server = MferenceHTTPServer(library: library, queueLimit: 1)
         let channel = try await server.start(port: 0)
@@ -751,37 +332,28 @@ struct LibraryHTTPServerTests {
     }
 
     /// `max_model_len` (vLLM's field) is the context each model runs with:
-    /// the configured length, or with `max` its family's native context.
+    /// the configured length, or 32,768 with none, and never past the
+    /// model's own.
     @Test func modelsReportTheContextEachModelRunsWith() {
-        let entries = [
-            ServerLibraryEntry(modelID: "qwen", familyModelID: "qwen3.6-35b-a3b",
-                               basename: "qwen36.gturbo",
-                               directory: URL(fileURLWithPath: "/models/qwen36.gturbo"), family: .qwen36),
-            ServerLibraryEntry(modelID: "maple", familyModelID: "maple-preview-2bit-mlx",
-                               basename: "maple.gturbo",
-                               directory: URL(fileURLWithPath: "/models/maple.gturbo"), family: .maple),
-        ]
-        func lengths(_ maxContext: Int?) -> [String: Int] {
-            let library = ServerModelLibrary(index: ServerLibraryIndex(entries: entries),
-                                             maxContext: maxContext) { _ in
-                Issue.record("listing must not load")
-                throw CancellationError()
-            }
-            return Dictionary(uniqueKeysWithValues: library.snapshot.modelList.data.map {
-                ($0.id, $0.maxModelLen)
-            })
+        func lengths(_ maxContext: Int?) -> [Int] {
+            let models = [FakeEngineBackend.descriptor(id: "long", contextLength: 262_144),
+                          FakeEngineBackend.descriptor(id: "short", contextLength: 8_192)]
+            let library = ServerModelLibrary(
+                catalog: EngineCatalog(models: models), backends: [FakeEngineBackend()],
+                loadOptions: EngineLoadOptions(ggufMaxContext: maxContext))
+            return library.snapshot.modelList.data.map(\.maxModelLen)
         }
-        #expect(lengths(nil) == ["qwen": 262_144, "maple": 128_000])
-        #expect(lengths(32_768) == ["qwen": 32_768, "maple": 32_768])
+        #expect(lengths(nil) == [32_768, 8_192])
+        #expect(lengths(16_384) == [16_384, 8_192])
     }
 
-    /// The listing comes from the startup index, so it answers while a load
+    /// The listing comes from the startup catalog, so it answers while a load
     /// holds the library and loads nothing itself.
     @Test func modelsAnswerWhileALoadIsInFlight() async throws {
         let log = LibraryEventLog()
         let gate = LoadGate()
-        let library = makeLibrary(makeIndex([(id: "alpha", path: "/models/alpha")]), log: log,
-                                  maxContext: nil, beforeLoad: { _ in await gate.wait() })
+        let library = makeLibrary(["alpha"], log: log,
+                                  beforeLoad: { await gate.wait() })
         let server = MferenceHTTPServer(library: library, queueLimit: 1)
         let channel = try await server.start(port: 0)
         let port = try #require(channel.localAddress?.port)
@@ -792,10 +364,10 @@ struct LibraryHTTPServerTests {
 
         let data = try await URLSession.shared.data(
             from: URL(string: "http://127.0.0.1:\(port)/v1/models")!).0
-        #expect(String(decoding: data, as: UTF8.self).contains(#""max_model_len":262144"#))
+        #expect(String(decoding: data, as: UTF8.self).contains(#""max_model_len":32768"#))
         let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let models = try #require(object["data"] as? [[String: Any]])
-        #expect(models.first?["max_model_len"] as? Int == 262_144)
+        #expect(models.first?["max_model_len"] as? Int == 32_768)
         #expect(log.events.isEmpty, "the parked load is the only one and has not finished")
 
         await gate.open()
@@ -807,7 +379,7 @@ struct LibraryHTTPServerTests {
     /// and it still arrives as a real `404` because the check needs no load.
     @Test func unknownModelReturnsTheUnchanged404Envelope() async throws {
         let log = LibraryEventLog()
-        let library = makeLibrary(makeIndex([(id: "alpha", path: "/models/alpha")]), log: log)
+        let library = makeLibrary(["alpha"], log: log)
         let server = MferenceHTTPServer(library: library, queueLimit: 1)
         let channel = try await server.start(port: 0)
         let port = try #require(channel.localAddress?.port)
@@ -829,9 +401,9 @@ struct LibraryHTTPServerTests {
     @Test func healthReportsLoadingWhileARequestWaitsForASwap() async throws {
         let log = LibraryEventLog()
         let gate = LoadGate()
-        let library = makeLibrary(makeIndex([(id: "alpha", path: "/models/alpha")]),
+        let library = makeLibrary(["alpha"],
                                   log: log,
-                                  beforeLoad: { _ in await gate.wait() })
+                                  beforeLoad: { await gate.wait() })
         let server = MferenceHTTPServer(library: library, queueLimit: 1)
         let channel = try await server.start(port: 0)
         let port = try #require(channel.localAddress?.port)
@@ -866,8 +438,7 @@ struct LibraryHTTPServerTests {
     @Test func completionForAnotherModelSwapsInPlace() async throws {
         let log = LibraryEventLog()
         let library = makeLibrary(
-            makeIndex([(id: "alpha", path: "/models/alpha"),
-                       (id: "beta", path: "/models/beta")]),
+            ["alpha", "beta"],
             log: log)
         let server = MferenceHTTPServer(library: library, queueLimit: 1)
         let channel = try await server.start(port: 0)
@@ -892,7 +463,7 @@ struct LibraryHTTPServerTests {
 
     @Test func streamingCompletionNamesTheResolvedModel() async throws {
         let log = LibraryEventLog()
-        let library = makeLibrary(makeIndex([(id: "alpha", path: "/models/alpha")]), log: log)
+        let library = makeLibrary(["alpha"], log: log)
         let server = MferenceHTTPServer(library: library, queueLimit: 1)
         let channel = try await server.start(port: 0)
         let port = try #require(channel.localAddress?.port)
@@ -916,7 +487,7 @@ struct LibraryHTTPServerTests {
     /// have to queue.
     @Test func unsupportedParameterStillReturns400() async throws {
         let log = LibraryEventLog()
-        let library = makeLibrary(makeIndex([(id: "alpha", path: "/models/alpha")]), log: log)
+        let library = makeLibrary(["alpha"], log: log)
         let server = MferenceHTTPServer(library: library, queueLimit: 1)
         let channel = try await server.start(port: 0)
         let port = try #require(channel.localAddress?.port)
@@ -932,7 +503,7 @@ struct LibraryHTTPServerTests {
 
     @Test func malformedBodyStillReturns400WithoutTouchingTheLibrary() async throws {
         let log = LibraryEventLog()
-        let library = makeLibrary(makeIndex([(id: "alpha", path: "/models/alpha")]), log: log)
+        let library = makeLibrary(["alpha"], log: log)
         let server = MferenceHTTPServer(library: library, queueLimit: 1)
         let channel = try await server.start(port: 0)
         let port = try #require(channel.localAddress?.port)
@@ -953,8 +524,7 @@ struct LibraryHTTPServerTests {
         let log = LibraryEventLog()
         let generation = LoadGate()
         let library = makeLibrary(
-            makeIndex([(id: "alpha", path: "/models/alpha"),
-                       (id: "beta", path: "/models/beta")]),
+            ["alpha", "beta"],
             log: log,
             beforeGenerate: { modelID in
                 guard modelID == "alpha" else { return }
@@ -1005,7 +575,7 @@ struct LibraryHTTPServerTests {
         let log = LibraryEventLog()
         let generation = LoadGate()
         let library = makeLibrary(
-            makeIndex([(id: "alpha", path: "/models/alpha")]),
+            ["alpha"],
             log: log,
             beforeGenerate: { _ in await generation.wait() })
         let server = MferenceHTTPServer(library: library, queueLimit: 4)
@@ -1042,8 +612,7 @@ struct LibraryHTTPServerTests {
     @Test func preloadedModelServesTheFirstRequestWithoutLoading() async throws {
         let log = LibraryEventLog()
         let library = makeLibrary(
-            makeIndex([(id: "alpha", path: "/models/alpha"),
-                       (id: "beta", path: "/models/beta")]),
+            ["alpha", "beta"],
             log: log)
         try await library.preload(modelID: "beta")
         #expect(log.events == ["load beta"])

@@ -6,7 +6,7 @@ import Testing
 @Suite struct UnusableInstallTests {
     private static let moved = "incomplete install: trusted install receipt invalid: model directory mismatch"
 
-    /// A native receipt, a staging directory, or an obsolete GGUF may still
+    /// An old install folder or an obsolete GGUF may still
     /// be on disk after an upgrade. None identifies a current model.
     @Test(arguments: [UInt64(8), 16, 32])
     func historicalInstallsCannotSupplyCurrentLocationsOrReasons(_ gib: UInt64) {
@@ -48,33 +48,22 @@ import Testing
         #expect(constrained.first { $0.model == .swiftQwen4 }?.isMemoryLimited == true)
     }
 
-    @Test @MainActor func settingsNeverReinstallsRetiredModelsEvenWithAnOldApproval() async throws {
+    @Test @MainActor func settingsNeverOffersRetiredModels() async throws {
         let destination = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: destination) }
         let fit = MemoryFit(physicalMemory: 32 << 30)
-        let installer = ScriptedNativeInstaller(holds: 0)
-        let installs = NativeInstallManager(destination: destination, sources: NativeInstallSource.product,
-                                            installer: installer, policy: .init(memoryFit: fit))
         let downloads = DownloadManager(destination: destination, allowedHosts: [],
                                         policy: .init(memoryFit: fit), availableBytes: { _ in 0 })
         let engine = AppServices.fakeEngine(installed: [.maple, .qwen4, .minicpm5], physicalMemory: fit.physicalMemory)
-        let library = ModelLibrary(engine: engine, downloads: downloads, installs: installs,
+        let library = ModelLibrary(engine: engine, downloads: downloads,
                                    settings: AppSettings(store: InMemorySettingsStore()), memoryFit: fit)
         await library.refresh()
-        #expect(NativeInstallSource.product.isEmpty)
-        #expect(!developerNativeSources.isEmpty)
-        for (model, source) in developerNativeSources {
+        for model in RetiredModelTests.retired {
             #expect(library.row(for: model) == nil)
-            #expect(library.installSource(for: model) == nil)
-            await #expect(throws: DownloadError.noSource(model)) {
-                _ = try await installs.install(.init(confirming: source))
-            }
+            #expect(library.downloadSource(for: model) == nil)
         }
-        #expect(installer.calls.isEmpty)
         for model in AppModel.engineModels {
             let row = try #require(library.row(for: model))
-            #expect(!row.isNativeInstall)
-            #expect(library.installSource(for: model) == nil)
             #expect(row.state == .downloadable)
             #expect(library.downloadSource(for: model) == DownloadSource.product[model])
         }

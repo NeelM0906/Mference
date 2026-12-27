@@ -18,7 +18,7 @@ body:
     id: hardware
     attributes:
       label: Mac hardware and memory
-      placeholder: M2 MacBook Air, 8 GB
+      placeholder: M2 MacBook Air, 16 GB
     validations:
       required: true
   - type: input

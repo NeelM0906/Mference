@@ -1,14 +1,5 @@
 import Foundation
 
-/// Which models the catalog lists.
-public enum EngineCatalogScope: String, Sendable, Hashable, CaseIterable {
-    /// Only the product models (spec D1). The default.
-    case product
-    /// Every runnable model found, product or not: a developer switch
-    /// (planned as the server's `--catalog all`).
-    case all
-}
-
 /// A model the catalog found but does not offer, and why. Reported at startup
 /// so a partial install or an unsupported file is visible rather than silently
 /// missing from the picker.

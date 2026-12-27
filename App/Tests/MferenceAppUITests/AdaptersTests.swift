@@ -17,8 +17,7 @@ func eventually(_ condition: () -> Bool) async -> Bool {
 @Suite struct AdaptersTests {
     static func library(_ services: AppServices, memory: UInt64 = 32 << 30) -> ModelLibrary {
         // Wired as `ScreenModels.live` wires it.
-        ModelLibrary(engine: services.engine, downloads: services.downloads, installs: services.installs,
-                     settings: services.settings,
+        ModelLibrary(engine: services.engine, downloads: services.downloads, settings: services.settings,
                      memoryFit: MemoryFit(physicalMemory: memory), chipName: "Apple M1 Max")
     }
 
@@ -39,9 +38,9 @@ func eventually(_ condition: () -> Bool) async -> Bool {
         #expect(deep.fit == .offerWithApproval)
         #expect(deep.sizeBytes == Int64(DownloadSource.swiftQwen4.totalBytes))
         #expect(deep.licence == "Apache 2.0")
-        let maple = try #require(model.entries.first { $0.id == AppModel.minicpm5_15b.modelID })
-        #expect(maple.title == "MiniCPM5 · 15B-A2.5B")
-        #expect(maple.isRecommended == false)
+        let mini = try #require(model.entries.first { $0.id == AppModel.minicpm5_15b.modelID })
+        #expect(mini.title == "MiniCPM5 · 15B-A2.5B")
+        #expect(mini.isRecommended == false)
         #expect(model.machine.chipName == "Apple M1 Max")
         #expect(model.machine.physicalMemoryBytes == 32 << 30)
         #expect(model.machine.freeDiskBytes == 500_000_000_000)
@@ -56,18 +55,18 @@ func eventually(_ condition: () -> Bool) async -> Bool {
         #expect(model.entries.first { $0.id == AppModel.gemma4_12b.modelID }?.state == .loaded)
     }
 
-    /// A row the app can neither download nor install (an install the engine
-    /// found but skipped, with its reason) is not offered, so Settings shows
+    /// A row the app cannot download (a model it no longer offers, with a
+    /// reason) is not offered, so Settings shows
     /// no Download button for it; the chat picker keeps the engine's reason.
     @Test func aRowThatCannotBeFetchedIsNotOffered() {
-        let row = ModelLibraryRow(model: .minicpm5, state: .notInstalled(reason: "not runnable (minicpm5): arch mismatch"),
+        let row = ModelLibraryRow(model: .minicpm5, state: .notInstalled(reason: "unsupported"),
                                   sizeBytes: 0, isDefault: false, fit: .fits)
         let entry = LiveModelLibraryModel.entry(row)
-        #expect(entry.fit == .tooLarge("not runnable (minicpm5): arch mismatch"))
+        #expect(entry.fit == .tooLarge("unsupported"))
         #expect(!entry.isOffered(on: MachineSummary(chipName: "", physicalMemoryBytes: 32 << 30, freeDiskBytes: nil)))
         // A model the app can fetch stays offered.
-        let maple = ModelLibraryRow(model: .minicpm5_15b, state: .downloadable, sizeBytes: 6, isDefault: false, fit: .fits)
-        #expect(LiveModelLibraryModel.entry(maple).fit == .offerWithApproval)
+        let mini = ModelLibraryRow(model: .minicpm5_15b, state: .downloadable, sizeBytes: 6, isDefault: false, fit: .fits)
+        #expect(LiveModelLibraryModel.entry(mini).fit == .offerWithApproval)
     }
 
     @Test func loadFailureShowsAsFailedUntilLoaded() {
@@ -139,18 +138,6 @@ func eventually(_ condition: () -> Bool) async -> Bool {
         #expect(started, "\(native.modelID): Download… was approved but nothing started")
     }
 
-    /// The adapter carries the native-install and resumable flags to the view.
-    @Test func entriesCarryTheNativeInstallFlags() {
-        var row = ModelLibraryRow(model: .minicpm5_15b, state: .failed(message: "x"), sizeBytes: 6, isDefault: false, fit: .fits)
-        row.isNativeInstall = true
-        row.hasSavedInstall = true
-        let entry = LiveModelLibraryModel.entry(row)
-        #expect(entry.installsNatively && entry.hasSavedInstall)
-        let deep = LiveModelLibraryModel.entry(ModelLibraryRow(model: .swiftQwen4, state: .downloadable, sizeBytes: 12,
-                                                               isDefault: false, fit: .fits))
-        #expect(!deep.installsNatively && !deep.hasSavedInstall)
-    }
-
     @Test func theOptionalModelDialogsNameTheFullDownloadAndItsHost() async throws {
         let services = AppServices.preview(installed: [.gemma4_12b])
         let library = Self.library(services)
@@ -158,14 +145,12 @@ func eventually(_ condition: () -> Bool) async -> Bool {
         let model = LiveModelLibraryModel(library: library, settings: services.settings, downloads: services.downloads)
         for source in [DownloadSource.minicpm5_15b, DownloadSource.swiftQwen4] {
             let entry = try #require(model.entries.first { $0.id == source.model.modelID })
-            #expect(!entry.installsNatively)
             #expect(entry.sizeBytes == Int64(source.totalBytes))
             let message = ModelLibraryView.approvalMessage(for: entry)
             #expect(message.contains(ModelFormat.bytes(Int64(source.totalBytes))))
             #expect(message.contains("Hugging Face"))
             #expect(message.hasPrefix(entry.productName))
         }
-        #expect(!model.entries.contains { $0.installsNatively })
     }
 
     @Test func memoryListAddsEditsDeletes() async throws {

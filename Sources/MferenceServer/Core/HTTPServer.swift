@@ -4,9 +4,10 @@ import NIOHTTP1
 import NIOPosix
 import Synchronization
 import Mference
+import MferenceEngine
 
-/// Which models the server serves. `.single` is the original one-model-per-
-/// process shape; `.library` serves whatever the library found and swaps the
+/// Which models the server serves. `.single` is one fixed backend, for an
+/// embedder or a test; `.library` serves whatever the library found and swaps the
 /// resident model in place.
 enum ServerModelMode: Sendable {
     case single(modelID: String, chatDialect: ChatDialect, backend: any ServerInferenceBackend,
@@ -33,7 +34,7 @@ public actor MferenceHTTPServer {
                 queueLimit: Int,
                 backend: any ServerInferenceBackend,
                 chatDialect: ChatDialect = .chatml,
-                maxModelLen: Int = ServerArguments.defaultMaxContext,
+                maxModelLen: Int = EngineModelDescriptor.defaultGGUFContext,
                 heartbeatInterval: TimeAmount = .seconds(5),
                 group: MultiThreadedEventLoopGroup = .init(numberOfThreads: 1)) {
         self.group = group
@@ -672,13 +673,6 @@ private final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
             if requestError == .insufficientMemory { return (requestError.envelope, .serviceUnavailable) }
             return (requestError.envelope,
                     requestError == .queueFull ? .tooManyRequests : .badRequest)
-        }
-        // A library load refused because --max-context is above the model's
-        // native context: retrying cannot help, the message says what to lower.
-        if let limit = error as? ContextLimitError {
-            return (OpenAIErrorEnvelope(message: limit.description, param: "model",
-                                        code: "context_exceeds_model"),
-                    .badRequest)
         }
         return (OpenAIErrorEnvelope(message: "generation failed",
                                     type: "server_error",

@@ -26,8 +26,7 @@ struct JinjaPatchTests {
     }
 
     @Test func tojsonTakesSeparatorsAndSortKeys() throws {
-        // transformers' tojson passes both through to json.dumps; Inkling 2's
-        // template uses them for tool declarations and tool-call arguments.
+        // transformers' tojson passes both through to json.dumps.
         let v = #"{%- set v = {"b": 1, "a": [1, "é"]} -%}"#
         func render(_ expression: String) throws -> String {
             try Template(v + "{{ v | " + expression + " }}").render([:])

@@ -389,8 +389,7 @@ struct EngineHostTests {
 
     @Test func unknownUnrunnableAndBackendlessModelsAreRefusedWithoutLoading() async throws {
         let catalog = EngineCatalog(
-            models: [FakeEngineBackend.descriptor(id: "a"),
-                     FakeEngineBackend.descriptor(id: "gguf", engine: .llamaCpp)],
+            models: [FakeEngineBackend.descriptor(id: "a")],
             skipped: [EngineCatalogSkip(location: URL(fileURLWithPath: "/x"),
                                         reason: "incomplete install", modelID: "partial")])
         let fixture = Self.fixture(catalog: catalog)
@@ -398,8 +397,9 @@ struct EngineHostTests {
         await #expect(throws: EngineError.modelNotRunnable(id: "partial", reason: "incomplete install")) {
             try await Self.run(fixture.host, "partial")
         }
+        let backendless = EngineHost(catalog: catalog, backends: [])
         await #expect(throws: EngineError.backendUnavailable(.llamaCpp)) {
-            try await Self.run(fixture.host, "gguf")
+            try await Self.run(backendless, "a")
         }
         #expect(fixture.journal.isEmpty)
         #expect(fixture.host.status.phase == .empty)
@@ -424,7 +424,7 @@ struct EngineHostTests {
     }
 
     @Test func rejectedPromptLeavesTheModelResidentAndGeneratesNothing() async throws {
-        let fixture = Self.fixture(loadOptions: EngineLoadOptions(nativeMaxContext: 3))
+        let fixture = Self.fixture(loadOptions: EngineLoadOptions(ggufMaxContext: 3))
         let traits = try await fixture.host.withModel("a") { $0.traits }
         #expect(traits.maxContext == 3)
 

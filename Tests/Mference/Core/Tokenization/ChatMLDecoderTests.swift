@@ -22,7 +22,7 @@ struct ChatMLDecoderTests {
     let tok: MFTokenizer
 
     init() async throws {
-        self.tok = try await MFTokenizer.load(from: ChatMLTemplateTests.fixtureFolder())
+        self.tok = try await MFTokenizer.chatMLFixture()
     }
 
     private func decoder(allowedTools: Set<String> = ["get_weather"]) -> StructuredAssistantDecoder {
@@ -36,7 +36,7 @@ struct ChatMLDecoderTests {
     private func feed(_ text: String,
                       into decoder: StructuredAssistantDecoder) throws -> [StructuredAssistantEvent] {
         var events: [StructuredAssistantEvent] = []
-        var detok = MFDetokenizer(tokenizer: tok)
+        var detok = TestDetokenizer(tokenizer: tok)
         for id in tok.encode(text, addBOS: false) {
             events += try decoder.consume(tokenID: id, delta: detok.push(id))
         }

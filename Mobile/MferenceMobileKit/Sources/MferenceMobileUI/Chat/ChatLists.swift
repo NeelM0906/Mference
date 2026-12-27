@@ -32,7 +32,7 @@ struct ModelPickerSheet: View {
                     }
                 }
                 if model.macModels.isEmpty {
-                    Text("Pair your Mac in Settings to use Deep and the other Mac models. Your Mac must be on the same Wi-Fi.")
+                    Text("Pair your Mac in Settings to use Gemma and the other Mac models. Your Mac must be on the same Wi-Fi.")
                         .font(MFPhoneFont.preview)
                         .foregroundStyle(MFColor.secondary)
                         .padding(MFSpacing.m)

@@ -33,14 +33,11 @@ public final class AppServices {
     /// not offer them.
     public let skills: SkillLibrary?
     public let modelContainer: ModelContainer
-    /// GGUF product model downloads (Quick, Deep, Bonsai); nil where none are offered.
+    /// Product model downloads; nil where none are offered.
     public let downloads: DownloadManager?
-    /// The image-understanding add-ons of Quick and Deep (their vision
-    /// projectors), into the same folder; nil where none are offered.
+    /// The image-understanding add-on of Gemma 4 (its vision
+    /// projector), into the same folder; nil where none are offered.
     public let imageDownloads: DownloadManager?
-    /// Native model installs (MiniCPM5 2B and 1B, Maple, Inkling 2 Mini)
-    /// into `~/llm-models`; nil in tests that build this by hand.
-    public let installs: NativeInstallManager?
     /// U4's Apple surfaces (Scan, Calendar, Mail, Connections); nil only in
     /// tests that build `AppServices` by hand.
     public let apple: AppleServices?
@@ -86,7 +83,6 @@ public final class AppServices {
                 modelContainer: ModelContainer,
                 downloads: DownloadManager? = nil,
                 imageDownloads: DownloadManager? = nil,
-                installs: NativeInstallManager? = nil,
                 apple: AppleServices? = nil,
                 speech: (any SpeechServicing)? = nil,
                 speechPreferences: SpeechPreferences? = nil,
@@ -115,7 +111,6 @@ public final class AppServices {
         }
         self.downloads = downloads
         self.imageDownloads = imageDownloads
-        self.installs = installs
         self.apple = apple
         let speech = speech ?? UnavailableSpeechService()
         self.speech = speech
@@ -161,7 +156,6 @@ public final class AppServices {
         for manager in [downloads, imageDownloads].compactMap({ $0 }) {
             transfers.watch { await manager.updates() }
         }
-        if let installs { transfers.watch { await installs.updates() } }
         self.transfers = transfers
         let appleRouting = chatEngine as? AppleChatRouting
         let appleJobs = apple?.assistant
@@ -193,9 +187,9 @@ public final class AppServices {
             settings.onIdleUnloadChange = { idleUnload.setDelay($0) }
         }
         let speechService = self.speech as? SpeechService
-        if downloads != nil || imageDownloads != nil || installs != nil || speechService != nil || find != nil {
+        if downloads != nil || imageDownloads != nil || speechService != nil || find != nil {
             // Offline mode stops downloads already running, not only new
-            // ones: the GGUF models, the native installs, the speech packages
+            // ones: the models, the speech packages
             // and Find's search model. Back online, only Find's model (which
             // Find fetches on its own) starts again.
             settings.onOfflineModeChange = { [weak find] offline in
@@ -203,7 +197,6 @@ public final class AppServices {
                     if offline {
                         await downloads?.pauseAll()
                         await imageDownloads?.pauseAll()
-                        await installs?.pauseAll()
                         await speechService?.pauseAllInstalls()
                     }
                     await find?.offlineModeChanged(offline)
@@ -250,10 +243,6 @@ public final class AppServices {
             sources: DownloadSource.imageUnderstanding,
             policy: DownloadManager.Policy(isOffline: { await MainActor.run { settings.offlineMode } }),
             onInstalled: { _ in await engine.refreshCatalog() })
-        let installs = NativeInstallManager(
-            sources: NativeInstallSource.product, installer: RepackNativeInstaller(),
-            policy: DownloadManager.Policy(isOffline: { await MainActor.run { settings.offlineMode } }),
-            onInstalled: { _ in await engine.refreshCatalog() })
         // Speech (Notes spec 6.2): the call-audio permission is remembered in
         // the app's defaults; models load from the verified install on first use.
         let systemAudio = SystemAudioPermission()
@@ -268,7 +257,6 @@ public final class AppServices {
                                    modelContainer: container,
                                    downloads: downloads,
                                    imageDownloads: imageDownloads,
-                                   installs: installs,
                                    apple: AppleServices.live(engine: engine, broker: permissions, container: container),
                                    speech: speech,
                                    speechPreferences: SpeechPreferences(),
@@ -350,11 +338,6 @@ public final class AppServices {
         let imageDownloads = DownloadManager(
             destination: FileManager.default.temporaryDirectory.appending(path: "mference-preview-downloads"),
             sources: DownloadSource.imageUnderstanding, allowedHosts: [])
-        // Installs that never run: every one fails at once.
-        let installs = NativeInstallManager(
-            destination: FileManager.default.temporaryDirectory.appending(path: "mference-preview-installs"),
-            sources: NativeInstallSource.product, installer: UnavailableNativeInstaller(),
-            policy: DownloadManager.Policy(memoryFit: MemoryFit(physicalMemory: physicalMemory)))
         let container = try! AppModelContainer.inMemory()
         return AppServices(engine: engine,
                            settings: settings,
@@ -362,7 +345,6 @@ public final class AppServices {
                            modelContainer: container,
                            downloads: downloads,
                            imageDownloads: imageDownloads,
-                           installs: installs,
                            apple: AppleServices.preview(engine: engine, container: container),
                            speech: speech,
                            find: FindService.preview(settings: FindSettings(store: InMemorySettingsStore())),
@@ -375,7 +357,7 @@ public final class AppServices {
 
     /// The memory fake engines assume: a Mac with room for every product model,
     /// so previews and tests never depend on the host's memory (CI runners
-    /// have 16 GB, where the real gate refuses Deep and Bonsai). Pass a smaller
+    /// have 16 GB, where the real gate refuses Swift-Qwen4). Pass a smaller
     /// `physicalMemory` to exercise the gate itself.
     public nonisolated static let fakePhysicalMemory: UInt64 = 64 << 30
 
@@ -387,11 +369,10 @@ public final class AppServices {
                                               idleUnload: IdleUnloadControl = IdleUnloadControl(delay: nil),
                                               physicalMemory: UInt64 = fakePhysicalMemory)
         -> EngineService {
-        let native = FakeEngineBackend(engine: .mference, journal: journal, scripts: scripts)
-        let llama = FakeEngineBackend(engine: .llamaCpp, journal: journal, scripts: scripts)
+        let backend = FakeEngineBackend(journal: journal, scripts: scripts)
         let catalog = fakeCatalog(installed, seeing: seeing)
         return EngineService(discover: { catalog }, makeHost: { catalog, observer in
-            EngineHost(catalog: catalog, backends: [native, llama],
+            EngineHost(catalog: catalog, backends: [backend],
                        idleUnloadAfter: EngineService.defaultIdleUnload,
                        sleep: idleUnload.sleeper, observer: observer)
         }, physicalMemory: physicalMemory)
@@ -403,8 +384,7 @@ public final class AppServices {
                                                seeing: [AppModel] = []) -> EngineCatalog {
         EngineCatalog(models: installed.map { model in
             let slot = EngineProductSlot(modelID: model.modelID)
-            let fake = FakeEngineBackend.descriptor(id: model.modelID, engine: slot?.engine ?? .mference,
-                                                    product: slot)
+            let fake = FakeEngineBackend.descriptor(id: model.modelID, product: slot)
             return EngineModelDescriptor(id: fake.id, displayName: slot?.displayName ?? fake.displayName,
                                          engine: fake.engine, format: fake.format, location: fake.location,
                                          sizeBytes: previewSize(model), contextLength: fake.contextLength,
@@ -420,16 +400,8 @@ public final class AppServices {
         switch model {
         case .gemma4_12b: ProductWeights.gemmaR4.sizeBytes
         case .swiftQwen4: ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes
-        case .quick: 2_910_000_000
-        case .deep: 12_100_000_000
-        case .bonsai27b: 7_910_000_000
-        case .inkling2Mini: 17_650_000_000
-        case .qwen4: 29_810_000_000
-        case .minicpm5: 1_400_000_000
-        case .minicpm5_1b: 620_000_000
         case .minicpm5_15b: ProductWeights.miniCPM15.sizeBytes
-        case .maple: 7_600_000_000
-        case .apple: 0
+        default: 0
         }
     }
 }

@@ -8,8 +8,8 @@ import Synchronization
 ///
 /// - **Discovery is lazy and off the caller's thread.** Building the service
 ///   does no file-system work; the first call that needs the catalog runs
-///   discovery on a detached task (it walks install directories for their
-///   sizes, which is too slow for the main thread).
+///   discovery on a detached task (it reads and checks model files, which is
+///   too slow for the main thread).
 /// - **One host, one resident model, one generation at a time.** The host
 ///   queues requests first come first served and releases the old model
 ///   before a swap loads the next.
@@ -32,8 +32,7 @@ public actor EngineService: EngineServicing {
     private let discover: @Sendable () -> EngineCatalog
     private let makeHost: HostFactory
     private let broadcaster: StatusBroadcaster
-    /// Deep is offered, and may be loaded, only on Macs with more than 16 GB
-    /// (L4, spec 4.3).
+    /// What the models' memory floors are checked against (L4, spec 4.3).
     private let physicalMemory: UInt64
     typealias PressureWatch = @Sendable (@escaping @Sendable (MemoryPressureLevel) -> Void) -> @Sendable () -> Void
     private let watchPressure: PressureWatch?
@@ -57,8 +56,8 @@ public actor EngineService: EngineServicing {
     private var replacement: Task<Void, Never>?
     private var isShutDown = false
 
-    /// The production service: default discovery roots, native and llama.cpp
-    /// backends, idle unload driven by `idleUnload`.
+    /// The production service: default discovery roots, the llama.cpp
+    /// backend, idle unload driven by `idleUnload`.
     public static func live(idleUnload: IdleUnloadControl = IdleUnloadControl()) -> EngineService {
         let catalog = AppCatalog()
         return EngineService(
@@ -108,31 +107,24 @@ public actor EngineService: EngineServicing {
         self.physicalMemory = physicalMemory
     }
 
-    /// Deep and Bonsai need more than 16 GB of memory (L4), and a model with an engine
-    /// memory floor needs that much (`EngineProductSlot.minimumPhysicalMemory`:
-    /// Inkling 2 Mini and Qwen 4, 32 GB); the reason when `model` may not run on a Mac
-    /// with `physicalMemory`, else nil.
+    /// The reason when `model` may not run on a Mac with `physicalMemory`
+    /// (`EngineProductSlot.minimumPhysicalMemory`), else nil.
     public static func memoryGateReason(_ model: AppModel, physicalMemory: UInt64) -> String? {
-        if (model == .deep || model == .bonsai27b) && physicalMemory <= 16 << 30 { return "Needs a Mac with more than 16 GB of memory." }
-        return EngineProductSlot(modelID: model.modelID)?.memoryFloorReason(physicalMemory: physicalMemory)
+        EngineProductSlot(modelID: model.modelID)?.memoryFloorReason(physicalMemory: physicalMemory)
     }
 
-    /// The runtime's own estimate of what `model` keeps resident with
-    /// `sizeBytes` on disk on a Mac with `physicalMemory` (32K context), for
-    /// the models it can size before loading (Inkling 2 Mini); nil otherwise.
-    public static func runtimeResidentEstimate(_ model: AppModel, sizeBytes: UInt64,
-                                               physicalMemory: UInt64) -> UInt64? {
-        EngineProductSlot(modelID: model.modelID)?
-            .estimatedResidentBytes(installBytes: sizeBytes, physicalMemory: physicalMemory)
+    /// The engine's own estimate of what `model` keeps resident with
+    /// `sizeBytes` on disk (32K context); nil when the size is not the pinned
+    /// files'.
+    public static func runtimeResidentEstimate(_ model: AppModel, sizeBytes: UInt64) -> UInt64? {
+        EngineProductSlot(modelID: model.modelID)?.estimatedResidentBytes(installBytes: sizeBytes)
     }
 
     /// What a picker row says when `model` is not installed and the catalog
-    /// gives no reason: GGUF models download and native models install from
-    /// Settings > Models (`DownloadManager`, `NativeInstallManager`), so the
-    /// row says where.
+    /// gives no reason: models download from Settings > Models
+    /// (`DownloadManager`), so the row says where.
     static func notInstalledReason(_ model: AppModel) -> String {
         if DownloadSource.product[model] != nil { return "Not installed. Download it in Settings > Models." }
-        if NativeInstallSource.product[model] != nil { return "Not installed. Install it in Settings > Models." }
         return "Not installed on this Mac."
     }
 
@@ -541,7 +533,7 @@ public actor EngineService: EngineServicing {
                                                 media: engineModel.traits.supportsVision
                                                     ? Self.media(turns) : [:])
                     request.privatePrefixScope = options.privatePrefixScope
-                    if request.media.isEmpty, model == .swiftQwen4 || model == .qwen4 {
+                    if request.media.isEmpty, model == .swiftQwen4 {
                         request.qwenPagingScope = options.qwenPagingScope
                     }
                     // A warning may have arrived during the sample or request setup.

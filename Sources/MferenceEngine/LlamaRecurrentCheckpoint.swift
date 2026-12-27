@@ -14,18 +14,15 @@ struct LlamaRecurrentCheckpoint {
     static func limit(for descriptor: EngineModelDescriptor, options: EngineLoadOptions) -> Int {
         guard case .gguf(let meta) = descriptor.format, options.promptCacheMode != .off else { return 0 }
         let budget = options.promptCacheBytes.resolved()
-        if descriptor.product == .swiftQwen4 {
-            // 30 GDN and convolution states plus the n-gram convolution take
-            // just over 63 MiB in F32. Capture also checks the actual size.
-            // A live draft keeps its own synchronized checkpoint.
-            let cap = 64 << 20
-            guard meta.architecture == "qwen4exp", meta.hasMTP, options.draftDecoding == .off,
-                  LlamaKVCapacity.residentBase(.swiftQwen4, installBytes: descriptor.sizeBytes) != nil,
-                  budget >= cap else { return 0 }
-            return cap
-        }
-        guard descriptor.product == .quick, meta.architecture == "qwen35", !meta.hasMTP else { return 0 }
-        return min(52 << 20, budget)
+        // 30 GDN and convolution states plus the n-gram convolution take
+        // just over 63 MiB in F32. Capture also checks the actual size.
+        // A live draft keeps its own synchronized checkpoint.
+        let cap = 64 << 20
+        guard descriptor.product == .swiftQwen4, meta.architecture == "qwen4exp", meta.hasMTP,
+              options.draftDecoding == .off,
+              LlamaKVCapacity.residentBase(.swiftQwen4, installBytes: descriptor.sizeBytes) != nil,
+              budget >= cap else { return 0 }
+        return cap
     }
 
     /// Budget one slot alongside the model. A pending reservation charges
@@ -43,29 +40,10 @@ struct LlamaRecurrentCheckpoint {
         return Self(reservation: reservation)
     }
 
-    /// Reserve within the FP16 startup envelope. The context is either
-    /// charged as pending during growth or already in live usage at startup.
-    static func initialSlot(limit: Int, savings: UInt64,
-                            budget: LiveMemoryBudget = .shared) -> Self? {
-        guard limit > 0, limit <= 52 << 20,
-              let grant = budget.reserveInitialContext(UInt64(limit), baseline: savings, mappedGGUF: true)
-            else { return nil }
-        return Self(reservation: grant)
-    }
-
-    /// Never split a short prefill or replace a useful document checkpoint
-    /// just to save a few more tokens on a short follow-up.
-    static func boundary(in prompt: [Int32], think: Int32?, after: Int) -> Int? {
-        guard let think, prompt.count >= 512,
-              let end = prompt.suffix(16).lastIndex(of: think),
-              end - after >= 256 else { return nil }
-        return end
-    }
-
     /// An existing logical batch end keeps cold and replay prefill shapes
     /// identical. An exact append may include single-token decode states, so
     /// only advance the checkpoint after a cold start or a matching rewind.
-    static func swiftBoundary(count: Int, reused: Int, previous: Int?, rolling: Bool) -> Int? {
+    static func boundary(count: Int, reused: Int, previous: Int?, rolling: Bool) -> Int? {
         let batch = LlamaBackend.logicalBatch
         guard !rolling, count > batch, reused == 0 || reused == previous else { return nil }
         let cut = (count - 1) / batch * batch

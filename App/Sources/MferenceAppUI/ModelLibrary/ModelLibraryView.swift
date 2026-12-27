@@ -48,11 +48,11 @@ public struct ModelLibraryView: View {
             ModelDetailsSheet(library: library, id: target.id)
         }
         .confirmationDialog(
-            pendingDownload.map { $0.downloadBytes == 0 && !$0.installsNatively ? "Verify \($0.title)?" : "Download \($0.title)?" } ?? "",
+            pendingDownload.map { $0.downloadBytes == 0 ? "Verify \($0.title)?" : "Download \($0.title)?" } ?? "",
             isPresented: Binding(get: { pendingDownload != nil }, set: { if !$0 { pendingDownload = nil } }),
             presenting: pendingDownload
         ) { entry in
-            Button(entry.downloadBytes == 0 && !entry.installsNatively ? "Verify" : "Download") {
+            Button(entry.downloadBytes == 0 ? "Verify" : "Download") {
                 Self.approveDownload(entry, in: library)
             }
             Button("Not now", role: .cancel) {}
@@ -111,10 +111,10 @@ public struct ModelLibraryView: View {
         }
         guard entry.isOffered(on: library.machine),
               hasRoom(for: entry, on: library.machine) else { return false }
-        if !entry.installsNatively, let quote = entry.downloadBytes {
+        if let quote = entry.downloadBytes {
             guard let current = library.entries.first(where: { $0.id == entry.id }),
                   current.downloadBytes == quote, current.state == entry.state,
-                  !current.checkingSplit, current.installsNatively == entry.installsNatively else { return false }
+                  !current.checkingSplit else { return false }
         }
         library.download(entry.id)
         return true
@@ -129,11 +129,10 @@ public struct ModelLibraryView: View {
     /// Keep the margin on bytes still needed. The manager verifies the
     /// existing files and checks space again when the transfer begins.
     static func hasRoom(for entry: ModelEntry, on machine: MachineSummary) -> Bool {
-        if entry.installsNatively, entry.hasSavedInstall, case .downloadFailed = entry.state { return true }
-        if !entry.installsNatively, let remaining = entry.downloadBytes {
+        if let remaining = entry.downloadBytes {
             return remaining == 0 || machine.hasRoom(for: remaining)
         }
-        return machine.hasRoom(for: entry.installsNatively ? entry.sizeBytes : entry.displayedFileBytes)
+        return machine.hasRoom(for: entry.displayedFileBytes)
     }
 
     @discardableResult
@@ -155,8 +154,7 @@ public struct ModelLibraryView: View {
     /// Cancel's question: what it removes and that installing again starts
     /// over.
     static func discardPrompt(for entry: ModelEntry) -> (title: String, message: String) {
-        let verb = entry.installsNatively ? "installing" : "downloading"
-        if !entry.installsNatively, entry.downloadBytes != nil {
+        if entry.downloadBytes != nil {
             let progress = entry.state.transfer.map { "Progress includes \(ModelFormat.bytes($0.completedBytes)). " } ?? ""
             return ("Cancel downloading \(entry.productName)?",
                     progress + "Only files from this unfinished download are removed. "
@@ -167,7 +165,7 @@ public struct ModelLibraryView: View {
             return ("Remove \(entry.productName)'s partial download?",
                     "Any part already downloaded is removed, and getting \(entry.productName) again starts over.")
         }
-        return ("Cancel \(verb) \(entry.productName)?",
+        return ("Cancel downloading \(entry.productName)?",
                 "About \(ModelFormat.bytes(progress.completedBytes)) downloaded so far is removed, "
                 + "and getting \(entry.productName) again starts over.")
     }
@@ -194,12 +192,6 @@ public struct ModelLibraryView: View {
     }
 
     static func approvalMessage(for entry: ModelEntry) -> String {
-        if entry.installsNatively, let download = entry.downloadBytes {
-            // A native install: what it reads and what it keeps differ.
-            let kept = entry.sizeBytes.map { " and takes \(ModelFormat.bytes($0)) on this Mac" } ?? ""
-            return "\(entry.productName) downloads about \(ModelFormat.bytes(download)) from Hugging Face\(kept), "
-                + "then runs here. Nothing else is sent. You can pause it and continue later."
-        }
         if let remaining = entry.downloadBytes {
             if remaining == 0 {
                 return "\(entry.productName) needs a local file check. Mference will verify the files without downloading anything."
@@ -486,13 +478,6 @@ struct ModelTableRow: View {
                     .help(canRetry ? "Download \(entry.title) again, or cancel it from the menu"
                                    : "Offline mode is on, or the disk needs more free space. Cancel it from the menu.")
                     .accessibilityLabel("Retry downloading \(entry.title)")
-                } else if entry.offersReinstall {
-                    Button("Reinstall…", action: onRetry)
-                        .buttonStyle(.mfSecondary)
-                        .disabled(!canRetry)
-                        .help(canRetry ? "Install \(entry.title) again, after you approve"
-                                       : "Offline mode is on, or the disk needs more free space.")
-                        .accessibilityLabel("Reinstall \(entry.title)")
                 } else if entry.unusableReason != nil {
                     Button("Details", action: onDetails)
                         .buttonStyle(.mfSecondary)
@@ -644,10 +629,8 @@ struct DownloadBanner: View {
 
     /// Name the model and its current transfer state.
     var title: String {
-        "\(paused ? "Paused" : entry.installsNatively ? "Installing" : "Downloading") \(entry.title)"
+        "\(paused ? "Paused" : "Downloading") \(entry.title)"
     }
-
-    private var verb: String { entry.installsNatively ? "installing" : "downloading" }
 
     private var paused: Bool {
         if case .paused = entry.state { return true }
@@ -696,12 +679,12 @@ struct DownloadBanner: View {
             .buttonStyle(.mfSecondary)
             .disabled(paused && !downloadsAllowed)
             .help(paused && !downloadsAllowed ? "Offline mode is on." : "")
-            .accessibilityLabel("\(paused ? "Resume" : "Pause") \(verb) \(entry.title)")
+            .accessibilityLabel("\(paused ? "Resume" : "Pause") downloading \(entry.title)")
             Button("Cancel…") {
                 if let onCancel { onCancel() } else { library.cancelDownload(entry.id) }
             }
                 .buttonStyle(.mfQuiet)
-                .accessibilityLabel("Cancel \(verb) \(entry.title)")
+                .accessibilityLabel("Cancel downloading \(entry.title)")
         }
         .padding(.horizontal, MFSpacing.l)
         .padding(.vertical, MFSpacing.comfortable)

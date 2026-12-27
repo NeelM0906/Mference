@@ -119,7 +119,7 @@ public struct LlamaBackend: EngineBackend {
         if let reason = descriptor.product?.memoryFloorReason(physicalMemory: physical) {
             throw EngineError.modelNotRunnable(id: descriptor.id, reason: reason)
         }
-        if let product = descriptor.product, EngineProductSlot.shipping.contains(product),
+        if descriptor.product != nil,
            !LlamaKVCapacity.pressureIsNormal() || LiveMemoryBudget.shared.pressure != .normal {
             throw LlamaBackendError.memoryUnavailable
         }
@@ -129,7 +129,7 @@ public struct LlamaBackend: EngineBackend {
         // After a large prefill the file-cache lower bound is often zero.
         let slot = LlamaRecurrentCheckpoint.reserve(limit: checkpointLimit, loading: true)
         LlamaRuntime.initialize()
-        // MTP (Deep): load the nextn head too, then decode speculatively with
+        // MTP: load the nextn head too, then decode speculatively with
         // llama.cpp's draft-mtp unless draft decoding is off.
         let wantsDraft = metadata.hasMTP && options.draftDecoding != .off
 
@@ -170,7 +170,7 @@ public struct LlamaBackend: EngineBackend {
         do {
             vocabulary = try LlamaVocabulary(model: handle)
             do {
-                tokenizer = try MFTokenizer(tokenizer: vocabulary, family: nil)
+                tokenizer = try MFTokenizer(tokenizer: vocabulary)
             } catch {
                 throw LlamaBackendError.unsupportedTokenizer("\(error)")
             }
@@ -243,13 +243,9 @@ public struct LlamaBackend: EngineBackend {
         var contextParams = llama_context_default_params()
         contextParams.n_ctx = UInt32(contextTokens)
         contextParams.n_batch = UInt32(Self.logicalBatch)
-        let adaptiveQwen = adaptiveText && descriptor.product?.isQwen4 == true
+        let adaptiveQwen = adaptiveText && descriptor.product == .swiftQwen4
         let qwen = adaptiveQwen && precision != .f16
-        let quick = adaptiveText && descriptor.product == .quick
         var batch = qwen ? LlamaKVCapacity.qwenBatch(contextTokens) : Self.physicalBatch
-        if quick && contextTokens <= 65_536 && ProcessInfo.processInfo.physicalMemory == 32 << 30 {
-            batch = 1_024
-        }
         if descriptor.product == .minicpm5_15b, !useDraft,
            ProcessInfo.processInfo.environment["MFERENCE_LLAMA_GPU_LAYERS"] == nil,
            ProcessInfo.processInfo.environment["GGML_METAL_TENSOR_ENABLE"] == nil,
@@ -263,7 +259,7 @@ public struct LlamaBackend: EngineBackend {
         // The local cache needs only Gemma's attention window plus one
         // physical batch. The eight full-attention layers keep every token.
         if gemma { contextParams.swa_full = false }
-        if !useDraft && (gemma || descriptor.product == .minicpm5_15b || quick || adaptiveQwen) {
+        if !useDraft && (gemma || descriptor.product == .minicpm5_15b || adaptiveQwen) {
             // Only the last prompt token needs logits. Speculative verification
             // above one token needs its own, wider output matrix.
             contextParams.n_outputs_max = 1

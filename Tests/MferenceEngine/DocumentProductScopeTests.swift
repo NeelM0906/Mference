@@ -8,7 +8,7 @@ import Testing
         let id = UUID()
         let key = SymmetricKey(size: .bits256)
         func slot(_ product: EngineProductSlot) throws -> EnginePrefixFile {
-            let weights = try #require(product.weights?.files.first)
+            let weights = try #require(product.weights.files.first)
             let hex = Array(weights.sha256.utf8)
             let digest = Data(stride(from: 0, to: 64, by: 2).compactMap {
                 UInt8(String(decoding: hex[$0...($0 + 1)], as: UTF8.self), radix: 16)

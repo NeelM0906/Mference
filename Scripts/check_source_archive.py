@@ -26,7 +26,7 @@ def validate_archive(archive):
         _, upstream = sources(read_record("UPSTREAM.sha256"))
     executables = ["Scripts/test.sh", "App/Scripts/bundle.sh", "App/Scripts/searxng/prepare.sh",
                    "App/Scripts/check-no-ui-harness.sh", "Sources/LlamaCpp/vendoring/vendor.sh"]
-    required = ["Package.swift", "Package.resolved", "LICENSE", "LICENSE-APACHE", "LICENSE-MLX",
+    required = ["Package.swift", "Package.resolved", "LICENSE", "LICENSE-APACHE",
                 "LICENSE-GGML", "README.md", "Scripts/check_engine_source.py", "Scripts/verify_precompiled_metal.py",
                 "Scripts/gguf_pair.py", "Scripts/tests/test_gguf_pair.py",
                 "Scripts/stage_gguf.py", "Scripts/tests/test_stage_gguf.py",
@@ -65,8 +65,7 @@ def validate_archive(archive):
     for name in executables:
         if not entries[name].mode & 0o111:
             raise ValueError(f"source archive loses executable bit: {name}")
-    for prefix in ["Sources/Mference/Metal/", "Sources/MferenceCLI/", "Sources/MferenceServer/",
-                   "Sources/MferenceRepack/", "Vendor/swift-jinja/Sources/Jinja/",
+    for prefix in ["Sources/Mference/", "Sources/MferenceServer/", "Vendor/swift-jinja/Sources/Jinja/",
                    "Vendor/swift-jinja/Tests/JinjaTests/", "Tests/"]:
         if not any(name.startswith(prefix) and item.isfile() for name, item in entries.items()):
             raise ValueError(f"missing source-release directory: {prefix}")

@@ -18,7 +18,6 @@ import Testing
         let legacy = root.appending(path: "legacy.gturbo")
         try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: false)
         let files = AppCatalog().fileSystem
-        #expect(files.childDirectories(root).isEmpty)
         #expect(files.ggufFiles(root).map(\.lastPathComponent).sorted() == expected.sorted())
         #expect(files.ggufFiles(root.appending(path: "not here")).isEmpty)
         #expect(files.size(legacy) == 0)

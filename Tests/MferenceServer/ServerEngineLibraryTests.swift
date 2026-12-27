@@ -55,18 +55,8 @@ private actor BridgedModel: ServerLoadedModel {
     }
 }
 
-private func entry(_ id: String, family: ModelFamily, basename: String,
-                   familyID: String? = nil) -> ServerLibraryEntry {
-    ServerLibraryEntry(modelID: id, familyModelID: familyID ?? id, basename: basename,
-                       directory: URL(fileURLWithPath: "/models/\(basename).gturbo", isDirectory: true),
-                       family: family)
-}
-
 private func bridgedLibrary(_ ids: [String], events: Events) -> ServerModelLibrary {
-    ServerModelLibrary(index: ServerLibraryIndex(entries: ids.map {
-        entry($0, family: .qwen36, basename: $0)
-    })) { directory in
-        let id = directory.deletingPathExtension().lastPathComponent
+    ServerModelLibrary(ids: ids) { id in
         events.append("load \(id)")
         return BridgedModel(events, id)
     }
@@ -74,20 +64,13 @@ private func bridgedLibrary(_ ids: [String], events: Events) -> ServerModelLibra
 
 // MARK: - Catalog
 
-/// A library on disk, for `EngineCatalogDiscovery`: install directories by
-/// family, and GGUF files by directory. Nothing is read from disk.
-private func fakeFileSystem(installs: [String: ModelFamily],
-                            ggufs: [String: [String]] = [:]) -> EngineCatalogDiscovery.FileSystem {
+/// GGUF files on disk by directory, for `EngineCatalogDiscovery`. Nothing is
+/// read from disk.
+private func fakeFileSystem(_ ggufs: [String: [String]]) -> EngineCatalogDiscovery.FileSystem {
     EngineCatalogDiscovery.FileSystem(
-        childDirectories: { root in
-            installs.keys.filter { ($0 as NSString).deletingLastPathComponent == root.path }
-                .sorted().map { URL(fileURLWithPath: $0, isDirectory: true) }
-        },
         ggufFiles: { directory in
             (ggufs[directory.path] ?? []).map { directory.appendingPathComponent($0) }
         },
-        probe: { url in installs[url.standardizedFileURL.path].map { .complete(family: $0) } ?? .notAModelDirectory },
-        checkpointID: { _ in nil },
         readGGUF: { url in
             let arch: String = switch url.lastPathComponent {
             case ProductWeights.gemmaR4.fileName: "gemma4"
@@ -96,144 +79,88 @@ private func fakeFileSystem(installs: [String: ModelFamily],
             default: "qwen35"
             }
             return EngineGGUFMetadata(architecture: arch, contextLength: 262_144, tensorCount: 10,
-                               nextNTensorCount: url.lastPathComponent.contains("-mtp") ? 4 : 0)
+                                      nextNTensorCount: 0)
         },
         size: { url in libraryPins.first { $0.fileName == url.lastPathComponent }?.sizeBytes ?? 42 })
 }
 
-private let libraryInstalls: [String: ModelFamily] = [
-    "/models/qwen36.gturbo": .qwen36,
-    "/models/minicpm5.gturbo": .minicpm5,
-    "/models/maple.gturbo": .maple,
-    // Runnable, but not a product model: the catalog declines it.
-    "/models/qwen38.gturbo": .qwen38,
-]
 private let libraryPins = [ProductWeights.gemmaR4, ProductWeights.miniCPM15,
                            ProductWeights.swiftQwen4, ProductWeights.swiftQwen4Table]
-private let libraryGGUFs = ["/models/gguf": libraryPins.map(\.fileName) + ["Qwen3.5-4B-UD-Q4_K_XL.gguf",
-                                             "Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf",
-                                             "Some-Other-Model.Q4_K_M.gguf"]]
+private let otherGGUF = "Some-Other-Model.Q4_K_M.gguf"
+private let libraryGGUFs = ["/models/gguf": libraryPins.map(\.fileName) + [otherGGUF]]
 
-private func servingLibrary(_ arguments: [String],
-                            installs: [String: ModelFamily] = libraryInstalls,
+private func servingLibrary(_ arguments: [String] = [],
+                            ggufs: [String: [String]] = libraryGGUFs,
                             explicitModel: URL? = nil,
                             backends: [any EngineBackend] = [FakeEngineBackend()]) throws -> ServerModelLibrary {
     ServerModelLibrary.serving(roots: [URL(fileURLWithPath: "/models", isDirectory: true)],
                                explicitModel: explicitModel,
                                arguments: try ServerArguments.parse(arguments),
                                ggufDirectories: [URL(fileURLWithPath: "/models/gguf", isDirectory: true)],
-                               fileSystem: fakeFileSystem(installs: installs, ggufs: libraryGGUFs),
+                               fileSystem: fakeFileSystem(ggufs),
                                backends: backends, physicalMemory: 64 << 30)
 }
 
 @Suite("Engine catalog for library mode")
 struct ServerEngineCatalogTests {
-    @Test func productScopeRequiresTheGGUFBackendAndNeverFallsBackToNativeModels() throws {
-        let library = try servingLibrary(["--library"])
-        let catalog = library.snapshot.catalog
-        #expect(catalog.models.isEmpty)
-        #expect(library.readyDetail == "catalog=product models=0")
-        for slot in EngineProductSlot.shipping {
-            #expect(catalog.unavailableReason(for: slot.modelID) == "no llama.cpp backend in this build")
-        }
-        // So does a non-product GGUF: --catalog all would not help without it.
-        #expect(catalog.unavailableReason(for: "some-other-model.q4_k_m") == "no llama.cpp backend in this build")
-        // Installs the product does not offer name the server's switch.
-        let declined = try #require(catalog.unavailableReason(for: "qwen3.8-27b-4bit"))
-        #expect(declined.hasSuffix("--catalog all lists it"))
-        #expect(!catalog.skipped.contains { $0.reason.contains("developer catalog scope") })
+    @Test func theLibraryIsTheSupportedModelsAndNothingElse() throws {
+        let library = try servingLibrary()
+        let list = library.snapshot.modelList.data
+        #expect(list.map(\.id) == EngineProductSlot.shipping.map(\.modelID))
+        #expect(list.map(\.engine) == Array(repeating: "llama.cpp", count: 3))
+        #expect(list.map(\.maxModelLen) == [32_768, 32_768, 32_768])
+        #expect(library.readyDetail == "models=3")
         #expect(library.snapshot.health.model == nil)
+        // Another GGUF in the directory is skipped with its reason.
+        #expect(library.snapshot.catalog.skipped.contains {
+            $0.location.lastPathComponent == otherGGUF && $0.reason.contains("not a supported model")
+        })
     }
 
-    @Test func aLlamaBackendBringsTheGGUFProductModelsIn() throws {
-        let library = try servingLibrary(["--library"],
-                                         backends: [FakeEngineBackend(), FakeEngineBackend(engine: .llamaCpp)])
-        let models = library.snapshot.catalog.models
-        #expect(models.map(\.id) == EngineProductSlot.shipping.map(\.modelID))
-        #expect(library.snapshot.modelList.data.map(\.engine) == Array(repeating: "llama.cpp", count: 3))
-        #expect(library.snapshot.modelList.data.map(\.maxModelLen) == [32_768, 32_768, 32_768])
-        #expect(ServerEngineCatalog.llamaBackendRunsDeepWithMTP)
-        #expect(library.snapshot.unavailableReason(for: "qwen3.8-27b")?.contains("--catalog all") == true)
-        // A backend without MTP would decline Deep rather than serve it plainly.
-        let withoutMTP = ServerEngineCatalog.servable(
-            EngineCatalogDiscovery.discover(
-                roots: [URL(fileURLWithPath: "/models", isDirectory: true)],
-                ggufDirectories: [URL(fileURLWithPath: "/models/gguf", isDirectory: true)],
-                scope: .all, fileSystem: fakeFileSystem(installs: libraryInstalls, ggufs: libraryGGUFs)),
-            engines: [.mference, .llamaCpp], deepWithMTP: false)
-        #expect(withoutMTP.descriptor(for: "qwen3.8-27b") == nil)
-        #expect(withoutMTP.unavailableReason(for: "qwen3.8-27b") == ServerEngineCatalog.deepNeedsMTP)
-    }
-
-    /// The server's flags reach the engine host, and the default backends are
-    /// the engine's own: `NativeBackend` and `LlamaBackend`, so the GGUF
-    /// product models are served too (nothing is loaded here).
-    @Test func servingPassesTheFlagsAndDefaultsToTheEngineBackends() throws {
-        let arguments = try ServerArguments.parse(["--library", "--max-context", "8192",
-                                                    "--prompt-cache-mode", "off"])
+    /// The server's flags reach the engine host, and the default backend is
+    /// the engine's own `LlamaBackend` (nothing is loaded here).
+    @Test func servingPassesTheFlagsAndDefaultsToTheEngineBackend() throws {
+        let arguments = try ServerArguments.parse(["--max-context", "8192", "--prompt-cache-mode", "off"])
         let library = ServerModelLibrary.serving(
             roots: [URL(fileURLWithPath: "/models", isDirectory: true)],
             arguments: arguments,
             ggufDirectories: [URL(fileURLWithPath: "/models/gguf", isDirectory: true)],
-            fileSystem: fakeFileSystem(installs: libraryInstalls, ggufs: libraryGGUFs),
+            fileSystem: fakeFileSystem(libraryGGUFs),
             physicalMemory: 64 << 30)
         #expect(library.host.loadOptions == arguments.engineLoadOptions)
         let list = library.snapshot.modelList.data
         #expect(list.map(\.id) == EngineProductSlot.shipping.map(\.modelID))
         #expect(list.map(\.maxModelLen) == [8_192, 8_192, 8_192])
-        #expect(list.map(\.engine) == ["llama.cpp", "llama.cpp", "llama.cpp"])
-        // A non-product GGUF is declined with the switch that lists it.
-        #expect(library.snapshot.unavailableReason(for: "some-other-model.q4_k_m")?
-            .hasSuffix("--catalog all lists it") == true)
     }
 
-    @Test func allScopeListsEveryRunnableInstall() throws {
-        let library = try servingLibrary(["--library", "--catalog", "all"])
-        #expect(library.snapshot.catalog.models.count == 4)
-        #expect(library.snapshot.descriptor(for: "qwen3.8-27b-4bit") != nil)
-        #expect(library.readyDetail == "catalog=all models=4")
-    }
-
-    @Test func explicitModelIsTheInstallServedForItsProductModel() throws {
-        var installs = libraryInstalls
-        installs["/models/qwen36-ourquant.gturbo"] = .qwen36
-        let preferred = URL(fileURLWithPath: "/models/qwen36-ourquant.gturbo", isDirectory: true)
-        let library = try servingLibrary(["--library", "--catalog", "all"], installs: installs, explicitModel: preferred)
-        #expect(library.snapshot.descriptor(for: "qwen3.6-35b-a3b")?.location.standardizedFileURL.path
-                == preferred.path)
-        let plain = try servingLibrary(["--library", "--catalog", "all"], installs: installs)
-        #expect(plain.snapshot.descriptor(for: "qwen3.6-35b-a3b")?.location.lastPathComponent
-                == "qwen36.gturbo")
+    @Test func explicitModelIsTheFileServedForItsModel() throws {
+        let preferred = URL(fileURLWithPath: "/elsewhere/\(ProductWeights.gemmaR4.fileName)")
+        let id = EngineProductSlot.gemma4_12b.modelID
+        let library = try servingLibrary(explicitModel: preferred)
+        #expect(library.snapshot.descriptor(for: id)?.location.path == preferred.path)
+        #expect(library.snapshot.modelList.data.count == 3)
+        #expect(try servingLibrary().snapshot.descriptor(for: id)?.location.path
+                == "/models/gguf/\(ProductWeights.gemmaR4.fileName)")
     }
 
     @Test func runtimeFlagsBecomeEngineLoadOptions() throws {
         let options = try ServerArguments.parse([
-            "--library", "--max-context", "8192", "--prompt-cache-mode", "single-prefix",
-            "--prompt-cache-bytes", "1024", "--verify", "full-sha256", "--shadow-budget", "2",
-            "--prefill-chunk", "512", "--kv-reserve",
-        ]).engineLoadOptions
-        #expect(options == EngineLoadOptions(nativeMaxContext: 8_192,
-                                             ggufMaxContext: 8_192,
+            "--max-context", "8192", "--prompt-cache-mode", "single-prefix", "--prompt-cache-bytes", "1024",
+        ]).engineLoadOptions(environment: [:])
+        #expect(options == EngineLoadOptions(ggufMaxContext: 8_192,
                                              promptCacheMode: .singlePrefix,
-                                             promptCacheBytes: .bytes(1_024),
-                                             integrityPolicy: try #require(ModelIntegrityPolicy(verifyFlag: "full-sha256")),
-                                             shadowPrefetchBudget: 2,
-                                             prefillChunkTokens: 512,
-                                             reserveFullKV: true))
-        let defaults = try ServerArguments.parse(["--library"]).engineLoadOptions(environment: [:])
-        #expect(defaults == EngineLoadOptions())
+                                             promptCacheBytes: .bytes(1_024)))
+        let plain = try ServerArguments.parse([])
+        #expect(plain.engineLoadOptions(environment: [:]) == EngineLoadOptions())
         // The diagnostic MTP switch for validation; anything but "off" is ignored.
-        let library = try ServerArguments.parse(["--library"])
-        #expect(library.engineLoadOptions(environment: ["MFERENCE_DRAFT_DECODING": "off"]).draftDecoding == .off)
-        #expect(library.engineLoadOptions(environment: ["MFERENCE_DRAFT_DECODING": "on"]).draftDecoding
+        #expect(plain.engineLoadOptions(environment: ["MFERENCE_DRAFT_DECODING": "off"]).draftDecoding == .off)
+        #expect(plain.engineLoadOptions(environment: ["MFERENCE_DRAFT_DECODING": "on"]).draftDecoding
                 == .automatic)
-        #expect(try ServerArguments.parse(["--library", "--max-context", "max"]).engineLoadOptions
-                .nativeMaxContext == nil)
     }
 
-    @Test func ggufHonorsExplicitLimitsIncludingTheNativeDefault() throws {
+    @Test func contextIsCappedAtWhatTheModelsRunWith() throws {
         func limit(_ args: [String]) throws -> Int? {
-            try ServerArguments.parse(["--library"] + args).engineLoadOptions(environment: [:]).ggufMaxContext
+            try ServerArguments.parse(args).engineLoadOptions(environment: [:]).ggufMaxContext
         }
         #expect(try limit([]) == nil)
         #expect(try limit(["--max-context", "8192"]) == 8_192)
@@ -244,45 +171,13 @@ struct ServerEngineCatalogTests {
     }
 
     @Test func listingShowsTheEngineColumn() throws {
-        let library = try servingLibrary(["--library"], backends: [FakeEngineBackend(engine: .llamaCpp)])
-        let lines = library.listing.split(separator: "\n").map(String.init)
+        let lines = try servingLibrary().listing.split(separator: "\n").map(String.init)
         #expect(lines.first?.hasPrefix("MODEL") == true)
         #expect(lines.first?.contains("ENGINE") == true)
         #expect(lines.count == 4)
         #expect(lines.dropFirst().allSatisfy { $0.contains("llama.cpp") })
-        #expect(ServerLibraryListing.text(for: .empty) == ServerLibraryListing.emptyListing)
-        let onlyOthers = try servingLibrary(["--library"], installs: ["/models/qwen38.gturbo": .qwen38])
-        // The GGUF files are not counted here. Without a
-        // llama.cpp backend --catalog all would not list them either.
-        #expect(onlyOthers.listing == "no product models installed (1 other install; --catalog all lists them)")
-    }
-
-    @Test func catalogArgument() throws {
-        #expect(try ServerArguments.parse(["--library"]).catalogScope == .product)
-        #expect(try ServerArguments.parse(["--library", "--catalog", "all"]).catalogScope == .all)
-        #expect(throws: ServerArgumentError.self) {
-            _ = try ServerArguments.parse(["--library", "--catalog", "everything"])
-        }
-        #expect(throws: ServerArgumentError.self) {
-            _ = try ServerArguments.parse(["--model", "/m", "--catalog", "all"])
-        }
-        #expect(ServerArguments.usage.contains("--catalog <product|all>"))
-        let catalogHelp = try #require(ServerArguments.usage
-            .components(separatedBy: "--catalog <product|all>").last?
-            .components(separatedBy: "--list-models").first)
-        // The retired qwen4-35b-a3b also appears inside Swift-Qwen4's ID.
-        let ids = catalogHelp.split(whereSeparator: \.isWhitespace).map(String.init)
-            .filter { EngineProductSlot(modelID: $0) != nil }
-        #expect(ids == EngineProductSlot.shipping.map(\.modelID))
-    }
-
-    /// The engine's wording for `--catalog all`; if it changes, the server's
-    /// rewrite (and its 400 messages) must change with it.
-    @Test func engineScopeWordingIsTheOneTheServerRewrites() {
-        let catalog = EngineCatalogDiscovery.discover(
-            roots: [URL(fileURLWithPath: "/models", isDirectory: true)], ggufDirectories: [],
-            fileSystem: fakeFileSystem(installs: ["/models/qwen38.gturbo": .qwen38]))
-        #expect(catalog.skipped.first?.reason.hasSuffix(ServerEngineCatalog.engineScopeHint) == true)
+        let onlyOthers = try servingLibrary(ggufs: ["/models/gguf": [otherGGUF]])
+        #expect(onlyOthers.listing == ServerLibraryListing.emptyListing)
     }
 }
 
@@ -306,16 +201,14 @@ struct ServerHostLogTests {
                 == "model released model=b reason=shutdown")
     }
 
-    /// The order memory validation (`Scripts/engine-validate.sh`) checks: the
-    /// old session is gone and logged as released before the next load starts.
+    /// The old session is gone and logged as released before the next load
+    /// starts.
     @Test func aSwapLogsReleaseBetweenStartAndFinish() async throws {
         let events = Events()
         let host = EngineHost(
-            catalog: ServerEngineCatalog.catalog(
-                for: ServerLibraryIndex(entries: [entry("a", family: .qwen36, basename: "a"),
-                                                  entry("b", family: .qwen36, basename: "b")])),
-            backends: [ServerLoaderBackend { directory in
-                let id = directory.deletingPathExtension().lastPathComponent
+            catalog: namedCatalog(["a", "b"]),
+            backends: [ServerLoaderBackend { location in
+                let id = location.lastPathComponent
                 events.append("load \(id)")
                 return BridgedModel(events, id)
             }],
@@ -336,90 +229,6 @@ struct ServerHostLogTests {
     }
 }
 
-/// K0's acceptance checklist, items 1 and 10: Inkling 2 Mini served by
-/// `--library` under its product identifier beside Deep and the other native
-/// models, one model resident across swaps, and its context capped at 16,384 on
-/// Macs under 48 GB.
-@Suite("Inkling 2 Mini in library mode")
-struct ServerInkling2LibraryTests {
-    static let inkling = "inkling-2-mini-ud-q4_k_xl"
-    static let deep = "qwen3.8-27b"
-
-    static func library(_ arguments: [String], memory: UInt64,
-                        journal: FakeEngineJournal = FakeEngineJournal()) throws -> ServerModelLibrary {
-        var installs = libraryInstalls
-        installs["/models/inkling2mini.gturbo"] = .inkling2Loop
-        return ServerModelLibrary.serving(
-            roots: [URL(fileURLWithPath: "/models", isDirectory: true)],
-            arguments: try ServerArguments.parse(arguments + ["--catalog", "all"]),
-            ggufDirectories: [URL(fileURLWithPath: "/models/gguf", isDirectory: true)],
-            fileSystem: fakeFileSystem(installs: installs, ggufs: libraryGGUFs),
-            backends: [FakeEngineBackend(journal: journal),
-                       FakeEngineBackend(engine: .llamaCpp, journal: journal)],
-            physicalMemory: memory)
-    }
-
-    @Test func itIsServedUnderItsProductIdentifierBesideDeep() throws {
-        let library = try Self.library(["--library"], memory: 32 << 30)
-        let list = library.snapshot.modelList.data
-        #expect(Set(list.map(\.id)).isSuperset(of: [Self.inkling, "maple-preview-2bit-mlx",
-                   "minicpm5-2b-int4g64", "qwen3.5-4b", "qwen3.6-35b-a3b", Self.deep]))
-        let entry = try #require(list.first { $0.id == Self.inkling })
-        #expect(entry.engine == "mference")
-        #expect(library.snapshot.descriptor(for: Self.inkling)?.product == .inkling2Mini)
-        #expect(library.snapshot.unavailableReason(for: Self.inkling) == nil)
-        // Below the 32 GB floor it is declined, and a request is told why.
-        let small = try Self.library(["--library"], memory: 16 << 30)
-        #expect(small.snapshot.descriptor(for: Self.inkling) == nil)
-        #expect(small.snapshot.unavailableReason(for: Self.inkling) == "Needs a Mac with 32 GB of memory or more.")
-    }
-
-    @Test func itsContextIsCappedUnderFortyEightGigabytes() throws {
-        func contexts(_ arguments: [String], memory: UInt64) throws -> [String: Int] {
-            let list = try Self.library(arguments, memory: memory).snapshot.modelList.data
-            return Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0.maxModelLen) })
-        }
-        // The default --max-context (16,384) is the cap itself.
-        let byDefault = try contexts(["--library"], memory: 32 << 30)
-        #expect(byDefault[Self.inkling] == 16_384 && byDefault["qwen3.6-35b-a3b"] == 16_384)
-        // `max` and larger values stop at 16,384 for Inkling 2 Mini only.
-        let max32 = try contexts(["--library", "--max-context", "max"], memory: 32 << 30)
-        #expect(max32[Self.inkling] == 16_384 && max32["qwen3.6-35b-a3b"] == 262_144)
-        let large = try contexts(["--library", "--max-context", "65536"], memory: 36 << 30)
-        #expect(large[Self.inkling] == 16_384 && large["maple-preview-2bit-mlx"] == 65_536)
-        let smaller = try contexts(["--library", "--max-context", "8192"], memory: 32 << 30)
-        #expect(smaller[Self.inkling] == 8_192)
-        // From 48 GB every layer is resident and the native context applies.
-        let max64 = try contexts(["--library", "--max-context", "max"], memory: 64 << 30)
-        #expect(max64[Self.inkling] == 262_144)
-    }
-
-    /// Deep -> Inkling 2 Mini -> Deep: each swap releases the resident model
-    /// before the next load starts, and one model is live at a time. The
-    /// loaded model runs with the capped context.
-    @Test func swapsWithDeepKeepOneModelResident() async throws {
-        let journal = FakeEngineJournal()
-        let library = try Self.library(["--library", "--max-context", "max"], memory: 32 << 30, journal: journal)
-        for id in [Self.deep, Self.inkling, Self.deep] {
-            let loaded = try await library.resolve(modelID: id)
-            #expect(loaded.modelID == id)
-        }
-        let loaded = try await library.host.withModel(Self.inkling) { $0.traits.maxContext }
-        #expect(loaded == 16_384)
-        let lifecycle = journal.entries.filter {
-            switch $0 {
-            case .loadStarted, .unloaded: true
-            default: false
-            }
-        }
-        #expect(lifecycle == [.loadStarted(Self.deep), .unloaded(Self.deep), .loadStarted(Self.inkling),
-                              .unloaded(Self.inkling), .loadStarted(Self.deep), .unloaded(Self.deep),
-                              .loadStarted(Self.inkling)])
-        #expect(journal.maxLiveModels == 1)
-        await library.host.shutdown()
-    }
-}
-
 // MARK: - Bridge
 
 @Suite("Server and engine type bridge")
@@ -428,7 +237,7 @@ struct ServerEngineBridgeTests {
         let events = Events()
         let backend = ServerLoaderBackend { _ in BridgedModel(events, "a") }
         let descriptor = FakeEngineBackend.descriptor(id: "a")
-        let model = try await backend.load(descriptor, options: EngineLoadOptions(nativeMaxContext: 2_048))
+        let model = try await backend.load(descriptor, options: EngineLoadOptions(ggufMaxContext: 2_048))
         #expect(model.traits.chatDialect == .chatml)
         #expect(model.traits.maxContext == 2_048)
 
@@ -446,14 +255,10 @@ struct ServerEngineBridgeTests {
         #expect(completion.usage.visibleTokens == 1)
         #expect(completion.timings.prefillSeconds == 0.25)
 
-        // The server path sees the very same session object.
-        // (Not bound to a local: that would keep the session alive past unload.)
-        #expect(try serverLoadedModel(for: model) is BridgedModel)
-
         // Unload drops the session at once.
         await model.unload()
         #expect(events.all == ["release a"])
-        #expect(throws: EngineError.modelUnloaded("a")) { _ = try serverLoadedModel(for: model) }
+        await #expect(throws: EngineError.modelUnloaded("a")) { _ = try await model.prepare(request) }
     }
 
     @Test func bridgedInvalidRequestBecomesAnEngineInvalidRequest() async throws {
@@ -474,8 +279,8 @@ struct ServerEngineBridgeTests {
         let backend = FakeEngineBackend(defaultScript: FakeEngineScript(
             events: [.reasoning("think"), .content("Hi"), .toolCall(call)]))
         let model = try await backend.load(FakeEngineBackend.descriptor(id: "m", contextLength: 64),
-                                           options: EngineLoadOptions(nativeMaxContext: 64))
-        let adapter = try serverLoadedModel(for: model)
+                                           options: EngineLoadOptions(ggufMaxContext: 64))
+        let adapter = EngineModelAdapter(model: model)
         #expect(adapter.chatDialect == .chatml)
 
         let request = ValidatedChatRequest(messages: [.init(role: .user, content: "hello there")],
@@ -540,39 +345,39 @@ struct ServerEngineLibraryTests {
         await #expect(throws: CancellationError.self) { _ = try await library.resolve(modelID: "a") }
     }
 
-    @Test func preloadByDirectory() async throws {
-        let events = Events()
-        let library = bridgedLibrary(["a", "b"], events: events)
-        try await library.preload(directory: URL(fileURLWithPath: "/models/b.gturbo", isDirectory: true))
-        #expect(events.all == ["load b"])
+    @Test func preloadByFile() async throws {
+        let journal = FakeEngineJournal()
+        let library = try servingLibrary(backends: [FakeEngineBackend(journal: journal)])
+        let swift = "/models/gguf/\(ProductWeights.swiftQwen4.fileName)"
+        try await library.preload(file: URL(fileURLWithPath: swift))
+        #expect(journal.entries == [.loadStarted(EngineProductSlot.swiftQwen4.modelID),
+                                    .loadFinished(EngineProductSlot.swiftQwen4.modelID)])
         await #expect(throws: ServerArgumentError.self) {
-            try await library.preload(directory: URL(fileURLWithPath: "/elsewhere/c.gturbo"))
+            try await library.preload(file: URL(fileURLWithPath: "/elsewhere/c.gguf"))
         }
     }
 
-    /// `--library --model` naming an install the product catalog declines
-    /// fails with the catalog's reason, which names `--catalog all`.
-    @Test func preloadOfADeclinedInstallSaysWhy() async throws {
-        let declined = URL(fileURLWithPath: "/models/qwen38.gturbo", isDirectory: true)
-        let library = try servingLibrary(["--library"], explicitModel: declined)
+    /// `--model` naming a file that is not a supported model fails with the
+    /// catalog's reason.
+    @Test func preloadOfADeclinedFileSaysWhy() async throws {
+        let declined = URL(fileURLWithPath: "/models/gguf/\(otherGGUF)")
+        let library = try servingLibrary(explicitModel: declined)
         do {
-            try await library.preload(directory: declined)
-            Issue.record("preload of a declined install succeeded")
+            try await library.preload(file: declined)
+            Issue.record("preload of a declined file succeeded")
         } catch let error as ServerArgumentError {
-            #expect(String(describing: error).contains("--catalog all"))
+            #expect(String(describing: error).contains("not a supported model"))
         }
     }
 
     /// Production library mode end to end over HTTP, with a scripted engine
-    /// backend in the llama.cpp slot. a product model is served through the
-    /// engine adapter, a declined install is a 400 that says why, and the
-    /// listing names only product models.
+    /// backend. A supported model is served through the
+    /// engine adapter, a declined file is a 400 that says why, and the
+    /// listing names only supported models.
     @Test func productCatalogOverDiscoveryServesAndDeclines() async throws {
         let journal = FakeEngineJournal()
         let library = try servingLibrary(
-            ["--library"],
-            backends: [FakeEngineBackend(engine: .llamaCpp, journal: journal,
-                                         defaultScript: FakeEngineScript(events: [.content("gemma")]))])
+            backends: [FakeEngineBackend(journal: journal, defaultScript: FakeEngineScript(events: [.content("gemma")]))])
         let server = MferenceHTTPServer(library: library, queueLimit: 1)
         let channel = try await server.start(port: 0)
         let port = try #require(channel.localAddress?.port)
@@ -587,13 +392,11 @@ struct ServerEngineLibraryTests {
         let listing = String(decoding: try await URLSession.shared.data(
             from: URL(string: "http://127.0.0.1:\(port)/v1/models")!).0, as: UTF8.self)
         #expect(listing.contains(#""id":"gemma4-12b-mference-v2-r4-q4_k_m""#))
-        #expect(!listing.contains("qwen3.8-27b-4bit") && !listing.contains("qwen3.5-4b"))
+        #expect(!listing.contains("some-other-model"))
 
-        for declined in ["qwen3.8-27b-4bit", "qwen3.5-4b"] {
-            let (status, body) = try await post(declined)
-            #expect(status == 400, "\(declined): \(body)")
-            #expect(body.contains("model_not_runnable"))
-        }
+        let (declinedStatus, declinedBody) = try await post("some-other-model.q4_k_m")
+        #expect(declinedStatus == 400, "\(declinedBody)")
+        #expect(declinedBody.contains("model_not_runnable"))
         #expect(journal.entries.isEmpty)
 
         let (servedStatus, servedBody) = try await post("gemma4-12b-mference-v2-r4-q4_k_m")
@@ -606,17 +409,14 @@ struct ServerEngineLibraryTests {
 
     @Test func modelsCarryTheEngineAndAnEngineModelServesChat() async throws {
         let catalog = EngineCatalog(models: [
-            FakeEngineBackend.descriptor(id: "native", contextLength: 4_096, product: .qwen36),
-            FakeEngineBackend.descriptor(id: "gguf", engine: .llamaCpp, contextLength: 65_536,
-                                         product: .quick),
+            FakeEngineBackend.descriptor(id: "short", contextLength: 1_024),
+            FakeEngineBackend.descriptor(id: "gguf", contextLength: 65_536),
         ], skipped: [EngineCatalogSkip(location: URL(fileURLWithPath: "/m/other"),
                                        reason: "not offered", modelID: "other")])
         let library = ServerModelLibrary(
             catalog: catalog,
-            backends: [FakeEngineBackend(),
-                       FakeEngineBackend(engine: .llamaCpp,
-                                         defaultScript: FakeEngineScript(events: [.content("q")]))],
-            loadOptions: EngineLoadOptions(nativeMaxContext: 2_048))
+            backends: [FakeEngineBackend(defaultScript: FakeEngineScript(events: [.content("q")]))],
+            loadOptions: EngineLoadOptions(ggufMaxContext: 2_048))
         let server = MferenceHTTPServer(library: library, queueLimit: 1)
         let channel = try await server.start(port: 0)
         let port = try #require(channel.localAddress?.port)
@@ -625,10 +425,10 @@ struct ServerEngineLibraryTests {
             from: URL(string: "http://127.0.0.1:\(port)/v1/models")!).0
         let object = try #require(JSONSerialization.jsonObject(with: listing) as? [String: Any])
         let models = try #require(object["data"] as? [[String: Any]])
-        #expect(models.map { $0["id"] as? String } == ["gguf", "native"])
-        #expect(models.map { $0["engine"] as? String } == ["llama.cpp", "mference"])
-        // GGUF context defaults to 32768; native follows --max-context.
-        #expect(models.map { $0["max_model_len"] as? Int } == [32_768, 2_048])
+        #expect(models.map { $0["id"] as? String } == ["gguf", "short"])
+        #expect(models.map { $0["engine"] as? String } == ["llama.cpp", "llama.cpp"])
+        // The requested limit, or the model's own when that is lower.
+        #expect(models.map { $0["max_model_len"] as? Int } == [2_048, 1_024])
 
         for stream in [false, true] {
             var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!)

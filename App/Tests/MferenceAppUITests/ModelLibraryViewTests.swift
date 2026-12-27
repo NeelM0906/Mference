@@ -131,27 +131,8 @@ import Testing
         #expect(library.downloads == [gemma.id])
     }
 
-    /// Simulate a resumable installer using a current ID. The provider can
-    /// check its remaining space. Ordinary GGUF retries need the whole file.
-    @Test func aFailedNativeInstallRetriesWithoutTheWholeSizeFree() throws {
-        let library = FixtureModelLibrary(freeDiskGB: 3)
-        let index = try #require(library.entries.firstIndex { $0.id == AppModel.minicpm5_15b.modelID })
-        library.entries[index].state = .downloadFailed("The download stopped.")
-        library.entries[index].installsNatively = true
-        library.entries[index].hasSavedInstall = true
-        let saved = library.entries[index]
-        #expect(ModelLibraryView.canRetry(saved, on: library.machine, downloadsAllowed: true))
-        #expect(!ModelLibraryView.canRetry(saved, on: library.machine, downloadsAllowed: false))
-        #expect(ModelLibraryView.approveDownload(saved, in: library))
-        #expect(library.downloads == [AppModel.minicpm5_15b.modelID])
-
-        var fresh = saved
-        fresh.state = .notInstalled
-        #expect(!ModelLibraryView.canRetry(fresh, on: library.machine, downloadsAllowed: true))
-        var nothingSaved = saved
-        nothingSaved.hasSavedInstall = false
-        #expect(!ModelLibraryView.canRetry(nothingSaved, on: library.machine, downloadsAllowed: true))
-        #expect(!ModelLibraryView.approveDownload(nothingSaved, in: library))
+    /// A failed download retries only with room for the whole file.
+    @Test func aFailedDownloadNeedsRoomToRetry() throws {
         let swiftQwen = FixtureModelLibrary(freeDiskGB: 3, swift: .downloadFailed("Network"))
         let failedSwiftQwen = try #require(swiftQwen.entries.first { $0.id == AppModel.swiftQwen4.modelID })
         #expect(!ModelLibraryView.canRetry(failedSwiftQwen, on: swiftQwen.machine, downloadsAllowed: true))
@@ -172,11 +153,6 @@ import Testing
         let prompt = ModelLibraryView.discardPrompt(for: failed)
         #expect(prompt.message.contains("starts over"))
         #expect(!prompt.message.contains(ModelFormat.bytes(4_600_000_000)))
-        // A native install says installing, in the dialog and in its banner.
-        var native = swiftQwen
-        native.installsNatively = true
-        #expect(ModelLibraryView.discardPrompt(for: native).title == "Cancel installing Swift-Qwen4?")
-        #expect(DownloadBanner(entry: native, library: library).title == "Installing \(native.title)")
         #expect(DownloadBanner(entry: swiftQwen, library: library).title == "Downloading \(swiftQwen.title)")
     }
 
@@ -235,7 +211,7 @@ import Testing
     }
 
     /// A failed download or install may have left bytes it cannot resume
-    /// (a saved native install from another version): its row offers Cancel,
+    /// (one saved by another version): its row offers Cancel,
     /// which removes them, next to Retry.
     @Test func aFailedRowOffersCancel() {
         #expect(ModelTableRow.offersCancel(.downloadFailed("A saved install of this model can't be continued.")))

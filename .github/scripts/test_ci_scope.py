@@ -34,11 +34,10 @@ class CIScopeTests(unittest.TestCase):
         self.assertEqual(scope(PROBE, PROBE_NESTED, ".github/ISSUE_TEMPLATE/probe.md"), "docs")
 
     def test_docs_that_ci_reads_are_code(self):
-        # Read by FamilyContractDocTests (MferenceTestsCore) with no env gate.
-        self.assertEqual(scope("docs/FAMILY_CONTRACT.md"), "full")
-        self.assertEqual(scope("docs/FAMILY_CONTRACT.md", "Sources/MferenceEngine/A.swift"), "full")
-        # Non-Markdown under docs/ (tensor maps, prompt sets) is test input.
-        self.assertEqual(scope("docs/families/minicpm5.tensors.json"), "full")
+        # Required by check_source_archive.py.
+        self.assertEqual(scope("docs/GGUF_BENCHMARKS.md"), "full")
+        self.assertEqual(scope("docs/GGUF_BENCHMARKS.md", "Sources/MferenceEngine/A.swift"), "full")
+        # Non-Markdown under docs/ (prompt sets, images) is not documentation.
         self.assertEqual(scope("docs/benchmark-prompts/release-screen-v1/cases.json"), "full")
         self.assertEqual(scope("docs/assets/probe.png"), "full")
         self.assertEqual(scope("site/index.html"), "full")
@@ -47,7 +46,7 @@ class CIScopeTests(unittest.TestCase):
         self.assertEqual(scope("docs/benchmark-prompts/real-generation-v1/NOTES.md"), "full")
 
     def test_markdown_inside_code_trees_is_code(self):
-        self.assertEqual(scope("Tests/Mference/Fixtures/x/README.md"), "full")
+        self.assertEqual(scope("Tests/Mference/Core/Tokenization/Fixtures/x/README.md"), "full")
         self.assertEqual(scope("Vendor/swift-jinja/README.md"), "full")
         self.assertEqual(scope("Sources/MferenceServer/NOTES.md"), "t0")
         self.assertEqual(scope("Sources/LlamaCpp/vendoring/VENDORING.md"), "t0")
@@ -61,7 +60,7 @@ class CIScopeTests(unittest.TestCase):
                 "Tests/LlamaCpp/SmokeTests.swift",
                 "Sources/MferenceServer/Core/HTTPServer.swift",
                 "Tests/MferenceServer/Fixtures/a.json",
-                "Scripts/engine-validate.sh",
+                "Scripts/gguf_pair.py",
                 PROBE,
             ),
             "t0",
@@ -69,13 +68,9 @@ class CIScopeTests(unittest.TestCase):
 
     def test_runtime_and_shared_inputs_are_full(self):
         for path in (
-            "Sources/Mference/Runtime/Inference/Model.swift",
-            "Sources/Mference/Metal/Attention/x.metal",
-            "Sources/MferenceRepack/Core/Planning/P.swift",
-            "Sources/MferenceCLI/Args.swift",
-            "Sources/MferenceValidation/Support/Tolerance.swift",
-            "Tests/Mference/Core/Kernels/Attention/T.swift",
-            "Tests/MferenceRepack/Core/X.swift",
+            "Sources/Mference/Tokenization/Tokenizer.swift",
+            "Sources/Mference/Runtime/Configuration/LiveMemoryBudget.swift",
+            "Tests/Mference/Core/Tokenization/TokenizerTests.swift",
             "Vendor/swift-jinja/Sources/Jinja/Lexer.swift",
             "App/Package.swift",
             "App/Sources/MferenceAppCore/Models/ModelCatalog.swift",
@@ -89,7 +84,6 @@ class CIScopeTests(unittest.TestCase):
             ".github/scripts/ci-scope.sh",
             ".gitattributes",
             "Scripts/test.sh",
-            "bringup-check.sh",
         ):
             with self.subTest(path=path):
                 self.assertEqual(scope(PROBE, "Sources/MferenceEngine/A.swift", path), "full")

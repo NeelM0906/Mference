@@ -315,9 +315,6 @@ public enum ServerRequestError: Error, Equatable, Sendable {
 public struct ValidatedChatRequest: Sendable {
     public var reasoningEffort: QwenReasoningEffort? = nil
     public var preserveThinking: Bool = false
-    /// Inkling 2's own effort names beyond the four shared ones (`minimal`,
-    /// `high`, `max`); set for that dialect only.
-    public var inkling2Effort: MFTokenizer.Inkling2Effort? = nil
     /// `reasoningEffort` came from `chat_template_kwargs.enable_thinking: true`
     /// alone, which asks for the template's own default effort; see
     /// `EngineRequest.effortFromThinkingSwitch`.
@@ -338,8 +335,7 @@ public enum OpenAIRequestValidator {
                                 qwenReasoning: Bool? = nil,
                                 generationDefaults: GenerationConfig = .defaults) throws -> ValidatedChatRequest {
         guard request.model == modelID else { throw ServerRequestError.unknownModel }
-        let supportsQwenEffort = qwenReasoning
-            ?? (modelID.split(separator: "@").first == Substring(CheckpointIdentity.baseQwen38))
+        let supportsQwenEffort = qwenReasoning ?? false
         let thinkingSwitch = request.chatTemplateKwargs?.enableThinking
         if !(acceptsReasoningEffort ?? supportsQwenEffort) {
             if request.reasoningEffort != nil {
@@ -352,24 +348,16 @@ public enum OpenAIRequestValidator {
             }
         }
         let explicitEffort = request.reasoningEffort.flatMap(QwenReasoningEffort.init(rawValue:))
-        // Inkling 2 also takes its template's other names: minimal (0.1),
-        // high (0.9) and max (0.99). Every other dialect keeps the four.
-        let inkling2Effort: MFTokenizer.Inkling2Effort? = dialect == .inkling2 && explicitEffort == nil
-            ? request.reasoningEffort.flatMap(MFTokenizer.Inkling2Effort.knownName)
-            : nil
-        guard request.reasoningEffort == nil || explicitEffort != nil || inkling2Effort != nil else {
-            throw invalid(dialect == .inkling2
-                              ? "reasoning_effort must be none, minimal, low, medium, high, xhigh, or max"
-                              : "reasoning_effort must be xhigh, medium, low, or none",
+        guard request.reasoningEffort == nil || explicitEffort != nil else {
+            throw invalid("reasoning_effort must be xhigh, medium, low, or none",
                           "reasoning_effort", "unsupported_value")
         }
         // `enable_thinking: true` is the source template's default effort. An
-        // explicit effort, Inkling 2's own names included, takes precedence.
-        let effort = explicitEffort
-            ?? (inkling2Effort == nil ? thinkingSwitch.map { $0 ? QwenReasoningEffort.xhigh : .off } : nil)
+        // explicit effort takes precedence.
+        let effort = explicitEffort ?? thinkingSwitch.map { $0 ? QwenReasoningEffort.xhigh : .off }
         if supportsQwenEffort && effort != nil,
            request.messages.contains(where: { $0.role == "developer" }) {
-            throw invalid("Qwen 3.8 source-template requests require leading system guidance; developer messages are not supported",
+            throw invalid("this model's thinking requests require leading system guidance; developer messages are not supported",
                           "messages", "unsupported_role")
         }
         guard request.n == nil || request.n == 1 else {
@@ -434,9 +422,7 @@ public enum OpenAIRequestValidator {
         }
         // A requested thought needs room: the Qwen model card recommends a
         // 32,768-token output budget in thinking mode.
-        // Inkling 2's own names (minimal, high, max) all think, like the
-        // shared names other than none.
-        let thinkingRequested = (effort != nil && effort != .off) || inkling2Effort != nil
+        let thinkingRequested = effort != nil && effort != .off
         let maximum = request.maxCompletionTokens ?? request.maxTokens
             ?? (thinkingRequested ? 32_768 : 4096)
         guard maximum > 0 else {
@@ -477,9 +463,7 @@ public enum OpenAIRequestValidator {
         let preserveThinking = request.chatTemplateKwargs?.preserveThinking ?? false
         return ValidatedChatRequest(reasoningEffort: effort,
                                     preserveThinking: preserveThinking,
-                                    inkling2Effort: inkling2Effort,
-                                    effortFromThinkingSwitch: explicitEffort == nil && inkling2Effort == nil
-                                        && thinkingSwitch == true,
+                                    effortFromThinkingSwitch: explicitEffort == nil && thinkingSwitch == true,
                                     messages: messages,
                                     tools: tools,
                                     stream: request.stream ?? false,
@@ -591,13 +575,8 @@ public enum OpenAIRequestValidator {
                         "invalid_tool_arguments")
                 }
                 knownCalls[call.id] = (call.function.name, false)
-                // Inkling 2 renders the arguments from their text
-                // (`HistoricalToolCall.argumentsText`), kept in compact form;
-                // every other dialect from the parsed value, as before.
                 return MFTokenizer.HistoricalToolCall(
-                    id: call.id, name: call.function.name, arguments: arguments,
-                    argumentsText: dialect == .inkling2
-                        ? Inkling2ToolArguments.normalizedText(call.function.arguments) : nil)
+                    id: call.id, name: call.function.name, arguments: arguments)
             }
             if role == .tool {
                 guard let id = message.toolCallID,

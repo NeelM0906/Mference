@@ -45,12 +45,12 @@ struct LlamaLongTextInstalledTests {
 
     private static let restorePath = ProcessInfo.processInfo.environment["MFERENCE_REOPEN_GGUF"]
 
-    @Test(.enabled(if: restorePath?.hasPrefix("/") == true, "set MFERENCE_REOPEN_GGUF for an installed Quick or Mini"))
+    @Test(.enabled(if: restorePath?.hasPrefix("/") == true, "set MFERENCE_REOPEN_GGUF for an installed MiniCPM5 15B"))
     func encryptedReopen() async throws {
         let url = URL(filePath: try #require(Self.restorePath))
-        let catalog = EngineCatalogDiscovery.discover(roots: [], ggufDirectories: [], explicitModel: url)
+        let catalog = EngineCatalogDiscovery.discover(ggufDirectories: [], explicitModel: url)
         let descriptor = try #require(catalog.models.first { $0.location == url })
-        try #require(descriptor.product == .quick || descriptor.product == .minicpm5_15b)
+        try #require(descriptor.product == .minicpm5_15b)
         let file = try #require(EnginePrefixFile(directory: FileManager.default.temporaryDirectory,
             conversation: UUID(), key: SymmetricKey(size: .bits256),
             verifiedModelSHA256: Data(repeating: 1, count: 32), byteLimit: 256 << 20))
@@ -84,7 +84,7 @@ struct LlamaLongTextInstalledTests {
     @Test(.enabled(if: path?.hasPrefix("/") == true, "set MFERENCE_LONG_TEXT_GGUF to a pinned product GGUF"))
     func textGrowthAndReuse() async throws {
         let url = URL(filePath: try #require(Self.path))
-        let catalog = EngineCatalogDiscovery.discover(roots: [], ggufDirectories: [], explicitModel: url)
+        let catalog = EngineCatalogDiscovery.discover(ggufDirectories: [], explicitModel: url)
         let descriptor = try #require(catalog.models.first { $0.location == url })
         let env = ProcessInfo.processInfo.environment
         let precision = try #require(EngineKVCacheType(rawValue: env["MFERENCE_LONG_TEXT_KV"] ?? "f16"))
@@ -99,7 +99,7 @@ struct LlamaLongTextInstalledTests {
             ? EngineLoadOptions(ggufMaxContext: 32_768, kvCacheType: precision)
             : EngineLoadOptions(growTextContext: true, kvCacheType: precision)
         let ceiling = descriptor.textContextCeiling(options: options, physicalMemory: ProcessInfo.processInfo.physicalMemory)
-        let baseline = length == 4_096 && descriptor.product == .qwen4
+        let baseline = length == 4_096 && descriptor.product == .swiftQwen4
         try #require(startup || ((baseline || length > 32_768) && length < (ceiling ?? 0)))
         let model = try await LlamaBackend().load(descriptor, options: options)
         do {

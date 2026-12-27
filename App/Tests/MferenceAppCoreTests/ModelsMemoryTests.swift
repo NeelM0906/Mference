@@ -23,7 +23,7 @@ import Testing
             let slot = try #require(EngineProductSlot(modelID: model.modelID))
             let bytes = try #require(DownloadSource.product[model]?.totalBytes)
             let estimate = try #require(slot.estimatedResidentBytes(
-                installBytes: bytes, physicalMemory: fit.physicalMemory, contextTokens: 32_768))
+                installBytes: bytes, contextTokens: 32_768))
             #expect(fit.estimatedResidentBytes(model, sizeBytes: bytes) == estimate)
             #expect(AppServices.previewSize(model) == bytes)
             let allowed = Self.allowed(at: gigabytes).contains(model)

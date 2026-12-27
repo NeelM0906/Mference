@@ -288,27 +288,25 @@ extension ModelLoadProgressTests {
 
 /// Board 7: every model in the picker says what it is for, in one line.
 @Suite struct ModelPurposeTests {
-    @Test(arguments: AppModel.allCases)
+    @Test(arguments: AppModel.engineModels)
     func everyModelSaysWhatItIsFor(model: AppModel) {
         #expect(!model.purpose.isEmpty)
         #expect(model.purpose.count <= 90, "one line in the picker")
-        #expect(!model.purpose.contains("Preview") || model == .maple)
+        #expect(!model.purpose.contains("Preview"))
     }
 
     @Test func purposesAreDistinct() {
-        #expect(Set(AppModel.allCases.map(\.purpose)).count == AppModel.allCases.count)
+        #expect(Set(AppModel.engineModels.map(\.purpose)).count == AppModel.engineModels.count)
     }
 
     @Test func theReviewedModelsSayWhatTheyAreGoodAt() {
         #expect(AppModel.gemma4_12b.purpose.contains("Web"), "Gemma needs Web for facts")
         #expect(AppModel.swiftQwen4.purpose.contains("research"))
-        #expect(AppModel.bonsai27b.purpose.contains("files"))
-        #expect(AppModel.maple.purpose.contains("not for facts"))
     }
 
     /// Owner rule (2026-12-07): a line states what the review measured and
     /// never promises more, so no superlatives or rankings.
-    @Test(arguments: AppModel.allCases)
+    @Test(arguments: AppModel.engineModels)
     func noLinePromisesMoreThanWasMeasured(model: AppModel) {
         for word in ["best", "strongest", "most accurate", "always", "never wrong", "perfect"] {
             #expect(!model.purpose.lowercased().contains(word), "\(model): \(word)")

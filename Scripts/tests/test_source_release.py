@@ -39,7 +39,7 @@ class SourceReleaseTests(unittest.TestCase):
         self.git("config", "user.name", "Source Release Test")
         vendor = "Sources/LlamaCpp/vendoring/"
         kernel = "ggml/src/ggml-metal/kernels/add.metal"
-        for name in ["Package.swift", "Package.resolved", "LICENSE", "LICENSE-APACHE", "LICENSE-MLX", "LICENSE-GGML",
+        for name in ["Package.swift", "Package.resolved", "LICENSE", "LICENSE-APACHE", "LICENSE-GGML",
                      "README.md", "Scripts/test.sh", "Scripts/check_engine_source.py", "Scripts/verify_precompiled_metal.py",
                      "Vendor/swift-jinja/Package.swift", "Vendor/swift-jinja/Sources/Jinja/probe.swift",
                      "Scripts/gguf_pair.py", "Scripts/tests/test_gguf_pair.py",
@@ -65,8 +65,7 @@ class SourceReleaseTests(unittest.TestCase):
                      "Sources/LlamaCpp/include/mference_mtp.h", "Sources/LlamaCpp/shim/mference_mtp.cpp",
                      "Sources/LlamaCpp/shim/mference_prefix.cpp", "Sources/LlamaCpp/shim/mference_qsa.h",
                      "Sources/LlamaCpp/shim/mference_pager.h",
-                     "Sources/Mference/Metal/probe.metal", "Sources/MferenceCLI/probe.swift",
-                     "Sources/MferenceServer/probe.swift", "Sources/MferenceRepack/probe.swift", "Tests/probe.swift"]:
+                     "Sources/Mference/probe.swift", "Sources/MferenceServer/probe.swift", "Tests/probe.swift"]:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("probe.patch\n" if name == vendor + "patches.txt" else "test fixture\n")

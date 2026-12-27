@@ -10,25 +10,6 @@ versions included in that product.
 
 Includes modified portions of [TurboFieldfare](https://github.com/drumih/turbo-fieldfare), copyright its contributors, [Apache License 2.0](LICENSE-APACHE).
 
-## Apple MLX and DeepGrove MLX-LM
-
-Maple's shape-specific Metal arithmetic, including vector SDPA, was adapted
-from Apple MLX 0.32.0 and the Maple model implementation in
-[`deepgrove-ai/mlx-lm-deepgrove`](https://github.com/deepgrove-ai/mlx-lm-deepgrove)
-at revision `eba96c16158f032821b0bf374ea1421cfddef0a9`. Both upstream trees
-carry the MIT license. The applicable Apple and DeepGrove copyright notices
-are preserved in [`LICENSE-MLX`](LICENSE-MLX).
-
-Gemma QAT's router reduction in `Sources/Mference/Metal/MoE/moe.metal` and
-`Sources/Mference/Metal/Prefill/prefill.metal` adapts MLX 0.32.2's `gemv.h`
-reduction order to Mference's dispatch. These portions also use the MIT
-license; see [`LICENSE-MLX`](LICENSE-MLX).
-
-The QAT affine projection helper in those same files and in
-`Sources/Mference/Metal/TensorCore/tensorops.metal` follows MLX 0.32.2's
-`quantized.h` FP16 input summation and SIMD accumulation order. These portions
-also use the MIT license; see [`LICENSE-MLX`](LICENSE-MLX).
-
 ## ggml (llama.cpp)
 
 The `LlamaCpp` target (`Sources/LlamaCpp`) vendors source files of llama.cpp
@@ -67,8 +48,8 @@ learning and supervised replay to obtain revision R4. See the accompanying
 - `gemma4-12b-mference-v2-r4-mmproj-F16.gguf` (122,031,040 bytes)
   has SHA-256 `c98c069a7979eebb2b76429876b0d907d0f4153a0ac73458dc6f12e1c79f45d6`.
 
-The two optional text models download only on request. The MiniCPM5 15B
-Q4_K_M source is recorded below. [Swift-Qwen4 35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF)
+The two optional text models download only on request.
+[Swift-Qwen4 35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF)
 uses both files from the IQ2_S directory at revision
 `660ec6cb76afef682697c24d03c331ee2d9c0d05`. Its model card lists the Apache
 License 2.0.
@@ -78,97 +59,9 @@ License 2.0.
 - `Swift-Qwen4-35B-A3B-IQ2_S-00002-of-00002.gguf` (11,520,258,240 bytes)
   has SHA-256 `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4`.
 
-### Developer checkpoints and fixtures
+MiniCPM5 15B uses one file:
 
-The remaining entries also cover historical checkpoints, command-line
-tools and test fixtures. The Mac app offers only the three models above.
-The separate command-line installer downloads and repacks native
-checkpoints locally.
-
-Qwen 3.6: revision `38740b847e4cb78f352aba30aa41c76e08e6eb46` of
-[`mlx-community/Qwen3.6-35B-A3B-4bit`](https://huggingface.co/mlx-community/Qwen3.6-35B-A3B-4bit),
-a quantization of Alibaba's
-[Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) checkpoint, whose
-[license](https://huggingface.co/Qwen/Qwen3.6-35B-A3B/blob/main/LICENSE)
-governs those weights.
-
-Maple Preview: revision `361db5da5e74ff6fcdd852d478e1f266ce11013a` of
-[`deepgrove/maple-preview-2bit-mlx`](https://huggingface.co/deepgrove/maple-preview-2bit-mlx).
-The installer verifies its source-index SHA-256
-`56000110535c5023b43209a5c142035e12c1cde7b1118759cc9f86335d46ef95`.
-The original checkpoint, [`deepgrove/maple-preview`](https://huggingface.co/deepgrove/maple-preview),
-declares the MIT license. The pinned 2-bit revision has no model card; the
-repository's current main branch adds one declaring `license: mit`, as read
-on 2026-11-25. Mference makes no grant of rights to those weights.
-
-Inkling 2 Mini: revision `45fd08764f2b0bf16b03a5483a80e5c7aaec8772` of
-[`unsloth/Inkling-2-Mini-GGUF`](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF),
-the file `Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file` (17,629,760,736
-bytes, SHA-256
-`e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3`), a
-quantization of Thinking Machines'
-[Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini). The
-installer copies every tensor unchanged. Both model cards declare
-`license: apache-2.0` (Thinking Machines' with a `license_link` to the
-[Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)), as read
-from their main branches on 2026-11-23 and not re-checked at the pinned
-revision; the GGUF's own metadata declares no license. The terms on the
-pinned repository and on the original checkpoint govern those weights, and
-Mference makes no grant of rights to them.
-
-MiniCPM5-2B: revision `cd199ce3ee67549c42ef7372f809f2c63599a3e9` of
-[`openbmb/MiniCPM5-2B`](https://huggingface.co/openbmb/MiniCPM5-2B), the
-vendor's own BF16 upload, quantized to INT4 affine group-64 at install; the
-installer verifies its source-index SHA-256
-`6d839cd76e8395de548a0e6cc310386f66d1ecbb2c75d198a8dfd3d70892b756`. OpenBMB
-publishes the model and its weights under the
-[Apache License 2.0](https://github.com/OpenBMB/MiniCPM/blob/main/LICENSE)
-(`license: apache-2.0` in the model card). The W2.1b quantizer-quality control,
-revision `35ac38ee7bdb0bf7fa748d0700eeb6d6675760a3` of
-[`openbmb/MiniCPM5-2B-MLX`](https://huggingface.co/openbmb/MiniCPM5-2B-MLX)
-(index SHA-256 `ccf202e0a06fe3c7eb8f354cfb29412a5e64956ad895413d4d9267ae4b3a6045`),
-is the vendor's own conversion under the same license. No reference code was
-imported for this family: its architecture was read from
-`transformers` v5.6.2 (Apache-2.0) and nothing was copied from it.
-
-MiniCPM5-1B: revision `c973e24a2c77861038301f4e27d1b34a5931fc91` of
-[`openbmb/MiniCPM5-1B-MLX`](https://huggingface.co/openbmb/MiniCPM5-1B-MLX),
-the vendor's own MLX INT4 affine group-64 conversion, installed with its
-quantized bytes copied unchanged; the installer verifies its source-index
-SHA-256 `b9f00d16700ba0dd01bbd72d270080757355ddf41fbe678620a93dc39d5c8639`.
-OpenBMB publishes it under the same
-[Apache License 2.0](https://github.com/OpenBMB/MiniCPM/blob/main/LICENSE)
-(`license: apache-2.0` in the model card). The 1B chat-template fixture
-(`Tests/Mference/Core/Tokenization/Fixtures/MiniCPM5_1BTokenizer/chat_template.jinja`)
-is the vendor's template from that revision, unchanged; no reference code was
-imported.
-
-The following GGUF objects are read directly by `LlamaCpp`. Their entries
-record the original Hugging Face LFS digests, including older app pins.
-
-- Quick: `Qwen3.5-4B-UD-Q4_K_XL.gguf` from revision
-  `e87f176479d0855a907a41277aca2f8ee7a09523` of
-  [`unsloth/Qwen3.5-4B-GGUF`](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF),
-  2,912,109,728 bytes, SHA-256
-  `b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7`. Its
-  model card declares `license: apache-2.0`, a quantization of Alibaba's
-  [Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B).
-- Deep: `Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf` from revision
-  `d562806dbafae37109975e970aae91b43e73b440` of
-  [`ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF`](https://huggingface.co/ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF),
-  12,120,016,960 bytes, SHA-256
-  `58fd826723939933dc86f45b7fe04545cbc2de1c70f6fe2cdd3858c87a98c12f`. Its
-  model card declares `license: apache-2.0`, a quantization of Alibaba's
-  [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B).
-- Bonsai: `Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf` from revision
-  `28a7093cc25bc151cc2b284c5570f12ce343fdcf` of
-  [`prism-ml/Ternary-Bonsai-2.5-27B-GGUF`](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF),
-  7,912,178,944 bytes, SHA-256
-  `b0f83de8481c3200c529aef5fb495dbfedf2a4a3f017f7a3ea0a69c67be1d306`. Its
-  model card declares `license: apache-2.0` (with a `NOTICE.txt` on the
-  provenance of its draft head), PrismML's ternary model built from Alibaba's
-  [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B).
-- MiniCPM5 15B: `MiniCPM5-15B-A2.5B-Q4_K_M.gguf` from revision
+- `MiniCPM5-15B-A2.5B-Q4_K_M.gguf` from revision
   `8af4eab0f09d09d81cfcaaa5b6e6b85be3ee128a` of
   [`bartowski/MiniCPM5-15B-A2.5B-GGUF`](https://huggingface.co/bartowski/MiniCPM5-15B-A2.5B-GGUF),
   9,775,936,800 bytes, SHA-256
@@ -180,20 +73,6 @@ record the original Hugging Face LFS digests, including older app pins.
   `chat_template.jinja` from revision
   `7fb38b9e63b56bf2bf9558a961bccca65fc2d2b6` of `openbmb/MiniCPM5-15B-A2.5B`,
   unchanged.
-
-These legacy vision projectors were checked on 2026-11-24. They are
-separate from the Gemma encoder shipped in the Mac installer.
-
-- Quick's: `mmproj-F16.gguf`, 672,423,616 bytes, SHA-256
-  `cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864`
-  (the app saves it as `Qwen3.5-4B-mmproj-F16.gguf`), the vision tower of
-  Qwen3.5-4B under the same licence.
-- Deep's: `mmproj-Qwen3.8-27B-BF16.gguf`, 931,146,528 bytes, SHA-256
-  `13cb7bebccbd04afc8f4090cb949ecf8937cdf7377c5799b1a0c594e7c0d3e16`, the
-  vision tower of Qwen3.8-27B under the same licence.
-- Bonsai's: `Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf`, 629,246,976 bytes,
-  SHA-256 `6807ede61d570bb86ba34b756a0fa109edc33668604de867c6ea6d8f1d631903`
-  (checked 2026-11-25), its vision tower under the same licence.
 
 The Mac app's Find (content search) downloads one more GGUF when the person
 turns Find on, and a second when they turn on Settings › Find › Photos, video
@@ -237,15 +116,6 @@ whose model card declares `license: apache-2.0`, together with that template's
 renders by Hugging Face transformers' template compiler
 (`Scripts/qwen4_template_oracle.py`). Model weights are not bundled with
 Mference.
-
-## Swift-Qwen template test fixture
-
-`Tests/Mference/Core/Tokenization/Fixtures/SwiftQwenTemplate/chat_template.jinja`
-is from `ukisai/Swift-Qwen3.8-27b`, revision
-`1b30aaaf753fe5c1cb51ada2ea0367a53445359c`. The source model card identifies
-Swift Open License 1.0. See the
-[pinned upstream repository](https://huggingface.co/ukisai/Swift-Qwen3.8-27b/tree/1b30aaaf753fe5c1cb51ada2ea0367a53445359c)
-for attribution and terms. Model weights are not bundled with Mference.
 
 ## The Mac app
 

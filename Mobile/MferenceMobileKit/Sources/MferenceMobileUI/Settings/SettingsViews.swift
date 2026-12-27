@@ -66,7 +66,7 @@ struct SettingsGroupContent: View {
                             .foregroundStyle(MFColor.ink)
                             .frame(width: 36, height: 36)
                             .background(RoundedRectangle(cornerRadius: MFRadius.m).fill(MFColor.fill))
-                        PhoneRow(title: mac.name, subtitle: "Paired · \(mac.models.first?.shortName ?? "Deep") and \(max(0, mac.models.count - 1)) more") {
+                        PhoneRow(title: mac.name, subtitle: "Paired · \(mac.models.first?.shortName ?? "Gemma 4 12B") and \(max(0, mac.models.count - 1)) more") {
                             PhoneChip(title: mac.isOnSameWiFi ? "Same Wi-Fi" : "Not nearby", tone: mac.isOnSameWiFi ? .success : .neutral)
                         }
                         .padding(.leading, -MFSpacing.l)

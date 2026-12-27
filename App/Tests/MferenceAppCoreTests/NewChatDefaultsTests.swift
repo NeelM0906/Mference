@@ -177,7 +177,7 @@ final class EndingStatusService: EngineServicing {
         #expect(apple.contains("Gemma"))
         #expect(ChatViewModel.modelGoneNote(.swiftQwen4, fallback: .gemma4_12b).contains("isn’t installed"))
 
-        let reason = UnusableInstall.prefix + "it was installed at /a/maple.gturbo, then moved to /b/maple.gturbo."
+        let reason = UnusableInstall.prefix + "the file is incomplete."
         let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.lastChatModel: AppModel.minicpm5_15b.rawValue]))
         let service = ScriptedEngineService(options: [
             ModelOption(model: .gemma4_12b, availability: .ready),

@@ -8,8 +8,8 @@ import Testing
 /// The real-model check of image input, on a GGUF model and its vision
 /// projector. Skipped unless both are set:
 ///
-/// - `MFERENCE_VISION_GGUF`: the model (Quick: `Qwen3.5-4B-UD-Q4_K_XL.gguf`).
-/// - `MFERENCE_VISION_MMPROJ`: its projector (Quick: `mmproj-F16.gguf`).
+/// - `MFERENCE_VISION_GGUF`: the Gemma 4 12B GGUF.
+/// - `MFERENCE_VISION_MMPROJ`: its projector.
 ///
 /// It is a model run: follow AGENTS.md's model-run rules and run it under the
 /// machine lock, alone. It checks, at greedy decoding with thinking off:

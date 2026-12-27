@@ -12,82 +12,39 @@ import Mference
 /// The inference engine underneath a model. Shown to people only in the model
 /// picker, and exposed by the API as a plain field (spec D5).
 public enum EngineKind: String, Sendable, Hashable, Codable, CaseIterable {
-    /// Mference's own Swift/Metal runtime, reading a `.gturbo` install.
-    case mference
     /// llama.cpp linked in-process, reading a `.gguf` file.
     case llamaCpp = "llama.cpp"
 }
 
-/// Known identifiers. Only `shipping` entries are discoverable in the
-/// product scope. The remaining identities support explicit developer use.
-///
-/// The raw value is a short internal name; `modelID` is the stable identifier
-/// clients send. The native identifiers are the ones `MferenceServer` already
-/// used for these families, so existing clients keep working.
+/// The supported models. The raw value is a short internal name; `modelID` is
+/// the stable identifier clients send.
 public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable {
+    /// Gemma 4 12B Mference R4 Q4_K_M, the default, with its image encoder.
     case gemma4_12b
-    case swiftQwen4
-
-    /// In first-install order. Never use allCases for a product picker.
-    public static let shipping: [Self] = [.gemma4_12b, .minicpm5_15b, .swiftQwen4]
-
-    var weights: (architecture: String, files: [ProductWeights.File])? {
-        switch self {
-        case .gemma4_12b: ("gemma4", [ProductWeights.gemmaR4])
-        case .minicpm5_15b: ("minicpm5_moe", [ProductWeights.miniCPM15])
-        case .swiftQwen4: ("qwen4exp", [ProductWeights.swiftQwen4, ProductWeights.swiftQwen4Table])
-        default: nil
-        }
-    }
-
-    /// Quick: `unsloth/Qwen3.5-4B-GGUF`, `Qwen3.5-4B-UD-Q4_K_XL.gguf`.
-    case quick
-    /// Deep: `ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF`,
-    /// `Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf`, decoded with MTP.
-    case deep
-    /// Ternary Bonsai 2.5 27B: `prism-ml/Ternary-Bonsai-2.5-27B-GGUF`,
-    /// `Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf` (ternary Qwen3.8-27B in
-    /// llama.cpp's stock `Q2_0`, Hadamard-rotated), decoded with MTP.
-    case bonsai27b
     /// MiniCPM5 15B-A2.5B: `bartowski/MiniCPM5-15B-A2.5B-GGUF`,
     /// `MiniCPM5-15B-A2.5B-Q4_K_M.gguf` (OpenBMB's sparse MoE, 2.5B active,
     /// llama.cpp's `minicpm5_moe` architecture). Text only, no MTP head.
     case minicpm5_15b
-    /// Native Qwen 3.6 35B-A3B install.
-    case qwen36
-    /// Native MiniCPM5-2B install.
-    case minicpm5
-    /// Native MiniCPM5-1B install: `openbmb/MiniCPM5-1B-MLX`, the vendor's
-    /// MLX INT4 conversion, copied unchanged by `MferenceRepack --model
-    /// minicpm5-1b`.
-    case minicpm5_1b
-    /// Native Maple Preview install.
-    case maple
-    /// Native Inkling 2 Mini install: `unsloth/Inkling-2-Mini-GGUF`,
-    /// `Inkling-2-Mini-UD-Q4_K_XL`, copied byte for byte by `MferenceRepack
-    /// --model inkling2mini`. Offered on Macs with 32 GB or more.
-    case inkling2Mini
-    /// Qwen4 35B-A3B: `unsloth/Qwen4-35B-A3B-GGUF` at revision `baa46a43`,
-    /// `UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-0000{1,2}-of-00002.gguf`. A split
-    /// GGUF: the first file is the model (with its MTP head), the second
-    /// holds only the n-gram table (`per_layer_token_embd`, IQ4_NL), which
-    /// llama.cpp reads lazily. Offered on Macs with 32 GB or more.
-    case qwen4
+    /// Swift-Qwen4 35B-A3B IQ2_S with its companion n-gram table, a split
+    /// GGUF. Offered on Macs with 32 GB or more.
+    case swiftQwen4
+
+    /// In first-install order.
+    public static let shipping: [Self] = [.gemma4_12b, .minicpm5_15b, .swiftQwen4]
+
+    var weights: (architecture: String, files: [ProductWeights.File]) {
+        switch self {
+        case .gemma4_12b: ("gemma4", [ProductWeights.gemmaR4])
+        case .minicpm5_15b: ("minicpm5_moe", [ProductWeights.miniCPM15])
+        case .swiftQwen4: ("qwen4exp", [ProductWeights.swiftQwen4, ProductWeights.swiftQwen4Table])
+        }
+    }
 
     public var modelID: String {
         switch self {
         case .gemma4_12b: "gemma4-12b-mference-v2-r4-q4_k_m"
         case .swiftQwen4: "swift-qwen4-35b-a3b-iq2_s"
-        case .quick: "qwen3.5-4b"
-        case .deep: "qwen3.8-27b"
-        case .bonsai27b: "bonsai-2.5-27b-q2_0"
         case .minicpm5_15b: "minicpm5-15b-a2.5b-q4_k_m"
-        case .qwen36: "qwen3.6-35b-a3b"
-        case .minicpm5: "minicpm5-2b-int4g64"
-        case .minicpm5_1b: "minicpm5-1b-mlx-4bit"
-        case .maple: "maple-preview-2bit-mlx"
-        case .inkling2Mini: "inkling-2-mini-ud-q4_k_xl"
-        case .qwen4: "qwen4-35b-a3b"
         }
     }
 
@@ -95,66 +52,30 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
         switch self {
         case .gemma4_12b: "Gemma 4 12B · Mference R4"
         case .swiftQwen4: "Swift-Qwen4 35B-A3B"
-        case .quick: "Quick (Qwen3.5 4B)"
-        case .deep: "Deep (Qwen3.8 27B)"
-        case .bonsai27b: "Bonsai 2.5 27B (ternary Qwen3.8 27B)"
         case .minicpm5_15b: "MiniCPM5 15B-A2.5B"
-        case .qwen36: "Qwen 3.6 35B-A3B"
-        case .minicpm5: "MiniCPM5 2B"
-        case .minicpm5_1b: "MiniCPM5 1B"
-        case .maple: "Maple Preview"
-        case .inkling2Mini: "Inkling 2 Mini"
-        case .qwen4: "Qwen4 35B-A3B"
         }
     }
 
-    public var engine: EngineKind {
-        switch self {
-        case .gemma4_12b, .swiftQwen4, .quick, .deep, .bonsai27b, .minicpm5_15b, .qwen4: .llamaCpp
-        case .qwen36, .minicpm5, .minicpm5_1b, .maple, .inkling2Mini: .mference
-        }
-    }
+    public var engine: EngineKind { .llamaCpp }
 
     /// The least physical memory a Mac needs for the product to offer this
     /// model, or nil for no floor of the engine's own. Discovery skips the
-    /// slot's install below it, with `memoryFloorReason`. (Deep's rule, more
-    /// than 16 GB, is the app's: it is still offered there with approval.)
+    /// slot's install below it, with `memoryFloorReason`.
     public var minimumPhysicalMemory: UInt64? {
         switch self {
         case .gemma4_12b, .minicpm5_15b: 16 << 30
-        case .inkling2Mini, .qwen4, .swiftQwen4: 32 << 30
-        case .quick, .deep, .bonsai27b, .qwen36, .minicpm5, .minicpm5_1b, .maple: nil
-        }
-    }
-
-    /// Whether the slot is served only from a file with an MTP (nextn) head:
-    /// the GGUF models whose product file is an `-mtp` file. Qwen4's pinned
-    /// file carries its head without the name, so it is not checked here.
-    public var requiresMTP: Bool {
-        switch self {
-        case .deep, .bonsai27b: true
-        case .gemma4_12b, .swiftQwen4, .quick, .minicpm5_15b, .qwen36, .minicpm5, .minicpm5_1b, .maple, .inkling2Mini, .qwen4: false
+        case .swiftQwen4: 32 << 30
         }
     }
 
     /// The context the product's memory estimates assume (32K tokens).
     public static let estimateContextTokens = 32_768
 
-    /// The bytes this model keeps resident with `installBytes` on disk on a
-    /// Mac with `physicalMemory`, at `contextTokens`, when the runtime can
-    /// say before loading it; nil for the models it cannot (the app then uses
-    /// its own profile). Inkling 2 Mini: `Inkling2MemoryFootprint`, which
-    /// follows the runtime's expert residency plan.
-    public func estimatedResidentBytes(installBytes: UInt64, physicalMemory: UInt64,
+    /// The bytes this model keeps resident with `installBytes` on disk at
+    /// `contextTokens`; nil when the size is not the pinned files'.
+    public func estimatedResidentBytes(installBytes: UInt64,
                                        contextTokens: Int = EngineProductSlot.estimateContextTokens) -> UInt64? {
-        switch self {
-        case .inkling2Mini:
-            Inkling2MemoryFootprint.estimate(installBytes: installBytes, physicalMemory: physicalMemory)?
-                .bytes(contextTokens: contextTokens)
-        case .gemma4_12b, .swiftQwen4, .minicpm5_15b:
-            ggufResidentBytes(installBytes: installBytes, contextTokens: contextTokens)
-        case .quick, .deep, .bonsai27b, .qwen36, .minicpm5, .minicpm5_1b, .maple, .qwen4: nil
-        }
+        ggufResidentBytes(installBytes: installBytes, contextTokens: contextTokens)
     }
 
     /// Why this model is not offered on a Mac with `physicalMemory` bytes, or
@@ -172,7 +93,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
 
 /// Header-only facts about a `.gguf` file, read without touching tensor data.
 public struct EngineGGUFMetadata: Sendable, Hashable {
-    /// `general.architecture`, for example `qwen35`.
+    /// `general.architecture`, for example `gemma4`.
     public let architecture: String
     /// `general.name`, when present.
     public let name: String?
@@ -238,9 +159,6 @@ public struct EngineVisionProjector: Sendable, Hashable {
 
 /// What is on disk behind a descriptor.
 public enum EngineModelFormat: Sendable, Hashable {
-    /// A `.gturbo` install directory. `checkpointID` is the manifest's model
-    /// identifier, which tells checkpoint variants of one family apart.
-    case gturbo(family: ModelFamily, checkpointID: String?)
     /// A single `.gguf` file.
     case gguf(EngineGGUFMetadata)
 }
@@ -253,20 +171,15 @@ public struct EngineModelDescriptor: Sendable, Hashable, Identifiable {
     public let displayName: String
     public let engine: EngineKind
     public let format: EngineModelFormat
-    /// The `.gturbo` directory or the `.gguf` file.
+    /// The `.gguf` file, the first part of a split one.
     public let location: URL
-    /// Bytes on disk: the whole install directory, or the GGUF file.
+    /// Bytes on disk, all parts of a split file included.
     public let sizeBytes: UInt64
     /// The model's native maximum context. The context a loaded model actually
     /// runs with is `EngineModelTraits.maxContext`.
     public let contextLength: Int
-    /// The product slot this model fills, or nil for a model listed only by
-    /// the developer scope `EngineCatalogScope.all`.
+    /// The product slot this model fills. Discovery always sets it.
     public let product: EngineProductSlot?
-    /// The most context this Mac's memory allows the model, below its native
-    /// context, or nil for none (`ModelFamily.memoryContextCap`: Inkling 2 on
-    /// hosts under 48 GB). Any request, `max` included, is lowered to it.
-    public let hostContextCap: Int?
     /// The vision projector discovery paired with a GGUF model, or nil. With
     /// one, the loaded model accepts images (`EngineModelTraits.supportsVision`).
     public let visionProjector: EngineVisionProjector?
@@ -276,29 +189,15 @@ public struct EngineModelDescriptor: Sendable, Hashable, Identifiable {
     public static let defaultGGUFContext = 32_768
 
     /// The context this model runs with for a requested context, as listed in
-    /// `/v1/models` before anything is loaded. Nil asks for the default: the
-    /// native maximum of a `.gturbo` install (the server's `--max-context
-    /// max`), `defaultGGUFContext` for a GGUF. A GGUF never runs past its
-    /// native context; a `.gturbo` model never past its `hostContextCap`.
+    /// `/v1/models` before anything is loaded: `defaultGGUFContext` for nil,
+    /// and never past the model's native context.
     public func resolvedContext(requested: Int?) -> Int {
-        switch format {
-        case .gturbo:
-            let context = requested ?? contextLength
-            return hostContextCap.map { min(context, $0) } ?? context
-        case .gguf:
-            return min(requested ?? Self.defaultGGUFContext, contextLength)
-        }
+        min(requested ?? Self.defaultGGUFContext, contextLength)
     }
 
-    /// The context this model runs with under `options`: the request for its
-    /// own format, resolved as `resolvedContext(requested:)` does.
+    /// The context this model runs with under `options`.
     public func resolvedContext(options: EngineLoadOptions) -> Int {
-        switch format {
-        case .gturbo:
-            let resolved = resolvedContext(requested: options.nativeMaxContext)
-            return options.preferredTextWindow == nil ? resolved : min(resolved, contextLength)
-        case .gguf: return resolvedContext(requested: options.ggufMaxContext)
-        }
+        resolvedContext(requested: options.ggufMaxContext)
     }
 
     public init(id: String,
@@ -309,7 +208,6 @@ public struct EngineModelDescriptor: Sendable, Hashable, Identifiable {
                 sizeBytes: UInt64,
                 contextLength: Int,
                 product: EngineProductSlot?,
-                hostContextCap: Int? = nil,
                 visionProjector: EngineVisionProjector? = nil) {
         self.id = id
         self.displayName = displayName
@@ -319,7 +217,6 @@ public struct EngineModelDescriptor: Sendable, Hashable, Identifiable {
         self.sizeBytes = sizeBytes
         self.contextLength = contextLength
         self.product = product
-        self.hostContextCap = hostContextCap
         self.visionProjector = visionProjector
     }
 
@@ -327,8 +224,7 @@ public struct EngineModelDescriptor: Sendable, Hashable, Identifiable {
     public func pairing(_ projector: EngineVisionProjector?) -> EngineModelDescriptor {
         EngineModelDescriptor(id: id, displayName: displayName, engine: engine, format: format,
                               location: location, sizeBytes: sizeBytes, contextLength: contextLength,
-                              product: product, hostContextCap: hostContextCap,
-                              visionProjector: projector)
+                              product: product, visionProjector: projector)
     }
 }
 
@@ -346,12 +242,26 @@ public enum EnginePromptCacheMode: String, Sendable, Hashable {
 public enum EnginePromptCacheBytes: Sendable, Hashable {
     case auto
     case bytes(Int)
+
+    /// `auto` is min(4 GiB, physical / 8) on hosts with at least 24 GiB,
+    /// 1 GiB on 16 to under 24 GiB, and 0 below.
+    func resolved(physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int {
+        let gibibyte: UInt64 = 1 << 30
+        switch self {
+        case .bytes(let bytes): return bytes
+        case .auto:
+            guard physicalMemoryBytes >= 24 * gibibyte else {
+                return physicalMemoryBytes >= 16 * gibibyte ? Int(gibibyte) : 0
+            }
+            return Int(min(4 * gibibyte, physicalMemoryBytes / 8))
+        }
+    }
 }
 
-/// Whether a backend may use draft (speculative) decoding, such as Deep's MTP
+/// Whether a backend may use draft (speculative) decoding, such as an MTP
 /// head. A backend uses it only where it is greedy-exact.
 public enum EngineDraftDecoding: String, Sendable, Hashable {
-    /// The backend's default for the model: MTP on for Deep.
+    /// The backend's default for the model.
     case automatic
     case off
 }
@@ -359,18 +269,11 @@ public enum EngineDraftDecoding: String, Sendable, Hashable {
 /// Options applied when a model is loaded. One value serves every backend; a
 /// backend ignores the fields that do not apply to it.
 public struct EngineLoadOptions: Sendable, Equatable {
-    /// The server's `--max-context` default, applied to native models.
-    public static let defaultNativeMaxContext = 16_384
-
-    /// Context for `.gturbo` models; nil is each model's native maximum.
-    /// Defaults to the server's `--max-context` default.
-    public var nativeMaxContext: Int?
-
     /// Mference uses a single text budget for discovery and live loads.
     /// Library and server clients keep their existing defaults.
     public static let standardApp: Self = {
         let window = 65_536
-        var options = Self(nativeMaxContext: window, growTextContext: true, kvCacheType: .q8_0)
+        var options = Self(growTextContext: true, kvCacheType: .q8_0)
         options.preferredTextWindow = window
         return options
     }()
@@ -389,38 +292,24 @@ public struct EngineLoadOptions: Sendable, Equatable {
     // GGUF retains at most one prefix, including with draft decoding.
     public var promptCacheMode: EnginePromptCacheMode
     public var promptCacheBytes: EnginePromptCacheBytes
-    public var integrityPolicy: ModelIntegrityPolicy
-    public var shadowPrefetchBudget: Int?
-    public var prefillChunkTokens: Int?
-    public var reserveFullKV: Bool
 
-    public init(nativeMaxContext: Int? = EngineLoadOptions.defaultNativeMaxContext,
-                ggufMaxContext: Int? = nil,
+    public init(ggufMaxContext: Int? = nil,
                 growTextContext: Bool = false,
                 kvCacheType: EngineKVCacheType = .f16,
                 draftDecoding: EngineDraftDecoding = .automatic,
                 promptCacheMode: EnginePromptCacheMode = .multiPrefix,
-                promptCacheBytes: EnginePromptCacheBytes = .auto,
-                integrityPolicy: ModelIntegrityPolicy = .trustedReceiptWhenValid,
-                shadowPrefetchBudget: Int? = nil,
-                prefillChunkTokens: Int? = nil,
-                reserveFullKV: Bool = false) {
-        self.nativeMaxContext = nativeMaxContext
+                promptCacheBytes: EnginePromptCacheBytes = .auto) {
         self.ggufMaxContext = ggufMaxContext
         self.growTextContext = growTextContext
         self.kvCacheType = kvCacheType
         self.draftDecoding = draftDecoding
         self.promptCacheMode = promptCacheMode
         self.promptCacheBytes = promptCacheBytes
-        self.integrityPolicy = integrityPolicy
-        self.shadowPrefetchBudget = shadowPrefetchBudget
-        self.prefillChunkTokens = prefillChunkTokens
-        self.reserveFullKV = reserveFullKV
     }
 }
 
 /// What a loaded model supports, known only once it is loaded (the chat
-/// dialect, for example, comes from the loaded tokenizer, not the family).
+/// dialect, for example, comes from the loaded tokenizer).
 /// Request validation reads these before anything is rendered.
 public struct EngineModelTraits: Sendable {
     public var chatDialect: ChatDialect
@@ -469,7 +358,7 @@ public struct EngineRequest: Sendable {
     /// Keep nil for private chats, media, and unrelated workloads.
     public var qwenPagingScope: UUID?
     var forceQwenPaging = false
-    /// Optional encrypted first-document prefix for ordinary Quick and MiniCPM5 15B.
+    /// Optional encrypted first-document prefix for ordinary Gemma and MiniCPM5 15B.
     public var prefixFile: EnginePrefixFile? = nil
     public var messages: [MFTokenizer.Message]
     public var tools: [MFTokenizer.FunctionDefinition]
@@ -479,14 +368,11 @@ public struct EngineRequest: Sendable {
     public var maximumCompletionTokens: Int
     public var reasoningEffort: QwenReasoningEffort?
     public var preserveThinking: Bool
-    /// Inkling 2's own effort names beyond the four `reasoningEffort` has
-    /// (`minimal`, `high`, `max`); used by that dialect only.
-    public var inkling2Effort: MFTokenizer.Inkling2Effort?
     /// `reasoningEffort` stands for a bare "thinking on" (the server's
     /// `enable_thinking: true` with no effort named), not a chosen level. A
     /// GGUF template is then rendered as llama-server renders it: with
     /// `enable_thinking` only, so the template applies its own default
-    /// effort (Qwen4's `high`). Native models ignore it.
+    /// effort (Qwen4's `high`).
     public var effortFromThinkingSwitch: Bool
     /// Images by the index in `messages` of the user message they belong to,
     /// in order; they come before that message's text in the prompt, as
@@ -500,7 +386,6 @@ public struct EngineRequest: Sendable {
                 maximumCompletionTokens: Int,
                 reasoningEffort: QwenReasoningEffort? = nil,
                 preserveThinking: Bool = false,
-                inkling2Effort: MFTokenizer.Inkling2Effort? = nil,
                 effortFromThinkingSwitch: Bool = false,
                 media: [Int: [EngineMedia]] = [:]) {
         self.messages = messages
@@ -509,7 +394,6 @@ public struct EngineRequest: Sendable {
         self.maximumCompletionTokens = maximumCompletionTokens
         self.reasoningEffort = reasoningEffort
         self.preserveThinking = preserveThinking
-        self.inkling2Effort = inkling2Effort
         self.effortFromThinkingSwitch = effortFromThinkingSwitch
         self.media = media
     }
@@ -611,24 +495,19 @@ public struct EngineCompletion: Sendable {
     public var finishReason: EngineFinishReason
     public var usage: EngineUsage
     public var timings: EngineTimings
-    /// Operator-only runtime diagnostics from the native backend, never part
-    /// of an API response body.
-    public var diagnostics: RuntimeDiagnostics?
 
     public init(content: String,
                 reasoningContent: String? = nil,
                 toolCalls: [ParsedToolCall] = [],
                 finishReason: EngineFinishReason,
                 usage: EngineUsage,
-                timings: EngineTimings = EngineTimings(),
-                diagnostics: RuntimeDiagnostics? = nil) {
+                timings: EngineTimings = EngineTimings()) {
         self.content = content
         self.reasoningContent = reasoningContent
         self.toolCalls = toolCalls
         self.finishReason = finishReason
         self.usage = usage
         self.timings = timings
-        self.diagnostics = diagnostics
     }
 }
 

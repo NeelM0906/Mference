@@ -1,6 +1,6 @@
 import Foundation
 
-/// Whether a model download or native install is moving bytes right now,
+/// Whether a model download is moving bytes right now,
 /// read without awaiting: an update's relaunch waits while one is
 /// (App/docs/UPDATES.md section 2). Paused and failed transfers do not
 /// count; they resume after the relaunch.
@@ -13,8 +13,7 @@ public final class ModelTransferActivity {
 
     public var isActive: Bool { active.values.contains(true) }
 
-    /// Follows one manager's states (`DownloadManager.updates()`,
-    /// `NativeInstallManager.updates()`).
+    /// Follows one manager's states (`DownloadManager.updates()`).
     public func watch(_ updates: @escaping @Sendable () async -> AsyncStream<[AppModel: DownloadState]>) {
         let index = watchers.count
         watchers.append(Task { [weak self] in

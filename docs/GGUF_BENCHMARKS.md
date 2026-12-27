@@ -1,8 +1,7 @@
 # Compare two GGUF engine builds
 
 Use this protocol to find out how an engine change affects **the same answer**
-on one Mac. The [community benchmark](COMMUNITY_BENCHMARKS.md) covers the
-native CLI. The three assistant models run through the shared GGUF engine
+on one Mac. The three assistant models run through the shared GGUF engine
 in MferenceServer. The test sends requests to a temporary loopback listener.
 It never launches the Mac app or drives account actions.
 

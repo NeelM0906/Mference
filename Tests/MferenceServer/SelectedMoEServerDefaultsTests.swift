@@ -38,7 +38,7 @@ import Testing
             #expect(decoded.maxCompletionTokens == cap)
             #expect(decoded.tools?.isEmpty == true)
             let model = Capture(product, template)
-            let adapter = try serverLoadedModel(for: model)
+            let adapter = EngineModelAdapter(model: model)
             let validated = try OpenAIRequestValidator.validate(
                 decoded, modelID: id, dialect: adapter.chatDialect,
                 acceptsReasoningEffort: adapter.acceptsReasoningEffort,

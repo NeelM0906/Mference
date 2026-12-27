@@ -31,7 +31,7 @@ import Testing
             #expect(!options.contains { $0.isMemoryLimited })
         }
         let library = ModelLibrary(engine: services.engine, downloads: services.downloads,
-                                   imageDownloads: services.imageDownloads, installs: services.installs,
+                                   imageDownloads: services.imageDownloads,
                                    settings: services.settings, memoryFit: MemoryFit(physicalMemory: expectedMemory))
         await library.refresh()
         let model = LiveModelLibraryModel(library: library, settings: services.settings, downloads: services.downloads)

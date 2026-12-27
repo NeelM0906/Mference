@@ -45,9 +45,7 @@ jobs:
           python3 -B -m unittest discover -s Scripts/tests -p test_stage_gguf.py
           swift build -c release --force-resolved-versions
           Scripts/test.sh
-          .build/release/MferenceCLI --help
           .build/release/MferenceServer --help
-          .build/release/MferenceRepack --help
           swift build -c release --package-path App --force-resolved-versions
           python3 Scripts/tests/test_source_release.py
           LANG=en_US.UTF-8 ruby Scripts/check_markdown_links.rb

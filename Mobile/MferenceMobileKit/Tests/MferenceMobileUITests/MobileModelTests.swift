@@ -46,7 +46,7 @@ struct ChatHelperTests {
 
     @Test func engineLabelsSayWhereTheModelRan() {
         #expect(PhoneModel.quick.engineLabel == "Quick 4B · on this iPhone")
-        #expect(PhoneModel.deep.engineLabel == "Deep 27B · on your Mac")
+        #expect(PhoneModel.gemma.engineLabel == "Gemma 4 12B · on your Mac")
     }
 }
 
@@ -134,7 +134,7 @@ struct MobileAppModelTests {
         model.resolveHandoff(offer.id, sendToMac: true)
         #expect(model.currentMessages.first { $0.id == offer.id }?.handoff?.state == .sentToMac)
         await settle(model)
-        #expect(model.currentMessages.last?.engineLabel == "Deep 27B · on your Mac")
+        #expect(model.currentMessages.last?.engineLabel == "Gemma 4 12B · on your Mac")
         #expect(model.currentConversation?.isRunningOnMac == false)
         #expect(model.currentMessages.first { $0.id == offer.id }?.handoff?.state == .returnedFromMac)
     }
@@ -149,7 +149,7 @@ struct MobileAppModelTests {
         model.resolveHandoff(offer.id, sendToMac: true)
         await settle(model)
         let last = try #require(model.currentMessages.last)
-        #expect(last.engineLabel == "Deep 27B · on your Mac")
+        #expect(last.engineLabel == "Gemma 4 12B · on your Mac")
         #expect(last.text.contains("Revenue"))
         #expect(!last.text.contains("Priya"))
     }

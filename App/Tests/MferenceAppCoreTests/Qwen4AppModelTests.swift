@@ -59,7 +59,6 @@ import Testing
         // The engine lists it by part 1 and wants every other part beside it.
         #expect(EngineCatalogDiscovery.productGGUFFiles[source.localFileName] == .swiftQwen4)
         #expect(DownloadSource.imageUnderstanding[.swiftQwen4] == nil)
-        #expect(NativeInstallSource.product[.swiftQwen4] == nil)
         #expect(EngineService.notInstalledReason(.swiftQwen4) == "Not installed. Download it in Settings > Models.")
         // History retains the raw Qwen4 identity, distinct from Swift.
         #expect(AppModel(modelID: "qwen4-35b-a3b") == .qwen4)

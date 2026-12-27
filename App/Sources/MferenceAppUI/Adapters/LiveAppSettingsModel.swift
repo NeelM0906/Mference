@@ -217,7 +217,7 @@ extension ScreenModels {
     /// L6).
     public static func live(services: AppServices, memoryFit: MemoryFit = MemoryFit()) -> ScreenModels {
         let library = ModelLibrary(engine: services.engine, downloads: services.downloads,
-                                   imageDownloads: services.imageDownloads, installs: services.installs,
+                                   imageDownloads: services.imageDownloads,
                                    settings: services.settings, memoryFit: memoryFit)
         Task { await library.run() }
         let connections: any AppleConnectionsProviding = services.apple?.connections

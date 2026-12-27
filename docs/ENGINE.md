@@ -2,9 +2,9 @@
 
 `MferenceEngine` is the library between the runtime and its clients. It lists
 the models the product offers, keeps exactly one of them loaded, and runs
-chat requests on it, whatever runs the model underneath: Mference's own
-runtime for `.gturbo` installs, or llama.cpp linked in-process for `.gguf`
-files. Both the SwiftUI app and the library server use this API.
+chat requests on it. The models are GGUF files, run by llama.cpp linked
+in-process with Mference's Metal kernels. Both the SwiftUI app and
+`MferenceServer` use this API.
 
 ```
 MferenceServer (OpenAI API)   ·   SwiftUI app
@@ -13,8 +13,7 @@ MferenceServer (OpenAI API)   ·   SwiftUI app
    EngineCatalog   which models exist, by stable ID
    EngineHost      one resident model, one request at a time
    EngineModel     prepare (render) → generate (stream) → completion
-     ├─ NativeBackend   Model + ForwardRunnerFactory + runRawCompletion
-     └─ LlamaBackend    libllama (the three Mac app checkpoints)
+     └─ LlamaBackend    libllama
 ```
 
 This page covers the public API, the identifiers, and the lifecycle. Server
@@ -22,9 +21,9 @@ behaviour is in [OPENAI_SERVER.md](OPENAI_SERVER.md).
 
 ## Models and identifiers
 
-The Mac app and `MferenceServer --library` share
+The Mac app and `MferenceServer` share
 [`EngineProductSlot.shipping`](../Sources/MferenceEngine/EngineTypes.swift).
-Only these checkpoints are product models. Each uses the in-process GGUF
+Only these three models are supported. Each uses the in-process GGUF
 backend and the chat template stored in its main file.
 
 | Public ID | Architecture | Files | Memory floor |
@@ -358,11 +357,11 @@ up to the compact 32K baseline of 2,016 MiB including scratch.
 
 ### Model descriptors
 
-The engine name (`mference` or `llama.cpp`, `EngineKind`) is metadata. The UI
-shows it only in the model picker, and the API carries it as a plain field.
+The engine name (`EngineKind`, always `llama.cpp`) is metadata. The UI shows
+it only in the model picker, and the API carries it as a plain field.
 
 An `EngineModelDescriptor` is everything known before loading: ID, display
-name, engine, format (a `.gturbo` family or GGUF header facts), location, size
+name, engine, format (GGUF header facts), location, size
 on disk, native context, and product slot. `EngineCatalog` is a sorted,
 duplicate-free set of descriptors, plus the models it found but declined
 (`EngineCatalogSkip`, with a reason). A request for a declined model fails
@@ -434,7 +433,7 @@ carries no image decoders.
 
 `EngineHost` is an actor that owns the single model slot.
 
-- **One model at a time across all backends.** A request for another model
+- **One model at a time.** A request for another model
   first releases the resident one: the host calls its `unload()`, waits for
   it, and drops its reference. Only then does it start the next load, so peak
   memory is one model. The release finishes before the load starts, and the
@@ -495,12 +494,6 @@ An `EngineBackend` loads models of one `EngineKind`. The host keeps one
 backend per kind and calls `load` only with no other model resident.
 `EngineLoadOptions` carries one set of options for every backend:
 
-- `nativeMaxContext`: the context of `.gturbo` models. It defaults to the
-  server's `--max-context` default of 16,384, and nil means each model's
-  native maximum (`--max-context max`). A descriptor's `hostContextCap`
-  lowers either: Inkling 2 Mini runs at most 16,384 tokens (the tested
-  maximum on 32 GB) on a Mac under 48 GB, where its expert residency plan
-  stages layers.
 - `ggufMaxContext` sets a fixed GGUF context and disables adaptive growth.
   A fixed window defaults to 32,768 tokens and respects the native maximum.
   The server's numeric `--max-context` can lower that default. Padding
@@ -514,9 +507,8 @@ backend per kind and calls `load` only with no other model resident.
 - `draftDecoding` can permit MTP when the file contains a supported draft
   head and the memory plan allows it. `.off` disables it. `traits.usesDraftDecoding`
   reports which, and `EngineTimings` carries drafted and accepted tokens.
-- The native runtime controls already documented in
-  [RUNTIME_CONTROLS.md](RUNTIME_CONTROLS.md): prompt-cache mode and bytes,
-  integrity policy, shadow-prefetch budget, prefill chunk, reserved KV.
+- `promptCacheMode` and `promptCacheBytes` are the prompt-cache controls in
+  [RUNTIME_CONTROLS.md](RUNTIME_CONTROLS.md).
 
 A backend ignores the options that do not apply to it.
 
@@ -564,21 +556,12 @@ as text.
 ## Discovery
 
 `EngineCatalogDiscovery.discover` builds the catalog from what is on disk.
-Discovery reads metadata, file sizes, manifests, receipts and GGUF
-headers. It does not run inference. The Mac app separately verifies
-product digests and excludes non-product checkpoints.
+Discovery reads file sizes and GGUF headers. It does not run inference. The
+Mac app separately verifies the product digests.
 
 - **Library roots**, in order: the `Mference.libraryRoot` default (or
   `MFERENCE_LIBRARY_ROOT`), `~/llm-models`, the package checkout's
-  `scratch/`, and `~/Library/Application Support/Mference`. These are the
-  roots `MferenceServer --library` has always scanned. Each root
-  contributes itself and its immediate subdirectories as `.gturbo`
-  candidates.
-- **`.gturbo` installs** pass `EngineInstallProbe`: a manifest whose
-  architecture matches its family's baseline, `packed_experts/layout.json`,
-  and an install receipt bound to the manifest. These are the same checks as
-  the server's probe. A partial install, or a family with no runner, is
-  reported as skipped with the reason.
+  `scratch/`, and `~/Library/Application Support/Mference`.
 - **GGUF files** are the `.gguf` files directly in each root and in
   `~/llm-models/gguf` (a symlinked file counts). `EngineGGUFReader` parses
   only the header, through a 1 MiB read window: the
@@ -595,31 +578,9 @@ product digests and excludes non-product checkpoints.
 
 ### Product allowlist
 
-`EngineCatalogScope.product` matches exact product filenames, checks
+Discovery matches exact product filenames, checks
 the physical memory floor, verifies the architecture and part sizes and
 requires a context length in the GGUF header. The two Swift-Qwen4 files
 must be in the same directory. A missing shard, a different quantization
 or a renamed checkpoint with incompatible metadata is skipped.
 The server reports why a requested but skipped model cannot run.
-
-The developer scope `.all` (the server's `--catalog all`) also lists every
-other runnable model. Native installs keep the server's identifier rules:
-the family ID, or `<id>@<directory basename>` when the ID is shared or
-already taken by a product model, then `#n`. A GGUF that is not a product
-file is listed as its lowercased file name without `.gguf`.
-
-## Native backend
-
-`NativeBackend` runs `.gturbo` installs. Its model, `NativeEngineModel`, is
-the server's `ServerModelSession` lifted unchanged:
-
-- load: `Model.load`, then `ForwardRunnerFactory.make`
-- render with the install's tokenizer
-- single- or multi-prefix prompt reuse
-- structured decoding and stop strings
-- the shared `runRawCompletion` loop
-
-It is an adapter, so its output is byte-identical to the server's. `unload()` drops the model, runner, KV, and prompt caches, so the
-memory is released before the host loads the next model. The backend's
-operator notices (`--verify` fallback, prompt-cache sheds) reach the
-`onNotice` callback for the server's log.

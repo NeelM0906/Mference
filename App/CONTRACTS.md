@@ -12,8 +12,7 @@ preferences can refer to retired IDs. New requests use only
 3. Swift-Qwen4 35B-A3B IQ2_S requires both of its GGUF parts.
 
 See [the engine contract](../docs/ENGINE.md#models-and-identifiers) and
-[offline installer](docs/OFFLINE_INSTALLER.md). Older native installs,
-alternate models, and Apple Foundation Models are excluded from the
+[offline installer](docs/OFFLINE_INSTALLER.md). Alternate models and Apple Foundation Models are excluded from the
 default assistant path. Preserve the user's draft when discovery, memory
 or integrity prevents a send. The actual tool result determines whether
 the assistant may report success for a local action.
@@ -42,14 +41,7 @@ Rules that follow from them:
 - Views and view models import `MferenceAppCore`, `MferenceDesign` and
   SwiftUI only. Only `MferenceAppCore/Engine` and the composition root
   (`MferenceAppCore/Services/AppServices.swift`) import `MferenceEngine` or
-  `Mference`. Among the app's sources only
-  `MferenceAppCore/Models/RepackNativeInstaller.swift` imports
-  `MferenceRepackCore` (the native model installer), and only the composition
-  root builds a `RepackNativeInstaller`; everything else talks to
-  `NativeInstallManager`. Tests drive the manager with a scripted
-  `NativeInstalling` and check `RepackNativeInstaller`'s options, host guard
-  and saved state directly (`NativeInstallTests.swift`), without running an install
-  or reaching the network.
+  `Mference`.
 - Only `MferenceAppCore/Speech` imports `FluidAudio`, uses AVFoundation
   capture (`AVAudioEngine` input, `AVCaptureDevice`) or creates Core Audio
   process taps; everything else talks to `SpeechServicing`. Tests use
@@ -194,7 +186,7 @@ identity), and refuses while a process runs from it.
 
 ## Engine: image understanding (Phase 2, 2026-11-24)
 
-`EngineServicing` gains what lets Quick and Deep see pictures:
+`EngineServicing` gains what lets Gemma 4 see pictures:
 
 - `ChatTurn.images: [ChatImage]` (encoded picture bytes) on user turns.
   `EngineService` decodes them for a model whose engine traits say
@@ -202,16 +194,15 @@ identity), and refuses while a process runs from it.
   them for every other model. `ConversationStore.turns(for:seesImages:)` sends
   a message's pictures in every later turn too, so prompt reuse holds; the
   text read from them stays in the turn either way.
-- `AppModel.supportsImageUnderstanding` (Quick, Deep) and
+- `AppModel.supportsImageUnderstanding` (Gemma 4) and
   `ModelOption.seesImages` / `imageUnderstandingBytes` (the add-on is installed
   and paired).
 - The add-on's pins are `DownloadSource.imageUnderstanding`; it downloads
   through its own `DownloadManager` (`AppServices.imageDownloads`) into
-  `~/llm-models/gguf`, where the engine pairs it with the model. Quick's is
-  saved as `Qwen3.5-4B-mmproj-F16.gguf`. The Model Library shows it as
-  "Image understanding" under Quick and Deep (download after approval,
-  remove), and the chat offers it once, on the first picture attached to
-  Quick or Deep without it (`AppSettings.hasOfferedImageUnderstanding`).
+  `~/llm-models/gguf`, where the engine pairs it with the model. The Model
+  Library shows it as "Image understanding" under Gemma 4 (download after
+  approval, remove), and the chat offers it once, on the first picture attached
+  without it (`AppSettings.hasOfferedImageUnderstanding`).
   Until it is installed, pictures reach the model as their OCR text.
 
 Apple's on-device model (2026-11-24): where FoundationModels reports the
@@ -220,24 +211,11 @@ row `seesImages`, and `FoundationChatModel` sends a user turn's pictures as
 image attachments ahead of its text, in history turns too. Nothing to
 download, so the chat never offers image understanding for it.
 
-## AppModel: Bonsai 2.5 27B (2026-11-25)
+## AppModel: picker grouping (2026-11-27)
 
-`AppModel.bonsai27b` (`bonsai-2.5-27b-q2_0`, `EngineProductSlot.bonsai27b`):
-PrismML's Ternary Bonsai 2.5 27B, llama.cpp's stock `Q2_0` with its MTP head,
-in the "Also on this Mac" group. It follows Deep's rules: offered only on Macs
-with more than 16 GB, downloaded after approval
-(`DownloadSource.bonsai27b`), and image understanding through its own Q8_0
-projector (`DownloadSource.bonsai27bImageUnderstanding`).
-
-## AppModel: picker grouping and Inkling's label (2026-11-27)
-
-The chat's model picker groups its rows by size (Small, Large, Mixture of
-experts; the default) or by family, from `ModelPickerGrouping` in
-`MferenceAppCore/Models`, and keeps the choice under its `storageKey`.
-`ModelGroup` is unchanged: the menu bar still uses it, and
-`group == .recommended` now draws a Recommended tag on Quick and Deep inside
-their picker section. `AppModel.isPreview` is Maple only, and Inkling 2 Mini's
-`detail` is "Looped MoE" (it was "Mini").
+The chat's model picker groups its rows by size or by family, from
+`ModelPickerGrouping` in `MferenceAppCore/Models`, and keeps the choice under
+its `storageKey`. `ModelGroup` is unchanged: the menu bar still uses it.
 
 ## AppModel: MiniCPM5 15B-A2.5B (2026-12-04)
 
@@ -250,30 +228,21 @@ where the file and its KV fit (16 GB and up), downloaded from
 `DownloadSource.minicpm5_15b`. Text only, no MTP head; the thinking switch
 applies (its template reads `enable_thinking`).
 
-## AppModel: Qwen 4 replaces Qwen 3.6 (2026-12-04)
+## AppModel: retired models (2026-12-27)
 
-`AppModel.qwen4` (`qwen4-35b-a3b`, `EngineProductSlot.qwen4`): Unsloth's
-UD-IQ3_S of Qwen4 35B-A3B, run by llama.cpp with MTP, in the "Also on this
-Mac" group and the picker's Mixture of experts and Qwen sections, offered on
-Macs with 32 GB or more. `DownloadSource.qwen4` downloads both parts of the
-split GGUF (`DownloadSource.parts`): part 2 first, then part 1, the file the
-engine lists the model by. `AppModel.qwen36` is removed, with its native
-install: a chat or default that named it opens on Quick, and an existing
-`qwen36.gturbo` is left on disk, unlisted by the app. The engine and
-`MferenceServer --library` still serve the `qwen36` slot.
+The engine runs only `AppModel.engineModels`; the native engine, its installs
+and its installer are gone. The retired cases stay in `AppModel` so that an
+answer they wrote keeps its author's name. Each has no `EngineProductSlot` and
+no `DownloadSource`, and `AppModel.currentSelection` returns nil for it, so a
+new request uses a current model. Their files are left on disk, unlisted.
 
-Every switch over `AppModel` handles `.qwen4` and has no `.qwen36` case;
-`AppModel(rawValue: "qwen36")` is `nil`. A picker row for a missing model
-that Settings > Models does not offer on this Mac (below its memory floor, or
-too large for its memory: `MemoryFit.missingModelReason`) gives the memory
-reason; otherwise it says
-where the model comes from: "Download it in Settings > Models" for a model in
-`DownloadSource.product`, "Install it in Settings > Models" for one in
-`NativeInstallSource.product`. With only part 1 of Qwen 4 on disk, the
-engine's "incomplete split GGUF" reason reads instead that one of its two
-files is missing and to download it in Settings > Models. "Add a model
-file" accepts either part of Qwen 4 and saves it under its own name, and
-refuses before copying the file of a model this Mac does not offer
+A picker row for a missing model that Settings > Models does not offer on this
+Mac (below its memory floor, or too large for its memory:
+`MemoryFit.missingModelReason`) gives the memory reason; otherwise it says
+"Download it in Settings > Models". With only one part of Swift-Qwen4 on disk,
+the engine's "incomplete split GGUF" reason reads instead that one of its two
+files is missing. "Add a model file" accepts either part, saves it under its own
+name, and refuses before copying the file of a model this Mac does not offer
 (`ModelImportError.notOfferedHere`).
 
 ## Engine: per-answer usage in `GenerationSummary` (2026-12-09)

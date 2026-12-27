@@ -3,7 +3,7 @@ import Foundation
 import MferenceEngine
 
 /// All three Mac products are GGUF. Probe their exact filenames in the
-/// usual library roots, without enumerating other files or native installs.
+/// usual library roots, without enumerating other files.
 /// Validate a source and its companion parts before parsing a GGUF header.
 struct AppCatalog: Sendable {
     let fileSystem: EngineCatalogDiscovery.FileSystem
@@ -15,7 +15,6 @@ struct AppCatalog: Sendable {
         let names = (Array(primary.keys) + sources.flatMap { $0.parts.map(\.localFileName) }).sorted()
         let cache = DownloadManager.DiscoveryCache()
         var files = EngineCatalogDiscovery.FileSystem.live
-        files.childDirectories = { _ in [] }
         files.ggufFiles = { directory in
             guard directory.isFileURL else { return [] }
             var root = stat()
@@ -43,7 +42,6 @@ struct AppCatalog: Sendable {
                   home: URL = FileManager.default.homeDirectoryForCurrentUser,
                   physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> EngineCatalog {
         let directories = EngineCatalogDiscovery.defaultGGUFDirectories(roots: roots, homeDirectoryURL: home)
-        return EngineCatalogDiscovery.discover(roots: [], ggufDirectories: directories, scope: .product,
-                                               fileSystem: fileSystem, physicalMemory: physicalMemory)
+        return EngineCatalogDiscovery.discover(ggufDirectories: directories, fileSystem: fileSystem, physicalMemory: physicalMemory)
     }
 }

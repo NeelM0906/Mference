@@ -23,12 +23,12 @@ struct OpenAIValidationTests {
         for fields in [#""repeat_penalty":1.1,"repetition_penalty":1.2"#,
                        #""repeat_last_n":-2"#] {
             #expect(throws: ServerRequestError.self) {
-                _ = try OpenAIRequestValidator.validate(samplingRequest(fields), modelID: "qwen36-alias",
+                _ = try OpenAIRequestValidator.validate(samplingRequest(fields), modelID: "sampling-alias",
                     dialect: .chatml, acceptsReasoningEffort: true, qwenReasoning: false)
             }
         }
         let r = try OpenAIRequestValidator.validate(
-            samplingRequest(#""repeat_penalty":1.0,"repeat_last_n":-1"#), modelID: "qwen36-alias",
+            samplingRequest(#""repeat_penalty":1.0,"repeat_last_n":-1"#), modelID: "sampling-alias",
             dialect: .chatml, acceptsReasoningEffort: true, qwenReasoning: false)
         #expect(r.generationConfig.repeatLastN == -1)
     }
@@ -75,7 +75,7 @@ struct OpenAIValidationTests {
         for value in ["-2.0", "-1.5", "0.0", "1.5", "2.0"] {
             let request = try samplingRequest(#""presence_penalty":\#(value),"min_p":0.0"#)
             let validated = try OpenAIRequestValidator.validate(
-                request, modelID: "qwen36-alias", dialect: .chatml,
+                request, modelID: "sampling-alias", dialect: .chatml,
                 acceptsReasoningEffort: true, qwenReasoning: false)
             #expect(validated.generationConfig.presencePenalty == Float(value))
             #expect(validated.generationConfig.minP == 0)
@@ -88,7 +88,7 @@ struct OpenAIValidationTests {
         }
         for fields in ["", #""presence_penalty":0,"min_p":0"#] {
             let validated = try OpenAIRequestValidator.validate(
-                samplingRequest(fields), modelID: "qwen36-alias", dialect: .chatml,
+                samplingRequest(fields), modelID: "sampling-alias", dialect: .chatml,
                 acceptsReasoningEffort: true, qwenReasoning: false)
             #expect(validated.generationConfig.presencePenalty == 0)
             #expect(validated.generationConfig.minP == (fields.isEmpty ? 0.05 : 0))
@@ -102,7 +102,7 @@ struct OpenAIValidationTests {
                 let request = try samplingRequest("\"\(field)\":\(value)", allowNonfinite: true)
                 do {
                     _ = try OpenAIRequestValidator.validate(
-                        request, modelID: "qwen36-alias", dialect: .chatml,
+                        request, modelID: "sampling-alias", dialect: .chatml,
                         acceptsReasoningEffort: true, qwenReasoning: false)
                     Issue.record("accepted invalid \(field)=\(value)")
                 } catch let error as ServerRequestError {
@@ -126,7 +126,7 @@ struct OpenAIValidationTests {
         }
         let extra = fields.isEmpty ? "" : "," + fields
         return try decoder.decode(OpenAIChatRequest.self, from: Data("""
-        {"model":"qwen36-alias","messages":[{"role":"user","content":"Hi"}],
+        {"model":"sampling-alias","messages":[{"role":"user","content":"Hi"}],
          "chat_template_kwargs":{"enable_thinking":true},"temperature":1.0,
          "top_p":0.95,"top_k":20,"repetition_penalty":1.0\(extra)}
         """.utf8))
@@ -177,15 +177,13 @@ struct OpenAIValidationTests {
     /// The captured tool-result turn renders through the ChatML template:
     /// the historical call and its result reach the prompt as tool-call and
     /// tool-response blocks.
-    @Test func capturedOpenCodeToolResultRendersThroughChatML() async throws {
+    @Test func capturedOpenCodeToolResultRendersThroughChatML() throws {
         let request = try fixture("opencode-1.15.11-tool-result.json")
         let validated = try OpenAIRequestValidator.validate(
             request, modelID: request.model)
-        let tokenizer = try await ChatMLTokenizerFixture.load()
-        let ids = try tokenizer.encodeToolChat(
-            messages: validated.messages, tools: validated.tools)
-        #expect(ids.contains(tokenizer.toolCallStartID))
-        #expect(ids.contains(tokenizer.toolResponseID))
+        let rendered = try ChatMLTemplateFixture.render(validated)
+        #expect(rendered.contains("<tool_call>"))
+        #expect(rendered.contains("<tool_response>"))
     }
 
     @Test func requiredToolChoiceIsRejected() throws {
@@ -198,7 +196,7 @@ struct OpenAIValidationTests {
         }
     }
 
-    @Test func wideIntegerToolArgumentsRoundTripExactly() async throws {
+    @Test func wideIntegerToolArgumentsRoundTripExactly() throws {
         let expected = "9007199254740993"
         // Wide integers at the 64-bit edges survive JSONValue encode and decode
         // exactly, and render into the ChatML tool-call block unchanged.
@@ -239,12 +237,7 @@ struct OpenAIValidationTests {
         let validated = try OpenAIRequestValidator.validate(request, modelID: "m")
         let call = try #require(validated.messages[1].toolCalls.first)
         #expect(try call.arguments.encoded().contains(#""id":\#(expected)"#))
-        let tokenizer = try await ChatMLTokenizerFixture.load()
-        let rendered = tokenizer.decode(
-            try tokenizer.encodeToolChat(
-                messages: validated.messages,
-                tools: validated.tools),
-            skipSpecialTokens: false)
+        let rendered = try ChatMLTemplateFixture.render(validated)
         #expect(rendered.contains(expected))
 
         let unrepresentableHistory = Data(#"""
@@ -275,7 +268,7 @@ struct OpenAIValidationTests {
         }
     }
 
-    @Test func acceptedNonIdentifierParameterKeysParseAndRender() async throws {
+    @Test func acceptedNonIdentifierParameterKeysParseAndRender() throws {
         let data = Data(#"""
         {
           "model":"m",
@@ -298,13 +291,10 @@ struct OpenAIValidationTests {
         """#.utf8)
         let request = try JSONDecoder().decode(OpenAIChatRequest.self, from: data)
         let validated = try OpenAIRequestValidator.validate(request, modelID: "m")
-        let tokenizer = try await ChatMLTokenizerFixture.load()
-        _ = try tokenizer.encodeToolChat(
-            messages: validated.messages,
-            tools: validated.tools)
+        #expect(try ChatMLTemplateFixture.render(validated).contains("child-key"))
     }
 
-    @Test func unionAndTypelessToolSchemasRenderWithoutThrowing() async throws {
+    @Test func unionAndTypelessToolSchemasRenderWithoutThrowing() throws {
         // pi's `mcp` tool (anyOf string|object), a kagi-style nullable integer
         // (anyOf integer|null), a github-style anyOf string|array, and a bare
         // enum with no `type` — union and typeless shapes real clients send.
@@ -339,11 +329,7 @@ struct OpenAIValidationTests {
         """#.utf8)
         let request = try JSONDecoder().decode(OpenAIChatRequest.self, from: data)
         let validated = try OpenAIRequestValidator.validate(request, modelID: "m")
-        let tokenizer = try await ChatMLTokenizerFixture.load()
-        let rendered = tokenizer.decode(
-            try tokenizer.encodeToolChat(
-                messages: validated.messages, tools: validated.tools),
-            skipSpecialTokens: false)
+        let rendered = try ChatMLTemplateFixture.render(validated)
         #expect(rendered.contains("mcp"))
         #expect(rendered.contains("args"))
     }
@@ -550,112 +536,51 @@ struct StreamingStopMatcherTests {
 
 @Suite("Server arguments")
 struct ServerArgumentTests {
-    @Test func usageListsInstalledModelFamilies() {
-        for modelID in [
-            "qwen3.6-35b-a3b",
-            "qwen3.8-27b-4bit",
-            "maple-preview-2bit-mlx",
-            "minicpm5-2b-int4g64",
-        ] {
-            #expect(ServerArguments.usage.contains(modelID))
+    @Test func usageListsTheSupportedModels() {
+        for product in EngineProductSlot.shipping {
+            #expect(ServerArguments.usage.contains(product.modelID))
         }
     }
 
     @Test func defaults() throws {
-        let arguments = try ServerArguments.parse(["--model", "model.gturbo"])
+        let arguments = try ServerArguments.parse([])
         #expect(arguments.port == 8080)
         #expect(arguments.bindMode == .loopback)
-        #expect(arguments.maxContext == 16_384)
+        #expect(arguments.maxContext == nil)
         #expect(arguments.queueLimit == 4)
         #expect(arguments.promptCacheMode == .multiPrefix)
     }
 
-    @Test func parsesAndAdvertises128KContext() throws {
-        let arguments = try ServerArguments.parse([
-            "--model", "model.gturbo",
-            "--max-context", "128000",
-        ])
-        #expect(arguments.maxContext == 128_000)
-        #expect(ServerArguments.usage.contains("128000"))
+    /// Lengths up to 262,144 are accepted; the models run with at most 32,768.
+    @Test(arguments: [(1, 1), (32_768, 32_768), (100_000, 32_768), (262_144, 32_768)])
+    func parsesContextLengthsAndCapsThem(tokens: Int, resolved: Int) throws {
+        let arguments = try ServerArguments.parse(["--max-context", String(tokens)])
+        #expect(arguments.maxContext == resolved)
     }
 
-    /// Any length up to the largest native context; each model then enforces
-    /// its own limit when it loads.
-    @Test(arguments: [1, 100_000, 131_072, 262_144])
-    func parsesAnyContextUpToTheLargestNativeLimit(tokens: Int) throws {
-        let arguments = try ServerArguments.parse([
-            "--model", "model.gturbo",
-            "--max-context", String(tokens),
-        ])
-        #expect(arguments.maxContext == tokens)
-    }
-
-    /// `max` gives every model its own native context, so one library can
-    /// serve Maple at 128,000 and Qwen 3.6 at 262,144.
-    @Test func maxLeavesTheContextToEachModel() throws {
-        let arguments = try ServerArguments.parse(["--library", "--max-context", "max"])
-        #expect(arguments.maxContext == nil)
+    @Test func maxIsTheDefaultContext() throws {
+        #expect(try ServerArguments.parse(["--max-context", "max"]).maxContext == nil)
         #expect(ServerArguments.usage.contains("max"))
-        #expect(ServerModelSession.resolvedMaxContext(nil, family: .qwen36) == 262_144)
-        #expect(ServerModelSession.resolvedMaxContext(nil, family: .qwen38) == 262_144)
-        #expect(ServerModelSession.resolvedMaxContext(nil, family: .maple) == 128_000)
-        #expect(ServerModelSession.resolvedMaxContext(nil, family: .minicpm5) == 131_072)
-        #expect(ServerModelSession.resolvedMaxContext(32_768, family: .qwen36) == 32_768)
-    }
-
-    /// Inkling 2 Mini on a Mac under 48 GB (the residency plan stages layers)
-    /// runs at most 16,384 tokens, whatever `--max-context` asks; from 48 GB it has
-    /// its native 262,144. No other family is capped by the host.
-    @Test func inkling2ContextIsCappedUnderFortyEightGigabytes() {
-        let small: UInt64 = 32 << 30, big: UInt64 = 64 << 30
-        #expect(ServerModelSession.resolvedMaxContext(nil, family: .inkling2Loop, physicalMemory: small) == 16_384)
-        #expect(ServerModelSession.resolvedMaxContext(65_536, family: .inkling2Loop, physicalMemory: small) == 16_384)
-        #expect(ServerModelSession.resolvedMaxContext(16_384, family: .inkling2Loop, physicalMemory: small) == 16_384)
-        #expect(ServerModelSession.resolvedMaxContext(8_192, family: .inkling2Loop, physicalMemory: small) == 8_192)
-        #expect(ServerModelSession.resolvedMaxContext(nil, family: .inkling2Loop, physicalMemory: big) == 262_144)
-        #expect(ServerModelSession.resolvedMaxContext(nil, family: .qwen36, physicalMemory: small) == 262_144)
-        #expect(ServerModelSession.resolvedMaxContext(100_000, family: .maple, physicalMemory: small) == 100_000)
-        #expect(ServerModelSession.resolvedMaxContext(32_768, family: .inkling2Loop, physicalMemory: small) == 16_384)
-        #expect(ServerModelSession.resolvedMaxContext(32_768, family: .inkling2Loop, physicalMemory: big) == 32_768)
-    }
-
-    /// The single-model server path resolves every existing family's context
-    /// exactly as before the Inkling 2 cap, at the default, explicit and
-    /// `max` settings, on every host size.
-    @Test func existingFamiliesResolveTheContextTheyHadBefore() {
-        let settings: [Int?] = [ServerArguments.defaultMaxContext, 4_096, 40_960, 131_072, 200_000, 262_144, nil]
-        for family in [ModelFamily.qwen36, .qwen38, .minicpm5, .maple] {
-            for gigabytes: UInt64 in [8, 16, 32, 47, 48, 64] {
-                for setting in settings {
-                    #expect(ServerModelSession.resolvedMaxContext(setting, family: family,
-                                                                  physicalMemory: gigabytes << 30)
-                            == setting ?? family.maximumContext)
-                }
-            }
-        }
     }
 
     @Test(arguments: ["0", "-1", "262145", "1048576", "16k", "", "MAX"])
     func rejectsContextsNoModelCanUse(value: String) {
         #expect(throws: ServerArgumentError.self) {
-            try ServerArguments.parse(["--model", "model.gturbo", "--max-context", value])
+            try ServerArguments.parse(["--max-context", value])
         }
     }
 
     @Test func parsesSinglePrefixModeAndRejectsUnknownMode() throws {
         let arguments = try ServerArguments.parse([
-            "--model", "model.gturbo",
             "--prompt-cache-mode", "single-prefix",
         ])
         #expect(arguments.promptCacheMode == .singlePrefix)
         let rollback = try ServerArguments.parse([
-            "--model", "model.gturbo",
             "--prompt-cache-mode", "off",
         ])
         #expect(rollback.promptCacheMode == .off)
         #expect(throws: ServerArgumentError.self) {
             try ServerArguments.parse([
-                "--model", "model.gturbo",
                 "--prompt-cache-mode", "many",
             ])
         }
@@ -663,19 +588,16 @@ struct ServerArgumentTests {
 
     @Test func parsesBindModeAndRejectsUnknownMode() throws {
         let tailnet = try ServerArguments.parse([
-            "--model", "model.gturbo",
             "--bind", "tailnet",
         ])
         #expect(tailnet.bindMode == .tailnet)
         let loopback = try ServerArguments.parse([
-            "--model", "model.gturbo",
             "--bind", "loopback",
         ])
         #expect(loopback.bindMode == .loopback)
         for rejected in ["public", "0.0.0.0", "lan", ""] {
             #expect(throws: ServerArgumentError.self) {
                 try ServerArguments.parse([
-                    "--model", "model.gturbo",
                     "--bind", rejected,
                 ])
             }

@@ -12,9 +12,9 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
         case paused(fraction: Double, receivedBytes: UInt64, totalBytes: UInt64)
         case verifying
         case failed(message: String)
-        /// Not on this Mac and not downloadable from the app (native installs).
+        /// Not on this Mac and not downloadable from the app.
         case notInstalled(reason: String)
-        /// Not offered on this Mac (Deep on 16 GB or less, L4).
+        /// Not offered on this Mac (its memory floor, L4).
         case notOffered(reason: String)
     }
 
@@ -22,15 +22,9 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
     public var state: State
     /// On disk when installed, the download's size otherwise; 0 when unknown.
     public var sizeBytes: UInt64
-    /// Expected remaining transfer for split files, or a native install's
-    /// download size. The installed footprint stays in sizeBytes.
+    /// Expected remaining transfer for split files. The installed footprint stays in sizeBytes.
     public var downloadBytes: UInt64?
     public var hasSplitTransfer = false
-    /// Installed by Mference's installer (a native model) rather than
-    /// downloaded as one file. A failed install resumes from what it saved.
-    public var isNativeInstall = false
-    /// A failed native install left bytes to resume from.
-    public var hasSavedInstall = false
     public var isDefault: Bool
     public var fit: MemoryFit.Verdict
     /// Licence of a downloadable model ("Apache 2.0"); nil when unknown.
@@ -49,21 +43,13 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
 
     public var id: String { model.modelID }
 
-    /// "Quick · Qwen3.5 4B".
+    /// "Gemma 4 · 12B · Mference R4".
     public var title: String {
         switch model {
-        case .quick: "Quick · Qwen3.5 4B"
-        case .deep: "Deep · Qwen3.8 27B"
-        case .bonsai27b: "Bonsai 2.5 · 27B"
-        case .inkling2Mini: "Inkling 2 · Mini"
         case .gemma4_12b: "Gemma 4 · 12B · Mference R4"
         case .swiftQwen4: "Swift-Qwen4 · 35B-A3B"
-        case .qwen4: "Qwen 4 · 35B-A3B"
-        case .minicpm5: "MiniCPM5 · 2B"
-        case .minicpm5_1b: "MiniCPM5 · 1B"
         case .minicpm5_15b: "MiniCPM5 · 15B-A2.5B"
-        case .maple: "Maple · Preview"
-        case .apple: "Apple Intelligence"
+        default: model.name
         }
     }
 
@@ -120,9 +106,8 @@ public struct ImageUnderstandingRow: Sendable, Hashable {
 }
 
 /// The model library: installed or missing from the engine's catalog, sizes,
-/// memory fit, and downloads (spec 4.3, A3): the GGUF models through
-/// `DownloadManager`, the native ones through `NativeInstallManager`.
-/// Downloads and installs need the person's approval; this model never
+/// memory fit, and downloads through `DownloadManager` (spec 4.3, A3).
+/// Downloads need the person's approval; this model never
 /// starts one on its own.
 @MainActor
 @Observable
@@ -135,7 +120,6 @@ public final class ModelLibrary {
     @ObservationIgnored private let engine: any EngineServicing
     @ObservationIgnored private let downloads: DownloadManager?
     @ObservationIgnored private let imageDownloads: DownloadManager?
-    @ObservationIgnored private let installs: NativeInstallManager?
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private var options: [ModelOption] = []
     @ObservationIgnored private var engineStatus = EngineServiceStatus.empty
@@ -144,16 +128,13 @@ public final class ModelLibrary {
     @ObservationIgnored private var splitBytes: [AppModel: UInt64] = [:]
     @ObservationIgnored private var downloadStates: [AppModel: DownloadState] = [:]
     @ObservationIgnored private var imageDownloadStates: [AppModel: DownloadState] = [:]
-    @ObservationIgnored private var installStates: [AppModel: DownloadState] = [:]
 
     public init(engine: any EngineServicing, downloads: DownloadManager?, imageDownloads: DownloadManager? = nil,
-                installs: NativeInstallManager? = nil,
                 settings: AppSettings,
                 memoryFit: MemoryFit = MemoryFit(), chipName: String? = MemoryFit.chipName) {
         self.engine = engine
         self.downloads = downloads
         self.imageDownloads = imageDownloads
-        self.installs = installs
         self.settings = settings
         self.memoryFit = memoryFit
         self.chipName = chipName
@@ -167,33 +148,18 @@ public final class ModelLibrary {
         return "This Mac: \(memoryFit.memoryText) memory."
     }
 
-    /// Follows the engine, the downloads and the installs; call from the
+    /// Follows the engine and the downloads; call from the
     /// view's `.task`.
     public func run() async {
         await refresh()
         let engine = self.engine
         let downloads = self.downloads
         let imageDownloads = self.imageDownloads
-        let installs = self.installs
-        // Four followers; all stop when the caller's task is cancelled.
+        // Three followers; all stop when the caller's task is cancelled.
         async let engineDone: Void = followEngine(engine.statusUpdates())
         async let downloadsDone: Void = followDownloads(await downloads?.updates())
         async let imagesDone: Void = followImageDownloads(await imageDownloads?.updates())
-        async let installsDone: Void = followInstalls(await installs?.updates())
-        _ = await (engineDone, downloadsDone, imagesDone, installsDone)
-    }
-
-    private func followInstalls(_ updates: AsyncStream<[AppModel: DownloadState]>?) async {
-        guard let updates else { return }
-        for await states in updates {
-            installStates = states
-            // A finished install: the engine's catalog has it now.
-            let newlyInstalled = states.contains { model, state in
-                if case .installed = state { return row(for: model)?.state != .installed }
-                return false
-            }
-            if newlyInstalled { await refreshOptions() } else { rebuild() }
-        }
+        _ = await (engineDone, downloadsDone, imagesDone)
     }
 
     private func followImageDownloads(_ updates: AsyncStream<[AppModel: DownloadState]>?) async {
@@ -250,11 +216,6 @@ public final class ModelLibrary {
                 imageDownloadStates[model] = await imageDownloads.state(of: model)
             }
         }
-        if let installs {
-            for model in AppModel.engineModels where installs.source(for: model) != nil {
-                installStates[model] = await installs.state(of: model)
-            }
-        }
         await refreshOptions()
     }
 
@@ -268,14 +229,8 @@ public final class ModelLibrary {
         rows = AppModel.engineModels.map { model in
             let option = options.first { $0.model == model }
             let source = downloads?.source(for: model)
-            // A native install the engine found but cannot run keeps its
-            // reason: installing would only add a second copy. One it cannot
-            // use (moved) keeps its reason too, and may be reinstalled.
-            let install = source == nil && (engineSkipReason(model, option: option) == nil
-                                            || canReinstall(model, option: option))
-                ? installs?.source(for: model) : nil
             let isInstalled: Bool = if case .notInstalled? = option?.availability { false } else { option != nil }
-            let size = isInstalled ? (option?.sizeBytes ?? 0) : (source?.totalBytes ?? install?.installedBytes ?? 0)
+            let size = isInstalled ? (option?.sizeBytes ?? 0) : (source?.totalBytes ?? 0)
             let state: ModelLibraryRow.State
             if isInstalled {
                 state = .installed
@@ -283,12 +238,6 @@ public final class ModelLibrary {
                 state = .notOffered(reason: reason)
             } else if source != nil {
                 state = Self.state(downloadStates[model] ?? .notStarted)
-            } else if install != nil, let reason = unusableReason(model, option: option),
-                      case .notStarted = installStates[model] ?? .notStarted {
-                // Until a reinstall starts, the row says why.
-                state = .notInstalled(reason: reason)
-            } else if install != nil {
-                state = Self.state(installStates[model] ?? .notStarted)
             } else if case .notInstalled(let reason)? = option?.availability {
                 state = .notInstalled(reason: reason)
             } else {
@@ -306,12 +255,6 @@ public final class ModelLibrary {
             if !isInstalled, let remaining = splitBytes[model] {
                 row.downloadBytes = remaining
                 row.hasSplitTransfer = splitTransfers[model] == true
-            }
-            if !isInstalled, let install {
-                row.isNativeInstall = true
-                // Only Retry on a failed row reads it.
-                if case .failed = state { row.hasSavedInstall = installs?.hasSavedInstall(model) ?? false }
-                if install.downloadBytes != install.installedBytes { row.downloadBytes = install.downloadBytes }
             }
             if isInstalled, engineStatus.lastLoadFailureModel == model, option?.availability == .ready {
                 row.loadFailure = engineStatus.lastLoadFailure
@@ -381,51 +324,6 @@ public final class ModelLibrary {
         }
     }
 
-    /// The approval dialog's facts for a native `model`: nil when the app
-    /// cannot install it on this Mac, or when the engine already found an
-    /// install of it that it cannot run.
-    public func installSource(for model: AppModel) -> NativeInstallSource? {
-        let option = options.first { $0.model == model }
-        guard memoryFit.isOffered(model), downloads?.source(for: model) == nil,
-              engineSkipReason(model, option: option) == nil || canReinstall(model, option: option)
-        else { return nil }
-        return installs?.source(for: model)
-    }
-
-    /// Why the engine cannot use the install of `model` it found (moved),
-    /// when that is why it is not installed (`UnusableInstall`).
-    private func unusableReason(_ model: AppModel, option: ModelOption?) -> String? {
-        guard case .notInstalled(let reason)? = option?.availability, UnusableInstall.isUnusable(reason)
-        else { return nil }
-        return reason
-    }
-
-    /// An install the engine cannot use may be installed again, unless the
-    /// new install would land in the very folder it sits in.
-    private func canReinstall(_ model: AppModel, option: ModelOption?) -> Bool {
-        guard unusableReason(model, option: option) != nil, let installs,
-              let source = installs.source(for: model) else { return false }
-        let target = installs.destination.appending(path: source.directoryName, directoryHint: .isDirectory)
-        return option?.location?.standardizedFileURL.path != target.standardizedFileURL.path
-    }
-
-    /// The engine's reason when it lists `model` as not installed for a
-    /// reason of its own (an install it skipped), rather than because it is
-    /// simply missing or not offered for memory.
-    private func engineSkipReason(_ model: AppModel, option: ModelOption?) -> String? {
-        guard case .notInstalled(let reason)? = option?.availability,
-              reason != EngineService.notInstalledReason(model),
-              reason != memoryFit.missingModelReason(model)
-        else { return nil }
-        return reason
-    }
-
-    /// Starts or continues an approved native install; errors land in the row.
-    public func startInstall(_ approval: NativeInstallApproval) {
-        guard let installs else { return }
-        Task { try? await installs.install(approval) }
-    }
-
     /// Adds a model file the person picked: validated against the pinned
     /// product files, copied into the downloads folder, then the engine's
     /// catalog is refreshed so the row shows it installed. The original is
@@ -454,11 +352,11 @@ public final class ModelLibrary {
         return model
     }
 
-    /// Retry after a failed load: loads an installed model again (the Deep
+    /// Retry after a failed load: loads an installed model again (the memory
     /// gate still applies; a local load needs no network, so offline mode
     /// does not block it). It never starts or continues a download: those
     /// go only through the approval paths (`startDownload`), so this is not a
-    /// second way to fetch Deep (L4). For anything not installed it does
+    /// second way to fetch a model (L4). For anything not installed it does
     /// nothing.
     public func retryLoad(_ model: AppModel) {
         guard memoryFit.isOffered(model), let target = row(for: model), target.state == .installed else { return }
@@ -520,23 +418,15 @@ public final class ModelLibrary {
         Task { try? await imageDownloads.remove(model, file: paired) }
     }
 
-    /// Pauses a download or a native install, keeping what it saved.
+    /// Pauses a download, keeping what it saved.
     public func pauseDownload(_ model: AppModel) {
-        if let installs, downloads?.source(for: model) == nil, installs.source(for: model) != nil {
-            Task { await installs.pause(model) }
-            return
-        }
         guard let downloads else { return }
         Task { await downloads.pause(model) }
         pauseImageUnderstanding(model)
     }
 
-    /// Stops a download or a native install and removes what it saved.
+    /// Stops a download and removes what it saved.
     public func discardDownload(_ model: AppModel) {
-        if let installs, downloads?.source(for: model) == nil, installs.source(for: model) != nil {
-            Task { await installs.discard(model) }
-            return
-        }
         guard let downloads else { return }
         let imageDownloads = self.imageDownloads
         Task {

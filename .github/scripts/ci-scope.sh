@@ -6,18 +6,15 @@
 #   docs  every path is documentation; only the docs job runs.
 #   t0    every path is engine, server, llama.cpp, script or documentation
 #         code; the suite runs without MferenceTestsCore.
-#   full  anything else (runtime, kernels, installer, CLI, Package.swift,
-#         workflows, vendored packages, test support); the default suite runs.
+#   full  anything else (shared runtime types, Package.swift, workflows,
+#         vendored packages, the app); the default suite runs.
 #
-# Why t0 may skip MferenceTestsCore: that target tests Mference,
-# MferenceValidationSupport, MferenceRepackCore and MferenceCLICore. None of
-# them depends on MferenceEngine, LlamaCpp or MferenceServerCore, so a change
+# Why t0 may skip MferenceTestsCore: that target tests Mference, which does not
+# depend on MferenceEngine, LlamaCpp or MferenceServerCore, so a change
 # confined to those targets cannot change what MferenceTestsCore exercises.
-# The exception is MetalContextDeviceCreationTests, which scans every Swift
-# file under Sources/; the t0 step in ci.yml runs that suite as well.
 # Documentation counts as docs only when it is Markdown outside the code trees
-# and nothing that runs in CI names it or one of its parent directories (tests
-# read docs/FAMILY_CONTRACT.md, benchmark prompt sets under docs/, and so on).
+# and nothing that runs in CI names it or one of its parent directories (the
+# source archive check reads docs/GGUF_BENCHMARKS.md and the prompt sets).
 # Run it from the repository root so that check can search the tree. Every
 # other file under docs/ or site/ counts as code.
 # An empty list prints "full", so a failed file listing never narrows CI.
@@ -26,7 +23,7 @@ set -euo pipefail
 
 # Paths whose files the test job executes or reads. .github is left out: a
 # change there is always full, and the docs job runs on every pull request.
-reference_roots=(Tests Scripts Sources App/Scripts App/Tests App/Sources Vendor Package.swift bringup-check.sh)
+reference_roots=(Tests Scripts Sources App/Scripts App/Tests App/Sources Vendor Package.swift)
 
 # True when CI code names the path, or one of its parent directories below the
 # top level (docs/ alone is named everywhere and says nothing). A failed search

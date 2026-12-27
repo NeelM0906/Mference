@@ -32,7 +32,7 @@ enum SampleContent {
                     ChatMessage(role: .user,
                                 text: "Go through the 40 board PDFs and pull every revenue figure into one table."),
                     ChatMessage(role: .assistant, text: "",
-                                handoff: HandoffOffer(reason: "40 long documents is more than this iPhone can read well. Your Mac can do it with Deep and send the table back here.",
+                                handoff: HandoffOffer(reason: "40 long documents is more than this iPhone can read well. Your Mac can do it with Gemma and send the table back here.",
                                                       state: .sentToMac)),
                 ],
                 isRunningOnMac: true, updatedLabel: "9:12"),

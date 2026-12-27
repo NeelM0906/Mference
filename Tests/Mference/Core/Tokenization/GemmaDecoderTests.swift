@@ -180,8 +180,8 @@ struct GemmaDecoderTests {
 
     @Test func startsInThinkingDetectsPostToolResponsePromptTail() throws {
         let tok = try makeTokenizer()
-        #expect(tok.startsInThinking(reasoningEffort: nil, promptIDs: [105, 210, 201]) == false)
-        #expect(tok.startsInThinking(reasoningEffort: nil, promptIDs: [49, 100, 200, 201]) == true)
-        #expect(tok.startsInThinking(reasoningEffort: nil, promptIDs: [100, 200, 201, 101]) == false)
+        #expect(tok.startsInThinking(promptIDs: [105, 210, 201]) == false)
+        #expect(tok.startsInThinking(promptIDs: [49, 100, 200, 201]) == true)
+        #expect(tok.startsInThinking(promptIDs: [100, 200, 201, 101]) == false)
     }
 }

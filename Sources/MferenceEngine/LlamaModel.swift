@@ -23,7 +23,7 @@ actor LlamaModel: EngineColdContextModel {
 
     private let handle: LlamaModelHandle
     private var contextOwner: LlamaContextHandle?
-    /// MTP speculative decoding (Deep), when the GGUF has an MTP head and
+    /// MTP speculative decoding, when the GGUF has an MTP head and
     /// draft decoding is on; nil runs plain decoding.
     private var drafter: LlamaDrafter?
     private var context: OpaquePointer?
@@ -134,8 +134,8 @@ actor LlamaModel: EngineColdContextModel {
             generationDefaults: .defaults,
             maxContext: ceiling,
             acceptsReasoningEffort: template.readsEnableThinking || template.readsReasoningEffort,
-            // Qwen 3.8's source template, which reads the effort level and
-            // rejects developer messages, as the server's Qwen 3.8 rules do.
+            // A template that reads the effort level also rejects developer
+            // messages.
             supportsQwenReasoningEffort: template.readsReasoningEffort,
             reusesPromptPrefixes: cacheMode != .off,
             usesDraftDecoding: useDraft,
@@ -215,15 +215,7 @@ actor LlamaModel: EngineColdContextModel {
                 }) {
                 defer { reservation.release() }
                 do {
-                    let baseline = UInt64(EngineModelDescriptor.defaultGGUFContext) * growth.initialRow
-                    let allocated = UInt64(next) * growth.row
-                    var slot: LlamaRecurrentCheckpoint?
-                    if context == nil, checkpoint == nil, checkpointLimit > 0, baseline > allocated {
-                        slot = LlamaRecurrentCheckpoint.initialSlot(limit: checkpointLimit,
-                                                                   savings: baseline - allocated)
-                    }
                     try installContexts(pointer, tokens: next, precision: growth.precision)
-                    if let slot { checkpoint = slot }
                     return
                 } catch is CancellationError {
                     throw CancellationError()
@@ -244,8 +236,7 @@ actor LlamaModel: EngineColdContextModel {
             // This valid cold prompt needs a larger first window. No
             // baseline can fit it, so the usual admission error below
             // will be skipped. Preserve the existing overflow response.
-            if context == nil, !force, prompt >= physicalContext,
-               EngineProductSlot.shipping.contains(growth.product) {
+            if context == nil, !force, prompt >= physicalContext {
                 requiresColdUnload = true
             }
         }
@@ -253,24 +244,13 @@ actor LlamaModel: EngineColdContextModel {
         // without allocating a baseline pair that won't fit its prompt.
         if context == nil && prompt < physicalContext {
             let start = growth.startupPrecision(text: prompt > 0)
-            if EngineProductSlot.shipping.contains(growth.product) {
-                guard let (size, hold) = LlamaKVCapacity.reserveBaseline(
-                    descriptor, positions: physicalContext, prompt: prompt, completion: completion,
-                    precision: start, useDraft: traits.usesDraftDecoding) else {
-                    throw LlamaBackendError.memoryUnavailable
-                }
-                defer { hold.release() }
-                try installContexts(pointer, tokens: size, precision: start)
-                return
+            guard let (size, hold) = LlamaKVCapacity.reserveBaseline(
+                descriptor, positions: physicalContext, prompt: prompt, completion: completion,
+                precision: start, useDraft: traits.usesDraftDecoding) else {
+                throw LlamaBackendError.memoryUnavailable
             }
-            try installContexts(pointer, tokens: physicalContext, precision: start)
-            // The live counters now include the new context. Quick can use
-            // part of the saved KV space to rewind its thinking header.
-            if start == .q8_0, checkpoint == nil, checkpointLimit > 0,
-               growth.initialRow > growth.row, LlamaKVCapacity.pressureIsNormal() {
-                let savings = UInt64(physicalContext) * (growth.initialRow - growth.row)
-                checkpoint = LlamaRecurrentCheckpoint.initialSlot(limit: checkpointLimit, savings: savings)
-            }
+            defer { hold.release() }
+            try installContexts(pointer, tokens: size, precision: start)
         }
     }
 
@@ -504,11 +484,10 @@ actor LlamaModel: EngineColdContextModel {
         let decoder = StructuredAssistantDecoder(
             tokenizer: tokenizer,
             allowedTools: Set(request.tools.map(\.name)),
-            startsInThought: tokenizer.startsInThinking(reasoningEffort: request.reasoningEffort,
-                                                        promptIDs: prompt),
+            startsInThought: tokenizer.startsInThinking(promptIDs: prompt),
             toolDefinitions: request.tools)
         var assembler = LlamaEventAssembler(stops: config.stopStrings, onEvent: onEvent)
-        // Reasoning bypasses the stop matcher, as on the native path.
+        // Reasoning bypasses the stop matcher.
         var reasoning = ""
         decoder.onReasoning = { [onEvent] text in
             reasoning += text
@@ -627,23 +606,13 @@ actor LlamaModel: EngineColdContextModel {
                 // A short opening turn may have been entirely in RAM. The first
                 // large paste should still establish a reusable document.
                 let saveAt = file?.saveBoundary(count: prompt.count, reused: reused)
-                let swift = descriptor.product == .swiftQwen4
                 var boundary: Int?
                 if checkpointLimit > 0 {
-                    boundary = swift ? LlamaRecurrentCheckpoint.swiftBoundary(
+                    boundary = LlamaRecurrentCheckpoint.boundary(
                         count: prompt.count, reused: reused, previous: checkpoint?.position,
                         rolling: contextOwner?.rolling != nil)
-                        : LlamaRecurrentCheckpoint.boundary(in: prompt, think: tokenizer.thinkStartID, after: reused)
                 }
-                if !swift, boundary != nil {
-                    if checkpoint == nil {
-                        checkpoint = LlamaRecurrentCheckpoint.reserve(limit: checkpointLimit)
-                    }
-                    if checkpoint == nil {
-                        if prompt.count > 32_768 { fputs("[kv] checkpoint unavailable reason=budget\n", stderr) }
-                        boundary = nil
-                    }
-                } else if let checkpoint, reused < checkpoint.position {
+                if let checkpoint, reused < checkpoint.position {
                     self.checkpoint = nil
                 }
                 var position = reused
@@ -663,7 +632,7 @@ actor LlamaModel: EngineColdContextModel {
                     }
                     if position == boundary {
                         try Task.checkCancellation()
-                        if swift, checkpoint == nil {
+                        if checkpoint == nil {
                             checkpoint = LlamaRecurrentCheckpoint.reserve(limit: checkpointLimit)
                         }
                         if checkpoint?.capture(context: context, position: position) != true { checkpoint = nil }
@@ -1016,7 +985,7 @@ struct LlamaPromptCache {
 }
 
 /// Collects decoder events into the completion and forwards them, applying
-/// stop strings to visible text the same way the server's native path does.
+/// stop strings to visible text in one place.
 struct LlamaEventAssembler {
     private var stopMatcher: StreamingStopMatcher
     private let onEvent: @Sendable (EngineEvent) -> Void

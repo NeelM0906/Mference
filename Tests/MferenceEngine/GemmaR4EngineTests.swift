@@ -33,7 +33,7 @@ struct GemmaR4EngineTests {
     @Test(.enabled(if: directory != nil, "requires verified R4 and its image encoder"))
     func installedGemmaReadsSyntheticImagesAndReturnsToText() async throws {
         let folder = URL(fileURLWithPath: try #require(Self.directory), isDirectory: true)
-        let catalog = EngineCatalogDiscovery.discover(roots: [], ggufDirectories: [folder])
+        let catalog = EngineCatalogDiscovery.discover(ggufDirectories: [folder])
         let descriptor = try #require(catalog.descriptor(for: EngineProductSlot.gemma4_12b.modelID))
         try #require(descriptor.visionProjector?.location.lastPathComponent == ProductWeights.gemmaR4Vision.fileName)
         let model = try await LlamaBackend().load(descriptor, options: .standardApp)

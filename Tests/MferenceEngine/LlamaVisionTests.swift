@@ -8,9 +8,8 @@ import UniformTypeIdentifiers
 
 /// Model-free tests of image input: the media value, request validation, the
 /// prompt rendering llama.cpp's server would produce, the position and
-/// prefix-reuse layout of a prompt with images, projector headers, and
-/// discovery's pairing of a projector with its model. The real-model check
-/// (Quick describing an image through mtmd) is a gated checkpoint run.
+/// prefix-reuse layout of a prompt with images, and projector headers. The
+/// real-model check (describing an image through mtmd) is a gated run.
 @Suite("Llama vision")
 struct LlamaVisionTests {
     static func media(_ byte: UInt8, width: Int = 2, height: Int = 2) -> EngineMedia {
@@ -133,12 +132,12 @@ struct LlamaVisionTests {
         #expect(imageOnly["content"] as? String == Self.marker)
     }
 
-    /// llama.cpp's server hands the Quick template a string with the marker in
+    /// llama.cpp's server hands a template a string with the marker in
     /// it (never an image part), so the template prints no vision tokens of
     /// its own; `mtmd_tokenize` adds `<|vision_start|>` and `<|vision_end|>`.
     /// A text-only render is unchanged by the media parameters.
-    @Test func theQuickTemplatePlacesTheMarkerWhereLlamaCppDoes() throws {
-        let template = try LlamaChatTemplate(source: LlamaChatTemplateFixtures.quickTemplate,
+    @Test func theTemplatePlacesTheMarkerWhereLlamaCppDoes() throws {
+        let template = try LlamaChatTemplate(source: LlamaChatTemplateFixtures.qwen35Template,
                                              bosToken: nil, eosToken: "<|im_end|>")
         let messages = [MFTokenizer.Message(role: .user, content: "What is this?")]
         let withImage = try template.render(messages: messages, tools: [], mediaCounts: [0: 1],
@@ -313,145 +312,5 @@ struct LlamaVisionTests {
         let model = try EngineGGUFReader.parse(&modelReader)
         #expect(model.embeddingLength == 2_560)
         #expect(model.projector == nil)
-    }
-
-    static let directory = "/lib/gguf"
-    static let quickFile = "/lib/gguf/Qwen3.5-4B-UD-Q4_K_XL.gguf"
-    static let deepFile = "/lib/gguf/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf"
-
-    static func modelMeta(width: Int, mtp: Bool = false) -> EngineGGUFMetadata {
-        EngineGGUFMetadata(architecture: "qwen35", name: "x", contextLength: 262_144, tensorCount: 10,
-                           nextNTensorCount: mtp ? 4 : 0, embeddingLength: width)
-    }
-
-    static func projectorMeta(width: Int, vision: Bool = true) -> EngineGGUFMetadata {
-        EngineGGUFMetadata(architecture: "clip", contextLength: nil, tensorCount: 3, nextNTensorCount: 0,
-                           projector: EngineGGUFProjector(projectorType: "qwen3vl_merger",
-                                                          hasVisionEncoder: vision, projectionDimension: width))
-    }
-
-    static func discover(files: [String], headers: [String: EngineGGUFMetadata],
-                         scope: EngineCatalogScope = .all) -> EngineCatalog {
-        let fileSystem = EngineCatalogDiscovery.FileSystem(
-            childDirectories: { _ in [] },
-            ggufFiles: { $0.path == directory ? files.map { URL(fileURLWithPath: $0) } : [] },
-            probe: { _ in .notAModelDirectory },
-            checkpointID: { _ in nil },
-            readGGUF: { url in
-                guard let header = headers[url.path] else { throw EngineGGUFReader.ReadError.notGGUF }
-                return header
-            },
-            size: { $0.lastPathComponent.contains("mmproj") ? 672_423_616 : 42 })
-        return EngineCatalogDiscovery.discover(roots: [], ggufDirectories: [URL(fileURLWithPath: directory)],
-                                               scope: scope, fileSystem: fileSystem)
-    }
-
-    @Test func eachModelPairsTheProjectorOfItsWidth() throws {
-        let quickProjector = "/lib/gguf/Qwen3.5-4B-mmproj-F16.gguf"
-        let deepProjector = "/lib/gguf/mmproj-Qwen3.8-27B-BF16.gguf"
-        let catalog = Self.discover(
-            files: [Self.quickFile, Self.deepFile, quickProjector, deepProjector],
-            headers: [Self.quickFile: Self.modelMeta(width: 2_560),
-                      Self.deepFile: Self.modelMeta(width: 5_120, mtp: true),
-                      quickProjector: Self.projectorMeta(width: 2_560),
-                      deepProjector: Self.projectorMeta(width: 5_120)])
-        #expect(catalog.models.map(\.id) == ["qwen3.5-4b", "qwen3.8-27b"])
-        let quick = try #require(catalog.descriptor(for: "qwen3.5-4b"))
-        #expect(quick.visionProjector == EngineVisionProjector(location: URL(fileURLWithPath: quickProjector),
-                                                               sizeBytes: 672_423_616))
-        #expect(catalog.descriptor(for: "qwen3.8-27b")?.visionProjector?.location.path == deepProjector)
-        // A projector is neither a model nor a skip.
-        #expect(!catalog.skipped.contains { $0.location.lastPathComponent.contains("mmproj") })
-    }
-
-    /// Deep and Bonsai share Qwen3.8-27B's width; each takes its own pinned
-    /// projector when both sit in one folder.
-    @Test func modelsOfOneWidthEachPairTheirOwnProjector() {
-        let bonsaiFile = "/lib/gguf/Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf"
-        let deepProjector = "/lib/gguf/mmproj-Qwen3.8-27B-BF16.gguf"
-        let bonsaiProjector = "/lib/gguf/Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"
-        let catalog = Self.discover(
-            files: [Self.deepFile, bonsaiFile, bonsaiProjector, deepProjector],
-            headers: [Self.deepFile: Self.modelMeta(width: 5_120, mtp: true),
-                      bonsaiFile: Self.modelMeta(width: 5_120, mtp: true),
-                      deepProjector: Self.projectorMeta(width: 5_120),
-                      bonsaiProjector: Self.projectorMeta(width: 5_120)])
-        #expect(catalog.descriptor(for: "qwen3.8-27b")?.visionProjector?.location.path == deepProjector)
-        #expect(catalog.descriptor(for: "bonsai-2.5-27b-q2_0")?.visionProjector?.location.path == bonsaiProjector)
-    }
-
-    @Test func aProjectorOfAnotherWidthOrWithoutVisionIsNotPaired() {
-        let generic = "/lib/gguf/mmproj-F16.gguf"
-        let catalog = Self.discover(files: [Self.quickFile, generic],
-                                    headers: [Self.quickFile: Self.modelMeta(width: 2_560),
-                                              generic: Self.projectorMeta(width: 5_120)])
-        #expect(catalog.descriptor(for: "qwen3.5-4b")?.visionProjector == nil)
-
-        let audioOnly = Self.discover(files: [Self.quickFile, generic],
-                                      headers: [Self.quickFile: Self.modelMeta(width: 2_560),
-                                                generic: Self.projectorMeta(width: 2_560, vision: false)])
-        #expect(audioOnly.descriptor(for: "qwen3.5-4b")?.visionProjector == nil)
-
-        let unknownWidth = Self.discover(
-            files: [Self.quickFile, generic],
-            headers: [Self.quickFile: EngineGGUFMetadata(architecture: "qwen35", contextLength: 262_144,
-                                                         tensorCount: 10, nextNTensorCount: 0),
-                      generic: Self.projectorMeta(width: 2_560)])
-        #expect(unknownWidth.descriptor(for: "qwen3.5-4b")?.visionProjector == nil)
-    }
-
-    @Test func theProductNameWinsAmongFittingProjectorsAndTheRepositoryNameAlsoPairs() {
-        let downloaded = "/lib/gguf/Qwen3.5-4B-mmproj-F16.gguf"
-        let generic = "/lib/gguf/mmproj-F16.gguf"
-        let other = "/lib/gguf/a-mmproj.gguf"
-        let headers = [Self.quickFile: Self.modelMeta(width: 2_560),
-                       downloaded: Self.projectorMeta(width: 2_560),
-                       generic: Self.projectorMeta(width: 2_560),
-                       other: Self.projectorMeta(width: 2_560)]
-        let all = Self.discover(files: [Self.quickFile, other, generic, downloaded], headers: headers)
-        #expect(all.descriptor(for: "qwen3.5-4b")?.visionProjector?.location.path == downloaded)
-        let repositoryName = Self.discover(files: [Self.quickFile, other, generic], headers: headers)
-        #expect(repositoryName.descriptor(for: "qwen3.5-4b")?.visionProjector?.location.path == generic)
-    }
-
-    /// Quick in another library root (`~/llm-models`) still pairs with the
-    /// projector the app downloaded into `~/llm-models/gguf`; only its own
-    /// pinned names are taken from there.
-    @Test func aProductModelElsewhereFindsItsDownloadedProjector() {
-        let root = "/home/llm-models", gguf = "/home/llm-models/gguf"
-        let quick = "\(root)/Qwen3.5-4B-UD-Q4_K_XL.gguf"
-        let other = "\(root)/Some-Model.Q8_0.gguf"
-        let downloaded = "\(gguf)/Qwen3.5-4B-mmproj-F16.gguf"
-        let foreign = "\(gguf)/mmproj-Some-Model-F16.gguf"
-        let files = [root: [quick, other], gguf: [downloaded, foreign]]
-        let headers = [quick: Self.modelMeta(width: 2_560), other: Self.modelMeta(width: 2_560),
-                       downloaded: Self.projectorMeta(width: 2_560), foreign: Self.projectorMeta(width: 2_560)]
-        let fileSystem = EngineCatalogDiscovery.FileSystem(
-            childDirectories: { _ in [] },
-            ggufFiles: { (files[$0.path] ?? []).map { URL(fileURLWithPath: $0) } },
-            probe: { _ in .notAModelDirectory },
-            checkpointID: { _ in nil },
-            readGGUF: { url in
-                guard let header = headers[url.path] else { throw EngineGGUFReader.ReadError.notGGUF }
-                return header
-            },
-            size: { _ in 1 })
-        let catalog = EngineCatalogDiscovery.discover(
-            roots: [], ggufDirectories: [URL(fileURLWithPath: root), URL(fileURLWithPath: gguf)],
-            scope: .all, fileSystem: fileSystem)
-        #expect(catalog.descriptor(for: "qwen3.5-4b")?.visionProjector?.location.path == downloaded)
-        // A model that is not a product never borrows a projector from elsewhere.
-        #expect(catalog.descriptor(for: "some-model.q8_0")?.visionProjector == nil)
-    }
-
-    @Test func theDeveloperScopeNeverListsAProjectorAsAModel() {
-        let projector = "/lib/gguf/mmproj-Some-Model-F16.gguf"
-        let model = "/lib/gguf/Some-Model.Q8_0.gguf"
-        let catalog = Self.discover(files: [model, projector],
-                                    headers: [model: Self.modelMeta(width: 1_024),
-                                              projector: Self.projectorMeta(width: 1_024)],
-                                    scope: .all)
-        #expect(catalog.models.map(\.id) == ["some-model.q8_0"])
-        #expect(catalog.models.first?.visionProjector?.location.path == projector)
     }
 }
