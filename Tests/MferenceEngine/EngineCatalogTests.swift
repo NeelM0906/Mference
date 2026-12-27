@@ -15,7 +15,7 @@ struct EngineCatalogTests {
 
     @Test func duplicateIdentifiersKeepTheFirstAndReportTheRest() {
         let first = FakeEngineBackend.descriptor(id: "a")
-        let second = EngineModelDescriptor(id: "a", displayName: "a", engine: .mference,
+        let second = EngineModelDescriptor(id: "a", displayName: "a", engine: .llamaCpp,
                                            format: first.format,
                                            location: URL(fileURLWithPath: "/zzz/a"),
                                            sizeBytes: 0, contextLength: 1, product: nil)
@@ -32,25 +32,21 @@ struct EngineCatalogTests {
         #expect(throws: EngineError.modelNotRunnable(id: "m", reason: "gated")) { try catalog.resolve("m") }
     }
 
-    @Test func productSlotsHaveStableIdentifiersAndEngines() {
+    @Test func productSlotsHaveStableIdentifiers() {
         #expect(EngineProductSlot.shipping == [.gemma4_12b, .minicpm5_15b, .swiftQwen4])
+        #expect(EngineProductSlot.allCases == EngineProductSlot.shipping)
         #expect(EngineProductSlot.allCases.map(\.modelID) == [
-            "gemma4-12b-mference-v2-r4-q4_k_m", "swift-qwen4-35b-a3b-iq2_s",
-            "qwen3.5-4b", "qwen3.8-27b", "bonsai-2.5-27b-q2_0", "minicpm5-15b-a2.5b-q4_k_m", "qwen3.6-35b-a3b", "minicpm5-2b-int4g64",
-            "minicpm5-1b-mlx-4bit", "maple-preview-2bit-mlx", "inkling-2-mini-ud-q4_k_xl", "qwen4-35b-a3b",
+            "gemma4-12b-mference-v2-r4-q4_k_m", "minicpm5-15b-a2.5b-q4_k_m", "swift-qwen4-35b-a3b-iq2_s",
         ])
-        #expect(Set(EngineProductSlot.allCases.map(\.modelID)).count == EngineProductSlot.allCases.count)
-        #expect(EngineProductSlot.allCases.filter { $0.engine == .llamaCpp } == [.gemma4_12b, .swiftQwen4, .quick, .deep, .bonsai27b, .minicpm5_15b, .qwen4])
+        #expect(EngineProductSlot.allCases.allSatisfy { $0.engine == .llamaCpp })
+        #expect(EngineProductSlot.allCases.map(\.minimumPhysicalMemory) == [16 << 30, 16 << 30, 32 << 30])
         for slot in EngineProductSlot.allCases {
             #expect(EngineProductSlot(modelID: slot.modelID) == slot)
         }
-        #expect(EngineProductSlot(modelID: "qwen3.8-flash-next-int4g64") == nil)
+        #expect(EngineProductSlot(modelID: "qwen3.5-4b") == nil)
     }
 
-    @Test func resolvedContextFollowsTheServerForNativeAndCapsGGUF() {
-        let native = FakeEngineBackend.descriptor(id: "n", contextLength: 262_144)
-        #expect(native.resolvedContext(requested: nil) == 262_144)
-        #expect(native.resolvedContext(requested: 16_384) == 16_384)
+    @Test func resolvedContextIsCapped() {
         let gguf = FakeEngineBackend.descriptor(id: "g", engine: .llamaCpp, contextLength: 262_144)
         #expect(gguf.resolvedContext(requested: nil) == EngineModelDescriptor.defaultGGUFContext)
         #expect(gguf.resolvedContext(requested: 8_192) == 8_192)
@@ -59,19 +55,15 @@ struct EngineCatalogTests {
         #expect(small.resolvedContext(requested: 1_000_000) == 4_096)
 
         let defaults = EngineLoadOptions()
-        #expect(native.resolvedContext(options: defaults) == EngineLoadOptions.defaultNativeMaxContext)
         #expect(gguf.resolvedContext(options: defaults) == EngineModelDescriptor.defaultGGUFContext)
-        let custom = EngineLoadOptions(nativeMaxContext: nil, ggufMaxContext: 8_192)
-        #expect(native.resolvedContext(options: custom) == 262_144)
+        let custom = EngineLoadOptions(ggufMaxContext: 8_192)
         #expect(gguf.resolvedContext(options: custom) == 8_192)
     }
 
     @Test func wireSpellingsAreStable() {
-        #expect(EngineKind.mference.rawValue == "mference")
         #expect(EngineKind.llamaCpp.rawValue == "llama.cpp")
         #expect(EngineFinishReason.toolCalls.rawValue == "tool_calls")
         #expect(EnginePromptCacheMode.multiPrefix.rawValue == "multi-prefix")
-        #expect(EngineCatalogScope.allCases.map(\.rawValue) == ["product", "all"])
     }
 
     @Test func toolTemplateIsNeededForToolsAndToolHistory() {

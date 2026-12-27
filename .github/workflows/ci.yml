@@ -26,12 +26,11 @@ jobs:
   # section 12, changes 2 and 5):
   #   pull_request  path-scoped by .github/scripts/ci-scope.sh: docs-only PRs
   #                 skip the test job; engine, server, llama.cpp and script PRs
-  #                 run without MferenceTestsCore (t0); anything else runs the
+  #                 run MferenceTestsCore's source audit only (t0); anything else runs the
   #                 default suite (full).
   #   push          main and mference-app run t0; the full suite on the merged
   #                 tip is the coordinator's local G12 run.
-  #   workflow_call release validation runs the default suite plus the
-  #                 production-shape full tier (MFERENCE_TEST_TIER=full).
+  #   workflow_call release validation runs the default suite.
   changes:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
@@ -74,7 +73,7 @@ jobs:
   test:
     needs: changes
     if: needs.changes.outputs.scope == 't0' || needs.changes.outputs.scope == 'full'
-    # macos-26 runs the suite (including the MSL 4.0 tensor-ops path) on the
+    # macos-26 runs the suite on the
     # declared macOS 26 floor, with the image's default Swift (6.2+). Release configuration is built
     # locally before every merge (engine program G1).
     strategy:
@@ -90,15 +89,12 @@ jobs:
       - name: Run serial tests (${{ needs.changes.outputs.scope }})
         env:
           SCOPE: ${{ needs.changes.outputs.scope }}
-          # Release validation (workflow_call) also runs the production-shape
-          # cases; pull requests and pushes leave them to the nightly run.
-          MFERENCE_TEST_TIER: ${{ (github.event_name != 'pull_request' && github.event_name != 'push') && 'full' || '' }}
         run: |
           if [ "$SCOPE" = t0 ]; then
             Scripts/test.sh --skip '^MferenceTestsCore\.'
             # The one MferenceTestsCore suite that reads the whole Sources/
             # tree (no Metal device outside MetalContext), so it applies to
-            # engine, server and llama.cpp code too.
+            # engine and server code too.
             Scripts/test.sh --skip-build --filter '^MferenceTestsCore\.MetalContextDeviceCreationTests'
           else
             Scripts/test.sh

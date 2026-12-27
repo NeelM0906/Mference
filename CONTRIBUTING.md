@@ -31,9 +31,7 @@ memory, macOS version, Swift version, and any protocol change.
 
 ## Benchmark reports
 
-Use [paired GGUF measurements](docs/GGUF_BENCHMARKS.md) for assistant
-engine changes and the [community protocol](docs/COMMUNITY_BENCHMARKS.md)
-for native CLI results. Review all captured files before sharing them.
+Use [paired GGUF measurements](docs/GGUF_BENCHMARKS.md). Review all captured files before sharing them.
 Remove personal paths and unrelated process details.
 
 ## Pull requests

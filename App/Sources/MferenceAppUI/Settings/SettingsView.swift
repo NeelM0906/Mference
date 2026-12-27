@@ -123,11 +123,11 @@ public struct SettingsView: View {
             if let pendingDelete, !current.contains(pendingDelete) { self.pendingDelete = nil }
         }
         .confirmationDialog(
-            pendingDownload.map { $0.downloadBytes == 0 && !$0.installsNatively ? "Verify \($0.title)?" : "Download \($0.title)?" } ?? "",
+            pendingDownload.map { $0.downloadBytes == 0 ? "Verify \($0.title)?" : "Download \($0.title)?" } ?? "",
             isPresented: Binding(get: { pendingDownload != nil }, set: { if !$0 { pendingDownload = nil } }),
             presenting: pendingDownload
         ) { entry in
-            Button(entry.downloadBytes == 0 && !entry.installsNatively ? "Verify" : "Download") {
+            Button(entry.downloadBytes == 0 ? "Verify" : "Download") {
                 if let library { ModelLibraryView.approveDownload(entry, in: library) }
             }
             Button("Not now", role: .cancel) {}
@@ -347,11 +347,6 @@ public struct SettingsView: View {
             (!entry.state.isInstalled && (entry.isRecommended || entry.splitStatus != nil) && entry.isOffered(on: machine))
     }
 
-    private static func hasRoomForDownload(_ entry: ModelEntry, on machine: MachineSummary) -> Bool {
-        if entry.installsNatively { return machine.hasRoom(for: entry.sizeBytes) }
-        return ModelLibraryView.hasRoom(for: entry, on: machine)
-    }
-
     private func modelRow(_ entry: ModelEntry, isDefault: Bool) -> some View {
         MFListRow(entry.title, subtitle: Self.modelRowSubtitle(entry)) {
             switch entry.state {
@@ -373,7 +368,7 @@ public struct SettingsView: View {
                 ModelStatusBadge(state: entry.state)
                 Button(entry.isSplit && entry.downloadBytes == 0 ? "Verify" : "Retry") { pendingDownload = entry }
                     .buttonStyle(.mfSecondary)
-                    .disabled(offline || !(library.map { Self.hasRoomForDownload(entry, on: $0.machine) } ?? false))
+                    .disabled(offline || !(library.map { ModelLibraryView.hasRoom(for: entry, on: $0.machine) } ?? false))
                     .help(offline ? "Offline mode is on." : entry.isSplit && entry.downloadBytes == 0
                           ? "Check the local files" : "Download \(entry.title) again")
                     .accessibilityLabel(entry.isSplit && entry.downloadBytes == 0
@@ -388,7 +383,7 @@ public struct SettingsView: View {
                 ModelStatusBadge(state: entry.state)
                 Button("Download…") { pendingDownload = entry }
                     .buttonStyle(.mfSecondary)
-                    .disabled(offline || !(library.map { Self.hasRoomForDownload(entry, on: $0.machine) } ?? false))
+                    .disabled(offline || !(library.map { ModelLibraryView.hasRoom(for: entry, on: $0.machine) } ?? false))
                     .help(offline ? "Offline mode is on." : "Download \(entry.title)")
                     .accessibilityLabel("Download \(entry.title)")
             case .loaded, .ready, .loading, .loadFailed:

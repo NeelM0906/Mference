@@ -9,7 +9,7 @@ import MferenceWeekAskFixtures
 // then shutdown. Run it only under the machine lock, after
 // `lock.sh preflight`, on AC power, one model at a time:
 //
-//   lock.sh run a2 "app smoke quick" -- App/.build/release/MferenceSmoke --model quick \
+//   lock.sh run a2 "app smoke gemma4_12b" -- App/.build/release/MferenceSmoke --model gemma4_12b \
 //       --out /Users/.../scratch/app-program/results/smoke
 //
 // C-A2 (web answers): add `--web`. The question (default

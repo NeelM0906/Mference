@@ -22,13 +22,13 @@ struct GemmaMemoryTests {
         for (tokens, mib) in [(1, 84), (256, 84), (257, 168), (1_536, 504),
                               (4_096, 544), (8_192, 608), (32_768, 992), (65_536, 1_504)] {
             let resident = try #require(slot.estimatedResidentBytes(
-                installBytes: file, physicalMemory: 16 << 30, contextTokens: tokens))
+                installBytes: file, contextTokens: tokens))
             #expect(resident == file + (UInt64(1_536 + mib) << 20))
             #expect(resident > 8 << 30)
         }
-        #expect(slot.estimatedResidentBytes(installBytes: file + 1, physicalMemory: 32 << 30) == nil)
+        #expect(slot.estimatedResidentBytes(installBytes: file + 1) == nil)
         for invalid in [Int.min, -1, 0, Int.max] {
-            #expect(slot.estimatedResidentBytes(installBytes: file, physicalMemory: 32 << 30,
+            #expect(slot.estimatedResidentBytes(installBytes: file,
                                                  contextTokens: invalid) == nil)
         }
     }
@@ -38,11 +38,11 @@ struct GemmaMemoryTests {
         let main = ProductWeights.swiftQwen4.sizeBytes
         let both = main + ProductWeights.swiftQwen4Table.sizeBytes
         #expect(EngineProductSlot.minicpm5_15b.estimatedResidentBytes(
-            installBytes: mini, physicalMemory: 16 << 30) == mini + (2_432 << 20))
+            installBytes: mini) == mini + (2_432 << 20))
         #expect(EngineProductSlot.swiftQwen4.estimatedResidentBytes(
-            installBytes: both, physicalMemory: 32 << 30) == main + (3_440 << 20))
+            installBytes: both) == main + (3_440 << 20))
         #expect(EngineProductSlot.swiftQwen4.estimatedResidentBytes(
-            installBytes: main, physicalMemory: 32 << 30) == nil)
+            installBytes: main) == nil)
     }
 
     @Test func standardTextKeepsGemmaKVInFP16AndHonorsExplicitCaps() throws {

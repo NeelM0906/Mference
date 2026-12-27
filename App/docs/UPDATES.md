@@ -80,7 +80,7 @@ and check Inbox. A normal signed update needs no permission reset.
   - a job on Apple's on-device model: a chat answer, a scan's fields, a
     meeting title, a mail's event;
   - a recording;
-  - a model download: chat and image models, native installs, speech
+  - a model download: chat and image models, speech
     packages and Find's search models.
 
   "Update ready" offers Install Now or Later. Later only hides the notice.

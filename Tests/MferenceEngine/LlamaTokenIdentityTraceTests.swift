@@ -103,7 +103,7 @@ struct LlamaTokenIdentityTraceTests {
                 .write(to: directory.appendingPathComponent("memory.json"), atomically: true, encoding: .utf8)
 
             // A tool loop's next prompt can extend what the context holds and
-            // reuse that prefix (Quick does). Record the reuse and whether the
+            // reuse that prefix. Record the reuse and whether the
             // warm result equals a cold one (it may legitimately differ: a
             // different prefill split can change the last bits of a logit).
             if let call = completion.toolCalls.first {

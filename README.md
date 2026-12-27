@@ -122,7 +122,7 @@ Optional models need your approval in **Settings › Models** and use
 For an offline [engine source check](docs/ENGINE.md#check-the-engine-from-a-source-archive),
 use Git and Python 3.9 or later. The [model-free Metal checks](docs/ENGINE.md#metal-prefill-and-memory-checks)
 exercise the GGUF engine the app and server share through `MferenceEngine`
-and llama.cpp. The native CLI and repacker are separate developer tools.
+and llama.cpp.
 
 Build on an Apple silicon Mac with macOS 26 or later, full Xcode and
 Swift 6.2 or later. SwiftPM fetches pinned dependencies on the first
@@ -158,8 +158,7 @@ installation or [Hugging Face](https://huggingface.co/LordNeel/gemma4-12b-mferen
 - [Engine API](docs/ENGINE.md)
 - [Local OpenAI-compatible server](docs/OPENAI_SERVER.md) and
   [runtime controls](docs/RUNTIME_CONTROLS.md)
-- [Compare GGUF engine builds](docs/GGUF_BENCHMARKS.md) or
-  [benchmark the native CLI](docs/COMMUNITY_BENCHMARKS.md)
+- [Compare GGUF engine builds](docs/GGUF_BENCHMARKS.md)
 - [CLAUDE.md](CLAUDE.md) for architecture, commands and invariants,
   [CONTRIBUTING.md](CONTRIBUTING.md) before a pull request, and
   [SECURITY.md](SECURITY.md) to report a security issue

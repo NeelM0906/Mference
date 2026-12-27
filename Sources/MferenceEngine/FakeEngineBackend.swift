@@ -161,7 +161,7 @@ public final class FakeEngineBackend: EngineBackend {
     public let journal: FakeEngineJournal
     private let scripts: Mutex<(byID: [String: FakeEngineScript], fallback: FakeEngineScript)>
 
-    public init(engine: EngineKind = .mference,
+    public init(engine: EngineKind = .llamaCpp,
                 journal: FakeEngineJournal = FakeEngineJournal(),
                 scripts: [String: FakeEngineScript] = [:],
                 defaultScript: FakeEngineScript = FakeEngineScript()) {
@@ -204,20 +204,16 @@ public final class FakeEngineBackend: EngineBackend {
 
     /// A descriptor for a model that exists only in tests.
     public static func descriptor(id: String,
-                                  engine: EngineKind = .mference,
+                                  engine: EngineKind = .llamaCpp,
                                   contextLength: Int = 4_096,
                                   product: EngineProductSlot? = nil,
                                   visionProjector: EngineVisionProjector? = nil) -> EngineModelDescriptor {
-        let format: EngineModelFormat = switch engine {
-        case .mference: .gturbo(family: .qwen36, checkpointID: nil)
-        case .llamaCpp: .gguf(EngineGGUFMetadata(architecture: "fake", contextLength: contextLength,
-                                                 tensorCount: 0, nextNTensorCount: 0))
-        }
-        return EngineModelDescriptor(
+        EngineModelDescriptor(
             id: id,
             displayName: id,
             engine: engine,
-            format: format,
+            format: .gguf(EngineGGUFMetadata(architecture: "fake", contextLength: contextLength,
+                                             tensorCount: 0, nextNTensorCount: 0)),
             location: URL(fileURLWithPath: "/nonexistent/fake-engine/\(id)"),
             sizeBytes: 0,
             contextLength: contextLength,

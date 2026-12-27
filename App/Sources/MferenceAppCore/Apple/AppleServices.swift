@@ -66,7 +66,7 @@ public final class AppleServices {
     }
 
     /// Previews, snapshots and tests: in-memory calendar, mail and planner, a
-    /// scanner that reads nothing, Apple's model reported off (Quick through
+    /// scanner that reads nothing, Apple's model reported off (the chat model through
     /// `engine`, a fake one in tests), no prompts, no Mail store, no EventKit,
     /// no network.
     public static func preview(engine: any EngineServicing, container: ModelContainer,

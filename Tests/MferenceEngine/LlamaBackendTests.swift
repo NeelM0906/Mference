@@ -15,7 +15,7 @@ struct LlamaBackendTests {
     @Test(arguments: LlamaChatTemplateFixtures.cases.map(\.name))
     func rendersLikeLlamaCpp(_ name: String) throws {
         let fixture = try #require(LlamaChatTemplateFixtures.cases.first { $0.name == name })
-        let template = try LlamaChatTemplate(source: LlamaChatTemplateFixtures.quickTemplate,
+        let template = try LlamaChatTemplate(source: LlamaChatTemplateFixtures.qwen35Template,
                                              bosToken: nil, eosToken: "<|im_end|>")
         // The fixtures' upstream renders pass enable_thinking explicitly;
         // the engine leaves it unset unless the request chose an effort, which
@@ -30,10 +30,10 @@ struct LlamaBackendTests {
         #expect(rendered == fixture.expected, "rendered:\n\(rendered)")
     }
 
-    @Test func fixtureTemplateIsTheQuickGGUFTemplate() {
-        let digest = SHA256.hash(data: Data(LlamaChatTemplateFixtures.quickTemplate.utf8))
+    @Test func fixtureTemplateMatchesItsPinnedHash() {
+        let digest = SHA256.hash(data: Data(LlamaChatTemplateFixtures.qwen35Template.utf8))
             .map { String(format: "%02x", $0) }.joined()
-        #expect(digest == LlamaChatTemplateFixtures.quickTemplateSHA256)
+        #expect(digest == LlamaChatTemplateFixtures.qwen35TemplateSHA256)
     }
 
     @Test func thinkingSwitchFollowsReasoningEffort() {
@@ -106,8 +106,8 @@ struct LlamaBackendTests {
         #expect(effortOnly["enable_thinking"] == nil)
     }
 
-    @Test func defaultRenderOfQuickClosesThinking() throws {
-        let template = try LlamaChatTemplate(source: LlamaChatTemplateFixtures.quickTemplate,
+    @Test func defaultRenderClosesThinking() throws {
+        let template = try LlamaChatTemplate(source: LlamaChatTemplateFixtures.qwen35Template,
                                              bosToken: nil, eosToken: "<|im_end|>")
         let messages = [MFTokenizer.Message(role: .user, content: "hi")]
         let plain = try template.render(messages: messages, tools: [])
@@ -131,10 +131,10 @@ struct LlamaBackendTests {
         #expect(template.strippingImplicitSpecialTokens(rendered, addsBOS: true, addsEOS: false) == "hi</s>")
         #expect(template.strippingImplicitSpecialTokens(rendered, addsBOS: false, addsEOS: true) == "<s>hi")
         #expect(template.strippingImplicitSpecialTokens(rendered, addsBOS: false, addsEOS: false) == rendered)
-        let quick = try LlamaChatTemplate(source: LlamaChatTemplateFixtures.quickTemplate,
-                                          bosToken: nil, eosToken: "<|im_end|>")
-        let prompt = try quick.render(messages: [MFTokenizer.Message(role: .user, content: "hi")], tools: [])
-        #expect(quick.strippingImplicitSpecialTokens(prompt, addsBOS: false, addsEOS: false) == prompt)
+        let thinking = try LlamaChatTemplate(source: LlamaChatTemplateFixtures.qwen35Template,
+                                             bosToken: nil, eosToken: "<|im_end|>")
+        let prompt = try thinking.render(messages: [MFTokenizer.Message(role: .user, content: "hi")], tools: [])
+        #expect(thinking.strippingImplicitSpecialTokens(prompt, addsBOS: false, addsEOS: false) == prompt)
     }
 
     @Test func malformedTemplateIsALoadError() {
@@ -295,17 +295,6 @@ struct LlamaBackendTests {
     }
 
     // MARK: Loading
-
-    @Test func refusesANativeDescriptor() async {
-        let descriptor = EngineModelDescriptor(
-            id: "native", displayName: "native", engine: .mference,
-            format: .gturbo(family: .qwen36, checkpointID: nil),
-            location: URL(fileURLWithPath: "/nonexistent.gturbo"),
-            sizeBytes: 0, contextLength: 4096, product: nil)
-        await #expect(throws: LlamaBackendError.notGGUF("native")) {
-            _ = try await LlamaBackend().load(descriptor, options: EngineLoadOptions())
-        }
-    }
 
     @Test func missingGGUFFailsToLoad() async {
         let path = FileManager.default.temporaryDirectory

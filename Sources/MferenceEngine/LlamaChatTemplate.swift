@@ -5,13 +5,10 @@ import Mference
 /// A GGUF model's own chat template (`tokenizer.chat_template`), rendered with
 /// the repository's patched swift-jinja.
 ///
-/// The context is the one swift-transformers builds for a native model
-/// (`lstripBlocks` and `trimBlocks`, `messages`, `tools`,
-/// `add_generation_prompt`, `bos_token` / `eos_token`, plus keyword
-/// arguments), and messages are converted exactly as `MFTokenizer` converts
-/// them, so the native and llama.cpp paths agree. The rendered bytes are
-/// checked by committed fixtures: Quick's against llama.cpp's own renderer at
-/// the pin, Qwen4's against Hugging Face transformers' template compiler.
+/// The context is the one swift-transformers builds (`lstripBlocks` and
+/// `trimBlocks`, `messages`, `tools`, `add_generation_prompt`, `bos_token` /
+/// `eos_token`, plus keyword arguments). The rendered bytes are checked by
+/// committed fixtures.
 struct LlamaChatTemplate: Sendable {
     let source: String
     private let template: Template
@@ -47,12 +44,12 @@ struct LlamaChatTemplate: Sendable {
     /// Whether the template reads `enable_thinking`, the Qwen thinking switch.
     var readsEnableThinking: Bool { source.contains("enable_thinking") }
 
-    /// Whether the template reads `reasoning_effort` (Qwen 3.8's source
-    /// template: `xhigh`, `medium`, `low`).
+    /// Whether the template reads `reasoning_effort` (`xhigh`,
+    /// `medium`, `low`).
     var readsReasoningEffort: Bool { source.contains("reasoning_effort") }
 
     /// What this template calls the engine's `medium` effort: `medium` where it
-    /// names that level (Qwen 3.8's source template), else `high`. Qwen4's
+    /// names that level, else `high`. Qwen4's
     /// template takes xhigh, high, low and off and raises on any other level.
     var mediumEffortName: String { source.contains("medium") ? "medium" : "high" }
 
@@ -124,7 +121,7 @@ struct LlamaChatTemplate: Sendable {
         }
     }
 
-    /// The dictionary `MFTokenizer.encodeToolChat` passes for a message.
+    /// The dictionary a template sees for a message.
     ///
     /// A message with `mediaMarkers` images is the content-part list
     /// llama.cpp's server builds for it (one media-marker part per image,
@@ -166,7 +163,7 @@ struct LlamaChatTemplate: Sendable {
     /// (`type`, then `function` with `name`, `description`, `parameters`), so
     /// a template's `tool | tojson` prints the same bytes as llama.cpp's
     /// renderer. The schema itself is a `JSONValue`, whose object keys carry
-    /// no order; they render sorted, as on the native path.
+    /// no order; they render sorted.
     static func templateTool(_ tool: MFTokenizer.FunctionDefinition) throws -> Value {
         let function: OrderedDictionary<String, Value> = [
             "name": .string(tool.name),

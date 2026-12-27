@@ -27,7 +27,7 @@ public struct ChatAttachment: Sendable, Hashable, Codable, Identifiable {
     /// Pages in a PDF, nil for other files.
     public var pageCount: Int?
     /// A picture's pixels, scaled down to `ChatAttachmentReader.imageSide`
-    /// and saved as JPEG, so a model that sees images (Quick or Deep with
+    /// and saved as JPEG, so a model that sees images (Gemma with
     /// image understanding) gets them in this turn and every later one. Nil
     /// for documents, and for pictures attached before Mference kept them.
     public var imageData: Data?

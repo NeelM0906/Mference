@@ -247,7 +247,7 @@ extension AppServices {
     /// fakes. A `ScriptedEngineService` answers from `chat.json`; stores and
     /// settings are in memory; Find reads the fixture's folder with the
     /// hashing embedder; Mail and Calendar are in memory; speech, downloads
-    /// and installs never run. Nothing loads a model or reaches the network.
+    /// never run. Nothing loads a model or reaches the network.
     /// `defaults` holds the screens' own preferences (Calendar's view mode,
     /// Reminders sync): the checkout's harness suite, never the bundle's
     /// shared domain.
@@ -266,16 +266,11 @@ extension AppServices {
                                            chooser: { script.reply(for: $0, tools: Set($1.tools.map(\.name))) })
         let policy = DownloadManager.Policy(memoryFit: fixture.settings.memoryFit)
         let scratch = FileManager.default.temporaryDirectory.appending(path: "mference-ui-harness-\(getpid())")
-        // Downloads that can never reach the network (no host allowed), and
-        // installs that fail at once.
+        // Downloads that can never reach the network (no host allowed).
         let downloads = DownloadManager(destination: scratch.appending(path: "downloads"), allowedHosts: [],
                                         policy: policy)
         let imageDownloads = DownloadManager(destination: scratch.appending(path: "downloads"),
                                              sources: DownloadSource.imageUnderstanding, allowedHosts: [], policy: policy)
-        let installs = NativeInstallManager(
-            destination: scratch.appending(path: "installs"),
-            sources: NativeInstallSource.product, installer: UnavailableNativeInstaller(),
-            policy: policy)
         let container = try AppModelContainer.inMemory()
 
         let calendar = InMemoryCalendarService(
@@ -298,7 +293,7 @@ extension AppServices {
         let services = AppServices(engine: engine, settings: settings,
                                    permissions: FakePermissionBroker(),
                                    modelContainer: container,
-                                   downloads: downloads, imageDownloads: imageDownloads, installs: installs,
+                                   downloads: downloads, imageDownloads: imageDownloads,
                                    apple: AppleServices.preview(engine: engine, container: container,
                                                                 calendar: calendar, mail: mail, defaults: defaults),
                                    speech: FakeSpeechService(),

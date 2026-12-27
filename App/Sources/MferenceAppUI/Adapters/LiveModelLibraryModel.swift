@@ -5,11 +5,10 @@ import Observation
 /// `ModelLibraryModel` over U2's `ModelLibrary`, `DownloadManager`,
 /// `MemoryFit` and `AppSettings`. Views see values only.
 ///
-/// A download or install starts only through `download(_:)` or `resume(_:)`,
+/// A download starts only through `download(_:)` or `resume(_:)`,
 /// which the library view calls from its approval dialog; each one carries a
-/// `DownloadApproval` (GGUF models) or `NativeInstallApproval` (native
-/// models) for the pinned source. Offline mode and the memory gate still
-/// refuse inside `DownloadManager` and `NativeInstallManager`.
+/// `DownloadApproval` for the pinned source. Offline mode and the memory gate
+/// still refuse inside `DownloadManager`.
 @Observable
 public final class LiveModelLibraryModel: ModelLibraryModel {
     @ObservationIgnored private let library: ModelLibrary
@@ -54,14 +53,11 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         set { settings.idleUnloadMinutes = newValue }
     }
 
-    /// Called by the approval dialog only: downloads a GGUF model, or
-    /// installs a native one.
+    /// Called by the approval dialog only: downloads a model.
     public func download(_ id: String) {
         guard let model = AppModel(modelID: id) else { return }
         if let source = library.downloadSource(for: model) {
             library.startDownload(DownloadApproval(confirming: source))
-        } else if let source = library.installSource(for: model) {
-            library.startInstall(NativeInstallApproval(confirming: source))
         }
     }
 
@@ -106,7 +102,7 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
 
     /// "Add a model file": validates the GGUF against the pinned files of
     /// every model the app downloads (either part of a split one such as
-    /// Qwen 4's), copies it into ~/llm-models/gguf (atomic rename; the
+    /// Swift-Qwen4's), copies it into ~/llm-models/gguf (atomic rename; the
     /// original stays where it is) and refreshes the catalog.
     public func addModelFile(at url: URL) async throws {
         let scoped = url.startAccessingSecurityScopedResource()
@@ -133,8 +129,6 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
                    downloadBytes: row.downloadBytes.map { Int64(clamping: $0) },
                    checkingSplit: row.model == .swiftQwen4 && row.state == .verifying,
                    hasSplitTransfer: row.hasSplitTransfer,
-                   installsNatively: row.isNativeInstall,
-                   hasSavedInstall: row.hasSavedInstall,
                    unusableReason: unusableReason(row))
     }
 
@@ -175,12 +169,9 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
 
     static func fit(_ row: ModelLibraryRow) -> MemoryFitVerdict {
         if case .notOffered(let reason) = row.state { return .tooLarge(reason) }
-        // Neither downloadable nor installable here (an install the engine
-        // found but skipped): not offered, so no row shows a Download button
+        // Not downloadable here: not offered, so no row shows a Download button
         // that could not start anything. The chat picker keeps the reason.
-        // One it cannot use but may install again keeps the usual offer.
-        if case .notInstalled(let reason) = row.state, !row.model.isCurrent,
-           !(UnusableInstall.isUnusable(reason) && row.isNativeInstall) {
+        if case .notInstalled(let reason) = row.state, !row.model.isCurrent {
             return .tooLarge(reason)
         }
         switch row.fit {
@@ -193,33 +184,19 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
 
     static func variantName(_ model: AppModel) -> String {
         switch model {
-        case .quick: "Qwen3.5 4B"
-        case .deep: "Qwen3.8 27B"
-        case .bonsai27b: "Ternary Qwen3.8 27B"
-        case .inkling2Mini: "Looped MoE"
         case .gemma4_12b: "12B"
-        case .qwen4, .swiftQwen4: "35B-A3B"
-        case .minicpm5: "2B"
-        case .minicpm5_1b: "1B"
+        case .swiftQwen4: "35B-A3B"
         case .minicpm5_15b: "15B-A2.5B"
-        case .maple, .apple: ""
+        default: ""
         }
     }
 
     static func formatDetail(_ model: AppModel) -> String {
         switch model {
-        case .quick: "Unsloth UD-Q4_K_XL"
-        case .deep: "ISTA GSQ-RCO IQ3_S with MTP"
-        case .bonsai27b: "PrismML ternary Q2_0 with MTP"
-        case .inkling2Mini: "Mference install of Unsloth UD-Q4_K_XL"
         case .gemma4_12b: "Mference v2 R4 · Q4_K_M"
         case .swiftQwen4: "Swift IQ2_S, two files"
-        case .qwen4: "Unsloth UD-IQ3_S with MTP, two files"
-        case .minicpm5: "Mference install, 4-bit"
-        case .minicpm5_1b: "Mference install, 4-bit"
         case .minicpm5_15b: "bartowski imatrix Q4_K_M"
-        case .maple: "Mference install, 2-bit"
-        case .apple: "Built into macOS"
+        default: ""
         }
     }
 }

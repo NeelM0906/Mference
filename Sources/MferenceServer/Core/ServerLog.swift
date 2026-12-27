@@ -25,15 +25,6 @@ enum ServerLog {
         completion=\(usage.completionTokens) \
         finish=\(completion.finishReason)\(prefill)
         """)
-        if let diagnostics = completion.diagnostics, let json = try? diagnostics.jsonLine() {
-            write("request \(id) runtime-diagnostics \(json)")
-        }
-    }
-
-    /// The multi-prefix cache gave memory back after memory pressure or swap
-    /// growth.
-    static func promptCacheShed(reason: String, releasedBytes: Int) {
-        write("prompt cache shed reason=\(reason) released=\(releasedBytes)B")
     }
 
     static func requestFailed(id: String, status: UInt, streaming: Bool, error: any Error) {
@@ -58,7 +49,7 @@ enum ServerLog {
         write("request \(id) stream aborted: \(reason)")
     }
 
-    /// Library mode: the engine host's lifecycle in the server's log format.
+    /// The engine host's lifecycle in the server's log format.
     /// A swap from A to B reads
     ///
     ///     swap started from=A to=B
@@ -67,10 +58,7 @@ enum ServerLog {
     ///
     /// The release line comes once A's memory is gone and before B's load
     /// begins, which is the order memory validation checks. A cold load is
-    /// `swap started to=B` then `swap finished` (or `swap failed`). A load emits
-    /// nothing for as long as first-touch SHA-256 verification takes, so the
-    /// start line is what distinguishes a swap in progress from a stalled
-    /// request.
+    /// `swap started to=B` then `swap finished` (or `swap failed`).
     static func hostEventMessage(_ event: EngineHostEvent) -> String? {
         switch event {
         case .unloadStarted(let modelID, .swap(let target)):
@@ -94,31 +82,14 @@ enum ServerLog {
         if let message = hostEventMessage(event) { write(message) }
     }
 
-    /// Reported once per candidate the library declined, so a partial or gated
-    /// install is visibly absent rather than silently missing.
-    static func librarySkipped(directory: String, reason: String) {
-        write("library skipped \(directory): \(reason)")
+    /// Reported once per file the library declined, so a partial install is
+    /// visibly absent rather than silently missing.
+    static func librarySkipped(path: String, reason: String) {
+        write("library skipped \(path): \(reason)")
     }
 
     static func libraryReady(models: [String]) {
         write("library ready models=\(models.joined(separator: ","))")
-    }
-
-    /// `--verify auto` fell back to full SHA-256 for this load (see
-    /// `ModelIntegrityPolicy.autoFallbackNotice`).
-    static func verifyAutoFallback(_ notice: String) {
-        write(notice)
-    }
-
-    /// The engine's native backend reports what the server's own session
-    /// used to log itself, in the same lines.
-    static func nativeBackendNotice(_ notice: NativeBackendNotice) {
-        switch notice {
-        case .verifyAutoFallback(let text):
-            verifyAutoFallback(text)
-        case .promptCacheShed(let reason, let releasedBytes):
-            promptCacheShed(reason: reason, releasedBytes: releasedBytes)
-        }
     }
 
     private static func format(_ duration: Duration) -> String {

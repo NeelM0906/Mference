@@ -62,8 +62,7 @@ final class TestDiscovery: Sendable {
 struct Harness {
     let service: EngineService
     let journal: FakeEngineJournal
-    let native: FakeEngineBackend
-    let llama: FakeEngineBackend
+    let backend: FakeEngineBackend
     let counter: HostCounter
 
     init(installed: [AppModel] = AppModel.engineModels,
@@ -73,20 +72,18 @@ struct Harness {
          maxQueuedRequests: Int? = nil,
          physicalMemory: UInt64 = 32 << 30) {
         let journal = FakeEngineJournal()
-        let native = FakeEngineBackend(engine: .mference, journal: journal, scripts: scripts)
-        let llama = FakeEngineBackend(engine: .llamaCpp, journal: journal, scripts: scripts)
+        let backend = FakeEngineBackend(engine: .llamaCpp, journal: journal, scripts: scripts)
         let discovery = discovery ?? TestDiscovery(installed)
         let counter = HostCounter()
         self.service = EngineService(discover: { discovery.discover() }, makeHost: { catalog, observer in
             counter.increment()
-            return EngineHost(catalog: catalog, backends: [native, llama],
+            return EngineHost(catalog: catalog, backends: [backend],
                               idleUnloadAfter: EngineService.defaultIdleUnload,
                               maxQueuedRequests: maxQueuedRequests,
                               sleep: idleUnload.sleeper, observer: observer)
         }, physicalMemory: physicalMemory)
         self.journal = journal
-        self.native = native
-        self.llama = llama
+        self.backend = backend
         self.counter = counter
     }
 }
@@ -470,7 +467,7 @@ private extension EngineService {
             #expect(!harness.journal.entries.contains(.unloaded(AppModel.gemma4_12b.modelID)))
             #expect(!harness.journal.entries.contains(.loadStarted(target.modelID)))
             #expect(harness.service.status.lastLoadFailure == nil)
-            harness.llama.setScript(FakeEngineScript(), for: target.modelID)
+            harness.backend.setScript(FakeEngineScript(), for: target.modelID)
             discovery.install(target)
             await harness.service.refreshCatalog()
             try await harness.service.load(target)

@@ -5,8 +5,8 @@ import MferenceEngine
 /// A model the library has loaded, and whose chat dialect the request validator
 /// needs before the request is rendered.
 ///
-/// The dialect comes from the loaded tokenizer's special tokens rather than
-/// from the family, which is why library mode cannot validate a request until
+/// The dialect comes from the loaded tokenizer's special tokens, which is why
+/// the server cannot validate a request until
 /// the model it names is resident.
 public protocol ServerLoadedModel: ServerInferenceBackend {
     var chatDialect: ChatDialect { get }
@@ -46,7 +46,7 @@ public final class ServerLibrarySnapshot: Sendable {
 
     /// `("loading", target)` while a model is being loaded or swapped in,
     /// otherwise `("ok", loaded model or nil)`. Reported so a client can tell a
-    /// minutes-long first-touch verification from a wedged server.
+    /// long load from a wedged server.
     public var health: (status: String, model: String?) {
         let health = host.status.health
         return (health.status, health.modelID)
@@ -57,31 +57,23 @@ public final class ServerLibrarySnapshot: Sendable {
     }
 }
 
-/// Library mode's model owner: an `EngineHost` over an `EngineCatalog`.
+/// The server's model owner: an `EngineHost` over an `EngineCatalog`.
 ///
 /// Exactly one model is resident at a time and no second model process is
 /// ever spawned: a request for a different model releases the resident one —
-/// Metal buffers, expert cache, and KV with it — before the replacement is
+/// Metal buffers and KV with it — before the replacement is
 /// loaded, so peak memory is one model, not two. The host serializes requests,
 /// loads, and unloads through one gate; the HTTP layer additionally runs every
 /// library request inside its generation coordinator's turn, which keeps the
 /// server's queue limit and its committed-stream behavior unchanged.
 public final class ServerModelLibrary: Sendable {
-    /// Loads the install at a directory. Injected so tests can record load and
-    /// release ordering without a real model.
-    public typealias Loader = ServerLoaderBackend.Loader
-
     public let host: EngineHost
     public let snapshot: ServerLibrarySnapshot
-    /// Which catalog the library serves; reported on the ready line.
-    public let catalogScope: EngineCatalogScope
 
     /// Serves `catalog` with `backends`; the production entry point.
     public init(catalog: EngineCatalog,
                 backends: [any EngineBackend],
-                loadOptions: EngineLoadOptions,
-                catalogScope: EngineCatalogScope = .all) {
-        self.catalogScope = catalogScope
+                loadOptions: EngineLoadOptions) {
         let host = EngineHost(catalog: catalog,
                               backends: backends,
                               loadOptions: loadOptions,
@@ -90,20 +82,8 @@ public final class ServerModelLibrary: Sendable {
         self.snapshot = ServerLibrarySnapshot(catalog: catalog, host: host)
     }
 
-    /// Serves every entry of `index` through `loader`. `maxContext` is the
-    /// server's `--max-context`, nil for `max`; the loader applies the same
-    /// value when it loads a model.
-    public convenience init(index: ServerLibraryIndex,
-                            maxContext: Int? = ServerArguments.defaultMaxContext,
-                            loader: @escaping Loader) {
-        self.init(catalog: ServerEngineCatalog.catalog(for: index),
-                  backends: [ServerLoaderBackend(loader: loader)],
-                  loadOptions: EngineLoadOptions(nativeMaxContext: maxContext))
-    }
-
     /// Runs `body` with `modelID` resident and held, swapping it in first if
-    /// another model is resident. Blocks for the whole load — tens of seconds
-    /// to minutes with first-touch SHA-256 verification — rather than
+    /// another model is resident. Blocks for the whole load rather than
     /// returning a `503` with `Retry-After`, because an OpenAI-compatible
     /// client already tolerates a long time to first token and would otherwise
     /// have to implement a retry loop the API does not describe.
@@ -116,72 +96,63 @@ public final class ServerModelLibrary: Sendable {
     ) async throws -> T {
         do {
             return try await host.withModel(modelID) { model in
-                try await body(model.descriptor.id, try serverLoadedModel(for: model))
+                try await body(model.descriptor.id, EngineModelAdapter(model: model))
             }
         } catch {
             throw serverError(error)
         }
     }
 
-    /// Library mode as `MferenceServer --library` runs it: the engine's own
-    /// discovery over `roots` (and the GGUF directories), the scope
-    /// `--catalog` selects, and the engine's backends (`NativeBackend` for
-    /// `.gturbo`, `LlamaBackend` for `.gguf`) with the server's runtime flags
-    /// as load options. Only engines with a backend in this
-    /// build are served; see `ServerEngineCatalog.servable`.
+    /// The library as `MferenceServer` runs it: the engine's own discovery over
+    /// `roots` and the GGUF directories, and llama.cpp with the server's
+    /// runtime flags as load options.
     ///
-    /// `explicitModel` is `--model` alongside `--library`: discovery considers
-    /// it first, so it is the install served for its product model.
+    /// `explicitModel` is `--model`: discovery considers it first, so it is
+    /// the file served for its model.
     public static func serving(
         roots: [URL],
         explicitModel: URL? = nil,
         arguments: ServerArguments,
         ggufDirectories: [URL]? = nil,
         fileSystem: EngineCatalogDiscovery.FileSystem = .live,
-        backends: [any EngineBackend]? = nil,
+        backends: [any EngineBackend] = [LlamaBackend()],
         physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory
     ) -> ServerModelLibrary {
-        // Production: the engine's native backend (its notices in the server
-        // log) and llama.cpp for GGUF models. Tests pass scripted backends.
-        let backends = backends ?? [NativeBackend(onNotice: { ServerLog.nativeBackendNotice($0) }),
-                                    LlamaBackend()]
-        let discovered = EngineCatalogDiscovery.discover(
-            roots: roots,
+        let catalog = EngineCatalogDiscovery.discover(
             ggufDirectories: ggufDirectories ?? EngineCatalogDiscovery.defaultGGUFDirectories(roots: roots),
-            scope: arguments.catalogScope,
             explicitModel: explicitModel,
             fileSystem: fileSystem,
             physicalMemory: physicalMemory)
-        let catalog = ServerEngineCatalog.servable(discovered, engines: Set(backends.map(\.engine)))
         return ServerModelLibrary(catalog: catalog,
                                   backends: backends,
-                                  loadOptions: arguments.engineLoadOptions,
-                                  catalogScope: arguments.catalogScope)
+                                  loadOptions: arguments.engineLoadOptions)
     }
 
     /// `--list-models` output.
     public var listing: String { ServerLibraryListing.text(for: snapshot.catalog) }
 
     /// What the catalog declined and what it serves, on stderr.
-    public func logDiscovery() { ServerEngineCatalog.logDiscovery(snapshot.catalog) }
+    public func logDiscovery() {
+        for skip in snapshot.catalog.skipped {
+            ServerLog.librarySkipped(path: skip.location.path, reason: skip.reason)
+        }
+        ServerLog.libraryReady(models: snapshot.catalog.models.map(\.id))
+    }
 
     /// The ready line's library fields.
     public var readyDetail: String {
-        "catalog=\(catalogScope.rawValue) models=\(snapshot.catalog.models.count)"
+        "models=\(snapshot.catalog.models.count)"
     }
 
-    /// Preloads the catalog model at `directory` (`--model` with `--library`).
-    public func preload(directory: URL) async throws {
-        // Compared by path: a directory URL may or may not carry a trailing
-        // slash depending on how it was made.
-        let path = directory.standardizedFileURL.path
+    /// Preloads the catalog model at `file` (`--model`).
+    public func preload(file: URL) async throws {
+        let path = file.standardizedFileURL.path
         guard let model = snapshot.catalog.models.first(where: {
             $0.location.standardizedFileURL.path == path
         }) else {
-            // Say why: a declined install's reason names --catalog all.
             let reason = snapshot.catalog.skipped.first {
                 $0.location.standardizedFileURL.path == path
-            }?.reason ?? "not a completed install"
+            }?.reason ?? "not a supported model"
             throw ServerArgumentError.invalid("--model \(path): \(reason)")
         }
         try await preload(modelID: model.id)
@@ -194,8 +165,7 @@ public final class ServerModelLibrary: Sendable {
         try await withModel(modelID) { id, model in (modelID: id, backend: model) }
     }
 
-    /// Startup preload for `--model` alongside `--library`. Without it the
-    /// first request pays the load.
+    /// Startup preload for `--model`. Without it the first request pays the load.
     public func preload(modelID: String) async throws {
         do {
             try await host.load(modelID)

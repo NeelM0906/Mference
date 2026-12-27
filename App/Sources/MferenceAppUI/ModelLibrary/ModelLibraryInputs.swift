@@ -133,16 +133,11 @@ nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
     public var fit: MemoryFitVerdict
     /// Image support for this model, when available on the current Mac.
     public var imageUnderstanding: ImageUnderstandingEntry?
-    /// Expected transfer for a split download or native install.
+    /// Expected transfer for a split download.
     /// The size on disk after installation stays in sizeBytes.
     public var downloadBytes: Int64?
     public var checkingSplit: Bool
     public var hasSplitTransfer: Bool
-    /// Installed by Mference's installer (a native model): a failed install
-    /// resumes from what it saved, and the install checks the space it needs.
-    public var installsNatively: Bool
-    /// A failed native install left bytes it resumes from.
-    public var hasSavedInstall: Bool
     /// An install on this Mac the app cannot use, and why ("Can’t use: it
     /// was installed at ..., then moved to ..."); nil otherwise (issue #9).
     public var unusableReason: String?
@@ -153,7 +148,7 @@ nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
                 state: ModelEntryState, fit: MemoryFitVerdict,
                 imageUnderstanding: ImageUnderstandingEntry? = nil, downloadBytes: Int64? = nil,
                 checkingSplit: Bool = false, hasSplitTransfer: Bool = false,
-                installsNatively: Bool = false, hasSavedInstall: Bool = false, unusableReason: String? = nil) {
+                unusableReason: String? = nil) {
         self.id = id
         self.productName = productName
         self.variantName = variantName
@@ -170,14 +165,8 @@ nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
         self.downloadBytes = downloadBytes
         self.checkingSplit = checkingSplit
         self.hasSplitTransfer = hasSplitTransfer
-        self.installsNatively = installsNatively
-        self.hasSavedInstall = hasSavedInstall
         self.unusableReason = unusableReason
     }
-
-    /// The row offers "Reinstall…": the install it found cannot be used, and
-    /// a fresh one can be made (`ModelLibrary.installSource`).
-    public var offersReinstall: Bool { unusableReason != nil && installsNatively && state == .notInstalled }
 
     /// The product name with its optional variant.
     public var title: String {
@@ -187,7 +176,7 @@ nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
     /// An installed row counts files in use. A missing model counts only the
     /// files still needed: Gemma's download brings its image encoder.
     var displayedFileBytes: Int64? {
-        if !state.isInstalled, !installsNatively, let downloadBytes { return downloadBytes }
+        if !state.isInstalled, let downloadBytes { return downloadBytes }
         guard let sizeBytes, let image = imageUnderstanding,
               state.isInstalled == image.state.isInstalled else { return sizeBytes }
         return sizeBytes + image.sizeBytes
@@ -200,7 +189,7 @@ nonisolated public struct ModelEntry: Sendable, Hashable, Identifiable {
             : "Text only until image support is downloaded"
     }
 
-    var isSplit: Bool { id == AppModel.swiftQwen4.modelID && !installsNatively && downloadBytes != nil }
+    var isSplit: Bool { id == AppModel.swiftQwen4.modelID && downloadBytes != nil }
 
     var canDiscardSplit: Bool {
         guard isSplit, !checkingSplit else { return false }

@@ -92,7 +92,7 @@ public struct DownloadSource: Sendable, Hashable {
     }
 }
 
-/// The person's go-ahead for one download (L4: Deep downloads only after
+/// The person's go-ahead for one download (L4: a model downloads only after
 /// they approve). The UI makes one only from the confirmation dialog that
 /// names the model and its size.
 public struct DownloadApproval: Sendable, Hashable {

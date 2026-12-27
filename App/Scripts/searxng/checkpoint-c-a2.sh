@@ -1,11 +1,11 @@
 #!/bin/bash
-# Checkpoint C-A2: a web question answered with sources, on Quick and Deep,
+# Checkpoint C-A2: a web question answered with sources, on each model named,
 # through the app's own path (ChatViewModel + web tools + bundled SearXNG +
 # EngineService.live). LOADS REAL MODELS: only the app coordinator starts it,
 # when it schedules the checkpoint around engine work (maintainer rule
 # 2026-11-19). App developers never run it.
 #
-# Usage: App/Scripts/searxng/checkpoint-c-a2.sh [model ...]     (default: quick deep)
+# Usage: App/Scripts/searxng/checkpoint-c-a2.sh [model ...]     (default: gemma4_12b)
 #   env OUT=<dir>   results folder (default <checkout>/scratch/app-program/results/checkpoints/c-a2)
 #   env LOCK=<path> lock.sh (default <checkout>/scratch/program/lock.sh)
 #
@@ -26,7 +26,7 @@ CHECKOUT="$(cd "$(dirname "$(git -C "$APP_DIR" rev-parse --path-format=absolute 
 LOCK="${LOCK:-$CHECKOUT/scratch/program/lock.sh}"
 OUT="${OUT:-$CHECKOUT/scratch/app-program/results/checkpoints/c-a2}"
 MODELS=("$@")
-[[ ${#MODELS[@]} -gt 0 ]] || MODELS=(quick deep)
+[[ ${#MODELS[@]} -gt 0 ]] || MODELS=(gemma4_12b)
 COMMIT="$(git -C "$APP_DIR" rev-parse --short HEAD)"
 
 [[ -x "$LOCK" ]] || { echo "lock.sh not found at $LOCK (set LOCK=)" >&2; exit 2; }

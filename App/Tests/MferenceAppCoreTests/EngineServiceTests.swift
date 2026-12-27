@@ -12,16 +12,15 @@ import Testing
                         idleUnloadAfter: Duration? = nil,
                         contextLength: Int = 4_096) -> (EngineService, FakeEngineJournal) {
         let journal = FakeEngineJournal()
-        let native = FakeEngineBackend(engine: .mference, journal: journal, scripts: scripts)
-        let llama = FakeEngineBackend(engine: .llamaCpp, journal: journal, scripts: scripts)
+        let backend = FakeEngineBackend(engine: .llamaCpp, journal: journal, scripts: scripts)
         let catalog = EngineCatalog(models: installed.map { model in
             FakeEngineBackend.descriptor(id: model.modelID,
-                                         engine: model.engineLabel == "llama.cpp" ? .llamaCpp : .mference,
+                                         engine: .llamaCpp,
                                          contextLength: contextLength,
                                          product: EngineProductSlot(modelID: model.modelID))
         })
         let service = EngineService(discover: { catalog }, makeHost: { catalog, observer in
-            EngineHost(catalog: catalog, backends: [native, llama], idleUnloadAfter: idleUnloadAfter,
+            EngineHost(catalog: catalog, backends: [backend], idleUnloadAfter: idleUnloadAfter,
                        observer: observer)
         }, physicalMemory: AppServices.fakePhysicalMemory)
         return (service, journal)
@@ -57,18 +56,15 @@ import Testing
         for model in AppModel.engineModels {
             let slot = EngineProductSlot(modelID: model.modelID)
             #expect(slot != nil, "\(model) has no engine product slot")
-            let expected: EngineKind = model.engineLabel == "llama.cpp" ? .llamaCpp : .mference
-            #expect(slot?.engine == expected)
+            #expect(model.engineLabel == "llama.cpp")
         }
         let offered = Set(AppModel.engineModels.compactMap { EngineProductSlot(modelID: $0.modelID) })
-        #expect(offered == Set(EngineProductSlot.shipping))
+        #expect(offered == Set(EngineProductSlot.allCases))
         #expect(AppModel.engineModels.count == offered.count)
     }
 
-    /// The two MiniCPM5 sizes are separate models the picker tells apart.
+    /// The two small MiniCPM5 sizes are told apart in old chats.
     @Test func bothRetiredMiniCPM5SizesRemainDistinctInHistory() {
-        #expect(EngineProductSlot(modelID: AppModel.minicpm5_1b.modelID) == .minicpm5_1b)
-        #expect(EngineProductSlot(modelID: AppModel.minicpm5.modelID) == .minicpm5)
         #expect(AppModel.minicpm5_1b.group == .alsoOnThisMac)
         #expect(AppModel.minicpm5_1b.engineLabel == "Mference")
         #expect(AppModel.minicpm5_1b.supportsThinking == AppModel.minicpm5.supportsThinking)
@@ -231,7 +227,7 @@ import Testing
 
     /// A fake engine stands for a Mac with room for every product model, so a
     /// test's gating never depends on the memory of the host it runs on (CI
-    /// runners have 16 GB, where the real gate refuses Swift-Qwen4 and Bonsai).
+    /// runners have 16 GB, where the real gate refuses Swift-Qwen4).
     @Test func fakeEnginesDoNotDependOnTheHostsMemory() async {
         let options = await AppServices.fakeEngine().models()
         #expect(options.first { $0.model == .swiftQwen4 }?.availability == .ready)

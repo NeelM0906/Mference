@@ -59,15 +59,14 @@ struct HangingToolbox: ChatToolbox, ChatToolboxProvider {
     static func fakeService(_ script: FakeEngineScript,
                             journal: FakeEngineJournal = FakeEngineJournal()) -> EngineService {
         let scripts = Dictionary(uniqueKeysWithValues: AppModel.allCases.map { ($0.modelID, script) })
-        let native = FakeEngineBackend(engine: .mference, journal: journal, scripts: scripts)
-        let llama = FakeEngineBackend(engine: .llamaCpp, journal: journal, scripts: scripts)
+        let backend = FakeEngineBackend(engine: .llamaCpp, journal: journal, scripts: scripts)
         let catalog = EngineCatalog(models: AppModel.allCases.map { model in
             FakeEngineBackend.descriptor(id: model.modelID,
-                                         engine: model.engineLabel == "llama.cpp" ? .llamaCpp : .mference,
+                                         engine: .llamaCpp,
                                          product: EngineProductSlot(modelID: model.modelID))
         })
         return EngineService(discover: { catalog }, makeHost: { catalog, observer in
-            EngineHost(catalog: catalog, backends: [native, llama], observer: observer)
+            EngineHost(catalog: catalog, backends: [backend], observer: observer)
         }, physicalMemory: AppServices.fakePhysicalMemory)
     }
 

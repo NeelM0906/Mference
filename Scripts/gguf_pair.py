@@ -31,7 +31,7 @@ MODELS = {
     "mini": ("minicpm5-15b-a2.5b-q4_k_m", ["miniCPM15"], 16),
     "swift": ("swift-qwen4-35b-a3b-iq2_s", ["swiftQwen4", "swiftQwen4Table"], 32),
 }
-WATCH = (r"MferenceServer|MferenceCLI|MferencePackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm|"
+WATCH = (r"MferenceServer|MferencePackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm|"
          r"R4ServerDiagnostic|Mference.*\.app/Contents/MacOS/Mference|MferenceSmoke|llama-server|^Mference$|MferenceMac")
 
 

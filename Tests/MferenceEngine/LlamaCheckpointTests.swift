@@ -32,8 +32,8 @@ struct LlamaCheckpointTests {
         #expect(LlamaRecurrentCheckpoint.reserve(limit: 52 << 20, budget: roomy) == nil)
     }
 
-    @Test func previousAnswerChangesTheQuickHeader() throws {
-        let template = try LlamaChatTemplate(source: LlamaChatTemplateFixtures.quickTemplate,
+    @Test func previousAnswerChangesTheThinkingHeader() throws {
+        let template = try LlamaChatTemplate(source: LlamaChatTemplateFixtures.qwen35Template,
                                              bosToken: nil, eosToken: "<|im_end|>")
         let input = [MFTokenizer.Message(role: .user, content: "Which dock?")]
         let options = LlamaChatTemplate.keywordArguments(reasoningEffort: .off, preserveThinking: true,
@@ -45,18 +45,6 @@ struct LlamaCheckpointTests {
         let marker = try #require(first.range(of: "<think>"))
         #expect(!next.hasPrefix(first))
         #expect(next.hasPrefix(first[..<marker.lowerBound] + "23"))
-    }
-
-    @Test func boundaryRequiresLongNewTextAndAHeader() {
-        let tokens = [Int32](repeating: 42, count: 1011) + [8, 9, 10]
-        func boundary(_ prompt: [Int32], after: Int = 0) -> Int? {
-            LlamaRecurrentCheckpoint.boundary(in: prompt, think: 8, after: after)
-        }
-        #expect(boundary(tokens) == 1011)
-        #expect(boundary(tokens, after: 1000) == nil)
-        #expect(boundary([1, 8, 9]) == nil)
-        #expect(boundary(tokens + [Int32](repeating: 1, count: 24)) == nil)
-        #expect(boundary(Array(tokens.dropLast(3))) == nil)
     }
 
     @Test func onlyTrustedMatchingContiguousTextCanRewind() {
@@ -99,15 +87,5 @@ struct LlamaCheckpointTests {
         let reused = cache.begin(prompt: [1, 2, 4], trim: { _ in false },
                                  clear: {}, rewind: { _ in 2 })
         #expect(reused == 0)
-    }
-
-    @Test func admissionHonorsOptOutBudgetAndFamily() {
-        let model = EngineModelDescriptor(id: "test", displayName: "test", engine: .llamaCpp,
-            format: .gguf(.init(architecture: "qwen35", contextLength: 16384,
-                                tensorCount: 1, nextNTensorCount: 0)),
-            location: URL(filePath: "/unused"), sizeBytes: 0, contextLength: 16384, product: .quick)
-        #expect(LlamaRecurrentCheckpoint.limit(for: model, options: .init(promptCacheMode: .off)) == 0)
-        #expect(LlamaRecurrentCheckpoint.limit(for: model, options: .init(promptCacheBytes: .bytes(123))) == 123)
-        #expect(LlamaRecurrentCheckpoint.limit(for: model, options: .init(promptCacheBytes: .bytes(1 << 30))) == 52 << 20)
     }
 }

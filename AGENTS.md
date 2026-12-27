@@ -1,18 +1,17 @@
 # Mference
 
 A private on-device assistant for Apple silicon Macs. The SwiftUI app
-in `App/` and `MferenceServer --library` share three product models via
-`MferenceEngine`. Gemma 4 12B Mference R4 Q4_K_M is the default, with
+in `App/` and `MferenceServer` share three models via `MferenceEngine`.
+Gemma 4 12B Mference R4 Q4_K_M is the default, with
 its F16 image encoder. MiniCPM5 15B-A2.5B Q4_K_M is optional. Both
 need at least 16 GiB. Swift-Qwen4 35B-A3B IQ2_S with its companion
 table is available from 32 GiB. The table is demand-paged separately
 from the routed experts. All three run the in-process llama.cpp backend
 with Mference's Metal kernels. See [the engine](docs/ENGINE.md).
 
-The native Swift and Metal engine, repacker and `MferenceCLI` remain
-available for developer work with Qwen 3.6, Qwen 3.8, Maple, MiniCPM5
-1B and 2B, and Inkling 2 Mini. The native CLI requires its own install
-format. For GGUF measurements see [the paired protocol](docs/GGUF_BENCHMARKS.md).
+These three are the only supported models. Beside them the app uses one
+small search model for Find and speech models for Notes. For measurements
+see [the paired protocol](docs/GGUF_BENCHMARKS.md).
 
 ## Scope
 
@@ -22,68 +21,38 @@ model-run safety rules below always apply, whatever the task.
 
 ## Layout and commands
 
-`Sources/Mference/` is the runtime and kernels; `Sources/MferenceRepack/`,
-`Sources/MferenceCLI/`, and `Sources/MferenceServer/` contain the installer,
-CLI, and loopback server; `Sources/MferenceEngine/` is the engine API and
-`Sources/LlamaCpp/` the vendored llama.cpp. The root products are `Mference`,
-`MferenceEngine`, `MferenceRepackCore` (the installer's library, for in-process
-installs), `MferenceRepack`, `MferenceCLI`, and `MferenceServer`; the Mac app
-is its own package in `App/`. `Tests/` contains focused public tests;
-`docs/` contains the engine, server, runtime-control, benchmark-protocol and
-family-contract references.
+`Sources/MferenceEngine/` is the engine API, `Sources/LlamaCpp/` the vendored
+llama.cpp with Mference's Metal kernels, `Sources/Mference/` the tokenizer,
+tool-call decoding and memory budget they share, and `Sources/MferenceServer/`
+the loopback server. The root products are `Mference`, `MferenceEngine` and
+`MferenceServer`; the Mac app is its own package in `App/`. `Tests/` contains
+focused public tests; `docs/` contains the engine, server, runtime-control and
+benchmark-protocol references.
 
 ```bash
 swift build -c release
-swift run -c release MferenceRepack --model qwen36 --output scratch/qwen36.gturbo
-swift run -c release MferenceRepack --model qwen36 --output scratch/qwen36.gturbo --resume
-swift run -c release MferenceCLI \
-  --model scratch/qwen36.gturbo \
-  --prompt "The capital of France is" \
-  --max-new 64
+.build/release/MferenceServer --list-models
 ```
 
-The installer streams each pinned checkpoint without staging the full source.
-Inkling 2 Mini (`--model inkling2mini`) reads one pinned file,
-`unsloth/Inkling-2-Mini-GGUF` at commit
-`45fd08764f2b0bf16b03a5483a80e5c7aaec8772`,
-`Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file` (17,629,760,736 bytes,
-SHA-256 `e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3`),
-and copies every tensor unchanged; `--local-gguf <file>` installs from a local
-copy of that file after checking its size and SHA-256.
-Set `HF_TOKEN` only if requested. Source reads range from ~0.6 GB (MiniCPM5-1B) up
-to the vendor BF16 repo that the `qwen36original` control install reads,
-producing installs from ~0.6 GB to ~20 GB; check disk before installing.
-Retired native families (the older Gemma 4 and QAT installs, DeepSeek-V4-Flash,
-Inkling-Small, GLM-5.3-Flash, Flint, Qwen3.8-Flash-Next and its Unsloth GGUF,
-Swift-Qwen3.8) live only in git history at `mference-app` `8ff588c`; this
-runtime no longer loads their installs.
-Cancellation preserves verified completed ranges; continue with `--resume` or
-remove them with `--discard-partial`.
+The native Swift and Metal engine, its CLI and installer, and every other
+model were removed on 2026-12-27. They live only in git history, and this
+runtime does not load their `.gturbo` installs.
 
 ## Models and the library
 
-Install directories take the family's own label (`qwen36.gturbo`,
-`qwen38.gturbo`, `minicpm5.gturbo`, `minicpm5-1b.gturbo`, and so on for the labels
-`MferenceRepack --help` lists), but detection goes by each directory's own
-manifest, not its name. `MferenceServer --library`
-scans the library roots — the `Mference.libraryRoot` default if set,
-`~/llm-models`, the package checkout's `scratch/`, and
-`~/Library/Application Support/Mference` — plus `~/llm-models/gguf` for GGUF
-files, and serves the product models it finds there (every runnable
-install with `--catalog all`). The CLI and a non-library
-server take an explicit `--model` path; that selection also persists via
-`defaults write Mference model qwen36` (or `MFERENCE_MODEL` in the
-environment). By default the CLI and the server check the expert pool against
-the install receipt's sizes when that receipt validates, and hash it on first
-touch otherwise; `--verify full-sha256` always hashes, and
-`--verify trusted-receipt` requires the receipt.
+The app downloads the models under Settings › Models, and the offline
+installer carries Gemma. `MferenceServer` scans the library roots — the
+`Mference.libraryRoot` default if set, `~/llm-models`, the package checkout's
+`scratch/`, and `~/Library/Application Support/Mference` — plus
+`~/llm-models/gguf`, and serves the supported models it finds there by exact
+file name.
 
 ## Local server
 
 Follow the [server guide](docs/OPENAI_SERVER.md) for launch commands, health
 checks, client setup, prompt reuse, tool loops, and supported API behavior.
-Its opt-in `--library` mode serves every installed product model from that one
-process, swapping the resident model in place.
+It serves every installed model from that one process, swapping the resident
+model in place.
 Apply the model-process checks below first; never start a second model process
 or terminate an existing one.
 
@@ -99,30 +68,30 @@ you launched.
 
 Before a model run, require macOS 26+, Swift 6.2+, enough disk, acceptable
 `memory_pressure -Q`, a completed install of the model the run needs, and no
-process from `pgrep -fl 'MferenceServer|MferenceCLI|MferencePackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm'`.
+process from `pgrep -fl 'MferenceServer|MferencePackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm'`.
 If a check fails, inform the user and stop; do not terminate apps or delete or
 reinstall a model.
 
 Run package tests through `Scripts/test.sh`. Real-model regression suites are
-env-gated (for example `MFERENCE_QWEN36_GTURBO`) and skip without the gate.
-Run only one server, CLI, or model-using test at a time.
+env-gated (for example `MFERENCE_EMBEDDING_GGUF`) and skip without the gate.
+Run only one server or model-using test at a time.
 
-For performance results, build release once and follow the [community
-benchmark guide](docs/COMMUNITY_BENCHMARKS.md) exactly. Do not enable
+For performance results, build release once and follow the [paired GGUF
+protocol](docs/GGUF_BENCHMARKS.md) exactly. Do not enable
 experimental controls or profiling.
 
-Do not download a full checkpoint, duplicate a `.gturbo` model, create a
+Do not download a full checkpoint, duplicate a model, create a
 worktree, or purge caches just to run tests.
 
 Report the commit, hardware and RAM, macOS, Swift version, exact command, exit
-code, complete timing footer or error, and every protocol deviation. Treat
+code, complete results or error, and every protocol deviation. Treat
 results as measurements, not performance ceilings.
 
 ## UI
 
 The SwiftUI Mac app in `App/` is the only Mference UI; Open WebUI support was
 removed. The app links the engine in-process and owns the one resident model,
-so never run a server or CLI model alongside it. App-specific rules (including
+so never run a server alongside it. App-specific rules (including
 that app work never loads a real model) are in [CLAUDE.md](CLAUDE.md).
 Runtime controls and their defaults are in
 [Runtime controls](docs/RUNTIME_CONTROLS.md).

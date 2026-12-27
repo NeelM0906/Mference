@@ -19,58 +19,25 @@ do {
     let explicitModelURL = arguments.model.map {
         URL(fileURLWithPath: $0).standardizedFileURL
     }
-    let server: MferenceHTTPServer
-    let readyDetail: String
-
-    if let libraryOption = arguments.library {
-        let roots = libraryOption.resolvedRoots()
-        let library = ServerModelLibrary.serving(roots: roots,
-                                                 explicitModel: explicitModelURL,
-                                                 arguments: arguments)
-        library.logDiscovery()
-        if arguments.listModels {
-            // Discovery is the whole job: nothing is loaded, no port is bound,
-            // and the skip lines above already went to stderr.
-            print(library.listing)
-            exit(0)
-        }
-        // An empty library is a normal startup state, not a failure: the UI is
-        // meant to come up before the first model is installed and show an
-        // empty picker rather than refusing to launch.
-        //
-        // `--model` alongside `--library` preloads one install; without it the
-        // first request pays the load. Either way exactly one model is ever
-        // resident, and no second model process is started.
-        if let explicitModelURL {
-            try await library.preload(directory: explicitModelURL)
-        }
-        server = MferenceHTTPServer(library: library, queueLimit: arguments.queueLimit)
-        readyDetail = "mode=library \(library.readyDetail)"
-    } else {
-        guard let explicitModelURL else {
-            throw ServerArgumentError.invalid("--model is required")
-        }
-        let backend = try await ServerModelSession.load(
-            modelDirectory: explicitModelURL,
-            maxContext: arguments.maxContext,
-            promptCacheMode: arguments.promptCacheMode,
-            promptCacheBytes: arguments.promptCacheBytes,
-            integrityPolicy: arguments.verification,
-            shadowPrefetchBudget: arguments.shadowBudget,
-            prefillChunkTokens: arguments.prefillChunk,
-            reserveFullKV: arguments.reserveFullKV)
-        let modelID = arguments.modelIDOverride ?? backend.defaultModelID
-        server = MferenceHTTPServer(
-            modelID: modelID,
-            queueLimit: arguments.queueLimit,
-            backend: backend,
-            chatDialect: backend.chatDialect,
-            maxModelLen: backend.maxContext)
-        readyDetail = "model=\(modelID)"
+    let library = ServerModelLibrary.serving(roots: arguments.library.resolvedRoots(),
+                                             explicitModel: explicitModelURL,
+                                             arguments: arguments)
+    library.logDiscovery()
+    if arguments.listModels {
+        // Discovery is the whole job: nothing is loaded, no port is bound,
+        // and the skip lines above already went to stderr.
+        print(library.listing)
+        exit(0)
     }
+    // An empty library is a normal startup state, not a failure: a client is
+    // meant to come up before the first model is installed.
+    if let explicitModelURL {
+        try await library.preload(file: explicitModelURL)
+    }
+    let server = MferenceHTTPServer(library: library, queueLimit: arguments.queueLimit)
 
     _ = try await server.start(host: host, port: arguments.port)
-    print("MferenceServer ready at http://\(host):\(arguments.port) \(readyDetail) context=\(arguments.maxContext.map(String.init) ?? "max") prompt_cache=\(arguments.promptCacheMode.rawValue)")
+    print("MferenceServer ready at http://\(host):\(arguments.port) mode=library \(library.readyDetail) context=\(arguments.maxContext.map(String.init) ?? "max") prompt_cache=\(arguments.promptCacheMode.rawValue)")
     // Supervisors watch for the ready line through a pipe or log file, where
     // stdout is block-buffered and would otherwise hold it back indefinitely.
     fflush(stdout)

@@ -14,7 +14,7 @@ import Testing
         return String(cString: raw)
     }
 
-    private static func withCleanEnvironment(_ body: () throws -> Void) rethrows {
+    private static func withCleanEnvironment(_ body: () -> Void) {
         let saved = read()
         unsetenv(key)
         defer {
@@ -24,30 +24,30 @@ import Testing
                 unsetenv(key)
             }
         }
-        try body()
+        body()
     }
 
     #if os(macOS)
-    @Test func constructingAMetalContextSetsTheWatchdogRelaxationOnMacOS() throws {
-        try Self.withCleanEnvironment {
+    @Test func creatingTheDeviceSetsTheWatchdogRelaxationOnMacOS() {
+        Self.withCleanEnvironment {
             #expect(Self.read() == nil)
-            _ = try MetalContext()
+            _ = MetalContext.makeSystemDefaultDevice()
             #expect(Self.read() == "1")
         }
     }
 
-    @Test func anExplicitOperatorOverrideIsNotOverwritten() throws {
-        try Self.withCleanEnvironment {
+    @Test func anExplicitOperatorOverrideIsNotOverwritten() {
+        Self.withCleanEnvironment {
             setenv(Self.key, "0", 1)
-            _ = try MetalContext()
+            _ = MetalContext.makeSystemDefaultDevice()
             #expect(Self.read() == "0")
         }
     }
     #else
-    @Test func constructingAMetalContextDoesNotSetTheMacOSWatchdogRelaxation() throws {
-        try Self.withCleanEnvironment {
+    @Test func creatingTheDeviceDoesNotSetTheMacOSWatchdogRelaxation() {
+        Self.withCleanEnvironment {
             #expect(Self.read() == nil)
-            _ = try MetalContext()
+            _ = MetalContext.makeSystemDefaultDevice()
             #expect(Self.read() == nil)
         }
     }

@@ -261,7 +261,7 @@ public final class ConversationStore {
     /// all of its tool turns. A user message's attachments are written into
     /// its turn (`ChatAttachment.modelContent`): the newest message's files get
     /// the model's full attachment budget, earlier ones a quarter of it.
-    /// With `seesImages` (Quick or Deep with image understanding), a user
+    /// With `seesImages` (Gemma with image understanding), a user
     /// message's pictures also go along as pixels, in every turn, so prompt
     /// reuse holds across the chat; their text stays in the turn too.
     public func turns(for conversation: Conversation, seesImages: Bool = false) -> [ChatTurn] {

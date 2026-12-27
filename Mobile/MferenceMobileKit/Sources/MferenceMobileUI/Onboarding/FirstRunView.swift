@@ -89,7 +89,7 @@ struct FirstRunView: View {
                     PhoneChip(title: "Built in")
                 }
             }
-            Text("Bigger models like Deep stay on your Mac. Next: pair this iPhone with your Mac, or skip it.")
+            Text("Bigger models like Gemma 4 12B stay on your Mac. Next: pair this iPhone with your Mac, or skip it.")
                 .font(MFPhoneFont.caption)
                 .foregroundStyle(MFColor.tertiary)
         }
@@ -119,7 +119,7 @@ struct FirstRunView: View {
                         .background(RoundedRectangle(cornerRadius: 12).fill(MFColor.fill))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("MacBook Pro").font(MFPhoneFont.rowTitle).foregroundStyle(MFColor.ink)
-                        Text("Found on this Wi-Fi · Deep 27B ready").font(MFPhoneFont.preview).foregroundStyle(MFColor.secondary)
+                        Text("Found on this Wi-Fi · Gemma 4 12B ready").font(MFPhoneFont.preview).foregroundStyle(MFColor.secondary)
                     }
                     Spacer()
                     if model.pairedMac != nil {

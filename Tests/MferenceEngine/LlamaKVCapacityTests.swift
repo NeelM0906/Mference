@@ -299,14 +299,14 @@ struct LlamaKVCapacityTests {
 
     private func model(_ slot: EngineProductSlot, native: Int = 1_048_576,
                        size: UInt64? = nil) -> EngineModelDescriptor {
-        let quick = slot == .quick
         let mini = slot == .minicpm5_15b
-        let architecture = quick ? "qwen35" : (mini ? "minicpm5_moe" : "qwen4exp")
-        let bytes: UInt64 = quick ? 2_912_109_728 : (mini ? 9_775_936_800 : 29_809_193_248)
+        let architecture = mini ? "minicpm5_moe" : "qwen4exp"
+        let bytes = mini ? ProductWeights.miniCPM15.sizeBytes
+            : ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes
         return EngineModelDescriptor(
             id: slot.modelID, displayName: "fixture", engine: .llamaCpp,
             format: .gguf(.init(architecture: architecture, contextLength: native,
-                                tensorCount: 911, nextNTensorCount: quick || mini ? 0 : 6)),
+                                tensorCount: 911, nextNTensorCount: mini ? 0 : 6)),
             location: URL(filePath: "/unused"), sizeBytes: size ?? bytes,
             contextLength: native, product: slot)
     }
@@ -322,7 +322,7 @@ struct LlamaKVCapacityTests {
     }
 
     @Test func swiftStartsWithHeadroomForColdEmbeddingPages() throws {
-        let swift = model(.swiftQwen4, size: ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes)
+        let swift = model(.swiftQwen4)
         let resolved = LlamaKVCapacity.resolved(swift, options: .standardApp, physical: 32 << 30)
         let layout = try #require(LlamaKVCapacity.automatic(swift, options: resolved))
         let ceiling = layout.ceiling(physical: 32 << 30)
@@ -344,9 +344,9 @@ struct LlamaKVCapacityTests {
     }
 
     @Test func gemmaMediaGrowthLeavesOtherModelsAlone() throws {
-        let swift = model(.swiftQwen4, size: ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes)
+        let swift = model(.swiftQwen4)
         let available = budget(32)
-        for descriptor in [model(.minicpm5_15b), swift, model(.quick)] {
+        for descriptor in [model(.minicpm5_15b), swift] {
             let adaptive = try #require(LlamaKVCapacity.automatic(descriptor, options: .standardApp))
             try adaptive.growGemmaMedia(prompt: 8_312, completion: 48, current: 8_192, budget: available,
                                         normalPressure: { true }) { _ in Issue.record("Non-Gemma media resized") }
@@ -355,7 +355,7 @@ struct LlamaKVCapacityTests {
 
     @Test func fallbackChargesTheActualBaselineAndCannotSkipAdmission() throws {
         let mini = model(.minicpm5_15b)
-        let swift = model(.swiftQwen4, size: ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes)
+        let swift = model(.swiftQwen4)
         let available = budget(32)
         for (descriptor, draft, precision, mib) in [
             (mini, false, EngineKVCacheType.q8_0, UInt64(1_500)),
@@ -388,7 +388,7 @@ struct LlamaKVCapacityTests {
         // allowance fits 8K but cannot cover the whole 32K baseline.
         for (descriptor, mib) in [
             (model(.minicpm5_15b), UInt64(1_143)),
-            (model(.swiftQwen4, size: ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes), 541),
+            (model(.swiftQwen4), 541),
         ] {
             let host = LiveMemoryBudget(snapshot: {
                 LiveMemorySnapshot(physical: 32 << 30, free: (mib + 512) << 20,
@@ -413,7 +413,7 @@ struct LlamaKVCapacityTests {
     }
 
     @Test func targetOnlyOn32GiBQwen4AdaptiveLoads() throws {
-        let descriptor = model(.qwen4)
+        let descriptor = model(.swiftQwen4)
         let options = EngineLoadOptions(growTextContext: true, kvCacheType: .q8_0)
         let resolved = LlamaKVCapacity.resolved(descriptor, options: options, physical: 32 << 30)
         #expect(resolved.draftDecoding == .off)
@@ -421,7 +421,7 @@ struct LlamaKVCapacityTests {
         #expect(layout.visits == 10)
         #expect(layout.stateBytes(65_536) == 776_601_600)
         #expect(layout.ceiling(physical: 32 << 30) == descriptor.textContextCeiling(options: options, physicalMemory: 32 << 30))
-        for other in [model(.qwen4, size: 123), model(.quick), model(.minicpm5_15b)] {
+        for other in [model(.swiftQwen4, size: 123), model(.minicpm5_15b)] {
             #expect(LlamaKVCapacity.resolved(other, options: options, physical: 32 << 30) == options)
         }
         #expect(LlamaKVCapacity.resolved(descriptor, options: .init(), physical: 32 << 30) == .init())
@@ -429,17 +429,13 @@ struct LlamaKVCapacityTests {
     }
 
     @Test func automaticGrowthStaysWithinNativeAndAccountsForBothContexts() throws {
-        let quick = try #require(LlamaKVCapacity.automatic(model(.quick, native: 262_144), options: .init(growTextContext: true)))
-        let qwen = try #require(LlamaKVCapacity.automatic(model(.qwen4), options: .init(growTextContext: true)))
+        let qwen = try #require(LlamaKVCapacity.automatic(model(.swiftQwen4), options: .init(growTextContext: true)))
         let mini = try #require(LlamaKVCapacity.automatic(model(.minicpm5_15b, native: 524_288), options: .init(growTextContext: true)))
-        #expect(quick.ceiling(physical: 8 << 30) == 32_768)
-        #expect(quick.ceiling(physical: 16 << 30) == 131_072)
-        #expect(quick.ceiling(physical: 32 << 30) == 65_536)
         #expect(qwen.ceiling(physical: 32 << 30) == 65_536)
         #expect(qwen.ceiling(physical: 128 << 30) == 1_048_576)
         #expect(mini.ceiling(physical: 32 << 30) == 262_144)
         #expect(mini.ceiling(physical: 64 << 30) == 524_288)
-        for layout in [quick, qwen, mini] {
+        for layout in [qwen, mini] {
             for gib in [8, 16, 24, 32, 36, 48, 64, 96, 128, 192, 256, 512] {
                 let physical = UInt64(gib) << 30
                 let max = layout.ceiling(physical: physical)
@@ -456,17 +452,15 @@ struct LlamaKVCapacityTests {
     }
 
     @Test func standardQwenReadBudgetAppliesToEveryCacheFormat() throws {
-        for product in [EngineProductSlot.quick, .qwen4] {
-            for precision in EngineKVCacheType.allCases {
-                let descriptor = model(product, native: product == .quick ? 262_144 : 1_048_576)
-                let options = EngineLoadOptions(growTextContext: true, kvCacheType: precision)
-                let host = UInt64(32) << 30
-                #expect(descriptor.textContextCeiling(options: options, physicalMemory: host) == 65_536)
-                let layout = try #require(LlamaKVCapacity.automatic(descriptor, options: options))
-                #expect(layout.rollingPlans(minimum: 65_537, physical: host).isEmpty)
-                #expect(layout.reserve(69_632, budget: budget(32), normalPressure: { true }) == nil)
-                #expect(layout.ceiling(physical: 64 << 30) > 65_536)
-            }
+        for precision in EngineKVCacheType.allCases {
+            let descriptor = model(.swiftQwen4)
+            let options = EngineLoadOptions(growTextContext: true, kvCacheType: precision)
+            let host = UInt64(32) << 30
+            #expect(descriptor.textContextCeiling(options: options, physicalMemory: host) == 65_536)
+            let layout = try #require(LlamaKVCapacity.automatic(descriptor, options: options))
+            #expect(layout.rollingPlans(minimum: 65_537, physical: host).isEmpty)
+            #expect(layout.reserve(69_632, budget: budget(32), normalPressure: { true }) == nil)
+            #expect(layout.ceiling(physical: 64 << 30) > 65_536)
         }
     }
 
@@ -488,8 +482,7 @@ struct LlamaKVCapacityTests {
         #expect(layout.reserve(65_536, budget: host, normalPressure: { true }) == nil)
         #expect(descriptor.resolvedContext(options: .init(ggufMaxContext: 4_096)) == 4_096)
         #expect(LlamaKVCapacity.automatic(descriptor, options: .init(ggufMaxContext: 65_536, growTextContext: true)) == nil)
-        #expect(LlamaKVCapacity.automatic(model(.quick, size: 123), options: .init(growTextContext: true)) == nil)
-        #expect(LlamaKVCapacity.automatic(model(.deep), options: .init(growTextContext: true)) == nil)
+        #expect(LlamaKVCapacity.automatic(model(.swiftQwen4, size: 123), options: .init(growTextContext: true)) == nil)
         #expect(descriptor.textContextCeiling(options: .init(), physicalMemory: 32 << 30) == nil)
         #expect(layout.reserve(65_536, minimum: 40_000, budget: budget(32, metal: 2), normalPressure: { true }) == nil)
     }
@@ -506,17 +499,12 @@ struct LlamaKVCapacityTests {
             #expect(draft.kv_type == ggml)
             #expect(target.flash_attn_type == (precision == .f16 ? original : LLAMA_FLASH_ATTN_TYPE_ENABLED))
             for mtp in [true, false] {
-                let qwen = LlamaKVCapacity.bytesPerPosition(product: .qwen4, draft: mtp, precision: precision)
+                let qwen = LlamaKVCapacity.bytesPerPosition(product: .swiftQwen4, draft: mtp, precision: precision)
                 let visits: UInt64 = mtp ? 11 : 10
                 #expect(qwen == visits * (32 * block + 512))
-                let deep = LlamaKVCapacity.bytesPerPosition(product: .deep, draft: mtp, precision: precision)
-                let layers: UInt64 = mtp ? 17 : 16
-                #expect(deep == layers * 64 * block)
             }
         }
         #expect(EngineLoadOptions().kvCacheType == .f16)
-        let quick = try #require(LlamaKVCapacity(model(.quick), options: .init(kvCacheType: .q8_0)))
-        #expect(quick.row == 17_408)
         let mini = try #require(LlamaKVCapacity(model(.minicpm5_15b), options: .init(kvCacheType: .q4_0)))
         #expect(mini.row == 8_064)
         #expect(mini.initialSize(minimum: 33_060, preferred: 65_536) == 36_864)
@@ -524,7 +512,7 @@ struct LlamaKVCapacityTests {
     }
 
     @Test func onlyExplicitQ8StartsTextQuantized() throws {
-        for product in [EngineProductSlot.quick, .minicpm5_15b, .qwen4] {
+        for product in [EngineProductSlot.minicpm5_15b, .swiftQwen4] {
             for precision in EngineKVCacheType.allCases {
                 let layout = try #require(LlamaKVCapacity.automatic(model(product),
                     options: .init(growTextContext: true, kvCacheType: precision)))
@@ -532,7 +520,7 @@ struct LlamaKVCapacityTests {
                 #expect(layout.startupPrecision(text: true) == (precision == .q8_0 ? .q8_0 : .f16))
                 if precision == .q8_0 {
                     let savings = (layout.initialRow - layout.row) * 32_768
-                    let expectedMiB: UInt64 = product == .quick ? 480 : (product == .qwen4 ? 330 : 420)
+                    let expectedMiB: UInt64 = product == .swiftQwen4 ? 330 : 420
                     #expect(savings == expectedMiB << 20)
                 }
             }
@@ -540,19 +528,11 @@ struct LlamaKVCapacityTests {
     }
 
     @Test func initialSubstitutionOnlyWithinBaseline() throws {
-        let layout = try #require(LlamaKVCapacity(model(.quick), options: .init(kvCacheType: .q8_0)))
+        let layout = try #require(LlamaKVCapacity(model(.minicpm5_15b), options: .init(kvCacheType: .q8_0)))
         let host = budget(32, free: 3)
         let cold = try #require(layout.reserve(36_864, cold: true, budget: host, normalPressure: { true }))
         #expect(host.reservedBytes(for: .prefixCache) > 0)
         #expect(layout.reserve(36_864, cold: true, budget: host, normalPressure: { true }) == nil)
-        #expect(LlamaRecurrentCheckpoint.initialSlot(limit: 52 << 20, savings: 51 << 20, budget: host) == nil)
-        do {
-            let slot = try #require(LlamaRecurrentCheckpoint.initialSlot(
-                limit: 52 << 20, savings: 52 << 20, budget: host))
-            withExtendedLifetime(slot) {
-                #expect(host.reservedBytes(for: .prefixCache) == cold.reservation.bytes + (52 << 20))
-            }
-        }
         cold.reservation.release()
         #expect(host.reservedBytes(for: .prefixCache) == 0)
         #expect(layout.reserve(36_864, budget: host, normalPressure: { true }) == nil)
@@ -564,7 +544,7 @@ struct LlamaKVCapacityTests {
     }
 
     @Test func declinesIdentifyTheBindingResource() throws {
-        let layout = try #require(LlamaKVCapacity(model(.quick), options: .init()))
+        let layout = try #require(LlamaKVCapacity(model(.minicpm5_15b), options: .init()))
         for (host, normal, reason) in [(budget(32, metal: 2), true, "metal"), (budget(32, free: 4), true, "ram"),
                                        (budget(32), false, "pressure"), (budget(32, device: false), true, "no-metal-budget")] {
             var message = ""
@@ -575,7 +555,7 @@ struct LlamaKVCapacityTests {
     }
 
     @Test func compactQwenRowsScaleByBudgetAndNativeLimit() throws {
-        let packed = try #require(LlamaKVCapacity(model(.qwen4), options: .init(kvCacheType: .q4_0)))
+        let packed = try #require(LlamaKVCapacity(model(.swiftQwen4), options: .init(kvCacheType: .q4_0)))
         #expect(packed.packedRow == 7040)
         #expect(packed.stateBytes(32_768) == 32_768 * 11968)
         #expect(packed.stateBytes(131_072) == (880 << 20) + 11 * 8448 * 256)
@@ -597,7 +577,7 @@ struct LlamaKVCapacityTests {
 
     @Test func rollingPlansStayInsideLogicalHistory() throws {
         for format: EngineKVCacheType in [.q4_0, .q8_0] {
-            let layout = try #require(LlamaKVCapacity(model(.qwen4), options: .init(kvCacheType: format)))
+            let layout = try #require(LlamaKVCapacity(model(.swiftQwen4), options: .init(kvCacheType: format)))
             for gib in [8, 16, 24, 32, 36, 48, 64, 96, 128, 192, 256, 512] {
                 let physical = UInt64(gib) << 30
                 for n in [32_768, 33_001, 131_072, 304_096, 548_000, 1_048_576, 1_048_577] {
@@ -618,7 +598,7 @@ struct LlamaKVCapacityTests {
     }
 
     @Test func coldMappedDocumentFitsInsideTheOriginalAllocationOnly() throws {
-        for slot in [EngineProductSlot.quick, .minicpm5_15b] {
+        for slot in [EngineProductSlot.minicpm5_15b] {
             let layout = try #require(LlamaKVCapacity(model(slot), options: .init(kvCacheType: .q4_0)))
             let host = LiveMemoryBudget(snapshot: {
                 LiveMemorySnapshot(physical: 32 << 30, free: 1 << 30, inactive: 9 << 30,
@@ -637,7 +617,7 @@ struct LlamaKVCapacityTests {
     }
 
     @Test func qwenMappedBudgetIsColdAndBounded() throws {
-        let layout = try #require(LlamaKVCapacity(model(.qwen4), options: .init(kvCacheType: .q4_0)))
+        let layout = try #require(LlamaKVCapacity(model(.swiftQwen4), options: .init(kvCacheType: .q4_0)))
         let host = LiveMemoryBudget(snapshot: {
             LiveMemorySnapshot(physical: 32 << 30, free: 80_199_680, inactive: 4 << 30, purgeable: 0,
                                speculative: 0, active: 3_331_391_488, external: 4_518_854_656,
@@ -662,8 +642,7 @@ struct LlamaKVCapacityTests {
         let options = EngineLoadOptions.standardApp
         let host = UInt64(32) << 30
         #expect(EngineLoadOptions().kvCacheType == .f16)
-        #expect(EngineLoadOptions().nativeMaxContext == 16_384)
-        for product in [EngineProductSlot.quick, .qwen4, .minicpm5_15b] {
+        for product in [EngineProductSlot.swiftQwen4, .minicpm5_15b] {
             let descriptor = model(product)
             let effective = LlamaKVCapacity.resolved(descriptor, options: options, physical: host)
             let plan = try #require(LlamaKVCapacity.automatic(descriptor, options: effective))
@@ -673,35 +652,6 @@ struct LlamaKVCapacityTests {
             #expect(plan.ceiling(physical: host) == 65_536)
             #expect(plan.ceiling(physical: 128 << 30) == 65_536)
             #expect(plan.reserve(69_632, budget: budget(32), normalPressure: { true }) == nil)
-        }
-        let native: [(EngineProductSlot, ModelFamily)] = [
-            (.maple, .maple), (.minicpm5, .minicpm5), (.minicpm5_1b, .minicpm5_1b), (.inkling2Mini, .inkling2Loop)
-        ]
-        for (slot, family) in native {
-            for physical in [host, UInt64(64) << 30] {
-                let descriptor = EngineModelDescriptor(id: slot.modelID, displayName: "test", engine: slot.engine,
-                    format: .gturbo(family: family, checkpointID: nil), location: URL(filePath: "/unused"),
-                    sizeBytes: 1, contextLength: family.maximumContext, product: slot,
-                    hostContextCap: family.memoryContextCap(physicalMemory: physical))
-                let expected = slot == .inkling2Mini && physical == host ? 16_384 : 65_536
-                #expect(descriptor.textContextCeiling(options: options, physicalMemory: physical) == expected)
-                #expect(descriptor.resolvedContext(options: options) == expected)
-            }
-        }
-    }
-
-    @Test func otherDraftModelsUse64KOnlyInStandard() throws {
-        for (slot, bytes) in [(EngineProductSlot.deep, UInt64(12_120_016_960)), (.bonsai27b, 7_912_178_944)] {
-            let descriptor = EngineModelDescriptor(
-                id: slot.modelID, displayName: "fixture", engine: .llamaCpp,
-                format: .gguf(.init(architecture: "qwen35", contextLength: 262_144,
-                                    tensorCount: 911, nextNTensorCount: 6)),
-                location: URL(filePath: "/unused"), sizeBytes: bytes,
-                contextLength: 262_144, product: slot)
-            let plan = try #require(LlamaKVCapacity.automatic(descriptor, options: .standardApp))
-            #expect(plan.ceiling(physical: 32 << 30) == 65_536)
-            #expect(plan.row == 17 * 4 * 256 * 2 * 2 * 34 / 64)
-            #expect(LlamaKVCapacity.automatic(descriptor, options: .init(growTextContext: true)) == nil)
         }
     }
 }

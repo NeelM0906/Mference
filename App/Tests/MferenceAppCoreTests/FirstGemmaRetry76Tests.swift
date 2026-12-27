@@ -23,16 +23,14 @@ import Testing
         let present = Mutex(true)
         let discover: @Sendable () -> EngineCatalog = {
             let files = EngineCatalogDiscovery.FileSystem(
-                childDirectories: { _ in [] },
                 ggufFiles: { root in
                     if root.path == custom.path && !present.withLock({ $0 }) { return [] }
                     return [root.appending(path: pin.fileName, directoryHint: .notDirectory)]
                 },
-                probe: { _ in .notAModelDirectory }, checkpointID: { _ in nil },
                 readGGUF: { _ in
                     EngineGGUFMetadata(architecture: "gemma4", contextLength: 8192, tensorCount: 1, nextNTensorCount: 0)
                 }, size: { _ in pin.sizeBytes })
-            return EngineCatalogDiscovery.discover(roots: [], ggufDirectories: [custom, managed],
+            return EngineCatalogDiscovery.discover(ggufDirectories: [custom, managed],
                                                      fileSystem: files, physicalMemory: memory)
         }
         let journal = FakeEngineJournal()

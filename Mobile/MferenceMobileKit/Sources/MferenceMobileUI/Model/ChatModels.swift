@@ -9,7 +9,7 @@ public enum ModelPlace: Sendable, Hashable {
 /// A model the phone can pick for a chat.
 public struct PhoneModel: Identifiable, Hashable, Sendable {
     public let id: String
-    /// "Quick", "Deep", "Apple's on-device model".
+    /// "Quick", "Gemma 4 12B", "Apple's on-device model".
     public let name: String
     /// "Qwen3.5 4B" (empty for Apple's model).
     public let detail: String
@@ -39,19 +39,16 @@ public struct PhoneModel: Identifiable, Hashable, Sendable {
         id: "apple", name: "Apple's on-device model", detail: "",
         summary: "Short replies, titles and summaries. Needs Apple Intelligence.", shortName: "Apple model",
         place: .thisIPhone)
-    public static let deep = PhoneModel(
-        id: "deep", name: "Deep", detail: "Qwen3.8 27B",
-        summary: "Harder reasoning and long documents. Your Mac answers; the reply comes back here.",
-        shortName: "Deep 27B", place: .pairedMac)
-    public static let qwen36 = PhoneModel(
-        id: "qwen36", name: "Qwen 3.6", detail: "35B-A3B", summary: "Large mixture-of-experts.",
-        shortName: "Qwen 3.6", place: .pairedMac)
+    public static let gemma = PhoneModel(
+        id: "gemma4_12b", name: "Gemma 4 12B", detail: "Mference R4",
+        summary: "Harder questions, files and images. Your Mac answers; the reply comes back here.",
+        shortName: "Gemma 4 12B", place: .pairedMac)
     public static let miniCPM = PhoneModel(
-        id: "minicpm5", name: "MiniCPM5", detail: "2B", summary: "Very small and quick.",
-        shortName: "MiniCPM5", place: .pairedMac)
-    public static let maple = PhoneModel(
-        id: "maple", name: "Maple", detail: "", summary: "Experimental model.", shortName: "Maple",
-        place: .pairedMac, isPreview: true)
+        id: "minicpm5_15b", name: "MiniCPM5 15B", detail: "A2.5B", summary: "An alternative for text tasks.",
+        shortName: "MiniCPM5 15B", place: .pairedMac)
+    public static let swiftQwen4 = PhoneModel(
+        id: "swiftQwen4", name: "Swift-Qwen4 35B", detail: "A3B", summary: "Text tasks on larger Macs.",
+        shortName: "Swift-Qwen4", place: .pairedMac)
 
     /// The engine label under an answer: "Quick 4B · on this iPhone".
     public var engineLabel: String {
@@ -141,7 +138,7 @@ public struct Conversation: Identifiable, Hashable, Sendable {
 
     /// The last answer's first line, for the list.
     public var preview: String {
-        if isRunningOnMac { return "Reading 40 PDFs with Deep · 12 of 40" }
+        if isRunningOnMac { return "Reading 40 PDFs with Gemma · 12 of 40" }
         let last = messages.last(where: { $0.role == .assistant }) ?? messages.last
         return last.map { CitationText.plain($0.closing ?? $0.text) } ?? ""
     }
@@ -156,7 +153,7 @@ public enum HandoffAdvisor {
         let mentionsDocuments = ["pdf", "documents", "files", "spreadsheets"].contains { lowered.contains($0) }
         let mentionsMany = lowered.range(of: #"\b([2-9]\d|\d{3,})\b"#, options: .regularExpression) != nil
         guard mentionsDocuments && mentionsMany else { return nil }
-        return "That many long documents is more than this iPhone can read well. Your Mac can do it with Deep and send the result back here."
+        return "That many long documents is more than this iPhone can read well. Your Mac can do it with Gemma and send the result back here."
     }
 }
 

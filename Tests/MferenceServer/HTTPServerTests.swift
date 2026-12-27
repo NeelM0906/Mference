@@ -8,24 +8,12 @@ import Testing
 private actor ScriptedServerBackend: ServerInferenceBackend {
     nonisolated let supportsQwenReasoningEffort: Bool
     let delayNanoseconds: UInt64
-    let diagnostics: RuntimeDiagnostics?
 
-    /// `includeReasoning` stands in for base Qwen 3.8: it accepts
+    /// `includeReasoning` stands in for a Qwen model: it accepts
     /// `reasoning_effort` and streams a thought before the answer.
-    init(delayNanoseconds: UInt64 = 0, includeDiagnostics: Bool = false, includeReasoning: Bool = false) {
+    init(delayNanoseconds: UInt64 = 0, includeReasoning: Bool = false) {
         self.supportsQwenReasoningEffort = includeReasoning
         self.delayNanoseconds = delayNanoseconds
-        if includeDiagnostics {
-            let result = RawDecodeResult(
-                prefillTokens: 3, cachedPromptTokens: 0, computedPrefillTokens: 3,
-                prefillSeconds: 0, newTokens: 1, decodeSeconds: 0, reason: .maxTokens,
-                kvPosition: 3, kvBackedTokenIDs: [], uncommittedBoundaryTokenIDs: [],
-                prefillExecution: nil)
-            diagnostics = RuntimeDiagnostics(result: result,
-                memory: RuntimeMemorySnapshot(bytes: ["processRSS": 123]))
-        } else {
-            diagnostics = nil
-        }
     }
 
     func generate(
@@ -42,8 +30,7 @@ private actor ScriptedServerBackend: ServerInferenceBackend {
             toolCalls: [],
             finishReason: "stop",
             usage: OpenAIUsage(promptTokens: 3, completionTokens: 1, totalTokens: 4,
-                               completionTokensDetails: .init(reasoningTokens: 0, visibleTokens: 1)),
-            diagnostics: diagnostics)
+                               completionTokensDetails: .init(reasoningTokens: 0, visibleTokens: 1)))
         completion.reasoningContent = supportsQwenReasoningEffort ? "Check first." : nil
         completion.prefillSeconds = 0.5
         completion.decodeSeconds = 0.25
@@ -51,7 +38,7 @@ private actor ScriptedServerBackend: ServerInferenceBackend {
     }
 }
 
-/// Qwen 3.6 opts into thinking without the Qwen 3.8 source-template capability.
+/// Takes thinking requests without naming effort levels, as MiniCPM5 15B does.
 private actor OptInThinkingBackend: ServerLoadedModel {
     nonisolated let chatDialect: ChatDialect = .chatml
     nonisolated let acceptsReasoningEffort = true
@@ -174,7 +161,7 @@ private actor RejectingBackend: ServerInferenceBackend {
 }
 
 /// Rejects during `prepare`, the way an overlong prompt does. Mirrors the
-/// actor-isolated, non-`async` shape `ServerModelSession` uses, so a witness
+/// actor-isolated, non-`async` shape a backend may use, so a witness
 /// that silently fell back to the pass-through default would fail this test.
 private actor RejectingPrepareBackend: ServerInferenceBackend {
     func prepare(_ request: ValidatedChatRequest) throws -> PreparedGeneration {
@@ -267,7 +254,7 @@ struct HTTPServerTests {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = Data("""
-        {"model":"qwen36-alias","messages":[{"role":"user","content":"Reply with READY."}],
+        {"model":"thinking-alias","messages":[{"role":"user","content":"Reply with READY."}],
          "chat_template_kwargs":{"enable_thinking":true},"stream":\(stream),
          "temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,
          "presence_penalty":1.5,"repetition_penalty":1.0,"seed":777,"max_completion_tokens":32}
@@ -299,7 +286,7 @@ struct HTTPServerTests {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = Data("""
-        {"model":"qwen36-alias","messages":[{"role":"user","content":"hi"}],
+        {"model":"thinking-alias","messages":[{"role":"user","content":"hi"}],
          "stream":\(stream),"min_p":1.1}
         """.utf8)
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -316,45 +303,11 @@ struct HTTPServerTests {
     private func samplingServer(backend: OptInThinkingBackend,
                                 libraryMode: Bool) -> MferenceHTTPServer {
         if libraryMode {
-            let entry = ServerLibraryEntry(
-                modelID: "qwen36-alias", familyModelID: "qwen3.6-35b-a3b",
-                basename: "qwen36.gturbo",
-                directory: URL(fileURLWithPath: "/unused/qwen36.gturbo"), family: .qwen36)
-            let library = ServerModelLibrary(index: ServerLibraryIndex(entries: [entry])) { _ in backend }
+            let library = ServerModelLibrary(ids: ["thinking-alias"]) { _ in backend }
             return MferenceHTTPServer(library: library, queueLimit: 1)
         }
-        return MferenceHTTPServer(modelID: "qwen36-alias", queueLimit: 1,
+        return MferenceHTTPServer(modelID: "thinking-alias", queueLimit: 1,
                                   backend: backend, chatDialect: .chatml)
-    }
-
-    /// A library load refused because --max-context is above the model's
-    /// native limit reaches the client as a 400 naming the limit, not a 500.
-    @Test(arguments: [false, true])
-    func contextAboveTheModelLimitReachesTheClient(stream: Bool) async throws {
-        let refusal = ContextLimitError(family: .maple, requested: 262_144, maximum: 128_000)
-        let entry = ServerLibraryEntry(
-            modelID: "maple", familyModelID: "maple-preview-2bit-mlx",
-            basename: "maple.gturbo",
-            directory: URL(fileURLWithPath: "/unused/maple.gturbo"), family: .maple)
-        let library = ServerModelLibrary(index: ServerLibraryIndex(entries: [entry])) { _ in
-            throw refusal
-        }
-        let server = MferenceHTTPServer(library: library, queueLimit: 1)
-        let channel = try await server.start(port: 0)
-        let port = try #require(channel.localAddress?.port)
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = Data("""
-        {"model":"maple","messages":[{"role":"user","content":"hi"}],"stream":\(stream)}
-        """.utf8)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        try await server.shutdown()
-        #expect((response as? HTTPURLResponse)?.statusCode == 400)
-        let envelope = try JSONDecoder().decode(OpenAIErrorEnvelope.self, from: data)
-        #expect(envelope.error.code == "context_exceeds_model")
-        #expect(envelope.error.param == "model")
-        #expect(envelope.error.message == refusal.description)
     }
 
     @Test(arguments: [false, true], [false, true])
@@ -367,7 +320,7 @@ struct HTTPServerTests {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = Data("""
-        {"model":"qwen36-alias","messages":[{"role":"user","content":"hi"}],
+        {"model":"thinking-alias","messages":[{"role":"user","content":"hi"}],
          "chat_template_kwargs":{"enable_thinking":true},"stream":\(stream),
          "temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.25,
          "presence_penalty":1.5,"frequency_penalty":0.75,"repeat_penalty":1.1,"repeat_last_n":32}
@@ -394,7 +347,7 @@ struct HTTPServerTests {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = Data("""
-        {"model":"qwen36-alias","messages":[{"role":"user","content":"hi"}],
+        {"model":"thinking-alias","messages":[{"role":"user","content":"hi"}],
          "stream":true,\(fields)}
         """.utf8)
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -407,9 +360,9 @@ struct HTTPServerTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func qwen36ThinkingUsesBackendCapabilityWithCustomAlias(stream: Bool, kwargs: Bool) async throws {
+    func thinkingUsesBackendCapabilityWithCustomAlias(stream: Bool, kwargs: Bool) async throws {
         let backend = OptInThinkingBackend()
-        let server = MferenceHTTPServer(modelID: "qwen36-alias", queueLimit: 1,
+        let server = MferenceHTTPServer(modelID: "thinking-alias", queueLimit: 1,
                                         backend: backend, chatDialect: .chatml)
         let channel = try await server.start(port: 0)
         let port = try #require(channel.localAddress?.port)
@@ -420,7 +373,7 @@ struct HTTPServerTests {
             ? #""chat_template_kwargs":{"enable_thinking":true,"preserve_thinking":true}"#
             : #""reasoning_effort":"medium""#
         request.httpBody = Data("""
-        {"model":"qwen36-alias",\(control),"stream":\(stream),"messages":[
+        {"model":"thinking-alias",\(control),"stream":\(stream),"messages":[
           {"role":"user","content":"A"},
           {"role":"assistant","content":"B","reasoning_content":"Check A"},
           {"role":"user","content":"C"}]}
@@ -450,10 +403,10 @@ struct HTTPServerTests {
         try await server.shutdown()
     }
 
-    /// Base Qwen 3.8 with `reasoning_effort`: the thought arrives in its own
+    /// A Qwen model with `reasoning_effort`: the thought arrives in its own
     /// response field under any model alias.
     @Test(arguments: [false, true])
-    func qwen38ReasoningUsesSeparateResponseFieldWithCustomModelAlias(stream: Bool) async throws {
+    func reasoningUsesSeparateResponseFieldWithCustomModelAlias(stream: Bool) async throws {
         let server = MferenceHTTPServer(modelID: "custom-alias", queueLimit: 1,
                                         backend: ScriptedServerBackend(includeReasoning: true))
         let channel = try await server.start(port: 0)
@@ -475,12 +428,12 @@ struct HTTPServerTests {
         if stream { #expect(text.hasSuffix("data: [DONE]\n\n")) }
         try await server.shutdown()
     }
-    @Test(arguments: [false, true])
-    func healthModelsAndNonStreamingCompletion(includeDiagnostics: Bool) async throws {
+
+    @Test func healthModelsAndNonStreamingCompletion() async throws {
         let server = MferenceHTTPServer(
             modelID: "test-model",
             queueLimit: 1,
-            backend: ScriptedServerBackend(includeDiagnostics: includeDiagnostics))
+            backend: ScriptedServerBackend())
         let channel = try await server.start(port: 0)
         let port = try #require(channel.localAddress?.port)
 
@@ -554,12 +507,11 @@ struct HTTPServerTests {
         try await server.shutdown()
     }
 
-    @Test(arguments: [false, true])
-    func streamingUsesStableShapeAndDoneMarker(includeDiagnostics: Bool) async throws {
+    @Test func streamingUsesStableShapeAndDoneMarker() async throws {
         let server = MferenceHTTPServer(
             modelID: "test-model",
             queueLimit: 1,
-            backend: ScriptedServerBackend(includeDiagnostics: includeDiagnostics))
+            backend: ScriptedServerBackend())
         let channel = try await server.start(port: 0)
         let port = try #require(channel.localAddress?.port)
         var request = URLRequest(

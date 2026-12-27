@@ -40,7 +40,7 @@ let llamaCppCXXSettings: [CXXSetting] =
        .unsafeFlags([llamaCppSourceMap], .when(configuration: .release))]
 
 // macOS 26 / iOS 26 is the floor (maintainer decision, 2026-11-18); macOS 26
-// runs on every Apple Silicon Mac. Shaders always compile at MSL 4.0.
+// runs on every Apple Silicon Mac.
 let package = Package(
     name: "Mference",
     platforms: [
@@ -50,11 +50,6 @@ let package = Package(
     products: [
         .library(name: "Mference", targets: ["Mference"]),
         .library(name: "MferenceEngine", targets: ["MferenceEngine"]),
-        // The installer's library, so the Mac app installs native models
-        // in-process. It does not depend on `Mference`.
-        .library(name: "MferenceRepackCore", targets: ["MferenceRepackCore"]),
-        .executable(name: "MferenceRepack", targets: ["MferenceRepack"]),
-        .executable(name: "MferenceCLI", targets: ["MferenceCLI"]),
         .executable(name: "MferenceServer", targets: ["MferenceServer"]),
     ],
     dependencies: [
@@ -67,34 +62,9 @@ let package = Package(
         .target(
             name: "Mference",
             dependencies: [
-                .product(name: "Hub", package: "swift-transformers"),
                 .product(name: "Tokenizers", package: "swift-transformers"),
-                .product(name: "Jinja", package: "swift-jinja"),
             ],
-            path: "Sources/Mference",
-            resources: [
-                .copy("Metal"),
-            ]
-        ),
-        .target(
-            name: "MferenceRepackCore",
-            path: "Sources/MferenceRepack/Core"
-        ),
-        .executableTarget(
-            name: "MferenceRepack",
-            dependencies: ["MferenceRepackCore"],
-            path: "Sources/MferenceRepack/Command"
-        ),
-        .target(
-            name: "MferenceCLICore",
-            dependencies: ["Mference"],
-            path: "Sources/MferenceCLI",
-            exclude: ["Command"]
-        ),
-        .executableTarget(
-            name: "MferenceCLI",
-            dependencies: ["MferenceCLICore"],
-            path: "Sources/MferenceCLI/Command"
+            path: "Sources/Mference"
         ),
         .target(
             name: "MferenceServerCore",
@@ -134,15 +104,9 @@ let package = Package(
                 .linkedFramework("Metal"),
             ]
         ),
-        .target(
-            name: "MferenceValidationSupport",
-            dependencies: ["Mference"],
-            path: "Sources/MferenceValidation/Support"
-        ),
         .testTarget(
             name: "MferenceTestsCore",
-            dependencies: ["Mference", "MferenceValidationSupport", "MferenceRepackCore", "MferenceCLICore",
-                           .product(name: "Jinja", package: "swift-jinja")],
+            dependencies: ["Mference", .product(name: "Jinja", package: "swift-jinja")],
             path: "Tests/Mference/Core",
             resources: [.copy("Tokenization/Fixtures")]
         ),
@@ -150,11 +114,6 @@ let package = Package(
             name: "JinjaCompatibilityTests",
             dependencies: [.product(name: "Jinja", package: "swift-jinja")],
             path: "Vendor/swift-jinja/Tests/JinjaTests"
-        ),
-        .testTarget(
-            name: "MferenceRepackTests",
-            dependencies: ["MferenceRepackCore"],
-            path: "Tests/MferenceRepack/Core"
         ),
         .testTarget(
             name: "LlamaCppTests",

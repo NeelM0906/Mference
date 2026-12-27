@@ -177,7 +177,7 @@ final class EndingStatusService: EngineServicing {
         #expect(apple.contains("Gemma"))
         #expect(ChatViewModel.modelGoneNote(.swiftQwen4, fallback: .gemma4_12b).contains("isn’t installed"))
 
-        let reason = UnusableInstall.prefix + "it was installed at /a/maple.gturbo, then moved to /b/maple.gturbo."
+        let reason = UnusableInstall.prefix + "the file is incomplete."
         let settings = AppSettings(store: InMemorySettingsStore([AppSettings.Key.lastChatModel: AppModel.minicpm5_15b.rawValue]))
         let service = ScriptedEngineService(options: [
             ModelOption(model: .gemma4_12b, availability: .ready),
@@ -336,7 +336,7 @@ final class EndingStatusService: EngineServicing {
     }
 
     /// Codex review on PR 298: with the model picked last and the default
-    /// both gone, a new chat goes to an installed model (Deep, then Gemma,
+    /// both gone, a new chat goes to an installed model (Gemma,
     /// then any other), never to a Gemma that is not installed.
     @Test func theFallbackIsAnInstalledModel() async throws {
         func fallback(installed: [AppModel]) async throws -> AppModel {

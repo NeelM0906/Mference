@@ -216,7 +216,7 @@ final class AppRuntime {
             // The chat answer stops, and quit waits for it to end, before
             // the web tools and the engine shut down: a tool call must not
             // restart SearXNG, nor the answer keep writing, mid-quit. An
-            // answer waiting behind a load ("Use Quick instead") is dropped.
+            // answer waiting behind a load ("Use Gemma instead") is dropped.
             // The wait is bounded (a model load cannot be interrupted).
             { [weak chatModel] in
                 guard let chatModel else { return }

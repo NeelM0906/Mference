@@ -1,32 +1,23 @@
 import Foundation
 import Testing
-@testable import Mference
+import MferenceEngine
 @testable import MferenceServerCore
-
-private func entry(_ modelID: String,
-                   family: ModelFamily = .qwen36,
-                   path: String) -> ServerLibraryEntry {
-    ServerLibraryEntry(modelID: modelID,
-                       familyModelID: modelID,
-                       basename: URL(fileURLWithPath: path).lastPathComponent,
-                       directory: URL(fileURLWithPath: path, isDirectory: true),
-                       family: family)
-}
 
 // MARK: - --list-models
 
 @Suite("--list-models arguments")
 struct ServerListModelsArgumentTests {
     @Test func listModelsIsOffByDefault() throws {
-        #expect(try ServerArguments.parse(["--model", "m.gturbo"]).listModels == false)
+        #expect(try ServerArguments.parse([]).listModels == false)
         #expect(try ServerArguments.parse(["--library"]).listModels == false)
     }
 
-    @Test func listModelsIsAcceptedWithLibrary() throws {
+    @Test func listModelsIsAcceptedWithAndWithoutLibrary() throws {
+        #expect(try ServerArguments.parse(["--list-models"]).listModels)
         #expect(try ServerArguments.parse(["--library", "--list-models"]).listModels)
         let withRoot = try ServerArguments.parse(["--library", "/a", "--list-models"])
         #expect(withRoot.listModels)
-        #expect(withRoot.library?.roots == ["/a"])
+        #expect(withRoot.library.roots == ["/a"])
     }
 
     /// It takes no value, so the flag after it must survive — the same hazard
@@ -39,14 +30,6 @@ struct ServerListModelsArgumentTests {
         #expect(arguments.port == 9100)
     }
 
-    /// Single-model mode already names its model on the command line, so there
-    /// is nothing for a listing to add and the combination is a mistake.
-    @Test func listModelsWithoutLibraryIsRejected() {
-        #expect(throws: ServerArgumentError.invalid("--list-models requires --library")) {
-            try ServerArguments.parse(["--model", "m.gturbo", "--list-models"])
-        }
-    }
-
     @Test func usageDocumentsListModels() {
         #expect(ServerArguments.usage.contains("--list-models"))
     }
@@ -56,34 +39,38 @@ struct ServerListModelsArgumentTests {
 
 @Suite("Library listing")
 struct ServerLibraryListingTests {
+    private func model(_ product: EngineProductSlot, bytes: UInt64, path: String) -> EngineModelDescriptor {
+        EngineModelDescriptor(
+            id: product.modelID, displayName: product.modelID, engine: .llamaCpp,
+            format: .gguf(EngineGGUFMetadata(architecture: "fake", contextLength: 32_768,
+                                             tensorCount: 0, nextNTensorCount: 0)),
+            location: URL(fileURLWithPath: path), sizeBytes: bytes, contextLength: 32_768, product: product)
+    }
+
     @Test func emptyLibraryPrintsTheEmptySentinelAlone() {
-        let text = ServerLibraryListing.text(for: ServerLibraryIndex(entries: []))
+        let text = ServerLibraryListing.text(for: .empty)
         #expect(text == ServerLibraryListing.emptyListing)
         #expect(!text.contains("\n"))
     }
 
-    /// Header, one row per install, `/v1/models` order, and columns that line
-    /// up: the launcher prints this verbatim.
-    @Test func listingIsAHeaderAndOneRowPerInstallInModelOrder() {
-        let index = ServerLibraryIndex(entries: [
-            entry("qwen3.6-35b-a3b", family: .qwen36, path: "/roots/qwen36.gturbo"),
-            entry("maple-preview-2bit-mlx", family: .maple, path: "/roots/maple.gturbo"),
-        ])
-        let text = ServerLibraryListing.text(for: index) { _ in 14_291_921_884 }
+    /// Header, one row per model, catalog order, and columns that line up.
+    @Test func listingIsAHeaderAndOneRowPerModelInCatalogOrder() {
+        let text = ServerLibraryListing.text(for: EngineCatalog(models: [
+            model(.gemma4_12b, bytes: 7_381_377_792, path: "/roots/gemma.gguf"),
+            model(.swiftQwen4, bytes: 25_540_333_728, path: "/roots/swift.gguf"),
+        ]))
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         #expect(lines.count == 3)
         #expect(lines[0].hasPrefix("MODEL"))
-        #expect(lines[0].contains("FAMILY"))
+        #expect(lines[0].contains("ENGINE"))
         #expect(lines[0].contains("BYTES"))
         #expect(lines[0].hasSuffix("PATH"))
-        // Sorted by identifier, exactly as /v1/models lists them.
-        #expect(lines[1].hasPrefix("maple-preview-2bit-mlx"))
-        #expect(lines[2].hasPrefix("qwen3.6-35b-a3b   "))
-        #expect(lines[1].contains("  maple  "))
-        #expect(lines[2].contains("qwen36"))
-        #expect(lines[1].hasSuffix("/roots/maple.gturbo"))
-        #expect(lines[2].hasSuffix("/roots/qwen36.gturbo"))
-        #expect(lines[1].contains("14291921884"))
+        #expect(lines[1].hasPrefix(EngineProductSlot.gemma4_12b.modelID))
+        #expect(lines[2].hasPrefix(EngineProductSlot.swiftQwen4.modelID))
+        #expect(lines[1].contains("  llama.cpp  "))
+        #expect(lines[1].contains("7381377792"))
+        #expect(lines[1].hasSuffix("/roots/gemma.gguf"))
+        #expect(lines[2].hasSuffix("/roots/swift.gguf"))
         // Every row starts its PATH column at the same offset.
         let pathColumns = lines.map { line -> Int in
             line.distance(from: line.startIndex,
@@ -93,46 +80,14 @@ struct ServerLibraryListingTests {
         #expect(Set(pathColumns).count == 1)
     }
 
-    /// A receipt that records no sizes must not be reported as a zero-byte
-    /// install.
+    /// An unknown size must not be reported as a zero-byte file.
     @Test func unknownSizePrintsADashNotZero() throws {
-        let index = ServerLibraryIndex(entries: [
-            entry("qwen3.6-35b-a3b", path: "/roots/qwen36.gturbo"),
-        ])
-        let text = ServerLibraryListing.text(for: index) { _ in nil }
+        let text = ServerLibraryListing.text(for: EngineCatalog(models: [
+            model(.gemma4_12b, bytes: 0, path: "/roots/gemma.gguf"),
+        ]))
         let row = try #require(text.split(separator: "\n").last)
         #expect(row.contains(" -  "))
         #expect(!row.contains(" 0 "))
-    }
-
-    /// Sizes come from the install receipt, so listing a 148 GB install reads
-    /// one small JSON file and never walks the directory.
-    @Test func installedBytesComeFromTheReceipt() throws {
-        let root = try ServerLibraryFixture.makeRoot("listing")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let directory = try ServerLibraryFixture.makeCompleteInstall(in: root, named: "qwen36")
-        let listed = entry("qwen3.6-35b-a3b", path: directory.path)
-        // The fixture's receipt records no file sizes at all.
-        #expect(ServerLibraryListing.receiptInstalledBytes(listed) == nil)
-
-        let receiptURL = directory.appendingPathComponent("verified-install.json")
-        var receipt = try #require(
-            JSONSerialization.jsonObject(with: Data(contentsOf: receiptURL))
-                as? [String: Any])
-        receipt["files"] = [
-            "model_weights.bin": ["size": 1_000, "sha256": String(repeating: "0", count: 64)],
-            "packed_experts/layer_00.bin": ["size": 24,
-                                            "sha256": String(repeating: "0", count: 64)],
-        ]
-        try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
-            .write(to: receiptURL)
-        #expect(ServerLibraryListing.receiptInstalledBytes(listed) == 1_024)
-    }
-
-    @Test func aMissingReceiptIsReportedAsUnknownRatherThanCrashing() {
-        let listed = entry("qwen3.6-35b-a3b",
-                           path: "/nonexistent/\(UUID().uuidString).gturbo")
-        #expect(ServerLibraryListing.receiptInstalledBytes(listed) == nil)
     }
 }
 
@@ -145,7 +100,7 @@ struct ServerLibraryDefaultRootsTests {
     }
 
     @Test func homeModelLibraryIsScannedWithoutACheckout() {
-        let roots = ServerLibraryDiscovery.defaultRoots(
+        let roots = EngineCatalogDiscovery.defaultRoots(
             userDefaults: defaults(), environment: [:], executableURL: nil,
             currentDirectoryURL: URL(fileURLWithPath: "/not-a-checkout"),
             applicationSupportURL: nil, fileExists: { _ in false })
@@ -155,14 +110,14 @@ struct ServerLibraryDefaultRootsTests {
 
     /// The checkout is recognized by `Package.swift` beside the runtime and
     /// server source trees. `Sources/MferenceApp` is absent here on purpose:
-    /// the Mac app is gone, and `scratch/` must still be scanned without it.
+    /// `scratch/` must be scanned without it.
     @Test func scratchIsFoundWithNoAppSourcesOnDisk() {
         let present: Set<String> = [
             "/checkout/Package.swift",
             "/checkout/Sources/Mference",
             "/checkout/Sources/MferenceServer",
         ]
-        let roots = ServerLibraryDiscovery.defaultRoots(
+        let roots = EngineCatalogDiscovery.defaultRoots(
             userDefaults: defaults(),
             environment: [:],
             executableURL: URL(fileURLWithPath: "/checkout/.build/release/MferenceServer"),
@@ -181,7 +136,7 @@ struct ServerLibraryDefaultRootsTests {
             "/checkout/Package.swift",
             "/checkout/Sources/MferenceApp/Mac",
         ]
-        let roots = ServerLibraryDiscovery.defaultRoots(
+        let roots = EngineCatalogDiscovery.defaultRoots(
             userDefaults: defaults(),
             environment: [:],
             executableURL: URL(fileURLWithPath: "/checkout/.build/release/MferenceServer"),
@@ -198,9 +153,9 @@ struct ServerLibraryDefaultRootsTests {
             "/checkout/Sources/Mference",
             "/checkout/Sources/MferenceServer",
         ]
-        let roots = ServerLibraryDiscovery.defaultRoots(
+        let roots = EngineCatalogDiscovery.defaultRoots(
             userDefaults: defaults(),
-            environment: [ServerLibraryDiscovery.libraryRootEnvironmentKey: "/models"],
+            environment: [EngineCatalogDiscovery.libraryRootEnvironmentKey: "/models"],
             executableURL: URL(fileURLWithPath: "/checkout/.build/release/MferenceServer"),
             currentDirectoryURL: URL(fileURLWithPath: "/checkout", isDirectory: true),
             applicationSupportURL: URL(fileURLWithPath: "/Users/x/Library/Application Support",
@@ -216,8 +171,8 @@ struct ServerLibraryDefaultRootsTests {
     }
 
     @Test func configuredHomeLibraryIsNotDuplicated() {
-        let roots = ServerLibraryDiscovery.defaultRoots(userDefaults: defaults(),
-            environment: [ServerLibraryDiscovery.libraryRootEnvironmentKey: "/Users/library user/llm-models"],
+        let roots = EngineCatalogDiscovery.defaultRoots(userDefaults: defaults(),
+            environment: [EngineCatalogDiscovery.libraryRootEnvironmentKey: "/Users/library user/llm-models"],
             executableURL: nil, applicationSupportURL: nil,
             homeDirectoryURL: URL(fileURLWithPath: "/Users/library user"),
             fileExists: { _ in false })
@@ -234,7 +189,7 @@ struct ServerEmptyLibraryTests {
     /// request naming anything gets the ordinary 404 — the loader is never
     /// reached.
     @Test func emptyLibraryStartsAndServesAnEmptyModelList() async throws {
-        let library = ServerModelLibrary(index: ServerLibraryIndex(entries: [])) { _ in
+        let library = ServerModelLibrary(ids: []) { _ in
             Issue.record("an empty library must never load anything")
             throw ServerRequestError.unknownModel
         }
@@ -258,7 +213,7 @@ struct ServerEmptyLibraryTests {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = Data(
-            #"{"model":"qwen3.6-35b-a3b","messages":[{"role":"user","content":"hi"}]}"#
+            #"{"model":"gemma4-12b-mference-v2-r4-q4_k_m","messages":[{"role":"user","content":"hi"}]}"#
                 .utf8)
         let (body, response) = try await URLSession.shared.data(for: request)
         #expect((response as? HTTPURLResponse)?.statusCode == 404)

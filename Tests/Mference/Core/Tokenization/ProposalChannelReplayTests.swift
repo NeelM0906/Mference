@@ -17,10 +17,7 @@ import Testing
     }
 
     private func tokenizer(_ mini: Bool) async throws -> MFTokenizer {
-        let folder: URL
-        if mini { folder = try MiniCPM5TemplateTests.fixtureFolder() }
-        else { folder = try ChatMLTemplateTests.fixtureFolder() }
-        return try await MFTokenizer.load(from: folder)
+        if mini { try await MFTokenizer.miniCPMFixture() } else { try await MFTokenizer.chatMLFixture() }
     }
 
     private func xml(_ mini: Bool, name: String = "lookup", query: String) -> String {

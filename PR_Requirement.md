@@ -26,11 +26,10 @@ We value contributions in this order:
 3. **Model quality:** where a change affects quality, show task results and
    storage cost, not only fidelity metrics (KLD, dNLL, fp32 drift), which
    serve as regression checks.
-4. **Performance**, measured with the [community benchmark
-   protocol](docs/COMMUNITY_BENCHMARKS.md).
-5. **New model families**, through the [family gate](docs/FAMILY_GATE.md).
-6. **App features.**
-7. **Documentation.**
+4. **Performance**, measured with the [paired GGUF
+   protocol](docs/GGUF_BENCHMARKS.md).
+5. **App features.**
+6. **Documentation.**
 
 ## 2. Verify the premise first
 
@@ -38,11 +37,11 @@ A well-built PR is most often closed because its premise was wrong.
 
 - **Reproduce on current `main`** and name the file and line.
 - **Search first:** open and merged PRs, issues, and history
-  (`git log -S'<symbol>' -p`). Retired families and removed design docs live in
-  git history on purpose.
+  (`git log -S'<symbol>' -p`). Retired models, the native engine and removed
+  design docs live in git history on purpose.
 - **Rule out intentional design.** Approximate features are opt-in. Exact
-  optimizations keep output byte-identical. Retired families are refused at
-  load. Public controls are limited to [Runtime
+  optimizations keep output byte-identical. Mference supports three models;
+  others are not offered. Public controls are limited to [Runtime
   controls](docs/RUNTIME_CONTROLS.md), and `MFERENCE_*` environment variables
   are diagnostic toggles, not supported settings.
 - **For larger work, open an issue first** (feature template) and agree on
@@ -52,8 +51,8 @@ A well-built PR is most often closed because its premise was wrong.
 
 - **The whole bug class fixed**, not one instance of it.
 - **A focused test** (Swift Testing, `@Suite` / `@Test`) that fails before the
-  fix and passes after it. A new kernel gets a CPU-reference test within a
-  `Tolerance`, and committed goldens where a generator exists.
+  fix and passes after it. A new kernel gets a test in `Tests/LlamaCpp`
+  against a reference result.
 - **Exactness shown.** An "exact" optimization proves byte-identical output
   against its control.
 - **The real path exercised** for loads, installs, streaming, the server, and
@@ -69,15 +68,12 @@ A well-built PR is most often closed because its premise was wrong.
 |---|---|
 | A whole checkpoint, shard, expert pool or large tensor in Swift heap memory | Bounded memory is an invariant: weights are mapped, copies go through bounded scratch. |
 | A new public runtime control not in [Runtime controls](docs/RUNTIME_CONTROLS.md), or an `MFERENCE_*` toggle promoted to a setting | The public surface stays small and documented. |
-| Approximate behavior on a default path | Approximate features (FlashHead, the DFlash2 drafter) are opt-in flags. |
+| Approximate behavior on a default path | Approximate features are opt-in flags. |
 | Availability branches or SDK shims below macOS 26 / Swift 6.2 | That is the floor. |
 | Metal 4 tensor-ops code outside `__HAVE_TENSOR__` or without a working fallback | Not every GPU builds the tensor pipelines. |
-| A `.metal` file missing from `shaderModules` and `shaderSubdirectories` | One shared library, one function namespace. |
-| An `ArchConfig` axis without its full chain, or with a default that changes existing installs | See [the family contract](docs/FAMILY_CONTRACT.md); kept installs must decode unchanged. |
-| Changing the runtime `Quantization` reference or the installer's `Int4AffineEncoder` / `Int8AffineEncoder` without the other | They are bit-exact twins, locked by the parity suites. |
+| An edit to vendored llama.cpp sources that is not in the [ordered patches](Sources/LlamaCpp/vendoring/patches.txt) | `check_engine_source.py` must be able to rebuild the shipped sources from upstream. |
 | App sources importing `MferenceEngine` or `Mference` outside `MferenceAppCore/Engine/` and the `AppServices` composition root, a second `EngineService.live()`, or app tests that load a real model | One composition root and one resident model; [app work never loads a model](CLAUDE.md#app-work-never-loads-a-model). |
 | A shared app contract ([App/CONTRACTS.md](App/CONTRACTS.md)) changed inside another change | A contract change is its own PR. |
-| A new `@Suite` touching the `FakeHFURLProtocol` statics | It races the serialized remote-install suite; extend `RemotePayloadCopyTests`. |
 | Speed claims outside the benchmark protocol, or protocol runs with experimental controls or profiling on | Results must be comparable. |
 | Network access, telemetry or a download without the user's opt-in; a download without a pinned SHA-256 | Mference is a private, on-device assistant. |
 | The server bound beyond `127.0.0.1` by default, or a model tool call that bypasses the client's permission policy | The server has no authentication or TLS. |
@@ -94,15 +90,13 @@ Pick the lowest rung that does the job:
 3. An opt-in, clearly labelled flag for an approximate or optional feature.
 4. A new public runtime control, documented in [Runtime
    controls](docs/RUNTIME_CONTROLS.md).
-5. A new `ArchConfig` axis, with the full chain in [the family
-   contract](docs/FAMILY_CONTRACT.md).
-6. A new model family, through [the family gate](docs/FAMILY_GATE.md).
+
+A new model is a maintainer decision, not a pull request to open unasked.
 
 ## 6. Scope, branches and titles
 
 - **One logical change per PR.** A shared-contract change and a declared
-  refactor each get their own PR. A family PR follows [the family
-  gate](docs/FAMILY_GATE.md).
+  refactor each get their own PR.
 - **Branch** off `main` as `<area>/<short-slug>`, for example `app/`,
   `mobile/`, `notes/`, `eng/` (engine), `perf/` or `docs/`.
 - **Commit subjects and PR titles** read `<Area or component>: <what changed,
@@ -125,7 +119,7 @@ path is Markdown or an issue template that nothing CI runs reads. Markdown
 under `.github/` and `App/` counts too, but any file under `Sources/`,
 `Tests/`, `Vendor/` or `Scripts/` is code, Markdown included. Every other path
 makes it a **code** change. That includes Swift and scripts under `App/` (the
-app links the engine package), `bringup-check.sh`, `Scripts/test.sh`, and the
+app links the engine package), `Scripts/test.sh`, and the
 workflows and scripts under `.github/`.
 
 | Applies to | Gate | Command |
@@ -140,12 +134,11 @@ workflows and scripts under `.github/`.
 | `Scripts/` touched | script tests | each `python3 Scripts/tests/test_*.py` |
 | `App/Scripts/` touched | app script tests | each `python3 App/Scripts/tests/test_*.py` |
 | `.github/scripts/` touched | CI scope tests | `python3 .github/scripts/test_ci_scope.py` |
-| a model family | family gate | [docs/FAMILY_GATE.md](docs/FAMILY_GATE.md), including three consecutive green suite runs |
 
 None of these downloads or loads a model. CI on `macos-26` must be green, but
 it is narrower than this table. It is path-scoped: a docs-only PR runs only the
 scope classifier and the docs job, and a draft PR runs no job at all. On pull
-requests it runs neither the root release build nor the `.fullTier` cases.
+requests it does not run the root release build.
 Always use `Scripts/test.sh`, never bare `swift test`, for the root package.
 
 ## 8. Real-model evidence
@@ -153,11 +146,11 @@ Always use `Scripts/test.sh`, never bare `swift test`, for the root package.
 When a change can alter model output, speed, memory use or an install:
 
 - follow the test rules and the run report in [AGENTS.md](AGENTS.md): commit,
-  hardware and RAM, macOS, Swift, exact command, exit code, the complete timing
-  footer or error, and every protocol deviation;
+  hardware and RAM, macOS, Swift, exact command, exit code, the complete results
+  or error, and every protocol deviation;
 - run one model process at a time, never next to the Mac app with a model
   loaded;
-- for speed, follow [the benchmark protocol](docs/COMMUNITY_BENCHMARKS.md):
+- for speed, follow [the benchmark protocol](docs/GGUF_BENCHMARKS.md):
   release build, AC power, fresh processes, no experimental controls. As a
   maintainer practice beyond the protocol, run an A/B comparison in one
   session;

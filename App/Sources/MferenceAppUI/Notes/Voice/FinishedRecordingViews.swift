@@ -214,7 +214,7 @@ struct ChipLook: ViewModifier {
     }
 }
 
-/// "Summary · Written by Quick on this Mac · Redo" (board 5); the progress or
+/// "Summary · Written by Mference on this Mac · Redo" (board 5); the progress or
 /// failure line while it is written. N4's `MeetingSummaries` says which.
 public struct SummaryHeader: View {
     public enum State: Hashable {

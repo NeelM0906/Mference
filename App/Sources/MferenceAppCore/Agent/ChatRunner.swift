@@ -116,15 +116,14 @@ public final class ChatRunner {
         + "Answer from what you know, and say what you could not check."
     /// Added after the note above when the person pressed Answer now (or
     /// Answer from what it read): they want the answer quickly, so it is
-    /// short, and thinking is turned off where the model allows it (Quick's
-    /// template already answers without it; Inkling still thinks a little).
+    /// short, and thinking is turned off where the model allows it.
     public static let shortAnswerNote = "The person asked for the answer now, so keep it short: the answer in "
         + "one sentence, then only the key points; keep every item of a list the question asks for that the "
         + "tool results give."
     /// Told to the model after each batch of tool results, so at the end of
     /// every request that follows them (never stored or logged: the record's
     /// requests render it in the same place every time). A model
-    /// that answers without a thinking channel (Quick's template default)
+    /// that answers without a thinking channel (a template default)
     /// otherwise writes its working notes into the answer after a long tool
     /// run: checks it means to make, self-corrections, more searches it plans.
     nonisolated public static let answerOnlyNote = "Anything you write outside a tool call is the final answer the person "
@@ -470,12 +469,12 @@ public final class ChatRunner {
                 }
                 if usesRecord {
                     options.reservedAnswerTokens = budget.output
-                    if model == .swiftQwen4 || model == .qwen4, !conversation.isPrivate,
+                    if model == .swiftQwen4, !conversation.isPrivate,
                        UserDefaults.standard.bool(forKey: EngineService.qwenPagingKey) {
                         options.qwenPagingScope = conversation.id
                     }
                     if !store.isRetrying(conversation.id),
-                       model == .gemma4_12b || model == .minicpm5_15b || model == .quick {
+                       model == .gemma4_12b || model == .minicpm5_15b {
                         options.documentTicket = DocumentCache.ticket(for: conversation.id, isPrivate: conversation.isPrivate)
                     }
                 }

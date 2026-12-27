@@ -2,15 +2,13 @@ import Foundation
 import Mference
 
 extension EngineProductSlot {
-    var isQwen4: Bool { self == .qwen4 || self == .swiftQwen4 }
-
     /// Conservative picker estimate using FP16 KV and, on Swift-Qwen, the
     /// draft head. Its second file is a lazily indexed table on disk.
     func ggufResidentBytes(installBytes: UInt64, contextTokens: Int) -> UInt64? {
         guard contextTokens > 0, contextTokens <= Int(Int32.max),
-              let fixed = LlamaKVCapacity.residentBase(self, installBytes: installBytes),
-              let row = LlamaKVCapacity.bytesPerPosition(product: self, draft: true)
+              let fixed = LlamaKVCapacity.residentBase(self, installBytes: installBytes)
         else { return nil }
+        let row = LlamaKVCapacity.bytesPerPosition(product: self, draft: true)
         let padded = LlamaKVCapacity.padded(contextTokens)
         let local = self == .gemma4_12b ? LlamaKVCapacity.gemmaLocalBytes(padded, precision: .f16) : 0
         return fixed + local + UInt64(padded) * row
@@ -25,7 +23,7 @@ struct LlamaKVCapacity: Sendable {
     let row: UInt64
     let initialRow: UInt64
     let visits: UInt64
-    var compact: Bool { product.isQwen4 && precision != .f16 }
+    var compact: Bool { product == .swiftQwen4 && precision != .f16 }
 
     /// Include a graph/scratch allowance alongside the resident checkpoint.
     static func residentBase(_ slot: EngineProductSlot, installBytes: UInt64) -> UInt64? {
@@ -80,26 +78,14 @@ struct LlamaKVCapacity: Sendable {
     let preferredTextWindow: Int?
 
     init?(_ descriptor: EngineModelDescriptor, options: EngineLoadOptions) {
-        guard let product = descriptor.product, case .gguf(let meta) = descriptor.format,
-              let row = LlamaKVCapacity.bytesPerPosition(
-                product: product, draft: meta.hasMTP && options.draftDecoding != .off,
-                precision: options.kvCacheType),
-              let initialRow = LlamaKVCapacity.bytesPerPosition(
-                product: product, draft: meta.hasMTP && options.draftDecoding != .off)
-        else { return nil }
+        guard let product = descriptor.product, case .gguf(let meta) = descriptor.format else { return nil }
+        let draft = meta.hasMTP && options.draftDecoding != .off
         switch (product, meta.architecture, descriptor.sizeBytes) {
-        case (.quick, "qwen35", 2_912_109_728) where !meta.hasMTP:
-            fixed = descriptor.sizeBytes + (1_536 << 20)
         case (.gemma4_12b, "gemma4", _) where !meta.hasMTP,
              (.minicpm5_15b, "minicpm5_moe", _) where !meta.hasMTP,
              (.swiftQwen4, "qwen4exp", _):
             guard let bytes = Self.residentBase(product, installBytes: descriptor.sizeBytes) else { return nil }
             fixed = bytes
-        case (.deep, "qwen35", 12_120_016_960), (.bonsai27b, "qwen35", 7_912_178_944):
-            guard options.preferredTextWindow != nil, meta.hasMTP else { return nil }
-            fixed = descriptor.sizeBytes + (2_560 << 20)
-        case (.qwen4, "qwen4exp", 29_809_193_248) where meta.hasMTP:
-            fixed = 18_288_935_008 + (2_560 << 20)
         default:
             return nil
         }
@@ -117,10 +103,10 @@ struct LlamaKVCapacity: Sendable {
             && (descriptor.visionProjector.map {
                 $0.location.lastPathComponent == projector.fileName && $0.sizeBytes == projector.sizeBytes
             } ?? true)
-        self.visits = meta.hasMTP && options.draftDecoding != .off ? 11 : 10
+        visits = draft ? 11 : 10
         self.product = product
-        self.row = row
-        self.initialRow = initialRow
+        row = Self.bytesPerPosition(product: product, draft: draft, precision: options.kvCacheType)
+        initialRow = Self.bytesPerPosition(product: product, draft: draft)
         precision = options.kvCacheType
         native = min(descriptor.contextLength, meta.contextLength ?? descriptor.contextLength)
     }
@@ -135,7 +121,7 @@ struct LlamaKVCapacity: Sendable {
             // storage does not require quantizing any key or value.
             result.kvCacheType = .f16
         }
-        if physical == 32 << 30, descriptor.product?.isQwen4 == true,
+        if physical == 32 << 30, descriptor.product == .swiftQwen4,
            options.draftDecoding == .automatic, automatic(descriptor, options: options) != nil {
             result.draftDecoding = .off
         }
@@ -156,7 +142,7 @@ struct LlamaKVCapacity: Sendable {
         if let preferredTextWindow { return min(capacity, preferredTextWindow) }
         // The 32 GiB Mac met the first-read budget at 64K. Apply the
         // same ceiling to planning, live growth and optional disk paging.
-        if adaptive && physical == 32 << 30 && (product == .quick || product.isQwen4) {
+        if adaptive && physical == 32 << 30 && product == .swiftQwen4 {
             return min(capacity, 65_536)
         }
         return capacity
@@ -345,7 +331,7 @@ struct LlamaKVCapacity: Sendable {
         let report = budget.capacityReport(basis: .includingFileCache)
         let qwen = compact
         let scratch: UInt64 = qwen ? (preferred <= 65_536 ? qwenStartup : 1_024 << 20)
-            : (product.isQwen4 || product == .deep || product == .bonsai27b ? 2_048 << 20 : 1_024 << 20)
+            : (product == .swiftQwen4 ? 2_048 << 20 : 1_024 << 20)
         let required = minimum ?? preferred
         func reject(_ reason: String) -> (Int, LiveMemoryBudget.Reservation)? {
             let snap = report.snapshot
@@ -481,11 +467,8 @@ struct LlamaKVCapacity: Sendable {
     }
 
     static func bytesPerPosition(product: EngineProductSlot, draft: Bool,
-                                 precision: EngineKVCacheType = .f16) -> UInt64? {
+                                 precision: EngineKVCacheType = .f16) -> UInt64 {
         switch product {
-        case .quick:
-            // Eight full-attention layers, four KV heads. Start from f16 bytes.
-            return precision.bytes(f16Bytes: 8 * 4 * 256 * 2 * 2)
         case .minicpm5_15b:
             // Every layer stores K and V with two 128-wide heads.
             return precision.bytes(f16Bytes: 28 * 2 * 128 * 2 * 2)
@@ -493,17 +476,12 @@ struct LlamaKVCapacity: Sendable {
             // Eight global layers have one 512-wide KV head. The forty
             // local layers stop growing after gemmaWindow + physicalBatch.
             return precision.bytes(f16Bytes: 8 * 512 * 2 * 2)
-        case .qwen4, .swiftQwen4:
+        case .swiftQwen4:
             // Ten full-attention layers plus the optional MTP layer. Each
             // also caches a raw and a pooled f16 index key, with no index V.
             let attention: UInt64 = 2 * 256 * 2 * 2
             let index: UInt64 = 2 * 128 * 2
             return (draft ? 11 : 10) * (precision.bytes(f16Bytes: attention) + index)
-        case .deep, .bonsai27b:
-            // Sixteen full attention layers, four KV heads, optional MTP.
-            return precision.bytes(f16Bytes: (draft ? 17 : 16) * 4 * 256 * 2 * 2)
-        default:
-            return nil
         }
     }
 
@@ -520,11 +498,7 @@ struct LlamaKVCapacity: Sendable {
 extension EngineModelDescriptor {
     /// Planning only. The actor must still admit each growth using live memory.
     public func textContextCeiling(options: EngineLoadOptions, physicalMemory: UInt64) -> Int? {
-        if options.preferredTextWindow != nil, case .gturbo = format {
-            return resolvedContext(options: options)
-        }
-        if let product, EngineProductSlot.shipping.contains(product),
-           let floor = product.minimumPhysicalMemory, physicalMemory < floor { return nil }
+        if let product, let floor = product.minimumPhysicalMemory, physicalMemory < floor { return nil }
         let resolved = LlamaKVCapacity.resolved(self, options: options, physical: physicalMemory)
         return LlamaKVCapacity.automatic(self, options: resolved)?.ceiling(physical: physicalMemory)
     }

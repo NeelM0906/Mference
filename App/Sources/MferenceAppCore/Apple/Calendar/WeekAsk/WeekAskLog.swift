@@ -7,7 +7,7 @@ public struct WeekAskLogEntry: Codable, Sendable, Hashable {
     public var time: String
     /// "off" (mode A) or "warn" (mode B).
     public var review: String
-    /// "Quick 4B", or "none" when no model could run.
+    /// "Gemma 4 12B", or "none" when no model could run.
     public var model: String
     public var question: String
     /// Earlier questions in the thread.

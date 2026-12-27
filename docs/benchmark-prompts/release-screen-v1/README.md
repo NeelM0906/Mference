@@ -1,7 +1,7 @@
 # Release screen v1 — frozen September 18, 2026
 
 This is a bounded **functional** screen, not a general model-quality ranking,
-coding benchmark, BF16 quantization comparison or the community speed protocol.
+coding benchmark, quantization comparison or speed protocol.
 The 60 short cases comprise ten each of everyday questions, reasoning,
 code reading, instruction following, tool-call formation and synthesis of
 provided facts. Code and tools are never executed. Short structured tasks do
@@ -31,10 +31,7 @@ any corpus correction requires a new protocol version and complete rerun.
   tokens must not be inferred by subtracting reasoning from total completion.
   Counts describe generated channel tokens (including whitespace/buffered bytes),
   not a re-tokenization of the displayed answer. A string-stop-filtered response
-  omits visible counts because the cutoff can fall inside a token. Legacy
-  base-Qwen hidden reasoning is not streamed, so its first emitted delta is not
-  its first generated token. Explicit base reasoning-effort requests now return
-  reasoning deltas; record which policy was used.
+  omits visible counts because the cutoff can fall inside a token.
 - Latency summaries must distinguish all requests from successful requests;
   report median/range across the three repeats, not the best repeat.
 
@@ -58,16 +55,11 @@ Output creation refuses to overwrite existing evidence. Interrupted files stay
 partial and must not be called complete results.
 
 To compare checkpoints, use matching supported reasoning policies separately
-from each checkpoint's product defaults. The legacy base tool template disables
-thinking; those tool rows are not effort-matched. Never attribute fine-tune
-token savings or shorter reasoning policy to a kernel speedup. The frozen
-community prompts remain unchanged.
+from each checkpoint's product defaults. Never attribute fine-tune
+token savings or shorter reasoning policy to a kernel speedup.
 
-The separately selected `matched-low.json` profile exercises explicit low
-effort on the base checkpoint. It does not
-change this frozen corpus, budget, sampling or repetition protocol, and they
-is not a test of source-default xhigh. Summarize a completed or partial run
-with `python3 Scripts/release_screen_summary.py OUTPUT.jsonl`; missing/duplicate
+Summarize a completed or partial run with
+`python3 Scripts/release_screen_summary.py OUTPUT.jsonl`; missing/duplicate
 records cannot silently become a completed result, and failures remain in the
 denominator. Paired token counts conditional on both answers passing are
 reported separately from all-request counts.

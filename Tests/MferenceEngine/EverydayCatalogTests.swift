@@ -23,7 +23,7 @@ struct EverydayCatalogTests {
                             mini: "minicpm5_moe", swift: "qwen4exp"]
         let originals = disk.ggufFiles
         disk.ggufFiles = { _ in
-            var files = originals(d).filter { $0.lastPathComponent != mini }
+            var files = originals(d).filter { ![gemma, mini, swift, table].contains($0.lastPathComponent) }
             files += [gemma, mini, swift, table].filter { $0 != missing }.map { d.appending(path: $0) }
             return files
         }
@@ -33,11 +33,10 @@ struct EverydayCatalogTests {
                                tensorCount: 667, nextNTensorCount: url.lastPathComponent == swift ? 3 : 0)
         }
         disk.size = { url in url.lastPathComponent == bad ? 81 : sizes[url.lastPathComponent] ?? 42 }
-        return EngineCatalogDiscovery.discover(roots: [EngineCatalogDiscoveryTests.library],
-            ggufDirectories: [d], fileSystem: disk, physicalMemory: UInt64(memory) << 30)
+        return EngineCatalogDiscovery.discover(ggufDirectories: [d], fileSystem: disk, physicalMemory: UInt64(memory) << 30)
     }
 
-    @Test func exactlyThreePinnedIdentitiesDespiteLegacyInstalls() {
+    @Test func exactlyThreePinnedIdentities() {
         let c = catalog()
         #expect(Set(c.models.map(\.id)) == Set([gemmaID, miniID, swiftID]))
         #expect(c.descriptor(for: swiftID)?.sizeBytes == 25_540_333_728)

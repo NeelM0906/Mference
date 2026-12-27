@@ -25,7 +25,7 @@ first turn's assistant reply plus the follow-up user message, sent warm (no
 flush between them). Both turns are recorded.
 
 usage:
-  server_stream_bench.py --port 8080 --model qwen3.6-35b-a3b \
+  server_stream_bench.py --port 8080 --model gemma4-12b-mference-v2-r4-q4_k_m \
       --case docs/benchmark-prompts/real-generation-v1/long-synthesis.json \
       --runs 5 --seed 20260723 --out results.jsonl
 """

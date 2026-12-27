@@ -61,7 +61,7 @@ import Testing
             }
         }
 
-        #expect(audited > 100, "audited only \(audited) source files")
+        #expect(audited > 30, "audited only \(audited) source files")
         #expect(enumerationFailures.isEmpty,
                 "source enumeration failed: \(enumerationFailures.joined(separator: "; "))")
         #expect(readFailures.isEmpty,

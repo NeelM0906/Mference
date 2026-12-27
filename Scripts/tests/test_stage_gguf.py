@@ -38,7 +38,7 @@ class StageTests(unittest.TestCase):
         self.donor = self.root / "App.app/Contents/Resources"
         shutil.copytree(self.resources, self.donor / RESOURCES)
         self.libraries(self.donor / RESOURCES)
-        for name in ("runtime", "Mference_Mference", "AppTestsData", "VerifierTest"):
+        for name in ("runtime", "swift-crypto_Crypto", "AppTestsData", "VerifierTest"):
             folder = self.products / (name + ".bundle")
             folder.mkdir()
             (folder / "item").write_text(name)

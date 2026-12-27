@@ -136,15 +136,10 @@ struct ToolRoundGuard {
 /// context; the oldest results are shortened first, and the newest stay
 /// whole as long as they fit.
 public enum ToolResultBudget {
-    /// The context the engine runs `model` with, in tokens: llama.cpp models
-    /// at 32,768 and Mference's own engine at 16,384 (the engine's load
-    /// defaults), never more than the model's own `listed` context.
+    /// The context the engine runs `model` with, in tokens: 32,768 for the
+    /// engine's models (its load default), never more than the model's own `listed` context.
     public static func contextTokens(for model: AppModel, listed: Int) -> Int {
-        let runtime = switch model {
-        case .gemma4_12b, .swiftQwen4, .quick, .deep, .bonsai27b, .qwen4, .minicpm5_15b: 32_768
-        case .inkling2Mini, .minicpm5, .minicpm5_1b, .maple: 16_384
-        case .apple: 4_096
-        }
+        let runtime = model == .apple ? 4_096 : 32_768
         return listed > 0 ? min(listed, runtime) : runtime
     }
 

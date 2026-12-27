@@ -24,7 +24,7 @@ struct SwiftQwen4CheckpointTests {
         #expect(LlamaRecurrentCheckpoint.limit(for: swift, options: options) == cap)
         options.promptCacheMode = .singlePrefix
         #expect(LlamaRecurrentCheckpoint.limit(for: swift, options: options) == cap)
-        for other in [fixture(.qwen4), fixture(architecture: "qwen35"), fixture(extra: 1), fixture(hasHead: false)] {
+        for other in [fixture(.minicpm5_15b), fixture(architecture: "qwen35"), fixture(extra: 1), fixture(hasHead: false)] {
             #expect(LlamaRecurrentCheckpoint.limit(for: other, options: options) == 0)
         }
         options.draftDecoding = .automatic
@@ -82,11 +82,10 @@ struct SwiftQwen4CheckpointTests {
         #expect(host.reservedBytes(for: .prefixCache) == 0)
     }
 
-    @Test func aCheckpointNeverUsesTheMappedStartupAllowanceOrHigherPressure() {
+    @Test func aCheckpointIsNotReservedUnderPressure() {
         let host = LiveMemoryBudget(snapshot: {
             LiveMemorySnapshot(physical: 32 << 30, free: 16 << 30, inactive: 0, purgeable: 0, speculative: 0)
         })
-        #expect(LlamaRecurrentCheckpoint.initialSlot(limit: 64 << 20, savings: 256 << 20, budget: host) == nil)
         host.deliverPressure(.warning)
         #expect(LlamaRecurrentCheckpoint.reserve(limit: 64 << 20, budget: host) == nil)
         host.deliverPressure(.critical)
@@ -192,7 +191,7 @@ struct SwiftQwen4CheckpointTests {
 
     @Test func keepsOnlyACanonicalPrefixAlreadyDecodedAsAFullLogicalBatch() {
         func cut(_ count: Int, reused: Int = 0, previous: Int? = nil, rolling: Bool = false) -> Int? {
-            LlamaRecurrentCheckpoint.swiftBoundary(count: count, reused: reused, previous: previous, rolling: rolling)
+            LlamaRecurrentCheckpoint.boundary(count: count, reused: reused, previous: previous, rolling: rolling)
         }
         #expect(cut(512) == nil)
         #expect(cut(2_048) == nil)
@@ -213,7 +212,7 @@ struct SwiftQwen4CheckpointTests {
     @Test(arguments: [true, false])
     func changedReplyReusesOnlyWhenTheNativeRewindSucceeds(_ permitted: Bool) throws {
         let prefix = [Int32](repeating: 17, count: 2_951)
-        let position = try #require(LlamaRecurrentCheckpoint.swiftBoundary(
+        let position = try #require(LlamaRecurrentCheckpoint.boundary(
             count: prefix.count, reused: 0, previous: nil, rolling: false))
         var cache = LlamaPromptCache()
         cache.append(prefix + [3, 8, 2])

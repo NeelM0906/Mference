@@ -11,7 +11,7 @@ public struct AnswerStats: Sendable, Hashable, Codable {
     public var promptTokens = 0
     public var completionTokens = 0
     /// Prompt tokens the engine reused from its cached prefix; nil while no
-    /// request reported it (Apple's model, the native backend).
+    /// request reported it (Apple's model).
     public var cachedPromptTokens: Int?
     /// Completion tokens spent thinking, when the engine reported it
     /// (Settings › Usage's Thinking).

@@ -83,13 +83,10 @@ struct MiniCPM5MoETemplateTests {
             """), "rendered:\n\(rendered)")
     }
 
-    /// The product file name maps to the slot, which runs on llama.cpp
-    /// without an MTP head or a projector.
+    /// The product file name maps to the slot.
     @Test func productFileIsTheMiniCPM5MoESlot() {
         #expect(EngineCatalogDiscovery.productGGUFFiles["MiniCPM5-15B-A2.5B-Q4_K_M.gguf"] == .minicpm5_15b)
         #expect(EngineProductSlot.minicpm5_15b.engine == .llamaCpp)
-        #expect(!EngineProductSlot.minicpm5_15b.requiresMTP)
-        #expect(EngineCatalogDiscovery.productProjectorFiles[.minicpm5_15b] == nil)
         #expect(EngineProductSlot(modelID: "minicpm5-15b-a2.5b-q4_k_m") == .minicpm5_15b)
     }
 }

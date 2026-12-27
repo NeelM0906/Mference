@@ -1,146 +1,70 @@
 import Foundation
-import Mference
 import MferenceEngine
 
 public struct ServerArguments: Equatable, Sendable {
-    /// Model directory. Required in single-model mode; optional in library
-    /// mode, where it preloads one install instead of loading lazily.
+    /// `--model`: a GGUF file to preload; without it the first request loads.
     public let model: String?
     public let port: Int
     public let bindMode: ServerBindMode
-    /// Explicit --model-id value; nil defers to the loaded model's family
-    /// default for the loaded model family.
-    public let modelIDOverride: String?
-    public var modelID: String { modelIDOverride ?? "qwen3.6-35b-a3b" }
-    /// `--max-context` for the native runtime. Nil requests the family's maximum.
+    /// `--max-context`, at most `defaultGGUFContext`; nil keeps the default.
     public let maxContext: Int?
-    /// An explicit numeric limit also constrains GGUF allocations. A shared
-    /// large native limit must not increase the server's GGUF memory budget.
-    private let ggufMaxContext: Int?
-    /// Apply the Mac app's adaptive GGUF memory policy in library mode.
+    /// Apply the Mac app's adaptive memory policy.
     public let appGGUF: Bool
     public let queueLimit: Int
-    public let promptCacheMode: ServerPromptCacheMode
-    /// `--prompt-cache-bytes`; the multi-prefix cache's retained-byte ceiling.
-    public let promptCacheBytes: ServerPromptCacheBytes
-    /// `--verify`; see `ModelIntegrityPolicy`.
-    public let verification: ModelIntegrityPolicy
-    /// `--shadow-budget`; nil keeps the family default.
-    public let shadowBudget: Int?
-    /// `--prefill-chunk`; nil (`auto`) keeps the family default.
-    public let prefillChunk: Int?
-    /// `--kv-reserve`: reserve full-attention KV for the whole context up front
-    /// instead of growing it with the conversation.
-    public let reserveFullKV: Bool
-    /// nil when `--library` was absent, which keeps single-model mode exactly
-    /// as it was.
-    public let library: ServerLibraryOption?
-    /// `--list-models`: run discovery, print what library mode would serve, and
+    public let promptCacheMode: EnginePromptCacheMode
+    /// `--prompt-cache-bytes`; the retained-byte ceiling.
+    public let promptCacheBytes: EnginePromptCacheBytes
+    /// `--library`; the default roots when it is not given.
+    public let library: ServerLibraryOption
+    /// `--list-models`: run discovery, print what would be served, and
     /// exit without binding a port or loading a model.
     public let listModels: Bool
-    /// `--catalog`: library mode lists only the product models (`product`,
-    /// the default) or every runnable install (`all`, a developer switch).
-    public let catalogScope: EngineCatalogScope
-
-    /// `--max-context` when it is not given.
-    public static let defaultMaxContext = 16_384
+    /// The largest `--max-context` value accepted.
+    static let largestMaxContext = 262_144
 
     public static let usage = """
-    usage: MferenceServer --model <completed .gturbo directory> [options]
-           MferenceServer --library [dir] [options]
-           MferenceServer --library [dir] --list-models
+    usage: MferenceServer [options]
+           MferenceServer [--library [dir]] --list-models
 
-      --model <path>         A native .gturbo directory in single-model mode.
-                             With --library, optionally preload a catalog
-                             GGUF file or a supported native install.
-      --library [dir]        Serve runnable completed installs under <dir>,
-                             repeatable. With no value, scans the default
+    Serves the installed copies of the supported models:
+      \(EngineProductSlot.shipping.map(\.modelID).joined(separator: "\n  "))
+    A request naming a model that is not resident unloads the current one and
+    loads it in place. One model is loaded at a time.
+
+      --model <file.gguf>    Load this supported model at startup instead of
+                             with the first request.
+      --library [dir]        Look for models under <dir>, repeatable. With no
+                             value, or without the flag, scans the default
                              roots: the Mference.libraryRoot default (or
                              MFERENCE_LIBRARY_ROOT), ~/llm-models,
                              the package checkout's scratch/, and
                              ~/Library/Application Support/Mference.
-                             GGUFs are found directly in each root and
-                             in ~/llm-models/gguf, even with explicit roots.
+                             Files are found directly in each root and in
+                             ~/llm-models/gguf, even with explicit roots.
                              Starting with nothing installed is fine: the
                              model list is then empty.
-                             GET /v1/models lists the product models found
-                             (see --catalog), each with its engine; a request
-                             naming a model that is not resident unloads the
-                             current one and loads it in place. One model is
-                             loaded at a time and no second process is ever
-                             started.
-      --catalog <product|all>
-                             With --library, the default product catalog
-                             serves installed copies of these models
-                               \(EngineProductSlot.shipping.map(\.modelID).joined(separator: "\n                           "))
-                             Developers can use all to list every runnable
-                             install. A request for an
-                             install the product catalog declines gets 400
-                             model_not_runnable naming --catalog all.
-      --list-models          With --library: print the models the catalog
-                             serves — identifier, engine, installed bytes, and
-                             path — then exit 0 without binding a port or
-                             loading a model.
+      --list-models          Print the models served (identifier, engine,
+                             installed bytes, and path), then exit 0 without
+                             binding a port or loading a model.
       --port <1...65535>     Listening port (default 8080).
       --bind <mode>          loopback or tailnet (default loopback). tailnet
                              binds only the machine's Tailscale IPv4 address
                              and fails when Tailscale is unavailable.
-      --model-id <id>        API model identifier (default derived from the
-                             installed model: qwen3.6-35b-a3b,
-                             qwen3.8-27b-4bit, maple-preview-2bit-mlx,
-                             minicpm5-2b-int4g64, or minicpm5-1b-mlx-4bit).
-                             Single-model mode only.
-      --app-gguf             With --library, use the Mac app’s GGUF memory
-                             and KV settings. Omit --max-context. Native
-                             models and prompt cache flags are unchanged.
+      --app-gguf             Use the Mac app’s memory and KV settings. Omit
+                             --max-context.
       --max-context <tokens|max>
-                             Numeric limits apply to both engines. GGUFs
-                             use at most 32768 tokens or their own shorter
-                             window, including when omitted or set to max.
-                             Native models default to 16384 tokens. max asks
-                             for their native limit, subject to host caps.
-                             Native limits include 128000 for Maple, 131072
-                             for MiniCPM5 and 262144 for Qwen 3.6 and 3.8.
-      --kv-reserve           Reserve full-attention KV for the whole context
-                             when a model loads. Without it, Qwen 3.6
-                             starts at 16384 tokens (a
-                             context of 16384 or less is reserved whole); a
-                             longer prompt grows it to the prompt plus 16384,
-                             and an answer that outgrows that adds 8192 at a
-                             time.
+                             Context limit. Models use at most 32768 tokens,
+                             including when omitted or set to max.
       --queue-limit <count>  Maximum queued requests (default 4).
       --prompt-cache-mode <off|single-prefix|multi-prefix>
-                             Prompt KV reuse mode (default multi-prefix).
-                             single-prefix keeps the last finished turn;
-                             multi-prefix also keeps earlier turns and other
-                             conversations under --prompt-cache-bytes. Only
-                             Qwen 3.6 keeps more than one prefix; every other
-                             model serves multi-prefix as single-prefix.
-      --prompt-cache-bytes <bytes|auto>
-                             RAM ceiling for prefixes multi-prefix keeps besides
-                             the live one (default auto: the smaller of 4 GiB
-                             and physical memory / 8 with at least 24 GiB,
-                             1 GiB from 16 GiB, 0 below). 0 serves exactly as
+                             Prompt KV reuse (default multi-prefix). A model
+                             keeps one prefix, so multi-prefix is served as
                              single-prefix.
-      --shadow-budget <0...8>
-                             Speculative expert prefetch during decode: reads
-                             issued per layer ahead of the router; 0 turns it off.
-                             Default: 4 for Qwen 3.6 on hosts with 16 to under
-                             24 GiB, 8 at 24 GiB, 8 for Qwen 3.6 up to
-                             32 GiB, off elsewhere.
-      --prefill-chunk <n|auto>
-                             Prompt tokens per prefill chunk: auto (default) or
-                             32, 64, 128, 256, 512, 1024, 2048, 4096. Larger
-                             chunks re-read routed experts less often but hold
-                             more memory. auto is 2048 for Inkling 2 Mini, and
-                             for Qwen 3.6 on hosts with at least 16 GiB; 128
-                             elsewhere. Overrides MFERENCE_SERVER_PREFILL_CHUNK.
-      --verify <mode>        Native .gturbo integrity on load and model swap.
-                             auto (default) checks file sizes against a valid
-                             install receipt and hashes otherwise.
-                             full-sha256 re-hashes every routed-expert file on
-                             first touch. trusted-receipt requires the receipt.
-                             Verify GGUF hashes separately.
+      --prompt-cache-bytes <bytes|auto>
+                             RAM ceiling for the recurrent state kept beside
+                             the live prefix (default auto: the smaller of
+                             4 GiB and physical memory / 8 with at least
+                             24 GiB, 1 GiB from 16 GiB, 0 below).
       --help                 Show this help.
     """
 
@@ -148,22 +72,15 @@ public struct ServerArguments: Equatable, Sendable {
         var model: String?
         var port = 8080
         var bindMode = ServerBindMode.loopback
-        var modelIDOverride: String?
-        var maxContext: Int? = defaultMaxContext
-        var ggufMaxContext: Int?
+        var maxContext: Int?
         var explicitContext = false
         var appGGUF = false
         var queueLimit = 4
-        var promptCacheMode: ServerPromptCacheMode = .multiPrefix
-        var promptCacheBytes = ServerPromptCacheBytes.auto
-        var verification = ModelIntegrityPolicy.trustedReceiptWhenValid
-        var shadowBudget: Int?
-        var prefillChunk: Int?
+        var promptCacheMode: EnginePromptCacheMode = .multiPrefix
+        var promptCacheBytes = EnginePromptCacheBytes.auto
         var libraryRoots: [String] = []
         var wantsDefaultLibraryRoots = false
         var listModels = false
-        var reserveFullKV = false
-        var catalogScope: EngineCatalogScope?
         var index = 0
         while index < input.count {
             let flag = input[index]
@@ -175,11 +92,6 @@ public struct ServerArguments: Equatable, Sendable {
             }
             if flag == "--app-gguf" {
                 appGGUF = true
-                index += 1
-                continue
-            }
-            if flag == "--kv-reserve" {
-                reserveFullKV = true
                 index += 1
                 continue
             }
@@ -218,24 +130,17 @@ public struct ServerArguments: Equatable, Sendable {
                     throw ServerArgumentError.invalid("--bind must be loopback or tailnet")
                 }
                 bindMode = parsed
-            case "--model-id":
-                guard !value.isEmpty else {
-                    throw ServerArgumentError.invalid("--model-id must not be empty")
-                }
-                modelIDOverride = value
             case "--max-context":
                 explicitContext = true
                 if value == "max" {
                     maxContext = nil
-                    ggufMaxContext = nil
                 } else {
                     guard let parsed = Int(value),
-                          (1...ModelFamily.largestMaximumContext).contains(parsed) else {
+                          (1...largestMaxContext).contains(parsed) else {
                         throw ServerArgumentError.invalid(
-                            "--max-context must be max or between 1 and \(ModelFamily.largestMaximumContext)")
+                            "--max-context must be max or between 1 and \(largestMaxContext)")
                     }
-                    maxContext = parsed
-                    ggufMaxContext = min(parsed, EngineModelDescriptor.defaultGGUFContext)
+                    maxContext = min(parsed, EngineModelDescriptor.defaultGGUFContext)
                 }
             case "--queue-limit":
                 guard let parsed = Int(value), parsed > 0 else {
@@ -243,7 +148,7 @@ public struct ServerArguments: Equatable, Sendable {
                 }
                 queueLimit = parsed
             case "--prompt-cache-mode":
-                guard let parsed = ServerPromptCacheMode(rawValue: value) else {
+                guard let parsed = EnginePromptCacheMode(rawValue: value) else {
                     throw ServerArgumentError.invalid(
                         "--prompt-cache-mode must be off, single-prefix or multi-prefix")
                 }
@@ -258,65 +163,14 @@ public struct ServerArguments: Equatable, Sendable {
                     }
                     promptCacheBytes = .bytes(parsed)
                 }
-            case "--shadow-budget":
-                guard let parsed = Int(value),
-                      RuntimeConfiguration.allowedShadowPrefetchBudgets.contains(parsed) else {
-                    throw ServerArgumentError.invalid("--shadow-budget must be 0 through 8")
-                }
-                shadowBudget = parsed
-            case "--prefill-chunk":
-                if value == "auto" {
-                    prefillChunk = nil
-                } else {
-                    guard let parsed = Int(value),
-                          RuntimeConfiguration.allowedPrefillChunkTokens.contains(parsed) else {
-                        throw ServerArgumentError.invalid(
-                            "--prefill-chunk must be auto, 32, 64, 128, 256, 512, 1024, 2048 or 4096")
-                    }
-                    prefillChunk = parsed
-                }
-            case "--catalog":
-                guard let parsed = EngineCatalogScope(rawValue: value) else {
-                    throw ServerArgumentError.invalid("--catalog must be product or all")
-                }
-                catalogScope = parsed
-            case "--verify":
-                guard let parsed = ModelIntegrityPolicy(verifyFlag: value) else {
-                    throw ServerArgumentError.invalid(
-                        "--verify must be \(ModelIntegrityPolicy.verifyFlagValues)")
-                }
-                verification = parsed
             default:
                 throw ServerArgumentError.invalid("unknown flag: \(flag)")
             }
         }
-        let library: ServerLibraryOption?
-        if wantsDefaultLibraryRoots || !libraryRoots.isEmpty {
-            library = ServerLibraryOption(roots: libraryRoots,
-                                          includesDefaultRoots: wantsDefaultLibraryRoots)
-        } else {
-            library = nil
-        }
-        if library == nil {
-            // Listing is a property of the library, so there is nothing to list
-            // without one; single-model mode already names its model on the
-            // command line.
-            guard !listModels else {
-                throw ServerArgumentError.invalid("--list-models requires --library")
-            }
-            guard catalogScope == nil else {
-                throw ServerArgumentError.invalid("--catalog requires --library")
-            }
-            guard model != nil else {
-                throw ServerArgumentError.invalid("--model is required")
-            }
-        } else if modelIDOverride != nil {
-            // Library mode derives one identifier per install; a single
-            // override could only ever name one of them.
-            throw ServerArgumentError.invalid("--model-id cannot be combined with --library")
-        }
+        let library = ServerLibraryOption(
+            roots: libraryRoots,
+            includesDefaultRoots: wantsDefaultLibraryRoots || libraryRoots.isEmpty)
         if appGGUF {
-            guard library != nil else { throw ServerArgumentError.invalid("--app-gguf requires --library") }
             guard !explicitContext else {
                 throw ServerArgumentError.invalid("--app-gguf cannot be used with --max-context")
             }
@@ -324,27 +178,20 @@ public struct ServerArguments: Equatable, Sendable {
         return ServerArguments(model: model,
                                port: port,
                                bindMode: bindMode,
-                               modelIDOverride: modelIDOverride,
                                maxContext: maxContext,
-                               ggufMaxContext: ggufMaxContext,
                                appGGUF: appGGUF,
                                queueLimit: queueLimit,
                                promptCacheMode: promptCacheMode,
                                promptCacheBytes: promptCacheBytes,
-                               verification: verification,
-                               shadowBudget: shadowBudget,
-                               prefillChunk: prefillChunk,
-                               reserveFullKV: reserveFullKV,
                                library: library,
-                               listModels: listModels,
-                               catalogScope: catalogScope ?? .product)
+                               listModels: listModels)
     }
 }
 
 extension ServerArguments {
     /// Diagnostic, not a supported control: `MFERENCE_DRAFT_DECODING=off`
-    /// turns draft (MTP) decoding off, so validation can compare Deep with
-    /// MTP on and off through the server. Output is the same either way
+    /// turns draft (MTP) decoding off, so validation can compare a model
+    /// with MTP on and off through the server. Output is the same either way
     /// (greedy-exact); only speed changes.
     public static let draftDecodingEnvironmentKey = "MFERENCE_DRAFT_DECODING"
 
@@ -362,24 +209,10 @@ extension ServerArguments {
     }
 
     private var baseEngineLoadOptions: EngineLoadOptions {
-        let mode: EnginePromptCacheMode = switch promptCacheMode {
-        case .off: .off
-        case .singlePrefix: .singlePrefix
-        case .multiPrefix: .multiPrefix
-        }
-        let bytes: EnginePromptCacheBytes = switch promptCacheBytes {
-        case .auto: .auto
-        case .bytes(let value): .bytes(value)
-        }
         var options = appGGUF ? EngineLoadOptions.standardApp : EngineLoadOptions()
-        options.nativeMaxContext = maxContext
-        options.ggufMaxContext = ggufMaxContext
-        options.promptCacheMode = mode
-        options.promptCacheBytes = bytes
-        options.integrityPolicy = verification
-        options.shadowPrefetchBudget = shadowBudget
-        options.prefillChunkTokens = prefillChunk
-        options.reserveFullKV = reserveFullKV
+        options.ggufMaxContext = maxContext
+        options.promptCacheMode = promptCacheMode
+        options.promptCacheBytes = promptCacheBytes
         return options
     }
 }
@@ -401,7 +234,7 @@ public struct ServerLibraryOption: Equatable, Sendable {
         currentDirectoryURL: URL = URL(
             fileURLWithPath: FileManager.default.currentDirectoryPath,
             isDirectory: true),
-        defaultRoots: () -> [URL] = { ServerLibraryDiscovery.defaultRoots() }
+        defaultRoots: () -> [URL] = { EngineCatalogDiscovery.defaultRoots() }
     ) -> [URL] {
         var resolved = roots.map { path -> URL in
             if path.hasPrefix("/") {

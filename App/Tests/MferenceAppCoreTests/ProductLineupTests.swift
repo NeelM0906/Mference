@@ -8,7 +8,6 @@ import Testing
     @Test func theOnlyThreeModelsAreAlsoTheOnesOfferedForInstall() async {
         #expect(AppModel.engineModels.map(\.modelID) == selected)
         #expect(Set(DownloadSource.product.keys.map(\.modelID)) == Set(selected))
-        #expect(NativeInstallSource.product.isEmpty)
         let (service, _) = EngineServiceTests.service()
         let models = await service.models()
         #expect(models.map(\.model.modelID) == selected)

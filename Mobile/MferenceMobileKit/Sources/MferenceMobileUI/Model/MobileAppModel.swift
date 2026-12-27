@@ -8,7 +8,7 @@ public struct PairedMac: Hashable, Sendable {
     public var models: [PhoneModel]
 
     public static let sample = PairedMac(name: "MacBook Pro", isOnSameWiFi: true,
-                                         models: [.deep, .qwen36, .miniCPM, .maple])
+                                         models: [.gemma, .miniCPM, .swiftQwen4])
 }
 
 /// The whole phone app's state. One instance per window scene, so folding or
@@ -131,7 +131,7 @@ public final class MobileAppModel {
               let request = request(answeredBy: messageID, in: conversationID)
         else { return }
         update(messageID, in: conversationID) { $0.handoff?.state = sendToMac ? .sentToMac : .keptOnIPhone }
-        let model: PhoneModel = sendToMac ? (pairedMac?.models.first ?? .deep) : selectedModel
+        let model: PhoneModel = sendToMac ? (pairedMac?.models.first ?? .gemma) : selectedModel
         if sendToMac {
             mutate(conversationID) { $0.isRunningOnMac = true }
         }

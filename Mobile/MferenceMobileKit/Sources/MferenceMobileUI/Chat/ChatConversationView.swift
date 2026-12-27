@@ -93,7 +93,7 @@ struct MessageView: View {
         VStack(alignment: .leading, spacing: MFSpacing.m) {
             if let handoff = message.handoff {
                 HandoffCard(offer: handoff, macName: model.pairedMac?.name ?? "your Mac",
-                            modelName: model.pairedMac?.models.first?.shortName ?? "Deep 27B") { sendToMac in
+                            modelName: model.pairedMac?.models.first?.shortName ?? "Gemma 4 12B") { sendToMac in
                     model.resolveHandoff(message.id, sendToMac: sendToMac)
                 }
             }

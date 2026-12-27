@@ -211,28 +211,12 @@ import Testing
         #expect(ModelLoadCard.detail(waiting: true, behind: nil).contains("Your message sends"))
     }
 
-    @Test func anUnusableInstallKeepsItsReasonAndOffersReinstall() {
-        let reason = UnusableInstall.prefix + "it was installed at ~/llm-models/maple.gturbo, then moved to ~/Models/maple.gturbo. Move it back to use it."
-        var row = ModelLibraryRow(model: .maple, state: .notInstalled(reason: reason), sizeBytes: 0, isDefault: false,
-                                  fit: .fits, availability: .notInstalled(reason: reason))
-        row.isNativeInstall = true
-        let entry = LiveModelLibraryModel.entry(row)
-        #expect(entry.unusableReason == reason)
-        #expect(entry.offersReinstall)
-        guard case .tooLarge = entry.fit else {
-            #expect(entry.state == .notInstalled)
-            return
-        }
-        Issue.record("an install that may be reinstalled is not ruled out for memory")
-    }
-
-    @Test func anUnusableInstallThatCannotBeReinstalledHereOnlyExplains() {
+    @Test func anUnusableFileKeepsItsReason() {
         let reason = UnusableInstall.prefix + "Gemma could not be verified."
         let row = ModelLibraryRow(model: .gemma4_12b, state: .notInstalled(reason: reason), sizeBytes: 0, isDefault: false,
                                   fit: .fits, availability: .notInstalled(reason: reason))
         let entry = LiveModelLibraryModel.entry(row)
         #expect(entry.unusableReason == reason)
-        #expect(!entry.offersReinstall)
         let plain = ModelLibraryRow(model: .gemma4_12b, state: .notInstalled(reason: "Not installed."), sizeBytes: 0,
                                     isDefault: false, fit: .fits, availability: .notInstalled(reason: "Not installed."))
         #expect(LiveModelLibraryModel.entry(plain).unusableReason == nil)

@@ -315,9 +315,6 @@ public enum ServerRequestError: Error, Equatable, Sendable {
 public struct ValidatedChatRequest: Sendable {
     public var reasoningEffort: QwenReasoningEffort? = nil
     public var preserveThinking: Bool = false
-    /// Inkling 2's own effort names beyond the four shared ones (`minimal`,
-    /// `high`, `max`); set for that dialect only.
-    public var inkling2Effort: MFTokenizer.Inkling2Effort? = nil
     /// `reasoningEffort` came from `chat_template_kwargs.enable_thinking: true`
     /// alone, which asks for the template's own default effort; see
     /// `EngineRequest.effortFromThinkingSwitch`.
@@ -338,8 +335,7 @@ public enum OpenAIRequestValidator {
                                 qwenReasoning: Bool? = nil,
                                 generationDefaults: GenerationConfig = .defaults) throws -> ValidatedChatRequest {
         guard request.model == modelID else { throw ServerRequestError.unknownModel }
-        let supportsQwenEffort = qwenReasoning
-            ?? (modelID.split(separator: "@").first == Substring(CheckpointIdentity.baseQwen38))
+        let supportsQwenEffort = qwenReasoning ?? false
         let thinkingSwitch = request.chatTemplateKwargs?.enableThinking
         if !(acceptsReasoningEffort ?? supportsQwenEffort) {
             if request.reasoningEffort != nil {
@@ -352,24 +348,16 @@ public enum OpenAIRequestValidator {
             }
         }
         let explicitEffort = request.reasoningEffort.flatMap(QwenReasoningEffort.init(rawValue:))
-        // Inkling 2 also takes its template's other names: minimal (0.1),
-        // high (0.9) and max (0.99). Every other dialect keeps the four.
-        let inkling2Effort: MFTokenizer.Inkling2Effort? = dialect == .inkling2 && explicitEffort == nil
-            ? request.reasoningEffort.flatMap(MFTokenizer.Inkling2Effort.knownName)
-            : nil
-        guard request.reasoningEffort == nil || explicitEffort != nil || inkling2Effort != nil else {
-            throw invalid(dialect == .inkling2
-                              ? "reasoning_effort must be none, minimal, low, medium, high, xhigh, or max"
-                              : "reasoning_effort must be xhigh, medium, low, or none",
+        guard request.reasoningEffort == nil || explicitEffort != nil else {
+            throw invalid("reasoning_effort must be xhigh, medium, low, or none",
                           "reasoning_effort", "unsupported_value")
         }
         // `enable_thinking: true` is the source template's default effort. An
-        // explicit effort, Inkling 2's own names included, takes precedence.
-        let effort = explicitEffort
-            ?? (inkling2Effort == nil ? thinkingSwitch.map { $0 ? QwenReasoningEffort.xhigh : .off } : nil)
+        // explicit effort takes precedence.
+        let effort = explicitEffort ?? thinkingSwitch.map { $0 ? QwenReasoningEffort.xhigh : .off }
         if supportsQwenEffort && effort != nil,
            request.messages.contains(where: { $0.role == "developer" }) {
-            throw invalid("Qwen 3.8 source-template requests require leading system guidance; developer messages are not supported",
+            throw invalid("this model's thinking requests require leading system guidance; developer messages are not supported",
                           "messages", "unsupported_role")
         }
         guard request.n == nil || request.n == 1 else {
@@ -434,9 +422,7 @@ public enum OpenAIRequestValidator {
         }
         // A requested thought needs room: the Qwen model card recommends a
         // 32,768-token output budget in thinking mode.
-        // Inkling 2's own names (minimal, high, max) all think, like the
-        // shared names other than none.
-        let thinkingRequested = (effort != nil && effort != .off) || inkling2Effort != nil
+        let thinkingRequested = effort != nil && effort != .off
         let maximum = request.maxCompletionTokens ?? request.maxTokens
             ?? (thinkingRequested ? 32_768 : 4096)
         guard maximum > 0 else {
@@ -460,9 +446,9 @@ public enum OpenAIRequestValidator {
         }
 
         let tools = try (includeTools ? request.tools ?? [] : []).map {
-            try validateTool($0, dialect: dialect)
+            try validateTool($0)
         }
-        let messages = try validateMessages(request.messages, dialect: dialect)
+        let messages = try validateMessages(request.messages)
         let config = GenerationConfig(maxNewTokens: maximum,
                                       temperature: temperature,
                                       topK: topK == 0 ? nil : topK,
@@ -477,9 +463,7 @@ public enum OpenAIRequestValidator {
         let preserveThinking = request.chatTemplateKwargs?.preserveThinking ?? false
         return ValidatedChatRequest(reasoningEffort: effort,
                                     preserveThinking: preserveThinking,
-                                    inkling2Effort: inkling2Effort,
-                                    effortFromThinkingSwitch: explicitEffort == nil && inkling2Effort == nil
-                                        && thinkingSwitch == true,
+                                    effortFromThinkingSwitch: explicitEffort == nil && thinkingSwitch == true,
                                     messages: messages,
                                     tools: tools,
                                     stream: request.stream ?? false,
@@ -488,8 +472,7 @@ public enum OpenAIRequestValidator {
                                     maximumCompletionTokens: maximum)
     }
 
-    private static func validateTool(_ tool: OpenAITool,
-                                     dialect: ChatDialect) throws -> MFTokenizer.FunctionDefinition {
+    private static func validateTool(_ tool: OpenAITool) throws -> MFTokenizer.FunctionDefinition {
         guard tool.type == "function" else {
             throw invalid("only function tools are supported", "tools", "unsupported_tool")
         }
@@ -502,7 +485,7 @@ public enum OpenAIRequestValidator {
             throw invalid("tool parameters must be an object schema",
                           "tools", "invalid_tool_schema")
         }
-        try validateSchemaKeys(tool.function.parameters, dialect: dialect)
+        try validateSchemaKeys(tool.function.parameters)
         guard (try? tool.function.parameters.jinjaSendableValue()) != nil else {
             throw invalid("tool schema contains a number that cannot be represented exactly",
                           "tools", "invalid_tool_schema")
@@ -512,8 +495,7 @@ public enum OpenAIRequestValidator {
                                               parameters: tool.function.parameters)
     }
 
-    private static func validateSchemaKeys(_ schema: JSONValue,
-                                           dialect: ChatDialect) throws {
+    private static func validateSchemaKeys(_ schema: JSONValue) throws {
         switch schema {
         case .object(let object):
             for (schemaKey, value) in object {
@@ -525,23 +507,22 @@ public enum OpenAIRequestValidator {
                     for (_, definition) in definitions {
                         // ChatML and MiniCPM tool calls take free-form
                         // parameter names.
-                        try validateSchemaKeys(definition, dialect: dialect)
+                        try validateSchemaKeys(definition)
                     }
                 } else {
-                    try validateSchemaKeys(value, dialect: dialect)
+                    try validateSchemaKeys(value)
                 }
             }
         case .array(let values):
             for value in values {
-                try validateSchemaKeys(value, dialect: dialect)
+                try validateSchemaKeys(value)
             }
         default:
             break
         }
     }
 
-    private static func validateMessages(_ input: [OpenAIChatMessage],
-                                         dialect: ChatDialect) throws -> [MFTokenizer.Message] {
+    private static func validateMessages(_ input: [OpenAIChatMessage]) throws -> [MFTokenizer.Message] {
         guard !input.isEmpty else {
             throw invalid("messages must not be empty", "messages", "invalid_message")
         }
@@ -579,8 +560,8 @@ public enum OpenAIRequestValidator {
                                   "messages", "invalid_tool_call")
                 }
                 let data = Data(call.function.arguments.utf8)
-                let arguments = try JSONDecoder().decode(JSONValue.self, from: data)
-                guard arguments.objectValue != nil else {
+                guard let arguments = try? JSONDecoder().decode(JSONValue.self, from: data),
+                      arguments.objectValue != nil else {
                     throw invalid("historical tool arguments must be a JSON object",
                                   "messages", "invalid_tool_arguments")
                 }
@@ -591,13 +572,8 @@ public enum OpenAIRequestValidator {
                         "invalid_tool_arguments")
                 }
                 knownCalls[call.id] = (call.function.name, false)
-                // Inkling 2 renders the arguments from their text
-                // (`HistoricalToolCall.argumentsText`), kept in compact form;
-                // every other dialect from the parsed value, as before.
                 return MFTokenizer.HistoricalToolCall(
-                    id: call.id, name: call.function.name, arguments: arguments,
-                    argumentsText: dialect == .inkling2
-                        ? Inkling2ToolArguments.normalizedText(call.function.arguments) : nil)
+                    id: call.id, name: call.function.name, arguments: arguments)
             }
             if role == .tool {
                 guard let id = message.toolCallID,

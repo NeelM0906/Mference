@@ -13,12 +13,10 @@
 #      Contents/MacOS/Mference                 the MferenceMac executable
 #      Contents/Info.plist, PkgInfo            from App/Resources/Info.plist
 #      Contents/Resources/*.bundle             every SwiftPM resource bundle the
-#                                              build produced (Mference_Mference
-#                                              with the .metal sources,
-#                                              Mference_LlamaCpp with the
-#                                              ggml-metal kernels, swift-
-#                                              transformers', ...), test bundles
-#                                              excluded
+#                                              build produced (Mference_LlamaCpp
+#                                              with the ggml-metal kernels,
+#                                              swift-transformers', ...), test
+#                                              bundles excluded
 #      Contents/Resources/Fonts                App/Resources/Fonts (Geist, OFL)
 #      Contents/Resources/AppIcon.icns         App/Resources/AppIcon.icns (the
 #                                              Dock icon and the in-app mark)
@@ -205,7 +203,7 @@ if ! "$APP_DIR/Scripts/check-no-ui-harness.sh" "$EXECUTABLE"; then
     echo "bundle.sh: $EXECUTABLE failed the UI harness check; build release (-c release)" >&2
     exit 1
 fi
-for required in Mference_Mference Mference_LlamaCpp; do
+for required in Mference_LlamaCpp; do
     [[ -d "$BIN_DIR/$required.bundle" ]] || { echo "bundle.sh: $BIN_DIR/$required.bundle not found" >&2; exit 1; }
 done
 # The executable loads Sparkle at launch (@rpath/Sparkle.framework): no
@@ -369,13 +367,13 @@ assert ffi.callback("int(int)", lambda x: x + 1)(41) == 42
     echo "bundle.sh: bundled Python loads its native modules as signed"
 fi
 
-# The engine finds its resource bundles through SwiftPM's generated
-# accessors: Swift `Bundle.module` (Mference) and the Objective-C
-# SWIFTPM_MODULE_BUNDLE that ggml-metal uses (LlamaCpp). Older toolchains
+# The engine finds its Metal kernels through SwiftPM's generated
+# Objective-C accessor, the SWIFTPM_MODULE_BUNDLE that ggml-metal uses
+# (LlamaCpp). Older toolchains
 # search `resourceURL` (Contents/Resources); newer ones search `bundleURL`
 # (the app root — where a signed bundle may not place content, so the
 # call sites check Contents/Resources explicitly first). Check that this
-# toolchain's accessors search inside the app bundle at all rather than
+# toolchain's accessor searches inside the app bundle at all rather than
 # only a build-directory path that does not exist on a clean machine.
 check_accessor() {
     local pattern="$1" name="$2" needle="$3" found=0 file
@@ -394,11 +392,10 @@ check_accessor() {
 # Objective-C message syntax (`[NSBundle mainBundle] resourceURL]`) or the
 # dot syntax newer Xcode toolchains generate (`NSBundle.mainBundle.resourceURL`).
 check_accessor '*LlamaCpp*' 'resource_bundle_accessor.m' 'mainBundle(\] |\.)(bundleURL|resourceURL)'
-check_accessor '*/Mference.*' 'resource_bundle_accessor.swift' 'Bundle\.main\.(bundleURL|resourceURL)'
 
 # Placement check: the required bundles must sit in Contents/Resources,
 # the only sealed location a packaged app can load them from.
-for required in Mference_Mference Mference_LlamaCpp; do
+for required in Mference_LlamaCpp; do
     if [[ ! -d "$APP_BUNDLE/Contents/Resources/$required.bundle" ]]; then
         echo "bundle.sh: $required.bundle is missing from Contents/Resources" >&2
         exit 1

@@ -4,9 +4,10 @@ import NIOHTTP1
 import NIOPosix
 import Synchronization
 import Mference
+import MferenceEngine
 
-/// Which models the server serves. `.single` is the original one-model-per-
-/// process shape; `.library` serves whatever the library found and swaps the
+/// Which models the server serves. `.single` is one fixed backend, for an
+/// embedder or a test; `.library` serves whatever the library found and swaps the
 /// resident model in place.
 enum ServerModelMode: Sendable {
     case single(modelID: String, chatDialect: ChatDialect, backend: any ServerInferenceBackend,
@@ -33,7 +34,7 @@ public actor MferenceHTTPServer {
                 queueLimit: Int,
                 backend: any ServerInferenceBackend,
                 chatDialect: ChatDialect = .chatml,
-                maxModelLen: Int = ServerArguments.defaultMaxContext,
+                maxModelLen: Int = EngineModelDescriptor.defaultGGUFContext,
                 heartbeatInterval: TimeAmount = .seconds(5),
                 group: MultiThreadedEventLoopGroup = .init(numberOfThreads: 1)) {
         self.group = group
@@ -368,8 +369,7 @@ private final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
         let includeUsage: Bool
     }
 
-    /// Library mode. Differs from single-model mode in exactly one respect:
-    /// resolution (which may unload one model and load another), validation,
+    /// Library mode. Resolution (which may unload one model and load another), validation,
     /// and rendering all happen inside the coordinator's turn, because the
     /// tokenizer that renders the prompt and the dialect that validates the
     /// request belong to the model being swapped in.
@@ -378,7 +378,7 @@ private final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
     ///
     /// - First in line — nothing is on the wire yet, so an unknown model is
     ///   `404`, an unsupported parameter or overlong prompt is `400`, and a
-    ///   failed load is `500`, exactly as in single-model mode.
+    ///   failed load is `500`.
     /// - Queued behind another generation — `onQueued` has already committed
     ///   `200` and the SSE head, so the same envelope is reported in-band as
     ///   one `error` frame followed by `[DONE]`. This is the mechanism
@@ -430,7 +430,7 @@ private final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
                         // Inside the turn: the generation that was running when
                         // this request arrived has drained, and nothing else can
                         // start until this request releases, so the swap sees no
-                        // live KV or expert cache belonging to the old model. The
+                        // live KV belonging to the old model. The
                         // engine host holds the model for the whole body, so no
                         // swap or idle unload can come between validation and
                         // the end of generation.
@@ -672,13 +672,6 @@ private final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendabl
             if requestError == .insufficientMemory { return (requestError.envelope, .serviceUnavailable) }
             return (requestError.envelope,
                     requestError == .queueFull ? .tooManyRequests : .badRequest)
-        }
-        // A library load refused because --max-context is above the model's
-        // native context: retrying cannot help, the message says what to lower.
-        if let limit = error as? ContextLimitError {
-            return (OpenAIErrorEnvelope(message: limit.description, param: "model",
-                                        code: "context_exceeds_model"),
-                    .badRequest)
         }
         return (OpenAIErrorEnvelope(message: "generation failed",
                                     type: "server_error",
