@@ -171,9 +171,9 @@ and app work must never gate it. So for all frontend, UI and application work
   - The check runs the app against the owner's real data. Whatever the app
     does at launch is accepted, including data migrations and resuming
     unfinished work with the models that work needs.
-  - Beyond that, the check itself chats only with Quick. It downloads,
-    deletes or reinstalls no model, grants no privacy permission, and
-    changes no setting except marking first run done again.
+  - Beyond that, the check itself chats only with Gemma 4 12B. It
+    downloads, deletes or reinstalls no model, grants no privacy permission,
+    and changes no setting except marking first run done again.
   - It runs under the machine lock and the model-run rules in AGENTS.md.
   - It follows the release-check steps in the maintainers' `model-run` skill,
     which say when to stop before launch work could cost data. Without that
