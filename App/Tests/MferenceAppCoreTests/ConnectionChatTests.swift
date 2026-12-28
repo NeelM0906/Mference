@@ -89,6 +89,10 @@ import Testing
         let answer = try #require(registry.openAnswer(for: request, chatText: text))
         let call = toolCall("linear_search_issues", ["text": "plumber Harbour Lane"])
         let before = service.requests.count
+        // Discover the area first, as the chat does. Otherwise the registry
+        // refuses the call before it reaches the outgoing text check.
+        let found = await ToolPipeline().run(ToolAreaTests.find("linear"), in: answer)
+        #expect(found.status == .ran)
         let disabled = ToolPipeline(asksBeforePrivateTextLeaves: false)
         #expect(await disabled.run(call, in: answer).status == .refused)
         let approver = ScriptedApprover([.decline, .approveOnce, .decline]), outbound = ScriptedOutbound()
