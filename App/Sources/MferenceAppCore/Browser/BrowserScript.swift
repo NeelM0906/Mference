@@ -7,11 +7,14 @@ enum BrowserPageError: Error, Sendable, Hashable {
     case notResponding
     /// The page closed, moved on or is not something a script can read.
     case unreadable
+    /// It went on to another site while it was being read.
+    case moving
 
     var message: String {
         switch self {
         case .notResponding: "The page is not responding."
         case .unreadable: "The page could not be read. It may have closed or moved on."
+        case .moving: "The page was still moving. Call browser_read."
         }
     }
 }

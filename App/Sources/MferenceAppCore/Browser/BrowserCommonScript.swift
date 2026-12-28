@@ -10,7 +10,7 @@ enum BrowserCommonScript {
     /// can name an element after any string.
     private static let state = #"""
     const KEY = Symbol.for('mference.browser');
-    const state = globalThis[KEY] ??= { controls: new Map(), secrets: new WeakMap(), own: new WeakMap(), typed: new Map(), earlier: new Map(), boxes: [], months: new Set(), years: new Set(), roots: [document] };
+    const state = globalThis[KEY] ??= { controls: new Map(), secrets: new WeakMap(), own: new WeakMap(), near: new WeakMap(), faces: new WeakMap(), sends: new Map(), typed: new Map(), earlier: new Map(), boxes: [], months: new Set(), years: new Set(), roots: [document] };
     """#
 
     /// Runs when a document starts, before anything can be typed: what is typed
@@ -293,14 +293,14 @@ enum BrowserCommonScript {
       return [...all];
     };
     /** Hears every typed field under `roots`, shown or not (pages keep hidden twins of a password field), and notes all that was ever typed. */
-    const noteTyped = roots => {
+    const noteTyped = (roots, words = []) => {
       for (const root of roots) {
         const fields = [...(nodeType(root) === 9 ? findInDocument : findInShadow)(root, FIELDS)].slice(0, MOST_FIELDS).filter(takesText);
         for (const field of fields) {
           hear(field);
           // At once, as there may be more fields than are remembered.
           const text = contentOf(field), kind = state.secrets.get(field);
-          if (kind || !mayTell(field, text)) note(kind, text);
+          if (kind || (!mayTell(field, text) && !words.includes(text))) note(kind, text);
         }
         hearBoxes(fields);
         [...(nodeType(root) === 9 ? findInDocument : findInShadow)(root, 'select')].slice(0, MOST_FIELDS).forEach(hearMenu);
@@ -310,8 +310,8 @@ enum BrowserCommonScript {
       // Each frame has watched its own fields.
       for (const heard of new Set([state, ...roots.filter(root => nodeType(root) === 9).map(root => viewOf(root)?.[KEY])])) {
         if (!heard) continue;
-        for (const { kind, text } of heard.typed.values()) note(kind, text);
-        for (const [text, kind] of heard.earlier) note(kind, text);
+        for (const { kind, text } of heard.typed.values()) if (kind || !words.includes(text)) note(kind, text);
+        for (const [text, kind] of heard.earlier) if (kind || !words.includes(text)) note(kind, text);
         for (const month of heard.months) for (const year of heard.years) note('card', `${month}/${year}`);
         for (const { kind, row } of heard.boxes) {
           for (let from = 0; from < row.length - 1; from++) for (let to = from + 2; to <= row.length && to <= from + 10; to++) note(kind, row.slice(from, to).join(''));
@@ -341,6 +341,11 @@ enum BrowserCommonScript {
       }
       return found;
     });
+    /**
+     * Whether a text holds a card number, however it is written: "4242.4242…", "4242/4242…", wide digits.
+     * Stricter than for page text, where dates and prices stand side by side.
+     */
+    const holdsCard = text => { const digits = squash(String(text).normalize('NFKC').replace(/(?<!\d)\d{1,2}([\/.-])\d{1,2}\1(?:\d{4}|\d\d)(?!\d)/g, ' day ')).replace(/(?<=\d)[^\p{L}\p{N}]+(?=\d)/gu, ' '); return cardsIn(digits).length > 0; };
     /** Letters and digits as they look, without accents and in one width: "4\u0301" is a 4 to a reader. */
     const bare = text => squash(text.normalize('NFKD').replace(/\p{M}/gu, ''));
     /** `text` without any copy of a secret, also when signs were joined to its letters. */
@@ -413,6 +418,11 @@ enum BrowserCommonScript {
       if (!labelsIn.has(root)) labelsIn.set(root, Map.groupBy([9, 11].includes(nodeType(root)) ? (nodeType(root) === 9 ? findInDocument : findInShadow)(root, 'label') : [], controlOf));
       return labelsIn.get(root).get(element) ?? [];
     };
+    /** What a control says and leads to. A press is judged by it, so when any of it changed since the reading, nothing is pressed. */
+    const faceOf = element => JSON.stringify([ownNameOf(element), location.pathname, documentOf(element).baseURI, squash(textContent(element)), wordsIn(element), labelled(element),
+      // Words a style sheet writes. Without any it can be a ripple, which comes with the press itself.
+      ...['::before', '::after'].map(part => getComputedStyle(element, part).content).filter(one => one !== 'none' && one !== 'normal' && /[\p{L}\p{N}]/u.test(one)),
+      ...['type', 'value', 'aria-label', 'title', 'alt', 'href', 'target', 'download', 'name', 'form', 'formaction', 'formmethod', 'role'].map(key => attribute(element, key))]);
     const labelled = element => {
       const ids = squash(attribute(element, 'aria-labelledby'));
       if (ids) {
