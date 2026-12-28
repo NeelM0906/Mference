@@ -30,6 +30,18 @@ TOOLS = {
     "draft_mail": "prepares a mail and never sends it, asks first",
 }
 
+# The same for the mail tools, which a chat has only when Mference can read the
+# person's mail. `OwnSkillsTests` compares them with the app's.
+MAIL_TOOLS = {
+    "find_mail": "searches the person's mail, asks first",
+    "read_mail": "reads an email, asks first",
+    "list_newsletters": "lists who sends the person newsletters, asks first",
+    "unsubscribe": "asks senders to stop, always asks",
+    "list_recurring_charges": "finds charges that come back, in the person's receipts, asks first",
+    "check_leaks": "downloads a public list of breaches and compares it on this Mac, asks first",
+}
+KNOWN_TOOLS = {**TOOLS, **MAIL_TOOLS}
+
 FILE_LIMIT = 200
 ENTRY_LIMIT = 1_000
 DEPTH_LIMIT = 20
@@ -569,7 +581,7 @@ def describe(folder) -> bool:
     skill, problems = report.skill, list(report.problems)
     unknown: List[str] = []
     if skill and skill.allowed_tools:
-        unknown = [tool for tool in skill.allowed_tools if tool not in TOOLS]
+        unknown = [tool for tool in skill.allowed_tools if tool not in KNOWN_TOOLS]
         if len(unknown) == len(skill.allowed_tools):
             problems.append(Finding("noKnownTool", "Mference has none of the tools it asks for: "
                                     + ", ".join(map(one_line, unknown)) + ". If a connection has them, the skill works only for "
@@ -583,8 +595,8 @@ def describe(folder) -> bool:
         elif not skill.allowed_tools:
             print("  Tools: none")
         for tool in skill.allowed_tools or []:
-            if tool in TOOLS:
-                print(f"  Tool: {tool} ({TOOLS[tool]})")
+            if tool in KNOWN_TOOLS:
+                print(f"  Tool: {tool} ({KNOWN_TOOLS[tool]})")
         for tool in map(one_line, unknown):
             print(f"  Note: “{tool}” is not one of Mference's own tools. A connection's tool works only for "
                   "people who have that connection.")

@@ -180,12 +180,14 @@ import Testing
     }
 
     /// `check_skill.py` tells authors which tools Mference has. A new tool in
-    /// the app belongs in its `TOOLS` list.
+    /// the app belongs in `TOOLS` or `MAIL_TOOLS`.
     @MainActor
     @Test func theCheckerKnowsEveryTool() throws {
         let checker = try String(contentsOf: Self.repository.appending(path: "Scripts/check_skill.py"), encoding: .utf8)
-        let list = try #require(checker.firstMatch(of: /TOOLS = \{\n((?:    .*\n)*)\}/)).output.1
-        let listed = Set(list.matches(of: /(?m)^    "([^"]+)":/).map { String($0.output.1) })
+        let lists = checker.matches(of: /(?m)^(?:MAIL_)?TOOLS = \{\n((?:    .*\n)*)\}/)
+        let listed = Set(lists.flatMap { list in
+            list.output.1.matches(of: /(?m)^    "([^"]+)":/).map { String($0.output.1) }
+        })
         let (chat, _) = ChatChangeToolsTests.chat(AppServices.preview(), mode: .askFirst)
         #expect(listed == Set(chat.settingsRegistry().listing.flatMap(\.tools).map(\.name)))
     }

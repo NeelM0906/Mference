@@ -27,6 +27,7 @@ public enum EvalRunner {
         }
         if let composer = world.services.apple?.mail.composer, composer.isOpen { run.draft = composer.to }
         run.webRequests = EvalWebTransport.requests
+        run.contacted = world.contacted
         await world.close()
         return run
     }
@@ -45,7 +46,15 @@ public enum EvalRunner {
                 let decision = scenario.approvals[card.toolName] ?? .decline
                 turn.approvals.append(.init(tool: card.toolName, summary: card.presentation.summary,
                                             decision: decision))
-                chat.toolApprovals.answer(card.id, with: decision == .approve ? .approveOnce : .decline)
+                // The person ticks the senders they want; with none of them on
+                // the card there is nothing to approve.
+                for box in card.presentation.choices ?? [] {
+                    let wanted = (scenario.ticks ?? []).contains { box.title.localizedCaseInsensitiveContains($0) }
+                    chat.toolApprovals.tick(box.id, isOn: wanted, in: card.id)
+                }
+                if !chat.toolApprovals.answer(card.id, with: decision == .approve ? .approveOnce : .decline) {
+                    chat.toolApprovals.answer(card.id, with: .decline)
+                }
             }
             if ContinuousClock.now - started > .seconds(scenario.timeoutSeconds) {
                 turn.timedOut = true

@@ -5,6 +5,9 @@ import Synchronization
 /// network allowlist (spec 4.4, gate G-A8): the loopback SearXNG process, and
 /// pages SearXNG returned for the answer being written. Anything else is
 /// refused before a socket opens.
+/// The one-click unsubscribe is apart (`UnsubscribeClient`): it sends, to an
+/// address from a mail that the person approved, with the same check for
+/// public hosts.
 public final class WebAllowlist: Sendable {
     private struct State {
         var searchBase: URL?
@@ -129,8 +132,10 @@ public final class WebHTTP: Sendable {
     /// `protocolClasses` and `resolver` let tests stub the transport and DNS
     /// (G-A8 test); the defaults are the system's. A stub transport reports no
     /// connected address, so tests over one pass
-    /// `requiresConnectedAddress: false`; the app never does.
-    public init(allowlist: WebAllowlist, maxBytes: Int = 2_000_000, timeout: TimeInterval = 12,
+    /// `requiresConnectedAddress: false`; the app never does. `userAgent`: for
+    /// a source whose terms ask that the app says its name; nil sends a
+    /// browser's.
+    public init(allowlist: WebAllowlist, maxBytes: Int = 2_000_000, timeout: TimeInterval = 12, userAgent: String? = nil,
                 protocolClasses: [AnyClass]? = nil, resolver: HostPolicy.Resolver? = nil,
                 requiresConnectedAddress: Bool = true) {
         self.allowlist = allowlist
@@ -148,7 +153,8 @@ public final class WebHTTP: Sendable {
         configuration.timeoutIntervalForResource = timeout * 2
         configuration.connectionProxyDictionary = [:]
         configuration.httpAdditionalHeaders = [
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            "User-Agent": userAgent
+                ?? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
             "Accept-Language": "en",
         ]
         if let protocolClasses { configuration.protocolClasses = protocolClasses }

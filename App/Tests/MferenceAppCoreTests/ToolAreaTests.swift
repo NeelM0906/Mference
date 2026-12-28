@@ -71,20 +71,22 @@ import Testing
                 == .array([.string("browser"), .string("mail")]))
     }
 
-    /// Everything the app ships has no area: the list, the instructions and
-    /// the signature are what the plugins alone give.
-    @Test func theShippedToolsAreListedAsBefore() throws {
+    /// Mail waits behind find_tools. Its prompt joins only when its area does.
+    @Test func theShippedToolsListMailBehindFindTools() throws {
         let spec = try WebAnswersSpec.load()
         let plugins: [any ToolPlugin] = [
             ToolboxPlugin.web(spec: spec) { _ in ToolboxPluginTests.FixedWeb(spec: spec) },
             ToolboxPlugin.files { _ in ToolboxPluginTests.files() },
         ] + AppServices.preview().changeTools
-        #expect(plugins.count == 5 && plugins.allSatisfy { $0.area == nil && $0.openingTool == nil })
+        #expect(plugins.count == 6 && plugins.allSatisfy { $0.openingTool == nil })
+        let areas = plugins.compactMap(\.area)
+        #expect(areas.map(\.id) == ["mail"])
         let registry = ToolRegistry()
         for plugin in plugins { _ = try registry.register(plugin) }
-        let expected = plugins.flatMap(\.tools).map(\.definition)
+        let immediate = plugins.filter { $0.area == nil }
+        let expected = (immediate.flatMap(\.tools) + FindToolsPlugin(areas: areas).tools).map(\.definition)
         let context = ToolSessionContext(conversation: nil, chips: [.web, .files])
-        let prompts = plugins.compactMap { $0.makeSession(context)?.systemPrompt(now: .distantPast) }
+        let prompts = immediate.compactMap { $0.makeSession(context)?.systemPrompt(now: .distantPast) }
         for mode in ToolPermissionMode.allCases {
             for areas in [ToolAreasInUse(), Self.inUse("browser", "linear")] {
                 let request = ToolRequest(conversation: nil, mode: mode, chips: [.web, .files], areas: areas)
@@ -92,7 +94,7 @@ import Testing
                 #expect(answer.definitions == expected)
                 #expect(answer.toolsSignature == ToolJSON.canonicalText(of: expected))
                 #expect(answer.systemPrompt(now: .distantPast) == prompts.joined(separator: "\n\n"))
-                #expect(answer.known["find_tools"] == nil)
+                #expect(answer.known["find_tools"] != nil)
             }
         }
     }
