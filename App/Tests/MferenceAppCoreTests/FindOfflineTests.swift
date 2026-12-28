@@ -253,7 +253,7 @@ final class HoldingModelURLProtocol: URLProtocol, @unchecked Sendable {
         configuration.protocolClasses = [HoldingModelURLProtocol.self]
         let store = FindModelStore(directory: folder.url,
                                    file: FindModelFile(fileName: "model.gguf", sizeBytes: 1_000, sha256: "0"),
-                                   configuration: configuration)
+                                   configuration: configuration, availableBytes: { _ in 1 << 40 })
         let first = Task { try await store.ensureDownloaded { _ in } }
         let deadline = ContinuousClock.now + .seconds(10)
         while HoldingModelURLProtocol.requests < 1, ContinuousClock.now < deadline {
@@ -270,12 +270,33 @@ final class HoldingModelURLProtocol: URLProtocol, @unchecked Sendable {
         _ = try? await second.value
     }
 
-    func store(_ folder: FindTempFolder, offline: OfflineSwitch) -> FindModelStore {
+    func store(_ folder: FindTempFolder, offline: OfflineSwitch, available: UInt64 = 1 << 40) -> FindModelStore {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [HoldingModelURLProtocol.self]
         return FindModelStore(directory: folder.url,
                               file: FindModelFile(fileName: "model.gguf", sizeBytes: 1_000, sha256: "0"),
-                              configuration: configuration, isOffline: { offline.isOn })
+                              configuration: configuration, isOffline: { offline.isOn },
+                              availableBytes: { _ in available })
+    }
+
+    /// One byte short of the file and the 200 MB kept free.
+    @Test func aStoreWithTooLittleSpaceSendsNoRequest() async throws {
+        HoldingModelURLProtocol.reset()
+        let folder = try FindTempFolder()
+        let available: UInt64 = 200_000_999
+        let store = store(folder, offline: OfflineSwitch(false), available: available)
+        let ask = Task { try await store.ensureDownloaded { _ in } }
+        // A request that does go out is held open: end it, so the test fails and does not hang.
+        let limit = Task {
+            try await Task.sleep(for: .seconds(10))
+            await store.cancel()
+        }
+        let result = await ask.result
+        limit.cancel()
+        #expect(throws: DownloadError.insufficientDisk(neededBytes: 1_000, availableBytes: available)) {
+            try result.get()
+        }
+        #expect(HoldingModelURLProtocol.requests == 0)
     }
 
     @Test func anOfflineStoreSendsNoRequest() async throws {
