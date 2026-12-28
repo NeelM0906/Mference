@@ -301,10 +301,25 @@ import Testing
         let id = try await library.add(name: "Linear", address: service.address)
         library.turnOn(try #require(library.connection(id)?.tools[0]), of: id)
         library.setAccess(.allow, for: "search_issues", of: id)
+        let issues = Self.issues.map { $0.json.canonicalText }.joined(separator: ",")
         for levels in [15, 170, 2_000] {
-            let schema = (0..<levels).reduce(ToolJSON.object([:])) { inner, _ in .object(["items": inner]) }
-            service.setTools(Self.issues + [.init(name: "odd", schema: schema)])
+            // Write the nested bytes directly. Recursively encoding the fixture can
+            // exhaust the listener's stack before the transport sees the response.
+            let schema = String(repeating: #"{"items":"#, count: levels) + "{}" + String(repeating: "}", count: levels)
+            let odd = #"{"name":"odd","inputSchema":\#(schema)}"#
+            service.answer { request in
+                guard request.call == "tools/list", let rpcID = request.message[object: "id"] else { return nil }
+                let text = #"{"jsonrpc":"2.0","id":\#(rpcID.canonicalText),"result":{"tools":[\#(issues),\#(odd)]}}"#
+                return .answer(200, Data(text.utf8))
+            }
             await library.refresh(id)
+            if levels == 15 {
+                #expect(library.status[id] == .connected)
+                #expect(library.connection(id)?.tools.last?.id == "odd")
+            } else {
+                #expect(library.status[id] == .failed("It did not answer as an MCP service does."))
+            }
+            #expect(library.connection(id)?.tools.first?.access == .allow)
         }
         library.turnOff("search_issues", of: id)
         #expect(library.problem == nil)
