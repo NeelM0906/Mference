@@ -54,6 +54,7 @@ public enum ConnectionKind: String, Sendable, Hashable, CaseIterable {
 /// Switches and connections in Settings > Privacy and Connections.
 @MainActor
 public protocol AppSettingsModel: AnyObject, Observable {
+    var mcpConnections: (any ConnectionsPage)? { get }
     /// Off until the person turns it on (L7).
     var webSearchEnabled: Bool { get set }
     /// Turns off web search, update checks and every model download; chat, scanning and
@@ -67,4 +68,8 @@ public protocol AppSettingsModel: AnyObject, Observable {
     var useAppleModel: Bool { get set }
     func connectionState(_ kind: ConnectionKind) -> ConnectionState
     func connect(_ kind: ConnectionKind)
+}
+
+extension AppSettingsModel {
+    public var mcpConnections: (any ConnectionsPage)? { nil }
 }
