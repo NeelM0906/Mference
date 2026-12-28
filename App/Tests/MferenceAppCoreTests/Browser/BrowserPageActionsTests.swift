@@ -333,8 +333,16 @@ import WebKit
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" }
         #expect(files.count >= 7)
         for file in files {
-            let code = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").filter { !$0.trimmingPrefix(while: \.isWhitespace).hasPrefix("//") }
-            for name in ["NSEvent", "CGEvent", "AXUIElement", "postEvent", "sendEvent", "osascript", "NSAppleScript"] {
+            var source = try String(contentsOf: file, encoding: .utf8)
+            // WebKit receives these events from AppKit. Scan the entire method bodies,
+            // including anything on the same line as the incoming event parameter.
+            if file.lastPathComponent == "BrowserErrand.swift" {
+                for method in ["mouseDown", "keyDown", "mouseMoved", "mouseEntered"] {
+                    source = source.replacing("override func \(method)(with event: NSEvent)", with: "")
+                }
+            }
+            let code = source.split(separator: "\n").filter { !$0.trimmingPrefix(while: \.isWhitespace).hasPrefix("//") }
+            for name in ["NSEvent", "CGEvent", "AXUIElement", "postEvent", "sendEvent", "keyEvent(", "mouseEvent(", "otherEvent(", "osascript", "NSAppleScript"] {
                 #expect(!code.contains { $0.contains(name) }, "\(file.lastPathComponent) uses \(name)")
             }
         }

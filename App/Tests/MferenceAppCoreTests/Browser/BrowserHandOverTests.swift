@@ -58,7 +58,7 @@ import WebKit
         #expect(await eventually { answer.site.sent.map(\.path) == ["/sent-first", "/sent-second"] }, "\(answer.site.sent)")
     }
 
-    /// The chat's own Stop cancels a call in the middle. The page is still there afterwards.
+    /// Cancelling a call leaves the page usable. Ending the answer then gives it to the person.
     @Test(arguments: [20, 200, 450]) func aCancelledCallLeavesThePageUsable(_ milliseconds: Int) async throws {
         let (answer, errand) = try await BrowserPromiseTests.opened("<input aria-label='Name'><input aria-label='City' value='Oslo'>")
         let number = try answer.number("Name")
@@ -66,9 +66,14 @@ import WebKit
         try await Task.sleep(for: .milliseconds(milliseconds))
         call.cancel()
         _ = await call.value
-        answer.agent.answerEnded(answer.chat)
         let next = await answer.run("browser_read")
         #expect(next.content.contains("City") && errand.phase == .working, "\(next.content)")
+        answer.agent.answerEnded(answer.chat)
+        #expect(errand.phase == .finished)
+        #expect(await answer.run("browser_read").content == "refused: \(BrowserTools.nothingOpen)")
+        let reopened = await answer.open()
+        #expect(reopened.content.contains("City") && errand.phase == .working, "\(reopened.content)")
+        #expect(await answer.run("browser_read").content.contains("City"))
     }
 
     /// Taking the page over is no yes to what Mference typed.
