@@ -138,7 +138,7 @@ public struct OnboardingView: View {
             Image(systemName: "lock")
                 .frame(width: 42)
                 .accessibilityHidden(true)
-            Text("Your chats run on this Mac. Web searches send queries online. You choose which folders to use and when to connect Mail or Calendar. Connected accounts can still sync.")
+            Text("Your chats run on this Mac. Web searches, browsing and connected tools can send information online. You choose which folders to use and when to connect Mail or Calendar. Connected accounts can still sync.")
                 .fixedSize(horizontal: false, vertical: true)
                 .lineSpacing(MFLineSpacing.tight)
         }

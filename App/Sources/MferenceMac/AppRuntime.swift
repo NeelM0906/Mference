@@ -10,6 +10,7 @@ import MferenceAppUI
 final class AppRuntime {
     let services: AppServices
     let review: SelectedReviewController
+    private let browserWindow = BrowserWindow()
     /// The chat's web tools: `WebAnswers` (SearXNG) in the app, canned
     /// results in the UI harness.
     let web: any ChatToolboxProvider
@@ -178,8 +179,10 @@ final class AppRuntime {
                              toolApprovals: services.toolApprovals,
                              toolSettings: services.toolSettings,
                              plugins: services.changeTools,
-                             livePlugins: { [skills = services.skills] in [skills?.plugin].compactMap { $0 } },
-                             limits: services.skills)
+                             livePlugins: { [weak services] in services?.chatPlugins ?? [] },
+                             limits: services.skills,
+                             browser: services.browser,
+                             outbound: PrivacyCheck())
         chat.usage = usage
         screenModels = ScreenModels.live(services: services, memoryFit: memoryFit)
         voice = VoiceModels.live(services: services)
@@ -197,6 +200,15 @@ final class AppRuntime {
         // A chat answer is "generating" from send to finish, tool calls
         // included; the engine is idle while a web or file tool runs.
         let chatModel = chat
+        if let browser = services.browser {
+            browser.stopAnswer = { [weak chatModel] id in
+                guard let id, chatModel?.generatingConversationID == id else { return }
+                chatModel?.stop()
+            }
+            browserWindow.connect(agent: browser, approvals: chatModel.toolApprovals)
+        }
+        services.connections?.onChange = { [weak chatModel] in chatModel?.pluginsChanged() }
+        services.onWebAccessChange = { [weak chatModel] in chatModel?.pluginsChanged() }
         if let skills = services.skills {
             skills.knownTools = { [weak chatModel] in chatModel?.settingsRegistry().listing.flatMap(\.tools) ?? [] }
             skills.onChange = { [weak chatModel] in chatModel?.pluginsChanged() }
@@ -286,14 +298,14 @@ final class AppRuntime {
             NSApplication.shared.abortModal()
         }
         review.setHidden(true)
-        // The browser window's place (hide).
+        browserWindow.setHidden(true)
         let lock = services.appLock
         // Locked again before the last one ran: once is enough.
         showAfterUnlock?.cancel()
-        showAfterUnlock = Task { [review] in
+        showAfterUnlock = Task { [review, browserWindow] in
             guard await lock.waitUntilUnlocked(), !lock.isLocked else { return }
             review.setHidden(false)
-            // The browser window's place (show).
+            browserWindow.setHidden(false)
         }
     }
 
@@ -303,6 +315,7 @@ final class AppRuntime {
 
     /// Runs every quit step in order.
     func shutdown() async {
+        services.browser?.end()
         menuBarTask?.cancel()
         if let useMonitor { NSEvent.removeMonitor(useMonitor) }
         useMonitor = nil

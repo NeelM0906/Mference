@@ -32,6 +32,20 @@ public final class AppServices {
     /// The person's skills, and which chat uses which; nil while the app does
     /// not offer them.
     public let skills: SkillLibrary?
+    public let connections: ConnectionLibrary?
+    public let browser: BrowserAgent?
+
+    /// Rebuild from approved tools on each answer. Previews have no access
+    /// to the person's saved connections or a network-backed browser.
+    public var chatPlugins: [any ToolPlugin] {
+        var result: [any ToolPlugin] = []
+        if let plugin = skills?.plugin { result.append(plugin) }
+        if let browser, settings.isWebSearchActive { result.append(browser.plugin) }
+        if let connections, !settings.offlineMode { result += connections.plugins }
+        return result
+    }
+
+    @ObservationIgnored public var onWebAccessChange: (() -> Void)?
     public let modelContainer: ModelContainer
     /// Product model downloads; nil where none are offered.
     public let downloads: DownloadManager?
@@ -94,6 +108,8 @@ public final class AppServices {
                 toolSettings: ToolSettings? = nil,
                 appLock: AppLock? = nil,
                 skills: SkillLibrary? = nil,
+                connections: ConnectionLibrary? = nil,
+                browser: BrowserAgent? = nil,
                 idleUnload: IdleUnloadControl? = nil) {
         self.engine = engine
         let lock = appLock ?? Self.makeAppLock(settings)
@@ -101,6 +117,10 @@ public final class AppServices {
         toolApprovals = ToolApprovals(waitUntilOpen: { await lock.waitUntilUnlocked() })
         self.toolSettings = toolSettings ?? ToolSettings(store: settings.store)
         self.skills = skills
+        self.connections = connections
+        self.browser = browser
+        connections?.isOffline = { [weak settings] in settings?.offlineMode ?? true }
+        browser?.allowsBrowsing = { [weak settings] in settings?.isWebSearchActive == true }
         if let appleChat {
             let routing = AppleChatRouting(engine: engine, apple: appleChat,
                                            isEnabled: { await MainActor.run { settings.useAppleModel } })
@@ -203,6 +223,11 @@ public final class AppServices {
                 }
             }
         }
+        settings.onWebAccessChange = { [weak self] in
+            guard let self else { return }
+            if !self.settings.isWebSearchActive { self.browser?.end() }
+            self.onWebAccessChange?()
+        }
     }
 
     /// A failed launch must never expose an empty, temporary workspace or
@@ -267,6 +292,8 @@ public final class AppServices {
                                    updater: SparkleUpdaterDriver(),
                                    appLock: appLock,
                                    skills: .offered(store: settings.store),
+                                   connections: ConnectionLibrary(),
+                                   browser: BrowserAgent(folder: AppStorageLocation.applicationSupport.appending(path: "BrowserRules", directoryHint: .isDirectory)),
                                    idleUnload: idleUnload)
         // Close meetings and re-queue files the app quit in first; only then
         // purge Recently deleted (notes kept 30 days, with their audio), so

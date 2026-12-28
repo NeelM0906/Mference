@@ -195,12 +195,15 @@ public final class ToolRegistry: Sendable {
                            limit: @escaping @Sendable () -> ToolLimit? = { nil },
                            mayLeaveMac: @escaping @Sendable () async -> WebAccess,
                            pluginNow: @escaping @Sendable (LivePlugin) async -> LivePlugin? = { $0 }) -> ToolAnswer? {
-        let context = ToolSessionContext(conversation: request.conversation, chips: request.chips,
+        var context = ToolSessionContext(conversation: request.conversation, chips: request.chips,
                                          isPrivateChat: chatText.isPrivateChat)
         var parts: [ToolAnswer.Part] = []
         var known: [String: ToolAnswer.Known] = [:]
         for entry in entries.withLock({ $0 }) {
             let offered = Self.offered(entry, in: request)
+            context.offeredTools = Set(offered.compactMap {
+                request.decision(for: $0) == .refuse(.readOnly) ? nil : $0.name
+            })
             let plugin = offered.isEmpty ? entry.plugin : entry.plugin.forAnswer(context)
             let session = offered.isEmpty ? nil : plugin.makeSession(context)
             if let session {
@@ -655,8 +658,19 @@ public final class ToolAnswer: Sendable {
             let names = Set(tools.map(\.name))
             listed = parts.filter { part in part.tools.contains { names.contains($0.name) } }
         }
-        let prompts = listed.compactMap { $0.session.systemPrompt(now: now) } + [limit?.instructions].compactMap { $0 }
+        let prompts = listed.compactMap { $0.session.systemPrompt(now: now) } + [limit?.instructions, webOffNote(limit)].compactMap { $0 }
         return prompts.isEmpty ? nil : prompts.joined(separator: "\n\n")
+    }
+
+    /// Tools a skill names that this answer lacks only because Web is off. The
+    /// model cannot see why they are missing, and would offer them.
+    private func webOffNote(_ limit: ToolLimit?) -> String? {
+        guard !request.webEnabled, let names = limit?.tools else { return nil }
+        let missing = names.filter { known[$0]?.spec.leavesMac == true && request.settings[$0] != .off }.sorted()
+        guard !missing.isEmpty else { return nil }
+        return "Web is off in this chat, so these tools cannot run now: " + missing.joined(separator: ", ") + ". Do not offer "
+            + "to use them, and do not ask for anything in their place. Say that this needs Web, and that the person can turn "
+            + "on Web below the message field and ask again."
     }
 
     /// Gives a tool's sources their chat numbers. Plugins number their own

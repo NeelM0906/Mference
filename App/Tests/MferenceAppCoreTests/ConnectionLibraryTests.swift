@@ -718,7 +718,7 @@ import Testing
         await library.signIn(id)
         let address = URL(string: "https://tasks.test/mcp")!
         #expect(library.connection(id)?.isSignedIn == true)
-        #expect(try await tokens.load(for: address) != nil)
+        #expect(tokens.load(for: address) != nil)
         let hold = Mutex(true), slow = Mutex(1)
         service.answer { request in
             guard request.call == "tools/list", slow.withLock({ $0 -= 1; return $0 }) == 0 else { return nil }
@@ -731,7 +731,7 @@ import Testing
         await first.value
         hold.withLock { $0 = false }
         #expect(library.connection(id)?.isSignedIn == true && library.status[id] == .connected)
-        #expect(try await tokens.load(for: address) != nil)
+        #expect(tokens.load(for: address) != nil)
     }
 
     /// Offline mode goes on while the person is in the browser.

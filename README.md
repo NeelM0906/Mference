@@ -62,7 +62,15 @@
   to select saved passages and review a draft in a private chat. Check the
   numbered sources against the quoted lines or transcript times.
 - **Mail** reads your Apple Mail mailboxes and drafts replies in your voice.
-  Nothing is sent until you press Send.
+  You press Send for email drafts. In the 0.5 release candidate you can also
+  search mail in a chat and review selected newsletter unsubscribe requests.
+- **Skills** in 0.5 include Unsubscribe, Unpay for recurring charges in
+  receipts, and Leak Check for comparing services with a public breach list.
+  Choose a skill with `/` or `+` in a local model chat, or add a skill folder.
+- **Web and connections** in 0.5 include a visible browser and optional MCP
+  services in Settings → Connections. Searches, pages and tools can send
+  information to other services. Review the destination and contents before
+  approving any request. Offline mode disables these network features.
 
 <table>
   <tr>
