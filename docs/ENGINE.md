@@ -202,6 +202,21 @@ the lifetime of the operation's output. The allocator accounts for the
 padded tail, the encoder orders every conversion before use and no
 pointer crosses projections.
 
+On M1 Max, dense IQ1_S, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S
+projections with at least 2,048 inputs and outputs share each unpacked
+weight tile between tokens. Above 64 tokens, four SIMD groups of 32
+tokens share 32 rows. At 17–64 tokens, one SIMD group unpacks 8 rows for
+all of them, or 16 from 8,192 outputs. The activations are converted and
+packed once per operation, padded to a multiple of 64 tokens and bounded
+at the same 32 MiB. The weights need no scratch. The order of K, the FP16
+operands and the FP32 sums are those of the original kernel.
+
+This path needs an output count divisible by 64, contiguous tensors with
+16-byte aligned weights and activations, and a recommended working set of
+at least 8 GiB. The rule depends on the format and shape, not the model.
+Batches of up to 16 tokens, larger activations, routed experts and other
+GPUs keep their original kernels.
+
 **Attention.** Grouped queries share keys and values. On Apple GPU
 family 7 the prefill path can reuse space set aside for partial decode
 sums to lay out K and V for SIMD loads. The limits are 8,192 global and
@@ -296,7 +311,11 @@ python3 -B Scripts/simulate_mac_memory.py --output scratch/three-model-release/s
 On a supported Metal device, [PrefillTileTests](../Tests/LlamaCpp/PrefillTileTests.swift)
 compares wide projections against unstaged slices on identical quantized
 blocks. It covers shared inputs, a second graph execution with new data,
-partial tiles, offset views and allocation limits. The [attention
+partial tiles, offset views and allocation limits.
+[IQPrefillTests](../Tests/LlamaCpp/IQPrefillTests.swift) covers the dense
+IQ projections. Its control reads the same activations through padded
+rows, which keep the original kernel. It also compares single weights
+with the CPU decoder. The [attention
 tests](../Tests/LlamaCpp/GemmaAttentionTests.swift) compare grouped paths
 with generic attention. See [vendoring](../Sources/LlamaCpp/vendoring/VENDORING.md)
 to reproduce the local patches against the upstream pin.

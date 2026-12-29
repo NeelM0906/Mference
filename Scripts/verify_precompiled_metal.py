@@ -18,7 +18,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 FILTER = ("PrefillTileTests|SwiftQwenProjectionTests|SparseScratchTests|LlamaCppSmokeTests|"
           "GemmaAttentionTests|GemmaResidualTests|MiniCPMProjectionTests|MiniCPMReductionTests|"
-          "IQDecodeTests")
+          "IQPrefillTests|IQDecodeTests")
 LIBRARIES = ("default.metallib", "ggml-tensor.metallib")
 CASES = {f"prefill-{q}-{shape}" for q in ("q4_k", "q5_k", "q6_k")
          for shape in ("1024-256", "2051-303")} | {
@@ -33,6 +33,10 @@ CASES = {f"prefill-{q}-{shape}" for q in ("q4_k", "q5_k", "q6_k")
     "prefill-q4_k-2048-49", "prefill-q6_k-2048-56",
     "prefill-q4_k-2048-259", "prefill-q6_k-2048-259",
     "prefill-q8_0-2048-769", "prefill-q8_0-4096-879", "prefill-q8_0-4096-513",
+    # Dense IQ matrices by outputs and tokens. Only M1 Max shares their tiles.
+    # Other GPUs log the same keys from the generic kernel.
+    *(f"iq-prefill-{q}-{shape}" for q in ("iq1_s", "iq2_xxs", "iq2_xs", "iq2_s", "iq3_xxs", "iq3_s")
+      for shape in ("2048-41", "2048-198", "2048-512", "8192-64")),
     "decode-q4_k-2048-1", "decode-q6_k-2048-1", "decode-q5_k-248320-1",
     "decode-q6_k-8192-1", "decode-q8_0-4096-1", "decode-q8_0-2048-1",
     # Dense IQ matrices by inputs and outputs. Only M1 Max runs their packed

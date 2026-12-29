@@ -30,6 +30,7 @@ class MetalBundleTests(unittest.TestCase):
         kernels = SCRIPTS.parents[1] / "Sources/LlamaCpp/ggml/src/ggml-metal/kernels"
         required = set(re.findall(r'"(kernel_\w+)"', (SCRIPTS / "VerifyMetalLibrary.swift").read_text()))
         for name, entry, count in [
+            ("mul_mm.metal", r"kernel_mul_mm_(?:wide|short|short_8)_iq\w+", 18),
             ("mul_mv.metal", r"kernel_mul_mv_iq\w+_f32_packed", 6),
         ]:
             exported = set(re.findall(rf'host_name\("({entry})"\)', (kernels / name).read_text()))
