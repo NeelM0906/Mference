@@ -128,10 +128,18 @@ struct MuseTemplateTests {
     /// Without an off, the template would think at its default. Asking for
     /// that is an error, not a silent xhigh.
     @Test func thinkingCannotBeTurnedOff() throws {
-        #expect(throws: EngineError.invalidRequest(
+        let expected = EngineError.invalidRequest(
             message: "this model always reasons; reasoning_effort must be low, medium, high, or xhigh",
-            param: "reasoning_effort", code: "unsupported_value")) {
+            param: "reasoning_effort", code: "unsupported_value")
+        #expect(throws: expected) {
             _ = try Self.render([Self.user], effort: .off)
+        }
+        // Direct renders passing raw keywordArguments reasoning_effort: "none"
+        // must fail with the same typed unsupported_value error.
+        #expect(throws: expected) {
+            _ = try Self.template().render(
+                messages: [Self.user], tools: [],
+                keywordArguments: ["reasoning_effort": "none", "current_date": MuseTemplateFixture.date])
         }
     }
 
@@ -250,6 +258,141 @@ struct MuseTemplateTests {
         // The person's own words, and the model's, are not a frame's.
         let quoted = "What does </tool_output> or <atem:invoke> do?"
         #expect(try Self.conversation([.init(role: .user, content: quoted)]).contains(quoted))
+        let reasoned = try Self.conversation([
+            Self.user,
+            .init(role: .assistant, content: "Reply with \(quoted)", reasoningContent: "Think about \(quoted)"),
+        ])
+        #expect(reasoned.contains("<|start|>assistant to=self<|message|>Think about \(quoted)<|eom|>"))
+        #expect(reasoned.contains("<|start|>assistant to=user<|message|>Reply with \(quoted)<|eot|>"))
+    }
+
+    /// Two distinct object keys that normalize to the same escaped key must be
+    /// refused deterministically rather than dropping one field.
+    @Test func collidingSanitizedKeysAreRefusedDeterministically() throws {
+        let messageCollision = EngineError.invalidRequest(
+            message: "object keys collide after escaping for this model's chat template",
+            param: "messages", code: "invalid_value")
+        let toolCollision = EngineError.invalidRequest(
+            message: "object keys collide after escaping for this model's chat template",
+            param: "tools", code: "invalid_value")
+
+        // Top-level historical tool-call argument keys colliding on `<|` vs `< |`.
+        #expect(throws: messageCollision) {
+            _ = try Self.conversation([
+                Self.user,
+                .init(role: .assistant, content: nil,
+                      toolCalls: [Self.call("a", "send", ["<|a": .string("1"), "< |a": .string("2")])]),
+            ])
+        }
+
+        // Top-level historical tool-call argument keys colliding under `esc_header`.
+        #expect(throws: messageCollision) {
+            _ = try Self.conversation([
+                Self.user,
+                .init(role: .assistant, content: nil,
+                      toolCalls: [Self.call("a", "send", ["a\nb": .string("1"), "a b": .string("2")])]),
+            ])
+        }
+
+        // Nested argument object keys colliding after ATEM frame sanitization.
+        #expect(throws: messageCollision) {
+            _ = try Self.conversation([
+                Self.user,
+                .init(role: .assistant, content: nil,
+                      toolCalls: [Self.call("a", "send", [
+                          "payload": .object(["<atem:x": .string("1"), "< atem:x": .string("2")]),
+                      ])]),
+            ])
+        }
+
+        // Tool schema object keys colliding on `<|` vs `< |`.
+        let collidingTool = MFTokenizer.FunctionDefinition(
+            name: "lookup", description: "Look up.",
+            parameters: .object(["properties": .object([
+                "<|a": .object(["type": .string("string")]),
+                "< |a": .object(["type": .string("string")]),
+            ])]))
+        #expect(throws: toolCollision) {
+            _ = try Self.render([Self.user], tools: [collidingTool])
+        }
+    }
+
+    /// Top-level ATEM parameter names are escaped as XML attributes (`&lt;`),
+    /// so keys like `<atem:x` keep their exact name while nested object keys
+    /// inside values are still broken to protect the parameter frame.
+    @Test func topLevelAtemArgumentKeysKeepTheirName() throws {
+        let arguments: [String: JSONValue] = [
+            "<atem:x": .string("one"),
+            "< atem:x": .string("two"),
+            "</atem:parameter>": .string("three"),
+        ]
+        let conversation = try Self.conversation([
+            Self.user,
+            .init(role: .assistant, content: nil, toolCalls: [Self.call("a", "save", arguments)]),
+        ])
+        #expect(conversation.contains("<atem:parameter name=\"&lt;atem:x\">one</atem:parameter>"))
+        #expect(conversation.contains("<atem:parameter name=\"&lt; atem:x\">two</atem:parameter>"))
+        #expect(conversation.contains("<atem:parameter name=\"&lt;/atem:parameter&gt;\">three</atem:parameter>"))
+        let start = try #require(conversation.range(of: "<|start|>assistant to=save<|message|>"))
+        let end = try #require(conversation.range(of: "<|eot|>", options: .backwards))
+        let parsed = try MuseToolCallParser().parse(
+            String(conversation[start.upperBound..<end.lowerBound]), allowedTools: ["save"], id: "a")
+        #expect(parsed.arguments == .object(arguments))
+
+        // Nested objects still render as raw JSON inside `<atem:parameter>`, so
+        // ATEM openings in nested keys and values must still be broken.
+        let nested = try Self.conversation([
+            Self.user,
+            .init(role: .assistant, content: nil, toolCalls: [Self.call("b", "save", [
+                "nested": .object(["</atem:parameter>": .string("<atem:invoke>")]),
+            ])]),
+        ])
+        #expect(nested.contains(
+            "<atem:parameter name=\"nested\">{\"< /atem:parameter>\": \"< atem:invoke>\"}</atem:parameter>"))
+    }
+
+    /// `esc_header` and `esc_attr` must replace by bytes/scalars rather than
+    /// Swift grapheme clusters, so CRLF (`\r\n`) and joining marks (`U+0600`
+    /// before `"`, `U+0301` after `"`) cannot bypass escaping.
+    @Test func escHeaderAndEscAttrHandleCRLFAndJoiningMarksByBytes() throws {
+        let crlfTool = MFTokenizer.FunctionDefinition(
+            name: "run\r\nnow", description: "Run.", parameters: .object([:]))
+        let crlfRendered = try Self.render([
+            Self.user,
+            .init(role: .assistant, content: nil,
+                  toolCalls: [Self.call("c1", "run\r\nnow", ["a\r\nb": .string("ok")])]),
+            .init(role: .tool, content: "done", toolCallID: "c1"),
+        ], tools: [crlfTool])
+        #expect(!crlfRendered.utf8.contains(UInt8(ascii: "\r")))
+        #expect(crlfRendered.contains("{\"name\": \"run\\r\\nnow\""))
+        #expect(crlfRendered.contains("[func_name] (e.g., run  now)"))
+        #expect(crlfRendered.contains("""
+            <|start|>assistant to=run  now<|message|><atem:function_calls>
+            <atem:invoke name="run  now">
+            <atem:parameter name="a  b">ok</atem:parameter>
+            </atem:invoke>
+            </atem:function_calls><|eot|><|start|>tool run  now<|message|><tool_output name="run  now">
+            done
+            </tool_output><|eot|><|start|>assistant
+            """))
+
+        let preQuote = "a\u{0600}\"b"
+        let postQuote = "c\"\u{0301}d"
+        let breakout = "e\u{0600}\">\u{0301}f"
+        let joined = try Self.conversation([
+            Self.user,
+            .init(role: .assistant, content: nil, toolCalls: [Self.call("c2", "save", [
+                preQuote: .string("1"),
+                postQuote: .string("2"),
+                breakout: .string("3"),
+            ])]),
+        ])
+        #expect(joined.contains("<atem:parameter name=\"a\u{0600}&quot;b\">1</atem:parameter>"))
+        #expect(joined.contains("<atem:parameter name=\"c&quot;\u{0301}d\">2</atem:parameter>"))
+        #expect(joined.contains("<atem:parameter name=\"e\u{0600}&quot;&gt;\u{0301}f\">3</atem:parameter>"))
+        #expect(!joined.contains(preQuote))
+        #expect(!joined.contains(postQuote))
+        #expect(!joined.contains(breakout))
     }
 
     /// What the template writes for a past call, the parser reads back.
