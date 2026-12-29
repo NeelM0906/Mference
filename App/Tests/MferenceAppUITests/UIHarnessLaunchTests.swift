@@ -48,7 +48,10 @@ import Testing
         } else {
             #expect(view.finishTitle == "Open Mference")
             #expect(view.status.readyID == nil)
-            #expect(view.status.detail.contains(name == "models-limited" ? "16 GB" : "downloads once"))
+            #expect(view.status.detail.contains("downloads once"))
+            if name == "models-limited" {
+                #expect(view.status.downloadID == AppModel.k2Horizon_3_7b.modelID)
+            }
         }
         view.finish()
         for current in AppModel.engineModels {

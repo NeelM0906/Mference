@@ -200,17 +200,18 @@ struct FirstRunStatus {
     var finishTitle: String { readyID == nil ? "Open Mference" : "Start chatting" }
 
     static func current(entries: [ModelEntry], preferred: String, machine: MachineSummary) -> Self {
-        let gemma = AppModel.gemma4_12b
         let memory = MemoryFit(physicalMemory: machine.physicalMemoryBytes)
-        guard memory.isOffered(gemma) else {
+        guard let primary = AppModel.engineModels.first(where: { memory.isOffered($0) }) else {
             return Self(title: "Chat is limited on this Mac",
-                        detail: "This Mac has \(ModelFormat.memory(machine.physicalMemoryBytes)) of memory. Gemma 4 12B needs at least 16 GB to leave room for macOS and your other apps. You can still open Mference.",
+                        detail: "This Mac has \(ModelFormat.memory(machine.physicalMemoryBytes)) of memory. Mference needs at least 8 GB to leave room for macOS and your other apps. You can still open Mference.",
                         symbol: "memorychip")
         }
+        let primaryName = primary == .gemma4_12b ? "Gemma 4 12B" : primary.name
+        let primaryShort = primary == .gemma4_12b ? "Gemma" : primary.shortName
         // ModelLibrary always returns one row per product after discovery,
         // even on an empty Mac. The initial empty array is still loading.
         if entries.isEmpty {
-            return Self(title: "Checking for Gemma 4 12B",
+            return Self(title: "Checking for \(primaryName)",
                         detail: "You can open Mference while it checks the model files on this Mac.",
                         symbol: "hourglass")
         }
@@ -224,48 +225,48 @@ struct FirstRunStatus {
         if let selected = offered.first(where: { $0.id == preferred }), isReady(selected) {
             return ready(selected)
         }
-        guard let entry = entries.first(where: { $0.id == gemma.modelID }) else {
-            return missing
+        guard let entry = entries.first(where: { $0.id == primary.modelID }) else {
+            return missing(primaryName)
         }
-        if entry.unusableReason != nil { return repair }
+        if entry.unusableReason != nil { return repair(primaryShort) }
         if entry.state.isInstalled && !entry.isOffered(on: machine) {
             return Self(title: "Chat is limited on this Mac",
-                        detail: "Gemma needs more memory than is available. You can check compatible models in Settings › Models.",
-                        symbol: "memorychip")
+                        detail: "\(primaryShort) needs more memory than is available. You can check compatible models in Settings › Models.",
+                        symbol: "memorychip", canReviewModels: true)
         }
         switch entry.state {
         case .ready, .loaded:
             return ready(entry)
         case .loading:
-            return Self(title: "Gemma is starting", detail: "You can open Mference while Gemma loads.",
+            return Self(title: "\(primaryShort) is starting", detail: "You can open Mference while \(primaryShort) loads.",
                         symbol: "hourglass")
         case .loadFailed:
-            return Self(title: "Gemma couldn’t start",
-                        detail: "Check that the drive with Gemma’s files is connected. Free up memory if needed and try again.",
+            return Self(title: "\(primaryShort) couldn’t start",
+                        detail: "Check that the drive with \(primaryShort)’s files is connected. Free up memory if needed and try again.",
                         symbol: "exclamationmark.circle", retryID: entry.id)
         case .downloading(let progress):
-            return Self(title: "Downloading Gemma", detail: "You can open Mference while the download finishes.",
+            return Self(title: "Downloading \(primaryShort)", detail: "You can open Mference while the download finishes.",
                         symbol: "clock", progress: progress)
         case .paused(let progress):
-            return Self(title: "Gemma’s download is paused", detail: "Resume it in Settings › Models.",
+            return Self(title: "\(primaryShort)’s download is paused", detail: "Resume it in Settings › Models.",
                         symbol: "pause.circle", progress: progress, canReviewModels: true)
         case .downloadFailed:
-            return repair
+            return repair(primaryShort)
         case .notInstalled:
             // A source build may only have the public weights. Match the
             // new-chat order and wait for Start chatting to save the choice.
-            for model in AppModel.engineModels where model != gemma {
+            for model in AppModel.engineModels where model != primary {
                 if let installed = offered.first(where: { $0.id == model.modelID && isReady($0) }) {
                     return ready(installed)
                 }
             }
             if let needed = entry.displayedFileBytes, !machine.hasRoom(for: needed) {
-                return Self(title: "Make space for Gemma",
-                            detail: "Free up space for \(ModelFormat.bytes(needed)) of model files, then download Gemma in Settings › Models.",
+                return Self(title: "Make space for \(primaryShort)",
+                            detail: "Free up space for \(ModelFormat.bytes(needed)) of model files, then download \(primaryShort) in Settings › Models.",
                             symbol: "internaldrive", canReviewModels: true)
             }
             let size = entry.displayedFileBytes.map { " (\(ModelFormat.bytes($0)))" } ?? ""
-            return Self(title: "Gemma 4 12B isn’t on this Mac yet",
+            return Self(title: "\(primaryName) isn’t on this Mac yet",
                         detail: "Mference needs this model to answer. It downloads once\(size) and then runs on this Mac.",
                         symbol: "arrow.down.circle",
                         downloadID: entry.isOffered(on: machine) ? entry.id : nil, canReviewModels: true)
@@ -288,15 +289,15 @@ struct FirstRunStatus {
                     symbol: "checkmark.circle.fill", readyID: entry.id)
     }
 
-    private static var missing: Self {
-        Self(title: "Gemma 4 12B is missing",
+    private static func missing(_ name: String) -> Self {
+        Self(title: "\(name) is missing",
              detail: "Check it in Settings › Models. Your chats are kept.",
              symbol: "exclamationmark.circle", canReviewModels: true)
     }
 
-    private static var repair: Self {
-        Self(title: "Gemma needs attention",
-             detail: "Settings › Models says what happened and lets you retry. If a file is damaged, move it aside and download Gemma again.",
+    private static func repair(_ shortName: String) -> Self {
+        Self(title: "\(shortName) needs attention",
+             detail: "Settings › Models says what happened and lets you retry. If a file is damaged, move it aside and download \(shortName) again.",
              symbol: "exclamationmark.circle", canReviewModels: true)
     }
 }

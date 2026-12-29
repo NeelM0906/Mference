@@ -41,18 +41,36 @@ import Testing
         #expect(!updates.hasAnsweredAutomaticChecks && !updates.automaticallyChecks)
     }
 
-    @Test(arguments: [UInt64(8), 12])
+    @Test(arguments: [UInt64(4), 6])
     func limitedMacExplainsTheMemoryFloorEvenIfWeightsExist(memory: UInt64) {
         let library = fixture(.ready, memory: memory)
         let view = OnboardingView(library: library, onFinish: {})
         #expect(view.status.readyID == nil)
         #expect(view.status.title.contains("Chat"))
-        #expect(view.status.detail.contains("16 GB"))
+        #expect(view.status.detail.contains("8 GB"))
         #expect(view.status.detail.contains("\(memory) GB"))
         #expect(view.finishTitle == "Open Mference")
         view.retryLoad()
         view.finish()
         #expect(library.downloads.isEmpty && library.loadRetries.isEmpty)
+    }
+
+    @Test(arguments: [UInt64(8), 12])
+    func eightGigabyteMacOffersK2HorizonAndStartsWhenInstalled(memory: UInt64) {
+        let library = fixture(.ready, memory: memory)
+        library.entries.append(row(.k2Horizon_3_7b, .notInstalled))
+        let view = OnboardingView(library: library, onFinish: {})
+        #expect(view.status.readyID == nil)
+        #expect(view.status.downloadID == AppModel.k2Horizon_3_7b.modelID)
+        #expect(view.status.canReviewModels)
+        #expect(view.finishTitle == "Open Mference")
+
+        library.entries[1].state = .ready
+        #expect(view.status.readyID == AppModel.k2Horizon_3_7b.modelID)
+        #expect(view.status.title.contains("K2-Horizon"))
+        #expect(view.finishTitle == "Start chatting")
+        view.finish()
+        #expect(library.defaultModelID == AppModel.k2Horizon_3_7b.modelID)
     }
 
     @Test func missingOrUnusableFilesSayWhatToDoWithoutStartingTransfers() {
