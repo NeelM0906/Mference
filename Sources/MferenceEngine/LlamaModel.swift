@@ -338,6 +338,7 @@ actor LlamaModel: EngineColdContextModel {
     private func preparePrompt(_ request: EngineRequest) async throws -> EnginePreparedPrompt {
         guard handle.pointer != nil else { throw EngineError.modelUnloaded(descriptor.id) }
         try request.validateReasoning(traits)
+        try request.validateTools(traits)
         try request.validateMedia(supportsVision: traits.supportsVision)
         if let store = contextOwner?.rolling, !store.permits(request) {
             releaseRollingContext()

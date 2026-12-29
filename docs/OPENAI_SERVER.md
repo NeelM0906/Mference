@@ -212,7 +212,10 @@ The server accepts only function tools. Omit `tool_choice` or set it to `auto`
 to allow calls. Set it to `none` to disable them. The server does not support
 `required`, named tool selection, or `parallel_tool_calls: false`.
 Muse writes calls in its own ATEM format. The server translates them to and
-from these standard fields, so the loop is the same.
+from these standard fields, so the loop is the same. For Muse, the function
+names `self`, `user`, and `commentary` are reserved for assistant message
+destinations and rejected with HTTP 400 on offered tools and historical
+assistant calls; literal `tool` and other models are unaffected.
 
 A malformed call fails the request. A history call whose arguments hold a
 number that neither a signed 64-bit integer nor a double represents exactly

@@ -55,13 +55,33 @@ public struct MuseToolCallParser: Sendable {
                               argumentsJSON: try argumentsValue.encoded())
     }
 
+    /// Assistant destinations reserved by Muse's message header protocol.
+    /// `self` routes to private reasoning and `user` / `commentary` route to
+    /// visible assistant text, so an offered tool or historical call with one
+    /// of these names collides with assistant destinations and could leak raw
+    /// ATEM markup. Literal `tool` is not reserved: Muse's protocol already
+    /// treats `to=tool` as a tool-call destination.
+    public static let reservedToolNames: Set<String> = ["self", "user", "commentary"]
+
+    /// Returns the reserved Muse assistant destination (`self`, `user`, or
+    /// `commentary`) that `name` collides with, or nil.
+    public static func reservedToolName(for name: String) -> String? {
+        var scalars = name.unicodeScalars[...]
+        while let first = scalars.first, first.properties.isWhitespace { scalars = scalars.dropFirst() }
+        while let last = scalars.last, last.properties.isWhitespace { scalars = scalars.dropLast() }
+        let candidate = String(scalars)
+        return reservedToolNames.contains(candidate) ? candidate : nil
+    }
+
     static func isToolName(_ name: String) -> Bool {
-        (1...64).contains(name.utf8.count) && name.utf8.allSatisfy { byte in
-            (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
-                || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
-                || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
-                || byte == UInt8(ascii: "_") || byte == UInt8(ascii: ".") || byte == UInt8(ascii: "-")
-        }
+        !Self.reservedToolNames.contains(name)
+            && (1...64).contains(name.utf8.count)
+            && name.utf8.allSatisfy { byte in
+                (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
+                    || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
+                    || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+                    || byte == UInt8(ascii: "_") || byte == UInt8(ascii: ".") || byte == UInt8(ascii: "-")
+            }
     }
 
     /// `raw` as its schema types it. Text can read as any other type (`123`,
@@ -235,13 +255,57 @@ public struct MuseToolCallParser: Sendable {
             return text
         }
 
-        /// A name up to its closing quote, with the template's entities undone.
-        /// `&amp;` goes last, so a name that spells an entity comes back whole.
+        private static let entityAmp = Array("&amp;".utf8)
+        private static let entityQuot = Array("&quot;".utf8)
+        private static let entityApos = Array("&#39;".utf8)
+        private static let entityLt = Array("&lt;".utf8)
+        private static let entityGt = Array("&gt;".utf8)
+
+        /// A name up to its closing quote, with the template's entities undone
+        /// in a single byte-exact pass so combining or joining marks next to
+        /// `&` or `;` cannot hide an entity and double-escaped spellings like
+        /// `&amp;quot;` decode once to `&quot;`.
         mutating func attribute() -> String? {
-            guard let raw = text(until: "\">"),
-                  !raw.utf8.contains(where: { "\"<>\n\r".utf8.contains($0) }) else { return nil }
-            return [("&quot;", "\""), ("&#39;", "'"), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")]
-                .reduce(raw) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+            guard let raw = text(until: "\">") else { return nil }
+            let bytes = Array(raw.utf8)
+            guard !bytes.contains(where: {
+                $0 == UInt8(ascii: "\"") || $0 == UInt8(ascii: "<") || $0 == UInt8(ascii: ">")
+                    || $0 == UInt8(ascii: "\n") || $0 == UInt8(ascii: "\r")
+            }) else { return nil }
+            let amp = UInt8(ascii: "&")
+            guard bytes.contains(amp) else { return raw }
+            var decoded: [UInt8] = []
+            decoded.reserveCapacity(bytes.count)
+            var index = 0
+            while index < bytes.count {
+                if bytes[index] == amp {
+                    let tail = bytes[index...]
+                    if tail.starts(with: Self.entityAmp) {
+                        decoded.append(amp)
+                        index += Self.entityAmp.count
+                        continue
+                    } else if tail.starts(with: Self.entityQuot) {
+                        decoded.append(UInt8(ascii: "\""))
+                        index += Self.entityQuot.count
+                        continue
+                    } else if tail.starts(with: Self.entityApos) {
+                        decoded.append(UInt8(ascii: "'"))
+                        index += Self.entityApos.count
+                        continue
+                    } else if tail.starts(with: Self.entityLt) {
+                        decoded.append(UInt8(ascii: "<"))
+                        index += Self.entityLt.count
+                        continue
+                    } else if tail.starts(with: Self.entityGt) {
+                        decoded.append(UInt8(ascii: ">"))
+                        index += Self.entityGt.count
+                        continue
+                    }
+                }
+                decoded.append(bytes[index])
+                index += 1
+            }
+            return String(decoding: decoded, as: UTF8.self)
         }
     }
 }

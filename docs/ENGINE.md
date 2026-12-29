@@ -56,7 +56,10 @@ Muse accepts text only and always thinks. Its template takes `low`,
 `medium`, `high` and `xhigh`, and an omitted effort means `xhigh`. There is
 no off level, so `none` is rejected. The engine decodes its ATEM tool calls
 into the same `toolCall` events as the other models, and the client decides
-whether to execute them.
+whether to execute them. Function names `self`, `user`, and `commentary` are
+reserved for Muse's assistant message destinations and rejected on offered
+tools and historical assistant calls (`EngineError.invalidRequest`); literal
+`tool` remains allowed.
 
 ### Adaptive text windows in Mference
 

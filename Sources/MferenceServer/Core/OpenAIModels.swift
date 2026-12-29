@@ -451,7 +451,7 @@ public enum OpenAIRequestValidator {
         }
 
         let tools = try (includeTools ? request.tools ?? [] : []).map {
-            try validateTool($0)
+            try validateTool($0, dialect: dialect)
         }
         let messages = try validateMessages(request.messages, dialect: dialect)
         let config = GenerationConfig(maxNewTokens: maximum,
@@ -477,7 +477,8 @@ public enum OpenAIRequestValidator {
                                     maximumCompletionTokens: maximum)
     }
 
-    private static func validateTool(_ tool: OpenAITool) throws -> MFTokenizer.FunctionDefinition {
+    private static func validateTool(_ tool: OpenAITool,
+                                     dialect: ChatDialect) throws -> MFTokenizer.FunctionDefinition {
         guard tool.type == "function" else {
             throw invalid("only function tools are supported", "tools", "unsupported_tool")
         }
@@ -485,6 +486,9 @@ public enum OpenAIRequestValidator {
         guard name.range(of: #"^[A-Za-z0-9_]{1,64}$"#, options: .regularExpression) != nil else {
             throw invalid("tool name must match [A-Za-z0-9_]{1,64}",
                           "tools", "invalid_tool_name")
+        }
+        if let message = dialect.reservedToolNameMessage(for: name) {
+            throw invalid(message, "tools", "invalid_tool_name")
         }
         guard tool.function.parameters.objectValue != nil else {
             throw invalid("tool parameters must be an object schema",
@@ -565,6 +569,9 @@ public enum OpenAIRequestValidator {
                         options: .regularExpression) != nil else {
                     throw invalid("invalid or duplicate historical tool call",
                                   "messages", "invalid_tool_call")
+                }
+                if let message = dialect.reservedToolNameMessage(for: call.function.name) {
+                    throw invalid(message, "messages", "invalid_tool_call")
                 }
                 let data = Data(call.function.arguments.utf8)
                 guard let arguments = try? JSONDecoder().decode(JSONValue.self, from: data),

@@ -103,6 +103,9 @@ struct LlamaChatTemplate: Sendable {
                 keywordArguments: [String: any Sendable] = [:],
                 mediaCounts: [Int: Int] = [:],
                 mediaMarker: String = "") throws -> String {
+        if isMuse {
+            try EngineRequest.validateTools(messages: messages, tools: tools, dialect: .museGlimmer)
+        }
         let messages = isMuse ? try messages.map(MuseText.message) : messages
         let tools = isMuse ? try tools.map(MuseText.tool) : tools
         var context: [String: Value] = [

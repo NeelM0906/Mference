@@ -83,13 +83,19 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
                     "call_" + (0..<24).map { _ in String(format: "%x", UInt8.random(in: 0...15)) }.joined()
                 }) {
         self.tokenizer = tokenizer
-        self.allowedTools = allowedTools
-        self.toolSchemas = toolDefinitions.reduce(into: [:]) { $0[$1.name] = $1.parameters }
-        self.idGenerator = idGenerator
         if tokenizer.dialect == .museGlimmer {
+            self.allowedTools = allowedTools.filter { MuseToolCallParser.reservedToolName(for: $0) == nil }
+            self.toolSchemas = toolDefinitions.reduce(into: [:]) { schemas, tool in
+                guard MuseToolCallParser.reservedToolName(for: tool.name) == nil else { return }
+                schemas[tool.name] = tool.parameters
+            }
             // The prompt ends with `<|start|>assistant`, inside a header.
             channel = .label
+        } else {
+            self.allowedTools = allowedTools
+            self.toolSchemas = toolDefinitions.reduce(into: [:]) { $0[$1.name] = $1.parameters }
         }
+        self.idGenerator = idGenerator
     }
 
     public convenience init(tokenizer: MFTokenizer,

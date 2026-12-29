@@ -379,6 +379,14 @@ extension ChatDialect {
             ? "reasoning_effort must be xhigh, high, medium, or low; this model always reasons"
             : "reasoning_effort must be xhigh, medium, low, or none"
     }
+
+    /// If `name` collides with a reserved destination of this dialect, returns
+    /// the refusal message shared by the engine and OpenAI server; else nil.
+    package func reservedToolNameMessage(for name: String) -> String? {
+        guard self == .museGlimmer,
+              let reserved = MuseToolCallParser.reservedToolName(for: name) else { return nil }
+        return "tool name '\(reserved)' is reserved for this model's assistant destinations (self, user, commentary)"
+    }
 }
 
 // MARK: - Requests and results
@@ -453,6 +461,31 @@ public struct EngineRequest: Sendable {
         guard traits.chatDialect.supports(reasoningEffort) else {
             throw EngineError.invalidRequest(message: traits.chatDialect.supportedEffortsMessage,
                                              param: "reasoning_effort", code: "unsupported_value")
+        }
+    }
+
+    /// Offered tools and historical assistant calls checked against the
+    /// dialect's reserved destinations before anything is rendered.
+    func validateTools(_ traits: EngineModelTraits) throws {
+        try Self.validateTools(messages: messages, tools: tools, dialect: traits.chatDialect)
+    }
+
+    static func validateTools(messages: [MFTokenizer.Message],
+                              tools: [MFTokenizer.FunctionDefinition],
+                              dialect: ChatDialect) throws {
+        for tool in tools {
+            if let message = dialect.reservedToolNameMessage(for: tool.name) {
+                throw EngineError.invalidRequest(message: message,
+                                                 param: "tools", code: "invalid_tool_name")
+            }
+        }
+        for message in messages where message.role == .assistant {
+            for call in message.toolCalls {
+                if let error = dialect.reservedToolNameMessage(for: call.name) {
+                    throw EngineError.invalidRequest(message: error,
+                                                     param: "messages", code: "invalid_tool_call")
+                }
+            }
         }
     }
 }
