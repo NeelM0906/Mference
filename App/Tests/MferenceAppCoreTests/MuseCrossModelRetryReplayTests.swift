@@ -167,9 +167,11 @@ private final class ReasoningHoldService: EngineServicing {
         try #require(chat.model == .museGlimmer30B)
         await ChatPipelineTests.ask(chat, "Solve this")
         try #require(service.requests.count == 2)
+        let question = try #require(service.requests[0].turns.last?.content)
+        try #require(question.hasPrefix("Solve this"))
         #expect(service.requests[1].model == .museGlimmer30B)
         #expect(service.requests[1].turns.last?.content == """
-            Solve this
+            \(question)
 
             (Your thinking about this ended before you wrote an answer. \
             The end of your notes so far:
@@ -191,7 +193,7 @@ private final class ReasoningHoldService: EngineServicing {
         try #require(service.requests.count == 3)
         #expect(service.requests[2].model == other)
         #expect(service.requests[2].turns.last?.content == """
-            Solve this
+            \(question)
 
             (Your thinking about this ended before you wrote an answer. \
             The end of your notes so far:

@@ -557,12 +557,14 @@ import Testing
 
         #expect(chat.errorMessage == nil)
         try #require(service.requests.count == 2)
+        let question = try #require(service.requests[0].turns.last?.content)
+        try #require(question.hasPrefix("Solve this"))
         #expect(service.requests[1].model == model)
         #expect(service.requests[1].options.thinking == false)
         let expected = model == .museGlimmer30B
-            ? "Solve this\n\n(Your earlier try at this ended without an answer. "
+            ? "\(question)\n\n(Your earlier try at this ended without an answer. "
                 + "Keep your reasoning brief and write the answer directly now.)"
-            : "Solve this\n\n(Your earlier try at this ended without an answer. "
+            : "\(question)\n\n(Your earlier try at this ended without an answer. "
                 + "Write the answer now, without thinking.)"
         #expect(service.requests[1].turns.last?.content == expected)
     }
