@@ -396,6 +396,15 @@ actor LlamaModel: EngineColdContextModel {
                 abortFlag.set()
             }
         } catch {
+            if self.context == context, Self.keepsDecodedPrefix(after: error, product: descriptor.product) {
+                let memory = llama_get_memory(context)
+                _ = promptCache.commitAfterStop(
+                    synchronize: { llama_synchronize(context) },
+                    trim: { count in
+                        llama_memory_seq_rm(memory, 0, llama_pos(count), -1)
+                            && llama_memory_seq_pos_max(memory, 0) == llama_pos(count - 1)
+                    })
+            }
             // llama_decode may have returned while Metal still writes the
             // shared KV or recurrent state. Drain before a retry can zero it.
             if self.context == context, drafter?.pointer == nil || prepared.request.hasMedia,
@@ -411,6 +420,14 @@ actor LlamaModel: EngineColdContextModel {
             if failedIO { throw LlamaBackendError.rollingUnavailable }
             throw error
         }
+    }
+
+    /// Whether a request that ended in `error` leaves a prefix worth keeping.
+    /// A stop, or a tool call the decoder refuses, says nothing is wrong with
+    /// the memory, and must not cost Muse's next message the whole
+    /// conversation again. Any other failure starts cold.
+    static func keepsDecodedPrefix(after error: any Error, product: EngineProductSlot?) -> Bool {
+        product == .museGlimmer30B && (error is CancellationError || error is ToolCallParserError)
     }
 
     /// The text of `tokens` with special tokens spelled out, as llama.cpp's
@@ -870,8 +887,9 @@ actor LlamaModel: EngineColdContextModel {
 /// the memory to match, and only then marks the record untrusted. Decoded
 /// tokens are `append`ed, and `commit` trusts the record again after a clean
 /// finish; a request that fails or is cancelled never commits, so the next one
-/// starts from an empty memory. At least one prompt token is always left to
-/// decode, for its logits.
+/// starts from an empty memory. Muse alone may keep what was decoded before a
+/// stop or a refused tool call (`commitAfterStop`). At least one prompt token
+/// is always left to decode, for its logits.
 ///
 /// An image's entries are short keys derived from its hash, so the record
 /// also keeps each image's full SHA-256 by the position it starts at, and an
@@ -972,6 +990,20 @@ struct LlamaPromptCache {
 
     mutating func commit() {
         isTrusted = true
+    }
+
+    /// Trusts what an unfinished text request had decoded, as `commit` does
+    /// after a clean one. A token is recorded only once its whole batch was
+    /// submitted without an abort, so after the GPU drains just the positions
+    /// of the interrupted batch have to go. `trim(n)` drops them and reports
+    /// whether the memory then ends at `n`; if not, the record stays
+    /// untrusted and the next request starts cold.
+    mutating func commitAfterStop(synchronize: () -> Void, trim: (Int) -> Bool) -> Bool {
+        guard !isTrusted, !tokens.isEmpty, mediaHashes.isEmpty else { return false }
+        synchronize()
+        guard trim(tokens.count) else { return false }
+        isTrusted = true
+        return true
     }
 
     /// A failed batch may have submitted work before its IDs were recorded.

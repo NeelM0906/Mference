@@ -267,6 +267,73 @@ struct MuseGlimmerEngineTests {
         }
     }
 
+    @Test func onlyAStopOrARefusedCallKeepsThePrefix() {
+        let harmless: [any Error] = [CancellationError(), ToolCallParserError.malformed,
+                                     ToolCallParserError.unknownTool("x"), ToolCallParserError.oversized]
+        let failures: [any Error] = [LlamaBackendError.decodeFailed(-3), LlamaBackendError.memoryUnavailable,
+                                     EngineError.modelUnloaded("m")]
+        for product in EngineProductSlot.shipping {
+            for error in harmless {
+                #expect(LlamaModel.keepsDecodedPrefix(after: error, product: product) == (product == .museGlimmer30B))
+            }
+            for error in failures { #expect(!LlamaModel.keepsDecodedPrefix(after: error, product: product)) }
+        }
+        #expect(!LlamaModel.keepsDecodedPrefix(after: CancellationError(), product: nil))
+    }
+
+    /// Stopping an answer keeps the conversation read so far, and as much of
+    /// the answer as was decoded. The interrupted batch goes.
+    @Test func aStoppedAnswerKeepsWhatWasDecoded() {
+        var cache = LlamaPromptCache()
+        var events = [String]()
+        let prompt: [Int32] = [1, 2, 3, 4]
+        let cold = cache.begin(prompt: prompt, trim: { _ in true }, clear: {})
+        #expect(cold == 0)
+        cache.append(prompt)
+        cache.append([50])
+        cache.append([51])
+        let kept = cache.commitAfterStop(synchronize: { events.append("drain") },
+                                         trim: { events.append("trim \($0)"); return true })
+        #expect(kept && cache.isTrusted && events == ["drain", "trim 6"])
+        // The next message, with the partial answer replayed or dropped.
+        for (next, reused) in [([1, 2, 3, 4, 50, 51, 9], 6), ([1, 2, 3, 4, 9, 9], 4)] as [([Int32], Int)] {
+            var following = cache
+            let hit = following.begin(prompt: next, sliding: .init(first: 0, last: 5, window: 2_048),
+                                      trim: { $0 == reused }, clear: { Issue.record("Cleared a kept prefix") })
+            #expect(hit == reused && following.tokens == Array(next.prefix(reused)))
+        }
+        // Ownership still decides first.
+        var other = cache
+        var checkpoint: LlamaRecurrentCheckpoint?
+        var mtp = 0
+        other.useScope(UUID(), checkpoint: &checkpoint, committedMTP: &mtp)
+        let foreign = other.begin(prompt: prompt, trim: { _ in true }, clear: {})
+        #expect(foreign == 0)
+    }
+
+    @Test func aStopThatCannotBeVerifiedStartsCold() {
+        var cache = LlamaPromptCache()
+        // Stopped before anything ran: a committed prefix is left alone.
+        cache.append([1, 2, 3])
+        cache.commit()
+        let idle = cache.commitAfterStop(synchronize: { Issue.record("Drained an idle context") },
+                                         trim: { _ in Issue.record("Trimmed an idle context"); return true })
+        #expect(!idle && cache.isTrusted && cache.tokens == [1, 2, 3])
+        // The memory does not end where the record does.
+        let warm = cache.begin(prompt: [1, 2, 3, 4], trim: { _ in true }, clear: {})
+        #expect(warm == 3)
+        cache.append([4])
+        let mismatched = cache.commitAfterStop(synchronize: {}, trim: { _ in false })
+        #expect(!mismatched && !cache.isTrusted)
+        let abandoned = cache.abandonIfUntrusted(synchronize: {})
+        #expect(abandoned && cache.tokens.isEmpty)
+        // Stopped before the first batch of a cold prompt finished.
+        let cold = cache.begin(prompt: [1, 2], trim: { _ in true }, clear: {})
+        #expect(cold == 0)
+        let empty = cache.commitAfterStop(synchronize: { Issue.record("Nothing to drain") }, trim: { _ in true })
+        #expect(!empty && !cache.isTrusted)
+    }
+
     // MARK: Reasoning
 
     private func check(_ effort: QwenReasoningEffort?, _ dialect: ChatDialect, accepts: Bool = true) throws {
