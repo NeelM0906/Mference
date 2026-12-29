@@ -257,6 +257,13 @@ private enum MuseCheck {
         return (whole ? shared : 0)...shared
     }
 
+    /// Positions each of the 39 local layers can hold, inferred from
+    /// llama.cpp's measured KV bytes.
+    static func localCells(bytes: UInt64, window: Int, precision: EngineKVCacheType) -> Int? {
+        let rows = Int(bytes / precision.bytes(f16Bytes: 2 * 128 * 2 * 2))
+        return (rows - 13 * LlamaKVCapacity.padded(window)) / 39
+    }
+
     /// Exactly the expected values, in order, between bars.
     static func answers(_ reply: String, _ expected: [String]) -> Bool {
         let parts = reply.split(separator: "|", omittingEmptySubsequences: false)
@@ -432,8 +439,8 @@ private final class MuseSession {
         let bytes = try #require(reported, "no KV size in: \(usage)")
         let planned = plan.stateBytes(window)
         #expect(bytes <= planned + (1 << 20), "llama.cpp took \(bytes) bytes of KV, the plan allows \(planned)")
-        let rows = Int(bytes / plan.precision.bytes(f16Bytes: 2 * 128 * 2 * 2))
-        let cells = (rows - 13 * LlamaKVCapacity.padded(window)) / 39
+        let cells = try #require(MuseCheck.localCells(bytes: bytes, window: window, precision: plan.precision),
+                                 "unexpected KV size \(bytes) for window=\(window) kv=\(plan.precision.rawValue)")
         print("MUSE context: window=\(window) kv=\(plan.precision.rawValue) bytes=\(bytes) planned=\(planned)"
               + " local_cells=\(cells)")
         #expect(cells >= min(window, MuseCheck.window), "a local layer holds less than it attends to")
@@ -499,6 +506,23 @@ struct MuseInstalledHelperTests {
         dump(turn, to: &printed)
         #expect(!printed.contains("private thought") && !printed.contains("98765"))
         #expect(printed.contains("reasoning_chars=15"))
+    }
+
+    @Test func localCellInferenceAccountsForQuantizedRotationAndPadding() {
+        // M1 Max actual measurement for Muse Q8_0 at 32,768: 926,941,184 KV + 4,259,840 rotation.
+        #expect(MuseCheck.localCells(bytes: 931_201_024, window: 32_768, precision: .q8_0) == 32_768)
+        #expect(MuseCheck.localCells(bytes: 1_858_142_208, window: 65_536, precision: .q8_0) == 65_536)
+        #expect(MuseCheck.localCells(bytes: 494_993_408, window: 32_768, precision: .q4_0) == 32_768)
+        // Bounded local KV (2,560 cells) at 32,768 Q8_0: (13*32768 + 39*2560)*544 + 4,259,840.
+        #expect(MuseCheck.localCells(bytes: 290_308_096, window: 32_768, precision: .q8_0) == 2_560)
+        // FP16 has no rotation matrices.
+        #expect(MuseCheck.localCells(bytes: 436_207_616, window: 8_192, precision: .f16) == 8_192)
+        // Non-256-aligned windows pad to 256 positions in both global and local caches.
+        #expect(MuseCheck.localCells(bytes: 243_236_864, window: 8_193, precision: .q8_0) == 8_448)
+        // Impossibly small byte counts return nil rather than underflowing.
+        #expect(MuseCheck.localCells(bytes: 4_259_839, window: 32_768, precision: .q8_0) == nil)
+        #expect(MuseCheck.localCells(bytes: 0, window: 8_192, precision: .f16) == nil)
+        #expect(MuseCheck.localCells(bytes: 436_207_616, window: 0, precision: .f16) == nil)
     }
 }
 

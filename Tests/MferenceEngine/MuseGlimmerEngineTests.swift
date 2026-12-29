@@ -24,10 +24,16 @@ struct MuseGlimmerEngineTests {
     /// `availableMiB` is what the governor can grant after its 4 GiB headroom.
     private func budget(_ gib: UInt64 = 32, availableMiB: UInt64, metalMiB: UInt64 = 12_288,
                         device: Bool = true) -> LiveMemoryBudget {
+        budgetBytes(gib, available: availableMiB << 20, metal: metalMiB << 20, device: device)
+    }
+
+    /// `available` is what the governor can grant after its 4 GiB headroom.
+    private func budgetBytes(_ gib: UInt64 = 32, available: UInt64, metal: UInt64 = 12_288 << 20,
+                             device: Bool = true) -> LiveMemoryBudget {
         LiveMemoryBudget(snapshot: {
-            LiveMemorySnapshot(physical: gib << 30, free: (4 << 30) + (availableMiB << 20),
+            LiveMemorySnapshot(physical: gib << 30, free: (4 << 30) + available,
                                inactive: 0, purgeable: 0, speculative: 0,
-                               gpuRecommendedMaxWorkingSet: device ? (metalMiB + 512) << 20 : nil,
+                               gpuRecommendedMaxWorkingSet: device ? metal + (512 << 20) : nil,
                                gpuCurrentAllocated: 0)
         })
     }
@@ -55,6 +61,100 @@ struct MuseGlimmerEngineTests {
                                          (app, 8_192, 221), (app, 32_768, 884), (app, 65_536, 1_768)] {
             #expect(layout.stateBytes(positions) == UInt64(mib) << 20)
         }
+    }
+
+    @Test func quantizedStateAndPaddingMatchLlamaCpp() throws {
+        let rotation: UInt64 = 52 * (128 * 128 + 64 * 64) * 4
+        #expect(rotation == 4_259_840)
+        let f16 = try #require(LlamaKVCapacity(muse(), options: .init(kvCacheType: .f16)))
+        let q8 = try #require(LlamaKVCapacity(muse(), options: .init(kvCacheType: .q8_0)))
+        let q4 = try #require(LlamaKVCapacity(muse(), options: .init(kvCacheType: .q4_0)))
+        // 256-position padding applies to every precision; rotation applies only to quantized KV.
+        #expect(f16.stateBytes(1) == 13 << 20)
+        #expect(f16.stateBytes(256) == 13 << 20)
+        #expect(f16.stateBytes(257) == 26 << 20)
+        #expect(f16.stateBytes(8_193) == 429 << 20)
+        #expect(q8.stateBytes(1) == 256 * 28_288 + rotation)
+        #expect(q8.stateBytes(257) == 512 * 28_288 + rotation)
+        #expect(q8.stateBytes(8_193) == 8_448 * 28_288 + rotation)
+        // Matches M1 Max measured target=931201024 at 32,768 Q8_0.
+        #expect(q8.stateBytes(32_768) == 931_201_024)
+        #expect(q8.stateBytes(65_536) == 1_858_142_208)
+        #expect(q4.stateBytes(32_768) == 490_733_568 + rotation)
+    }
+
+    @Test func admissionAndCeilingsChargePaddingAndRotation() throws {
+        let rotation: UInt64 = 4_259_840
+        let scratch: UInt64 = 1_024 << 20
+
+        // Fixed load charges 256-position padding (8,193 pads to 8,448 = 429 MiB FP16).
+        let fixedFP16 = try #require(LlamaKVCapacity(muse(), options: .init(kvCacheType: .f16)))
+        let padded8193 = (UInt64(429) << 20) + scratch
+        #expect(fixedFP16.reserveFixed(8_193, requested: true,
+                                       budget: budgetBytes(available: 8 << 30, metal: padded8193 - 1),
+                                       normalPressure: { true }) == nil)
+        let exact8193 = try #require(fixedFP16.reserveFixed(8_193, requested: true,
+                                                            budget: budgetBytes(available: 8 << 30, metal: padded8193),
+                                                            normalPressure: { true }))
+        #expect(exact8193.positions == 8_193 && exact8193.reservation.bytes == padded8193)
+        exact8193.reservation.release()
+
+        // Fixed Q8 load charges rotation: explicit 32K refuses when only unrotated fits;
+        // default halves to 16K and still charges rotation.
+        let fixedQ8 = try #require(LlamaKVCapacity(muse(), options: .init(kvCacheType: .q8_0)))
+        let unrotated32KQ8 = UInt64(1_908) << 20
+        #expect(fixedQ8.reserveFixed(32_768, requested: true,
+                                     budget: budgetBytes(available: 8 << 30, metal: unrotated32KQ8),
+                                     normalPressure: { true }) == nil)
+        let halvedQ8 = try #require(fixedQ8.reserveFixed(32_768, requested: false,
+                                                         budget: budgetBytes(available: 8 << 30, metal: unrotated32KQ8),
+                                                         normalPressure: { true }))
+        #expect(halvedQ8.positions == 16_384 && halvedQ8.reservation.bytes == (UInt64(1_466) << 20) + rotation)
+        halvedQ8.reservation.release()
+
+        // Replacement step-down subtracts rotation before aligning to 4,096 so it lands on
+        // 57,344 instead of overestimating 61,440 and failing the final reservation.
+        let app = try #require(LlamaKVCapacity.automatic(muse(), options: .standardApp))
+        let need61440 = UInt64(61_440) * 28_288 + rotation + scratch
+        let stepped = try #require(app.reserve(65_536, minimum: 32_769, cold: false, replacing: 32_768,
+                                               budget: budgetBytes(available: need61440 - 1),
+                                               normalPressure: { true }))
+        #expect(stepped.positions == 57_344 && stepped.reservation.bytes == UInt64(57_344) * 28_288 + rotation + scratch)
+        stepped.reservation.release()
+        let exact61440 = try #require(app.reserve(65_536, minimum: 32_769, cold: false, replacing: 32_768,
+                                                  budget: budgetBytes(available: need61440),
+                                                  normalPressure: { true }))
+        #expect(exact61440.positions == 61_440 && exact61440.reservation.bytes == need61440)
+        exact61440.reservation.release()
+
+        // Cold baseline fallback charges rotation for both 32K and 8K Q8_0.
+        let baseline32K = try #require(LlamaKVCapacity.reserveBaseline(
+            muse(), positions: 32_768, prompt: 512, completion: 4_096, precision: .q8_0, useDraft: false,
+            budget: busyMac(), normalPressure: { true }))
+        #expect(baseline32K.positions == 32_768 && baseline32K.reservation.bytes == unrotated32KQ8 + rotation)
+        baseline32K.reservation.release()
+        let shortFor8K = LiveMemoryBudget(snapshot: {
+            LiveMemorySnapshot(physical: 32 << 30, free: (1_245 + 512) << 20,
+                               inactive: 0, purgeable: 0, speculative: 0,
+                               gpuRecommendedMaxWorkingSet: 24 << 30, gpuCurrentAllocated: 12 << 30)
+        })
+        #expect(LlamaKVCapacity.reserveBaseline(
+            muse(), positions: 32_768, prompt: 4_096, completion: 4_096, precision: .q8_0, useDraft: false,
+            budget: shortFor8K, normalPressure: { true }) == nil)
+
+        // Quantized growth ceiling accounts for both contexts' rotation matrices during replacement.
+        let libraryQ8 = try #require(LlamaKVCapacity.automatic(
+            muse(), options: .init(growTextContext: true, kvCacheType: .q8_0)))
+        let boundaryPhysical: UInt64 = 34_450_218_000
+        let ceiling = libraryQ8.ceiling(physical: boundaryPhysical)
+        #expect(ceiling == 262_144)
+        var current = 32_768
+        while let next = libraryQ8.growth(prompt: current - 1, completion: 2, current: current, ceiling: ceiling) {
+            #expect(libraryQ8.fixed + libraryQ8.stateBytes(current) + libraryQ8.stateBytes(next)
+                    <= boundaryPhysical * 3 / 4)
+            current = next
+        }
+        #expect(current == ceiling)
     }
 
     @Test func residentEstimateCountsWeightsGraphAndFP16KV() throws {
