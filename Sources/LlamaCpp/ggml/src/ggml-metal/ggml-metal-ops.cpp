@@ -2792,6 +2792,24 @@ static bool ggml_metal_use_dense_mv(const ggml_tensor * op, const ggml_metal_dev
            (rows == 3840 && (k == 4096 || k == 8192 || k == 15360));
 }
 
+static bool ggml_metal_is_codebook(ggml_type type);
+
+// Packed codebook kernels for one token. Rows under 1024 columns stay generic:
+// that kernel splits them over the lanes and reduces in another order. So do
+// matrices with too few rows to pay for staging the codebook.
+static bool ggml_metal_use_packed_iq_mv(const ggml_tensor * op, const ggml_metal_device_props * props,
+                                        size_t weight_offs, size_t input_offs, size_t output_offs) {
+    const auto * w = op->src[0];
+    const auto * x = op->src[1];
+    return ggml_metal_is_codebook(w->type) && x->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
+        ggml_is_matrix(w) && ggml_is_vector(x) && ggml_is_vector(op) &&
+        ggml_is_contiguous(w) && ggml_is_contiguous(x) && ggml_is_contiguous(op) &&
+        w->ne[0] >= 1024 && w->ne[1] >= 2048 &&
+        weight_offs % 2 == 0 && input_offs % 4 == 0 && output_offs % 4 == 0 &&
+        props->device_id == GGML_METAL_DEVICE_M1_MAX && props->gpu_family == 7 &&
+        props->has_simdgroup_reduction && !props->has_tensor;
+}
+
 static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
     ggml_tensor * op = ctx->node(idx);
 
@@ -2840,8 +2858,9 @@ static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
         }
     }
 
-    const bool specialized = ggml_metal_use_dense_mv(op, ggml_metal_device_get_props(ctx->dev),
-                                                     weights.offs, input.offs, output.offs);
+    const auto * props = ggml_metal_device_get_props(ctx->dev);
+    const bool specialized = ggml_metal_use_dense_mv(op, props, weights.offs, input.offs, output.offs) ||
+                             ggml_metal_use_packed_iq_mv(op, props, weights.offs, input.offs, output.offs);
     auto pipeline = ggml_metal_library_get_pipeline_mul_mv(lib, op, specialized);
     if (specialized && (!pipeline.pipeline || ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) < pipeline.nsg*32)) {
         // A valid but older precompiled library can lack this entry point.

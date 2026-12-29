@@ -1324,6 +1324,25 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
             }
     };
 
+    // Packed codebook kernels stage the codebook, then 32 floats per row and SIMD group.
+    size_t codebook = 0;
+    switch (specialized ? tsrc0 : GGML_TYPE_F32) {
+        case GGML_TYPE_IQ1_S:   codebook = 2048*2; break;
+        case GGML_TYPE_IQ2_XXS: codebook =  256*8; break;
+        case GGML_TYPE_IQ2_XS:  codebook =  512*8; break;
+        case GGML_TYPE_IQ2_S:   codebook = 1024*8; break;
+        case GGML_TYPE_IQ3_XXS: codebook =  256*4; break;
+        case GGML_TYPE_IQ3_S:   codebook =  512*4; break;
+        default: break;
+    }
+    if (codebook > 0) {
+        nsg    = tsrc0 == GGML_TYPE_IQ2_S ? 8 : 4;
+        nr0    = tsrc0 != GGML_TYPE_IQ2_S && ne01 >= 6144 ? 8 : 4;
+        smem   = codebook + 32*sizeof(float)*nr0*nsg;
+        split  = false;
+        suffix = "_packed";
+    }
+
     GGML_ASSERT(ne12 <= INT16_MAX && ne13 <= INT16_MAX);
     const int16_t r2 = (int16_t) (ne12 / ne02);
     const int16_t r3 = (int16_t) (ne13 / ne03);
