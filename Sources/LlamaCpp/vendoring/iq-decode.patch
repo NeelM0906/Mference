@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
-index b274a8b0..3f9d32c6 100644
+index b274a8b0..69742749 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mv.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
-@@ -3315,6 +3315,522 @@ kernel void kernel_mul_mv_iq1_s_f32(
+@@ -3315,6 +3315,532 @@ kernel void kernel_mul_mv_iq1_s_f32(
      kernel_mul_mv_iq1_s_f32_disp<constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
  }
  
@@ -17,7 +17,9 @@ index b274a8b0..3f9d32c6 100644
 +//   subnormal b*2^-24. Half to float is lossless, so the multiplier takes it as
 +//   an operand. The activations carry the 2^24, so a product is y*b, rounded
 +//   once.
-+// - One XOR puts the signs of four weights into their codebook word.
++// - One XOR puts the signs of four weights into their codebook word. Spreading
++//   eight sign bits takes several of the slow operations, so every sign word is
++//   made once per threadgroup and looked up.
 +// - Products, sums and fused steps keep the order the generic kernels compile
 +//   to. Fast math could change it, so these functions turn it off.
 +//
@@ -25,9 +27,9 @@ index b274a8b0..3f9d32c6 100644
 +// kernels, so tiny ones flush to zero in the same places. Activations must stay
 +// below 2^104, or the 2^24 would overflow them.
 +//
-+// The codebook is staged once per threadgroup. The partial sums stay next to it
-+// in threadgroup memory, 32*nr0 floats per SIMD group, so nr0 can change without
-+// more registers or an unrolled row loop.
++// The codebook is staged once per threadgroup as well. The partial sums stay next
++// to it in threadgroup memory, 32*nr0 floats per SIMD group, so nr0 can change
++// without more registers or an unrolled row loop.
 +struct iq_activations {
 +    float4 y[8]; // 32 activations, scaled
 +    float  sum;  // before scaling, IQ1_S only
@@ -53,18 +55,16 @@ index b274a8b0..3f9d32c6 100644
 +}
 +
 +// Spreads eight sign bits. Those of weights 4 to 7 land in bits 15, 23, 31 and
-+// 7, and those of weights 0 to 3 four bits lower.
-+static inline uint iq_signs(uint s) {
-+    return (s & 127u)*0x02040800u + s;
++// 7, and those of weights 0 to 3 one bit lower.
++static inline uint iq_sign_word(uint s) {
++    const uint spread = (s & 127u)*0x02040800u + s;
++    return (spread & 0x80808080u) | ((spread << 3) & 0x40404040u);
 +}
 +
-+// The same for a 7-bit index, whose parity is the eighth sign.
-+static inline uint iq_signs_parity(uint s) {
-+    return s*0x02040801u + popcount(s)*128u;
-+}
-+
++// A sum moves the lower signs up, because it is faster than a shift. The upper
++// ones need no mask: iq_products drops bit 6 of every byte, which no code uses.
 +static inline uint2 iq_flip(uint2 g, uint signs) {
-+    return g ^ uint2((signs << 4) & 0x80808080u, signs & 0x80808080u);
++    return g ^ uint2((signs + signs) & 0x80808080u, signs);
 +}
 +
 +// Four products with the sign bits from iq_flip. Bytes 0 and 2 are in place,
@@ -124,10 +124,12 @@ index b274a8b0..3f9d32c6 100644
 +// Each format reads its weights for 32 activations with load(), and iq_dot adds
 +// their products to a partial sum. pos counts ushorts from the first row to the
 +// block, and ib is the chunk of 32 in the block. A sum starts at -0 because
-+// adding that changes nothing, not even the sign of a zero.
++// adding that changes nothing, not even the sign of a zero. There are 128 sign
++// words for a 7-bit index and 256 for a whole byte. IQ1_S has no signs, and its
++// one word is unused.
 +struct iq2_xxs_packed {
 +    typedef uint2 entry;
-+    enum { entries = 256, words = sizeof(block_iq2_xxs)/2 };
++    enum { entries = 256, sign_words = 128, words = sizeof(block_iq2_xxs)/2 };
 +
 +    struct weights {
 +        uchar4 grid;
@@ -152,17 +154,17 @@ index b274a8b0..3f9d32c6 100644
 +};
 +
 +static inline float iq_dot(float acc, thread const iq2_xxs_packed::weights & w, thread const iq_activations & v,
-+                           threadgroup const uint2 * grid, uint) {
++                           threadgroup const uint2 * grid, threadgroup const uint * signs, uint) {
 +    float sum = -0.0f;
 +    FOR_UNROLL (ushort k = 0; k < 4; ++k) {
-+        sum = iq_add<false>(sum, v, k, iq_flip(grid[w.grid[k]], iq_signs_parity((w.aux >> (7*k)) & 127u)));
++        sum = iq_add<false>(sum, v, k, iq_flip(grid[w.grid[k]], signs[(w.aux >> (7*k)) & 127u]));
 +    }
 +    return iq_finish(acc, w.d, iq_scale((w.aux >> 27) | 1u, IQ_2P23), sum);
 +}
 +
 +struct iq2_xs_packed {
 +    typedef uint2 entry;
-+    enum { entries = 512, words = sizeof(block_iq2_xs)/2 };
++    enum { entries = 512, sign_words = 128, words = sizeof(block_iq2_xs)/2 };
 +
 +    struct weights {
 +        ushort4 grid;
@@ -185,21 +187,23 @@ index b274a8b0..3f9d32c6 100644
 +};
 +
 +static inline float iq_dot(float acc, thread const iq2_xs_packed::weights & w, thread const iq_activations & v,
-+                           threadgroup const uint2 * grid, uint) {
++                           threadgroup const uint2 * grid, threadgroup const uint * signs, uint) {
++    // Nine index bits and seven sign bits each, two to a word.
 +    const ushort4 at = as_type<ushort4>(as_type<uint2>(w.grid) & 0x01FF01FFu);
++    const ushort4 to = as_type<ushort4>((as_type<uint2>(w.grid) >> 9) & 0x007F007Fu);
 +
 +    float sum0 = -0.0f;
 +    float sum1 = -0.0f;
 +    FOR_UNROLL (ushort k = 0; k < 2; ++k) {
-+        sum0 = iq_add<false>(sum0, v, k + 0, iq_flip(grid[at[k + 0]], iq_signs_parity(w.grid[k + 0] >> 9)));
-+        sum1 = iq_add<false>(sum1, v, k + 2, iq_flip(grid[at[k + 2]], iq_signs_parity(w.grid[k + 2] >> 9)));
++        sum0 = iq_add<false>(sum0, v, k + 0, iq_flip(grid[at[k + 0]], signs[to[k + 0]]));
++        sum1 = iq_add<false>(sum1, v, k + 2, iq_flip(grid[at[k + 2]], signs[to[k + 2]]));
 +    }
 +    return iq_finish(acc, w.d, w.scale, sum0, sum1);
 +}
 +
 +struct iq2_s_packed {
 +    typedef uint2 entry;
-+    enum { entries = 1024, words = sizeof(block_iq2_s)/2 };
++    enum { entries = 1024, sign_words = 256, words = sizeof(block_iq2_s)/2 };
 +
 +    struct weights {
 +        uchar4 grid;
@@ -228,7 +232,7 @@ index b274a8b0..3f9d32c6 100644
 +};
 +
 +static inline float iq_dot(float acc, thread const iq2_s_packed::weights & w, thread const iq_activations & v,
-+                           threadgroup const uint2 * grid, uint) {
++                           threadgroup const uint2 * grid, threadgroup const uint * signs, uint) {
 +    // Bits 8 and 9 of the four indexes, two indexes to a word.
 +    const uint  high = uint(w.high)*0x00040010u;
 +    const uint2 low  = as_type<uint2>(ushort4(w.grid));
@@ -237,15 +241,15 @@ index b274a8b0..3f9d32c6 100644
 +    float sum0 = -0.0f;
 +    float sum1 = -0.0f;
 +    FOR_UNROLL (ushort k = 0; k < 2; ++k) {
-+        sum0 = iq_add<false>(sum0, v, k + 0, iq_flip(grid[at[k + 0]], iq_signs(w.signs[k + 0])));
-+        sum1 = iq_add<false>(sum1, v, k + 2, iq_flip(grid[at[k + 2]], iq_signs(w.signs[k + 2])));
++        sum0 = iq_add<false>(sum0, v, k + 0, iq_flip(grid[at[k + 0]], signs[w.signs[k + 0]]));
++        sum1 = iq_add<false>(sum1, v, k + 2, iq_flip(grid[at[k + 2]], signs[w.signs[k + 2]]));
 +    }
 +    return iq_finish(acc, w.d, w.scale, sum0, sum1);
 +}
 +
 +struct iq3_xxs_packed {
 +    typedef uint entry;
-+    enum { entries = 256, words = sizeof(block_iq3_xxs)/2 };
++    enum { entries = 256, sign_words = 128, words = sizeof(block_iq3_xxs)/2 };
 +
 +    struct weights {
 +        uchar4 grid[2];
@@ -271,18 +275,18 @@ index b274a8b0..3f9d32c6 100644
 +};
 +
 +static inline float iq_dot(float acc, thread const iq3_xxs_packed::weights & w, thread const iq_activations & v,
-+                           threadgroup const uint * grid, uint) {
++                           threadgroup const uint * grid, threadgroup const uint * signs, uint) {
 +    float sum = -0.0f;
 +    FOR_UNROLL (ushort k = 0; k < 4; ++k) {
 +        const uint2 g = uint2(grid[w.grid[k/2][2*(k%2) + 0]], grid[w.grid[k/2][2*(k%2) + 1]]);
-+        sum = iq_add<true>(sum, v, k, iq_flip(g, iq_signs_parity((w.aux >> (7*k)) & 127u)));
++        sum = iq_add<true>(sum, v, k, iq_flip(g, signs[(w.aux >> (7*k)) & 127u]));
 +    }
 +    return iq_finish(acc, w.d, iq_scale((w.aux >> 27) | 1u, IQ_2P23), sum);
 +}
 +
 +struct iq3_s_packed {
 +    typedef uint entry;
-+    enum { entries = 512, words = sizeof(block_iq3_s)/2 };
++    enum { entries = 512, sign_words = 256, words = sizeof(block_iq3_s)/2 };
 +
 +    struct weights {
 +        uchar4 grid[2];
@@ -312,7 +316,7 @@ index b274a8b0..3f9d32c6 100644
 +};
 +
 +static inline float iq_dot(float acc, thread const iq3_s_packed::weights & w, thread const iq_activations & v,
-+                           threadgroup const uint * grid, uint ib) {
++                           threadgroup const uint * grid, threadgroup const uint * signs, uint ib) {
 +    // Bit 8 of the eight indexes, two indexes to a word.
 +    const uint high = uint(w.high)*0x00020004u;
 +
@@ -320,7 +324,7 @@ index b274a8b0..3f9d32c6 100644
 +    FOR_UNROLL (ushort k = 0; k < 4; ++k) {
 +        const uint    low = as_type<uint>(ushort2(w.grid[k/2][2*(k%2) + 0], w.grid[k/2][2*(k%2) + 1]));
 +        const ushort2 at  = as_type<ushort2>(low | ((high << (6 - 2*k)) & 0x01000100u));
-+        sum = iq_add<true>(sum, v, k, iq_flip(uint2(grid[at[0]], grid[at[1]]), iq_signs(w.signs[k])));
++        sum = iq_add<true>(sum, v, k, iq_flip(uint2(grid[at[0]], grid[at[1]]), signs[w.signs[k]]));
 +    }
 +    return iq_finish(acc, w.d, iq_scale(2*(ib & 1 ? w.scale >> 4 : w.scale & 15) + 1, IQ_2P24), sum);
 +}
@@ -330,7 +334,7 @@ index b274a8b0..3f9d32c6 100644
 +// is already the half c*2^(2*k - 24), so only the last two need a shift.
 +struct iq1_s_packed {
 +    typedef ushort entry;
-+    enum { entries = NGRID_IQ1S, words = sizeof(block_iq1_s)/2 };
++    enum { entries = NGRID_IQ1S, sign_words = 1, words = sizeof(block_iq1_s)/2 };
 +
 +    struct weights {
 +        uchar4 grid;
@@ -381,7 +385,7 @@ index b274a8b0..3f9d32c6 100644
 +}
 +
 +static inline float iq_dot(float acc, thread const iq1_s_packed::weights & w, thread const iq_activations & v,
-+                           threadgroup const ushort * grid, uint) {
++                           threadgroup const ushort * grid, threadgroup const uint *, uint) {
 +#pragma METAL fp math_mode(safe)
 +    // Bits 8 to 10 of the four indexes, two indexes to a word.
 +    const uint  high = (w.high & 0xFFFu)*0x00008004u;
@@ -455,6 +459,12 @@ index b274a8b0..3f9d32c6 100644
 +        codebook[i] = F::codebook(i);
 +    }
 +
++    // A 7-bit index leaves out the eighth sign, the parity of the other seven.
++    threadgroup uint sign_words[F::sign_words];
++    for (uint i = 32*sgitg + tiisg; i < uint(F::sign_words); i += 32*nsg) {
++        sign_words[i] = iq_sign_word(F::sign_words == 128 ? i + (popcount(i) & 1u)*128u : i);
++    }
++
 +    // A lane keeps its partial sum of each row at 32*row + lane.
 +    for (uint row = 0; row < rows; ++row) {
 +        sums[32*row + tiisg] = 0.0f;
@@ -497,7 +507,7 @@ index b274a8b0..3f9d32c6 100644
 +            pos += at + 32 < end ? stride : 0;
 +            next = F::load(x, pos, ib);
 +
-+            sums[at] = iq_dot(sums[at], w, v, codebook, ib);
++            sums[at] = iq_dot(sums[at], w, v, codebook, sign_words, ib);
 +        }
 +    }
 +
