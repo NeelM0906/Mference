@@ -157,6 +157,17 @@ public final class ChatRunner {
         /// Tool use had ended for this answer: Answer now writes without
         /// tools, as the answer would have.
         var toolsEnded = false
+        /// The model that wrote `thinking`, if known.
+        var author: AppModel? = nil
+
+        /// Reasoning carried onto a reply written by `model`. Muse-authored
+        /// reasoning has control text escaped before it is saved under
+        /// another model's name, so later replay cannot bypass
+        /// `ChatRequestBuilder`'s Muse-origin guard.
+        func reasoning(for model: AppModel) -> String {
+            author == .museGlimmer30B && model != .museGlimmer30B
+                ? ToolEvidenceText.escapingControls(thinking) : thinking
+        }
     }
 
     // MARK: Dependencies
@@ -518,7 +529,8 @@ public final class ChatRunner {
                         // until that request goes through).
                         cutOff = carrying.finish
                         summary = try await answerAfterThinking(turns: turns, options: options,
-                                                                thinking: carrying.thinking, mayCallTools: offerTools)
+                                                                thinking: carrying.reasoning(for: model),
+                                                                mayCallTools: offerTools)
                         carried = nil
                     } else {
                         summary = try await generateRound(turns: turns, options: options, mayCallTools: offerTools,
@@ -1766,18 +1778,22 @@ public final class ChatRunner {
                              exhaustedTools: Bool, finish: ChatFinish) {
         host?.flushNow()
         var reasoning = reasoning
+        var author = model
         // A failed or cancelled retry keeps the previous row. Exhausting the
         // tools on a resumed search instead offers "Answer now" with its sources.
         if store.isRetrying(conversation.id), content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard exhaustedTools, finish == .stop || finish == .length,
                   let stopped = store.resumedSearch(in: conversation) else { return }
-            if reasoning.isEmpty { reasoning = stopped.reasoning ?? "" }
+            if reasoning.isEmpty, let prior = stopped.reasoning, !prior.isEmpty {
+                reasoning = prior
+                if stopped.model == .museGlimmer30B { author = .museGlimmer30B }
+            }
         }
         // A cut-off answer is saved even when empty, so "Answer now" stays.
         guard !content.isEmpty || !reasoning.isEmpty || !steps.isEmpty || finish == .length || finish == .stop
         else { return }
         guard let saved = try? store.appendReply(to: conversation, role: .assistant, content: content,
-                                            reasoning: reasoning, model: model, now: now(), records: records, configure: {
+                                            reasoning: reasoning, model: author, now: now(), records: records, configure: {
                                                 $0.steps = steps
                                                 $0.citations = citations
                                                 $0.finishRawValue = finish.rawValue
