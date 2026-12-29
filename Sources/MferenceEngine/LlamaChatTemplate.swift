@@ -14,9 +14,12 @@ struct LlamaChatTemplate: Sendable {
     private let template: Template
     private let bosToken: String?
     private let eosToken: String?
+    /// Muse Glimmer's template, the only one that writes ATEM tool calls.
+    private let isMuse: Bool
 
     init(source: String, bosToken: String?, eosToken: String?) throws {
         self.source = source
+        isMuse = source.contains("<atem:function_calls>")
         do {
             template = try Template(source, with: .init(lstripBlocks: true, trimBlocks: true))
         } catch {
@@ -44,8 +47,8 @@ struct LlamaChatTemplate: Sendable {
     /// Whether the template reads `enable_thinking`, the Qwen thinking switch.
     var readsEnableThinking: Bool { source.contains("enable_thinking") }
 
-    /// Whether the template reads `reasoning_effort` (`xhigh`,
-    /// `medium`, `low`).
+    /// Whether the template reads `reasoning_effort` (`xhigh`, `medium`,
+    /// `low`, and Muse's `high`).
     var readsReasoningEffort: Bool { source.contains("reasoning_effort") }
 
     /// What this template calls the engine's `medium` effort: `medium` where it
@@ -65,6 +68,8 @@ struct LlamaChatTemplate: Sendable {
     /// template that reads it, names the level (`medium` by the template's own
     /// name for it, `mediumEffortName`). An effort that only stands for
     /// `enable_thinking: true` names no level, so the template's default holds.
+    /// `none` is passed on even to a template that does not read the switch:
+    /// `render` refuses it for Muse, which would otherwise think at `xhigh`.
     static func keywordArguments(reasoningEffort: QwenReasoningEffort?,
                                  preserveThinking: Bool,
                                  readsEnableThinking: Bool,
@@ -73,7 +78,7 @@ struct LlamaChatTemplate: Sendable {
                                  highEffortName: String = "xhigh",
                                  effortFromThinkingSwitch: Bool = false) -> [String: any Sendable] {
         var kwargs: [String: any Sendable] = [:]
-        if readsEnableThinking, let reasoningEffort {
+        if let reasoningEffort, readsEnableThinking || reasoningEffort == .off {
             kwargs["enable_thinking"] = reasoningEffort != .off
         }
         // A bare switch names no level only where the template has the switch.
@@ -98,6 +103,8 @@ struct LlamaChatTemplate: Sendable {
                 keywordArguments: [String: any Sendable] = [:],
                 mediaCounts: [Int: Int] = [:],
                 mediaMarker: String = "") throws -> String {
+        let messages = isMuse ? messages.map(MuseText.message) : messages
+        let tools = isMuse ? tools.map(MuseText.tool) : tools
         var context: [String: Value] = [
             "messages": try .array(messages.enumerated().map { index, message in
                 try Value(any: Self.templateMessage(message, mediaMarkers: mediaCounts[index] ?? 0,
@@ -106,12 +113,17 @@ struct LlamaChatTemplate: Sendable {
             "add_generation_prompt": .boolean(addGenerationPrompt),
         ]
         if !tools.isEmpty {
-            context["tools"] = try .array(tools.map(Self.templateTool))
+            context["tools"] = try .array(tools.map { try Self.templateTool($0, closingSchema: isMuse) })
         }
         if let bosToken { context["bos_token"] = .string(bosToken) }
         if let eosToken { context["eos_token"] = .string(eosToken) }
         for (key, value) in keywordArguments {
             context[key] = try Value(any: value)
+        }
+        if isMuse, context["enable_thinking"] == .boolean(false) {
+            throw EngineError.invalidRequest(
+                message: "this model always reasons; reasoning_effort must be low, medium, high, or xhigh",
+                param: "reasoning_effort", code: "unsupported_value")
         }
         do {
             return try template.render(context)
@@ -164,16 +176,88 @@ struct LlamaChatTemplate: Sendable {
     /// a template's `tool | tojson` prints the same bytes as llama.cpp's
     /// renderer. The schema itself is a `JSONValue`, whose object keys carry
     /// no order; they render sorted.
-    static func templateTool(_ tool: MFTokenizer.FunctionDefinition) throws -> Value {
+    ///
+    /// `closingSchema` states `additionalProperties: false`, last, in a schema
+    /// that leaves it out. Muse's template prints the same bytes by slicing
+    /// the schema's JSON, which takes this renderer quadratic time.
+    static func templateTool(_ tool: MFTokenizer.FunctionDefinition, closingSchema: Bool = false) throws -> Value {
+        var parameters = try Value(any: tool.parameters.jinjaSendableValue())
+        if closingSchema, case .object(var schema) = parameters, !schema.isEmpty,
+           !schema.keys.contains("additionalProperties") {
+            schema[.string("additionalProperties")] = .boolean(false)
+            parameters = .object(schema)
+        }
         let function: OrderedDictionary<String, Value> = [
             "name": .string(tool.name),
             "description": .string(tool.description),
-            "parameters": try Value(any: tool.parameters.jinjaSendableValue()),
+            "parameters": parameters,
         ]
         let wrapper: OrderedDictionary<String, Value> = [
             "type": .string("function"),
             "function": .object(function),
         ]
         return .object(wrapper)
+    }
+}
+
+/// Request text made safe for Muse Glimmer's template.
+///
+/// The template breaks each `<|` it is given into `< |`, so that no text can
+/// become a control token. The renderer looks for the pair by `Character`,
+/// though, and passes over one whose `<` is joined to the mark before it,
+/// while llama.cpp reads bytes and still finds the token. The template also
+/// leaves open the two frames it writes as plain text: an argument can close
+/// its own ATEM tag, and a tool result can close `<tool_output>` and go on
+/// with a call the model never made. All of it is broken here by bytes, with
+/// the template's own space after the `<`. Other text is not touched.
+private enum MuseText {
+    private static let control = [Array("|".utf8)]
+    private static let call = control + ["atem:", "/atem:"].map { Array($0.utf8) }
+    private static let result = call + ["tool_output", "/tool_output"].map { Array($0.utf8) }
+
+    static func message(_ message: MFTokenizer.Message) -> MFTokenizer.Message {
+        MFTokenizer.Message(
+            role: message.role,
+            content: message.content.map { broken($0, at: message.role == .tool ? result : control) },
+            toolCalls: message.toolCalls.map {
+                MFTokenizer.HistoricalToolCall(id: broken($0.id, at: control), name: broken($0.name, at: control),
+                                               arguments: broken($0.arguments, at: call))
+            },
+            toolCallID: message.toolCallID.map { broken($0, at: control) },
+            name: message.name.map { broken($0, at: control) },
+            reasoningContent: message.reasoningContent.map { broken($0, at: control) })
+    }
+
+    static func tool(_ tool: MFTokenizer.FunctionDefinition) -> MFTokenizer.FunctionDefinition {
+        MFTokenizer.FunctionDefinition(name: broken(tool.name, at: control),
+                                       description: broken(tool.description, at: control),
+                                       parameters: broken(tool.parameters, at: control))
+    }
+
+    /// `text` with a space put in after each `<` that one of `openings` follows.
+    private static func broken(_ text: String, at openings: [[UInt8]]) -> String {
+        let less = UInt8(ascii: "<")
+        guard text.utf8.contains(less) else { return text }
+        let bytes = Array(text.utf8)
+        var result: [UInt8] = []
+        result.reserveCapacity(bytes.count + 16)
+        for (index, byte) in bytes.enumerated() {
+            result.append(byte)
+            if byte == less, openings.contains(where: { bytes[(index + 1)...].starts(with: $0) }) {
+                result.append(UInt8(ascii: " "))
+            }
+        }
+        return String(decoding: result, as: UTF8.self)
+    }
+
+    private static func broken(_ value: JSONValue, at openings: [[UInt8]]) -> JSONValue {
+        switch value {
+        case .string(let text): .string(broken(text, at: openings))
+        case .array(let items): .array(items.map { broken($0, at: openings) })
+        case .object(let members):
+            .object(Dictionary(members.map { (broken($0.key, at: openings), broken($0.value, at: openings)) },
+                               uniquingKeysWith: { first, _ in first }))
+        default: value
+        }
     }
 }

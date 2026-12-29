@@ -1,8 +1,9 @@
 import Foundation
 
 /// The request-level reasoning choices. "none" closes the thinking block.
+/// `high` is Muse Glimmer's: its template has all four levels, and no off.
 public enum QwenReasoningEffort: String, Codable, Sendable, CaseIterable {
-    case xhigh, medium, low
+    case xhigh, high, medium, low
     case off = "none"
 }
 

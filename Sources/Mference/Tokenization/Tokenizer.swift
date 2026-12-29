@@ -14,8 +14,9 @@ public enum MFTokenizerError: Error, CustomStringConvertible {
 /// Chat framing dialect, resolved from the loaded tokenizer's special tokens.
 ///
 /// `.minicpm` is detected by the `<function` special token beside
-/// `<|im_end|>`, `.chatml` by `<|im_end|>` alone, and `.gemma` by its turn,
-/// channel and tool delimiters. A tokenizer with none of them is refused.
+/// `<|im_end|>`, `.chatml` by `<|im_end|>` alone, `.gemma` by its turn,
+/// channel and tool delimiters, and `.museGlimmer` by its message markers.
+/// A tokenizer with none of them is refused.
 public enum ChatDialect: String, Sendable {
     /// Swift-Qwen4: ChatML framing with XML tool calls.
     case chatml
@@ -26,6 +27,10 @@ public enum ChatDialect: String, Sendable {
     case gemma
     /// K2-Horizon (`<|ifm|im_end|>`, `<ifm|think>`/`</ifm|think>`).
     case k2Horizon
+    /// Muse Glimmer 1.5: `<|start|>role to=recipient<|message|>body`, ended by
+    /// `<|eom|>` inside a turn and by `<|eot|>` at its end, with tool calls as
+    /// ATEM tags in plain text.
+    case museGlimmer
 }
 
 /// The tokenizer of a loaded model with typed accessors for the special-token
@@ -37,11 +42,15 @@ public struct MFTokenizer: @unchecked Sendable {
     public let eosID: Int32
     public let padID: Int32
     public let endOfTurnID: Int32
+    /// Muse's `<|eom|>`: a message ends and the turn goes on.
+    public let endOfMessageID: Int32?
+    /// The tool markers match no token where the dialect writes them as text (Muse).
     public let toolCallStartID: Int32
     public let toolCallEndID: Int32
     public let toolResponseID: Int32
     public let toolResponseEndID: Int32
-    /// `<think>` / `</think>`, or Gemma's channel markers.
+    /// `<think>` / `</think>`, Gemma's channel markers, or Muse's `<|start|>` /
+    /// `<|message|>` around a message header.
     public let channelStartID: Int32
     public let channelEndID: Int32
     /// `<think>` / `</think>` special-token IDs.
@@ -73,6 +82,9 @@ public struct MFTokenizer: @unchecked Sendable {
         } else if has("<|ifm|im_end|>") {
             dialect = .k2Horizon
             resolved = try Self.resolveK2HorizonTokens(tokenizer)
+        } else if ["<|start|>", "<|message|>", "<|eom|>", "<|eot|>"].allSatisfy(has) {
+            dialect = .museGlimmer
+            resolved = try Self.resolveMuseGlimmerTokens(tokenizer)
         } else {
             throw MFTokenizerError.missingSpecialToken(Self.imEndMark)
         }
@@ -81,6 +93,7 @@ public struct MFTokenizer: @unchecked Sendable {
         eosID = resolved.eosID
         padID = resolved.padID
         endOfTurnID = resolved.endOfTurnID
+        endOfMessageID = resolved.endOfMessageID
         toolCallStartID = resolved.toolCallStartID
         toolCallEndID = resolved.toolCallEndID
         toolResponseID = resolved.toolResponseID
@@ -107,6 +120,7 @@ public struct MFTokenizer: @unchecked Sendable {
         let thinkStartID: Int32?
         let thinkEndID: Int32?
         let stopTokenIDs: Set<Int32>
+        var endOfMessageID: Int32?
     }
 
     /// Resolves a token string to its ID, rejecting the unk-token fallback
@@ -226,6 +240,40 @@ public struct MFTokenizer: @unchecked Sendable {
             thinkStartID: thinkStart,
             thinkEndID: thinkEnd,
             stopTokenIDs: [eos, imEnd])
+    }
+
+    private static func resolveMuseGlimmerTokens(
+        _ tokenizer: any Tokenizer
+    ) throws -> ResolvedSpecialTokens {
+        func id(_ token: String) throws -> Int32 {
+            guard let value = specialTokenID(tokenizer, token) else {
+                throw MFTokenizerError.missingSpecialToken(token)
+            }
+            return Int32(value)
+        }
+        // No token has a negative id, and -1 already stands for flushed text.
+        let absent: Int32 = -2
+        let bos = try id("<|begin_of_text|>")
+        let eos = try id("<|end_of_text|>")
+        let eot = try id("<|eot|>")
+        return ResolvedSpecialTokens(
+            bosID: bos,
+            bosPrefixID: bos,
+            eosID: eos,
+            padID: try id("<|finetune_right_pad|>"),
+            endOfTurnID: eot,
+            toolCallStartID: absent,
+            toolCallEndID: absent,
+            toolResponseID: absent,
+            toolResponseEndID: absent,
+            channelStartID: try id("<|start|>"),
+            channelEndID: try id("<|message|>"),
+            thinkStartID: nil,
+            thinkEndID: nil,
+            // Not `<|eom|>`: reasoning, commentary and every tool call but
+            // the turn's last end with it, and the answer comes after.
+            stopTokenIDs: [eos, eot],
+            endOfMessageID: try id("<|eom|>"))
     }
 
     private static func resolveGemmaTokens(
