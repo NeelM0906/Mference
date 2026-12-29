@@ -49,7 +49,7 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
         case .gemma4_12b: "Gemma 4 · 12B · Mference R4"
         case .swiftQwen4: "Swift-Qwen4 · 35B-A3B"
         case .minicpm5_15b: "MiniCPM5 · 15B-A2.5B"
-        case .k2Horizon_3_7b: "K2-Horizon · 3.7B · Pareto"
+        case .k2Horizon_3_7b: "Pico · 3.7B"
         default: model.name
         }
     }

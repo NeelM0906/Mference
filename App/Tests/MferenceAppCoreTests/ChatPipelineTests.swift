@@ -289,9 +289,10 @@ import Testing
     }
 
     @Test func modelsWithoutAThinkingSwitchKeepTheirDefault() async throws {
-        #expect(AppModel.engineModels.allSatisfy { $0.supportsThinking })
-        // The app no longer offers a switchless chat model. Exercise the
-        // separate injected Apple route without invoking the system model.
+        #expect(AppModel.engineModels.filter { !$0.supportsThinking } == [.k2Horizon_3_7b])
+        #expect(AppSettings(store: InMemorySettingsStore(["thinkingByDefault": true])).thinking(for: .k2Horizon_3_7b) == nil)
+        // Exercise the separate injected Apple route without invoking the
+        // system model.
         let (routing, _, _, _) = AppleChatTests.routing()
         let (chat, _) = try Self.viewModel(routing)
         let model = AppModel.apple

@@ -499,7 +499,7 @@ public actor EngineService: EngineServicing {
         let broadcaster = self.broadcaster
         let watch = watchPressure
         let sample = model == .swiftQwen4 && physicalMemory == 32 << 30 ? swiftPressureSample : nil
-        let messages = turns.map(Self.message)
+        let messages = turns.map { Self.message($0, for: model) }
         let tools = options.tools.map {
             MFTokenizer.FunctionDefinition(name: $0.name, description: $0.description,
                                            parameters: Self.engineJSON($0.parameters))
@@ -519,11 +519,8 @@ public actor EngineService: EngineServicing {
                     var config = engineModel.traits.generationDefaults
                     if let temperature = options.temperature { config.temperature = temperature }
                     if let seed = options.seed { config.seed = seed }
-                    let effort: QwenReasoningEffort? = switch options.thinking ?? model.defaultThinking {
-                    case .some(true) where engineModel.traits.acceptsReasoningEffort: .xhigh
-                    case .some(false) where engineModel.traits.acceptsReasoningEffort: .off
-                    default: nil
-                    }
+                    let effort = Self.reasoningEffort(for: model, thinking: options.thinking,
+                                                      acceptsReasoningEffort: engineModel.traits.acceptsReasoningEffort)
                     var request = EngineRequest(messages: messages, tools: tools, generationConfig: config,
                                                 maximumCompletionTokens: options.maximumCompletionTokens,
                                                 reasoningEffort: effort,
@@ -633,19 +630,35 @@ public actor EngineService: EngineServicing {
         return media
     }
 
-    static func message(_ turn: ChatTurn) -> MFTokenizer.Message {
+    /// Maps `GenerationOptions.thinking` to an engine effort level. Models
+    /// without a thinking switch (such as Pico, whose template refuses `xhigh`)
+    /// always keep their template default.
+    static func reasoningEffort(for model: AppModel, thinking: Bool?,
+                                acceptsReasoningEffort: Bool) -> QwenReasoningEffort? {
+        guard model.supportsThinking, acceptsReasoningEffort else { return nil }
+        switch thinking ?? model.defaultThinking {
+        case .some(true): return .xhigh
+        case .some(false): return .off
+        case nil: return nil
+        }
+    }
+
+    static func message(_ turn: ChatTurn, for model: AppModel) -> MFTokenizer.Message {
         let role: MFTokenizer.Role = switch turn.role {
         case .system: .system
         case .user: .user
         case .assistant: .assistant
         case .tool: .tool
         }
+        // Pico's template refuses an assistant turn with no reasoning field,
+        // such as an earlier answer by another model.
+        let reasoning = turn.reasoning ?? (model == .k2Horizon_3_7b && role == .assistant ? "" : nil)
         return MFTokenizer.Message(
             role: role, content: turn.content,
             toolCalls: turn.toolCalls.map {
                 MFTokenizer.HistoricalToolCall(id: $0.id, name: $0.name, arguments: engineJSON($0.arguments))
             },
-            toolCallID: turn.toolCallID, name: turn.toolName, reasoningContent: turn.reasoning)
+            toolCallID: turn.toolCallID, name: turn.toolName, reasoningContent: reasoning)
     }
 
     static func toolCall(_ call: ParsedToolCall) -> ToolCall {

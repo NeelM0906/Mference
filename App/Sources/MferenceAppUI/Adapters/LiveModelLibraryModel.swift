@@ -197,7 +197,7 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         case .gemma4_12b: "Mference v2 R4 · Q4_K_M"
         case .swiftQwen4: "Swift IQ2_S, two files"
         case .minicpm5_15b: "bartowski imatrix Q4_K_M"
-        case .k2Horizon_3_7b: "Pareto imatrix Q5_K_M"
+        case .k2Horizon_3_7b: "IFM K2-Horizon 3.7B · Q5_K_M"
         default: ""
         }
     }

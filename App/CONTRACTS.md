@@ -10,6 +10,7 @@ preferences can refer to retired IDs. New requests use only
 1. Gemma 4 12B · Mference v2 R4 Q4_K_M and its F16 image encoder, under one download approval.
 2. MiniCPM5 15B-A2.5B Q4_K_M is an optional text download.
 3. Swift-Qwen4 35B-A3B IQ2_S requires both of its GGUF parts.
+4. Pico is the app's name for IFM's K2-Horizon 3.7B Q5_K_M, an optional text download from 8 GB. Its code, IDs and files keep the K2-Horizon name.
 
 See [the engine contract](../docs/ENGINE.md#models-and-identifiers) and
 [offline installer](docs/OFFLINE_INSTALLER.md). Alternate models and Apple Foundation Models are excluded from the
