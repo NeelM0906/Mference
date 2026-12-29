@@ -1,6 +1,6 @@
 # Local OpenAI-compatible server
 
-`MferenceServer` exposes a local Chat Completions API for the three models
+`MferenceServer` exposes a local Chat Completions API for the five models
 that run in the Mac app. A single process loads one model at a time and swaps
 models when a client requests a different ID. It binds to `127.0.0.1` by default, or to the machine's exact
 Tailscale IPv4 address with `--bind tailnet`. It has no application-level
@@ -9,10 +9,10 @@ or tunnel.
 
 ## Start the server
 
-Download a model in the app under **Settings › Models**: Gemma R4 or MiniCPM5 15B
-on a Mac with at least 16 GB, or Swift-Qwen4 on a Mac with at least 32 GB. The
-[offline installer](../App/docs/OFFLINE_INSTALLER.md) also places Gemma. You only
-need one installed model.
+Download a model in the app under **Settings › Models**: Pico on a Mac with at
+least 8 GB, Gemma R4 or MiniCPM5 15B with at least 16 GB, or Swift-Qwen4 or
+Muse with at least 32 GB. The [offline installer](../App/docs/OFFLINE_INSTALLER.md)
+also places Gemma. You only need one installed model.
 
 Quit the app before using the server. Follow the
 [preflight checks](../AGENTS.md#test-rules) and check for existing processes.
@@ -64,7 +64,8 @@ full API. The server still has no application-level authentication or TLS.
 
 Check the loopback server from another terminal. The examples use Gemma R4.
 If you installed a different model, use the exact ID from `/v1/models`
-in each client.
+in each client. Muse rejects the `none` effort used here; start from the
+[Muse example](#muse).
 
 ```bash
 curl --silent --show-error http://127.0.0.1:8080/health
@@ -133,6 +134,36 @@ OpenCode:
 
 Select `mference/gemma4-12b-mference-v2-r4-q4_k_m` in OpenCode.
 
+### Muse
+
+Muse accepts text only and always thinks. Set one of its
+[effort levels](#thinking), or omit the field for `xhigh`. This request uses
+the Python client above and offers one function:
+
+```python
+response = client.chat.completions.create(
+    model="muse-glimmer-1.5-30b-exact-qad-2.5bpw",
+    reasoning_effort="low",
+    messages=[{"role": "user", "content": "What is the weather in Oslo?"}],
+    tools=[{
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "Get the current weather in a city.",
+            "parameters": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}},
+                "required": ["city"],
+            },
+        },
+    }],
+)
+print(response.choices[0].message.tool_calls)
+```
+
+If Muse calls the function, your client decides whether to run it and
+continues the [tool loop](#tool-calls).
+
 ## Prompt reuse
 
 KV prefix reuse is on by default. Send the complete message history with
@@ -147,7 +178,7 @@ usage.prompt_tokens_details.cached_tokens
 
 | Mode | Retains |
 | --- | --- |
-| `multi-prefix` (default) | As `single-prefix`: each of the three models keeps one prefix. |
+| `multi-prefix` (default) | As `single-prefix`: each model keeps one prefix. |
 | `single-prefix` | The last finished turn. A different or incompatible history replaces it. |
 | `off` | Nothing; every request prefills its whole prompt. |
 
@@ -180,6 +211,8 @@ execute them. The client runs the tool loop:
 The server accepts only function tools. Omit `tool_choice` or set it to `auto`
 to allow calls. Set it to `none` to disable them. The server does not support
 `required`, named tool selection, or `parallel_tool_calls: false`.
+Muse writes calls in its own ATEM format. The server translates them to and
+from these standard fields, so the loop is the same.
 
 A malformed call fails the request. A history call whose arguments hold a
 number that neither a signed 64-bit integer nor a double represents exactly
@@ -197,8 +230,9 @@ The server scans for the supported models and serves them through the
   instead, and repeats; add a bare `--library` to keep the defaults too.
 - Files are found directly in each root and in `~/llm-models/gguf`, by their
   exact names. Every skipped file is logged once on stderr with its reason.
-- The IDs are the [same three as in the Mac app](ENGINE.md#models-and-identifiers).
-  Gemma 4 12B R4 and MiniCPM5 15B require at least 16 GiB.
+- The IDs are the [same five as in the Mac app](ENGINE.md#models-and-identifiers).
+  Pico requires at least 8 GiB. Gemma 4 12B R4 and MiniCPM5 15B require at
+  least 16 GiB. Muse requires at least 32 GiB.
   Swift-Qwen4 IQ2_S requires at least 32 GiB and both original parts.
   A request for a skipped model gets `400 model_not_runnable`.
 - `MferenceServer --list-models` prints what would be served, with
@@ -322,14 +356,15 @@ guidance role are merged into one block separated by a blank line. A
 system guidance instead of rendering as its own block.
 Exception: a model whose chat template reads the effort level rejects
 `developer` messages in a request with a thinking control; use leading
-`system` guidance instead.
+`system` guidance instead. Muse has a native `developer` role, so neither
+rule applies to it.
 Supported options include `temperature`, `top_p`, `top_k`, `min_p`,
 `presence_penalty`, `frequency_penalty`, `repetition_penalty` (alias
 `repeat_penalty`), `repeat_last_n`, `seed`, `stop`, `max_tokens`,
 `max_completion_tokens`, and function-tool fields. Conflicting repetition
 aliases are rejected.
 
-All three models default to temperature `0.8`, Top-K `40`, Top-P `0.95`, Min-P
+All five models default to temperature `0.8`, Top-K `40`, Top-P `0.95`, Min-P
 `0.05`, repetition penalty `1.0`, presence/frequency penalties `0.0`, and a
 64-token penalty window. These match llama.cpp's built-in sampling defaults,
 before any GGUF metadata or application overrides. Explicit request values
@@ -349,7 +384,8 @@ Top-K requires `top_p: 1`. Full-vocabulary Min-P remains supported.
 
 ### Thinking
 
-`reasoning_effort` accepts `xhigh`, `medium`, `low` and `none`.
+`reasoning_effort` accepts `xhigh`, `medium`, `low` and `none`, except on
+Muse, which has its own levels below.
 `chat_template_kwargs: {"enable_thinking": true}` or `false` is the plain
 switch; an explicit effort takes precedence. Each model takes its thinking
 controls from the chat template embedded in its file, and an omitted control
@@ -369,6 +405,10 @@ and any other to 4,096, both subject to available context.
   false: omitted controls think, `none` does not, and the other efforts think.
   With thinking off, the model may answer a request that offers tools without
   calling one (seen in the real-model check); leave thinking on for tool use.
+- Muse always thinks. It takes `low`, `medium`, `high` and `xhigh`, and an
+  omitted effort means `xhigh`. `none` and `enable_thinking: false` are
+  rejected. Without a completion cap, every request gets the 32,768-token
+  default.
 
 ### Limits
 
@@ -390,4 +430,5 @@ can grow the allocation for a longer request. The prompt cache flags
 still apply. See the
 [paired comparison guide](GGUF_BENCHMARKS.md#compare-the-apps-memory-settings).
 
-Every model needs a Mac with at least 16 GiB. Use one model process at a time.
+Each model has its own [memory floor](ENGINE.md#models-and-identifiers). Use one
+model process at a time.

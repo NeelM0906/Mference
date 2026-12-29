@@ -34,7 +34,7 @@
 ## What it does
 
 - **Start with Gemma 4 12B.** Mference offers its download on first run:
-  Mference R4 and its image encoder. The two [other models](#models) are optional.
+  Mference R4 and its image encoder. The [other models](#models) are optional.
 - **Check an answer against your sources.** Open **File › Ask About Sources…**
   to compare meeting notes with a price table, inspect citations, verify a
   column total and edit an unsent draft. [Try it with local files](docs/SELECTED_SOURCES.md).
@@ -90,9 +90,10 @@ local services also need storage and memory.
 | [Gemma 4 12B](https://huggingface.co/google/gemma-4-12B-it) · Mference R4 | Default for chat, mail, search, files and images | Q4_K_M with F16 image encoder | 7.50 GB, two files | 16 GB or more |
 | [MiniCPM5 15B-A2.5B](https://huggingface.co/bartowski/MiniCPM5-15B-A2.5B-GGUF) | Optional text model | Q4_K_M | 9.78 GB | 16 GB or more |
 | [Swift-Qwen4 35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF) | Optional text model for larger Macs | IQ2_S, two files | 25.54 GB | 32 GB or more |
+| [Muse](https://huggingface.co/LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF) · Muse-Glimmer 1.5 30B | Optional text model for larger Macs; always thinks before it answers | Exact-QAD 2.5bpw | 8.93 GB | 32 GB or more |
 
-An 8 GB Mac cannot safely hold any of these configurations in the
-[current memory simulation](docs/ENGINE.md#metal-prefill-and-memory-checks).
+An 8 GB Mac is below the minimum for every model in this table. See the
+[memory checks](docs/ENGINE.md#metal-prefill-and-memory-checks).
 Available memory and the size of your request also affect what can run.
 Earlier chats retain their original model labels. Choosing a replacement
 keeps those messages intact. Existing model files stay on disk.

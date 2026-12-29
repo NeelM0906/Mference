@@ -1,16 +1,17 @@
 # Mference
 
 A private on-device assistant for Apple silicon Macs. The SwiftUI app
-in `App/` and `MferenceServer` share four models via `MferenceEngine`.
+in `App/` and `MferenceServer` share five models via `MferenceEngine`.
 Gemma 4 12B Mference R4 Q4_K_M is the default on 16 GiB+ Macs, with
 its F16 image encoder. MiniCPM5 15B-A2.5B Q4_K_M is optional (16 GiB
 minimum). Swift-Qwen4 35B-A3B IQ2_S with its companion table is
 available from 32 GiB; the table is demand-paged separately from the
 routed experts. Pico (IFM K2-Horizon 3.7B Pareto Q5_K_M) is available
-from 8 GiB. All four run the in-process llama.cpp backend with
+from 8 GiB. Muse (Muse-Glimmer 1.5 30B Exact-QAD 2.5bpw) is an optional
+text model from 32 GiB. All five run the in-process llama.cpp backend with
 Mference's Metal kernels. See [the engine](docs/ENGINE.md).
 
-These four are the only supported models. Beside them the app uses one
+These five are the only supported models. Beside them the app uses one
 small search model for Find and speech models for Notes. For measurements
 see [the paired protocol](docs/GGUF_BENCHMARKS.md).
 

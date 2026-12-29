@@ -23,7 +23,7 @@ behaviour is in [OPENAI_SERVER.md](OPENAI_SERVER.md).
 
 The Mac app and `MferenceServer` share
 [`EngineProductSlot.shipping`](../Sources/MferenceEngine/EngineTypes.swift).
-Only these four models are supported. Each uses the in-process GGUF
+Only these five models are supported. Each uses the in-process GGUF
 backend and the chat template stored in its main file.
 
 | Public ID | Architecture | Files | Memory floor |
@@ -32,6 +32,7 @@ backend and the chat template stored in its main file.
 | `minicpm5-15b-a2.5b-q4_k_m` | `minicpm5_moe` | Q4_K_M | 16 GiB |
 | `swift-qwen4-35b-a3b-iq2_s` | `qwen4exp` | IQ2_S weights and the companion table | 32 GiB |
 | `k2-horizon-3.7b-pareto-q5_k_m` | `k2-horizon` | Pico (IFM K2-Horizon 3.7B Pareto Q5_K_M) | 8 GiB |
+| `muse-glimmer-1.5-30b-exact-qad-2.5bpw` | `muse-glimmer` | Muse (Muse-Glimmer 1.5 30B · Exact-QAD 2.5bpw) | 32 GiB |
 
 [ProductWeights.swift](../Sources/MferenceEngine/ProductWeights.swift) pins
 the exact names, byte counts and SHA-256 digests. The app
@@ -44,6 +45,18 @@ app defaults to a direct reply and the user may enable thinking. The
 API's `xhigh` maps to the R4 template's `high` level. A tool call must name
 an offered tool and have a complete, unambiguous argument object. The
 client decides whether to execute it. The server never executes tools.
+
+Muse (`EngineProductSlot.museGlimmer30B`) is an optional download. First
+run offers Gemma, or Pico on Macs below 16 GiB, never Muse. Its one file,
+`Muse-Glimmer-1.5-30B-Exact-QAD-2.5bpw.gguf` (8,932,520,992 bytes), comes from
+[LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF](https://huggingface.co/LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF/tree/e1acb714c8a8d504c0c7b0c8d11457086208e3d2)
+at revision `e1acb714c8a8d504c0c7b0c8d11457086208e3d2`.
+
+Muse accepts text only and always thinks. Its template takes `low`,
+`medium`, `high` and `xhigh`, and an omitted effort means `xhigh`. There is
+no off level, so `none` is rejected. The engine decodes its ATEM tool calls
+into the same `toolCall` events as the other models, and the client decides
+whether to execute them.
 
 ### Adaptive text windows in Mference
 
@@ -110,6 +123,9 @@ many tokens as the current one. It checks the first chunk before clearing
 the live sequence. A failure during transfer discards partial state and
 replays the prompt. The app excludes private chats and requires the user
 to enable document caching.
+
+Muse reuses only its live prefix. It cannot save an encrypted prefix and
+does not use draft decoding.
 
 See [context planning](../Sources/MferenceEngine/LlamaKVCapacity.swift)
 and the [model-free layout and cache tests](../Tests/MferenceEngine/GemmaMemoryTests.swift).
