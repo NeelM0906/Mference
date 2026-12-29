@@ -3346,6 +3346,7 @@ struct iq_activations {
 #define IQ_2P24 16777216.0f
 
 static inline void iq_load(device const packed_float4 * y, float scale, thread iq_activations & v) {
+#pragma METAL fp math_mode(safe)
     FOR_UNROLL (ushort i = 0; i < 8; ++i) {
         v.y[i] = float4(y[i])*scale;
     }
@@ -3660,6 +3661,7 @@ struct iq1_s_packed {
     static float factor() { return 1.0f; }
 
     static void activations(device const packed_float4 * y, thread iq_activations & v) {
+#pragma METAL fp math_mode(safe)
         iq_load(y, 1.0f, v);
         v.sum = iq_sum(v);
 
@@ -3682,6 +3684,7 @@ struct iq1_s_packed {
 
 // Weight k of the two entries in g, with top = g >> 12.
 static inline float2 iq1_s_codes(uint g, uint top, ushort k) {
+#pragma METAL fp math_mode(safe)
     const half2 h = as_type<half2>(k < 6 ? g & (0x00030003u << (2*k)) : top & (0x00030003u << (2*k - 12)));
     return float2(float(h[0]), float(h[1]));
 }
@@ -3746,9 +3749,10 @@ kernel void kernel_mul_mv_iq_packed(
     const uint ne01      = args.ne01;
     const uint first_row = (tgpig.x*nsg + sgitg)*nr0;
     const uint rows      = first_row < ne01 ? MIN(nr0, ne01 - first_row) : 0;
+    const uint base_row  = rows > 0 ? first_row : 0;
 
-    const uint64_t offset0 = first_row*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
-    const uint64_t offset1 =        r1*args.nb11 + (i12             )*args.nb12 + (i13             )*args.nb13;
+    const uint64_t offset0 = base_row*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
+    const uint64_t offset1 =       r1*args.nb11 + (i12             )*args.nb12 + (i13             )*args.nb13;
 
     device const ushort * x = (device const ushort *) (src0 + offset0);
     device const float  * y = (device const float  *) (src1 + offset1);
@@ -3808,7 +3812,7 @@ kernel void kernel_mul_mv_iq_packed(
 
     simdgroup_barrier(mem_flags::mem_threadgroup);
 
-    device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0 + first_row;
+    device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0 + base_row;
 
     for (uint row = 0; row < rows; ++row) {
         const float sum_all = simd_sum(sums[32*row + tiisg]);
