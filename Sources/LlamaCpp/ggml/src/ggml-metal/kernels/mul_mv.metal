@@ -3760,25 +3760,43 @@ kernel void kernel_mul_mv_iq_packed(
     }
 
     // A lane keeps its partial sum of each row at 32*row + lane.
-    const ushort end = 32*rows + tiisg;
-    for (ushort at = tiisg; at < end; at += 32) {
-        sums[at] = 0.0f;
+    for (uint row = 0; row < rows; ++row) {
+        sums[32*row + tiisg] = 0.0f;
     }
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     const uint nb32   = rows > 0 ? args.ne00/32 : 0;
     const uint stride = args.nb01/2;
-    const uint ib     = tiisg%(QK_K/32);
 
-    for (uint ib32 = tiisg; ib32 < nb32; ib32 += 32) {
+    for (uint step = 0; step < nb32; step += 32) {
+        // A last step of 1, 2, 4, 8 or 16 chunks would leave most lanes idle, so
+        // they split its rows. They go on with the sums of the first lanes, and
+        // every sum still adds the same terms in the same order.
+        const uint left  = nb32 - step;
+        const uint lanes = left < 32 && (left & (left - 1)) == 0 ? left : 32;
+        const uint lane  = tiisg & (lanes - 1);
+        const uint ib32  = step + lane;
+        const uint ib    = ib32%(QK_K/32);
+        const uint row0  = rows*(tiisg - lane        )/32;
+        const uint row1  = rows*(tiisg - lane + lanes)/32;
+
+        if (lanes < 32) {
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (ib32 >= nb32 || row0 == row1) {
+            break;
+        }
+
         iq_activations v;
         F::activations((device const packed_float4 *) (y + 32*ib32), v);
 
+        const ushort end = 32*row1 + lane;
+
         // Request the next row before working on this one. The last row repeats.
-        uint pos = ib32/(QK_K/32)*uint(F::words);
+        uint pos = row0*stride + ib32/(QK_K/32)*uint(F::words);
         typename F::weights next = F::load(x, pos, ib);
-        for (ushort at = tiisg; at < end; at += 32) {
+        for (ushort at = 32*row0 + lane; at < end; at += 32) {
             const typename F::weights w = next;
             pos += at + 32 < end ? stride : 0;
             next = F::load(x, pos, ib);
@@ -3786,6 +3804,8 @@ kernel void kernel_mul_mv_iq_packed(
             sums[at] = iq_dot(sums[at], w, v, codebook, ib);
         }
     }
+
+    simdgroup_barrier(mem_flags::mem_threadgroup);
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0 + first_row;
 
