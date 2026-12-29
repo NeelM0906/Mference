@@ -683,7 +683,7 @@ actor LlamaModel: EngineColdContextModel {
             }
         }
         try assembler.take(decoder.consumeFlushedText(utf8.finish()))
-        try assembler.take(decoder.finish())
+        try assembler.take(decoder.finish(truncated: hitLimit))
         assembler.finish()
         let decodeSeconds = (clock.now - decodeStart).seconds
         try Task.checkCancellation()
