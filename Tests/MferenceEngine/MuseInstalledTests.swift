@@ -738,11 +738,31 @@ struct MuseInstalledTests {
 
             history += [answer.message,
                         MuseFixtures.user("Who is the tenant on the signed lease? Reply with only the full name.")]
-            let tenant = try await muse.ask("follow-up", MuseFixtures.request(history, tools: tools, effort: effort,
-                                                                              limit: 2_048))
-            #expect(tenant.says("Orrin Vale"), "\(tenant.shown)")
+            let followUp = try await muse.ask("follow-up", MuseFixtures.request(history, tools: tools, effort: effort,
+                                                                                limit: 2_048))
+            var tenant = followUp
+            // Low effort may obey the system rule literally and repeat the exact lookup once.
+            if effort == .low, followUp.finish == .toolCalls {
+                try #require(followUp.calls.count == 1)
+                let repeatCall = try #require(followUp.calls.first)
+                try #require(repeatCall.name == "search_files" && repeatCall.name == call.name
+                             && !repeatCall.id.isEmpty && repeatCall.id != call.id)
+                let repeatArguments = try repeatCall.arguments.encoded()
+                try #require(repeatArguments == arguments)
+                let repeatSent = try JSONDecoder().decode(JSONValue.self, from: Data(repeatCall.argumentsJSON.utf8))
+                let repeatSentArguments = try repeatSent.encoded()
+                try #require(repeatSentArguments == arguments)
+
+                history += [followUp.message,
+                            Message(role: .tool, content: MuseFixtures.leases, toolCallID: repeatCall.id)]
+                tenant = try await muse.ask("follow-up answer", MuseFixtures.request(history, tools: tools,
+                                                                                     effort: effort, limit: 2_048))
+            }
+            #expect(tenant.calls.isEmpty && tenant.says("Orrin Vale"), "\(tenant.shown)")
             // A turn only ever adds to the prompt, so replaying it cannot undo the reuse.
-            let grows = answer.prompt.starts(with: lookup.prompt) && tenant.prompt.starts(with: answer.prompt)
+            let grows = answer.prompt.starts(with: lookup.prompt)
+                && followUp.prompt.starts(with: answer.prompt)
+                && tenant.prompt.starts(with: followUp.prompt)
             #expect(grows, "the replayed history changes tokens that were already read")
         }
     }
