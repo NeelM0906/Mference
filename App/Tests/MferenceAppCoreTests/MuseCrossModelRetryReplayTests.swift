@@ -167,6 +167,17 @@ private final class ReasoningHoldService: EngineServicing {
         try #require(chat.model == .museGlimmer30B)
         await ChatPipelineTests.ask(chat, "Solve this")
         try #require(service.requests.count == 2)
+        #expect(service.requests[1].model == .museGlimmer30B)
+        #expect(service.requests[1].turns.last?.content == """
+            Solve this
+
+            (Your thinking about this ended before you wrote an answer. \
+            The end of your notes so far:
+            <notes>
+            \(escaped)
+            </notes>
+            Keep your reasoning brief and write the answer directly from these notes now.)
+            """)
         try #require(chat.canAnswerNow)
         let cut = try #require(chat.messages.last)
         try #require(cut.model == .museGlimmer30B)
@@ -179,7 +190,16 @@ private final class ReasoningHoldService: EngineServicing {
 
         try #require(service.requests.count == 3)
         #expect(service.requests[2].model == other)
-        #expect(service.requests[2].turns.last?.content?.contains(escaped) == true)
+        #expect(service.requests[2].turns.last?.content == """
+            Solve this
+
+            (Your thinking about this ended before you wrote an answer. \
+            The end of your notes so far:
+            <notes>
+            \(escaped)
+            </notes>
+            Write the answer now from these notes, without thinking further.)
+            """)
         #expect(chat.errorMessage == nil)
         #expect(!chat.canAnswerNow)
         let answered = try #require(chat.messages.last)
@@ -270,6 +290,9 @@ private final class ReasoningHoldService: EngineServicing {
         try #require(museChat.canAnswerNow)
         museChat.answerNow()
         await museChat.waitUntilIdle()
+        try #require(museService.requests.count == 3)
+        #expect(museService.requests[2].turns.last?.content?.hasSuffix(
+            "Keep your reasoning brief and write the answer directly from these notes now.)") == true)
         #expect(museChat.messages.last?.model == .museGlimmer30B)
         #expect(museChat.messages.last?.reasoning == Self.quoted)
         await ChatPipelineTests.ask(museChat, "Continue.")

@@ -542,6 +542,31 @@ import Testing
         ])
     }
 
+    /// Cutoff retries without thinking notes ask Muse for brief reasoning and
+    /// a direct answer, while other models keep their existing wording.
+    @Test(arguments: AppModel.engineModels)
+    func cutoffRetryWithoutNotesUsesBriefReasoningWordingOnlyForMuse(_ model: AppModel) async throws {
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", finish: .length),
+            .init(content: "Direct answer."),
+        ])
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: container),
+                                 defaultModel: { model })
+        await ChatPipelineTests.ask(chat, "Solve this")
+
+        #expect(chat.errorMessage == nil)
+        try #require(service.requests.count == 2)
+        #expect(service.requests[1].model == model)
+        #expect(service.requests[1].options.thinking == false)
+        let expected = model == .museGlimmer30B
+            ? "Solve this\n\n(Your earlier try at this ended without an answer. "
+                + "Keep your reasoning brief and write the answer directly now.)"
+            : "Solve this\n\n(Your earlier try at this ended without an answer. "
+                + "Write the answer now, without thinking.)"
+        #expect(service.requests[1].turns.last?.content == expected)
+    }
+
     // MARK: Approvals, on the harness fixture
 
     static let declined = "You declined the change. It didn’t run."
