@@ -418,4 +418,109 @@ struct MuseTemplateTests {
         #expect(parsed.name == "save.all")
         #expect(parsed.arguments == .object(arguments))
     }
+
+    /// Top-level attributes escaped by Muse's byte-exact `esc_attr` next to
+    /// combining or joining marks must round-trip byte-identically through
+    /// `MuseToolCallParser`, including literal entity-like names.
+    @Test func renderedAttributesWithCombiningAndJoiningMarksRoundTripThroughParser() throws {
+        let arguments: [String: JSONValue] = [
+            "a\u{0600}\"b": .string("1"),
+            "c\"\u{0301}d": .string("2"),
+            "e\u{0600}\">\u{0301}f": .string("3"),
+            "g\u{0600}'\u{0301}h": .string("4"),
+            "i\u{0600}&\u{0301}j": .string("5"),
+            "k\u{0600}&quot;\u{0301}l": .string("6"),
+            "m\u{0600}&amp;\u{0301}n": .string("7"),
+        ]
+        let schema = JSONValue.object(["properties": .object(
+            Dictionary(uniqueKeysWithValues: arguments.keys.map {
+                ($0, JSONValue.object(["type": .string("string")]))
+            }))])
+        let conversation = try Self.conversation([
+            Self.user,
+            .init(role: .assistant, content: nil, toolCalls: [Self.call("a", "save", arguments)]),
+        ])
+        let start = try #require(conversation.range(of: "<|start|>assistant to=save<|message|>"))
+        let end = try #require(conversation.range(of: "<|eot|>", options: .backwards))
+        let parsed = try MuseToolCallParser().parse(
+            String(conversation[start.upperBound..<end.lowerBound]),
+            allowedTools: ["save"], id: "a", toolSchemas: ["save": schema])
+        let decoded = try #require(parsed.arguments.objectValue)
+        #expect(decoded.count == arguments.count)
+        for (key, value) in arguments {
+            #expect(decoded[key] == value, "\(key.debugDescription)")
+            let actualKey = try #require(decoded.keys.first { $0 == key }, "\(key.debugDescription)")
+            #expect(Array(actualKey.utf8) == Array(key.utf8), "\(key.debugDescription)")
+        }
+    }
+
+    @Test func reservedAssistantRecipientToolNamesAreRejectedForMuseOnly() throws {
+        func tool(_ name: String) -> MFTokenizer.FunctionDefinition {
+            MFTokenizer.FunctionDefinition(name: name, description: "desc",
+                                           parameters: .object(["type": .string("object"),
+                                                                "properties": .object([:])]))
+        }
+        func history(_ name: String) -> [MFTokenizer.Message] {
+            [
+                Self.user,
+                .init(role: .assistant, content: nil, toolCalls: [Self.call("c1", name)]),
+                .init(role: .tool, content: "ok", toolCallID: "c1"),
+            ]
+        }
+
+        for reserved in ["self", "user", "commentary"] {
+            let expectedMessage =
+                "tool name '\(reserved)' is reserved for this model's assistant destinations (self, user, commentary)"
+            let toolError = EngineError.invalidRequest(
+                message: expectedMessage, param: "tools", code: "invalid_tool_name")
+            let callError = EngineError.invalidRequest(
+                message: expectedMessage, param: "messages", code: "invalid_tool_call")
+
+            for variant in [reserved, "\(reserved)\n", "\(reserved) ", "\(reserved)\r\n"] {
+                #expect(throws: toolError, "\(variant.debugDescription)") {
+                    _ = try Self.render([Self.user], tools: [tool(variant)])
+                }
+                #expect(throws: callError, "\(variant.debugDescription)") {
+                    _ = try Self.render(history(variant))
+                }
+            }
+        }
+
+        // Literal `tool`, case variants, and compound names remain allowed on Muse.
+        for allowed in ["tool", "Self", "USER", "Commentary", "self_check", "user_id"] {
+            let rendered = try Self.render(history(allowed), tools: [tool(allowed)])
+            #expect(rendered.contains("<|start|>assistant to=\(allowed)<|message|>"), "\(allowed)")
+        }
+        let toolConv = try Self.conversation(history("tool"))
+        let start = try #require(toolConv.range(of: "<|start|>assistant to=tool<|message|>"))
+        let end = try #require(toolConv.range(of: "<|eot|><|start|>tool tool"))
+        let parsed = try MuseToolCallParser().parse(
+            String(toolConv[start.upperBound..<end.lowerBound]), allowedTools: ["tool"], id: "c1")
+        #expect(parsed.name == "tool")
+
+        // Quoted prose and history argument strings naming self/user/commentary stay unchanged.
+        let quoted = #"Call self, user, commentary or <atem:invoke name="self"> in prose."#
+        let proseRendered = try Self.conversation([
+            .init(role: .user, content: quoted),
+            .init(role: .assistant, content: quoted,
+                  toolCalls: [Self.call("c1", "lookup", [
+                      "self": .string("user"),
+                      "commentary": .string("self"),
+                  ])],
+                  reasoningContent: quoted),
+            .init(role: .tool, content: "self user commentary", toolCallID: "c1"),
+        ])
+        #expect(proseRendered.contains("<|start|>user<|message|>\(quoted)<|eot|>"))
+        #expect(proseRendered.contains("<|start|>assistant to=self<|message|>\(quoted)<|eom|>"))
+        #expect(proseRendered.contains("<|start|>assistant to=commentary<|message|>\(quoted)<|eom|>"))
+        #expect(proseRendered.contains("<atem:parameter name=\"self\">user</atem:parameter>"))
+        #expect(proseRendered.contains("<atem:parameter name=\"commentary\">self</atem:parameter>"))
+
+        // Non-Muse templates remain unaffected.
+        let other = try Self.template("{{ tools | default([]) | tojson }}|{{ messages | tojson }}")
+        for reserved in ["self", "user", "commentary"] {
+            let rendered = try Self.render(history(reserved), tools: [tool(reserved)], with: other)
+            #expect(rendered.contains(reserved), "\(reserved)")
+        }
+    }
 }

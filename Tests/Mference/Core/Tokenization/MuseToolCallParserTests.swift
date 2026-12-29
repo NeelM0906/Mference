@@ -220,4 +220,96 @@ struct MuseToolCallParserTests {
             #expect(!MuseToolCallParser.isToolName(invalid), "\(invalid.debugDescription)")
         }
     }
+
+    @Test func reservedAssistantDestinationsAreRejectedAsToolNames() throws {
+        for reserved in ["self", "user", "commentary"] {
+            #expect(!MuseToolCallParser.isToolName(reserved), "\(reserved)")
+            #expect(throws: ToolCallParserError.malformed, "\(reserved)") {
+                _ = try MuseToolCallParser().parse(call([], name: reserved),
+                                                   allowedTools: [reserved], id: "call_1")
+            }
+        }
+        // Literal `tool` is already a tool-calling destination in Muse's protocol,
+        // and case or compound variants do not match the reserved headers.
+        for allowed in ["tool", "Self", "USER", "Commentary", "self_check", "user_id", "get_commentary"] {
+            #expect(MuseToolCallParser.isToolName(allowed), "\(allowed)")
+            let parsed = try MuseToolCallParser().parse(call([("x", "1")], name: allowed),
+                                                        allowedTools: [allowed], id: "call_1")
+            #expect(parsed.name == allowed)
+            #expect(parsed.arguments == .object(["x": .integer(1)]))
+        }
+    }
+
+    /// Escaped XML entities in attribute names must decode byte-exactly in a
+    /// single pass even when immediately adjacent to Unicode combining or
+    /// joining characters, while keeping double-escaped entity spellings intact.
+    @Test func escapedEntitiesNextToCombiningAndJoiningMarksDecodeByteExactly() throws {
+        let cases: [(encoded: String, expected: String)] = [
+            ("a\u{0600}&quot;b", "a\u{0600}\"b"),
+            ("a\u{0600}&#39;b", "a\u{0600}'b"),
+            ("a\u{0600}&lt;b", "a\u{0600}<b"),
+            ("a\u{0600}&gt;b", "a\u{0600}>b"),
+            ("a\u{0600}&amp;b", "a\u{0600}&b"),
+            ("c&quot;\u{0301}d", "c\"\u{0301}d"),
+            ("c&#39;\u{0301}d", "c'\u{0301}d"),
+            ("c&lt;\u{0301}d", "c<\u{0301}d"),
+            ("c&gt;\u{0301}d", "c>\u{0301}d"),
+            ("c&amp;\u{0301}d", "c&\u{0301}d"),
+            ("e\u{0600}&quot;&gt;\u{0301}f", "e\u{0600}\">\u{0301}f"),
+            ("g\u{200D}&lt;\u{200D}h", "g\u{200D}<\u{200D}h"),
+            ("i\u{0600}&amp;quot;\u{0301}j", "i\u{0600}&quot;\u{0301}j"),
+            ("k\u{0600}&amp;amp;\u{0301}l", "k\u{0600}&amp;\u{0301}l"),
+            ("&amp;lt;\u{0301}", "&lt;\u{0301}"),
+            ("&amp;gt;\u{0301}", "&gt;\u{0301}"),
+            ("&amp;#39;\u{0301}", "&#39;\u{0301}"),
+            ("m&amp;&lt;\u{0301}", "m&<\u{0301}"),
+        ]
+        for (encoded, expected) in cases {
+            let parsed = try parse(call([(encoded, "v")]))
+            let arguments = try #require(parsed.arguments.objectValue, "\(encoded)")
+            #expect(arguments.count == 1, "\(encoded)")
+            let actualKey = try #require(arguments.keys.first, "\(encoded)")
+            #expect(Array(actualKey.utf8) == Array(expected.utf8), "\(encoded) -> \(actualKey.debugDescription)")
+            #expect(arguments[expected] == .string("v"), "\(encoded)")
+        }
+
+        // Single-pass decoding keeps a double-escaped entity name distinct from
+        // the decoded character name in the same call.
+        let distinct = try parse(call([
+            ("a\u{0600}&amp;quot;\u{0301}", "literal-entity"),
+            ("a\u{0600}&quot;\u{0301}", "quote"),
+            ("b&amp;lt;\u{0301}", "literal-lt"),
+            ("b&lt;\u{0301}", "lt"),
+        ]))
+        #expect(distinct.arguments == .object([
+            "a\u{0600}&quot;\u{0301}": .string("literal-entity"),
+            "a\u{0600}\"\u{0301}": .string("quote"),
+            "b&lt;\u{0301}": .string("literal-lt"),
+            "b<\u{0301}": .string("lt"),
+        ]))
+    }
+
+    @Test func escapedEntitiesNextToMarksCannotBypassDuplicateKeyRejection() {
+        let duplicatePairs: [[(String, String)]] = [
+            [("k'\u{0301}", "1"), ("k&#39;\u{0301}", "2")],
+            [("k\u{0600}'b", "1"), ("k\u{0600}&#39;b", "2")],
+            [("k&\u{0301}", "1"), ("k&amp;\u{0301}", "2")],
+            [("k\u{0600}&b", "1"), ("k\u{0600}&amp;b", "2")],
+            [("k\u{0600}&foo", "1"), ("k\u{0600}&amp;foo", "2")],
+            [("k&foo\u{0301}", "1"), ("k&amp;foo\u{0301}", "2")],
+            [("k&quot;\u{0301}", "1"), ("k&quot;\u{0301}", "2")],
+            [("k\u{0600}&lt;", "1"), ("k\u{0600}&lt;", "2")],
+        ]
+        for pair in duplicatePairs {
+            #expect(throws: ToolCallParserError.malformed, "\(pair)") {
+                _ = try parse(call(pair))
+            }
+        }
+        // Raw forbidden attribute delimiters remain rejected next to combining/joining marks.
+        for badKey in ["a\u{0600}<b", "a>\u{0301}b", "a\r\nb", "a\u{0600}\"b"] {
+            #expect(throws: ToolCallParserError.malformed, "\(badKey.debugDescription)") {
+                _ = try parse(call([(badKey, "1")]))
+            }
+        }
+    }
 }

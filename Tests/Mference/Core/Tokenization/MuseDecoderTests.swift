@@ -530,4 +530,38 @@ struct MuseDecoderTests {
         #expect(throws: ToolCallParserError.malformed) { _ = try decoder.finish(truncated: true) }
         #expect(decoder.payloadTokenCounts?.visible == 0)
     }
+
+    @Test func reservedAssistantNamesAreNeverExecutableEvenIfPassedAsAllowedTools() throws {
+        // Passing only reserved destination names leaves no callable tools, so
+        // `to=tool` is refused immediately at `<|message|>`.
+        let onlyReserved = StructuredAssistantDecoder(
+            tokenizer: tok, allowedTools: ["self", "user", "commentary"])
+        for step in steps(" to=tool") {
+            #expect(try onlyReserved.consume(tokenID: step.id, delta: step.delta).isEmpty)
+        }
+        #expect(throws: ToolCallParserError.unknownTool("tool")) {
+            _ = try onlyReserved.consume(tokenID: tok.channelEndID, delta: "<|message|>")
+        }
+
+        // Even alongside a real tool, invoking a reserved name via `to=tool` fails.
+        for reserved in ["self", "user", "commentary"] {
+            #expect(throws: ToolCallParserError.malformed, "\(reserved)") {
+                _ = try run(" to=tool<|message|>\(Self.atem(reserved, []))<|eot|>",
+                            allowed: ["get_weather", reserved])
+            }
+        }
+
+        // Literal `tool` is already a tool-calling recipient in Muse's protocol
+        // and decodes cleanly without leaking markup into content or reasoning.
+        let literalTool = try run(
+            " to=tool<|message|>\(Self.atem("tool", [("q", "hi")]))<|eot|>",
+            allowed: ["tool"])
+        #expect(literalTool.content.isEmpty)
+        #expect(literalTool.reasoning.isEmpty)
+        #expect(literalTool.calls == [
+            ParsedToolCall(id: "id-1", name: "tool",
+                           arguments: .object(["q": .string("hi")]),
+                           argumentsJSON: #"{"q":"hi"}"#),
+        ])
+    }
 }

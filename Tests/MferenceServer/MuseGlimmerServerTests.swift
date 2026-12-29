@@ -161,4 +161,117 @@ struct MuseGlimmerServerTests {
         #expect(request.reasoningEffort == .high && request.tools.map(\.name) == ["find_files"])
         #expect(request.messages.map(\.role) == [.system, .developer, .user])
     }
+
+    @Test func reservedAssistantDestinationToolNamesAreRejectedForMuseOnly() throws {
+        func toolField(_ name: String) -> String {
+            """
+            "tools":[{"type":"function","function":{"name":"\(name)","description":"desc",\
+            "parameters":{"type":"object","properties":{}}}}]
+            """
+        }
+        func historyMessages(_ name: String) -> String {
+            """
+            [{"role":"user","content":"Hi"},\
+            {"role":"assistant","content":null,"tool_calls":[\
+            {"id":"c1","type":"function","function":{"name":"\(name)","arguments":"{}"}}]},\
+            {"role":"tool","tool_call_id":"c1","content":"ok"}]
+            """
+        }
+
+        for reserved in ["self", "user", "commentary"] {
+            let expectedMessage =
+                "tool name '\(reserved)' is reserved for this model's assistant destinations (self, user, commentary)"
+            let toolRefusal = try #require(refusal(toolField(reserved)))
+            #expect(toolRefusal.param == "tools" && toolRefusal.code == "invalid_tool_name")
+            #expect(toolRefusal.message == expectedMessage)
+
+            let callRefusal = try #require(refusal("", messages: historyMessages(reserved)))
+            #expect(callRefusal.param == "messages" && callRefusal.code == "invalid_tool_call")
+            #expect(callRefusal.message == expectedMessage)
+
+            // Other dialects stay unchanged.
+            for dialect: ChatDialect in [.chatml, .minicpm, .gemma, .k2Horizon] {
+                let valid = try validate(toolField(reserved), messages: historyMessages(reserved), dialect: dialect)
+                #expect(valid.tools.map(\.name) == [reserved])
+                #expect(valid.messages[1].toolCalls.map(\.name) == [reserved])
+            }
+        }
+
+        // Literal `tool`, case variants, compound names, quoted prose, and history
+        // value strings remain allowed on Muse.
+        for allowed in ["tool", "Self", "USER", "Commentary", "self_check"] {
+            let valid = try validate(toolField(allowed), messages: historyMessages(allowed))
+            #expect(valid.tools.map(\.name) == [allowed])
+            #expect(valid.messages[1].toolCalls.map(\.name) == [allowed])
+        }
+        let proseMessages = """
+        [{"role":"user","content":"Discuss self, user, and commentary"},\
+        {"role":"assistant","content":"Calling tool with self/user/commentary",\
+        "reasoning_content":"Think about self, user, commentary",\
+        "tool_calls":[{"id":"c1","type":"function","function":{"name":"tool",\
+        "arguments":"{\\"self\\":\\"user\\",\\"commentary\\":\\"self\\"}"}}]},\
+        {"role":"tool","tool_call_id":"c1","content":"self user commentary"}]
+        """
+        let prose = try validate(toolField("tool"), messages: proseMessages)
+        #expect(prose.tools.map(\.name) == ["tool"])
+        #expect(prose.messages[1].toolCalls.map(\.name) == ["tool"])
+    }
+
+    @Test(arguments: [false, true])
+    func reservedAssistantDestinationToolNamesReturnHTTP400(stream: Bool) async throws {
+        let model = MuseModel()
+        let library = ServerModelLibrary(ids: [Self.id]) { _ in model }
+        let server = MferenceHTTPServer(library: library, queueLimit: 1)
+        let channel = try await server.start(port: 0)
+        let port = try #require(channel.localAddress?.port)
+
+        func post(_ body: String) async throws -> (status: Int, body: String) {
+            var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = Data(body.utf8)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            return ((response as? HTTPURLResponse)?.statusCode ?? 0, String(decoding: data, as: UTF8.self))
+        }
+
+        for reserved in ["self", "user", "commentary"] {
+            let offered = try await post("""
+            {"model":"\(Self.id)","stream":\(stream),"messages":\(Self.hello),\
+            "tools":[{"type":"function","function":{"name":"\(reserved)","description":"d",\
+            "parameters":{"type":"object","properties":{}}}}]}
+            """)
+            #expect(offered.status == 400, "\(reserved) offered: \(offered.body)")
+            #expect(offered.body.contains("invalid_tool_name"), "\(offered.body)")
+            #expect(offered.body.contains("'\(reserved)'"), "\(offered.body)")
+
+            let historical = try await post("""
+            {"model":"\(Self.id)","stream":\(stream),"messages":[\
+            {"role":"user","content":"Hi"},\
+            {"role":"assistant","content":null,"tool_calls":[\
+            {"id":"c1","type":"function","function":{"name":"\(reserved)","arguments":"{}"}}]},\
+            {"role":"tool","tool_call_id":"c1","content":"ok"}]}
+            """)
+            #expect(historical.status == 400, "\(reserved) historical: \(historical.body)")
+            #expect(historical.body.contains("invalid_tool_call"), "\(historical.body)")
+            #expect(historical.body.contains("'\(reserved)'"), "\(historical.body)")
+        }
+
+        // Literal `tool` is accepted over HTTP.
+        let allowed = try await post("""
+        {"model":"\(Self.id)","stream":\(stream),"messages":[\
+        {"role":"user","content":"Hi"},\
+        {"role":"assistant","content":null,"tool_calls":[\
+        {"id":"c1","type":"function","function":{"name":"tool","arguments":"{}"}}]},\
+        {"role":"tool","tool_call_id":"c1","content":"ok"}],\
+        "tools":[{"type":"function","function":{"name":"tool","description":"d",\
+        "parameters":{"type":"object","properties":{}}}}]}
+        """)
+        #expect(allowed.status == 200, "\(allowed.body)")
+
+        let received = await model.received
+        try await server.shutdown()
+        #expect(received.count == 1)
+        #expect(received.first?.tools.map(\.name) == ["tool"])
+        #expect(received.first?.messages[1].toolCalls.map(\.name) == ["tool"])
+    }
 }

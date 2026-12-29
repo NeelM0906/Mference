@@ -505,4 +505,75 @@ struct MuseGlimmerEngineTests {
         #expect(LlamaChatTemplate.keywordArguments(reasoningEffort: nil, preserveThinking: false,
                                                    readsEnableThinking: false, readsReasoningEffort: true).isEmpty)
     }
+
+    @Test func directEngineRejectsReservedMuseToolNamesOnlyForMuse() async throws {
+        func tool(_ name: String) -> MFTokenizer.FunctionDefinition {
+            MFTokenizer.FunctionDefinition(name: name, description: "desc",
+                                           parameters: .object(["type": .string("object"),
+                                                                "properties": .object([:])]))
+        }
+        func history(_ name: String) -> [MFTokenizer.Message] {
+            [
+                .init(role: .user, content: "Hi"),
+                .init(role: .assistant, content: nil,
+                      toolCalls: [.init(id: "c1", name: name, arguments: .object([:]))]),
+                .init(role: .tool, content: "ok", toolCallID: "c1"),
+            ]
+        }
+
+        let museBackend = FakeEngineBackend(defaultScript: FakeEngineScript(
+            traits: EngineModelTraits(chatDialect: .museGlimmer, maxContext: 4_096, acceptsReasoningEffort: true)))
+        let museModel = try await museBackend.load(
+            FakeEngineBackend.descriptor(id: EngineProductSlot.museGlimmer30B.modelID),
+            options: EngineLoadOptions())
+
+        for reserved in ["self", "user", "commentary"] {
+            let expectedMessage =
+                "tool name '\(reserved)' is reserved for this model's assistant destinations (self, user, commentary)"
+            let toolError = EngineError.invalidRequest(
+                message: expectedMessage, param: "tools", code: "invalid_tool_name")
+            let callError = EngineError.invalidRequest(
+                message: expectedMessage, param: "messages", code: "invalid_tool_call")
+
+            await #expect(throws: toolError, "\(reserved) offered") {
+                _ = try await museModel.prepare(EngineRequest(
+                    messages: [.init(role: .user, content: "Hi")],
+                    tools: [tool(reserved)],
+                    maximumCompletionTokens: 16))
+            }
+            await #expect(throws: callError, "\(reserved) history") {
+                _ = try await museModel.prepare(EngineRequest(
+                    messages: history(reserved),
+                    maximumCompletionTokens: 16))
+            }
+        }
+
+        // Literal `tool`, quoted prose, and history argument values remain allowed on Muse.
+        _ = try await museModel.prepare(EngineRequest(
+            messages: [
+                .init(role: .user, content: "Ask self, user, and commentary"),
+                .init(role: .assistant, content: "self user commentary",
+                      toolCalls: [.init(id: "c1", name: "tool",
+                                        arguments: .object(["self": .string("commentary"), "user": .string("self")]))],
+                      reasoningContent: "Consider self, user, commentary"),
+                .init(role: .tool, content: "self user commentary", toolCallID: "c1"),
+            ],
+            tools: [tool("tool")],
+            maximumCompletionTokens: 16))
+
+        // Other dialects keep accepting self, user, and commentary.
+        for dialect: ChatDialect in [.chatml, .minicpm, .gemma, .k2Horizon] {
+            let backend = FakeEngineBackend(defaultScript: FakeEngineScript(
+                traits: EngineModelTraits(chatDialect: dialect, maxContext: 4_096)))
+            let model = try await backend.load(
+                FakeEngineBackend.descriptor(id: "model-\(dialect.rawValue)"),
+                options: EngineLoadOptions())
+            for reserved in ["self", "user", "commentary"] {
+                _ = try await model.prepare(EngineRequest(
+                    messages: history(reserved),
+                    tools: [tool(reserved)],
+                    maximumCompletionTokens: 16))
+            }
+        }
+    }
 }
