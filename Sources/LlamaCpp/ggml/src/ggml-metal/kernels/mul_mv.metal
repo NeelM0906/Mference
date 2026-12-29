@@ -3775,10 +3775,13 @@ kernel void kernel_mul_mv_iq_packed(
         iq_activations v;
         F::activations((device const packed_float4 *) (y + 32*ib32), v);
 
+        // Request the next row before working on this one. The last row repeats.
         uint pos = ib32/(QK_K/32)*uint(F::words);
+        typename F::weights next = F::load(x, pos, ib);
         for (ushort at = tiisg; at < end; at += 32) {
-            const typename F::weights w = F::load(x, pos, ib);
-            pos += stride;
+            const typename F::weights w = next;
+            pos += at + 32 < end ? stride : 0;
+            next = F::load(x, pos, ib);
 
             sums[at] = iq_dot(sums[at], w, v, codebook, ib);
         }
