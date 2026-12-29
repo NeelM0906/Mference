@@ -95,7 +95,7 @@ or hardware qualification. The engine checks the retained position range
 before using a prefix. If an edit needs an evicted key, it replays from
 the beginning or restores a valid encrypted prefix.
 
-MiniCPM5 15B, Swift-Qwen4 and Pico (IFM K2-Horizon 3.7B) use Q8 K and V for adaptive text on Metal.
+MiniCPM5 15B, Swift-Qwen4, Pico (IFM K2-Horizon 3.7B) and Muse use Q8 K and V for adaptive text on Metal.
 When the preferred window is unavailable, the engine checks the actual
 precision and memory cost of a smaller allocation before proceeding.
 Swift-Qwen4 keeps its index in FP16. On 32 GiB Macs its adaptive path
@@ -124,8 +124,25 @@ the live sequence. A failure during transfer discards partial state and
 replays the prompt. The app excludes private chats and requires the user
 to enable document caching.
 
-Muse reuses only its live prefix. It cannot save an encrypted prefix and
-does not use draft decoding.
+Muse keeps all 52 layers (13 global and 39 local) at the full 256-padded
+context length (`swa_full`), and reuses only its live prefix. It cannot
+save an encrypted prefix and does not use draft decoding. Quantized KV
+also allocates per-layer F32 Hadamard rotation matrices in llama.cpp
+(`52 × (128² + 64²) × 4 = 4,259,840` bytes, ~4.06 MiB), which the memory
+budget charges alongside the 256-padded KV rows and 1 GiB scratch
+allowance. Under the adaptive app policy (`Q8_0`), Muse plans for up to
+65,536 positions (1,768 MiB of KV plus 4,259,840 bytes of rotation
+matrices); on a busy 32 GiB Mac where that window cannot be admitted, it
+falls back to the 32,768-position `Q8_0` baseline (884 MiB of KV plus
+4,259,840 bytes, 2,004,942,848 bytes with scratch) or a smaller
+4,096-aligned `Q8_0` window that fits the prompt and reply. A fixed load
+defaults to 32,768 positions in FP16 (1,664 MiB of KV, no rotation
+matrices, 2,688 MiB with scratch). If live memory cannot admit that
+unrequested default, Muse halves it (down to 16,384 or 8,192 positions)
+until it fits and reports the granted size in `EngineModelTraits.maxContext`.
+An explicit `ggufMaxContext` is never halved: it is admitted whole
+(charging the 256-padded allocation) or refused with
+`LlamaBackendError.memoryUnavailable`.
 
 See [context planning](../Sources/MferenceEngine/LlamaKVCapacity.swift)
 and the [model-free layout and cache tests](../Tests/MferenceEngine/GemmaMemoryTests.swift).
@@ -512,15 +529,22 @@ backend per kind and calls `load` only with no other model resident.
 `EngineLoadOptions` carries one set of options for every backend:
 
 - `ggufMaxContext` sets a fixed GGUF context and disables adaptive growth.
-  A fixed window defaults to 32,768 tokens and respects the native maximum.
-  The server's numeric `--max-context` can lower that default. Padding
-  inside llama.cpp never increases the caller's usable token count.
+  When `ggufMaxContext` is nil, a fixed load defaults to the smaller of
+  32,768 tokens and the native maximum (with FP16 KV by default); for Muse,
+  that unrequested default may halve down to 8,192 tokens under memory
+  pressure, and `traits.maxContext` reports the window actually allocated.
+  An explicit `ggufMaxContext` (including the server's numeric
+  `--max-context`) is admitted whole or refused, never lowered. Padding to
+  256 positions inside llama.cpp is charged to the memory budget and never
+  increases the caller's usable token count.
 - `growTextContext` defaults to false in the engine. When enabled on a
   supported layout, `traits.maxContext` is the planning ceiling.
   `kvCacheType` defaults to FP16 in the library.
-- `EngineModelDescriptor.resolvedContext(options:)` gives the value before
-  loading for `/v1/models`. Adaptive clients should read
-  `EnginePreparedPrompt.contextLimit` after preparing each request.
+- `EngineModelDescriptor.resolvedContext(options:)` gives the pre-load
+  `max_model_len` value for `/v1/models` from the descriptor and load
+  options alone, so it does not reflect runtime halving of Muse's default
+  fixed window or adaptive growth above 32,768. Adaptive clients should
+  read `EnginePreparedPrompt.contextLimit` after preparing each request.
 - `draftDecoding` can permit MTP when the file contains a supported draft
   head and the memory plan allows it. `.off` disables it. `traits.usesDraftDecoding`
   reports which, and `EngineTimings` carries drafted and accepted tokens.

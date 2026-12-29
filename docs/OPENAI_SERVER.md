@@ -322,10 +322,14 @@ Endpoints:
 - `GET /v1/models`
 - `POST /v1/chat/completions`
 
-Each model in `GET /v1/models` carries `max_model_len`, the context window
-for prompt plus completion. The engine applies the requested limit and
-the model's own cap. This comes from the catalog, so
-listing loads nothing and answers during a model load.
+Each model in `GET /v1/models` carries `max_model_len`, the configured
+context limit for prompt plus completion (`min(requested, 32768, native)`
+or `min(32768, native)` when `--max-context` is omitted or `max`). This
+comes from the catalog and startup flags, so listing loads nothing and
+answers during a model load. It does not reflect runtime sizing: under
+memory pressure Muse can load an unrequested default fixed window smaller
+than 32,768, and `--app-gguf` can grow supported models up to 65,536
+tokens while `max_model_len` remains 32,768.
 
 Each model also carries `engine`, always `llama.cpp`. It is metadata for a
 model picker and changes nothing else about the API.
@@ -416,18 +420,31 @@ The server runs one model at a time and returns one choice. It does not
 support the Responses API, legacy Completions, embeddings, multimodal input, structured output,
 batching, or log probabilities.
 
-`--max-context 8192` limits every model to 8,192 tokens including the reply.
-The server uses the smaller of 32,768 and the model's own maximum, unless an
-explicit number lowers that limit. Omitting the flag or choosing `max` keeps
-this default. The server enforces the advertised limit even when llama.cpp
-pads the allocation.
+By default (without `--app-gguf`), the server loads a fixed FP16 KV
+context capped at the smaller of 32,768 tokens and the model's own maximum.
+`--max-context <N>` accepts `1...262144` (clamped to 32,768) and sets an
+explicit fixed limit for prompt plus reply; omitting `--max-context` or
+passing `--max-context max` keeps the unrequested 32,768 default. For Muse,
+an unrequested default fixed FP16 load tries 32,768 tokens and, if live
+memory cannot admit it (for example under the 2 GiB cold mapped allowance
+on a busy 32 GiB Mac), halves down to 16,384 or 8,192 tokens; requests are
+then enforced against that actual allocated window even though
+`GET /v1/models` still reports `max_model_len: 32768`. An explicit numeric
+`--max-context` (including `--max-context 32768` or `--max-context 8192`)
+is never halved: if it does not fit, the load fails with HTTP 503
+(`insufficient_memory`). llama.cpp's 256-position padding is charged to
+admission and never increases the usable token limit.
 
 For the Mac app’s adaptive memory policy, launch
-`MferenceServer --library --app-gguf`. Omit `--max-context` when using
-this mode. Clients still see the default request limit. The app
-policy selects the KV format and starting allocation per model and
-can grow the allocation for a longer request. The prompt cache flags
-still apply. See the
+`MferenceServer --library --app-gguf`. `--app-gguf` cannot be combined with
+`--max-context`. `GET /v1/models` still advertises `max_model_len: 32768`,
+while the app policy selects the KV format and starting allocation per
+model and can grow up to 65,536 tokens for longer text requests (using
+`Q8_0` KV for MiniCPM5, Swift-Qwen4, Pico and Muse, and FP16 for Gemma R4).
+For Muse, adaptive `Q8_0` keeps all 52 layers at the full padded length
+plus 4,259,840 bytes of per-layer F32 rotation matrices, and can start at
+32,768 (or a smaller 4,096-aligned window that fits the request) when live
+memory cannot admit 65,536. The prompt cache flags still apply. See the
 [paired comparison guide](GGUF_BENCHMARKS.md#compare-the-apps-memory-settings).
 
 Each model has its own [memory floor](ENGINE.md#models-and-identifiers). Use one
