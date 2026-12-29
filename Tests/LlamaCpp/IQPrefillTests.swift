@@ -29,7 +29,7 @@ struct IQPrefillTests {
         llama_backend_init()
         let gpu = try #require(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nil))
         defer { ggml_backend_free(gpu) }
-        let ctx = try #require(ggml_init(.init(mem_size: 128 * ggml_tensor_overhead(),
+        let ctx = try #require(ggml_init(.init(mem_size: 160 * ggml_tensor_overhead(),
                                               mem_buffer: nil, no_alloc: true)))
         defer { ggml_free(ctx) }
         func check(_ type: ggml_type, _ k: Int, _ rows: Int, _ tokens: Int, batches: Int = 1,
@@ -75,6 +75,19 @@ struct IQPrefillTests {
         for type in [GGML_TYPE_IQ1_M, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ4_NL, GGML_TYPE_Q2_K, GGML_TYPE_Q3_K] {
             try check(type, 6_656, 4_096, 512, staged: false)
         }
+
+        // Aligned nonzero views stay eligible; a misaligned input view keeps
+        // the original kernel.
+        let wParent = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_IQ3_S, 2_048, 2_049))
+        let wRow = ggml_row_size(GGML_TYPE_IQ3_S, 2_048)
+        let wAligned = try #require(ggml_view_2d(ctx, wParent, 2_048, 2_048, wRow, wRow))
+        let xParent = try #require(ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 2_048 * 65))
+        let xAligned = try #require(ggml_view_2d(ctx, xParent, 2_048, 64, 2_048 * 4, 2_048 * 4))
+        let xMisaligned = try #require(ggml_view_2d(ctx, xParent, 2_048, 64, 2_048 * 4, 4))
+        let alignedOp = try #require(ggml_mul_mat(ctx, wAligned, xAligned))
+        let misalignedOp = try #require(ggml_mul_mat(ctx, wAligned, xMisaligned))
+        #expect(reserved(gpu, alignedOp) == (Self.supported ? packed(2_048, 64, after: alignedOp) : 0))
+        #expect(reserved(gpu, misalignedOp) == 0)
     }
 
     /// Ends in every kind of partial fragment, strip and 128-token tile.
@@ -95,7 +108,9 @@ struct IQPrefillTests {
         for tokens in [17, 24, 25, 32, 33, 40, 41, 48, 49, 56, 57, 64] {
             try compare(type, 2_048, 2_048, tokens, log: tokens == 41)
         }
-        for tokens in [17, 31, 40, 47, 49, 64] { try compare(type, 2_048, 8_192, tokens) }
+        for tokens in [17, 31, 40, 47, 49, 64] {
+            try compare(type, 2_048, 8_192, tokens, log: tokens == 64)
+        }
         try compare(type, 2_304, 2_112, 43, scales: Self.subnormal)
     }
 
@@ -146,39 +161,110 @@ struct IQPrefillTests {
         }
     }
 
-    /// One-hot activations read single columns, so each output is a weight.
-    /// The CPU decoder is an independent reference for every format.
-    @Test(arguments: IQPrefillTests.formats, [64, 256])
-    func oneHotTokensReadTheDecodedWeights(_ type: ggml_type, _ tokens: Int) throws {
-        let k = 2_048, rows = 2_048
-        try withMetal { gpu, ctx in
-            let w = try #require(ggml_new_tensor_2d(ctx, type, Int64(k), Int64(rows)))
-            let x = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_F32, Int64(k), Int64(tokens)))
-            let y = try #require(ggml_mul_mat(ctx, w, x))
-            let graph = try #require(ggml_new_graph(ctx))
-            ggml_build_forward_expand(graph, y)
-            let buffer = try #require(ggml_backend_alloc_ctx_tensors(ctx, gpu))
-            defer { ggml_backend_buffer_free(buffer) }
+    /// Contiguous weight and activation views with 16-byte-aligned nonzero
+    /// offsets still run the packed path across R=1 short, R=2 short and wide
+    /// tiles, and never read the guard rows bordering either view.
+    @Test(arguments: IQPrefillTests.formats)
+    func alignedNonzeroViewsUseThePackedPath(_ type: ggml_type) throws {
+        let k = 2_048
+        let wRowBytes = ggml_row_size(type, Int64(k))
+        let xRowBytes = k * 4, pitch = xRowBytes + 16
+        try #require(wRowBytes > 0 && wRowBytes % 16 == 0)
+        try #require(xRowBytes > 0 && xRowBytes % 16 == 0)
+        for (rows, tokens) in [(2_048, 41), (8_192, 64), (2_048, 130)] {
+            try withMetal { gpu, ctx in
+                let wParent = try #require(ggml_new_tensor_2d(ctx, type, Int64(k), Int64(rows + 2)))
+                let wView = try #require(ggml_view_2d(ctx, wParent, Int64(k), Int64(rows), wRowBytes, wRowBytes))
+                let ctrlW = try #require(ggml_new_tensor_2d(ctx, type, Int64(k), Int64(rows)))
+                let xParent = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_F32, Int64(k), Int64(tokens + 2)))
+                let xView = try #require(ggml_view_2d(ctx, xParent, Int64(k), Int64(tokens), xRowBytes, xRowBytes))
+                let ctrlParent = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_F32, Int64(k + 4), Int64(tokens)))
+                let ctrlPadded = try #require(ggml_view_2d(ctx, ctrlParent, Int64(k), Int64(tokens), pitch, 0))
+                let result = try #require(ggml_mul_mat(ctx, wView, xView))
+                let control = try #require(ggml_mul_mat(ctx, ctrlW, ctrlPadded))
+                let label = "\(name(type)) aligned views \(k)x\(rows), \(tokens) tokens"
+                #expect(reserved(gpu, result) == (Self.supported ? packed(k, tokens, after: result) : 0), "\(label)")
+                #expect(reserved(gpu, control) == 0, "\(label)")
+                let graph = try #require(ggml_new_graph(ctx))
+                for node in [result, control] {
+                    try #require(ggml_backend_supports_op(gpu, node))
+                    ggml_build_forward_expand(graph, node)
+                }
+                let buffer = try #require(ggml_backend_alloc_ctx_tensors(ctx, gpu))
+                defer { ggml_backend_buffer_free(buffer) }
+                let probe = Self.supported ? try overlay(ctx, result, count: 8) : nil
 
-            fill(w, try blocks(type, Self.exact, seed: 5))
-            var bytes = [UInt8](repeating: 0, count: ggml_nbytes(w))
-            bytes.withUnsafeMutableBytes { ggml_backend_tensor_get(w, $0.baseAddress, 0, $0.count) }
-            var weights = [Float](repeating: .nan, count: k * rows)
-            let traits = try #require(ggml_get_type_traits(type))
-            let decode = try #require(traits.pointee.to_float)
-            bytes.withUnsafeBytes { raw in
-                weights.withUnsafeMutableBufferPointer { decode(raw.baseAddress, $0.baseAddress, Int64(k * rows)) }
+                fill(wParent, try blocks(type, Self.ordinary, seed: 53))
+                var wBytes = [UInt8](repeating: 0, count: wRowBytes * rows)
+                wBytes.withUnsafeMutableBytes { ggml_backend_tensor_get(wParent, $0.baseAddress, wRowBytes, $0.count) }
+                wBytes.withUnsafeBytes { ggml_backend_tensor_set(ctrlW, $0.baseAddress, 0, $0.count) }
+                // Surrounding rows in xParent and padded columns in ctrlParent stay NaN.
+                ggml_backend_tensor_memset(xParent, 0xFF, 0, ggml_nbytes(xParent))
+                ggml_backend_tensor_memset(ctrlParent, 0xFF, 0, ggml_nbytes(ctrlParent))
+                let input = noise(k * tokens, seed: 59)
+                input.withUnsafeBytes { raw in
+                    ggml_backend_tensor_set(xParent, raw.baseAddress, xRowBytes, raw.count)
+                    for token in 0..<tokens {
+                        ggml_backend_tensor_set(ctrlParent, raw.baseAddress! + token * xRowBytes, token * pitch, xRowBytes)
+                    }
+                }
+                if let probe { ggml_backend_tensor_memset(probe, 0xFF, 0, ggml_nbytes(probe)) }
+                try #require(ggml_backend_graph_compute(gpu, graph) == GGML_STATUS_SUCCESS)
+                if let probe {
+                    var halves = [UInt16](repeating: 0xFFFF, count: 8)
+                    halves.withUnsafeMutableBytes { ggml_backend_tensor_get(probe, $0.baseAddress, 0, $0.count) }
+                    #expect(!halves.contains(0xFFFF), "\(label): the packed path did not run")
+                }
+                expectSameBits(values(result), values(control), label)
             }
+        }
+    }
 
-            // Spread over the row and all eight positions within a fragment.
-            func column(_ token: Int) -> Int { token * (k / tokens) + token % 8 }
-            var input = [Float](repeating: 0, count: k * tokens)
-            for token in 0..<tokens { input[token * k + column(token)] = 1 }
-            input.withUnsafeBytes { ggml_backend_tensor_set(x, $0.baseAddress, 0, $0.count) }
-            try #require(ggml_backend_graph_compute(gpu, graph) == GGML_STATUS_SUCCESS)
-            let output = values(y)
-            let wrong = output.indices.first { output[$0] != weights[($0 % rows) * k + column($0 / rows)] }
-            #expect(wrong == nil, "\(name(type)) differs from the decoded weights, \(tokens) tokens")
+    /// One-hot activations read single columns, so each output is a weight.
+    /// The CPU decoder is an independent reference for every format across
+    /// the R=1 short (2,048 rows), R=2 short (8,192 rows) and wide paths.
+    @Test(arguments: IQPrefillTests.formats)
+    func oneHotTokensReadTheDecodedWeights(_ type: ggml_type) throws {
+        let k = 2_048
+        for (rows, tokens) in [(2_048, 64), (8_192, 64), (2_048, 256)] {
+            try withMetal { gpu, ctx in
+                let w = try #require(ggml_new_tensor_2d(ctx, type, Int64(k), Int64(rows)))
+                let x = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_F32, Int64(k), Int64(tokens)))
+                let y = try #require(ggml_mul_mat(ctx, w, x))
+                let label = "\(name(type)) \(k)x\(rows), \(tokens) tokens"
+                #expect(reserved(gpu, y) == (Self.supported ? packed(k, tokens, after: y) : 0), "\(label)")
+                let graph = try #require(ggml_new_graph(ctx))
+                ggml_build_forward_expand(graph, y)
+                let buffer = try #require(ggml_backend_alloc_ctx_tensors(ctx, gpu))
+                defer { ggml_backend_buffer_free(buffer) }
+                let probe = Self.supported ? try overlay(ctx, y, count: 8) : nil
+
+                fill(w, try blocks(type, Self.exact, seed: 5))
+                var bytes = [UInt8](repeating: 0, count: ggml_nbytes(w))
+                bytes.withUnsafeMutableBytes { ggml_backend_tensor_get(w, $0.baseAddress, 0, $0.count) }
+                var weights = [Float](repeating: .nan, count: k * rows)
+                let traits = try #require(ggml_get_type_traits(type))
+                let decode = try #require(traits.pointee.to_float)
+                bytes.withUnsafeBytes { raw in
+                    weights.withUnsafeMutableBufferPointer { decode(raw.baseAddress, $0.baseAddress, Int64(k * rows)) }
+                }
+
+                // Spread over the row and all eight positions within a fragment.
+                func column(_ token: Int) -> Int { token * (k / tokens) + token % 8 }
+                var input = [Float](repeating: 0, count: k * tokens)
+                for token in 0..<tokens { input[token * k + column(token)] = 1 }
+                input.withUnsafeBytes { ggml_backend_tensor_set(x, $0.baseAddress, 0, $0.count) }
+                if let probe { ggml_backend_tensor_memset(probe, 0xFF, 0, ggml_nbytes(probe)) }
+                try #require(ggml_backend_graph_compute(gpu, graph) == GGML_STATUS_SUCCESS)
+                if let probe {
+                    var halves = [UInt16](repeating: 0xFFFF, count: 8)
+                    halves.withUnsafeMutableBytes { ggml_backend_tensor_get(probe, $0.baseAddress, 0, $0.count) }
+                    #expect(!halves.contains(0xFFFF), "\(label): the packed path did not run")
+                }
+                let output = values(y)
+                let wrong = output.indices.first { output[$0] != weights[($0 % rows) * k + column($0 / rows)] }
+                #expect(wrong == nil, "\(label) differs from the decoded weights")
+            }
         }
     }
 
