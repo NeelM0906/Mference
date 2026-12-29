@@ -255,9 +255,21 @@ groups can share the 8 KiB IQ2_S lookup table for a Swift-Qwen4 routed
 gate or up projection. This requires 2,048 inputs, 512 outputs, aligned
 buffers and the full eight selected experts. The loader rebuilds from
 bundled sources if the default Metal library fails to load or lacks any
-of six compatibility markers. The app build separately checks the full
+of its compatibility markers. The app build separately checks the full
 set of required functions. A library can pass the marker check and still
 be missing another function, so run both checks when replacing kernels.
+
+On M1 Max, packed kernels multiply one token by a dense IQ1_S, IQ2_XXS,
+IQ2_XS, IQ2_S, IQ3_XXS or IQ3_S matrix with at least 1,024 inputs and
+2,048 outputs. The rule depends on the format and shape, not the model.
+It needs contiguous tensors with FP32 activations and output, weights
+aligned to 2 bytes and vectors aligned to 4. Each threadgroup stages the
+codebook once, next to its partial sums, in at most 12 KiB of threadgroup
+memory. This path reserves no device memory. Products and sums keep the
+order and precision of the generic kernels for activations below 2^104.
+Routed experts, smaller matrices and other GPUs keep their original
+kernels, as does an operation whose packed pipeline is missing or cannot
+run all its SIMD groups.
 
 The Gemma RMS and residual fusion writes both the skip row and the
 next normalized row while they are live. On M1, the single-token
@@ -288,6 +300,12 @@ partial tiles, offset views and allocation limits. The [attention
 tests](../Tests/LlamaCpp/GemmaAttentionTests.swift) compare grouped paths
 with generic attention. See [vendoring](../Sources/LlamaCpp/vendoring/VENDORING.md)
 to reproduce the local patches against the upstream pin.
+
+[IQDecodeTests](../Tests/LlamaCpp/IQDecodeTests.swift) compiles the
+single-token IQ kernels from the checkout. It compares the packed and
+generic kernels bit for bit, and both with a scalar CPU model, over every
+codebook index, sign pattern and block scale. It then runs complete
+projections through the engine's own dispatch.
 
 [SwiftQwenProjectionTests](../Tests/LlamaCpp/SwiftQwenProjectionTests.swift)
 compares synthetic IQ2_S expert projections with reference columns during
@@ -330,6 +348,8 @@ test. A previously valid library can load with incompatible kernels.
 The loader checks for the ordered expert reduction and recurrent
 preparation kernels and recompiles from source if either is missing. The test requires identical bytes in every
 run. Only a tensor-capable GPU exercises the separate tensor library.
+Only M1 Max dispatches the dense IQ kernels. Other GPUs log the same
+fixtures from the generic kernels, so a run there does not qualify them.
 
 ### Memory simulation and live admission
 

@@ -51,6 +51,8 @@ func verify(_ root: URL) throws {
         "kernel_mul_mv_q6_K_f32_swift_hc4",
         "kernel_mul_mv_q8_0_f32_swift_hc",
         "kernel_mul_mv_q8_0_f32_mini", "kernel_mul_mv_q5_K_f32_swift",
+        "kernel_mul_mv_iq1_s_f32_packed", "kernel_mul_mv_iq2_xxs_f32_packed", "kernel_mul_mv_iq2_xs_f32_packed",
+        "kernel_mul_mv_iq2_s_f32_packed", "kernel_mul_mv_iq3_xxs_f32_packed", "kernel_mul_mv_iq3_s_f32_packed",
         "kernel_flash_attn_ext_f16_gemma_global_h2", "kernel_flash_attn_ext_f16_gemma_local_h2",
         "kernel_flash_attn_ext_f16_minicpm_h4", "kernel_flash_attn_ext_f16_minicpm_packed_h4",
         "kernel_flash_attn_ext_f16_minicpm_pack_f16", "kernel_flash_attn_ext_f16_minicpm_pack_q8",

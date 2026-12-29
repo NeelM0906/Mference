@@ -121,6 +121,22 @@ The vendor script also applies these patches to the pinned upstream tree.
   Routed experts and all other devices, shapes and batches keep their
   kernels. K order, half operands and FP32 accumulation are unchanged. See the
   [parity, boundary and fallback tests](../../../Tests/LlamaCpp/IQPrefillTests.swift).
+- [iq-decode.patch](iq-decode.patch) also follows the K2 patch. It adds six
+  entry points, `kernel_mul_mv_<type>_f32_packed`, for one token times a
+  dense matrix in the same formats, and changes no existing kernel. They
+  read codebook bytes as subnormal halves, set four signs with one XOR and
+  stage the codebook once per threadgroup, next to the partial sums. Fast
+  math is off, and products, sums and fused steps keep the compiled order
+  of the generic kernels. Activations must stay below 2^104.
+- [iq-decode-dispatch.patch](iq-decode-dispatch.patch) selects those kernels
+  on M1 Max from 1,024 inputs and 2,048 outputs. Apply it after both other
+  IQ patches: `iq-prefill.patch` defines the format check it calls and adds
+  the library markers next to its own. Keep the codebook sizes, rows, SIMD
+  groups and threadgroup memory, at most 12 KiB, in sync with the kernels.
+  No device memory is reserved. Other devices, shapes and batches keep the
+  generic kernels, and so does a missing or undersized pipeline. Update the
+  entry point inventory and parity fixtures above with any IQ patch. See the
+  [scalar, parity and dispatch tests](../../../Tests/LlamaCpp/IQDecodeTests.swift).
 
 ## Re-vendoring and checking
 

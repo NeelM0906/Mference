@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -58,6 +59,14 @@ class MetalParityTests(unittest.TestCase):
                       stale.replace("= false", "= true")):
             with self.assertRaises(ValueError):
                 metal.compare(self.root, self.source, self.binary, self.malformed, stale=wrong)
+
+    def test_decode_fixtures_match_the_swift_suite(self):
+        # A shape added to the suite must also be compared between libraries.
+        suite = (metal.ROOT / "Tests/LlamaCpp/IQDecodeTests.swift").read_text()
+        shapes = re.findall(r"\(GGML_TYPE_(IQ\w+), ([\d_]+), ([\d_]+)\)", suite)
+        logged = {f"iq-decode-{q.lower()}-{int(k)}-{int(rows)}" for q, k, rows in shapes}
+        self.assertEqual({key for key in metal.CASES if key.startswith("iq-decode-")}, logged)
+        self.assertRegex("IQDecodeTests", f"^(?:{metal.FILTER})$")
 
     def test_package_must_retain_the_same_fallback_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
