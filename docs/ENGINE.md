@@ -279,8 +279,10 @@ IQ2_XS, IQ2_S, IQ3_XXS or IQ3_S matrix with at least 1,024 inputs and
 2,048 outputs. The rule depends on the format and shape, not the model.
 It needs contiguous tensors with FP32 activations and output, weights
 aligned to 2 bytes and vectors aligned to 4. Each threadgroup stages the
-codebook once, next to its partial sums, in at most 12 KiB of threadgroup
-memory. This path reserves no device memory. Products and sums keep the
+codebook once, next to its partial sums, in at most 12 KiB of dynamic
+threadgroup memory, plus up to 1 KiB of static threadgroup memory for the
+sign lookup table (at most 13 KiB combined). This path reserves no device
+memory. Products and sums keep the
 order and precision of the generic kernels for activations below 2^104.
 Routed experts, smaller matrices and other GPUs keep their original
 kernels, as does an operation whose packed pipeline is missing or cannot

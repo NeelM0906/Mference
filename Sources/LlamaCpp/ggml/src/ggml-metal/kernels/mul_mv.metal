@@ -3770,8 +3770,10 @@ kernel void kernel_mul_mv_iq_packed(
 
     // A 7-bit index leaves out the eighth sign, the parity of the other seven.
     threadgroup uint sign_words[F::sign_words];
-    for (uint i = 32*sgitg + tiisg; i < uint(F::sign_words); i += 32*nsg) {
-        sign_words[i] = iq_sign_word(F::sign_words == 128 ? i + (popcount(i) & 1u)*128u : i);
+    if (F::sign_words > 1) {
+        for (uint i = 32*sgitg + tiisg; i < uint(F::sign_words); i += 32*nsg) {
+            sign_words[i] = iq_sign_word(F::sign_words == 128 ? i + (popcount(i) & 1u)*128u : i);
+        }
     }
 
     // A lane keeps its partial sum of each row at 32*row + lane.

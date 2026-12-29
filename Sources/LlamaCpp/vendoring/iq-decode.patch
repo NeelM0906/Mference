@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
-index b274a8b0..69742749 100644
+index b274a8b0..07887e4a 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mv.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
-@@ -3315,6 +3315,532 @@ kernel void kernel_mul_mv_iq1_s_f32(
+@@ -3315,6 +3315,534 @@ kernel void kernel_mul_mv_iq1_s_f32(
      kernel_mul_mv_iq1_s_f32_disp<constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
  }
  
@@ -461,8 +461,10 @@ index b274a8b0..69742749 100644
 +
 +    // A 7-bit index leaves out the eighth sign, the parity of the other seven.
 +    threadgroup uint sign_words[F::sign_words];
-+    for (uint i = 32*sgitg + tiisg; i < uint(F::sign_words); i += 32*nsg) {
-+        sign_words[i] = iq_sign_word(F::sign_words == 128 ? i + (popcount(i) & 1u)*128u : i);
++    if (F::sign_words > 1) {
++        for (uint i = 32*sgitg + tiisg; i < uint(F::sign_words); i += 32*nsg) {
++            sign_words[i] = iq_sign_word(F::sign_words == 128 ? i + (popcount(i) & 1u)*128u : i);
++        }
 +    }
 +
 +    // A lane keeps its partial sum of each row at 32*row + lane.
