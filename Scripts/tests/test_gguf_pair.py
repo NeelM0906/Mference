@@ -20,6 +20,8 @@ from server_stream_bench import parse_sse_lines, summarize_stream
 
 MUSE = ("Muse-Glimmer-1.5-30B-Exact-QAD-2.5bpw.gguf", 8_932_520_992,
         "75661a83ca8b5f466451957d69255d402f60f49ba0eec6c62f29532e22808b38")
+PICO = ("K2-Horizon-3.7B-Pareto-Q5_K_M.gguf", 3_643_791_776,
+        "460f86b87e23f4f2edc2e8d0a8ab757b4c994f4b2f314d29b3ae0db6e6a8854a")
 
 
 class EngineComparisonTests(unittest.TestCase):
@@ -198,17 +200,8 @@ class EngineComparisonTests(unittest.TestCase):
     def test_muse_and_pico_selectors(self):
         self.assertEqual(bench.MODELS["muse"], ("muse-glimmer-1.5-30b-exact-qad-2.5bpw", ["museGlimmerExactQAD"], 32, "low"))
         self.assertEqual(bench.MODELS["pico"], ("k2-horizon-3.7b-pareto-q5_k_m", ["k2HorizonPareto"], 8, "template"))
-        # The engine owns the Muse pin. Check it wherever it exists, and the agreed text on a checkout without it.
-        source = (bench.ROOT / "Sources/MferenceEngine/ProductWeights.swift").read_text()
-        if "museGlimmerExactQAD" not in source:
-            source += ('public static let museGlimmerExactQAD = File(\n    fileName: "%s", sizeBytes: %s,\n    sha256: "%s")\n'
-                       % (MUSE[0], f"{MUSE[1]:_}", MUSE[2]))
-        with tempfile.TemporaryDirectory() as d:
-            path = pathlib.Path(d) / "Sources/MferenceEngine/ProductWeights.swift"
-            path.parent.mkdir(parents=True)
-            path.write_text(source)
-            with patch.object(bench, "ROOT", pathlib.Path(d)):
-                self.assertEqual(bench.pins("muse"), [MUSE])
+        self.assertEqual(bench.pins("pico"), [PICO])
+        self.assertEqual(bench.pins("muse"), [MUSE])
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS memory accounting")
     def test_server_footprint_reports_a_lifetime_peak(self):
