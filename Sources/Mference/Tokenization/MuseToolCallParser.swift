@@ -56,20 +56,120 @@ public struct MuseToolCallParser: Sendable {
     }
 
     static func isToolName(_ name: String) -> Bool {
-        name.range(of: #"^[A-Za-z0-9_.\-]{1,64}$"#, options: .regularExpression) != nil
+        (1...64).contains(name.utf8.count) && name.utf8.allSatisfy { byte in
+            (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
+                || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
+                || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+                || byte == UInt8(ascii: "_") || byte == UInt8(ascii: ".") || byte == UInt8(ascii: "-")
+        }
     }
 
     /// `raw` as its schema types it. Text can read as any other type (`123`,
     /// `true`, `null`), so a parameter that may be a string stays one unless
-    /// the schema also allows what the text reads as. Without a declared type
-    /// the value is inferred, as `QwenToolCallParser` does.
+    /// the schema also allows what the text reads as and `raw` is an unpadded
+    /// exact JSON value. Without a declared type the value is inferred, as
+    /// `QwenToolCallParser` does. Any decoded JSON object or array refuses
+    /// duplicate keys at every nesting level.
     static func typed(_ raw: String, schema: JSONValue?) throws -> JSONValue {
         let types = declaredTypes(schema)
         guard types != ["string"] else { return .string(raw) }
+        let mayBeString = types.contains("string")
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if mayBeString {
+            guard trimmed == raw else { return .string(raw) }
+            if raw.utf8.first == UInt8(ascii: "{"), !types.contains("object") { return .string(raw) }
+            if raw.utf8.first == UInt8(ascii: "["), !types.contains("array") { return .string(raw) }
+        }
         let json = QwenToolCallParser()
-        if types.contains("boolean"), let flag = json.booleanLiteral(raw) { return .bool(flag) }
+        if !mayBeString, types.contains("boolean"), let flag = json.booleanLiteral(raw) {
+            return .bool(flag)
+        }
         let value = try json.parsedValue(raw)
-        return types.contains("string") && !allows(value, types) ? .string(raw) : value
+        if mayBeString, !allows(value, types) { return .string(raw) }
+        switch value {
+        case .object, .array: try rejectDuplicateKeys(in: trimmed)
+        default: break
+        }
+        return value
+    }
+
+    /// Foundation's JSON decoding lets a later key replace an earlier one.
+    /// Walks a valid JSON object or array iteratively so duplicate keys
+    /// (including escaped spellings of the same name and objects inside arrays)
+    /// are refused at every nesting level.
+    private static func rejectDuplicateKeys(in json: String) throws {
+        struct Frame {
+            var keys: Set<String>?
+            var expectingKey: Bool
+        }
+        let bytes = Array(json.utf8)
+        let decoder = JSONDecoder()
+        var stack: [Frame] = []
+        var i = 0
+        while i < bytes.count {
+            switch bytes[i] {
+            case 0x20, 0x09, 0x0A, 0x0D:
+                i += 1
+            case UInt8(ascii: "{"):
+                stack.append(Frame(keys: Set<String>(), expectingKey: true))
+                i += 1
+            case UInt8(ascii: "["):
+                stack.append(Frame(keys: nil, expectingKey: false))
+                i += 1
+            case UInt8(ascii: "}"):
+                guard stack.popLast()?.keys != nil else { throw ToolCallParserError.malformed }
+                i += 1
+            case UInt8(ascii: "]"):
+                guard let frame = stack.popLast(), frame.keys == nil else {
+                    throw ToolCallParserError.malformed
+                }
+                i += 1
+            case UInt8(ascii: ","):
+                if !stack.isEmpty, stack[stack.count - 1].keys != nil {
+                    stack[stack.count - 1].expectingKey = true
+                }
+                i += 1
+            case UInt8(ascii: "\""):
+                let start = i
+                i += 1
+                var hasEscape = false
+                var closed = false
+                while i < bytes.count {
+                    if bytes[i] == UInt8(ascii: "\\") {
+                        hasEscape = true
+                        i += 2
+                        continue
+                    }
+                    if bytes[i] == UInt8(ascii: "\"") {
+                        i += 1
+                        closed = true
+                        break
+                    }
+                    i += 1
+                }
+                guard closed else { throw ToolCallParserError.malformed }
+                if !stack.isEmpty, stack[stack.count - 1].expectingKey {
+                    let key: String
+                    if hasEscape {
+                        guard let decoded = try? decoder.decode(
+                            String.self, from: Data(bytes[start..<i])) else {
+                            throw ToolCallParserError.malformed
+                        }
+                        key = decoded
+                    } else {
+                        key = String(decoding: bytes[(start + 1)..<(i - 1)], as: UTF8.self)
+                    }
+                    guard stack[stack.count - 1].keys != nil,
+                          stack[stack.count - 1].keys!.insert(key).inserted else {
+                        throw ToolCallParserError.malformed
+                    }
+                    stack[stack.count - 1].expectingKey = false
+                }
+            default:
+                i += 1
+            }
+        }
+        guard stack.isEmpty else { throw ToolCallParserError.malformed }
     }
 
     /// The JSON types `schema` names in `type` (one or a list) and in its
