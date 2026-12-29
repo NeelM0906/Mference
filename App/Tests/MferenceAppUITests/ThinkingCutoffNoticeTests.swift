@@ -41,15 +41,19 @@ import Testing
     }
 
     private static func cutoffButton(for message: ChatMessageItem, in chat: ChatViewModel) throws -> ActionButton {
-        let view = MessageView(message: message,
-                               isLastAnswer: true,
-                               stepsExpanded: false,
-                               onRegenerate: nil,
-                               onAnswerNow: { chat.answerNow() },
-                               memoryChat: chat)
+        try cutoffButton(in: MessageView(message: message,
+                                         isLastAnswer: true,
+                                         stepsExpanded: false,
+                                         onRegenerate: nil,
+                                         onAnswerNow: { chat.answerNow() },
+                                         memoryChat: chat),
+                         excluding: message.disclosureTitle)
+    }
+
+    private static func cutoffButton(in view: some View, excluding disclosureTitle: String?) throws -> ActionButton {
+        let host = NSHostingView(rootView: view
             .frame(width: 720)
-            .environment(\.accessibilityEnabled, true)
-        let host = NSHostingView(rootView: view)
+            .environment(\.accessibilityEnabled, true))
         let size = host.fittingSize
         host.frame = CGRect(origin: .zero, size: CGSize(width: max(720, size.width), height: max(200, size.height)))
         host.layoutSubtreeIfNeeded()
@@ -71,7 +75,7 @@ import Testing
             }
         }
         withExtendedLifetime(host) { visit(host) }
-        let matches = buttons.filter { $0.title != message.disclosureTitle }
+        let matches = buttons.filter { $0.title != disclosureTitle }
         try #require(matches.count == 1, "Expected one cutoff action button, found \(buttons)")
         return matches[0]
     }
@@ -80,6 +84,44 @@ import Testing
         #expect(ThinkingCutoffNotice.actionTitle == "Answer without thinking")
         #expect(ThinkingCutoffNotice.actionHint == "Writes the answer from the thinking so far, without thinking further")
         #expect(!ThinkingCutoffNotice.actionTitle.contains("Answer now"))
+    }
+
+    @Test func actionCopyMatchesEachModel() throws {
+        #expect(ThinkingCutoffNotice.title(for: nil) == ThinkingCutoffNotice.actionTitle)
+        #expect(ThinkingCutoffNotice.hint(for: nil) == ThinkingCutoffNotice.actionHint)
+        for model in AppModel.engineModels {
+            let title = ThinkingCutoffNotice.title(for: model)
+            let hint = ThinkingCutoffNotice.hint(for: model)
+            #expect(!title.contains("Answer now"))
+            if model == .museGlimmer30B {
+                #expect(title == "Answer with less thinking")
+                #expect(!title.contains("without thinking"))
+                #expect(hint == "Writes the answer from the thinking so far, with less thinking")
+                #expect(!hint.contains("without thinking"))
+            } else {
+                #expect(title == ThinkingCutoffNotice.actionTitle)
+                #expect(hint == ThinkingCutoffNotice.actionHint)
+            }
+        }
+
+        // Explicit retryModel override (as MessageList passes model.model) takes precedence over message.model.
+        let gemmaCutOff = ChatMessageItem(role: .assistant, content: "", reasoning: "Weighing options.",
+                                          model: .gemma4_12b, finish: .length)
+        let museOverride = try Self.cutoffButton(in: MessageView(message: gemmaCutOff, isLastAnswer: true,
+                                                                 stepsExpanded: false, onRegenerate: nil,
+                                                                 onAnswerNow: {}, retryModel: .museGlimmer30B),
+                                                 excluding: gemmaCutOff.disclosureTitle)
+        #expect(museOverride.title == ThinkingCutoffNotice.museActionTitle)
+        #expect(museOverride.help == ThinkingCutoffNotice.museActionHint)
+
+        let museCutOff = ChatMessageItem(role: .assistant, content: "", reasoning: "Weighing options.",
+                                         model: .museGlimmer30B, finish: .length)
+        let gemmaOverride = try Self.cutoffButton(in: MessageView(message: museCutOff, isLastAnswer: true,
+                                                                  stepsExpanded: false, onRegenerate: nil,
+                                                                  onAnswerNow: {}, retryModel: .gemma4_12b),
+                                                  excluding: museCutOff.disclosureTitle)
+        #expect(gemmaOverride.title == ThinkingCutoffNotice.actionTitle)
+        #expect(gemmaOverride.help == ThinkingCutoffNotice.actionHint)
     }
 
     @Test(arguments: [ChatFinish.length, .stop])

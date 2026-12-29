@@ -38,6 +38,7 @@ struct MessageList: View {
                                             ? { model.answerFromGathered() } : nil,
                                         onAnswerNow: model.canAnswerNow && message.id == model.messages.last?.id
                                             ? { model.answerNow() } : nil,
+                                        retryModel: model.model,
                                         memoryChat: model)
                             if message.role == .user, let retry {
                                 Button("Try again", action: retry)
@@ -385,8 +386,10 @@ struct MessageView: View {
     let onRegenerate: (() -> Void)?
     /// "Answer from what it read", on a last answer stopped before any text.
     var onAnswerFromGathered: (() -> Void)? = nil
-    /// Set only on a cut-off answer that "Answer without thinking" can replace.
+    /// Set only on a cut-off answer that the cutoff retry action can replace.
     var onAnswerNow: (() -> Void)? = nil
+    /// The chat's active model, which will perform the cutoff retry.
+    var retryModel: AppModel? = nil
     var memoryChat: ChatViewModel? = nil
     @State private var hovering = false
 
@@ -470,6 +473,7 @@ struct MessageView: View {
                 ThinkingCutoffNotice(
                     reachedLimit: message.finish == .length,
                     thought: !(message.reasoning ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    model: retryModel ?? memoryChat?.model ?? message.model,
                     answerNow: onAnswerNow)
             }
             if !message.citations.isEmpty, !message.isStreaming {
@@ -541,16 +545,29 @@ struct MessageView: View {
 
 /// In place of an answer that ended with no text (the model reached the
 /// length limit while thinking, or ended its turn after thinking): what
-/// happened, and "Answer without thinking" on the last answer ("Answer now"
-/// is the web answer's, owner decision).
+/// happened, and a retry action on the last answer ("Answer now" is the web
+/// answer's, owner decision). Muse always reasons and retries with low
+/// reasoning, so its action promises less thinking rather than none.
 struct ThinkingCutoffNotice: View {
     static let actionTitle = "Answer without thinking"
     static let actionHint = "Writes the answer from the thinking so far, without thinking further"
+    static let museActionTitle = "Answer with less thinking"
+    static let museActionHint = "Writes the answer from the thinking so far, with less thinking"
 
     let reachedLimit: Bool
     /// The model wrote reasoning before it stopped.
     let thought: Bool
+    /// The active model that will perform the retry; nil uses the default copy.
+    var model: AppModel? = nil
     let answerNow: (() -> Void)?
+
+    static func title(for model: AppModel?) -> String {
+        model == .museGlimmer30B ? museActionTitle : actionTitle
+    }
+
+    static func hint(for model: AppModel?) -> String {
+        model == .museGlimmer30B ? museActionHint : actionHint
+    }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: MFSpacing.s) {
@@ -562,12 +579,14 @@ struct ThinkingCutoffNotice: View {
                 .foregroundStyle(MFColor.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let answerNow {
-                Button(Self.actionTitle, action: answerNow)
+                let title = Self.title(for: model)
+                let hint = Self.hint(for: model)
+                Button(title, action: answerNow)
                     .buttonStyle(.plain)
                     .font(MFFont.calloutEmphasis)
                     .foregroundStyle(MFColor.accent)
-                    .help(Self.actionHint)
-                    .accessibilityHint(Self.actionHint)
+                    .help(hint)
+                    .accessibilityHint(hint)
             }
         }
         .accessibilityElement(children: .contain)

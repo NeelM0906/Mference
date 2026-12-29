@@ -60,6 +60,10 @@
       "match": "lunch",
       "reply": "I'll cancel that now.",
       "error": {"kind": "generationFailed", "message": "malformed"}
+    },
+    {
+      "match": "cut off",
+      "thinking": "Weighing both options carefully before writing the answer."
     }
   ],
   "fallback": {
