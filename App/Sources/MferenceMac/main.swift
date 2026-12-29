@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MferenceAppCore
 
@@ -6,8 +7,11 @@ import MferenceAppCore
 setenv("AGX_RELAX_CDM_CTXSTORE_TIMEOUT", "1", 1)
 
 // Find's file reader runs as a helper copy of this executable, so one bad
-// file cannot take the app down (FindExtractionWorker).
+// file cannot take the app down (FindExtractionWorker). It shares the app's
+// Info.plist, so the first framework that reaches the window server would
+// register it as a second Mference in the Dock: claim background-only first.
 if CommandLine.arguments.contains(HelperFindExtractor.argument) {
+    NSApplication.shared.setActivationPolicy(.prohibited)
     HelperFindExtractor.runHelper()
 }
 
