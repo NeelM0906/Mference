@@ -288,7 +288,7 @@ struct ChatSettingsSection: View {
                     .labelsHidden()
             }
             MFListRow("Reuse the last long chat after restart",
-                      subtitle: "Gemma and MiniCPM5 15B can save one encrypted text prefix on this Mac, up to 8 GiB. Private chats are excluded. Turning this off clears the file.") {
+                      subtitle: "Gemma, MiniCPM5 15B and Pico can save one encrypted text prefix on this Mac, up to 8 GiB. Private chats are excluded. Turning this off clears the file.") {
                 Toggle("Reuse the last long chat after restart", isOn: $keepDocument)
                     .labelsHidden()
                     .onChange(of: keepDocument) { _, enabled in
