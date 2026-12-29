@@ -1,0 +1,18 @@
+{
+  "models": [
+    {
+      "model": "gemma4_12b"
+    },
+    {
+      "model": "museGlimmer30B",
+      "loadSeconds": 5
+    }
+  ],
+  "defaultModel": "museGlimmer30B",
+  "calendar": "filled",
+  "mail": "filled",
+  "firstRunDone": true,
+  "webSearchEnabled": false,
+  "findFolder": "Documents",
+  "physicalMemoryGB": 32
+}

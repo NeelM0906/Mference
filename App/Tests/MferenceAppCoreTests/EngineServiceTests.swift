@@ -273,7 +273,7 @@ import Testing
             hosts.withLock { $0 += 1 }
             return EngineHost(catalog: catalog, backends: [FakeEngineBackend(engine: .llamaCpp)], observer: observer)
         }, physicalMemory: (model == .k2Horizon_3_7b ? 4 : 8) << 30)
-        let floor = model == .swiftQwen4 ? 32 : model == .k2Horizon_3_7b ? 8 : 16
+        let floor = [.swiftQwen4, .museGlimmer30B].contains(model) ? 32 : model == .k2Horizon_3_7b ? 8 : 16
         let expected = "\(model.shortName) is unavailable. Needs a Mac with \(floor) GB of memory or more."
 
         let review = SelectedReview(engine: engine, model: model,
@@ -300,9 +300,10 @@ import Testing
         for catalog in [EngineCatalog.empty, installed] {
             let rows = EngineService.options(catalog: catalog, status: EngineHostStatus(),
                                              physicalMemory: gigabytes << 30)
-            #expect(rows.count == 4)
+            #expect(rows.count == 5)
             for row in rows {
-                let floor: UInt64 = row.model == .swiftQwen4 ? 32 : row.model == .k2Horizon_3_7b ? 8 : 16
+                let floor: UInt64 = [.swiftQwen4, .museGlimmer30B].contains(row.model) ? 32
+                    : row.model == .k2Horizon_3_7b ? 8 : 16
                 #expect(row.isMemoryLimited == (gigabytes < floor))
             }
         }

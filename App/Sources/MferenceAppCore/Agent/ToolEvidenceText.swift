@@ -8,10 +8,11 @@ import Foundation
 /// sign beside "<" makes one `Character` with it, and a search by character
 /// passes over a control token the engine still finds.
 enum ToolEvidenceText {
-    /// What follows "<", or "</", in a control token without bars.
+    /// What follows "<", or "</", in a control token without bars, and in the
+    /// plain-text markup Muse's template puts around calls and tool results.
     private static let names = ["s>", "bos>", "eos>", "pad>", "unk>", "think>", "tools>", "arguments>",
                                 "tool_response>", "tool_call>", "tool_sep>", "tool_def_sep>", "function", "param",
-                                "unused_token_", "tts_", "ifm|"].map { Array($0.utf8) }
+                                "unused_token_", "tts_", "ifm|", "atem:", "tool_output"].map { Array($0.utf8) }
 
     static func escapingControls(_ text: String) -> String {
         let less = UInt8(ascii: "<"), greater = UInt8(ascii: ">"), bar = UInt8(ascii: "|")

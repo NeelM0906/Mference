@@ -73,6 +73,22 @@ import Testing
         await runtime.shutdown()
     }
 
+    /// A chat in the Muse fixture starts on Muse, with no Thinking choice to
+    /// make and Web search still waiting for consent.
+    @Test func theMuseFixtureOpensOnMuse() async throws {
+        let directory = Self.defaultFixture.deletingLastPathComponent().appending(path: "muse")
+        let runtime = try AppRuntime.harness(fixture: directory)
+        let chat = runtime.chat
+        chat.start()
+        #expect(await eventually { !chat.isReadingFirstModelList })
+        let seat = LiveChatHarness(chat: chat)
+        #expect(seat.currentModel == .museGlimmer30B && seat.thinkingChoices.isEmpty)
+        #expect(seat.offeredModels == AppModel.engineModels)
+        #expect(seat.fact(for: .museGlimmer30B) == .onThisMac)
+        #expect(runtime.web.needsWebConsent)
+        await runtime.shutdown()
+    }
+
     @Test func harnessDefaultsFollowTheFixture() throws {
         #expect(AppRuntime.shellOnboardingKey == ShellModel.onboardingKey)
         let suite = "ui-harness-launch-test-\(UUID().uuidString)"

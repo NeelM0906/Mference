@@ -1,0 +1,69 @@
+{
+  "tokenDelayMs": 30,
+  "chunkCharacters": 4,
+  "rules": [
+    {
+      "match": "hello",
+      "thinking": "The person said hello. A short greeting is enough.",
+      "reply": "Hello! I'm the UI harness's scripted Muse. Nothing here runs a real model: every answer comes from chat.json."
+    },
+    {
+      "match": "think",
+      "thinking": "First I need to see what is being compared. One option is simpler. The other covers more cases, but nobody asked for those. The simpler one is enough, so I'll say that and give the reason in one line.",
+      "tokenDelayMs": 60,
+      "reply": "Take the simpler option. It covers everything you described."
+    },
+    {
+      "match": "pto",
+      "rounds": [
+        {
+          "thinking": "The handbook should say this. I'll search the person's files.",
+          "toolCalls": [{"name": "search_files", "arguments": {"query": "paid time off days carry over"}}]
+        },
+        {
+          "thinking": "Section 2 gives 25 days and a carry-over limit of 5.",
+          "reply": "You get **25 days** of paid time off a year and can carry over up to 5 unused days. This is in section 2 of the Northwind handbook."
+        }
+      ]
+    },
+    {
+      "match": "my meeting",
+      "thinking": "The calendar has more than one meeting this week. A guess could cancel the wrong one, so I'll ask.",
+      "reply": "Which meeting do you mean? Today you have Team standup at 9:30 and Q1 budget review at 14:00. Design crit is in two days at 10:00."
+    },
+    {
+      "match": "dentist",
+      "rounds": [
+        {
+          "thinking": "The person named one event, Dentist. I can propose deleting it, and they decide.",
+          "toolCalls": [{"name": "delete_event", "arguments": {"id": "harness-dentist", "current_title": "Dentist"}}]
+        },
+        {"reply": "Done. I deleted the Dentist appointment."}
+      ]
+    },
+    {
+      "match": "design crit",
+      "thinking": "I should make sure before I propose deleting it.",
+      "reply": "Do you want me to cancel Design crit? It's in two days at 10:00."
+    },
+    {
+      "match": "yes",
+      "rounds": [
+        {
+          "thinking": "They said yes to Design crit. The app still asks before it deletes anything.",
+          "toolCalls": [{"name": "delete_event", "arguments": {"id": "harness-crit", "current_title": "Design crit"}}]
+        },
+        {"reply": "Done. I deleted Design crit."}
+      ]
+    },
+    {
+      "match": "lunch",
+      "reply": "I'll cancel that now.",
+      "error": {"kind": "generationFailed", "message": "malformed"}
+    }
+  ],
+  "fallback": {
+    "thinking": "No rule in chat.json matches this message.",
+    "reply": "This is the Muse fixture's default reply. App/docs/UI_HARNESS.md lists the messages it knows."
+  }
+}

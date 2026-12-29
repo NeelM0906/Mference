@@ -201,6 +201,7 @@ public enum HarnessPreview {
 
     public static let facts: [AppModel: ModelSeatFact] = [
         .gemma4_12b: .loaded, .minicpm5_15b: .onThisMac, .swiftQwen4: .download, .k2Horizon_3_7b: .onThisMac,
+        .museGlimmer30B: .onThisMac,
     ]
 
     public static let metrics = ChatMetricsSnapshot(

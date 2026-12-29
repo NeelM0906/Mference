@@ -522,7 +522,7 @@ public actor EngineService: EngineServicing {
                     let effort = Self.reasoningEffort(for: model, thinking: options.thinking,
                                                       acceptsReasoningEffort: engineModel.traits.acceptsReasoningEffort)
                     var request = EngineRequest(messages: messages, tools: tools, generationConfig: config,
-                                                maximumCompletionTokens: options.maximumCompletionTokens,
+                                                maximumCompletionTokens: Self.completionLimit(for: model, options),
                                                 reasoningEffort: effort,
                                                 // Replay earlier turns' reasoning too (Qwen templates
                                                 // drop it before the last user turn otherwise).
@@ -632,15 +632,28 @@ public actor EngineService: EngineServicing {
 
     /// Maps `GenerationOptions.thinking` to an engine effort level. Models
     /// without a thinking switch (such as Pico, whose template refuses `xhigh`)
-    /// always keep their template default.
+    /// always keep their template default. Muse keeps it too, except that a
+    /// request for no thinking gets its lowest level: it has no off, and an
+    /// omitted level would mean its highest.
     static func reasoningEffort(for model: AppModel, thinking: Bool?,
                                 acceptsReasoningEffort: Bool) -> QwenReasoningEffort? {
-        guard model.supportsThinking, acceptsReasoningEffort else { return nil }
+        guard acceptsReasoningEffort else { return nil }
+        if model == .museGlimmer30B { return thinking == false ? .low : nil }
+        guard model.supportsThinking else { return nil }
         switch thinking ?? model.defaultThinking {
         case .some(true): return .xhigh
         case .some(false): return .off
         case nil: return nil
         }
+    }
+
+    /// The request's token cap. A caller that asks for no thinking sizes its
+    /// cap for the answer alone (24 to 120 tokens for a short mail or note
+    /// job). Muse still thinks, so its cap gets room for that on top: at its
+    /// lowest level it has used up to 1,520 characters, about 400 tokens.
+    static func completionLimit(for model: AppModel, _ options: GenerationOptions) -> Int {
+        let room = model == .museGlimmer30B && options.thinking == false ? 1_024 : 0
+        return options.maximumCompletionTokens + room
     }
 
     static func message(_ turn: ChatTurn, for model: AppModel) -> MFTokenizer.Message {

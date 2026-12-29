@@ -6,7 +6,7 @@ public enum AssistantModelKind: String, Sendable, Hashable, Codable {
     case appleOnDevice
     /// The retired Quick 4B; no current model reports it.
     case quick
-    case gemma4_12b, minicpm5_15b, swiftQwen4, k2Horizon_3_7b
+    case gemma4_12b, minicpm5_15b, swiftQwen4, k2Horizon_3_7b, museGlimmer30B
 
     /// The label shown with the result ("Apple on-device", "Gemma 4 12B").
     public var label: String {
@@ -17,6 +17,7 @@ public enum AssistantModelKind: String, Sendable, Hashable, Codable {
         case .minicpm5_15b: AppModel.minicpm5_15b.shortName
         case .swiftQwen4: AppModel.swiftQwen4.shortName
         case .k2Horizon_3_7b: AppModel.k2Horizon_3_7b.shortName
+        case .museGlimmer30B: AppModel.museGlimmer30B.shortName
         }
     }
 }

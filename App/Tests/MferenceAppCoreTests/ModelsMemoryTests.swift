@@ -13,7 +13,7 @@ import Testing
         case ..<8: []
         case ..<16: [.k2Horizon_3_7b]
         case ..<32: [.gemma4_12b, .minicpm5_15b, .k2Horizon_3_7b]
-        default: [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b]
+        default: [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b, .museGlimmer30B]
         }
     }
 
@@ -38,7 +38,8 @@ import Testing
 
     @Test(arguments: AppModel.engineModels)
     func floorsAreInclusiveAndDoNotRoundUp(_ model: AppModel) {
-        let floor: UInt64 = (model == .swiftQwen4 ? 32 : model == .k2Horizon_3_7b ? 8 : 16) << 30
+        let gigabytes: UInt64 = [.swiftQwen4, .museGlimmer30B].contains(model) ? 32 : model == .k2Horizon_3_7b ? 8 : 16
+        let floor = gigabytes << 30
         #expect(!MemoryFit(physicalMemory: floor - 1).isOffered(model))
         #expect(MemoryFit(physicalMemory: floor).isOffered(model))
     }

@@ -159,6 +159,28 @@ import Testing
         #expect(view.status.readyID == AppModel.gemma4_12b.modelID)
     }
 
+    /// Muse comes last and is never the first download. A Muse the person
+    /// already chose stays chosen where the Mac has room for it.
+    @Test func museIsLastInTheOrderAndAnEarlierChoiceIsKept() {
+        let library = fixture(.notInstalled, memory: 32)
+        library.entries += [row(.k2Horizon_3_7b, .notInstalled), row(.museGlimmer30B, .notInstalled)]
+        let view = OnboardingView(library: library, onFinish: {})
+        #expect(view.status.downloadID == AppModel.gemma4_12b.modelID)
+        library.entries[2].state = .ready
+        #expect(view.status.readyID == AppModel.museGlimmer30B.modelID, "the only model here")
+        library.entries[1].state = .ready
+        #expect(view.status.readyID == AppModel.k2Horizon_3_7b.modelID)
+        library.entries[0].state = .ready
+        #expect(view.status.readyID == AppModel.gemma4_12b.modelID)
+        library.defaultModelID = AppModel.museGlimmer30B.modelID
+        #expect(view.status.readyID == AppModel.museGlimmer30B.modelID && view.status.title.contains("Muse"))
+        view.finish()
+        #expect(library.defaultModelID == AppModel.museGlimmer30B.modelID)
+        library.machine.physicalMemoryBytes = 24 << 30
+        #expect(view.status.readyID == AppModel.gemma4_12b.modelID)
+        #expect(library.downloads.isEmpty)
+    }
+
     /// Someone who updated or downloaded the app without the offline
     /// installer: Gemma is offered here, with the size of both its files.
     @Test func aMacWithoutGemmaIsOfferedItsDownload() throws {

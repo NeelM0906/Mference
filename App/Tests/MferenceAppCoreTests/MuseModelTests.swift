@@ -1,0 +1,330 @@
+import Foundation
+import Mference
+@testable import MferenceAppCore
+import MferenceEngine
+import Synchronization
+import Testing
+
+/// Muse Glimmer 1.5 30B Exact-QAD as the app offers it: the pinned file, the
+/// memory floor, thinking levels, and the approval a delete needs. Fake
+/// engines and sample data only; nothing here loads a model.
+@MainActor
+@Suite struct MuseModelTests {
+    static let floorReason = "Needs a Mac with 32 GB of memory or more."
+
+    // MARK: Identity, file and memory
+
+    @Test func itKeepsItsIdentityAndCreditsMuseGlimmer() async throws {
+        let muse = AppModel.museGlimmer30B
+        #expect(muse.modelID == "muse-glimmer-1.5-30b-exact-qad-2.5bpw")
+        #expect(EngineProductSlot(modelID: muse.modelID) == .museGlimmer30B)
+        #expect(AppModel.engineModels.last == muse && EngineProductSlot.allCases.last == .museGlimmer30B)
+        #expect(muse.name == "Muse" && muse.shortName == "Muse 30B" && muse.detail == "Muse Glimmer 1.5 30B")
+        #expect(muse.group == .alsoOnThisMac && !muse.isPreview && !muse.supportsImageUnderstanding)
+        // The file's variant belongs in Details, not in everyday text.
+        let row = ModelLibraryRow(model: muse, state: .installed, sizeBytes: 1, isDefault: false, fit: .fits)
+        #expect(row.title == "Muse · 30B")
+        for text in [muse.name, muse.shortName, muse.detail, muse.summary, muse.purpose, row.title] {
+            #expect(!text.contains("QAD") && !text.contains("bpw"))
+        }
+        // Chats and a default saved under this name keep it.
+        #expect(muse.rawValue == "museGlimmer30B")
+        #expect(AppSettings(store: InMemorySettingsStore(["defaultModel": "museGlimmer30B"])).defaultModel == muse)
+        // Mail and calendar results name the model that wrote them.
+        let (engine, _) = EngineServiceTests.service(installed: [muse])
+        #expect(try await AppleModelService.live(engine: engine).activeModel().get().label == "Muse 30B")
+        await engine.shutdown()
+    }
+
+    @Test func itsDownloadIsOnePinnedFile() throws {
+        let source = try #require(DownloadSource.product[.museGlimmer30B])
+        #expect(source.localFileName == "Muse-Glimmer-1.5-30B-Exact-QAD-2.5bpw.gguf")
+        #expect(source.totalBytes == 8_932_520_992 && source.parts.isEmpty)
+        #expect(source.sha256 == "75661a83ca8b5f466451957d69255d402f60f49ba0eec6c62f29532e22808b38")
+        #expect(source.licence == "Apache 2.0")
+        #expect(source.url.absoluteString == "https://huggingface.co/LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF/resolve/"
+            + "e1acb714c8a8d504c0c7b0c8d11457086208e3d2/Muse-Glimmer-1.5-30B-Exact-QAD-2.5bpw.gguf")
+        #expect(DownloadSource.imageUnderstanding[.museGlimmer30B] == nil)
+    }
+
+    @Test func itIsOfferedFromThirtyTwoGigabytes() {
+        let size = DownloadSource.museGlimmer30B.totalBytes
+        for gigabytes: UInt64 in [8, 16, 24] {
+            let fit = MemoryFit(physicalMemory: gigabytes << 30)
+            #expect(fit.notOfferedReason(.museGlimmer30B) == Self.floorReason)
+            #expect(fit.verdict(for: .museGlimmer30B, sizeBytes: size) == .tooLarge)
+        }
+        for gigabytes: UInt64 in [32, 48, 64] {
+            let fit = MemoryFit(physicalMemory: gigabytes << 30)
+            #expect(fit.notOfferedReason(.museGlimmer30B) == nil)
+            #expect(fit.verdict(for: .museGlimmer30B, sizeBytes: size) == .fits)
+        }
+        let row = ModelPickerRow(ModelOption(model: .museGlimmer30B, availability: .ready), selected: nil,
+                                 physicalMemory: 24 << 30)
+        #expect(row.statusText == "Needs 32 GB or more" && !row.isSelectable)
+    }
+
+    /// A Muse file already in a model folder is checked against its pin once
+    /// and listed, so nothing is downloaded again. Changed bytes are refused.
+    @Test func aFileAlreadyOnThisMacIsCheckedAndReused() async throws {
+        let folder = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let product = DownloadSource.museGlimmer30B
+        let bytes = fakeModelBytes(512)
+        let pin = DownloadSource(model: .museGlimmer30B, repository: product.repository, revision: product.revision,
+                                 fileName: product.fileName, sizeBytes: UInt64(bytes.count), sha256: sha256Hex(bytes),
+                                 licence: product.licence)
+        let file = folder.appending(path: product.fileName)
+        try bytes.write(to: file)
+        func discover(_ gigabytes: UInt64) -> EngineCatalog {
+            var files = AppCatalog(sources: [pin], managed: folder) { _ in
+                EngineGGUFMetadata(architecture: "muse-glimmer", contextLength: 1_048_576, tensorCount: 731,
+                                   nextNTensorCount: 0)
+            }.fileSystem
+            // The engine also compares the size with the real file's.
+            files.size = { _ in product.sizeBytes }
+            return EngineCatalogDiscovery.discover(ggufDirectories: [folder], fileSystem: files,
+                                                   physicalMemory: gigabytes << 30)
+        }
+        #expect(discover(32).models.map(\.product) == [.museGlimmer30B])
+        let downloads = manager([pin], destination: folder, offline: true)
+        #expect(await downloads.state(of: .museGlimmer30B) == .installed(file))
+        // Too little memory keeps the file and says why it is not offered.
+        #expect(discover(24).models.isEmpty && discover(24).skipped.map(\.reason) == [Self.floorReason])
+        try fakeModelBytes(bytes.count, seed: 3).write(to: file, options: .atomic)
+        #expect(discover(32).models.isEmpty)
+    }
+
+    // MARK: Thinking
+
+    /// The template takes low, medium, high and xhigh, defaults to xhigh and
+    /// raises on anything else. There is no off.
+    @Test func itKeepsTheTemplatesDefaultAndNeverAsksForOff() {
+        func effort(_ thinking: Bool?, accepts: Bool = true) -> QwenReasoningEffort? {
+            EngineService.reasoningEffort(for: .museGlimmer30B, thinking: thinking, acceptsReasoningEffort: accepts)
+        }
+        #expect(effort(nil) == nil && effort(true) == nil, "the template's own default")
+        #expect(effort(false) == .low)
+        #expect(effort(false, accepts: false) == nil)
+        #expect(!AppModel.museGlimmer30B.supportsThinking && AppModel.museGlimmer30B.canThinkLess)
+        // Only Muse's cap grows; a model that can stop thinking needs no room for it.
+        let short = GenerationOptions(thinking: false, maximumCompletionTokens: 40)
+        for model in AppModel.engineModels {
+            #expect(EngineService.completionLimit(for: model, short) == (model == .museGlimmer30B ? 1_064 : 40))
+            #expect(EngineService.completionLimit(for: model, GenerationOptions()) == 4_096)
+        }
+    }
+
+    /// Through the real engine service: a subject line has a cap of 40 tokens
+    /// and must end on its own, and Muse thinks for longer than that first.
+    @Test func aShortMailJobFinishesAtTheLowestLevel() async throws {
+        let thinking = Array(repeating: EngineEvent.reasoning("so "), count: 300)
+        let log = RequestLog(FakeEngineScript(
+            traits: EngineModelTraits(chatDialect: .chatml, maxContext: 4_096, acceptsReasoningEffort: true),
+            events: thinking + [.content("Budget review moved")]))
+        let service = EngineService(discover: { AppServices.fakeCatalog([.museGlimmer30B]) }, makeHost: { catalog, observer in
+            EngineHost(catalog: catalog, backends: [log], observer: observer)
+        }, physicalMemory: AppServices.fakePhysicalMemory)
+        let writer = MailComposeWriter(engine: service, model: .museGlimmer30B)
+        #expect(try await writer.subject(for: "The budget review is now on Thursday at 2.") == "Budget review moved")
+        // An ordinary chat request says nothing about the level.
+        _ = try await collect(service.generate(model: .museGlimmer30B, turns: hello, options: GenerationOptions()))
+        await service.shutdown()
+        let sent = log.sent.withLock { $0 }
+        #expect(sent == [RequestLog.Sent(effort: .low, cap: 1_064), RequestLog.Sent(effort: nil, cap: 4_096)])
+    }
+
+    /// Answer now and a summary ask for less where the model has less to
+    /// give. Pico has one level, so its requests stay as they were.
+    @Test func answerNowAndSummariesAskForLessThinking() async throws {
+        let expected: [(model: AppModel, thinking: Bool?)] = [(.museGlimmer30B, false), (.k2Horizon_3_7b, nil)]
+        for (model, thinking) in expected {
+            let started = FakeEngineLatch()
+            let service = ScriptedEngineService(replies: [
+                .init(content: "", toolCalls: [ChatProgressTests.searchCall]),
+                .init(content: "Briefly, from what it found."),
+            ], chooser: ChatBudgetTests.summarizer)
+            let container = try AppModelContainer.inMemory()
+            let chat = ChatViewModel(service: service, store: ConversationStore(container: container),
+                                     tools: CancellableToolbox(started: started), defaultModel: { model })
+            chat.setWebEnabled(true)
+            chat.draft = "Search"
+            chat.send()
+            try await started.wait()
+            try await ChatProgressTests.eventually { chat.answerProgress?.offersAnswerNow == true }
+            chat.stopToolsAndAnswer()
+            await chat.waitUntilIdle()
+            try #require(service.requests.count == 2)
+            #expect(service.requests[0].options.thinking == nil)
+            #expect(service.requests[1].options.thinking == thinking, "\(model)")
+
+            await ChatPipelineTests.ask(chat, "And after that?")
+            chat.summarizeNow()
+            await chat.waitUntilIdle()
+            let summary = try #require(service.requests.last)
+            #expect(ChatBudgetTests.isSummaryRequest(summary.turns))
+            #expect(summary.options.thinking == thinking, "\(model)")
+            #expect(service.requests.allSatisfy { $0.model == model })
+        }
+    }
+
+    // MARK: Approvals, on the harness fixture
+
+    static let declined = "You declined the change. It didn’t run."
+
+    /// The fixture's services and a chat on them, without its pauses.
+    static func harnessChat() throws -> (ChatViewModel, AppServices) {
+        var fixture = try museFixture()
+        fixture.script.tokenDelayMs = 0
+        fixture.settings.models = fixture.settings.models?.map { entry in
+            var entry = entry
+            entry.loadSeconds = nil
+            return entry
+        }
+        let services = try AppServices.uiHarness(fixture: fixture).services
+        let chat = ChatViewModel(service: services.chatEngine, store: ConversationStore(container: services.modelContainer),
+                                 defaultModel: { services.settings.defaultModel },
+                                 toolApprovals: services.toolApprovals, toolSettings: services.toolSettings,
+                                 plugins: services.changeTools)
+        return (chat, services)
+    }
+
+    static func museFixture() throws -> UIHarnessFixture {
+        try UIHarnessFixture.load(from: UIHarnessTests.appDirectory.appending(path: "Fixtures/UIHarness/muse"))
+    }
+
+    /// Sends `text` and returns the card it leads to, if any.
+    static func ask(_ text: String, in chat: ChatViewModel) async throws -> ToolApprovalRequest? {
+        chat.draft = text
+        chat.send()
+        try await ChatPipelineTests.waitUntil { !chat.isGenerating || !chat.toolApprovals.pending.isEmpty }
+        return chat.selectedID.flatMap { chat.toolApprovals.current(for: $0) }
+    }
+
+    static func hasEvent(_ id: String, in services: AppServices) async -> Bool {
+        await services.apple?.calendar.eventWithoutAsking(EventReference(id: id)) != nil
+    }
+
+    @Test func theFixtureOpensOnMuseAtItsMemoryFloor() throws {
+        let fixture = try Self.museFixture()
+        #expect(fixture.settings.defaultModel == .museGlimmer30B)
+        #expect(fixture.settings.memoryFit.physicalMemory == 32 << 30)
+        let ready = fixture.settings.engineOptions().options.filter { $0.availability == .ready }
+        #expect(ready.map(\.model) == [.gemma4_12b, .museGlimmer30B])
+        #expect(ready.last?.sizeBytes == DownloadSource.museGlimmer30B.totalBytes && ready.last?.seesImages == false)
+        // A scripted delete names a sample event by its ID and title.
+        let events = UIHarnessSamples.events(around: .now)
+        let deletes = fixture.script.rules.flatMap(\.rounds).flatMap(\.toolCalls).filter { $0.name == "delete_event" }
+        #expect(deletes.count == 2)
+        for call in deletes {
+            let id = call.arguments[string: "id"], title = call.arguments[string: "current_title"]
+            #expect(events.contains { $0.id == id && $0.title == title }, "\(call)")
+        }
+    }
+
+    /// Allow changes covers changes on this Mac, never a delete. The scripted
+    /// model says it deleted the event either way; the chat must not.
+    @Test(arguments: [ToolPermissionMode.askFirst, .allowChanges])
+    func decliningACalendarDeleteKeepsTheEvent(_ mode: ToolPermissionMode) async throws {
+        let (chat, services) = try Self.harnessChat()
+        chat.setPermissionMode(mode)
+        let card = try #require(try await Self.ask("Cancel the dentist appointment", in: chat))
+        #expect(card.toolName == "delete_event" && card.effect == .deletes && !card.mayAllowForChat)
+        #expect(card.presentation.summary.contains("“Dentist”"))
+        #expect(await Self.hasEvent("harness-dentist", in: services), "nothing changes while the card waits")
+        #expect(chat.toolApprovals.answer(card.id, with: .decline))
+        await chat.waitUntilIdle()
+
+        #expect(await Self.hasEvent("harness-dentist", in: services))
+        #expect(try ChatChangeToolsTests.marks(chat, services) == [.declined])
+        let answer = try #require(chat.messages.last)
+        #expect(answer.content == Self.declined && answer.model == .museGlimmer30B)
+        #expect(chat.errorMessage == nil && chat.toolApprovals.pending.isEmpty)
+    }
+
+    /// The same request approved, so the test above cannot pass by never deleting.
+    @Test func approvingTheDeleteRemovesOnlyThatEvent() async throws {
+        let (chat, services) = try Self.harnessChat()
+        let card = try #require(try await Self.ask("Cancel the dentist appointment", in: chat))
+        #expect(chat.toolApprovals.answer(card.id, with: .approveOnce))
+        await chat.waitUntilIdle()
+        #expect(await Self.hasEvent("harness-dentist", in: services) == false)
+        #expect(await Self.hasEvent("harness-crit", in: services))
+        #expect(chat.messages.last?.content == "I removed the event from Calendar.")
+    }
+
+    @Test func readOnlyRefusesTheDeleteWithoutAsking() async throws {
+        let (chat, services) = try Self.harnessChat()
+        chat.setPermissionMode(.readOnly)
+        #expect(try await Self.ask("Cancel the dentist appointment", in: chat) == nil)
+        #expect(await Self.hasEvent("harness-dentist", in: services))
+        #expect(try ChatChangeToolsTests.marks(chat, services) == [.failed])
+        #expect(chat.messages.last?.content.contains("deleted") == false)
+    }
+
+    /// Muse may ask in its own words first. A typed yes answers Muse; only
+    /// the card answers the app.
+    @Test func aTypedYesStillNeedsTheCard() async throws {
+        let (chat, services) = try Self.harnessChat()
+        #expect(try await Self.ask("Cancel my meeting", in: chat) == nil)
+        #expect(chat.messages.last?.content.hasPrefix("Which meeting do you mean?") == true)
+        #expect(try await Self.ask("The design crit", in: chat) == nil)
+        #expect(chat.messages.last?.content.hasPrefix("Do you want me to cancel Design crit?") == true)
+        let card = try #require(try await Self.ask("Yes, cancel it", in: chat))
+        #expect(card.toolName == "delete_event" && card.presentation.summary.contains("“Design crit”"))
+        #expect(chat.toolApprovals.answer(card.id, with: .decline))
+        await chat.waitUntilIdle()
+        #expect(await Self.hasEvent("harness-crit", in: services))
+        #expect(chat.messages.last?.content == Self.declined)
+    }
+
+    /// A call the engine cannot read is tried once more, then dropped with
+    /// the words that led up to it. It never reaches a card.
+    @Test func anUnreadableCallRunsNothing() async throws {
+        let (chat, services) = try Self.harnessChat()
+        #expect(try await Self.ask("Cancel lunch with Ana", in: chat) == nil)
+        #expect(await Self.hasEvent("harness-lunch", in: services))
+        #expect(chat.messages.last?.content == "I couldn’t read the proposed tool call, so that step wasn’t run.")
+        #expect(chat.errorMessage == nil)
+    }
+}
+
+/// The thinking level and token cap of each request that reached the engine.
+private final class RequestLog: EngineBackend {
+    struct Sent: Sendable, Equatable {
+        var effort: QwenReasoningEffort?
+        var cap: Int
+    }
+
+    let fake: FakeEngineBackend
+    let sent = Mutex<[Sent]>([])
+    var engine: EngineKind { fake.engine }
+
+    init(_ script: FakeEngineScript) {
+        fake = FakeEngineBackend(engine: .llamaCpp, defaultScript: script)
+    }
+
+    func load(_ descriptor: EngineModelDescriptor, options: EngineLoadOptions) async throws -> any EngineModel {
+        let model = try await fake.load(descriptor, options: options)
+        return LoggedModel(base: model, log: self)
+    }
+}
+
+private struct LoggedModel: EngineModel {
+    let base: any EngineModel
+    let log: RequestLog
+    var descriptor: EngineModelDescriptor { base.descriptor }
+    var traits: EngineModelTraits { base.traits }
+
+    func prepare(_ request: EngineRequest) async throws -> EnginePreparedPrompt {
+        log.sent.withLock { $0.append(.init(effort: request.reasoningEffort, cap: request.maximumCompletionTokens)) }
+        return try await base.prepare(request)
+    }
+
+    func generate(_ prepared: EnginePreparedPrompt,
+                  onEvent: @escaping @Sendable (EngineEvent) -> Void) async throws -> EngineCompletion {
+        try await base.generate(prepared, onEvent: onEvent)
+    }
+
+    func unload() async { await base.unload() }
+}

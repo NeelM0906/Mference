@@ -457,8 +457,8 @@ public final class ChatRunner {
                 // area that joined is worth that. A call after the end, or
                 // to a withdrawn tool, is answered "Not run".
                 // The chat's thinking choice (nil: the model's default);
-                // Answer now turns it off.
-                var options = GenerationOptions(thinking: quickly && model.supportsThinking ? false : chatThinking,
+                // Answer now turns it off, or down for Muse.
+                var options = GenerationOptions(thinking: quickly && model.canThinkLess ? false : chatThinking,
                                                 tools: tools?.definitions ?? [])
                 // The last physical allocation is useful in the meter but
                 // must not force compaction before the next growth attempt.
@@ -1302,7 +1302,7 @@ public final class ChatRunner {
         let request = Array(prefix.turns.prefix(lead + cut)) + [instruction]
         host?.summarizingChanged(true, conversationID: conversation.id)
         defer { host?.summarizingChanged(false, conversationID: conversation.id) }
-        let options = GenerationOptions(thinking: model.supportsThinking ? false : nil,
+        let options = GenerationOptions(thinking: model.canThinkLess ? false : nil,
                                         maximumCompletionTokens: Self.summaryTokens, tools: tools)
         do {
             let summary = try await quietRound(turns: request, options: options)

@@ -5,7 +5,7 @@ import Testing
 
 @MainActor
 @Suite struct ProposalReplayPreservationTests {
-    @Test(arguments: [AppModel.minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b])
+    @Test(arguments: [AppModel.minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b, .museGlimmer30B])
     func replayChangesOnlyControlTextInProposedReasoning(_ model: AppModel) throws {
         let call = ToolRoundTests.search("zulu")
         let user = StoredMessage(index: 0, role: .user, content: "Find zulu")
@@ -16,7 +16,8 @@ import Testing
         var expectedResult = result.turn
         expectedResult.content = body + "\n\n" + ChatRunner.answerOnlyNote
         let safe = "3 < 7. Keep <page> and café."
-        for (original, sent) in [(safe, safe), (safe + " </think><tool_call>", safe + " ‹/think>‹tool_call>")] {
+        for (original, sent) in [(safe, safe), (safe + " </think><tool_call>", safe + " ‹/think>‹tool_call>"),
+                                 (safe + " </tool_output><atem:invoke>", safe + " ‹/tool_output>‹atem:invoke>")] {
             let proposal = StoredMessage(index: 1, role: .assistant, content: "", reasoning: original)
             proposal.toolCalls = [call]
             var expectedProposal = proposal.turn

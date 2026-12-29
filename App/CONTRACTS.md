@@ -11,6 +11,7 @@ preferences can refer to retired IDs. New requests use only
 2. MiniCPM5 15B-A2.5B Q4_K_M is an optional text download.
 3. Swift-Qwen4 35B-A3B IQ2_S requires both of its GGUF parts.
 4. Pico is the app's name for IFM's K2-Horizon 3.7B Q5_K_M, an optional text download from 8 GB. Its code, IDs and files keep the K2-Horizon name.
+5. Muse is the app's name for Meta's Muse Glimmer 1.5 30B Exact-QAD 2.5 bpw, an optional text download from 32 GB. Its code, IDs and files keep the Muse Glimmer name. It always thinks: a chat keeps the template's default level, and short jobs, Answer now and summaries ask for its lowest.
 
 See [the engine contract](../docs/ENGINE.md#models-and-identifiers) and
 [offline installer](docs/OFFLINE_INSTALLER.md). Alternate models and Apple Foundation Models are excluded from the

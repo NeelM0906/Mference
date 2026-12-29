@@ -15,6 +15,7 @@ struct EngineTextModel: AssistantTextModel {
         case .minicpm5_15b: .minicpm5_15b
         case .swiftQwen4: .swiftQwen4
         case .k2Horizon_3_7b: .k2Horizon_3_7b
+        case .museGlimmer30B: .museGlimmer30B
         default: .gemma4_12b
         }
     }

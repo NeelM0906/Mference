@@ -272,7 +272,7 @@ do {
         if !outcome.passed { result.error = outcome.error ?? "web answer failed" }
     } else {
         if warmup {
-            let short = GenerationOptions(thinking: model.supportsThinking ? false : nil,
+            let short = GenerationOptions(thinking: model.canThinkLess ? false : nil,
                                           maximumCompletionTokens: 16, temperature: temperature)
             for try await update in engine.generate(model: model,
                                                     turns: [ChatTurn(role: .user, content: "Say hello.")],
@@ -284,7 +284,7 @@ do {
                 }
             }
         }
-        let options = GenerationOptions(thinking: model.supportsThinking ? false : nil,
+        let options = GenerationOptions(thinking: model.canThinkLess ? false : nil,
                                         maximumCompletionTokens: maxTokens, temperature: temperature)
         for try await update in engine.generate(model: model, turns: [ChatTurn(role: .user, content: prompt)],
                                                 options: options) {
