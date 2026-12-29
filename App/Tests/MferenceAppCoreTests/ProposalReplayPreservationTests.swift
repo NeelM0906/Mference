@@ -5,7 +5,7 @@ import Testing
 
 @MainActor
 @Suite struct ProposalReplayPreservationTests {
-    @Test(arguments: [AppModel.minicpm5_15b, AppModel.swiftQwen4])
+    @Test(arguments: [AppModel.minicpm5_15b, AppModel.swiftQwen4, AppModel.k2Horizon_3_7b])
     func replayChangesOnlyControlTextInProposedReasoning(_ model: AppModel) throws {
         let call = ToolRoundTests.search("zulu")
         let user = StoredMessage(index: 0, role: .user, content: "Find zulu")

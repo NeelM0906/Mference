@@ -23,7 +23,7 @@ behaviour is in [OPENAI_SERVER.md](OPENAI_SERVER.md).
 
 The Mac app and `MferenceServer` share
 [`EngineProductSlot.shipping`](../Sources/MferenceEngine/EngineTypes.swift).
-Only these three models are supported. Each uses the in-process GGUF
+Only these four models are supported. Each uses the in-process GGUF
 backend and the chat template stored in its main file.
 
 | Public ID | Architecture | Files | Memory floor |
@@ -31,6 +31,7 @@ backend and the chat template stored in its main file.
 | `gemma4-12b-mference-v2-r4-q4_k_m` | `gemma4` | Q4_K_M plus the matching F16 image encoder | 16 GiB |
 | `minicpm5-15b-a2.5b-q4_k_m` | `minicpm5_moe` | Q4_K_M | 16 GiB |
 | `swift-qwen4-35b-a3b-iq2_s` | `qwen4exp` | IQ2_S weights and the companion table | 32 GiB |
+| `k2-horizon-3.7b-pareto-q5_k_m` | `k2-horizon` | Q5_K_M | 8 GiB |
 
 [ProductWeights.swift](../Sources/MferenceEngine/ProductWeights.swift) pins
 the exact names, byte counts and SHA-256 digests. The app
@@ -81,7 +82,7 @@ or hardware qualification. The engine checks the retained position range
 before using a prefix. If an edit needs an evicted key, it replays from
 the beginning or restores a valid encrypted prefix.
 
-MiniCPM5 15B and Swift-Qwen4 use Q8 K and V for adaptive text on Metal.
+MiniCPM5 15B, Swift-Qwen4 and K2-Horizon 3.7B use Q8 K and V for adaptive text on Metal.
 When the preferred window is unavailable, the engine checks the actual
 precision and memory cost of a smaller allocation before proceeding.
 Swift-Qwen4 keeps its index in FP16. On 32 GiB Macs its adaptive path
@@ -317,7 +318,7 @@ the image encoder and Swift's on-demand table pages.
 | MiniCPM5 15B | 10.66 GiB | 65,536 | 11.53 GiB |
 | Swift-Qwen4 on a 32 GiB Mac | 15.62 GiB | 8,192 | 15.68 GiB |
 
-**8 GiB remains unsupported.** Gemma alone needs 7.41 GiB for weights
+**On 8 GiB Macs, only K2-Horizon 3.7B is supported.** Gemma alone needs 7.41 GiB for weights
 and 4K KV before the 1.5 GiB graph allowance. With 4 GiB available to
 the engine, the dense-matrix lower bound is 5.25 GB of SSD reads per
 serial decode step. Even allowing 6 GiB for the engine leaves 3.10 GB

@@ -298,4 +298,12 @@ import Testing
         #expect(none.value == nil)
         #expect(model.requests[0].prompt.contains("It was received "))
     }
+
+    @Test func k2HorizonAssistantModelReportsItsOwnKindAndLabel() async {
+        let engine = AppServices.fakeEngine(installed: [.k2Horizon_3_7b])
+        let model = EngineTextModel(engine: engine, model: .k2Horizon_3_7b)
+        #expect(model.kind == .k2Horizon_3_7b)
+        #expect(model.kind.label == AppModel.k2Horizon_3_7b.shortName)
+        await engine.shutdown()
+    }
 }

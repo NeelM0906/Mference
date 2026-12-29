@@ -19,11 +19,16 @@ import Testing
         }
         let a = try slot(.gemma4_12b)
         let b = try slot(.minicpm5_15b)
+        let c = try slot(.k2Horizon_3_7b)
         #expect(a.modelDigest != b.modelDigest)
+        #expect(a.modelDigest != c.modelDigest)
         #expect(a.admitted(for: .gemma4_12b)?.modelDigest == a.modelDigest)
         #expect(b.admitted(for: .minicpm5_15b)?.modelDigest == b.modelDigest)
+        #expect(c.admitted(for: .k2Horizon_3_7b)?.modelDigest == c.modelDigest)
         #expect(a.admitted(for: .minicpm5_15b) == nil)
+        #expect(a.admitted(for: .k2Horizon_3_7b) == nil)
         #expect(b.admitted(for: .gemma4_12b) == nil)
+        #expect(c.admitted(for: .gemma4_12b) == nil)
         #expect(a.admitted(for: .swiftQwen4) == nil)
         #expect(a.admitted(for: nil) == nil)
     }

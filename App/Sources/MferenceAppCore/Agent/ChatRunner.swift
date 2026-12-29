@@ -474,7 +474,7 @@ public final class ChatRunner {
                         options.qwenPagingScope = conversation.id
                     }
                     if !store.isRetrying(conversation.id),
-                       model == .gemma4_12b || model == .minicpm5_15b {
+                       model == .gemma4_12b || model == .minicpm5_15b || model == .k2Horizon_3_7b {
                         options.documentTicket = DocumentCache.ticket(for: conversation.id, isPrivate: conversation.isPrivate)
                     }
                 }

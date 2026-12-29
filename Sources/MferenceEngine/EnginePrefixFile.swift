@@ -27,7 +27,7 @@ public struct EnginePrefixFile: Sendable {
     var url: URL { directory.appendingPathComponent(id.uuidString + ".mfkv") }
 
     func admitted(for product: EngineProductSlot?) -> Self? {
-        guard let product, product == .minicpm5_15b || product == .gemma4_12b,
+        guard let product, product == .minicpm5_15b || product == .gemma4_12b || product == .k2Horizon_3_7b,
               modelDigest.map({ String(format: "%02x", $0) }).joined() == product.weights.files[0].sha256 else { return nil }
         return self
     }
