@@ -193,7 +193,8 @@ struct MuseGlimmerServerTests {
             for dialect: ChatDialect in [.chatml, .minicpm, .gemma, .k2Horizon] {
                 let valid = try validate(toolField(reserved), messages: historyMessages(reserved), dialect: dialect)
                 #expect(valid.tools.map(\.name) == [reserved])
-                #expect(valid.messages[1].toolCalls.map(\.name) == [reserved])
+                let assistantMessage = try #require(valid.messages.dropFirst().first)
+                #expect(assistantMessage.toolCalls.map(\.name) == [reserved])
             }
         }
 
@@ -202,7 +203,8 @@ struct MuseGlimmerServerTests {
         for allowed in ["tool", "Self", "USER", "Commentary", "self_check"] {
             let valid = try validate(toolField(allowed), messages: historyMessages(allowed))
             #expect(valid.tools.map(\.name) == [allowed])
-            #expect(valid.messages[1].toolCalls.map(\.name) == [allowed])
+            let assistantMessage = try #require(valid.messages.dropFirst().first)
+            #expect(assistantMessage.toolCalls.map(\.name) == [allowed])
         }
         let proseMessages = """
         [{"role":"user","content":"Discuss self, user, and commentary"},\
@@ -214,7 +216,8 @@ struct MuseGlimmerServerTests {
         """
         let prose = try validate(toolField("tool"), messages: proseMessages)
         #expect(prose.tools.map(\.name) == ["tool"])
-        #expect(prose.messages[1].toolCalls.map(\.name) == ["tool"])
+        let assistantMessage = try #require(prose.messages.dropFirst().first)
+        #expect(assistantMessage.toolCalls.map(\.name) == ["tool"])
     }
 
     @Test(arguments: [false, true])
@@ -270,8 +273,10 @@ struct MuseGlimmerServerTests {
 
         let received = await model.received
         try await server.shutdown()
-        #expect(received.count == 1)
-        #expect(received.first?.tools.map(\.name) == ["tool"])
-        #expect(received.first?.messages[1].toolCalls.map(\.name) == ["tool"])
+        try #require(received.count == 1)
+        let request = try #require(received.first)
+        #expect(request.tools.map(\.name) == ["tool"])
+        let assistantMessage = try #require(request.messages.dropFirst().first)
+        #expect(assistantMessage.toolCalls.map(\.name) == ["tool"])
     }
 }
