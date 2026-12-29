@@ -103,8 +103,8 @@ struct LlamaChatTemplate: Sendable {
                 keywordArguments: [String: any Sendable] = [:],
                 mediaCounts: [Int: Int] = [:],
                 mediaMarker: String = "") throws -> String {
-        let messages = isMuse ? messages.map(MuseText.message) : messages
-        let tools = isMuse ? tools.map(MuseText.tool) : tools
+        let messages = isMuse ? try messages.map(MuseText.message) : messages
+        let tools = isMuse ? try tools.map(MuseText.tool) : tools
         var context: [String: Value] = [
             "messages": try .array(messages.enumerated().map { index, message in
                 try Value(any: Self.templateMessage(message, mediaMarkers: mediaCounts[index] ?? 0,
@@ -120,13 +120,24 @@ struct LlamaChatTemplate: Sendable {
         for (key, value) in keywordArguments {
             context[key] = try Value(any: value)
         }
-        if isMuse, context["enable_thinking"] == .boolean(false) {
+        if isMuse,
+           context["enable_thinking"] == .boolean(false)
+            || context["reasoning_effort"] == .string(QwenReasoningEffort.off.rawValue) {
             throw EngineError.invalidRequest(
                 message: "this model always reasons; reasoning_effort must be low, medium, high, or xhigh",
                 param: "reasoning_effort", code: "unsupported_value")
         }
+        let environment: Jinja.Environment?
+        if isMuse {
+            context.removeValue(forKey: "replace")
+            let museEnvironment = Jinja.Environment()
+            museEnvironment["replace"] = MuseText.replaceFilter
+            environment = museEnvironment
+        } else {
+            environment = nil
+        }
         do {
-            return try template.render(context)
+            return try template.render(context, environment: environment)
         } catch {
             throw EngineError.invalidRequest(message: "chat template failed: \(error)",
                                              param: "messages", code: "invalid_chat_template")
@@ -203,35 +214,59 @@ struct LlamaChatTemplate: Sendable {
 /// Request text made safe for Muse Glimmer's template.
 ///
 /// The template breaks each `<|` it is given into `< |`, so that no text can
-/// become a control token. The renderer looks for the pair by `Character`,
-/// though, and passes over one whose `<` is joined to the mark before it,
-/// while llama.cpp reads bytes and still finds the token. The template also
-/// leaves open the two frames it writes as plain text: an argument can close
-/// its own ATEM tag, and a tool result can close `<tool_output>` and go on
-/// with a call the model never made. All of it is broken here by bytes, with
-/// the template's own space after the `<`. Other text is not touched.
+/// become a control token, and uses `replace` in `esc_header` and `esc_attr`
+/// to scrub newlines and XML attribute delimiters. Swift's default `replace`
+/// filter matches by `Character`, so CRLF (`\r\n`) and joining marks (`U+0600`
+/// before a delimiter, `U+0301` after one) slip past it. Muse renders with a
+/// byte/scalar-exact `replace` filter in its own `Environment`, and `MuseText`
+/// breaks the frames the template writes as plain text (ATEM argument values
+/// and `<tool_output>` tool results) while keeping top-level ATEM argument
+/// keys (escaped by `esc_attr`) and ordinary user/assistant prose intact and
+/// refusing colliding object keys deterministically.
 private enum MuseText {
     private static let control = [Array("|".utf8)]
     private static let call = control + ["atem:", "/atem:"].map { Array($0.utf8) }
     private static let result = call + ["tool_output", "/tool_output"].map { Array($0.utf8) }
 
-    static func message(_ message: MFTokenizer.Message) -> MFTokenizer.Message {
+    static func message(_ message: MFTokenizer.Message) throws -> MFTokenizer.Message {
         MFTokenizer.Message(
             role: message.role,
             content: message.content.map { broken($0, at: message.role == .tool ? result : control) },
-            toolCalls: message.toolCalls.map {
+            toolCalls: try message.toolCalls.map {
                 MFTokenizer.HistoricalToolCall(id: broken($0.id, at: control), name: broken($0.name, at: control),
-                                               arguments: broken($0.arguments, at: call))
+                                               arguments: try arguments($0.arguments))
             },
             toolCallID: message.toolCallID.map { broken($0, at: control) },
             name: message.name.map { broken($0, at: control) },
             reasoningContent: message.reasoningContent.map { broken($0, at: control) })
     }
 
-    static func tool(_ tool: MFTokenizer.FunctionDefinition) -> MFTokenizer.FunctionDefinition {
+    static func tool(_ tool: MFTokenizer.FunctionDefinition) throws -> MFTokenizer.FunctionDefinition {
         MFTokenizer.FunctionDefinition(name: broken(tool.name, at: control),
                                        description: broken(tool.description, at: control),
-                                       parameters: broken(tool.parameters, at: control))
+                                       parameters: try broken(tool.parameters, at: control, param: "tools"))
+    }
+
+    /// Top-level argument keys become ATEM attribute names, whose `<` is
+    /// escaped by `esc_attr` (`&lt;`), so keys like `<atem:x` keep their name
+    /// while values (including nested object keys) still protect the frame.
+    private static func arguments(_ value: JSONValue) throws -> JSONValue {
+        guard case .object(let members) = value else {
+            return try broken(value, at: call, param: "messages")
+        }
+        var sanitized: [String: JSONValue] = [:]
+        sanitized.reserveCapacity(members.count)
+        var renderedKeys: Set<String> = []
+        renderedKeys.reserveCapacity(members.count)
+        for (rawKey, rawValue) in members {
+            let key = broken(rawKey, at: control)
+            let renderedKey = escapedHeader(key)
+            guard sanitized[key] == nil, renderedKeys.insert(renderedKey).inserted else {
+                throw keyCollision(param: "messages")
+            }
+            sanitized[key] = try broken(rawValue, at: call, param: "messages")
+        }
+        return .object(sanitized)
     }
 
     /// `text` with a space put in after each `<` that one of `openings` follows.
@@ -250,14 +285,126 @@ private enum MuseText {
         return String(decoding: result, as: UTF8.self)
     }
 
-    private static func broken(_ value: JSONValue, at openings: [[UInt8]]) -> JSONValue {
+    private static func broken(_ value: JSONValue, at openings: [[UInt8]], param: String) throws -> JSONValue {
         switch value {
-        case .string(let text): .string(broken(text, at: openings))
-        case .array(let items): .array(items.map { broken($0, at: openings) })
+        case .string(let text):
+            return .string(broken(text, at: openings))
+        case .array(let items):
+            return .array(try items.map { try broken($0, at: openings, param: param) })
         case .object(let members):
-            .object(Dictionary(members.map { (broken($0.key, at: openings), broken($0.value, at: openings)) },
-                               uniquingKeysWith: { first, _ in first }))
-        default: value
+            var sanitized: [String: JSONValue] = [:]
+            sanitized.reserveCapacity(members.count)
+            var renderedKeys: Set<String> = []
+            renderedKeys.reserveCapacity(members.count)
+            for (rawKey, rawValue) in members {
+                let key = broken(rawKey, at: openings)
+                let renderedKey = escapedText(key)
+                guard sanitized[key] == nil, renderedKeys.insert(renderedKey).inserted else {
+                    throw keyCollision(param: param)
+                }
+                sanitized[key] = try broken(rawValue, at: openings, param: param)
+            }
+            return .object(sanitized)
+        default:
+            return value
         }
+    }
+
+    private static func keyCollision(param: String) -> EngineError {
+        .invalidRequest(
+            message: "object keys collide after escaping for this model's chat template",
+            param: param, code: "invalid_value")
+    }
+
+    private static func escapedText(_ text: String) -> String {
+        let noControl = replacingBytes(in: text, old: "<|", with: "< |", limit: nil)
+        let noImage = replacingBytes(in: noControl, old: "<image>", with: "< image>", limit: nil)
+        return replacingBytes(in: noImage, old: "<video>", with: "< video>", limit: nil)
+    }
+
+    private static func escapedHeader(_ text: String) -> String {
+        let noCR = replacingBytes(in: escapedText(text), old: "\r", with: " ", limit: nil)
+        return replacingBytes(in: noCR, old: "\n", with: " ", limit: nil)
+    }
+
+    /// Byte/scalar-exact `replace` filter scoped to Muse's render environment.
+    static let replaceFilter: Value = .function { args, kwargs, _ in
+        let text = (args.first ?? .undefined).description
+        let positional = Array(args.dropFirst())
+        func resolve(_ index: Int, _ name: String, required: Bool) throws -> Value? {
+            let hasPositional = index < positional.count
+            let hasKeyword = kwargs[name] != nil
+            if hasPositional && hasKeyword {
+                throw JinjaError.runtime("Argument '\(name)' passed both positionally and as keyword.")
+            }
+            if hasPositional { return positional[index] }
+            if let value = kwargs[name] { return value }
+            if required {
+                throw JinjaError.runtime("Missing required argument '\(name)' for filter.")
+            }
+            return nil
+        }
+        for name in kwargs.keys where name != "old" && name != "new" && name != "count" {
+            throw JinjaError.runtime("Unexpected keyword argument '\(name)' for filter.")
+        }
+        guard let old = try resolve(0, "old", required: true)?.description,
+              let new = try resolve(1, "new", required: true)?.description else {
+            throw JinjaError.runtime("Missing required argument for filter.")
+        }
+        let countValue = try resolve(2, "count", required: false)
+        let limit: Int?
+        if case .int(let count)? = countValue, count >= 0 {
+            limit = count
+        } else {
+            limit = nil
+        }
+        return .string(replacingBytes(in: text, old: old, with: new, limit: limit))
+    }
+
+    private static func replacingBytes(in text: String, old: String, with new: String, limit: Int?) -> String {
+        if let limit, limit == 0 { return text }
+        if old.isEmpty {
+            var out = ""
+            var count = 0
+            if limit.map({ count < $0 }) ?? true {
+                out += new
+                count += 1
+            }
+            for scalar in text.unicodeScalars {
+                out.unicodeScalars.append(scalar)
+                if limit.map({ count < $0 }) ?? true {
+                    out += new
+                    count += 1
+                }
+            }
+            return out
+        }
+        let bytes = Array(text.utf8)
+        let needle = Array(old.utf8)
+        guard needle.count <= bytes.count else { return text }
+        let replacement = Array(new.utf8)
+        var out: [UInt8] = []
+        var copyStart = 0
+        var index = 0
+        var replacements = 0
+        let first = needle[0]
+        let lastStart = bytes.count - needle.count
+        while index <= lastStart {
+            if let limit, replacements >= limit { break }
+            if bytes[index] == first,
+               bytes[index..<(index + needle.count)].elementsEqual(needle) {
+                if out.isEmpty { out.reserveCapacity(bytes.count) }
+                out.append(contentsOf: bytes[copyStart..<index])
+                out.append(contentsOf: replacement)
+                index += needle.count
+                copyStart = index
+                replacements += 1
+            } else {
+                index += 1
+            }
+        }
+        guard replacements > 0 else { return text }
+        out.append(contentsOf: bytes[copyStart...])
+        return String(decoding: out, as: UTF8.self)
     }
 }
