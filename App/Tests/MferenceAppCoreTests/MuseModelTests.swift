@@ -95,6 +95,75 @@ import Testing
         #expect(discover(32).models.isEmpty)
     }
 
+    @Test func corruptExistingFileIsRefusedWithoutOverwriting() async throws {
+        let (validData, pin) = ModelsImportTests.fixture(.museGlimmer30B)
+        let picked = temporaryDirectory()
+        let destination = temporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: picked)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let original = picked.appending(path: "muse.gguf")
+        try validData.write(to: original)
+        let corrupt = Data("GGUF".utf8) + fakeModelBytes(validData.count - 4, seed: 9)
+        let installed = destination.appending(path: pin.localFileName)
+        try corrupt.write(to: installed)
+
+        let downloads = manager([pin], destination: destination, offline: true)
+        let existingError = DownloadError.existingFile(pin.localFileName)
+        #expect(await downloads.state(of: .museGlimmer30B) == .failed(existingError.userMessage))
+        await #expect(throws: existingError) {
+            try await downloads.download(DownloadApproval(confirming: pin))
+        }
+        #expect(try Data(contentsOf: installed) == corrupt)
+
+        let importer = ModelFileImporter(destination: destination, sources: [pin], availableBytes: { _ in 1 << 40 })
+        await #expect(throws: ModelImportError.nameTaken(existing: installed)) {
+            try await importer.importFile(at: original)
+        }
+        #expect(try Data(contentsOf: installed) == corrupt)
+    }
+
+    @Test func importRespectsMuseMemoryTiers() async throws {
+        let (validData, pin) = ModelsImportTests.fixture(.museGlimmer30B)
+        let picked = temporaryDirectory()
+        let destination = temporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: picked)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let original = picked.appending(path: "muse.gguf")
+        try validData.write(to: original)
+
+        for gigabytes: UInt64 in [8, 16, 24] {
+            let fit = MemoryFit(physicalMemory: gigabytes << 30)
+            let downloads = DownloadManager(destination: destination, sources: [.museGlimmer30B: pin],
+                                            allowedHosts: [], policy: .init(memoryFit: fit),
+                                            availableBytes: { _ in 1 << 40 })
+            let engine = AppServices.fakeEngine(installed: [.gemma4_12b], physicalMemory: fit.physicalMemory)
+            let library = ModelLibrary(engine: engine, downloads: downloads,
+                                       settings: AppSettings(store: InMemorySettingsStore()),
+                                       memoryFit: fit, chipName: nil)
+            await #expect(throws: ModelImportError.notOfferedHere(model: "Muse", reason: Self.floorReason)) {
+                try await library.importModelFile(at: original)
+            }
+            #expect(ModelsImportTests.visibleFiles(destination).isEmpty)
+            await engine.shutdown()
+        }
+
+        let fit32 = MemoryFit(physicalMemory: 32 << 30)
+        let downloads32 = DownloadManager(destination: destination, sources: [.museGlimmer30B: pin],
+                                          allowedHosts: [], policy: .init(memoryFit: fit32),
+                                          availableBytes: { _ in 1 << 40 })
+        let engine32 = AppServices.fakeEngine(installed: [.gemma4_12b], physicalMemory: fit32.physicalMemory)
+        let library32 = ModelLibrary(engine: engine32, downloads: downloads32,
+                                     settings: AppSettings(store: InMemorySettingsStore()),
+                                     memoryFit: fit32, chipName: nil)
+        #expect(try await library32.importModelFile(at: original) == .museGlimmer30B)
+        #expect(ModelsImportTests.visibleFiles(destination) == [pin.localFileName])
+        await engine32.shutdown()
+    }
+
     // MARK: Thinking
 
     /// The template takes low, medium, high and xhigh, defaults to xhigh and
@@ -166,6 +235,274 @@ import Testing
             #expect(summary.options.thinking == thinking, "\(model)")
             #expect(service.requests.allSatisfy { $0.model == model })
         }
+    }
+
+    /// Smoke warmup, smoke --max-tokens, full chat, Answer now and cutoff
+    /// retries keep their exact hard caps instead of adding 1,024 tokens.
+    @Test func hardCapsStayExactForSmokeChatAnswerNowAndCutoffRetry() async throws {
+        let traits = EngineModelTraits(chatDialect: .chatml, maxContext: 4_096, acceptsReasoningEffort: true)
+        let log = RequestLog(FakeEngineScript(traits: traits, events: [.content("Paris.")]))
+        let service = EngineService(discover: { AppServices.fakeCatalog([.museGlimmer30B]) }, makeHost: { catalog, observer in
+            EngineHost(catalog: catalog, backends: [log], observer: observer)
+        }, physicalMemory: AppServices.fakePhysicalMemory)
+        _ = try await collect(service.generate(model: .museGlimmer30B, turns: hello,
+                                               options: GenerationOptions(thinking: false, maximumCompletionTokens: 16)))
+        _ = try await collect(service.generate(model: .museGlimmer30B, turns: hello,
+                                               options: GenerationOptions(thinking: false, maximumCompletionTokens: 64)))
+        _ = try await collect(service.generate(model: .museGlimmer30B, turns: hello,
+                                               options: GenerationOptions()))
+        _ = try await collect(service.generate(model: .museGlimmer30B, turns: hello,
+                                               options: GenerationOptions(thinking: false, maximumCompletionTokens: 4_096)))
+        _ = try await collect(service.generate(model: .museGlimmer30B, turns: hello,
+                                               options: ChatThinkingCutoff.answerOptions(after: GenerationOptions())))
+        await service.shutdown()
+
+        #expect(log.sent.withLock { $0 } == [
+            RequestLog.Sent(effort: .low, cap: 16),
+            RequestLog.Sent(effort: .low, cap: 64),
+            RequestLog.Sent(effort: nil, cap: 4_096),
+            RequestLog.Sent(effort: .low, cap: 4_096),
+            RequestLog.Sent(effort: .low, cap: 4_096),
+        ])
+
+        // Answer now keeps the 4,096 cap; chat compaction gets explicit headroom.
+        let started = FakeEngineLatch()
+        let call = ParsedToolCall(id: "call-1", name: "web_search",
+                                  arguments: .object(["query": .string("q")]), argumentsJSON: #"{"query":"q"}"#)
+        let chatLog = RequestLog(traits: traits, scripts: [
+            FakeEngineScript(traits: traits, events: [.toolCall(call)]),
+            FakeEngineScript(traits: traits, events: [.content("Briefly, from what it found.")]),
+            FakeEngineScript(traits: traits, events: [.content("Follow-up reply.")]),
+            FakeEngineScript(traits: traits, events: [.content(ChatBudgetTests.summaryText)]),
+        ])
+        let chatService = EngineService(discover: { AppServices.fakeCatalog([.museGlimmer30B]) },
+                                        makeHost: { catalog, observer in
+            EngineHost(catalog: catalog, backends: [chatLog], observer: observer)
+        }, physicalMemory: AppServices.fakePhysicalMemory)
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: chatService, store: ConversationStore(container: container),
+                                 tools: CancellableToolbox(started: started), defaultModel: { .museGlimmer30B })
+        chat.setWebEnabled(true)
+        chat.draft = "Search"
+        chat.send()
+        try await started.wait()
+        try await ChatProgressTests.eventually { chat.answerProgress?.offersAnswerNow == true }
+        chat.stopToolsAndAnswer()
+        await chat.waitUntilIdle()
+        await ChatPipelineTests.ask(chat, "And after that?")
+        chat.summarizeNow()
+        await chat.waitUntilIdle()
+        await chatService.shutdown()
+
+        #expect(chat.errorMessage == nil)
+        #expect(chatLog.sent.withLock { $0 } == [
+            RequestLog.Sent(effort: nil, cap: 4_096),
+            RequestLog.Sent(effort: .low, cap: 4_096),
+            RequestLog.Sent(effort: nil, cap: 4_096),
+            RequestLog.Sent(effort: .low, cap: ChatRunner.summaryTokens + 1_024),
+        ])
+    }
+
+    /// Short utility jobs (assistant text, mail reply/subject, week ask) ask
+    /// explicitly for Muse reasoning headroom and reserve that full cap at
+    /// prepared admission; other models keep existing behavior.
+    @Test func shortUtilityJobsReserveReasoningSpaceAndAlignAdmission() async throws {
+        let traits = EngineModelTraits(chatDialect: .chatml, maxContext: 4_096, acceptsReasoningEffort: true)
+        let log = RequestLog(FakeEngineScript(traits: traits, events: [.content("OK")]))
+        let service = EngineService(discover: { AppServices.fakeCatalog([.museGlimmer30B]) }, makeHost: { catalog, observer in
+            EngineHost(catalog: catalog, backends: [log], observer: observer)
+        }, physicalMemory: AppServices.fakePhysicalMemory)
+
+        _ = try await EngineTextModel(engine: service, model: .museGlimmer30B)
+            .complete(AssistantRequest(instructions: "Write a title.", prompt: "Budget notes", maximumTokens: 32))
+        let message = MailMessageSummary(rowID: 1, messageID: "<m@example.com>", senderName: "Ana",
+                                         senderAddress: "ana@example.com", subject: "Schedule", snippet: "",
+                                         date: .now, isRead: false, mailbox: MailboxRef(url: "imap://A/INBOX"))
+        _ = try await MailReplyDrafter(engine: service, model: .museGlimmer30B)
+            .draft(replyTo: message, body: "See you Tuesday.")
+        _ = try await EngineWeekLanguageModel(engine: service, model: .museGlimmer30B)
+            .respond(turns: hello, maximumTokens: WeekAnswerer.maximumTokens)
+        _ = try await MailComposeWriter(engine: service, model: .museGlimmer30B)
+            .subject(for: "The budget review is now on Thursday at 2.")
+        await service.shutdown()
+
+        #expect(log.sent.withLock { $0 } == [
+            RequestLog.Sent(effort: .low, cap: 32 + 1_024),
+            RequestLog.Sent(effort: .low, cap: 400 + 1_024),
+            RequestLog.Sent(effort: .low, cap: WeekAnswerer.maximumTokens + 1_024),
+            RequestLog.Sent(effort: .low, cap: 40 + 1_024),
+        ])
+
+        // Prepared admission reserves 40 + 1,024 = 1,064 tokens for the short mail job.
+        let body = Array(repeating: "a", count: 950).joined(separator: " ")
+        let tightTraits = EngineModelTraits(chatDialect: .chatml, maxContext: 2_048, acceptsReasoningEffort: true)
+        let tightMuseLog = RequestLog(FakeEngineScript(traits: tightTraits, events: [.content("Subject")]))
+        let tightMuse = EngineService(discover: { AppServices.fakeCatalog([.museGlimmer30B]) },
+                                      makeHost: { catalog, observer in
+            EngineHost(catalog: catalog, backends: [tightMuseLog], observer: observer)
+        }, physicalMemory: AppServices.fakePhysicalMemory)
+        do {
+            _ = try await MailComposeWriter(engine: tightMuse, model: .museGlimmer30B).subject(for: body)
+            Issue.record("Muse short mail subject should fail admission without 40 + 1,024 tokens free.")
+        } catch EngineServiceError.requestTooLarge {}
+        #expect(tightMuseLog.generations.withLock { $0 } == 0)
+        await tightMuse.shutdown()
+
+        // Enough room for 40 + 1,024 succeeds on Muse.
+        let roomyTraits = EngineModelTraits(chatDialect: .chatml, maxContext: 2_200, acceptsReasoningEffort: true)
+        let roomyMuseLog = RequestLog(FakeEngineScript(traits: roomyTraits, events: [.content("Subject")]))
+        let roomyMuse = EngineService(discover: { AppServices.fakeCatalog([.museGlimmer30B]) },
+                                      makeHost: { catalog, observer in
+            EngineHost(catalog: catalog, backends: [roomyMuseLog], observer: observer)
+        }, physicalMemory: AppServices.fakePhysicalMemory)
+        #expect(try await MailComposeWriter(engine: roomyMuse, model: .museGlimmer30B).subject(for: body) == "Subject")
+        await roomyMuse.shutdown()
+
+        // Gemma does not add Muse headroom and keeps existing admission behavior.
+        let tightGemmaLog = RequestLog(FakeEngineScript(traits: tightTraits, events: [.content("Subject")]))
+        let tightGemma = EngineService(discover: { AppServices.fakeCatalog([.gemma4_12b]) },
+                                       makeHost: { catalog, observer in
+            EngineHost(catalog: catalog, backends: [tightGemmaLog], observer: observer)
+        }, physicalMemory: AppServices.fakePhysicalMemory)
+        #expect(try await MailComposeWriter(engine: tightGemma, model: .gemma4_12b).subject(for: body) == "Subject")
+        #expect(tightGemmaLog.sent.withLock { $0 } == [RequestLog.Sent(effort: .off, cap: 40)])
+        await tightGemma.shutdown()
+    }
+
+    /// MeetingSummarizer shrinks chunk budgets for Muse's extra reasoning room,
+    /// including tight 4K contexts, while leaving other models unchanged.
+    @Test func meetingSummarizerAccountsForMuseReasoningHeadroomInChunkPlanning() async throws {
+        let prompt = try MeetingSummaryPrompt.load()
+        func makeSegments(_ count: Int) -> [TranscriptSegment] {
+            (0..<count).map { index in
+                TranscriptSegment(track: .microphone, start: Double(index) * 10, end: Double(index) * 10 + 5,
+                                  speakerID: "you", text: "Discussed item \(index) for the quarterly budget review.",
+                                  isFinal: true)
+            }
+        }
+
+        // Tight 4K context: ~3,150 chars fits in one pass on Gemma (4,480 budget)
+        // but splits into map-reduce on Muse (1,920 budget after 1,280 + 1,024).
+        let tightSegments = makeSegments(50)
+        let gemma4k = ScriptedEngineService(
+            options: [ModelOption(model: .gemma4_12b, availability: .ready, contextLength: 4_096)],
+            fallback: .init(content: MeetingSummaryTests.good))
+        _ = try await MeetingSummarizer(engine: gemma4k, prompt: prompt)
+            .summarize(segments: tightSegments, speakers: [], kind: .meeting)
+        #expect(gemma4k.requests.count == 1)
+
+        let muse4k = ScriptedEngineService(
+            options: [ModelOption(model: .museGlimmer30B, availability: .ready, contextLength: 4_096)],
+            fallback: .init(content: MeetingSummaryTests.good))
+        _ = try await MeetingSummarizer(engine: muse4k, prompt: prompt)
+            .summarize(segments: tightSegments, speakers: [], kind: .meeting)
+        #expect(muse4k.requests.count >= 3)
+
+        // 8K context: ~13,545 chars fits in one pass on Gemma (14,720 budget)
+        // but splits into map-reduce on Muse (12,160 budget).
+        let mediumSegments = makeSegments(215)
+        let gemma8k = ScriptedEngineService(
+            options: [ModelOption(model: .gemma4_12b, availability: .ready, contextLength: 8_192)],
+            fallback: .init(content: MeetingSummaryTests.good))
+        _ = try await MeetingSummarizer(engine: gemma8k, prompt: prompt)
+            .summarize(segments: mediumSegments, speakers: [], kind: .meeting)
+        #expect(gemma8k.requests.count == 1)
+
+        let muse8k = ScriptedEngineService(
+            options: [ModelOption(model: .museGlimmer30B, availability: .ready, contextLength: 8_192)],
+            fallback: .init(content: MeetingSummaryTests.good))
+        _ = try await MeetingSummarizer(engine: muse8k, prompt: prompt)
+            .summarize(segments: mediumSegments, speakers: [], kind: .meeting)
+        #expect(muse8k.requests.count >= 3)
+
+        // End-to-end through EngineService: Muse meeting summary chunks pass
+        // admission and send effort .low with effective cap 1,280 + 1,024.
+        let traits = EngineModelTraits(chatDialect: .chatml, maxContext: 4_096, acceptsReasoningEffort: true)
+        let log = RequestLog(FakeEngineScript(traits: traits, events: [.content(MeetingSummaryTests.good)]))
+        let service = EngineService(discover: { AppServices.fakeCatalog([.museGlimmer30B]) },
+                                    makeHost: { catalog, observer in
+            EngineHost(catalog: catalog, backends: [log], observer: observer)
+        }, physicalMemory: AppServices.fakePhysicalMemory)
+        _ = try await MeetingSummarizer(engine: service, prompt: prompt)
+            .summarize(segments: tightSegments, speakers: [], kind: .meeting)
+        await service.shutdown()
+        let sent = log.sent.withLock { $0 }
+        #expect(sent.count >= 3)
+        #expect(sent.allSatisfy { $0 == RequestLog.Sent(effort: .low, cap: 1_280 + 1_024) })
+    }
+
+    /// When a Muse cutoff retry emits further low-effort reasoning, prior and
+    /// retry reasoning are separated once in both streaming and saved replies.
+    @Test func cutoffRetrySeparatesAdditionalLowEffortReasoningOnceInStreamAndSavedReply() async throws {
+        let traits = EngineModelTraits(chatDialect: .chatml, maxContext: 4_096, acceptsReasoningEffort: true)
+        let reached = FakeEngineLatch()
+        let gate = FakeEngineLatch()
+        defer { gate.open() }
+        let log = RequestLog(traits: traits, scripts: [
+            FakeEngineScript(traits: traits, events: [.reasoning("First "), .reasoning("pass.")],
+                             finishReason: .length),
+            FakeEngineScript(traits: traits,
+                             events: [.reasoning("Low "), .reasoning("check."), .content("Final answer.")],
+                             finishReason: .stop, holdAfterEvents: 2, holdReached: reached, holdGate: gate),
+        ])
+        let service = EngineService(discover: { AppServices.fakeCatalog([.museGlimmer30B]) },
+                                    makeHost: { catalog, observer in
+            EngineHost(catalog: catalog, backends: [log], observer: observer)
+        }, physicalMemory: AppServices.fakePhysicalMemory)
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: container),
+                                 defaultModel: { .museGlimmer30B })
+        chat.flushInterval = .milliseconds(1)
+        chat.draft = "Solve this"
+        chat.send()
+        try await reached.wait()
+        try await ChatProgressTests.eventually { chat.streaming?.reasoning?.hasSuffix("check.") == true }
+        #expect(chat.streaming?.reasoning == "First pass.\n\nLow check.")
+        gate.open()
+        await chat.waitUntilIdle()
+        await service.shutdown()
+
+        #expect(chat.errorMessage == nil)
+        #expect(chat.messages.last?.content == "Final answer.")
+        #expect(chat.messages.last?.reasoning == "First pass.\n\nLow check.")
+        let stored = try ChatViewModelTests.storedMessages(container)
+        #expect(stored.last?.content == "Final answer.")
+        #expect(stored.last?.reasoning == "First pass.\n\nLow check.")
+        #expect(log.sent.withLock { $0 } == [
+            RequestLog.Sent(effort: nil, cap: 4_096),
+            RequestLog.Sent(effort: .low, cap: 4_096),
+        ])
+    }
+
+    /// A cutoff retry that emits no additional thinking keeps the original
+    /// reasoning untouched, with no trailing separator.
+    @Test func cutoffRetryWithoutAdditionalThinkingKeepsOriginalReasoningUnchanged() async throws {
+        let traits = EngineModelTraits(chatDialect: .chatml, maxContext: 4_096, acceptsReasoningEffort: true)
+        let log = RequestLog(traits: traits, scripts: [
+            FakeEngineScript(traits: traits, events: [.reasoning("First pass.")], finishReason: .length),
+            FakeEngineScript(traits: traits, events: [.content("Final answer.")], finishReason: .stop),
+        ])
+        let service = EngineService(discover: { AppServices.fakeCatalog([.museGlimmer30B]) },
+                                    makeHost: { catalog, observer in
+            EngineHost(catalog: catalog, backends: [log], observer: observer)
+        }, physicalMemory: AppServices.fakePhysicalMemory)
+        let container = try AppModelContainer.inMemory()
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: container),
+                                 defaultModel: { .museGlimmer30B })
+        chat.draft = "Solve this"
+        chat.send()
+        await chat.waitUntilIdle()
+        await service.shutdown()
+
+        #expect(chat.errorMessage == nil)
+        #expect(chat.messages.last?.content == "Final answer.")
+        #expect(chat.messages.last?.reasoning == "First pass.")
+        let stored = try ChatViewModelTests.storedMessages(container)
+        #expect(stored.last?.reasoning == "First pass.")
+        #expect(log.sent.withLock { $0 } == [
+            RequestLog.Sent(effort: nil, cap: 4_096),
+            RequestLog.Sent(effort: .low, cap: 4_096),
+        ])
     }
 
     // MARK: Approvals, on the harness fixture
@@ -298,10 +635,24 @@ private final class RequestLog: EngineBackend {
 
     let fake: FakeEngineBackend
     let sent = Mutex<[Sent]>([])
+    let generations = Mutex(0)
+    private let queued: Mutex<[FakeEngineScript]>
     var engine: EngineKind { fake.engine }
 
     init(_ script: FakeEngineScript) {
         fake = FakeEngineBackend(engine: .llamaCpp, defaultScript: script)
+        queued = Mutex([])
+    }
+
+    init(traits: EngineModelTraits, scripts: [FakeEngineScript]) {
+        fake = FakeEngineBackend(engine: .llamaCpp, defaultScript: FakeEngineScript(traits: traits))
+        queued = Mutex(scripts)
+    }
+
+    func nextScript() -> FakeEngineScript? {
+        queued.withLock { scripts in
+            scripts.isEmpty ? nil : scripts.removeFirst()
+        }
     }
 
     func load(_ descriptor: EngineModelDescriptor, options: EngineLoadOptions) async throws -> any EngineModel {
@@ -323,7 +674,40 @@ private struct LoggedModel: EngineModel {
 
     func generate(_ prepared: EnginePreparedPrompt,
                   onEvent: @escaping @Sendable (EngineEvent) -> Void) async throws -> EngineCompletion {
-        try await base.generate(prepared, onEvent: onEvent)
+        log.generations.withLock { $0 += 1 }
+        guard let script = log.nextScript() else {
+            return try await base.generate(prepared, onEvent: onEvent)
+        }
+        let budget = max(0, min(prepared.request.maximumCompletionTokens,
+                                traits.maxContext - prepared.promptTokens.count))
+        var content = ""
+        var reasoning = ""
+        var calls: [ParsedToolCall] = []
+        var emitted = 0
+        for event in script.events.prefix(budget) {
+            if emitted == script.holdAfterEvents {
+                script.holdReached?.open()
+                try await script.holdGate?.wait()
+            }
+            try Task.checkCancellation()
+            switch event {
+            case .content(let text): content += text
+            case .reasoning(let text): reasoning += text
+            case .toolCall(let call): calls.append(call)
+            }
+            onEvent(event)
+            emitted += 1
+            await Task.yield()
+        }
+        try Task.checkCancellation()
+        let finish: EngineFinishReason = emitted < script.events.count ? .length
+            : (calls.isEmpty ? script.finishReason : .toolCalls)
+        return EngineCompletion(
+            content: content,
+            reasoningContent: reasoning.isEmpty ? nil : reasoning,
+            toolCalls: calls,
+            finishReason: finish,
+            usage: EngineUsage(promptTokens: prepared.promptTokens.count, completionTokens: emitted))
     }
 
     func unload() async { await base.unload() }

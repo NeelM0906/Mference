@@ -54,6 +54,19 @@ import Testing
         #expect(ModelSeatList.rows(ModelSeatList.sections(for: HarnessPreview.models, grouping: .size, query: "zzz")).isEmpty)
     }
 
+    @Test func searchMatchesVisibleModelDetailIncludingMuseGlimmer() {
+        #expect(ModelSeatList.searchThreshold == 4)
+        #expect(!ModelSeatList.showsSearch(modelCount: 4))
+        #expect(ModelSeatList.showsSearch(modelCount: HarnessPreview.models.count))
+        let bySize = ModelSeatList.sections(for: HarnessPreview.models, grouping: .size, query: "Glimmer")
+        #expect(ModelSeatList.rows(bySize) == [.museGlimmer30B])
+        let byFamily = ModelSeatList.sections(for: HarnessPreview.models, grouping: .family, query: "glimmer")
+        #expect(byFamily.map(\.title) == ["Muse"])
+        #expect(ModelSeatList.rows(byFamily) == [.museGlimmer30B])
+        let pico = ModelSeatList.sections(for: HarnessPreview.models, grouping: .size, query: "K2-Horizon")
+        #expect(ModelSeatList.rows(pico) == [.k2Horizon_3_7b])
+    }
+
     @Test func factsMatchTodaysStates() {
         #expect(ModelSeatFact(.loaded) == .loaded)
         #expect(ModelSeatFact(.ready) == .onThisMac)
