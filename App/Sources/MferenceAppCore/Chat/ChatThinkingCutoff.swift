@@ -25,6 +25,7 @@ public enum ChatThinkingCutoff {
     static func answerOptions(after options: GenerationOptions) -> GenerationOptions {
         var answer = options
         answer.thinking = false
+        answer.allowsReasoningHeadroom = false
         return answer
     }
 

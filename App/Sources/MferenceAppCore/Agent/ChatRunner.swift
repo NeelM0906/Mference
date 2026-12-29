@@ -1302,8 +1302,9 @@ public final class ChatRunner {
         let request = Array(prefix.turns.prefix(lead + cut)) + [instruction]
         host?.summarizingChanged(true, conversationID: conversation.id)
         defer { host?.summarizingChanged(false, conversationID: conversation.id) }
-        let options = GenerationOptions(thinking: model.canThinkLess ? false : nil,
+        var options = GenerationOptions(thinking: model.canThinkLess ? false : nil,
                                         maximumCompletionTokens: Self.summaryTokens, tools: tools)
+        options.allowsReasoningHeadroom = true
         do {
             let summary = try await quietRound(turns: request, options: options)
             let text = summary.content.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1513,6 +1514,15 @@ public final class ChatRunner {
         return steps.filter { $0.kind != .elapsed } + [.elapsed(seconds: seconds)]
     }
 
+    /// Ensures one blank line between cut-off reasoning and a retry's
+    /// additional reasoning without doubling line breaks already present.
+    nonisolated static func reasoningSeparator(after prior: String, before next: String) -> String {
+        let trailing = prior.reversed().prefix(while: \.isNewline).count
+        let leading = next.prefix(while: \.isNewline).count
+        let needed = max(0, 2 - trailing - leading)
+        return String(repeating: "\n", count: needed)
+    }
+
     /// Streams one round. A round that may call tools can be cut short by
     /// Answer now (it throws `CancellationError` with the answer still
     /// running). `thinking` is reasoning the round continues from (the
@@ -1538,6 +1548,7 @@ public final class ChatRunner {
         let round = Task { [weak self] () async throws -> (GenerationSummary?, Duration?) in
             var summary: GenerationSummary?
             var firstToken: Duration?
+            var needsReasoningSeparator = !thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             for try await update in stream {
                 guard let self, let host = self.host else { break }
                 switch update {
@@ -1570,8 +1581,14 @@ public final class ChatRunner {
                     }
                 case .reasoning(let text):
                     guard !self.withholdGeneratedText else { continue }
-                    self.roundReasoning += text
-                    host.enqueue(content: "", reasoning: text)
+                    var piece = text
+                    if needsReasoningSeparator, !text.isEmpty,
+                       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        needsReasoningSeparator = false
+                        piece = Self.reasoningSeparator(after: self.roundReasoning, before: text) + text
+                    }
+                    self.roundReasoning += piece
+                    host.enqueue(content: "", reasoning: piece)
                 case .completed(let done):
                     summary = done
                 }

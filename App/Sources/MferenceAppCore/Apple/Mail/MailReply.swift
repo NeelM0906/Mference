@@ -121,7 +121,8 @@ public struct MailReplyDrafter: Sendable {
             prompt += "\n\nRewrite this earlier draft accordingly:\n" + AssistantPrompts.untrusted(previous)
         }
         let turns = [ChatTurn(role: .system, content: Self.instructions), ChatTurn(role: .user, content: prompt)]
-        let options = GenerationOptions(thinking: false, maximumCompletionTokens: 400)
+        var options = GenerationOptions(thinking: false, maximumCompletionTokens: 400)
+        options.allowsReasoningHeadroom = true
         let model = try await engine.requireEverydayModel(preferred: preferredModel).model
         var text = ""
         var finish: GenerationFinish?
@@ -240,7 +241,8 @@ public struct MailComposeWriter: Sendable {
     private func generate(_ prompt: String, maximumTokens: Int) async throws -> String {
         let turns = [ChatTurn(role: .system, content: Self.instructions), ChatTurn(role: .user, content: prompt)]
         let model = try await engine.requireEverydayModel(preferred: preferredModel).model
-        let options = GenerationOptions(thinking: false, maximumCompletionTokens: maximumTokens)
+        var options = GenerationOptions(thinking: false, maximumCompletionTokens: maximumTokens)
+        options.allowsReasoningHeadroom = true
         var text = ""
         var finish: GenerationFinish?
         for try await update in engine.generate(model: model, turns: turns, options: options) {

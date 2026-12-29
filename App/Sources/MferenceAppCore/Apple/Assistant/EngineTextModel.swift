@@ -32,9 +32,10 @@ struct EngineTextModel: AssistantTextModel {
         guard model.isCurrent else { throw AssistantModelError.noModelAvailable(reason: "Choose an installed model.") }
         let turns = [ChatTurn(role: .system, content: request.instructions),
                      ChatTurn(role: .user, content: request.prompt)]
-        let options = MferenceAppCore.GenerationOptions(thinking: false,
+        var options = MferenceAppCore.GenerationOptions(thinking: false,
                                                         maximumCompletionTokens: request.maximumTokens,
                                                         temperature: Float(request.temperature))
+        options.allowsReasoningHeadroom = true
         var streamed = ""
         do {
             for try await update in engine.generate(model: model, turns: turns, options: options) {

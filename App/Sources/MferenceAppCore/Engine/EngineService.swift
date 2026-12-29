@@ -476,9 +476,10 @@ public actor EngineService: EngineServicing {
     static func admit(_ prepared: EnginePreparedPrompt, window: Int, reserve: Int,
                       checkpoint: () -> EnginePrefixFile?) throws -> EnginePreparedPrompt {
         let count = prepared.promptTokens.count
-        if window - count < reserve {
+        let needed = max(0, reserve)
+        if window < count || window - count < needed {
             throw EngineServiceError.requestTooLarge(
-                "The prompt uses \(count) tokens and the answer needs \(reserve) more.")
+                "The prompt uses \(count) tokens and the answer needs \(needed) more.")
         }
         try Task.checkCancellation()
         guard count > LlamaBackend.logicalBatch else { return prepared }
@@ -551,8 +552,8 @@ public actor EngineService: EngineServicing {
                     emit(.prepared(promptTokens: count, window: window))
                     // A selection has no compaction or continuation path. A partial reply
                     // cannot be approved as the complete answer to the selected question.
-                    let reserve = selection != nil ? options.maximumCompletionTokens
-                        : min(options.reservedAnswerTokens, window / 4)
+                    let reserve = Self.admissionReserve(for: model, options: options, window: window,
+                                                        isSelection: selection != nil)
                     let admitted = try Self.admit(prepared, window: window, reserve: reserve) {
                         guard let ticket = options.documentTicket, request.media.isEmpty,
                               engineModel.traits.reusesPromptPrefixes,
@@ -647,13 +648,38 @@ public actor EngineService: EngineServicing {
         }
     }
 
-    /// The request's token cap. A caller that asks for no thinking sizes its
-    /// cap for the answer alone (24 to 120 tokens for a short mail or note
-    /// job). Muse still thinks, so its cap gets room for that on top: at its
-    /// lowest level it has used up to 1,520 characters, about 400 tokens.
+    /// Extra completion tokens granted to short answer-only utility jobs on
+    /// Muse, which always thinks: at its lowest level it has used up to 1,520
+    /// characters, about 400 tokens.
+    static let museReasoningHeadroom = 1_024
+
+    static func reasoningHeadroom(for model: AppModel, _ options: GenerationOptions) -> Int {
+        guard model == .museGlimmer30B, options.thinking == false,
+              options.allowsReasoningHeadroom, options.maximumCompletionTokens > 0 else { return 0 }
+        return museReasoningHeadroom
+    }
+
+    /// The request's token cap. Only short utility jobs that explicitly mark
+    /// their cap as answer-only (`allowsReasoningHeadroom`) get Muse's extra
+    /// thinking room; smoke, full chat, Answer now and cutoff retries keep
+    /// their exact hard caps.
     static func completionLimit(for model: AppModel, _ options: GenerationOptions) -> Int {
-        let room = model == .museGlimmer30B && options.thinking == false ? 1_024 : 0
-        return options.maximumCompletionTokens + room
+        let room = reasoningHeadroom(for: model, options)
+        guard room > 0 else { return options.maximumCompletionTokens }
+        let (sum, overflow) = options.maximumCompletionTokens.addingReportingOverflow(room)
+        return overflow ? .max : sum
+    }
+
+    /// Tokens reserved in the prepared context before generation starts.
+    /// Aligns short Muse utility jobs with their effective completion cap so
+    /// tight contexts reject or re-chunk cleanly before generating.
+    static func admissionReserve(for model: AppModel, options: GenerationOptions,
+                                 window: Int, isSelection: Bool) -> Int {
+        let effectiveCap = max(0, completionLimit(for: model, options))
+        if isSelection { return effectiveCap }
+        let base = min(max(0, options.reservedAnswerTokens), max(0, window) / 4)
+        guard reasoningHeadroom(for: model, options) > 0 else { return base }
+        return max(base, effectiveCap)
     }
 
     static func message(_ turn: ChatTurn, for model: AppModel) -> MFTokenizer.Message {

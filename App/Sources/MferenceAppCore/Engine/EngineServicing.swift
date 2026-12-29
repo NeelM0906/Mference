@@ -391,6 +391,11 @@ public struct GenerationOptions: Sendable, Hashable {
     var privatePrefixScope: UUID?
     var documentTicket: DocumentCache.Ticket?
     var qwenPagingScope: UUID?
+    /// The caller sized `maximumCompletionTokens` for the visible answer alone
+    /// (short mail, note, week or summary jobs). A model that always thinks
+    /// (Muse) gets extra room above that cap for low-effort thinking; explicit
+    /// hard caps (smoke, full chat, cutoff retries) leave this false.
+    var allowsReasoningHeadroom = false
     /// Thinking on maps to reasoning effort `.xhigh`, off to `.off` (Muse,
     /// which has no off: `.low`); nil leaves the model's default.
     public var thinking: Bool?

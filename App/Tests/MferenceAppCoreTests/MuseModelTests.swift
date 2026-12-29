@@ -176,12 +176,47 @@ import Testing
         #expect(effort(false) == .low)
         #expect(effort(false, accepts: false) == nil)
         #expect(!AppModel.museGlimmer30B.supportsThinking && AppModel.museGlimmer30B.canThinkLess)
-        // Only Muse's cap grows; a model that can stop thinking needs no room for it.
-        let short = GenerationOptions(thinking: false, maximumCompletionTokens: 40)
+        // Only explicit answer-only short jobs on Muse get extra thinking room.
+        let hardCap = GenerationOptions(thinking: false, maximumCompletionTokens: 40)
+        var shortJob = hardCap
+        shortJob.allowsReasoningHeadroom = true
+        var maxShortJob = GenerationOptions(thinking: false, maximumCompletionTokens: .max)
+        maxShortJob.allowsReasoningHeadroom = true
+        var zeroShortJob = GenerationOptions(thinking: false, maximumCompletionTokens: 0)
+        zeroShortJob.allowsReasoningHeadroom = true
         for model in AppModel.engineModels {
-            #expect(EngineService.completionLimit(for: model, short) == (model == .museGlimmer30B ? 1_064 : 40))
+            #expect(EngineService.completionLimit(for: model, hardCap) == 40)
+            #expect(EngineService.completionLimit(for: model, shortJob) == (model == .museGlimmer30B ? 1_064 : 40))
             #expect(EngineService.completionLimit(for: model, GenerationOptions()) == 4_096)
+            #expect(EngineService.completionLimit(for: model, maxShortJob) == .max)
+            #expect(EngineService.completionLimit(for: model, zeroShortJob) == 0)
+            #expect(EngineService.admissionReserve(for: model, options: hardCap, window: 4_096, isSelection: false) == 0)
+            #expect(EngineService.admissionReserve(for: model, options: shortJob, window: 4_096, isSelection: false)
+                == (model == .museGlimmer30B ? 1_064 : 0))
         }
+        // Safe arithmetic in tight contexts and chunk planning.
+        #expect(MeetingSummarizer.chunkBudget(model: .museGlimmer30B, contextLength: 4_096,
+                                              maximumCompletionTokens: 1_280) == 1_920)
+        #expect(MeetingSummarizer.chunkBudget(model: .gemma4_12b, contextLength: 4_096,
+                                              maximumCompletionTokens: 1_280) == 4_480)
+        #expect(MeetingSummarizer.chunkBudget(model: .museGlimmer30B, contextLength: 4_096,
+                                              maximumCompletionTokens: .max) == MeetingSummarizer.smallestChunk)
+        #expect(MeetingSummarizer.chunkBudget(model: .gemma4_12b, contextLength: 4_096,
+                                              maximumCompletionTokens: .max) == 4_000)
+        // Exact boundary admission for 40 + 1,024 in a 4,096 window and underflow safety.
+        func preparedPrompt(_ tokens: Int) -> EnginePreparedPrompt {
+            EnginePreparedPrompt(
+                request: EngineRequest(messages: [.init(role: .user, content: "Subject")],
+                                       maximumCompletionTokens: 1_064),
+                promptTokens: Array(repeating: 1, count: tokens), needsToolTemplate: false)
+        }
+        let mailReserve = EngineService.admissionReserve(for: .museGlimmer30B, options: shortJob,
+                                                         window: 4_096, isSelection: false)
+        #expect(mailReserve == 1_064)
+        #expect((try? EngineService.admit(preparedPrompt(3_032), window: 4_096, reserve: mailReserve) { nil }) != nil)
+        #expect((try? EngineService.admit(preparedPrompt(3_033), window: 4_096, reserve: mailReserve) { nil }) == nil)
+        #expect((try? EngineService.admit(preparedPrompt(10), window: 0, reserve: mailReserve) { nil }) == nil)
+        #expect((try? EngineService.admit(preparedPrompt(10), window: 1_024, reserve: .max) { nil }) == nil)
     }
 
     /// Through the real engine service: a subject line has a cap of 40 tokens
