@@ -1,5 +1,7 @@
+import CryptoKit
 import Foundation
 @testable import MferenceAppCore
+@testable import MferenceEngine
 import Testing
 
 @Suite struct DocumentCacheTests {
@@ -9,6 +11,52 @@ import Testing
         #expect(DocumentCache.checkpoint(ticket: nil, model: model, inputCharacters: 100_000) == nil)
         let ticket = DocumentCache.Ticket(id: UUID(), epoch: UUID())
         #expect(DocumentCache.checkpoint(ticket: ticket, model: model, inputCharacters: 100_000) == nil)
+    }
+
+    @Test func picoCheckpointEligibilityDisabledPrivateAndDigestScope() throws {
+        let suiteName = "DocumentCacheTests.pico.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let root = FileManager.default.temporaryDirectory.appending(path: "DocumentCacheTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let key = SymmetricKey(size: .bits256)
+        let conversation = UUID()
+
+        // Disabled preference blocks both ticket issuance and checkpoint creation.
+        #expect(DocumentCache.isEligible(.k2Horizon_3_7b))
+        #expect(!DocumentCache.isEligible(.swiftQwen4))
+        #expect(DocumentCache.ticket(for: conversation, isPrivate: false, defaults: defaults) == nil)
+
+        // Enable preference: private chats still never receive a ticket.
+        defaults.set(true, forKey: DocumentCache.preference)
+        #expect(DocumentCache.ticket(for: conversation, isPrivate: true, defaults: defaults) == nil)
+
+        // Regular chat gets a ticket; below threshold or ineligible models return nil.
+        let ticket = try #require(DocumentCache.ticket(for: conversation, isPrivate: false, defaults: defaults))
+        #expect(DocumentCache.checkpoint(ticket: ticket, model: .k2Horizon_3_7b, inputCharacters: 8_191,
+                                         defaults: defaults, rootDirectory: root, keyProvider: { _ in key }) == nil)
+        #expect(DocumentCache.checkpoint(ticket: ticket, model: .swiftQwen4, inputCharacters: 8_192,
+                                         defaults: defaults, rootDirectory: root, keyProvider: { _ in key }) == nil)
+
+        // Pico checkpoint is created and admitted only for its own pinned digest.
+        let pico = try #require(DocumentCache.checkpoint(ticket: ticket, model: .k2Horizon_3_7b, inputCharacters: 8_192,
+                                                         defaults: defaults, rootDirectory: root, keyProvider: { _ in key }))
+        let gemma = try #require(DocumentCache.checkpoint(ticket: ticket, model: .gemma4_12b, inputCharacters: 8_192,
+                                                          defaults: defaults, rootDirectory: root, keyProvider: { _ in key }))
+        #expect(pico.admitted(for: .k2Horizon_3_7b)?.modelDigest == pico.modelDigest)
+        #expect(pico.admitted(for: .gemma4_12b) == nil)
+        #expect(pico.admitted(for: .minicpm5_15b) == nil)
+        #expect(pico.admitted(for: .swiftQwen4) == nil)
+        #expect(pico.admitted(for: nil) == nil)
+        #expect(gemma.admitted(for: .k2Horizon_3_7b) == nil)
+
+        // Revoked/mismatched epoch and turning the preference back off both block checkpoints.
+        let stale = DocumentCache.Ticket(id: conversation, epoch: UUID())
+        #expect(DocumentCache.checkpoint(ticket: stale, model: .k2Horizon_3_7b, inputCharacters: 8_192,
+                                         defaults: defaults, rootDirectory: root, keyProvider: { _ in key }) == nil)
+        defaults.set(false, forKey: DocumentCache.preference)
+        #expect(DocumentCache.checkpoint(ticket: ticket, model: .k2Horizon_3_7b, inputCharacters: 8_192,
+                                         defaults: defaults, rootDirectory: root, keyProvider: { _ in key }) == nil)
     }
 }
 

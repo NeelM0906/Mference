@@ -28,11 +28,15 @@ public enum DocumentCache {
         }
     }
 
+    static func isEligible(_ model: AppModel) -> Bool {
+        model == .gemma4_12b || model == .minicpm5_15b || model == .k2Horizon_3_7b
+    }
+
     /// Captured before the request is queued. Private chats never issue a ticket.
-    static func ticket(for conversation: UUID, isPrivate: Bool) -> Ticket? {
-        guard !isPrivate, UserDefaults.standard.bool(forKey: preference) else { return nil }
+    static func ticket(for conversation: UUID, isPrivate: Bool,
+                       defaults: UserDefaults = .standard) -> Ticket? {
+        guard !isPrivate, defaults.bool(forKey: preference) else { return nil }
         return lock.withLock { _ in
-            let defaults = UserDefaults.standard
             let epoch = defaults.string(forKey: generation).flatMap(UUID.init(uuidString:)) ?? UUID()
             if defaults.string(forKey: generation) != epoch.uuidString {
                 defaults.set(epoch.uuidString, forKey: generation)
@@ -46,10 +50,14 @@ public enum DocumentCache {
         let epoch: UUID
     }
 
-    static func checkpoint(ticket: Ticket?, model: AppModel, inputCharacters: Int) -> EnginePrefixFile? {
-        guard let ticket, inputCharacters >= 8_192, model == .gemma4_12b || model == .minicpm5_15b,
-              UserDefaults.standard.bool(forKey: preference),
-              UserDefaults.standard.string(forKey: generation) == ticket.epoch.uuidString,
+    static func checkpoint(ticket: Ticket?, model: AppModel, inputCharacters: Int,
+                           defaults: UserDefaults = .standard,
+                           rootDirectory: URL? = nil,
+                           keyProvider: ((String) -> SymmetricKey?)? = nil) -> EnginePrefixFile? {
+        guard let ticket, inputCharacters >= 8_192,
+              isEligible(model),
+              defaults.bool(forKey: preference),
+              defaults.string(forKey: generation) == ticket.epoch.uuidString,
               let source = DownloadSource.product[model] else { return nil }
         let hex = Array(source.sha256.utf8)
         guard hex.count == 64 else { return nil }
@@ -57,11 +65,10 @@ public enum DocumentCache {
             UInt8(String(decoding: hex[$0...($0 + 1)], as: UTF8.self), radix: 16)
         })
         return lock.withLock { _ in
-            let defaults = UserDefaults.standard
             guard defaults.bool(forKey: preference),
                   defaults.string(forKey: generation) == ticket.epoch.uuidString,
-                  let key = deviceKey(ticket.epoch.uuidString) else { return nil }
-            let dir = root.appending(path: ticket.epoch.uuidString)
+                  let key = keyProvider?(ticket.epoch.uuidString) ?? deviceKey(ticket.epoch.uuidString) else { return nil }
+            let dir = (rootDirectory ?? root).appending(path: ticket.epoch.uuidString)
             let fm = FileManager.default
             do {
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true,
