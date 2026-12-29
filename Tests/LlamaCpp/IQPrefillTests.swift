@@ -13,7 +13,7 @@ struct IQPrefillTests {
         GGML_TYPE_IQ1_S, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S,
     ]
 
-    /// The shared tiles are limited to the GPU they were written for.
+    /// These paths are limited to the GPU they were written for.
     static let supported: Bool = {
         guard let device = MTLCreateSystemDefaultDevice() else { return false }
         return device.supportsFamily(.apple7) && device.name == "Apple M1 Max"
@@ -62,9 +62,9 @@ struct IQPrefillTests {
         try check(GGML_TYPE_IQ2_XXS, 19_968, 6_656, 833, staged: false)
         try check(GGML_TYPE_IQ2_XXS, 19_968, 6_656, 2_048, staged: false)
         try check(GGML_TYPE_IQ3_S, 6_656, 19_968, 2_048, staged: true)
-        for tokens in [1, 2, 16, 17, 64] {
-            try check(GGML_TYPE_IQ3_S, 6_656, 19_968, tokens, staged: false)
-        }
+        // Up to 16 tokens keep the vector and few-row kernels.
+        for tokens in [1, 2, 16] { try check(GGML_TYPE_IQ3_S, 6_656, 19_968, tokens, staged: false) }
+        for tokens in [17, 64] { try check(GGML_TYPE_IQ3_S, 6_656, 19_968, tokens, staged: true) }
         try check(GGML_TYPE_IQ3_S, 1_792, 4_096, 512, staged: false)
         try check(GGML_TYPE_IQ3_S, 4_096, 1_984, 512, staged: false)
         try check(GGML_TYPE_IQ3_S, 4_096, 2_080, 512, staged: false)
@@ -88,18 +88,30 @@ struct IQPrefillTests {
         try compare(type, 2_048, 2_048, 130, scales: Self.subnormal)
     }
 
+    /// Three to eight populated fragments, complete and partial, on strips
+    /// of 8 rows and, from 8,192 outputs, of 16.
+    @Test(arguments: IQPrefillTests.formats)
+    func shortStripsMatchTheOriginalKernelBitForBit(_ type: ggml_type) throws {
+        for tokens in [17, 24, 25, 32, 33, 40, 41, 48, 49, 56, 57, 64] {
+            try compare(type, 2_048, 2_048, tokens, log: tokens == 41)
+        }
+        for tokens in [17, 31, 40, 47, 49, 64] { try compare(type, 2_048, 8_192, tokens) }
+        try compare(type, 2_304, 2_112, 43, scales: Self.subnormal)
+    }
+
     @Test(.enabled(if: IQPrefillTests.supported, "Needs an Apple M1 Max"), arguments: [
         (GGML_TYPE_IQ1_S, 6_656, 19_968), (GGML_TYPE_IQ2_S, 6_656, 19_968), (GGML_TYPE_IQ3_S, 6_656, 19_968),
         (GGML_TYPE_IQ2_XXS, 19_968, 6_656), (GGML_TYPE_IQ3_XXS, 19_968, 6_656), (GGML_TYPE_IQ2_XS, 4_096, 6_656),
     ])
     func fullSizeProjectionsMatchTheOriginalKernel(_ type: ggml_type, _ k: Int, _ rows: Int) throws {
-        for tokens in [198, 512] { try compare(type, k, rows, tokens) }
+        for tokens in [40, 198, 512] { try compare(type, k, rows, tokens) }
     }
 
     @Test func ineligibleShapesKeepTheOriginalKernel() throws {
         try compare(GGML_TYPE_IQ2_XXS, 2_048, 2_080, 130, staged: false)
         try compare(GGML_TYPE_IQ2_S, 1_792, 2_048, 130, staged: false)
-        try compare(GGML_TYPE_IQ3_S, 2_048, 2_048, 64, staged: false)
+        // One token more than the activation scratch may hold.
+        try compare(GGML_TYPE_IQ3_XXS, 19_968, 2_048, 833, staged: false)
     }
 
     /// One row into its parent, a view with 2,304 columns loses the 16-byte
@@ -136,9 +148,9 @@ struct IQPrefillTests {
 
     /// One-hot activations read single columns, so each output is a weight.
     /// The CPU decoder is an independent reference for every format.
-    @Test(arguments: IQPrefillTests.formats)
-    func oneHotTokensReadTheDecodedWeights(_ type: ggml_type) throws {
-        let k = 2_048, rows = 2_048, tokens = 256
+    @Test(arguments: IQPrefillTests.formats, [64, 256])
+    func oneHotTokensReadTheDecodedWeights(_ type: ggml_type, _ tokens: Int) throws {
+        let k = 2_048, rows = 2_048
         try withMetal { gpu, ctx in
             let w = try #require(ggml_new_tensor_2d(ctx, type, Int64(k), Int64(rows)))
             let x = try #require(ggml_new_tensor_2d(ctx, GGML_TYPE_F32, Int64(k), Int64(tokens)))
@@ -158,21 +170,21 @@ struct IQPrefillTests {
                 weights.withUnsafeMutableBufferPointer { decode(raw.baseAddress, $0.baseAddress, Int64(k * rows)) }
             }
 
-            // Visit all eight positions of every group of eight columns.
-            func column(_ token: Int) -> Int { token * 8 + token % 8 }
+            // Spread over the row and all eight positions within a fragment.
+            func column(_ token: Int) -> Int { token * (k / tokens) + token % 8 }
             var input = [Float](repeating: 0, count: k * tokens)
             for token in 0..<tokens { input[token * k + column(token)] = 1 }
             input.withUnsafeBytes { ggml_backend_tensor_set(x, $0.baseAddress, 0, $0.count) }
             try #require(ggml_backend_graph_compute(gpu, graph) == GGML_STATUS_SUCCESS)
             let output = values(y)
             let wrong = output.indices.first { output[$0] != weights[($0 % rows) * k + column($0 / rows)] }
-            #expect(wrong == nil, "\(name(type)) differs from the decoded weights")
+            #expect(wrong == nil, "\(name(type)) differs from the decoded weights, \(tokens) tokens")
         }
     }
 
     /// The scratch still holds the packed activations after a run. Rows past
     /// the last token repeat it, and nothing reaches the next allocation.
-    @Test(.enabled(if: IQPrefillTests.supported, "Needs an Apple M1 Max"), arguments: [65, 130, 512])
+    @Test(.enabled(if: IQPrefillTests.supported, "Needs an Apple M1 Max"), arguments: [17, 65, 130, 512])
     func packedActivationsFillOnlyTheirScratch(_ tokens: Int) throws {
         let k = 2_048, rows = 2_048, strips = (tokens + 63) / 64 * 2
         try withMetal { gpu, ctx in
@@ -260,7 +272,7 @@ struct IQPrefillTests {
                 for probe in probes { ggml_backend_tensor_memset(probe, 0xFF, 0, ggml_nbytes(probe)) }
                 try #require(ggml_backend_graph_compute(gpu, graph) == GGML_STATUS_SUCCESS)
                 for probe in probes {
-                    // Without the shared tiles nothing writes the scratch.
+                    // The original kernel never writes the scratch.
                     var halves = [UInt16](repeating: 0xFFFF, count: 8)
                     halves.withUnsafeMutableBytes { ggml_backend_tensor_get(probe, $0.baseAddress, 0, $0.count) }
                     #expect(!halves.contains(0xFFFF), "\(label): the packed path did not run")

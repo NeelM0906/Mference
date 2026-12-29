@@ -2984,12 +2984,17 @@ static ggml_metal_projection_plan ggml_metal_op_mul_mat_plan(const ggml_tensor *
     // Unpacking takes a larger share of these formats, so four SIMD groups
     // share each unpacked tile of 32 rows over 128 tokens. This needs no
     // weight scratch, and the padded activations stay within 32 MiB. The
-    // rule depends on format and shape only. Other GPUs, narrow projections
-    // and short batches keep kernel_mul_mm.
+    // rule depends on format and shape only. Other GPUs and narrow
+    // projections keep kernel_mul_mm.
     if (ggml_metal_is_codebook(w->type)) {
         if (props->device_id != GGML_METAL_DEVICE_M1_MAX || props->gpu_family != 7 ||
-            k < 2048 || m < 2048 || m % 64 != 0 || t <= 64 || k*GGML_PAD(t, 64) > (16 << 20)) {
+            k < 2048 || m < 2048 || m % 64 != 0 || k*GGML_PAD(t, 64) > (16 << 20)) {
             return {};
+        }
+        // One SIMD group covers up to 64 tokens. With fewer outputs it takes
+        // 8 rows instead of 16, for twice as many independent groups.
+        if (t <= 64) {
+            return {0, 64, m < 8192 ? 8 : 16};
         }
         return {0, 128, 32};
     }
@@ -3265,7 +3270,9 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
             const auto pack_x = get("kernel_mul_mm_pack_f32_rows");
             const bool codebook = ggml_metal_is_codebook(op->src[0]->type);
             char codebook_name[64];
-            snprintf(codebook_name, sizeof(codebook_name), "kernel_mul_mm_wide_%s", ggml_type_name(op->src[0]->type));
+            snprintf(codebook_name, sizeof(codebook_name), "kernel_mul_mm_%s_%s",
+                plan.direct_rows == 32 ? "wide" : plan.direct_rows == 8 ? "short_8" : "short",
+                ggml_type_name(op->src[0]->type));
             const auto mm = get(codebook ? codebook_name :
                 !direct ? "kernel_mul_mm_packed_f16_rows" :
                 plan.direct_rows == 8 ? (

@@ -258,6 +258,20 @@ template [[host_name("kernel_mul_mm_short_8_q4_K")]] kernel mul_mm_short_t kerne
 template [[host_name("kernel_mul_mm_short_8_q5_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q5_K, dequantize_q5_K, 64, 1>;
 template [[host_name("kernel_mul_mm_short_8_q6_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q6_K, dequantize_q6_K, 64, 1>;
 
+// The low-bit codebook formats use their vector unpackers.
+template [[host_name("kernel_mul_mm_short_iq1_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq1_s,   unpack_iq1_s,   64>;
+template [[host_name("kernel_mul_mm_short_iq2_xxs")]] kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_xxs, unpack_iq2_xxs, 64>;
+template [[host_name("kernel_mul_mm_short_iq2_xs")]]  kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_xs,  unpack_iq2_xs,  64>;
+template [[host_name("kernel_mul_mm_short_iq2_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_s,   unpack_iq2_s,   64>;
+template [[host_name("kernel_mul_mm_short_iq3_xxs")]] kernel mul_mm_short_t kernel_mul_mm_short<block_iq3_xxs, unpack_iq3_xxs, 64>;
+template [[host_name("kernel_mul_mm_short_iq3_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq3_s,   unpack_iq3_s,   64>;
+template [[host_name("kernel_mul_mm_short_8_iq1_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq1_s,   unpack_iq1_s,   64, 1>;
+template [[host_name("kernel_mul_mm_short_8_iq2_xxs")]] kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_xxs, unpack_iq2_xxs, 64, 1>;
+template [[host_name("kernel_mul_mm_short_8_iq2_xs")]]  kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_xs,  unpack_iq2_xs,  64, 1>;
+template [[host_name("kernel_mul_mm_short_8_iq2_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_s,   unpack_iq2_s,   64, 1>;
+template [[host_name("kernel_mul_mm_short_8_iq3_xxs")]] kernel mul_mm_short_t kernel_mul_mm_short<block_iq3_xxs, unpack_iq3_xxs, 64, 1>;
+template [[host_name("kernel_mul_mm_short_8_iq3_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq3_s,   unpack_iq3_s,   64, 1>;
+
 // Share one unpacked tile of 32 rows between up to 128 tokens. Each of the
 // four SIMD groups multiplies its own 32-token strip, read from the packed
 // activations. The weights go straight to the lane order of an 8x8 product,

@@ -529,6 +529,7 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
                    ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_short_8_q6_K"] ||
                    ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_pack_q5_K"] ||
                    ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_wide_iq3_s"] ||
+                   ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_short_8_iq3_s"] ||
                    ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mv_q5_K_f32_k2_nr8"] ||
                    ![[res->objs[0] functionNames] containsObject:@"kernel_flash_attn_ext_vec_q8_0_k2_h2"] ||
                    ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mv_id_iq2_s_f32_swift"] ||
