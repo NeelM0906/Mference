@@ -3,7 +3,7 @@ import Testing
 @testable import MferenceAppCore
 
 @Suite @MainActor struct ProductLineupTests {
-    private let selected = ["gemma4-12b-mference-v2-r4-q4_k_m", "minicpm5-15b-a2.5b-q4_k_m", "swift-qwen4-35b-a3b-iq2_s"]
+    private let selected = ["gemma4-12b-mference-v2-r4-q4_k_m", "minicpm5-15b-a2.5b-q4_k_m", "swift-qwen4-35b-a3b-iq2_s", "k2-horizon-3.7b-pareto-q5_k_m"]
 
     @Test func theOnlyThreeModelsAreAlsoTheOnesOfferedForInstall() async {
         #expect(AppModel.engineModels.map(\.modelID) == selected)

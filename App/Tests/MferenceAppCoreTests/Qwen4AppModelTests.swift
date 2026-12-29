@@ -86,7 +86,7 @@ import Testing
     @Test func thePickerSaysWhereAMissingModelComesFrom() {
         let download = "Not installed. Download it in Settings > Models."
         let expected: [AppModel: String] = [
-            .gemma4_12b: download, .minicpm5_15b: download, .swiftQwen4: download,
+            .gemma4_12b: download, .minicpm5_15b: download, .swiftQwen4: download, .k2Horizon_3_7b: download,
         ]
         #expect(Set(expected.keys) == Set(AppModel.engineModels))
         let rows = EngineService.options(catalog: EngineCatalog(models: []), status: EngineHostStatus(),

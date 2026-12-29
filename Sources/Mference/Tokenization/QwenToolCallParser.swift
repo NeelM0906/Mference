@@ -47,10 +47,71 @@ public struct QwenToolCallParser: Sendable {
             throw ToolCallParserError.unknownTool(name)
         }
 
+        var pairs: [(String, String)] = []
+        while !body.hasPrefix("</function>") {
+            pairs.append(try parameter(&body))
+        }
+        body.removeFirst("</function>".count)
+        trimOuterWhitespace(&body)
+        guard body.isEmpty else { throw ToolCallParserError.malformed }
+
+        return try buildCall(name: name, parameters: pairs,
+                             allowedTools: allowedTools, id: id, toolSchemas: toolSchemas)
+    }
+
+    public func parseK2Horizon(_ text: String,
+                               allowedTools: Set<String>,
+                               id: String,
+                               toolSchemas: [String: JSONValue] = [:]) throws -> ParsedToolCall {
+        guard text.utf8.count <= Self.maximumBytes else {
+            throw ToolCallParserError.oversized
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keyOpen = "<ifm|arg_key>"
+        let keyClose = "</ifm|arg_key>"
+        let valOpen = "<ifm|arg_value>"
+        let valClose = "</ifm|arg_value>"
+        let nameEnd = trimmed.range(of: keyOpen)?.lowerBound ?? trimmed.endIndex
+        let name = trimmed[..<nameEnd].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidFunctionName(name) else {
+            throw ToolCallParserError.malformed
+        }
+        guard allowedTools.contains(name) else {
+            throw ToolCallParserError.unknownTool(name)
+        }
+        var pairs: [(String, String)] = []
+        var cursor = nameEnd
+        while let ko = trimmed.range(of: keyOpen, range: cursor..<trimmed.endIndex) {
+            guard trimmed[cursor..<ko.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let kc = trimmed.range(of: keyClose, range: ko.upperBound..<trimmed.endIndex),
+                  let vo = trimmed.range(of: valOpen, range: kc.upperBound..<trimmed.endIndex),
+                  trimmed[kc.upperBound..<vo.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let vc = trimmed.range(of: valClose, range: vo.upperBound..<trimmed.endIndex) else {
+                throw ToolCallParserError.malformed
+            }
+            let key = trimmed[ko.upperBound..<kc.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, !key.contains("\n"), !key.contains("<") else {
+                throw ToolCallParserError.malformed
+            }
+            let raw = String(trimmed[vo.upperBound..<vc.lowerBound])
+            pairs.append((key, raw))
+            cursor = vc.upperBound
+        }
+        guard trimmed[cursor..<trimmed.endIndex].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ToolCallParserError.malformed
+        }
+        return try buildCall(name: name, parameters: pairs,
+                             allowedTools: allowedTools, id: id, toolSchemas: toolSchemas)
+    }
+
+    private func buildCall(name: String,
+                           parameters: [(String, String)],
+                           allowedTools: Set<String>,
+                           id: String,
+                           toolSchemas: [String: JSONValue]) throws -> ParsedToolCall {
         var arguments: [String: JSONValue] = [:]
         let properties = toolSchemas[name]?.objectValue?["properties"]?.objectValue ?? [:]
-        while !body.hasPrefix("</function>") {
-            let (key, raw) = try parameter(&body)
+        for (key, raw) in parameters {
             let declaredType = properties[key]?.objectValue?["type"]
             if declaredType == .string("string") {
                 arguments[key] = .string(raw)
@@ -61,10 +122,6 @@ public struct QwenToolCallParser: Sendable {
                 arguments[key] = try parsedValue(raw)
             }
         }
-        body.removeFirst("</function>".count)
-        trimOuterWhitespace(&body)
-        guard body.isEmpty else { throw ToolCallParserError.malformed }
-
         let argumentsValue = JSONValue.object(arguments)
         return ParsedToolCall(id: id,
                               name: name,

@@ -3005,7 +3005,7 @@ static ggml_metal_projection_plan ggml_metal_op_mul_mat_plan(const ggml_tensor *
         if (m == 1024 || (k == 10240 && t <= 32)) {
             return {0, 64, 8};
         }
-        return {0, m == 10240 ? 64 : 32};
+        return {0, (m == 10240 && w->type != GGML_TYPE_Q6_K) ? 64 : 32};
     }
     const bool k2 = k2_shape && t >= 65 && t <= 2048;
     if (!gemma && !q8 && !swift && !k2) {

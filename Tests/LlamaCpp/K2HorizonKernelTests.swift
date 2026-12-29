@@ -11,10 +11,12 @@ struct K2HorizonKernelTests {
         (GGML_TYPE_Q5_K, 2560, 1024, 1),   // attn_k/v -> _k2_nr1
         (GGML_TYPE_Q5_K, 4096, 2560, 1),   // attn_o   -> _k2_nr4
         (GGML_TYPE_Q5_K, 2560, 4096, 1),   // attn_q   -> _k2_nr8
-        (GGML_TYPE_Q6_K, 2560, 1024, 1),   // attn_v   -> _k2_nr2
-        (GGML_TYPE_Q6_K, 10240, 2560, 1),  // ffn_down -> _k2_nr4
-        (GGML_TYPE_Q5_K, 2560, 1024, 32),  // short prefill -> short_8_q5_K / short_q5_K
-        (GGML_TYPE_Q5_K, 2560, 4096, 128), // staged prefill -> pack_q5_K
+        (GGML_TYPE_Q6_K, 2560, 1024, 1),    // attn_v   -> _k2_nr2
+        (GGML_TYPE_Q6_K, 10240, 2560, 1),   // ffn_down -> _k2_nr4
+        (GGML_TYPE_Q5_K, 2560, 1024, 32),   // short prefill -> short_8_q5_K
+        (GGML_TYPE_Q5_K, 2560, 10240, 32),  // short prefill -> short_q5_K
+        (GGML_TYPE_Q6_K, 2560, 10240, 32),  // short prefill -> short_down_q6_K (never q4_K)
+        (GGML_TYPE_Q5_K, 2560, 4096, 128),  // staged prefill -> pack_q5_K
     ])
     func k2ProjectionsMatchCPU(_ type: ggml_type, _ k: Int, _ rows: Int, _ tokens: Int) throws {
         let device = try #require(MTLCreateSystemDefaultDevice())

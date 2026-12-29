@@ -838,8 +838,10 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
 @Suite struct ModelsMemoryFitTests {
     @Test func physicalMemoryFloorsApplyBeforeStartingADownload() {
         let expected: [(Int, [AppModel])] = [
-            (8, []), (12, []), (16, [.gemma4_12b, .minicpm5_15b]),
-            (24, [.gemma4_12b, .minicpm5_15b]), (32, AppModel.engineModels)
+            (4, []), (8, [.k2Horizon_3_7b]), (12, [.k2Horizon_3_7b]),
+            (16, [.gemma4_12b, .minicpm5_15b, .k2Horizon_3_7b]),
+            (24, [.gemma4_12b, .minicpm5_15b, .k2Horizon_3_7b]),
+            (32, AppModel.engineModels)
         ]
         for (gib, models) in expected {
             let fit = MemoryFit(physicalMemory: UInt64(gib) << 30)

@@ -35,6 +35,7 @@ public struct ModelPickerRow: Sendable, Hashable, Identifiable {
         case .notInstalled: "Not installed"
         case .needsMoreMemory:
             switch model {
+            case .k2Horizon_3_7b: "Needs 8 GB or more"
             case .gemma4_12b, .minicpm5_15b: "Needs 16 GB or more"
             case .swiftQwen4: "Needs 32 GB or more"
             default: "Needs more memory"

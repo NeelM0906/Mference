@@ -21,7 +21,7 @@ import Testing
         let picker = ModelPickerModel(engine: engine, selected: .gemma4_12b, physicalMemory: 32 << 30)
         await picker.refresh()
         #expect(picker.recommended.map(\.model) == [.gemma4_12b])
-        #expect(picker.alsoOnThisMac.map(\.model) == [.minicpm5_15b, .swiftQwen4])
+        #expect(picker.alsoOnThisMac.map(\.model) == [.minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b])
         #expect(picker.row(for: .quick) == nil)
         #expect(picker.row(for: .minicpm5_15b)?.statusText == "Not installed")
         #expect(picker.row(for: .gemma4_12b)?.statusText == "Ready")

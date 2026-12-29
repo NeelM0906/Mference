@@ -10,9 +10,10 @@ import Testing
 
     static func allowed(at gigabytes: UInt64) -> [AppModel] {
         switch gigabytes {
-        case ..<16: []
-        case ..<32: [.gemma4_12b, .minicpm5_15b]
-        default: [.gemma4_12b, .minicpm5_15b, .swiftQwen4]
+        case ..<8: []
+        case ..<16: [.k2Horizon_3_7b]
+        case ..<32: [.gemma4_12b, .minicpm5_15b, .k2Horizon_3_7b]
+        default: [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b]
         }
     }
 
@@ -28,14 +29,16 @@ import Testing
             #expect(AppServices.previewSize(model) == bytes)
             let allowed = Self.allowed(at: gigabytes).contains(model)
             #expect(fit.isOffered(model) == allowed)
-            #expect(fit.verdict(for: model, sizeBytes: bytes) == (allowed ? .fits : .tooLarge))
+            let expectedVerdict: MemoryFit.Verdict = !allowed ? .tooLarge
+                : (model == .k2Horizon_3_7b && gigabytes == 8 ? .tight : .fits)
+            #expect(fit.verdict(for: model, sizeBytes: bytes) == expectedVerdict)
             #expect(fit.missingModelReason(model) == slot.memoryFloorReason(physicalMemory: fit.physicalMemory))
         }
     }
 
     @Test(arguments: AppModel.engineModels)
     func floorsAreInclusiveAndDoNotRoundUp(_ model: AppModel) {
-        let floor: UInt64 = (model == .swiftQwen4 ? 32 : 16) << 30
+        let floor: UInt64 = (model == .swiftQwen4 ? 32 : model == .k2Horizon_3_7b ? 8 : 16) << 30
         #expect(!MemoryFit(physicalMemory: floor - 1).isOffered(model))
         #expect(MemoryFit(physicalMemory: floor).isOffered(model))
     }
@@ -86,7 +89,7 @@ import Testing
             let row = try #require(library.row(for: model))
             let source = try #require(DownloadSource.product[model])
             if Self.allowed(at: gigabytes).contains(model) {
-                #expect(row.fit == .fits)
+                #expect(row.fit == (model == .k2Horizon_3_7b && gigabytes == 8 ? .tight : .fits))
                 #expect(library.downloadSource(for: model) == source)
                 #expect(row.state == .downloadable)
                 continue

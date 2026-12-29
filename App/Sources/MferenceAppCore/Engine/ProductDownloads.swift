@@ -34,4 +34,12 @@ extension DownloadSource {
                                            fileName: "IQ2_S/" + table.fileName,
                                            sizeBytes: table.sizeBytes, sha256: table.sha256)])
     }()
+
+    public static let k2Horizon_3_7b: DownloadSource = {
+        let file = ProductWeights.k2HorizonPareto
+        return DownloadSource(model: .k2Horizon_3_7b, repository: "LordNeel/K2-Horizon-3.7B-Pareto-GGUF",
+                              revision: "c0804d59f182da8698079c08ea2ae0c8adbb94ff",
+                              fileName: file.fileName, sizeBytes: file.sizeBytes,
+                              sha256: file.sha256, licence: "Apache 2.0")
+    }()
 }

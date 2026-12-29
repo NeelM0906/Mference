@@ -37,7 +37,7 @@ import Testing
     @Test func groupsFollowTodaysPicker() {
         let sections = ModelSeatList.sections(for: HarnessPreview.models, grouping: .size, query: "")
         #expect(sections.map(\.title) == ["Models"])
-        #expect(HarnessPreview.models == [.gemma4_12b, .minicpm5_15b, .swiftQwen4])
+        #expect(HarnessPreview.models == [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b])
         #expect(ModelSeatList.rows(sections) == HarnessPreview.models)
         #expect(Set(HarnessPreview.facts.keys) == Set(HarnessPreview.models))
         let chat = HarnessPreviewChat()

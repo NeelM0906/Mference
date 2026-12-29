@@ -53,6 +53,7 @@ public struct MemoryFit: Sendable, Hashable {
         switch model {
         case .gemma4_12b: 2_048 << 20
         case .minicpm5_15b: 1_536 << 20
+        case .k2Horizon_3_7b: 1_024 << 20
         default: 2_560 << 20
         }
     }

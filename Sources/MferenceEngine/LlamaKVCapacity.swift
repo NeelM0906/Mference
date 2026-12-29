@@ -8,7 +8,8 @@ extension EngineProductSlot {
         guard contextTokens > 0, contextTokens <= Int(Int32.max),
               let fixed = LlamaKVCapacity.residentBase(self, installBytes: installBytes)
         else { return nil }
-        let row = LlamaKVCapacity.bytesPerPosition(product: self, draft: true)
+        let precision: EngineKVCacheType = self == .k2Horizon_3_7b ? .q8_0 : .f16
+        let row = LlamaKVCapacity.bytesPerPosition(product: self, draft: true, precision: precision)
         let padded = LlamaKVCapacity.padded(contextTokens)
         let local = self == .gemma4_12b ? LlamaKVCapacity.gemmaLocalBytes(padded, precision: .f16) : 0
         return fixed + local + UInt64(padded) * row
@@ -286,7 +287,7 @@ struct LlamaKVCapacity: Sendable {
                                 budget: LiveMemoryBudget = .shared,
                                 normalPressure: () -> Bool = LlamaKVCapacity.pressureIsNormal)
         -> (positions: Int, reservation: LiveMemoryBudget.Reservation)? {
-        guard descriptor.product == .minicpm5_15b || descriptor.product == .swiftQwen4,
+        guard descriptor.product == .minicpm5_15b || descriptor.product == .swiftQwen4 || descriptor.product == .k2Horizon_3_7b,
               positions <= EngineModelDescriptor.defaultGGUFContext, prompt >= 0, prompt < positions,
               case .gguf(let metadata) = descriptor.format, !useDraft || metadata.hasMTP else { return nil }
         let options = EngineLoadOptions(kvCacheType: precision, draftDecoding: useDraft ? .automatic : .off)

@@ -59,7 +59,7 @@ index 9bf642f6..539822bc 100644
                     ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_id_iq2_s_swift_up_k64_paired"]) {
              // The earlier K64 experiment used twice as many x groups and
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 6ef499bc..ff7fbbce 100644
+index 6ef499bc..b091be5e 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 @@ -2772,7 +2772,9 @@ static bool ggml_metal_use_dense_mv(const ggml_tensor * op, const ggml_metal_dev
@@ -96,7 +96,7 @@ index 6ef499bc..ff7fbbce 100644
 +        if (m == 1024 || (k == 10240 && t <= 32)) {
 +            return {0, 64, 8};
 +        }
-+        return {0, m == 10240 ? 64 : 32};
++        return {0, (m == 10240 && w->type != GGML_TYPE_Q6_K) ? 64 : 32};
 +    }
 +    const bool k2 = k2_shape && t >= 65 && t <= 2048;
 +    if (!gemma && !q8 && !swift && !k2) {

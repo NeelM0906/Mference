@@ -551,7 +551,7 @@ public enum Tests {
 
         switch container {
         case let .array(arr):
-            return arr.contains { $0 == input }
+            return arr.contains { $0.isEquivalent(to: input) }
         case let .string(str):
             if case let .string(searchStr) = input {
                 return str.contains(searchStr)

@@ -248,7 +248,7 @@ import Testing
                 #expect(installed.isEmpty)
                 if name == "models-limited" {
                     #expect(fixture.settings.memoryFit.physicalMemory == 8 << 30)
-                    #expect(options.allSatisfy { !fixture.settings.memoryFit.isOffered($0.model) })
+                    #expect(options.filter { fixture.settings.memoryFit.isOffered($0.model) }.map(\.model) == [.k2Horizon_3_7b])
                 }
             } else {
                 #expect(installed.first?.model == .gemma4_12b)
@@ -326,7 +326,7 @@ import Testing
 
         let models = await services.engine.models()
         #expect(models.first { $0.model == .gemma4_12b }?.availability == .ready)
-        #expect(models.map(\.model) == [.gemma4_12b, .minicpm5_15b, .swiftQwen4])
+        #expect(models.map(\.model) == [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b])
         #expect(services.settings.defaultModel == .gemma4_12b)
         #expect(models.first?.seesImages == true)
         #expect(models.first?.imageUnderstandingBytes == DownloadSource.gemmaImageUnderstanding.sizeBytes)
