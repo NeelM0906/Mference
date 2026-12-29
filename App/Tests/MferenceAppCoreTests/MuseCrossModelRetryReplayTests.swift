@@ -222,6 +222,39 @@ private final class ReasoningHoldService: EngineServicing {
         #expect(savedReply.reasoning == escaped)
     }
 
+    @Test(arguments: AppModel.engineModels.filter { $0 != .museGlimmer30B })
+    func answerNowAfterSwitchingToMuseUsesBriefReasoning(_ source: AppModel) async throws {
+        let notes = "Checked two options; option B fits."
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", reasoning: notes, finish: .length),
+            .init(content: "", finish: .length),
+            .init(content: "Solved by Muse."),
+        ])
+        let (chat, _) = try await Self.readyChat(service)
+        defer { chat.stopObserving() }
+        chat.selectModel(source)
+        try #require(chat.model == source)
+        await ChatPipelineTests.ask(chat, "Solve this")
+        try #require(service.requests.count == 2 && chat.canAnswerNow)
+        let question = try #require(service.requests[0].turns.last?.content)
+        try #require(question.hasPrefix("Solve this"))
+
+        chat.selectModel(.museGlimmer30B)
+        try #require(chat.model == .museGlimmer30B)
+        chat.answerNow()
+        await chat.waitUntilIdle()
+
+        try #require(service.requests.count == 3)
+        let request = service.requests[2]
+        #expect(request.model == .museGlimmer30B && request.options.thinking == false)
+        #expect(request.turns.last?.content == "\(question)\n\n"
+            + "(Your thinking about this ended before you wrote an answer. "
+            + "The end of your notes so far:\n<notes>\n\(notes)\n</notes>\n"
+            + "Keep your reasoning brief and write the answer directly from these notes now.)")
+        #expect(chat.errorMessage == nil && !chat.canAnswerNow)
+        #expect(chat.messages.last?.model == .museGlimmer30B && chat.messages.last?.content == "Solved by Muse.")
+    }
+
     @Test func stoppedMuseSearchExhaustedThenAnswerNowOnAnotherModelKeepsSourcesAndEscapesReasoning() async throws {
         let escaped = ToolEvidenceText.escapingControls(Self.quoted)
         let reached = FakeEngineLatch()
