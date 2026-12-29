@@ -1734,9 +1734,10 @@ public final class ChatRunner {
     }
 
     /// The thinking ended before any answer text: ask once more with
-    /// thinking off and the same tools, its end given as notes
-    /// (`ChatThinkingCutoff`). The thinking stays on the answer. If this also
-    /// ends without text, the answer shows "Answer now".
+    /// thinking off (or reduced to `low` for Muse) and the same tools, its
+    /// end given as notes (`ChatThinkingCutoff`). The thinking stays on the
+    /// answer. If this also ends without text, the answer shows the cutoff
+    /// retry action.
     private func answerAfterThinking(turns: [ChatTurn], options: GenerationOptions,
                                      thinking: String, mayCallTools: Bool) async throws -> GenerationSummary {
         // Whitespace the first request wrote before the cap is no answer.
@@ -1750,7 +1751,7 @@ public final class ChatRunner {
         defer {
             if usesRecord { records.update(conversation.id) { $0.expectChange(Self.thinkingNotesDropped) } }
         }
-        var answer = try await generateRound(turns: ChatThinkingCutoff.answerTurns(turns, thinking: thinking),
+        var answer = try await generateRound(turns: ChatThinkingCutoff.answerTurns(turns, thinking: thinking, for: model),
                                              options: ChatThinkingCutoff.answerOptions(after: options),
                                              mayCallTools: mayCallTools, thinking: thinking)
         answer.reasoning = roundReasoning.isEmpty ? nil : roundReasoning
