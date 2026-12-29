@@ -44,7 +44,9 @@ MODELS = {
 EFFORTS = {"none": 2048, "low": 2048, "template": 4096}
 PHASES = ("prefill", "decode", "ttft", "visible", "wall")
 # With the visible text, everything two runs must share before their times compare.
-WORK = ("finish_reason", "prompt_tokens", "cached_tokens", "completion_tokens", "reasoning_sha256", "tool_calls")
+WORK = ("finish_reason", "prompt_tokens", "cached_tokens", "completion_tokens",
+        "reasoning_tokens", "visible_tokens", "reasoning_sha256", "tool_calls")
+OPTIONAL_WORK = ("reasoning_tokens", "visible_tokens")
 # Chat-template control text of the supported models.
 MARKUP = re.compile(r"<\|[\w|]+>|<\w+\|>|</?(?:atem:|ifm\||think>)")
 WATCH = (r"MferenceServer|MferencePackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm|"
@@ -135,10 +137,14 @@ def check_turn(row, turn, *, reuse=False):
         raise ValueError(f"Expected {turn.get('call') or turn['answer']} and a natural stop")
 
 
+def work_value(row, key):
+    return row.get(key) if key in OPTIONAL_WORK else row[key]
+
+
 def mismatches(a, b, *, hidden=False):
     """Name the parts that differ. Reasoning nobody asked for never matches."""
     return [key for key in ("content", "reasoning_chars", *WORK)
-            if a[key] != b[key] or (key == "reasoning_chars" and a[key] and not hidden)]
+            if work_value(a, key) != work_value(b, key) or (key == "reasoning_chars" and a[key] and not hidden)]
 
 
 def same_work(a, b, *, hidden=False):
@@ -181,7 +187,7 @@ def compare(pair, *, hidden=False, check=check_sample):
         cases[name] = {
             "exact": exact, "differs": differs, "timings": {},
             "content_sha256": hashlib.sha256(row["content"].encode("utf-8")).hexdigest(),
-            **{k: row[k] for k in (*WORK, "reasoning_tokens")},
+            **{k: work_value(row, k) for k in WORK},
         }
         for phase, times in totals.items():
             values = []
@@ -203,7 +209,7 @@ def summarize(pairs):
     first = pairs[0]["by_case"]
     keys = (*WORK, "content_sha256")
     if any(p["by_case"].keys() != first.keys() or
-           any(p["by_case"][name][k] != first[name][k] for name in first for k in keys)
+           any(work_value(p["by_case"][name], k) != work_value(first[name], k) for name in first for k in keys)
            for p in pairs):
         raise ValueError("Workloads or answers changed across rounds")
 
@@ -227,7 +233,7 @@ def summarize(pairs):
         return result
 
     return dict(rounds=len(pairs), **stats(first), by_case={
-        name: {**{k: first[name][k] for k in (*keys, "reasoning_tokens")}, **stats([name])} for name in first
+        name: {**{k: work_value(first[name], k) for k in keys}, **stats([name])} for name in first
     })
 
 

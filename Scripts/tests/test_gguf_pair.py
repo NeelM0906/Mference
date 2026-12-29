@@ -237,7 +237,7 @@ class EngineComparisonTests(unittest.TestCase):
     def result():
         return {
             "content": "Synthetic reply", "reasoning_chars": 0, "finish_reason": "stop",
-            "reasoning_sha256": None, "reasoning_tokens": 0, "tool_calls": [],
+            "reasoning_sha256": None, "reasoning_tokens": 0, "visible_tokens": 83, "tool_calls": [],
             "cached_tokens": 0, "prompt_tokens": 123, "completion_tokens": 83,
             "ttft_s": 2.2, "visible_s": 2.2, "tool_call_s": None, "total_s": 5.5,
             "server_timings": {"prompt_n": 123, "cache_n": 0, "predicted_n": 83,
@@ -314,6 +314,73 @@ class EngineComparisonTests(unittest.TestCase):
         row = dict(self.result(), reasoning_chars=9, reasoning_sha256="a" * 64)
         self.assertEqual(bench.mismatches(row, row), ["reasoning_chars"])
         self.assertEqual(bench.mismatches(row, row, hidden=True), [])
+
+    def test_per_stream_token_counts_must_match_within_and_across_rounds(self):
+        def row(reasoning_tokens, visible_tokens, *, hidden=True, omit=()):
+            item = dict(self.result(), reasoning_tokens=reasoning_tokens, visible_tokens=visible_tokens)
+            if hidden:
+                item.update(reasoning_chars=9, reasoning_sha256="a" * 64)
+            for key in omit:
+                del item[key]
+            return item
+
+        def pair(left, right, *, hidden=True):
+            return bench.compare({"control": {"mail": left}, "candidate": {"mail": right}}, hidden=hidden)
+
+        # Matching reasoning and visible counts succeed and are carried into summary receipts.
+        good = pair(row(6, 9), row(6, 9))
+        self.assertTrue(good["exact"])
+        self.assertEqual((good["by_case"]["mail"]["reasoning_tokens"], good["by_case"]["mail"]["visible_tokens"]), (6, 9))
+        summary = bench.summarize([good, good])
+        self.assertEqual((summary["by_case"]["mail"]["reasoning_tokens"], summary["by_case"]["mail"]["visible_tokens"]), (6, 9))
+
+        # Differing per-stream counts fail exact comparison even with identical text, digest and total tokens.
+        for candidate, expected in [
+            (row(5, 9), ["reasoning_tokens"]),
+            (row(6, 8), ["visible_tokens"]),
+            (row(5, 8), ["reasoning_tokens", "visible_tokens"]),
+            (row(None, 9), ["reasoning_tokens"]),
+            (row(6, None), ["visible_tokens"]),
+            (row(6, 9, omit=("visible_tokens",)), ["visible_tokens"]),
+        ]:
+            bad = pair(row(6, 9), candidate)
+            self.assertEqual((bad["exact"], bad["by_case"]["mail"]["differs"], bad["visible"]), (False, expected, None))
+
+        # A shift between rounds fails summary even when each round matches internally.
+        for other in (row(5, 9), row(6, 8), row(6, None), row(None, 9)):
+            with self.assertRaisesRegex(ValueError, "across rounds"):
+                bench.summarize([good, pair(other, other)])
+
+        # Unavailable counts (null or omitted) match when both sides and all rounds agree.
+        for counts, omit in [((6, None), ()), ((None, None), ()), ((None, None), ("reasoning_tokens", "visible_tokens"))]:
+            matched = pair(row(*counts, omit=omit), row(*counts, omit=omit))
+            self.assertTrue(matched["exact"])
+            pooled = bench.summarize([matched, matched])
+            self.assertEqual((pooled["by_case"]["mail"]["reasoning_tokens"], pooled["by_case"]["mail"]["visible_tokens"]), counts)
+
+        # Prior non-reasoning families keep matching when counts agree or are null, and fail on drift.
+        prior_exact = pair(row(0, 83, hidden=False), row(0, 83, hidden=False), hidden=False)
+        prior_null = pair(row(None, None, hidden=False), row(None, None, hidden=False), hidden=False)
+        for matched, counts in ((prior_exact, (0, 83)), (prior_null, (None, None))):
+            self.assertTrue(matched["exact"])
+            pooled = bench.summarize([matched, matched])
+            self.assertEqual((pooled["by_case"]["mail"]["reasoning_tokens"], pooled["by_case"]["mail"]["visible_tokens"]), counts)
+        for candidate, expected in [
+            (row(0, 82, hidden=False), ["visible_tokens"]),
+            (row(0, None, hidden=False), ["visible_tokens"]),
+            (row(1, 83, hidden=False), ["reasoning_tokens"]),
+            (row(None, 83, hidden=False), ["reasoning_tokens"]),
+        ]:
+            bad = pair(row(0, 83, hidden=False), candidate, hidden=False)
+            self.assertEqual((bad["exact"], bad["by_case"]["mail"]["differs"]), (False, expected))
+
+        # MiniCPM5 boundary parity also flags per-stream visible token drift.
+        a = {n: dict(self.result(), prompt_tokens=int(n),
+                     server_timings=dict(self.result()["server_timings"], prompt_n=int(n)))
+             for n in bench.mini_boundaries()}
+        b = copy.deepcopy(a)
+        b["1026"]["visible_tokens"] = 82
+        self.assertEqual(bench.boundary_differences(a, b), ["1026"])
 
     def test_reused_tokens_need_a_reuse_run_and_earn_no_prefill_rate(self):
         row = self.result()
@@ -460,15 +527,17 @@ class ScriptedRunTests(unittest.TestCase):
         rest = {"index": 0, "function": {"arguments": text[9:]}}
         return [thought, {"tool_calls": [first]}, {"tool_calls": [rest]}], "tool_calls", 4 if reuse else 0
 
-    def stream(self, side, body, reuse, reply, hidden):
+    def stream(self, side, body, reuse, reply, hidden, details=None):
         """Frame a reply as HTTPServer.swift does. The candidate's clock runs at half the control's."""
         deltas, finish, cached = reply(side, body, reuse)
         chunks = [{"choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in ({"role": "assistant"}, *deltas)]
         chunks.append({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
-        chunks.append({"choices": [],
-                       "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120,
-                                 "prompt_tokens_details": {"cached_tokens": cached},
-                                 "completion_tokens_details": {"reasoning_tokens": 6, "visible_tokens": 9}},
+        usage = {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120,
+                 "prompt_tokens_details": {"cached_tokens": cached}}
+        token_details = {"reasoning_tokens": 6, "visible_tokens": 9} if details is None else details(side, body)
+        if token_details is not None:
+            usage["completion_tokens_details"] = token_details
+        chunks.append({"choices": [], "usage": usage,
                        "timings": {"prompt_n": 100 - cached, "cache_n": cached, "prompt_ms": 900.0, "prompt_per_second": 110.0,
                                    "predicted_n": 20, "predicted_ms": 1800.0, "predicted_per_second": 11.0}})
         lines = [b": ping\n", b"\n"]
@@ -477,7 +546,7 @@ class ScriptedRunTests(unittest.TestCase):
         clock = itertools.count(1, 1 if side == "control" else 0.5)
         return summarize_stream(parse_sse_lines([*lines, b"data: [DONE]\n"]), 0.0, lambda: next(clock), hidden)
 
-    def run_main(self, *flags, reply=None):
+    def run_main(self, *flags, reply=None, details=None):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = pathlib.Path(temporary.name)
@@ -493,7 +562,7 @@ class ScriptedRunTests(unittest.TestCase):
             argv = self.launches[-1]
             side = pathlib.Path(argv[0]).parent.name
             self.sent.append(body)
-            return self.stream(side, body, argv[-1] != "off", reply or self.reply, hidden)
+            return self.stream(side, body, argv[-1] != "off", reply or self.reply, hidden, details)
 
         def preflight(server, args):
             return dict(macOS="27", chip="M1 Max", ram=32, gpu=[], weights=[], server=str(server), kernels={}, swap_baseline_mb=0)
@@ -533,6 +602,7 @@ class ScriptedRunTests(unittest.TestCase):
         self.assertEqual((warmup["content"], warmup["visible_s"], warmup["finish_reason"]), ("", None, "length"))
         report, invocation = self.saved("report.json"), self.saved("invocation.json")
         self.assertEqual(report["by_case"]["chat"]["reasoning_sha256"], hashlib.sha256(self.THOUGHT.encode()).hexdigest())
+        self.assertEqual((report["by_case"]["chat"]["reasoning_tokens"], report["by_case"]["chat"]["visible_tokens"]), (6, 9))
         # Two cases, each with its first hidden delta at 2 s and its first text at 3 s.
         self.assertEqual((report["ttft"]["control"], report["visible"]["control"]), (4, 6))
         self.assertEqual(report["visible"]["median_ratio"], 6 / 4)
@@ -566,6 +636,37 @@ class ScriptedRunTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "reasoning_sha256"):
             self.run_main(*flags, reply=answering(lambda side: [{"reasoning_content": side[:3]}, {"content": "Same"}]))
         self.assertFalse((self.out / "report.json").exists())
+
+    def test_stream_token_breakdown_differences_and_nulls_end_to_end(self):
+        flags = ("--model", "muse", "--complete", "--rounds", "1", "--cases", "chat")
+        # Same visible text, reasoning digest and completion_tokens; only per-stream breakdown differs.
+        for label, details in [
+            ("reasoning_tokens", lambda side, body: {"reasoning_tokens": 6 if side == "control" else 5, "visible_tokens": 9}),
+            ("visible_tokens", lambda side, body: {"reasoning_tokens": 6, "visible_tokens": 9} if side == "control" else {"reasoning_tokens": 6}),
+        ]:
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(SystemExit, label):
+                    self.run_main(*flags, details=details)
+                self.assertFalse((self.out / "report.json").exists())
+
+        # Round 2 changes visible_tokens identically on both sides; summarize must reject it.
+        with self.assertRaisesRegex(ValueError, "across rounds"):
+            self.run_main("--model", "muse", "--complete", "--rounds", "2", "--cases", "chat",
+                          details=lambda side, body: {"reasoning_tokens": 6, "visible_tokens": 9 if len(self.launches) <= 2 else 8})
+        self.assertFalse((self.out / "report.json").exists())
+
+        # Partial null (visible_tokens omitted on both sides across rounds) succeeds.
+        self.run_main("--model", "muse", "--complete", "--rounds", "2", "--cases", "chat",
+                      details=lambda side, body: {"reasoning_tokens": 6})
+        muse_chat = self.saved("report.json")["by_case"]["chat"]
+        self.assertEqual((muse_chat["reasoning_tokens"], muse_chat["visible_tokens"]), (6, None))
+
+        # Prior family (Gemma, no reasoning) with unavailable breakdown counts (null) succeeds across rounds.
+        plain = lambda side, body, reuse: ([{"content": "A visible answer"}], "stop", 0)
+        self.run_main("--model", "gemma", "--rounds", "2", "--cases", "chat", reply=plain,
+                      details=lambda side, body: None)
+        gemma_chat = self.saved("report.json")["by_case"]["chat"]
+        self.assertEqual((gemma_chat["reasoning_tokens"], gemma_chat["visible_tokens"]), (None, None))
 
     def test_cached_tool_turns_replay_the_models_own_turn(self):
         self.run_main("--model", "muse", "--tool-turns", "cached", "--rounds", "2")
