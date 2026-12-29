@@ -111,10 +111,12 @@ import Testing
 
         let downloads = manager([pin], destination: destination, offline: true)
         let existingError = DownloadError.existingFile(pin.localFileName)
-        #expect(await downloads.state(of: .museGlimmer30B) == .failed(existingError.userMessage))
+        #expect(await downloads.state(of: .museGlimmer30B)
+            == .failed("The existing files need verification. Choose Retry to check them without replacing them."))
         await #expect(throws: existingError) {
             try await downloads.download(DownloadApproval(confirming: pin))
         }
+        #expect(await downloads.state(of: .museGlimmer30B) == .failed(existingError.userMessage))
         #expect(try Data(contentsOf: installed) == corrupt)
 
         let importer = ModelFileImporter(destination: destination, sources: [pin], availableBytes: { _ in 1 << 40 })

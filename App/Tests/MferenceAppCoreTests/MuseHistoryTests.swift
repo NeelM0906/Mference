@@ -28,16 +28,23 @@ import Testing
         ])
         let log = NotesLog()
         let (chat, container) = try ChatPipelineTests.viewModel(service, plugins: [NotesPlugin(log: log)])
+        chat.refreshModels()
+        try await ChatPipelineTests.waitUntil {
+            chat.option(for: other)?.availability == .ready && chat.option(for: muse)?.availability == .ready
+        }
 
         chat.selectModel(other)
+        try #require(chat.model == other)
         let first = try #require(try await MuseModelTests.ask("Note milk", in: chat))
         #expect(chat.toolApprovals.answer(first.id, with: .approveOnce))
         await chat.waitUntilIdle()
         // That yes was for one call, so Muse's own call asks again. Leaving
         // Muse while its card waits neither answers the card nor drops it.
         chat.selectModel(muse)
+        try #require(chat.model == muse)
         let second = try #require(try await MuseModelTests.ask("Note eggs", in: chat))
         chat.selectModel(other)
+        try #require(chat.model == other)
         #expect(chat.toolApprovals.current(for: chat.selectedID) == second && log.titles == ["Milk"])
         #expect(chat.toolApprovals.answer(second.id, with: .allowForChat))
         await chat.waitUntilIdle()
@@ -45,6 +52,7 @@ import Testing
         let third = try await MuseModelTests.ask("Note tea", in: chat)
         try #require(third == nil)
         chat.selectModel(muse)
+        try #require(chat.model == muse)
         await ChatPipelineTests.ask(chat, "Thanks")
         #expect(log.titles == ["Milk", "Eggs", "Tea"], "the quoted note is not one of them")
         #expect(chat.errorMessage == nil)
