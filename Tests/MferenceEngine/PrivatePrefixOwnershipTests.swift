@@ -14,7 +14,7 @@ import Testing
             cache.useScope(owner, checkpoint: &checkpoint, committedMTP: &mtp)
             var cleared = false
             let hit = cache.begin(prompt: ids, media: [1: "same-image"],
-                                  sliding: .init(first: 0, last: 3),
+                                  sliding: .init(first: 0, last: 3, window: LlamaKVCapacity.gemmaWindow),
                                   trim: { $0 == 3 }, clear: { cleared = true })
             #expect(hit == expected)
             #expect(cleared == (expected == 0))

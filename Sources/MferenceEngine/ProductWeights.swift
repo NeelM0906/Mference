@@ -25,4 +25,7 @@ public enum ProductWeights {
     public static let k2HorizonPareto = File(
         fileName: "K2-Horizon-3.7B-Pareto-Q5_K_M.gguf", sizeBytes: 3_643_791_776,
         sha256: "460f86b87e23f4f2edc2e8d0a8ab757b4c994f4b2f314d29b3ae0db6e6a8854a")
+    public static let museGlimmerExactQAD = File(
+        fileName: "Muse-Glimmer-1.5-30B-Exact-QAD-2.5bpw.gguf", sizeBytes: 8_932_520_992,
+        sha256: "75661a83ca8b5f466451957d69255d402f60f49ba0eec6c62f29532e22808b38")
 }

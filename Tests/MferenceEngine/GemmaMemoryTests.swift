@@ -105,12 +105,12 @@ struct GemmaMemoryTests {
         let ids = (0..<width).map { Int32($0) }
         let actual = ids + [71, 72]
         var staged = LlamaPromptCache()
-        let cold = staged.begin(prompt: ids, sliding: .init(first: -1, last: -1),
+        let cold = staged.begin(prompt: ids, sliding: .init(first: -1, last: -1, window: LlamaKVCapacity.gemmaWindow),
                                 trim: { _ in false }, clear: {})
         #expect(cold == 0 && !staged.isTrusted)
         staged.append(ids)
         #expect(!staged.isTrusted)
-        let state = LlamaPromptCache.SlidingState(first: 0, last: width - 1)
+        let state = LlamaPromptCache.SlidingState(first: 0, last: width - 1, window: LlamaKVCapacity.gemmaWindow)
         var unrelated = staged
         var cleared = false
         let miss = unrelated.begin(prompt: actual, sliding: state,
@@ -565,7 +565,7 @@ struct GemmaMemoryTests {
             var trimmed: Int?
             var clears = 0
             let reuse = cache.begin(prompt: Array(repeating: 1, count: common) + [2],
-                                    sliding: .init(first: 2_560, last: 4_095),
+                                    sliding: .init(first: 2_560, last: 4_095, window: LlamaKVCapacity.gemmaWindow),
                                     trim: { trimmed = $0; return true }, clear: { clears += 1 })
             #expect(reuse == expected)
             #expect(cache.tokens.count == expected)
@@ -582,7 +582,7 @@ struct GemmaMemoryTests {
             cache.commit()
             var cleared = false
             let reuse = cache.begin(prompt: Array(repeating: 7, count: 34),
-                                    sliding: .init(first: first, last: last),
+                                    sliding: .init(first: first, last: last, window: LlamaKVCapacity.gemmaWindow),
                                     trim: { _ in true }, clear: { cleared = true })
             #expect(cleared && cache.tokens.isEmpty && !cache.isTrusted)
             #expect(reuse == 0)
@@ -593,13 +593,13 @@ struct GemmaMemoryTests {
         var cache = LlamaPromptCache()
         cache.append([1, 2, 3])
         cache.commit()
-        let reused = cache.begin(prompt: [1, 2, 3, 4], sliding: .init(first: 0, last: 2),
+        let reused = cache.begin(prompt: [1, 2, 3, 4], sliding: .init(first: 0, last: 2, window: LlamaKVCapacity.gemmaWindow),
                                  trim: { _ in true }, clear: {})
         #expect(reused == 3)
         cache.append([4])
         // A generation aborted before commit().
         var cleared = false
-        let retry = cache.begin(prompt: [1, 2, 3, 4, 5], sliding: .init(first: 0, last: 3),
+        let retry = cache.begin(prompt: [1, 2, 3, 4, 5], sliding: .init(first: 0, last: 3, window: LlamaKVCapacity.gemmaWindow),
                                 trim: { _ in true }, clear: { cleared = true })
         #expect(retry == 0)
         #expect(cleared && cache.tokens.isEmpty)

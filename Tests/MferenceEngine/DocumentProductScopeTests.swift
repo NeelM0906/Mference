@@ -31,5 +31,9 @@ import Testing
         #expect(c.admitted(for: .gemma4_12b) == nil)
         #expect(a.admitted(for: .swiftQwen4) == nil)
         #expect(a.admitted(for: nil) == nil)
+        // Muse keeps no document file yet, not even one made for its weights.
+        let muse = try slot(.museGlimmer30B)
+        for product in EngineProductSlot.shipping { #expect(muse.admitted(for: product) == nil) }
+        for other in [a, b, c] { #expect(other.admitted(for: .museGlimmer30B) == nil) }
     }
 }

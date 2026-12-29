@@ -48,7 +48,8 @@ public enum LlamaBackendError: Error, Equatable, Sendable, CustomStringConvertib
 /// A load maps the file (`use_mmap`; the weights never pass through Swift
 /// memory), offloads every layer to Metal when the device supports
 /// llama.cpp's fast paths (otherwise the CPU backend, which is faster on
-/// paravirtual GPUs in VMs). Fixed allocations use the configured limit.
+/// paravirtual GPUs in VMs). Fixed allocations use the configured limit;
+/// Muse's default one may be smaller (`LlamaKVCapacity.reserveFixed`).
 /// Adaptive text sessions wait for a rendered prompt before sizing the KV
 /// cache. `EngineHost` loads only with no other model
 /// resident, and `LlamaModel.unload` frees the context and the model before the
@@ -159,6 +160,14 @@ public struct LlamaBackend: EngineBackend {
                 throw EngineError.modelNotRunnable(id: descriptor.id, reason: "Unexpected Gemma 4 R4 attention layout.")
             }
         }
+        if descriptor.product == .museGlimmer30B {
+            guard llama_model_n_swa(modelPointer) == LlamaKVCapacity.museWindow,
+                  llama_model_n_layer(modelPointer) == 52, llama_model_n_embd(modelPointer) == 6_656,
+                  llama_model_n_head_kv(modelPointer) == 2, llama_model_n_layer_nextn(modelPointer) == 0 else {
+                handle.free()
+                throw EngineError.modelNotRunnable(id: descriptor.id, reason: "Unexpected Muse Glimmer attention layout.")
+            }
+        }
 
         guard let templatePointer = llama_model_chat_template(modelPointer, nil) else {
             handle.free()
@@ -183,7 +192,7 @@ public struct LlamaBackend: EngineBackend {
         }
 
         let useDraft = wantsDraft && llama_model_n_layer_nextn(modelPointer) > 0
-        let contextTokens = descriptor.resolvedContext(options: options)
+        var contextTokens = descriptor.resolvedContext(options: options)
         let growth = modelParams.n_gpu_layers == 0 ? nil : LlamaKVCapacity.automatic(descriptor, options: options)
         let precision: EngineKVCacheType = options.growTextContext && growth == nil ? .f16 : options.kvCacheType
         // With adaptive text capacity, wait for the first rendered prompt.
@@ -193,15 +202,18 @@ public struct LlamaBackend: EngineBackend {
         if growth == nil {
             do {
                 let hold: LiveMemoryBudget.Reservation?
-                if descriptor.product == .gemma4_12b, modelParams.n_gpu_layers != 0 {
+                let muse = descriptor.product == .museGlimmer30B
+                if descriptor.product == .gemma4_12b || muse, modelParams.n_gpu_layers != 0 {
                     var fixedOptions = options
                     fixedOptions.kvCacheType = precision
                     guard let layout = LlamaKVCapacity(descriptor, options: fixedOptions),
-                          let allocation = layout.reserve(contextTokens, cold: true, declined: {
-                              fputs("[kv] declined gemma-fixed \($0)\n", stderr)
-                          }) else {
+                          let allocation = layout.reserveFixed(
+                              contextTokens, requested: options.ggufMaxContext != nil, declined: {
+                                  fputs("[kv] declined \(muse ? "muse" : "gemma")-fixed \($0)\n", stderr)
+                              }) else {
                         throw LlamaBackendError.memoryUnavailable
                     }
+                    contextTokens = allocation.positions
                     hold = allocation.reservation
                 } else {
                     hold = nil
@@ -240,6 +252,12 @@ public struct LlamaBackend: EngineBackend {
                 throw EngineError.modelNotRunnable(id: descriptor.id, reason: "Unexpected Gemma 4 R4 checkpoint.")
             }
         }
+        let muse = descriptor.product == .museGlimmer30B
+        if muse {
+            guard !useDraft, LlamaKVCapacity(descriptor, options: .init()) != nil else {
+                throw EngineError.modelNotRunnable(id: descriptor.id, reason: "Unexpected Muse Glimmer checkpoint.")
+            }
+        }
         var contextParams = llama_context_default_params()
         contextParams.n_ctx = UInt32(contextTokens)
         contextParams.n_batch = UInt32(Self.logicalBatch)
@@ -259,7 +277,12 @@ public struct LlamaBackend: EngineBackend {
         // The local cache needs only Gemma's attention window plus one
         // physical batch. The eight full-attention layers keep every token.
         if gemma { contextParams.swa_full = false }
-        if !useDraft && (gemma || descriptor.product == .minicpm5_15b || descriptor.product == .k2Horizon_3_7b || adaptiveQwen) {
+        // Muse keeps every position of its local layers too. Any prefix the
+        // context holds can then be reused after a rewind of any length: an
+        // edited turn, a client that drops old reasoning, or a new chat with
+        // the same instructions and tools.
+        if muse { contextParams.swa_full = true }
+        if !useDraft && (gemma || muse || descriptor.product == .minicpm5_15b || descriptor.product == .k2Horizon_3_7b || adaptiveQwen) {
             // Only the last prompt token needs logits. Speculative verification
             // above one token needs its own, wider output matrix.
             contextParams.n_outputs_max = 1
