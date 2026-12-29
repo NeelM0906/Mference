@@ -1,7 +1,9 @@
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import unittest
+from unittest.mock import Mock, patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "server_stream_bench.py"
 spec = importlib.util.spec_from_file_location("server_stream_bench", SCRIPT)
@@ -55,6 +57,49 @@ class ServerStreamBenchTests(unittest.TestCase):
         self.assertEqual(rec["finish_reason"], "stop")
         self.assertEqual(rec["content"], "Hello")
         self.assertEqual(rec["server_timings"], {"prompt_n": 100})
+
+    def test_hidden_reasoning_is_timed_and_hashed_but_never_recorded(self):
+        chunks = [{"choices": [{"delta": delta}]} for delta in (
+            {"reasoning_content": "private "}, {"reasoning_content": "thought"}, {"content": "\n"}, {"content": "Hi"})]
+        chunks.append({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+        chunks.append({"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 7, "completion_tokens_details": {
+            "reasoning_tokens": 3, "visible_tokens": 2}}})
+        hidden = []
+        for keep in (None, hidden):
+            rec = bench.summarize_stream(bench.parse_sse_lines(sse(chunks)), 10.0,
+                                         FakeClock([11, 12, 13, 14, 15, 16, 17]), keep)
+            self.assertEqual((rec["ttft_s"], rec["reasoning_end_s"], rec["visible_s"], rec["total_s"]), (1, 2, 4, 7))
+            self.assertEqual((rec["reasoning_tokens"], rec["visible_tokens"], rec["reasoning_chars"]), (3, 2, 15))
+            self.assertEqual(rec["reasoning_sha256"], hashlib.sha256(b"private thought").hexdigest())
+            self.assertNotIn("private", json.dumps(rec))
+        # Only a caller that asks for the text gets it, and only in memory.
+        self.assertEqual("".join(hidden), "private thought")
+
+    def test_tool_call_fragments_form_a_call_when_the_last_arrives(self):
+        def part(**function):
+            return {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": function}]}}]}
+        chunks = [{"choices": [{"delta": {"role": "assistant"}}]}, part(name="find_events", arguments='{"from": "2027-'),
+                  part(arguments='01-08"}'), {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}]
+        rec = bench.summarize_stream(bench.parse_sse_lines(sse(chunks)), 0.0, FakeClock([1, 2, 3, 4, 5]))
+        self.assertEqual(rec["tool_calls"], [{"name": "find_events", "arguments": {"from": "2027-01-08"}}])
+        self.assertEqual((rec["ttft_s"], rec["tool_call_s"], rec["total_s"]), (2, 3, 5))
+        self.assertEqual((rec["content"], rec["visible_s"], rec["reasoning_sha256"]), ("", None, None))
+        with self.assertRaises(ValueError):
+            bench.summarize_stream(iter(chunks[:2]), 0.0, FakeClock([1, 2, 3]))
+
+    def test_completion_request_collects_hidden_text_only_for_its_caller(self):
+        stream = sse([{"choices": [{"delta": {"reasoning_content": "private"}}]},
+                      {"choices": [{"delta": {"content": "Hi"}, "finish_reason": "stop"}]}])
+        connection = Mock()
+        connection.getresponse.return_value = Mock(status=200, readline=Mock(side_effect=[*stream, b""]))
+        hidden = []
+        with patch.object(bench.http.client, "HTTPConnection", return_value=connection) as connect:
+            rec = bench.stream_completion("127.0.0.1", 8080, {"model": "m"}, 360, hidden)
+        connect.assert_called_once_with("127.0.0.1", 8080, timeout=360)
+        self.assertEqual(connection.request.call_args.args, ("POST", "/v1/chat/completions"))
+        self.assertEqual(json.loads(connection.request.call_args.kwargs["body"]), {"model": "m"})
+        connection.close.assert_called_once_with()
+        self.assertEqual((rec["content"], hidden), ("Hi", ["private"]))
 
     def test_summarize_rejects_empty_stream(self):
         with self.assertRaises(RuntimeError):

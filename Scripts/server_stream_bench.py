@@ -9,11 +9,14 @@ Each case is a JSON array of chat messages (the same format as
 docs/benchmark-prompts/real-generation-v1/*.json). For every measured run the
 script writes one JSON line with:
 
-  ttft_s             request sent -> first streamed content or reasoning delta
+  ttft_s             request sent -> first content, reasoning or tool-call delta
+  reasoning_end_s    request sent -> last reasoning delta
+  visible_s          request sent -> first non-blank answer text
   total_s            request sent -> end of stream
   decode_tok_s       (completion_tokens - 1) / (last delta - first delta)
   prompt_tokens, cached_tokens, completion_tokens, finish_reason
   server_timings     the server's llama.cpp-style `timings` object
+  reasoning_sha256   digest of the hidden reasoning; its text is never recorded
 
 Cold runs must not hit the prompt prefix cache. With --flush (default on) a
 one-token request with an unrelated prompt is sent before every cold run, so
@@ -30,6 +33,7 @@ usage:
       --runs 5 --seed 20260723 --out results.jsonl
 """
 import argparse
+import hashlib
 import http.client
 import json
 import statistics
@@ -59,19 +63,25 @@ def parse_sse_lines(lines):
             yield json.loads(data)
 
 
-def summarize_stream(events, t_sent, clock):
+def summarize_stream(events, t_sent, clock, hidden=None):
     """Fold streamed chunks into one run record.
 
     `events` yields parsed chunks; `clock()` is read as each chunk arrives, so
-    tests can drive it with a fake clock.
+    tests can drive it with a fake clock. The record holds a digest of the
+    reasoning, never its text. A caller that must replay the turn passes a list
+    as `hidden` to collect the pieces in memory.
     """
     t_first = None
     t_last = None
+    t_reasoning = None
+    t_visible = None
+    t_call = None
     finish = None
     usage = None
     timings = None
     text_parts = []
-    reasoning_parts = []
+    reasoning_parts = [] if hidden is None else hidden
+    calls = {}
     for chunk in events:
         now = clock()
         if "error" in chunk:
@@ -80,14 +90,25 @@ def summarize_stream(events, t_sent, clock):
             delta = choice.get("delta") or {}
             content = delta.get("content")
             reasoning = delta.get("reasoning_content")
-            if content or reasoning:
+            fragments = delta.get("tool_calls") or []
+            if content or reasoning or fragments:
                 if t_first is None:
                     t_first = now
                 t_last = now
                 if content:
                     text_parts.append(content)
+                    if t_visible is None and content.strip():
+                        t_visible = now
                 if reasoning:
                     reasoning_parts.append(reasoning)
+                    t_reasoning = now
+                # The server parses a whole call before it sends the first
+                # fragment, so the last one marks a call that can be used.
+                for part in fragments:
+                    call = calls.setdefault(part["index"], {"name": "", "arguments": ""})
+                    for field in call:
+                        call[field] += part["function"].get(field) or ""
+                    t_call = now
             if choice.get("finish_reason"):
                 finish = choice["finish_reason"]
         if chunk.get("usage"):
@@ -96,8 +117,10 @@ def summarize_stream(events, t_sent, clock):
             timings = chunk["timings"]
     t_end = clock()
     if t_first is None:
-        raise RuntimeError("stream ended without any content or reasoning delta")
+        raise RuntimeError("stream ended without any content, reasoning or tool-call delta")
     usage = usage or {}
+    details = usage.get("completion_tokens_details") or {}
+    reasoning_text = "".join(reasoning_parts)
     completion = usage.get("completion_tokens")
     cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
     decode = None
@@ -105,20 +128,28 @@ def summarize_stream(events, t_sent, clock):
         decode = (completion - 1) / (t_last - t_first)
     return {
         "ttft_s": t_first - t_sent,
+        "reasoning_end_s": None if t_reasoning is None else t_reasoning - t_sent,
+        "visible_s": None if t_visible is None else t_visible - t_sent,
+        "tool_call_s": None if t_call is None else t_call - t_sent,
         "total_s": t_end - t_sent,
         "decode_window_s": t_last - t_first,
         "decode_tok_s": decode,
         "prompt_tokens": usage.get("prompt_tokens"),
         "cached_tokens": cached,
         "completion_tokens": completion,
+        "reasoning_tokens": details.get("reasoning_tokens"),
+        "visible_tokens": details.get("visible_tokens"),
         "finish_reason": finish,
         "server_timings": timings,
         "content": "".join(text_parts),
-        "reasoning_chars": sum(len(p) for p in reasoning_parts),
+        "reasoning_chars": len(reasoning_text),
+        "reasoning_sha256": hashlib.sha256(reasoning_text.encode("utf-8")).hexdigest() if reasoning_text else None,
+        "tool_calls": [{"name": call["name"], "arguments": json.loads(call["arguments"])}
+                       for _, call in sorted(calls.items())],
     }
 
 
-def stream_completion(host, port, body, timeout):
+def stream_completion(host, port, body, timeout, hidden=None):
     conn = http.client.HTTPConnection(host, port, timeout=timeout)
     payload = json.dumps(body).encode("utf-8")
     t_sent = time.perf_counter()
@@ -132,7 +163,7 @@ def stream_completion(host, port, body, timeout):
         raise RuntimeError(f"HTTP {resp.status}: {detail}")
     try:
         record = summarize_stream(parse_sse_lines(iter(resp.readline, b"")),
-                                  t_sent, time.perf_counter)
+                                  t_sent, time.perf_counter, hidden)
     finally:
         conn.close()
     return record
