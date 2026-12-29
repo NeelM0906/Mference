@@ -127,7 +127,7 @@ enum ChatRequestBuilder {
             if !turns[at].toolCalls.isEmpty {
                 turns[at].toolCalls = turns[at].toolCalls.map(ToolEvidenceText.replay)
                 // A quoted example in a tool-only turn can become control tokens on replay.
-                if message.role == .assistant, model == .minicpm5_15b || model == .swiftQwen4,
+                if message.role == .assistant, [.minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b].contains(model),
                    let reasoning = turns[at].reasoning, message.content.allSatisfy(\.isWhitespace) {
                     turns[at].reasoning = ToolEvidenceText.escapingControls(reasoning)
                 }

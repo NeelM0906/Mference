@@ -41,6 +41,8 @@ func eventually(_ condition: () -> Bool) async -> Bool {
         let mini = try #require(model.entries.first { $0.id == AppModel.minicpm5_15b.modelID })
         #expect(mini.title == "MiniCPM5 · 15B-A2.5B")
         #expect(mini.isRecommended == false)
+        let pico = try #require(model.entries.first { $0.id == AppModel.k2Horizon_3_7b.modelID })
+        #expect(pico.title == "Pico · 3.7B" && pico.formatDetail == "IFM K2-Horizon 3.7B · Q5_K_M")
         #expect(model.machine.chipName == "Apple M1 Max")
         #expect(model.machine.physicalMemoryBytes == 32 << 30)
         #expect(model.machine.freeDiskBytes == 500_000_000_000)

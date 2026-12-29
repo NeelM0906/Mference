@@ -56,21 +56,52 @@ import Testing
     }
 
     @Test(arguments: [UInt64(8), 12])
-    func eightGigabyteMacOffersK2HorizonAndStartsWhenInstalled(memory: UInt64) {
+    func eightGigabyteMacOffersPicoAndStartsWhenInstalled(memory: UInt64) throws {
         let library = fixture(.ready, memory: memory)
         library.entries.append(row(.k2Horizon_3_7b, .notInstalled))
         let view = OnboardingView(library: library, onFinish: {})
         #expect(view.status.readyID == nil)
         #expect(view.status.downloadID == AppModel.k2Horizon_3_7b.modelID)
         #expect(view.status.canReviewModels)
+        #expect(view.status.title == "Pico isn’t on this Mac yet")
+        #expect(view.downloadButtonTitle == "Download Pico…")
+        #expect(view.downloadHelp == "Download Pico, after you approve")
+        #expect(OnboardingView(library: library, downloadsAllowed: false, onFinish: {}).downloadHelp == "Offline mode is on.")
+        let entry = try #require(view.downloadEntry)
+        #expect(entry.id == AppModel.k2Horizon_3_7b.modelID)
+        let confirmation = OnboardingView.downloadConfirmationTitle(for: entry)
+        let approval = ModelLibraryView.approvalMessage(for: entry)
+        #expect(confirmation.contains("Pico") && !confirmation.contains("Gemma") && !confirmation.contains("Pareto"))
+        #expect(approval.hasPrefix("Pico downloads") && !approval.contains("Gemma") && !approval.contains("Pareto"))
         #expect(view.finishTitle == "Open Mference")
 
         library.entries[1].state = .ready
         #expect(view.status.readyID == AppModel.k2Horizon_3_7b.modelID)
-        #expect(view.status.title.contains("K2-Horizon"))
+        #expect(view.status.title.contains("Pico"))
         #expect(view.finishTitle == "Start chatting")
         view.finish()
         #expect(library.defaultModelID == AppModel.k2Horizon_3_7b.modelID)
+    }
+
+    @Test func eightGigabyteMacStatusesNeverClaimGemma() {
+        let library = fixture(.notInstalled, memory: 8)
+        library.entries.append(row(.k2Horizon_3_7b, .notInstalled))
+        let view = OnboardingView(library: library, onFinish: {})
+        let progress = TransferProgress(completedBytes: 1, totalBytes: 4)
+        for state in [ModelEntryState.loading, .loadFailed("Failed"), .downloading(progress),
+                      .paused(progress), .downloadFailed("Failed")] {
+            library.entries[1].state = state
+            #expect(view.status.title.contains("Pico") && !view.status.title.contains("Gemma"))
+            #expect(!view.status.detail.contains("Gemma"))
+        }
+        library.entries[1].state = .notInstalled
+        library.machine.freeDiskBytes = 0
+        #expect(view.status.title == "Make space for Pico" && view.status.detail.contains("Pico"))
+        #expect(!view.status.detail.contains("Gemma"))
+        library.machine.freeDiskBytes = 40_000_000_000
+        library.entries[1].unusableReason = "Damaged file"
+        #expect(view.status.title == "Pico needs attention" && view.status.detail.contains("Pico"))
+        #expect(!view.status.detail.contains("Gemma"))
     }
 
     @Test func missingOrUnusableFilesSayWhatToDoWithoutStartingTransfers() {
@@ -139,6 +170,8 @@ import Testing
         let both = ModelFormat.bytes(Int64(DownloadSource.gemma4_12b.sizeBytes + DownloadSource.gemmaImageUnderstanding.sizeBytes))
         #expect(view.status.readyID == nil)
         #expect(view.status.detail.contains(both))
+        #expect(view.downloadButtonTitle == "Download Gemma…")
+        #expect(view.downloadHelp == "Download Gemma, after you approve")
         let entry = try #require(view.downloadEntry)
         #expect(entry.id == AppModel.gemma4_12b.modelID)
         #expect(ModelLibraryView.approvalMessage(for: entry).contains(both))

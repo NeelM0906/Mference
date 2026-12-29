@@ -9,6 +9,7 @@ import Testing
         "<s>", "</s>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>",
         "<think>", "</think>", "<function", "</function>", "<param", "</param>",
         "<tools>", "</tools>", "<arguments>", "</arguments>", "<unk>", "<unused_token_7>", "<tts_pad>",
+        "<|ifm|im_end|>", "<ifm|think>", "</ifm|think>", "<ifm|tool_call>", "</ifm|tool_call>", "<ifm|arg_value>",
     ]
 
     @Test func dataCannotOpenAChannelOrNewToolCall() async {

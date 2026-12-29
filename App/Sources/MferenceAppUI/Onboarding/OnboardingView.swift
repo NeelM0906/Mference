@@ -47,6 +47,18 @@ public struct OnboardingView: View {
         return library.entries.first { $0.id == id }
     }
 
+    var downloadButtonTitle: String {
+        "Download \(status.downloadName ?? "Gemma")…"
+    }
+
+    var downloadHelp: String {
+        downloadsAllowed ? "Download \(status.downloadName ?? "Gemma"), after you approve" : "Offline mode is on."
+    }
+
+    static func downloadConfirmationTitle(for entry: ModelEntry) -> String {
+        "Download \(entry.title)?"
+    }
+
     func openModels() {
         guard status.canReviewModels, let onModels else { return }
         onFinish()
@@ -80,7 +92,7 @@ public struct OnboardingView: View {
         }
         .background(MFColor.surface)
         .confirmationDialog(
-            pendingDownload.map { "Download \($0.title)?" } ?? "",
+            pendingDownload.map(Self.downloadConfirmationTitle(for:)) ?? "",
             isPresented: Binding(get: { pendingDownload != nil }, set: { if !$0 { pendingDownload = nil } }),
             presenting: pendingDownload
         ) { entry in
@@ -118,10 +130,10 @@ public struct OnboardingView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if status.downloadID != nil {
-                Button("Download Gemma…") { pendingDownload = downloadEntry }
+                Button(downloadButtonTitle) { pendingDownload = downloadEntry }
                     .buttonStyle(MFButtonStyle(.primary, size: .medium))
                     .disabled(downloadEntry == nil)
-                    .help(downloadsAllowed ? "Download Gemma, after you approve" : "Offline mode is on.")
+                    .help(downloadHelp)
                     .accessibilityIdentifier("onboarding.download")
             }
             if status.retryID != nil {
@@ -195,6 +207,8 @@ struct FirstRunStatus {
     var retryID: String?
     /// The missing model the person can download from here.
     var downloadID: String?
+    /// Short name for the download button and help text ("Gemma", "Pico").
+    var downloadName: String?
     var progress: TransferProgress?
     var canReviewModels = false
     var finishTitle: String { readyID == nil ? "Open Mference" : "Start chatting" }
@@ -207,7 +221,7 @@ struct FirstRunStatus {
                         symbol: "memorychip")
         }
         let primaryName = primary == .gemma4_12b ? "Gemma 4 12B" : primary.name
-        let primaryShort = primary == .gemma4_12b ? "Gemma" : primary.shortName
+        let primaryShort = primary == .gemma4_12b ? "Gemma" : primary.name
         // ModelLibrary always returns one row per product after discovery,
         // even on an empty Mac. The initial empty array is still loading.
         if entries.isEmpty {
@@ -266,10 +280,13 @@ struct FirstRunStatus {
                             symbol: "internaldrive", canReviewModels: true)
             }
             let size = entry.displayedFileBytes.map { " (\(ModelFormat.bytes($0)))" } ?? ""
+            let canDownload = entry.isOffered(on: machine)
             return Self(title: "\(primaryName) isn’t on this Mac yet",
                         detail: "Mference needs this model to answer. It downloads once\(size) and then runs on this Mac.",
                         symbol: "arrow.down.circle",
-                        downloadID: entry.isOffered(on: machine) ? entry.id : nil, canReviewModels: true)
+                        downloadID: canDownload ? entry.id : nil,
+                        downloadName: canDownload ? primaryShort : nil,
+                        canReviewModels: true)
         }
     }
 

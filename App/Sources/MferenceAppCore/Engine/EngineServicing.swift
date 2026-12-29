@@ -81,7 +81,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         switch self {
         case .gemma4_12b: "Gemma 4"
         case .swiftQwen4: "Swift-Qwen4"
-        case .k2Horizon_3_7b: "K2-Horizon"
+        case .k2Horizon_3_7b: "Pico"
         case .quick: "Quick"
         case .deep: "Deep"
         case .bonsai27b: "Bonsai 2.5"
@@ -100,7 +100,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         switch self {
         case .gemma4_12b: "Gemma 4 12B"
         case .swiftQwen4: "Swift-Qwen4 35B"
-        case .k2Horizon_3_7b: "K2-Horizon 3.7B"
+        case .k2Horizon_3_7b: "Pico 3.7B"
         case .quick: "Quick 4B"
         case .deep: "Deep 27B"
         case .bonsai27b: "Bonsai 27B"
@@ -119,7 +119,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         switch self {
         case .gemma4_12b: "12B · Mference R4"
         case .swiftQwen4: "35B-A3B · IQ2_S"
-        case .k2Horizon_3_7b: "3.7B · Pareto"
+        case .k2Horizon_3_7b: "K2-Horizon 3.7B"
         case .quick: "Qwen3.5 4B"
         case .deep: "Qwen3.8 27B · MTP"
         case .bonsai27b: "Ternary Qwen3.8 27B · MTP"
@@ -176,11 +176,12 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         }
     }
 
-    /// Whether the model reasons before answering by default (steps disclosure).
+    /// Whether the model has a thinking switch. Pico always reasons: its
+    /// template has no off setting and refuses the effort that "on" sends.
     public var supportsThinking: Bool {
         switch self {
-        case .gemma4_12b, .swiftQwen4, .k2Horizon_3_7b, .quick, .deep, .bonsai27b, .inkling2Mini, .qwen4, .minicpm5_15b: true
-        case .minicpm5, .minicpm5_1b, .maple, .apple: false
+        case .gemma4_12b, .swiftQwen4, .quick, .deep, .bonsai27b, .inkling2Mini, .qwen4, .minicpm5_15b: true
+        case .k2Horizon_3_7b, .minicpm5, .minicpm5_1b, .maple, .apple: false
         }
     }
 }

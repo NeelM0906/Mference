@@ -209,13 +209,37 @@ import Testing
         let call = ToolCall(id: "c1", name: "web_search", arguments: .object(["query": .string("desk")]),
                             argumentsJSON: #"{"query":"desk"}"#)
         let message = EngineService.message(ChatTurn(role: .assistant, content: nil, reasoning: "plan",
-                                                     toolCalls: [call]))
+                                                     toolCalls: [call]), for: .gemma4_12b)
         #expect(message.role == .assistant)
         #expect(message.reasoningContent == "plan")
         #expect(message.toolCalls.first?.name == "web_search")
-        let result = EngineService.message(ChatTurn(role: .tool, content: "[]", toolCallID: "c1", toolName: "web_search"))
+        let result = EngineService.message(ChatTurn(role: .tool, content: "[]", toolCallID: "c1", toolName: "web_search"), for: .gemma4_12b)
         #expect(result.toolCallID == "c1")
         #expect(result.name == "web_search")
+    }
+
+    /// Pico's template raises on an assistant turn with no reasoning field.
+    @Test func picoAlwaysReceivesAReasoningFieldForEarlierAnswers() {
+        let answer = ChatTurn(role: .assistant, content: "Hi.")
+        #expect(EngineService.message(answer, for: .k2Horizon_3_7b).reasoningContent == "")
+        #expect(EngineService.message(answer, for: .gemma4_12b).reasoningContent == nil)
+        #expect(EngineService.message(ChatTurn(role: .user, content: "Hi"), for: .k2Horizon_3_7b).reasoningContent == nil)
+        let reasoned = ChatTurn(role: .assistant, content: "Hi.", reasoning: "plan")
+        #expect(EngineService.message(reasoned, for: .k2Horizon_3_7b).reasoningContent == "plan")
+    }
+
+    /// K2-Horizon's GGUF template reads `reasoning_effort` (so the engine sets
+    /// `acceptsReasoningEffort = true`) but rejects `xhigh` and has no off
+    /// setting. `EngineService` must never forward a thinking switch for Pico.
+    @Test func picoNeverReceivesReasoningEffortEvenWhenTemplateAcceptsIt() {
+        for thinking in [Bool?.some(true), .some(false), nil] {
+            #expect(EngineService.reasoningEffort(for: .k2Horizon_3_7b, thinking: thinking,
+                                                  acceptsReasoningEffort: true) == nil)
+        }
+        #expect(EngineService.reasoningEffort(for: .gemma4_12b, thinking: true, acceptsReasoningEffort: true) == .xhigh)
+        #expect(EngineService.reasoningEffort(for: .gemma4_12b, thinking: false, acceptsReasoningEffort: true) == .off)
+        #expect(EngineService.reasoningEffort(for: .gemma4_12b, thinking: nil, acceptsReasoningEffort: true) == .off)
+        #expect(EngineService.reasoningEffort(for: .gemma4_12b, thinking: true, acceptsReasoningEffort: false) == nil)
     }
 
     @Test func contextOverflowAndOtherInvalidRequestsMapApart() {

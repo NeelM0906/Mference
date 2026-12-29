@@ -54,6 +54,24 @@ import Testing
         await secondary.shutdown()
     }
 
+    @Test func picoKeepsItsIdentityAndCreditsK2Horizon() async throws {
+        let pico = AppModel.k2Horizon_3_7b
+        #expect(pico.name == "Pico" && pico.shortName == "Pico 3.7B" && pico.detail == "K2-Horizon 3.7B")
+        #expect(pico.rawValue == "k2Horizon_3_7b" && pico.modelID == selected[3])
+        let source = try #require(DownloadSource.product[pico])
+        #expect(source.repository == "LordNeel/K2-Horizon-3.7B-Pareto-GGUF")
+        #expect(source.fileName == "K2-Horizon-3.7B-Pareto-Q5_K_M.gguf" && source.licence == "Apache 2.0")
+        let row = ModelLibraryRow(model: pico, state: .installed, sizeBytes: 1, isDefault: false, fit: .fits)
+        #expect(row.title == "Pico · 3.7B")
+        for text in [pico.name, pico.shortName, pico.detail, pico.summary, pico.purpose, row.title] {
+            #expect(!text.contains("Pareto"))
+        }
+        // Mail and calendar results name the model that wrote them.
+        let (engine, _) = EngineServiceTests.service(installed: [pico])
+        #expect(try await AppleModelService.live(engine: engine).activeModel().get().label == "Pico 3.7B")
+        await engine.shutdown()
+    }
+
     @Test func groupingNeverResurrectsOldModels() {
         for grouping in ModelPickerGrouping.allCases {
             #expect(grouping.sections(for: AppModel.allCases).flatMap(\.models) == AppModel.engineModels)
