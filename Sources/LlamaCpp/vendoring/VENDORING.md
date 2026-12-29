@@ -110,6 +110,16 @@ The vendor script also applies these patches to the pinned upstream tree.
   [entry point inventory](../../../App/Scripts/VerifyMetalLibrary.swift)
   and [GPU parity fixtures](../../../Scripts/verify_precompiled_metal.py)
   with any changes to this patch.
+- [iq-prefill.patch](iq-prefill.patch) is the last in the series. On M1 Max,
+  dense IQ1_S, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S projections with at
+  least 2,048 inputs and outputs and more than 64 tokens share each unpacked
+  tile of 32 rows between four SIMD groups of 32 tokens. The activations are
+  converted and packed once per operation. The buffer planner accounts for
+  that scratch, at most 32 MiB plus alignment, and the weights need none.
+  The rule reads the GPU, format and shape, never the model. Routed experts
+  and all other devices, shapes and batches keep their kernels. K order, half
+  operands and FP32 accumulation are unchanged. See the
+  [parity, boundary and fallback tests](../../../Tests/LlamaCpp/IQPrefillTests.swift).
 
 ## Re-vendoring and checking
 
