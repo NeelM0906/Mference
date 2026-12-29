@@ -98,6 +98,7 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
             case .chatml: limit = QwenToolCallParser.maximumBytes
             case .minicpm: limit = MiniCPMToolCallParser.maximumBytes
             case .gemma: limit = GemmaToolCallParser.maximumBytes
+            case .k2Horizon: limit = QwenToolCallParser.maximumBytes
             }
             try appendToolToken(tokenID, maximumBytes: limit)
             return []
@@ -116,6 +117,7 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
         case .chatml: return try consumeChatML(tokenID: tokenID, delta: delta)
         case .minicpm: return try consumeMiniCPM(tokenID: tokenID, delta: delta)
         case .gemma: return try consumeGemma(tokenID: tokenID, delta: delta)
+        case .k2Horizon: return try consumeChatML(tokenID: tokenID, delta: delta)
         }
     }
 
@@ -168,8 +170,10 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
             toolTokens = nil
             let text = tokenizer.decode(tokens, skipSpecialTokens: false)
             do {
-                let call = try QwenToolCallParser().parse(
-                    text, allowedTools: allowedTools, id: idGenerator(), toolSchemas: toolSchemas)
+                let call = tokenizer.dialect == .k2Horizon
+                    ? try parseK2HorizonToolCall(text)
+                    : try QwenToolCallParser().parse(
+                        text, allowedTools: allowedTools, id: idGenerator(), toolSchemas: toolSchemas)
                 emittedCalls += 1
                 return [.toolCall(call)]
             } catch {
@@ -177,7 +181,38 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
                 throw error
             }
         }
+        if tokenizer.dialect == .k2Horizon,
+           (delta == "<ifm|tool_calls>" || delta == "</ifm|tool_calls>") {
+            return []
+        }
         return visibleContent(delta)
+    }
+
+    private func parseK2HorizonToolCall(_ text: String) throws -> ParsedToolCall {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keyOpen = "<ifm|arg_key>"
+        let keyClose = "</ifm|arg_key>"
+        let valOpen = "<ifm|arg_value>"
+        let valClose = "</ifm|arg_value>"
+        let nameEnd = trimmed.range(of: keyOpen)?.lowerBound ?? trimmed.endIndex
+        let fnName = trimmed[..<nameEnd].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !fnName.isEmpty else { throw ToolCallParserError.malformed }
+        var qwenXML = "<function=\(fnName)>\n"
+        var cursor = nameEnd
+        while let ko = trimmed.range(of: keyOpen, range: cursor..<trimmed.endIndex) {
+            guard let kc = trimmed.range(of: keyClose, range: ko.upperBound..<trimmed.endIndex),
+                  let vo = trimmed.range(of: valOpen, range: kc.upperBound..<trimmed.endIndex),
+                  let vc = trimmed.range(of: valClose, range: vo.upperBound..<trimmed.endIndex) else {
+                throw ToolCallParserError.malformed
+            }
+            let k = trimmed[ko.upperBound..<kc.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            let v = trimmed[vo.upperBound..<vc.lowerBound]
+            qwenXML += "<parameter=\(k)>\n\(v)\n</parameter>\n"
+            cursor = vc.upperBound
+        }
+        qwenXML += "</function>"
+        return try QwenToolCallParser().parse(
+            qwenXML, allowedTools: allowedTools, id: idGenerator(), toolSchemas: toolSchemas)
     }
 
     /// Visible text, without the `\n`s that frame the turn after `</think>`

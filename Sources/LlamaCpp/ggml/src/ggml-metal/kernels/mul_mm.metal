@@ -61,6 +61,7 @@ kernel void kernel_mul_mm_pack(
 
 typedef decltype(kernel_mul_mm_pack<true, block_q4_K, dequantize_q4_K>) kernel_mul_mm_pack_t;
 template [[host_name("kernel_mul_mm_pack_q4_K")]] kernel kernel_mul_mm_pack_t kernel_mul_mm_pack<true,  block_q4_K, dequantize_q4_K>;
+template [[host_name("kernel_mul_mm_pack_q5_K")]] kernel kernel_mul_mm_pack_t kernel_mul_mm_pack<true,  block_q5_K, dequantize_q5_K>;
 template [[host_name("kernel_mul_mm_pack_q6_K")]] kernel kernel_mul_mm_pack_t kernel_mul_mm_pack<true,  block_q6_K, dequantize_q6_K>;
 template [[host_name("kernel_mul_mm_pack_q8_0")]] kernel kernel_mul_mm_pack_t kernel_mul_mm_pack<true,  block_q8_0, dequantize_q8_0>;
 template [[host_name("kernel_mul_mm_pack_f32_rows")]]  kernel kernel_mul_mm_pack_t kernel_mul_mm_pack<false, block_q4_K, dequantize_q4_K>;
@@ -251,7 +252,10 @@ typedef decltype(kernel_mul_mm_short<block_q4_K, dequantize_q4_K, 32>) mul_mm_sh
 template [[host_name("kernel_mul_mm_short_q4_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q4_K, dequantize_q4_K, 64>;
 template [[host_name("kernel_mul_mm_short_down_q4_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q4_K, dequantize_q4_K, 32>;
 template [[host_name("kernel_mul_mm_short_down_q6_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q6_K, dequantize_q6_K, 32>;
+template [[host_name("kernel_mul_mm_short_q5_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q5_K, dequantize_q5_K, 64>;
+template [[host_name("kernel_mul_mm_short_down_q5_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q5_K, dequantize_q5_K, 32>;
 template [[host_name("kernel_mul_mm_short_8_q4_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q4_K, dequantize_q4_K, 64, 1>;
+template [[host_name("kernel_mul_mm_short_8_q5_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q5_K, dequantize_q5_K, 64, 1>;
 template [[host_name("kernel_mul_mm_short_8_q6_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q6_K, dequantize_q6_K, 64, 1>;
 
 constant bool    FC_mul_mm_bc_inp       [[function_constant(FC_MUL_MM + 0)]];

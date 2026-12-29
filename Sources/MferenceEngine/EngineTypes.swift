@@ -28,15 +28,18 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
     /// Swift-Qwen4 35B-A3B IQ2_S with its companion n-gram table, a split
     /// GGUF. Offered on Macs with 32 GB or more.
     case swiftQwen4
+    /// K2-Horizon-3.7B-Pareto Q5_K_M: 8 GiB Mac Pareto-frontier model.
+    case k2Horizon_3_7b
 
     /// In first-install order.
-    public static let shipping: [Self] = [.gemma4_12b, .minicpm5_15b, .swiftQwen4]
+    public static let shipping: [Self] = [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b]
 
     var weights: (architecture: String, files: [ProductWeights.File]) {
         switch self {
         case .gemma4_12b: ("gemma4", [ProductWeights.gemmaR4])
         case .minicpm5_15b: ("minicpm5_moe", [ProductWeights.miniCPM15])
         case .swiftQwen4: ("qwen4exp", [ProductWeights.swiftQwen4, ProductWeights.swiftQwen4Table])
+        case .k2Horizon_3_7b: ("k2-horizon", [ProductWeights.k2HorizonPareto])
         }
     }
 
@@ -45,6 +48,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
         case .gemma4_12b: "gemma4-12b-mference-v2-r4-q4_k_m"
         case .swiftQwen4: "swift-qwen4-35b-a3b-iq2_s"
         case .minicpm5_15b: "minicpm5-15b-a2.5b-q4_k_m"
+        case .k2Horizon_3_7b: "k2-horizon-3.7b-pareto-q5_k_m"
         }
     }
 
@@ -53,6 +57,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
         case .gemma4_12b: "Gemma 4 12B · Mference R4"
         case .swiftQwen4: "Swift-Qwen4 35B-A3B"
         case .minicpm5_15b: "MiniCPM5 15B-A2.5B"
+        case .k2Horizon_3_7b: "K2-Horizon 3.7B · Pareto"
         }
     }
 
@@ -63,6 +68,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
     /// slot's install below it, with `memoryFloorReason`.
     public var minimumPhysicalMemory: UInt64? {
         switch self {
+        case .k2Horizon_3_7b: 8 << 30
         case .gemma4_12b, .minicpm5_15b: 16 << 30
         case .swiftQwen4: 32 << 30
         }

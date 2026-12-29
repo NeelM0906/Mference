@@ -1180,14 +1180,38 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
             {
                 nsg = N_SG_Q5_K;
                 const bool paired = specialized && ne00 == 512;
-                nr0 = paired ? 2 : specialized ? 8 : N_R0_Q5_K;
-                suffix = paired ? "_swift_down" : specialized ? "_swift" : "";
+                const bool k2 = specialized &&
+                    ((ne00 == 2560 && (ne01 == 1024 || ne01 == 4096 || ne01 == 10240)) ||
+                     (ne01 == 2560 && (ne00 == 4096 || ne00 == 10240)));
+                if (k2) {
+                    if (ne01 == 1024) {
+                        nr0 = 1;
+                        nsg = 4;
+                        suffix = "_k2_nr1";
+                    } else {
+                        const bool wide = ne01 >= 4096;
+                        nr0 = wide ? 4 : 2;
+                        nsg = 2;
+                        suffix = wide ? "_k2_nr8" : "_k2_nr4";
+                    }
+                } else {
+                    nr0 = paired ? 2 : specialized ? 8 : N_R0_Q5_K;
+                    suffix = paired ? "_swift_down" : specialized ? "_swift" : "";
+                }
             } break;
         case GGML_TYPE_Q6_K:
             {
                 nsg = N_SG_Q6_K;
                 nr0 = N_R0_Q6_K;
-                if (specialized && ne00 == 256 && ne01 == 8192 &&
+                const bool k2 = specialized &&
+                    ((ne00 == 2560 && (ne01 == 1024 || ne01 == 250624)) ||
+                     (ne00 == 10240 && ne01 == 2560));
+                if (k2) {
+                    const bool wide = ne01 >= 2560;
+                    nr0 = wide ? 4 : 2;
+                    nsg = 2;
+                    suffix = wide ? "_k2_nr4" : "_k2_nr2";
+                } else if (specialized && ne00 == 256 && ne01 == 8192 &&
                     ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->gpu_family == 7) {
                     suffix = "_swift_hc4";
                     nsg = 4;

@@ -1,0 +1,649 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 2ab3bd55..c7742326 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1180,14 +1180,38 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+             {
+                 nsg = N_SG_Q5_K;
+                 const bool paired = specialized && ne00 == 512;
+-                nr0 = paired ? 2 : specialized ? 8 : N_R0_Q5_K;
+-                suffix = paired ? "_swift_down" : specialized ? "_swift" : "";
++                const bool k2 = specialized &&
++                    ((ne00 == 2560 && (ne01 == 1024 || ne01 == 4096 || ne01 == 10240)) ||
++                     (ne01 == 2560 && (ne00 == 4096 || ne00 == 10240)));
++                if (k2) {
++                    if (ne01 == 1024) {
++                        nr0 = 1;
++                        nsg = 4;
++                        suffix = "_k2_nr1";
++                    } else {
++                        const bool wide = ne01 >= 4096;
++                        nr0 = wide ? 4 : 2;
++                        nsg = 2;
++                        suffix = wide ? "_k2_nr8" : "_k2_nr4";
++                    }
++                } else {
++                    nr0 = paired ? 2 : specialized ? 8 : N_R0_Q5_K;
++                    suffix = paired ? "_swift_down" : specialized ? "_swift" : "";
++                }
+             } break;
+         case GGML_TYPE_Q6_K:
+             {
+                 nsg = N_SG_Q6_K;
+                 nr0 = N_R0_Q6_K;
+-                if (specialized && ne00 == 256 && ne01 == 8192 &&
++                const bool k2 = specialized &&
++                    ((ne00 == 2560 && (ne01 == 1024 || ne01 == 250624)) ||
++                     (ne00 == 10240 && ne01 == 2560));
++                if (k2) {
++                    const bool wide = ne01 >= 2560;
++                    nr0 = wide ? 4 : 2;
++                    nsg = 2;
++                    suffix = wide ? "_k2_nr4" : "_k2_nr2";
++                } else if (specialized && ne00 == 256 && ne01 == 8192 &&
+                     ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->gpu_family == 7) {
+                     suffix = "_swift_hc4";
+                     nsg = 4;
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
+index 9bf642f6..539822bc 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -527,6 +527,9 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+                    ![[res->objs[0] functionNames] containsObject:@"kernel_swift_gdn_prepare"] ||
+                    ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_short_8_q4_K"] ||
+                    ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_short_8_q6_K"] ||
++                   ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_pack_q5_K"] ||
++                   ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mv_q5_K_f32_k2_nr8"] ||
++                   ![[res->objs[0] functionNames] containsObject:@"kernel_flash_attn_ext_vec_q8_0_k2_h2"] ||
+                    ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mv_id_iq2_s_f32_swift"] ||
+                    ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_id_iq2_s_swift_up_k64_paired"]) {
+             // The earlier K64 experiment used twice as many x groups and
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 6ef499bc..ff7fbbce 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -2772,7 +2772,9 @@ static bool ggml_metal_use_dense_mv(const ggml_tensor * op, const ggml_metal_dev
+     const int64_t rows = w->ne[1];
+     if (w->type == GGML_TYPE_Q5_K) {
+         return (k == 2048 && rows == 248320) ||
+-               (props->gpu_family == 7 && k == 512 && rows == 2048);
++               (props->gpu_family == 7 && k == 512 && rows == 2048) ||
++               (k == 2560 && (rows == 1024 || rows == 4096 || rows == 10240)) ||
++               (rows == 2560 && (k == 4096 || k == 10240));
+     }
+     if (w->type == GGML_TYPE_Q8_0) {
+         return (k == 2048 && (rows == 4096 || rows == 8192 || rows == 130560)) ||
+@@ -2781,7 +2783,9 @@ static bool ggml_metal_use_dense_mv(const ggml_tensor * op, const ggml_metal_dev
+     if (w->type == GGML_TYPE_Q6_K) {
+         return (k == 3840 && (rows == 2048 || rows == 262144)) ||
+                (k == 15360 && rows == 3840) ||
+-               ((k == 256 || k == 2048) && rows == 8192) || (k == 4096 && rows == 2048);
++               ((k == 256 || k == 2048) && rows == 8192) || (k == 4096 && rows == 2048) ||
++               (k == 2560 && (rows == 1024 || rows == 250624)) ||
++               (k == 10240 && rows == 2560);
+     }
+     return (k == 2048 && rows == 12288) ||
+            (k == 3840 && (rows == 2048 || rows == 4096 || rows == 8192 || rows == 15360)) ||
+@@ -2994,7 +2998,17 @@ static ggml_metal_projection_plan ggml_metal_op_mul_mat_plan(const ggml_tensor *
+         ((w->type == GGML_TYPE_Q4_K && k == 2048 && m == 12288) ||
+          (w->type == GGML_TYPE_Q6_K &&
+           (((k == 256 || k == 2048) && m == 8192) || (k == 4096 && m == 2048))));
+-    if (!gemma && !q8 && !swift) {
++    const bool k2_shape = (w->type == GGML_TYPE_Q5_K || w->type == GGML_TYPE_Q6_K) &&
++        ((k == 2560 && (m == 1024 || m == 4096 || m == 10240)) ||
++         (m == 2560 && (k == 4096 || k == 10240)));
++    if (k2_shape && props->gpu_family >= 7 && t >= 17 && t <= 64) {
++        if (m == 1024 || (k == 10240 && t <= 32)) {
++            return {0, 64, 8};
++        }
++        return {0, m == 10240 ? 64 : 32};
++    }
++    const bool k2 = k2_shape && t >= 65 && t <= 2048;
++    if (!gemma && !q8 && !swift && !k2) {
+         return {};
+     }
+     const size_t size = size_t(k*m)*sizeof(ggml_fp16_t);
+@@ -3216,14 +3230,19 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
+                 auto p = ggml_metal_library_get_pipeline(lib, name);
+                 return p.pipeline ? p : ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+             };
+-            const auto pack_w = direct ? ggml_metal_pipeline_with_params{} : get(op->src[0]->type == GGML_TYPE_Q8_0 ? "kernel_mul_mm_pack_q8_0" :
+-                op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_pack_q4_K" : "kernel_mul_mm_pack_q6_K");
++            const auto pack_w = direct ? ggml_metal_pipeline_with_params{} : get(
++                op->src[0]->type == GGML_TYPE_Q8_0 ? "kernel_mul_mm_pack_q8_0" :
++                op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_pack_q4_K" :
++                op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_pack_q5_K" : "kernel_mul_mm_pack_q6_K");
+             const auto pack_x = get("kernel_mul_mm_pack_f32_rows");
+             const auto mm = get(!direct ? "kernel_mul_mm_packed_f16_rows" :
+-                plan.direct_rows == 8 ? (op->src[0]->type == GGML_TYPE_Q4_K ?
+-                    "kernel_mul_mm_short_8_q4_K" : "kernel_mul_mm_short_8_q6_K") :
+-                plan.direct_columns == 64 ? "kernel_mul_mm_short_q4_K" :
+-                op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_short_down_q4_K" : "kernel_mul_mm_short_down_q6_K");
++                plan.direct_rows == 8 ? (
++                    op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_short_8_q4_K" :
++                    op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_short_8_q5_K" : "kernel_mul_mm_short_8_q6_K") :
++                plan.direct_columns == 64 ? (
++                    op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_short_q5_K" : "kernel_mul_mm_short_q4_K") :
++                op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_short_down_q4_K" :
++                op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_short_down_q5_K" : "kernel_mul_mm_short_down_q6_K");
+             const int nsg = ne11 < 256 ? 1 : 4;
+             if (weights.offs % 16 == 0 && pack_x.pipeline && mm.pipeline &&
+                 (direct || (pack_w.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(pack_w) >= 128)) &&
+@@ -4201,11 +4220,12 @@ static const char * ggml_metal_attention_kernel(
+     }
+ 
+     const uint64_t d = q->ne[0];
+-    const bool mini = d == 128;
+-    const int heads = mini ? 32 : 16;
+-    const int kv_heads = mini ? 2 : d == 256 ? 8 : 1;
+-    const float scale = mini ? 1.0f/sqrtf(128.0f) : 1.0f;
+-    if ((d != 512 && d != 256 && !mini) || a.scale != scale ||
++    const bool k2 = d == 128 && a.ne_12_2 == 8;
++    const bool mini = d == 128 && !k2;
++    const int heads = (mini || k2) ? 32 : 16;
++    const int kv_heads = k2 ? 8 : mini ? 2 : d == 256 ? 8 : 1;
++    const float scale = (mini || k2) ? 1.0f/sqrtf(128.0f) : 1.0f;
++    if ((d != 512 && d != 256 && !mini && !k2) || a.scale != scale ||
+         q->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 ||
+         k->ne[0] != q->ne[0] || v->ne[0] != q->ne[0] || op->ne[0] != q->ne[0] ||
+         a.ne02 != heads || a.ne_12_2 != kv_heads || a.ne1 != heads || a.ne2 != a.ne01 || a.ne3 != 1 ||
+@@ -4214,35 +4234,40 @@ static const char * ggml_metal_attention_kernel(
+         return nullptr;
+     }
+ 
+-    // MiniCPM's app cache interleaves two Q8_0 heads, each four 34-byte blocks.
+-    // Decode consumes the quantized rows directly. Require the NE=4 grouping
+-    // selected at the call site to preserve the generic dot-product order.
+-    if (decode && !staged && mini && k->type == GGML_TYPE_Q8_0) {
+-        if (dev->gpu_family != 7 || a.ne11 < 1024 || oid.offs % 16 || v->type != GGML_TYPE_Q8_0 ||
+-            k->nb[0] != 34 || v->nb[0] != 34 || a.nb11 != 272 || a.nb21 != 272 ||
++    // MiniCPM (2 KV heads) and K2-Horizon (8 KV heads) interleave Q8_0 heads,
++    // each four 34-byte blocks. Decode consumes the quantized rows directly.
++    if (decode && !staged && (mini || k2) && k->type == GGML_TYPE_Q8_0) {
++        const uint64_t q8_stride = 136u * uint64_t(kv_heads);
++        if ((mini && (dev->gpu_family != 7 || a.ne11 < 1024)) ||
++            (k2 && (dev->gpu_family < 7 || a.ne11 < 512)) ||
++            oid.offs % 16 || v->type != GGML_TYPE_Q8_0 ||
++            k->nb[0] != 34 || v->nb[0] != 34 || a.nb11 != q8_stride || a.nb21 != q8_stride ||
+             a.nb12 != 136 || a.nb22 != 136) {
+             return nullptr;
+         }
+-        return "kernel_flash_attn_ext_vec_q8_0_minicpm_h2";
++        return k2 ? "kernel_flash_attn_ext_vec_q8_0_k2_h2" : "kernel_flash_attn_ext_vec_q8_0_minicpm_h2";
+     }
+ 
+     // Native F16 interleaves heads per token. The existing Q8_0 prepass
+-    // writes contiguous F16 rows per head for MiniCPM. No new KV scratch.
++    // writes contiguous F16 rows per head for d=128. No new KV scratch.
+     const ggml_type type = staged ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
+     const uint64_t token_stride = 2*d*(staged ? 1 : kv_heads);
+     const uint64_t head_stride = 2*d*(staged ? a.ne11 : 1);
+-    if ((staged && !mini) || k->type != type || v->type != type ||
++    if ((staged && !mini && !k2) || k->type != type || v->type != type ||
+         (!staged && (k->nb[0] != 2 || v->nb[0] != 2)) ||
+         a.nb11 != token_stride || a.nb21 != token_stride ||
+         (kv_heads > 1 && (a.nb12 != head_stride || a.nb22 != head_stride))) {
+         return nullptr;
+     }
+ 
+-    // F16 decode shares K/V across two heads on M1 for longer histories.
++    // F16 decode shares K/V across two heads for longer histories.
+     if (decode) {
+-        if (dev->gpu_family != 7 || staged || a.ne11 < 512 || oid.offs % 16) {
++        if ((!k2 && dev->gpu_family != 7) || (k2 && dev->gpu_family < 7) || staged || a.ne11 < 512 || oid.offs % 16) {
+             return nullptr;
+         }
++        if (k2) {
++            return "kernel_flash_attn_ext_vec_f16_k2_h2";
++        }
+         if (mini) {
+             return "kernel_flash_attn_ext_vec_f16_minicpm_h2";
+         }
+@@ -4255,6 +4280,9 @@ static const char * ggml_metal_attention_kernel(
+     if (dev->max_theadgroup_memory_size < rows*(2*d + 64*4 + 4)) {
+         return nullptr;
+     }
++    if (k2) {
++        return staged ? "kernel_flash_attn_ext_f16_k2_packed_h4" : "kernel_flash_attn_ext_f16_k2_h4";
++    }
+     if (mini) {
+         return staged ? "kernel_flash_attn_ext_f16_minicpm_packed_h4" : "kernel_flash_attn_ext_f16_minicpm_h4";
+     }
+@@ -4881,10 +4909,13 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         const size_t lane_bytes = kernel ? ggml_metal_attention_lane_bytes(op, props_dev, args, bid_dst, bid_tmp) : 0;
+         if (lane_bytes) {
+             // Acquire both passes before modifying any buffer bindings.
++            const bool k2_fa = ne00 == 128 && ne12 == 8;
+             const char * pack = ne00 == 128 ?
+-                (use_kv_f16 ? "kernel_flash_attn_ext_f16_minicpm_pack_q8" : "kernel_flash_attn_ext_f16_minicpm_pack_f16") :
++                (use_kv_f16 ? "kernel_flash_attn_ext_f16_minicpm_pack_q8" :
++                 k2_fa ? "kernel_flash_attn_ext_f16_k2_pack_f16" : "kernel_flash_attn_ext_f16_minicpm_pack_f16") :
+                 ne00 == 512 ? "kernel_flash_attn_ext_f16_gemma_pack_d512" : "kernel_flash_attn_ext_f16_gemma_pack_d256";
+-            const char * main = ne00 == 128 ? "kernel_flash_attn_ext_f16_minicpm_lanes_h2" :
++            const char * main = ne00 == 128 ?
++                (k2_fa ? "kernel_flash_attn_ext_f16_k2_lanes_h2" : "kernel_flash_attn_ext_f16_minicpm_lanes_h2") :
+                 ne00 == 512 ? "kernel_flash_attn_ext_f16_gemma_lanes_d512" : "kernel_flash_attn_ext_f16_gemma_lanes_d256";
+             auto prep = ggml_metal_try_attention(lib, pack, 256);
+             if (prep.pipeline) {
+diff --git a/ggml/src/ggml-metal/kernels/fa_f16.metal b/ggml/src/ggml-metal/kernels/fa_f16.metal
+index af7e4a23..67b80801 100644
+--- a/ggml/src/ggml-metal/kernels/fa_f16.metal
++++ b/ggml/src/ggml-metal/kernels/fa_f16.metal
+@@ -110,6 +110,7 @@ typedef decltype(kernel_mference_attn_pack<512, 512>) mference_attn_pack_t;
+ template [[host_name("kernel_flash_attn_ext_f16_gemma_pack_d512")]] kernel mference_attn_pack_t kernel_mference_attn_pack<512, 512>;
+ template [[host_name("kernel_flash_attn_ext_f16_gemma_pack_d256")]] kernel mference_attn_pack_t kernel_mference_attn_pack<256, 2048>;
+ template [[host_name("kernel_flash_attn_ext_f16_minicpm_pack_f16")]] kernel mference_attn_pack_t kernel_mference_attn_pack<128, 256>;
++template [[host_name("kernel_flash_attn_ext_f16_k2_pack_f16")]]      kernel mference_attn_pack_t kernel_mference_attn_pack<128, 1024>;
+ template [[host_name("kernel_flash_attn_ext_f16_minicpm_pack_q8")]] kernel mference_attn_pack_t kernel_mference_attn_pack<128, 128>;
+ 
+ // Eight query rows per head. Share each K/V tile across NH heads, using
+@@ -301,5 +302,8 @@ template [[host_name("kernel_flash_attn_ext_f16_gemma_local_h2")]]     kernel mf
+ template [[host_name("kernel_flash_attn_ext_f16_minicpm_h4")]]         kernel mference_attn_t kernel_mference_attn<128,  256, 4, 16>;
+ template [[host_name("kernel_flash_attn_ext_f16_minicpm_packed_h4")]]  kernel mference_attn_t kernel_mference_attn<128,  128, 4, 16>;
+ template [[host_name("kernel_flash_attn_ext_f16_minicpm_lanes_h2")]] kernel mference_attn_t kernel_mference_attn<128, 256, 2, 16, true>;
++template [[host_name("kernel_flash_attn_ext_f16_k2_h4")]]            kernel mference_attn_t kernel_mference_attn<128, 1024, 4, 4>;
++template [[host_name("kernel_flash_attn_ext_f16_k2_packed_h4")]]     kernel mference_attn_t kernel_mference_attn<128,  128, 4, 4>;
++template [[host_name("kernel_flash_attn_ext_f16_k2_lanes_h2")]]      kernel mference_attn_t kernel_mference_attn<128, 1024, 2, 4, true>;
+ template [[host_name("kernel_flash_attn_ext_f16_gemma_lanes_d512")]] kernel mference_attn_t kernel_mference_attn<512, 512, 2, 0, true>;
+ template [[host_name("kernel_flash_attn_ext_f16_gemma_lanes_d256")]] kernel mference_attn_t kernel_mference_attn<256, 2048, 2, 2, true>;
+diff --git a/ggml/src/ggml-metal/kernels/fa_vec_f16.metal b/ggml/src/ggml-metal/kernels/fa_vec_f16.metal
+index b9068c15..d0794860 100644
+--- a/ggml/src/ggml-metal/kernels/fa_vec_f16.metal
++++ b/ggml/src/ggml-metal/kernels/fa_vec_f16.metal
+@@ -295,6 +295,7 @@ typedef decltype(kernel_mference_attn_vec<512, 16, 1, 2>) mference_attn_vec_t;
+ template [[host_name("kernel_flash_attn_ext_vec_f16_gemma_global_h2")]] kernel mference_attn_vec_t kernel_mference_attn_vec<512, 16, 1,  2>;
+ template [[host_name("kernel_flash_attn_ext_vec_f16_gemma_local_h2")]]  kernel mference_attn_vec_t kernel_mference_attn_vec<256, 16, 8,  8>;
+ template [[host_name("kernel_flash_attn_ext_vec_f16_minicpm_h2")]]      kernel mference_attn_vec_t kernel_mference_attn_vec<128, 32, 2, 32>;
++template [[host_name("kernel_flash_attn_ext_vec_f16_k2_h2")]]           kernel mference_attn_vec_t kernel_mference_attn_vec<128, 32, 8, 32>;
+ 
+ typedef decltype(kernel_mference_attn_vec_reduce<512, 16>) mference_attn_vec_reduce_t;
+ template [[host_name("kernel_flash_attn_ext_vec_f16_reduce_d512")]] kernel mference_attn_vec_reduce_t kernel_mference_attn_vec_reduce<512, 16>;
+diff --git a/ggml/src/ggml-metal/kernels/fa_vec_q8_0.metal b/ggml/src/ggml-metal/kernels/fa_vec_q8_0.metal
+index c26b97a7..714fbd40 100644
+--- a/ggml/src/ggml-metal/kernels/fa_vec_q8_0.metal
++++ b/ggml/src/ggml-metal/kernels/fa_vec_q8_0.metal
+@@ -96,7 +96,7 @@ template [[host_name("kernel_flash_attn_ext_vec_q8_0_dk576_dv512_q4_ne4")]] kern
+ // MiniCPM5 single-token Q8_0 attention. Load each 32-key tile for 2
+ // adjacent query heads. The generic NE=4 path uses four groups of eight
+ // lanes, half4 dequantization and four independent weighted value sums.
+-[[host_name("kernel_flash_attn_ext_vec_q8_0_minicpm_h2")]]
++template<ushort HK>
+ kernel void kernel_mference_attn_vec_q8(
+         constant ggml_metal_kargs_flash_attn_ext_vec & a [[buffer(0)]],
+         device const float4 * q      [[buffer(1)]],
+@@ -108,11 +108,11 @@ kernel void kernel_mference_attn_vec_q8(
+         uint3 tg    [[threadgroup_position_in_grid]],
+         ushort lane [[thread_index_in_simdgroup]],
+         ushort sg   [[simdgroup_index_in_threadgroup]]) {
+-    constexpr ushort NH = 2, T = 32;
++    constexpr ushort NH = 2, T = 32, GQA = 32 / HK, STRIDE = HK * 4;
+     const int nsg = FC_flash_attn_ext_vec_nsg;
+     const uint head = tg.y*NH, group = tg.z;
+     const ushort tx = lane%8, ty = lane/8;
+-    const uint offset = (head/16)*4; // 16 query heads per KV head, four blocks per head
++    const uint offset = (head/GQA)*4; // GQA query heads per KV head, four blocks per head
+     device float2 * meta = (device float2 *)(dst + 32*32*T);
+     half4 query[NH][4];
+     float4 out[NH];
+@@ -130,8 +130,8 @@ kernel void kernel_mference_attn_vec_q8(
+         if (simd_max(bias) <= -MAXHALF) {
+             continue;
+         }
+-        device const block_q8_0 * pk = k + offset + start*8;
+-        device const block_q8_0 * pv = v + offset + start*8;
++        device const block_q8_0 * pk = k + offset + start*STRIDE;
++        device const block_q8_0 * pv = v + offset + start*STRIDE;
+         float score[NH];
+         FOR_UNROLL (ushort h = 0; h < NH; ++h) {
+             score[h] = 0.0f;
+@@ -144,7 +144,7 @@ kernel void kernel_mference_attn_vec_q8(
+             }
+             FOR_UNROLL (ushort i = 0; i < 4; ++i) {
+                 half4 key;
+-                dequantize_q8_0_t4(pk + (4*c+ty)*8 + i, tx, key);
++                dequantize_q8_0_t4(pk + (4*c+ty)*STRIDE + i, tx, key);
+                 FOR_UNROLL (ushort h = 0; h < NH; ++h) {
+                     sums[h] += dot(float4(key), float4(query[h][i]));
+                 }
+@@ -178,7 +178,7 @@ kernel void kernel_mference_attn_vec_q8(
+         for (ushort c = 0; c < 8; ++c) {
+             FOR_UNROLL (ushort i = 0; i < 4; ++i) {
+                 half4 value;
+-                dequantize_q8_0_t4(pv + (4*c+i)*8 + ty, tx, value);
++                dequantize_q8_0_t4(pv + (4*c+i)*STRIDE + ty, tx, value);
+                 FOR_UNROLL (ushort h = 0; h < NH; ++h) {
+                     const float4 weight = float4(simd_shuffle(p[h], 4*c+i));
+                     lo[h][i] = fma(float4(value), weight, lo[h][i]);
+@@ -229,6 +229,10 @@ kernel void kernel_mference_attn_vec_q8(
+     }
+ }
+ 
++typedef decltype(kernel_mference_attn_vec_q8<2>) mference_attn_vec_q8_t;
++template [[host_name("kernel_flash_attn_ext_vec_q8_0_minicpm_h2")]] kernel mference_attn_vec_q8_t kernel_mference_attn_vec_q8<2>;
++template [[host_name("kernel_flash_attn_ext_vec_q8_0_k2_h2")]]      kernel mference_attn_vec_q8_t kernel_mference_attn_vec_q8<8>;
++
+ // Swift-Qwen4 sparse prefill. Four queries share each pair of K/V loads.
+ // Keep the vector kernel's two dot products, SIMD sum and ascending
+ // 32-key softmax updates for every head. No change to QSA selection.
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm.metal b/ggml/src/ggml-metal/kernels/mul_mm.metal
+index 9d0c9827..2cd1d867 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm.metal
+@@ -61,6 +61,7 @@ kernel void kernel_mul_mm_pack(
+ 
+ typedef decltype(kernel_mul_mm_pack<true, block_q4_K, dequantize_q4_K>) kernel_mul_mm_pack_t;
+ template [[host_name("kernel_mul_mm_pack_q4_K")]] kernel kernel_mul_mm_pack_t kernel_mul_mm_pack<true,  block_q4_K, dequantize_q4_K>;
++template [[host_name("kernel_mul_mm_pack_q5_K")]] kernel kernel_mul_mm_pack_t kernel_mul_mm_pack<true,  block_q5_K, dequantize_q5_K>;
+ template [[host_name("kernel_mul_mm_pack_q6_K")]] kernel kernel_mul_mm_pack_t kernel_mul_mm_pack<true,  block_q6_K, dequantize_q6_K>;
+ template [[host_name("kernel_mul_mm_pack_q8_0")]] kernel kernel_mul_mm_pack_t kernel_mul_mm_pack<true,  block_q8_0, dequantize_q8_0>;
+ template [[host_name("kernel_mul_mm_pack_f32_rows")]]  kernel kernel_mul_mm_pack_t kernel_mul_mm_pack<false, block_q4_K, dequantize_q4_K>;
+@@ -251,7 +252,10 @@ typedef decltype(kernel_mul_mm_short<block_q4_K, dequantize_q4_K, 32>) mul_mm_sh
+ template [[host_name("kernel_mul_mm_short_q4_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q4_K, dequantize_q4_K, 64>;
+ template [[host_name("kernel_mul_mm_short_down_q4_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q4_K, dequantize_q4_K, 32>;
+ template [[host_name("kernel_mul_mm_short_down_q6_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q6_K, dequantize_q6_K, 32>;
++template [[host_name("kernel_mul_mm_short_q5_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q5_K, dequantize_q5_K, 64>;
++template [[host_name("kernel_mul_mm_short_down_q5_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q5_K, dequantize_q5_K, 32>;
+ template [[host_name("kernel_mul_mm_short_8_q4_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q4_K, dequantize_q4_K, 64, 1>;
++template [[host_name("kernel_mul_mm_short_8_q5_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q5_K, dequantize_q5_K, 64, 1>;
+ template [[host_name("kernel_mul_mm_short_8_q6_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q6_K, dequantize_q6_K, 64, 1>;
+ 
+ constant bool    FC_mul_mm_bc_inp       [[function_constant(FC_MUL_MM + 0)]];
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
+index 721e84d9..b274a8b0 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
+@@ -2031,6 +2031,159 @@ kernel void kernel_mul_mv_q5_K_f32_swift_down(
+     kernel_mul_mv_q5_K_f32_impl<1, constant ggml_metal_kargs_mul_mv &, true>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
+ }
+ 
++// K2-Horizon Q5_K dense single-token projection (M1-M4).
++// 16 lanes per 256-weight block (ix = tiisg % 2) eliminates idle lanes on
++// K=2560 (nb=10). SWAR uint32 unpacks four 5-bit codes in 4 int ops and
++// multiplies in packed half2 (2x ALU throughput on all Apple Silicon GPUs),
++// subtracting 1024.0h BEFORE multiplying so conversion is exact with zero cancellation.
++template<int nr0>
++void kernel_mul_mv_q5_K_f32_k2_impl(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig,
++        ushort tiisg,
++        ushort sgitg) {
++    const short NSG = FC_mul_mv_nsg;
++    constexpr uint16_t kmask1 = 0x3f3f;
++    constexpr uint16_t kmask2 = 0x0f0f;
++    constexpr uint16_t kmask3 = 0xc0c0;
++    constexpr half2 bias = half2(1024.0h);
++
++    const int nb = args.ne00/QK_K;
++    const int r0 = tgpig.x;
++    const int r1 = tgpig.y;
++    const int im = tgpig.z;
++    const int first_row = (r0 * NSG + sgitg) * nr0;
++
++    const uint i12 = im%FC_mul_mv_ne12;
++    const uint i13 = im/FC_mul_mv_ne12;
++
++    const uint64_t offset0 = first_row*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
++    const uint64_t offset1 =        r1*args.nb11 + (i12        )*args.nb12 + (i13        )*args.nb13;
++
++    device const block_q5_K * x = (device const block_q5_K *) (src0 + offset0);
++    device const float     * yy = (device const float      *) (src1 + offset1);
++
++    float sumf[nr0] = { 0.f };
++
++    const short tid = tiisg/2;
++    const short ix  = tiisg%2;
++    const short iq  = tid/8;
++    const short il  = tid%8;
++    const short l0  = 4*il;
++    const short q_offset = 32*iq + l0;
++    const short y_offset = 64*iq + l0;
++    const ushort sh = 2*iq;
++
++    device const float * y1 = yy + ix*QK_K + y_offset;
++
++    for (int i = ix; i < nb; i += 2) {
++        device const uint8_t  * q1 = x[i].qs + q_offset;
++        device const uint8_t  * qh = x[i].qh + l0;
++        device const half     * dh = &x[i].d;
++        device const uint16_t * a  = (device const uint16_t *)x[i].scales + iq;
++
++        const float4 f_l0 = *(device const float4 *)(y1 +   0);
++        const float4 f_l1 = *(device const float4 *)(y1 +  32);
++        const float4 f_h0 = *(device const float4 *)(y1 + 128);
++        const float4 f_h1 = *(device const float4 *)(y1 + 160);
++
++        const half2 yl0e = half2(f_l0[0], f_l0[2]), yl0o = half2(f_l0[1], f_l0[3]);
++        const half2 yl1e = half2(f_l1[0], f_l1[2]), yl1o = half2(f_l1[1], f_l1[3]);
++        const half2 yh0e = half2(f_h0[0], f_h0[2]), yh0o = half2(f_h0[1], f_h0[3]);
++        const half2 yh1e = half2(f_h1[0], f_h1[2]), yh1o = half2(f_h1[1], f_h1[3]);
++
++        const half4 sumy = half4(
++            (f_l0[0] + f_l0[1]) + (f_l0[2] + f_l0[3]),
++            (f_l1[0] + f_l1[1]) + (f_l1[2] + f_l1[3]),
++            (f_h0[0] + f_h0[1]) + (f_h0[2] + f_h0[3]),
++            (f_h1[0] + f_h1[1]) + (f_h1[2] + f_h1[3]));
++
++        for (short row = 0; row < nr0; ++row) {
++            const uint w1 = *(device const uint *)(q1);
++            const uint w2 = *(device const uint *)(q1 + 64);
++            const uint wh = (*(device const uint *)(qh)) >> sh;
++
++            const uint16_t s0 = a[0] & kmask1;
++            const uint16_t s1 = a[2] & kmask1;
++            const uint16_t s2 = ((a[4] >> 0) & kmask2) | ((a[0] & kmask3) >> 2);
++            const uint16_t s3 = ((a[4] >> 4) & kmask2) | ((a[2] & kmask3) >> 2);
++
++            const uint c0 = (w1 & 0x0F0F0F0Fu)        | ((wh & 0x01010101u) << 4);
++            const uint c1 = ((w1 >> 4) & 0x0F0F0F0Fu) | ((wh & 0x02020202u) << 3);
++            const uint c2 = (w2 & 0x0F0F0F0Fu)        | (wh & 0x10101010u);
++            const uint c3 = ((w2 >> 4) & 0x0F0F0F0Fu) | ((wh >> 1) & 0x10101010u);
++
++            const half2 d0 = fma(yl0e, as_type<half2>((c0 & 0x00FF00FFu) | 0x64006400u) - bias,
++                                 yl0o * (as_type<half2>(((c0 >> 8) & 0x00FF00FFu) | 0x64006400u) - bias));
++            const half2 d1 = fma(yl1e, as_type<half2>((c1 & 0x00FF00FFu) | 0x64006400u) - bias,
++                                 yl1o * (as_type<half2>(((c1 >> 8) & 0x00FF00FFu) | 0x64006400u) - bias));
++            const half2 d2 = fma(yh0e, as_type<half2>((c2 & 0x00FF00FFu) | 0x64006400u) - bias,
++                                 yh0o * (as_type<half2>(((c2 >> 8) & 0x00FF00FFu) | 0x64006400u) - bias));
++            const half2 d3 = fma(yh1e, as_type<half2>((c3 & 0x00FF00FFu) | 0x64006400u) - bias,
++                                 yh1o * (as_type<half2>(((c3 >> 8) & 0x00FF00FFu) | 0x64006400u) - bias));
++
++            const float4 sc = float4(s0 & 0xFF, s0 >> 8, s2 & 0xFF, s2 >> 8);
++            const float4 sm = float4(s1 & 0xFF, s1 >> 8, s3 & 0xFF, s3 >> 8);
++            const float4 dd = float4(float(d0.x) + float(d0.y), float(d1.x) + float(d1.y),
++                                     float(d2.x) + float(d2.y), float(d3.x) + float(d3.y));
++            sumf[row] += float(dh[0]) * dot(sc, dd) - float(dh[1]) * dot(sm, float4(sumy));
++
++            q1 += args.nb01;
++            qh += args.nb01;
++            dh += args.nb01/2;
++            a  += args.nb01/2;
++        }
++        y1 += 2 * QK_K;
++    }
++
++    device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
++    for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
++        const float tot = simd_sum(sumf[row]);
++        if (tiisg == 0) {
++            dst_f32[first_row + row] = tot;
++        }
++    }
++}
++
++[[host_name("kernel_mul_mv_q5_K_f32_k2_nr1")]]
++kernel void kernel_mul_mv_q5_K_f32_k2_nr1(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++    kernel_mul_mv_q5_K_f32_k2_impl<1>(args, src0, src1, dst, tgpig, tiisg, sgitg);
++}
++
++[[host_name("kernel_mul_mv_q5_K_f32_k2_nr4")]]
++kernel void kernel_mul_mv_q5_K_f32_k2_nr4(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++    kernel_mul_mv_q5_K_f32_k2_impl<2>(args, src0, src1, dst, tgpig, tiisg, sgitg);
++}
++
++[[host_name("kernel_mul_mv_q5_K_f32_k2_nr8")]]
++kernel void kernel_mul_mv_q5_K_f32_k2_nr8(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++    kernel_mul_mv_q5_K_f32_k2_impl<4>(args, src0, src1, dst, tgpig, tiisg, sgitg);
++}
++
+ // The same exact conversion as Q4_K, including the Q6_K zero point of 32.
+ inline float gemma_q6_K_level(uint code) {
+     return as_type<float>(0x4b000000u | code) - 8388640.f;
+@@ -2164,6 +2317,134 @@ kernel void kernel_mul_mv_q6_K_f32_gemma(
+     kernel_mul_mv_q6_K_f32_impl<N_R0_Q6_K, constant ggml_metal_kargs_mul_mv &, true>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
+ }
+ 
++// K2-Horizon Q6_K dense single-token projection (M1-M4).
++// SWAR uint32 unpacks four 6-bit codes from 2-byte aligned ushort2 loads and
++// multiplies in packed half2, subtracting 1056.0h (1024 + zero-point 32) BEFORE mul.
++template<int nr0>
++void kernel_mul_mv_q6_K_f32_k2_impl(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig,
++        ushort tiisg,
++        ushort sgitg) {
++    const short NSG = FC_mul_mv_nsg;
++    constexpr half2 bias = half2(1056.0h);
++
++    const int nb = args.ne00/QK_K;
++    const int r0 = tgpig.x;
++    const int r1 = tgpig.y;
++    const int im = tgpig.z;
++    const int first_row = (r0 * NSG + sgitg) * nr0;
++
++    const uint i12 = im%FC_mul_mv_ne12;
++    const uint i13 = im/FC_mul_mv_ne12;
++
++    const uint64_t offset0 = first_row*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
++    const uint64_t offset1 =        r1*args.nb11 + (i12        )*args.nb12 + (i13        )*args.nb13;
++
++    device const block_q6_K * x = (device const block_q6_K *) (src0 + offset0);
++    device const float     * yy = (device const float      *) (src1 + offset1);
++
++    float sumf[nr0] = { 0.f };
++
++    const short tid = tiisg/2;
++    const short ix  = tiisg%2;
++    const short ip  = tid/8;
++    const short il  = tid%8;
++    const short l0  = 4*il;
++    const short is  = 8*ip + l0/16;
++    const short y_offset   = 128*ip + l0;
++    const short q_offset_l =  64*ip + l0;
++    const short q_offset_h =  32*ip + l0;
++
++    device const float * y = yy + ix*QK_K + y_offset;
++
++    for (int i = ix; i < nb; i += 2) {
++        device const uint8_t * q1 = x[i].ql + q_offset_l;
++        device const uint8_t * qh = x[i].qh + q_offset_h;
++        device const int8_t  * sc = x[i].scales + is;
++        device const half    * dh = &x[i].d;
++
++        const float4 f0 = *(device const float4 *)(y +  0);
++        const float4 f1 = *(device const float4 *)(y + 32);
++        const float4 f2 = *(device const float4 *)(y + 64);
++        const float4 f3 = *(device const float4 *)(y + 96);
++
++        const half2 y0e = half2(f0[0], f0[2]), y0o = half2(f0[1], f0[3]);
++        const half2 y1e = half2(f1[0], f1[2]), y1o = half2(f1[1], f1[3]);
++        const half2 y2e = half2(f2[0], f2[2]), y2o = half2(f2[1], f2[3]);
++        const half2 y3e = half2(f3[0], f3[2]), y3o = half2(f3[1], f3[3]);
++
++        for (short row = 0; row < nr0; ++row) {
++            const ushort2 q1p = *(device const ushort2 *)(q1);
++            const ushort2 q2p = *(device const ushort2 *)(q1 + 32);
++            const ushort2 qhp = *(device const ushort2 *)(qh);
++            const uint w1 = uint(q1p.x) | (uint(q1p.y) << 16);
++            const uint w2 = uint(q2p.x) | (uint(q2p.y) << 16);
++            const uint wh = uint(qhp.x) | (uint(qhp.y) << 16);
++
++            const uint c0 = (w1 & 0x0F0F0F0Fu)        | ((wh & 0x03030303u) << 4);
++            const uint c1 = (w2 & 0x0F0F0F0Fu)        | ((wh & 0x0C0C0C0Cu) << 2);
++            const uint c2 = ((w1 >> 4) & 0x0F0F0F0Fu) | (wh & 0x30303030u);
++            const uint c3 = ((w2 >> 4) & 0x0F0F0F0Fu) | ((wh >> 2) & 0x30303030u);
++
++            const half2 d0 = fma(y0e, as_type<half2>((c0 & 0x00FF00FFu) | 0x64006400u) - bias,
++                                 y0o * (as_type<half2>(((c0 >> 8) & 0x00FF00FFu) | 0x64006400u) - bias));
++            const half2 d1 = fma(y1e, as_type<half2>((c1 & 0x00FF00FFu) | 0x64006400u) - bias,
++                                 y1o * (as_type<half2>(((c1 >> 8) & 0x00FF00FFu) | 0x64006400u) - bias));
++            const half2 d2 = fma(y2e, as_type<half2>((c2 & 0x00FF00FFu) | 0x64006400u) - bias,
++                                 y2o * (as_type<half2>(((c2 >> 8) & 0x00FF00FFu) | 0x64006400u) - bias));
++            const half2 d3 = fma(y3e, as_type<half2>((c3 & 0x00FF00FFu) | 0x64006400u) - bias,
++                                 y3o * (as_type<half2>(((c3 >> 8) & 0x00FF00FFu) | 0x64006400u) - bias));
++
++            const float4 sv = float4(sc[0], sc[2], sc[4], sc[6]);
++            const float4 dd = float4(float(d0.x) + float(d0.y), float(d1.x) + float(d1.y),
++                                     float(d2.x) + float(d2.y), float(d3.x) + float(d3.y));
++            sumf[row] += float(dh[0]) * dot(sv, dd);
++
++            q1 += args.nb01;
++            qh += args.nb01;
++            sc += args.nb01;
++            dh += args.nb01/2;
++        }
++        y += 2 * QK_K;
++    }
++
++    device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
++    for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
++        const float sum_all = simd_sum(sumf[row]);
++        if (tiisg == 0) {
++            dst_f32[first_row + row] = sum_all;
++        }
++    }
++}
++
++[[host_name("kernel_mul_mv_q6_K_f32_k2_nr2")]]
++kernel void kernel_mul_mv_q6_K_f32_k2_nr2(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++    kernel_mul_mv_q6_K_f32_k2_impl<2>(args, src0, src1, dst, tgpig, tiisg, sgitg);
++}
++
++[[host_name("kernel_mul_mv_q6_K_f32_k2_nr4")]]
++kernel void kernel_mul_mv_q6_K_f32_k2_nr4(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++    kernel_mul_mv_q6_K_f32_k2_impl<4>(args, src0, src1, dst, tgpig, tiisg, sgitg);
++}
++
+ // Swift-Qwen4 HC up uses a single 256-element block per row. The
+ // regular Q6_K kernel only has a block for even lanes in that case.
+ // Compute two rows at once and restore its lane order for each sum.

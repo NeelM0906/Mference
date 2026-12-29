@@ -6,3 +6,4 @@ prefill.patch
 prefill-staging.patch
 metallib-fallback.patch
 assistant-metal.patch
+k2-horizon-metal.patch

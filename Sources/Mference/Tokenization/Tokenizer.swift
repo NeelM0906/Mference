@@ -24,6 +24,8 @@ public enum ChatDialect: String, Sendable {
     case minicpm
     /// Gemma 4 turn, channel and tool delimiters.
     case gemma
+    /// K2-Horizon (`<|ifm|im_end|>`, `<ifm|think>`/`</ifm|think>`).
+    case k2Horizon
 }
 
 /// The tokenizer of a loaded model with typed accessors for the special-token
@@ -68,6 +70,9 @@ public struct MFTokenizer: @unchecked Sendable {
         } else if ["<turn|>", "<|channel>", "<channel|>", "<|tool_call>", "<tool_call|>"].allSatisfy(has) {
             dialect = .gemma
             resolved = try Self.resolveGemmaTokens(tokenizer)
+        } else if has("<|ifm|im_end|>") {
+            dialect = .k2Horizon
+            resolved = try Self.resolveK2HorizonTokens(tokenizer)
         } else {
             throw MFTokenizerError.missingSpecialToken(Self.imEndMark)
         }
@@ -179,6 +184,41 @@ public struct MFTokenizer: @unchecked Sendable {
             endOfTurnID: imEnd,
             toolCallStartID: functionOpen,
             toolCallEndID: functionClose,
+            toolResponseID: toolResponse,
+            toolResponseEndID: toolResponseEnd,
+            channelStartID: thinkStart,
+            channelEndID: thinkEnd,
+            thinkStartID: thinkStart,
+            thinkEndID: thinkEnd,
+            stopTokenIDs: [eos, imEnd])
+    }
+
+    private static func resolveK2HorizonTokens(
+        _ tokenizer: any Tokenizer
+    ) throws -> ResolvedSpecialTokens {
+        func id(_ token: String) throws -> Int32 {
+            guard let value = specialTokenID(tokenizer, token) else {
+                throw MFTokenizerError.missingSpecialToken(token)
+            }
+            return Int32(value)
+        }
+        let bos = try id("<|ifm|begin_of_text|>")
+        let eos = try id("<|ifm|endoftext|>")
+        let imEnd = try id("<|ifm|im_end|>")
+        let thinkStart = try id("<ifm|think>")
+        let thinkEnd = try id("</ifm|think>")
+        let toolCallStart = try id("<ifm|tool_call>")
+        let toolCallEnd = try id("</ifm|tool_call>")
+        let toolResponse = try id("<tool_response>")
+        let toolResponseEnd = try id("</tool_response>")
+        return ResolvedSpecialTokens(
+            bosID: bos,
+            bosPrefixID: nil,
+            eosID: eos,
+            padID: eos,
+            endOfTurnID: imEnd,
+            toolCallStartID: toolCallStart,
+            toolCallEndID: toolCallEnd,
             toolResponseID: toolResponse,
             toolResponseEndID: toolResponseEnd,
             channelStartID: thinkStart,

@@ -33,6 +33,8 @@ struct LlamaKVCapacity: Sendable {
             return installBytes + (1_536 << 20)
         case .swiftQwen4 where installBytes == ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes:
             return ProductWeights.swiftQwen4.sizeBytes + (2_560 << 20)
+        case .k2Horizon_3_7b where installBytes == ProductWeights.k2HorizonPareto.sizeBytes:
+            return installBytes + (384 << 20)
         default:
             return nil
         }
@@ -83,7 +85,8 @@ struct LlamaKVCapacity: Sendable {
         switch (product, meta.architecture, descriptor.sizeBytes) {
         case (.gemma4_12b, "gemma4", _) where !meta.hasMTP,
              (.minicpm5_15b, "minicpm5_moe", _) where !meta.hasMTP,
-             (.swiftQwen4, "qwen4exp", _):
+             (.swiftQwen4, "qwen4exp", _),
+             (.k2Horizon_3_7b, "k2-horizon", _) where !meta.hasMTP:
             guard let bytes = Self.residentBase(product, installBytes: descriptor.sizeBytes) else { return nil }
             fixed = bytes
         default:
@@ -453,6 +456,10 @@ struct LlamaKVCapacity: Sendable {
     /// On the smallest supported Swift-Qwen4 Mac leave room for demand-paged
     /// embeddings. Keep the 64K chat ceiling and grow between turns.
     func swiftStart(prompt: Int, completion: Int, ceiling: Int, physical: UInt64) -> Int? {
+        if product == .k2Horizon_3_7b, adaptive, prompt > 0, prompt < ceiling {
+            let minimum = prompt + min(max(1, completion), ceiling - prompt)
+            return initialSize(minimum: max(8_192, minimum), preferred: ceiling)
+        }
         guard product == .swiftQwen4, adaptive, preferredTextWindow != nil,
               physical == 32 << 30, visits == 10, precision == .q8_0,
               prompt > 0, prompt < ceiling else { return nil }
@@ -482,6 +489,9 @@ struct LlamaKVCapacity: Sendable {
             let attention: UInt64 = 2 * 256 * 2 * 2
             let index: UInt64 = 2 * 128 * 2
             return (draft ? 11 : 10) * (precision.bytes(f16Bytes: attention) + index)
+        case .k2Horizon_3_7b:
+            // 36 full-attention layers, 8 KV heads, 128 head_dim.
+            return precision.bytes(f16Bytes: 36 * 8 * 128 * 2 * 2)
         }
     }
 
