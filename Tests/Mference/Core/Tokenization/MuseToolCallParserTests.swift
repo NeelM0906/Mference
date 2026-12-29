@@ -119,4 +119,105 @@ struct MuseToolCallParserTests {
             _ = try value(String(repeating: "a", count: MuseToolCallParser.maximumBytes))
         }
     }
+
+    @Test func nestedDuplicateJSONKeysAreRefused() throws {
+        let duplicates: [(String, String?)] = [
+            (#"{"to":"sam","to":"eve"}"#, nil),
+            (#"{"to":"sam","to":"eve"}"#, #"{"type":"object"}"#),
+            (#" {"to":"sam","to":"eve"} "#, #"{"type":"object"}"#),
+            (#"{"to":"sam","to":"eve"}"#, #"{"type":["string","object"]}"#),
+            (#"{"outer":{"a":1,"a":2}}"#, nil),
+            (#"{"outer":{"a":1,"a":2}}"#, #"{"type":"object"}"#),
+            (#"{"a":1,"\u0061":2}"#, nil),
+            (#"{"a/b":1,"a\/b":2}"#, #"{"type":"object"}"#),
+            (#"{"😀":1,"\uD83D\uDE00":2}"#, nil),
+            (#"{"k\\":1,"k\u005c":2}"#, nil),
+            (#"[{"a":1,"a":2}]"#, nil),
+            (#"[{"a":1,"a":2}]"#, #"{"type":"array"}"#),
+            (#"[{"a":1,"a":2}]"#, #"{"type":["string","array"]}"#),
+            (#"{"items":[1,{"x":1,"\u0078":2}]}"#, #"{"type":"object"}"#),
+        ]
+        for (raw, schema) in duplicates {
+            #expect(throws: ToolCallParserError.malformed, "\(raw)") {
+                _ = try value(raw, schema: schema)
+            }
+        }
+        // Distinct keys across sibling or nested objects and duplicate-looking
+        // text inside strings stay valid.
+        #expect(try value(#"[{"a":1},{"a":2}]"#, schema: #"{"type":"array"}"#)
+            == .array([.object(["a": .integer(1)]), .object(["a": .integer(2)])]))
+        #expect(try value(#"{"a":{"a":1}}"#, schema: #"{"type":"object"}"#)
+            == .object(["a": .object(["a": .integer(1)])]))
+        #expect(try value(#"{"note":"{\"a\":1,\"a\":2}","a":1}"#, schema: #"{"type":"object"}"#)
+            == .object(["note": .string(#"{"a":1,"a":2}"#), "a": .integer(1)]))
+        // Ordinary string arguments are not parsed as JSON objects.
+        let dupObject = #"{"a":1,"a":2}"#
+        let dupArray = #"[{"a":1,"a":2}]"#
+        #expect(try value(dupObject, schema: #"{"type":"string"}"#) == .string(dupObject))
+        for schema in [#"{"type":["string","null"]}"#, #"{"anyOf":[{"type":"string"},{"type":"null"}]}"#] {
+            #expect(try value(dupObject, schema: schema) == .string(dupObject))
+            #expect(try value(dupArray, schema: schema) == .string(dupArray))
+        }
+        #expect(try value(#"{"a":1,"a":2} trailing"#) == .string(#"{"a":1,"a":2} trailing"#))
+    }
+
+    @Test func optionalStringsKeepDeepJSONLookingLiterals() throws {
+        let deepArray = String(repeating: "[", count: JSONValue.maximumDepth + 8)
+            + String(repeating: "]", count: JSONValue.maximumDepth + 8)
+        let deepObject = String(repeating: #"{"a":"#, count: JSONValue.maximumDepth + 8)
+            + "{}" + String(repeating: "}", count: JSONValue.maximumDepth + 8)
+        for schema in [
+            #"{"type":["string","null"]}"#,
+            #"{"anyOf":[{"type":"string"},{"type":"null"}]}"#,
+            #"{"oneOf":[{"type":"string"},{"type":"null"}]}"#,
+            #"{"type":["string","integer"]}"#,
+        ] {
+            #expect(try value(deepArray, schema: schema) == .string(deepArray))
+            #expect(try value(deepObject, schema: schema) == .string(deepObject))
+        }
+        #expect(try value(deepArray, schema: #"{"type":["string","object"]}"#) == .string(deepArray))
+        #expect(throws: ToolCallParserError.malformed) {
+            _ = try value(deepObject, schema: #"{"type":["string","object"]}"#)
+        }
+        #expect(try value(deepObject, schema: #"{"type":["string","array"]}"#) == .string(deepObject))
+        #expect(throws: ToolCallParserError.malformed) {
+            _ = try value(deepArray, schema: #"{"type":["string","array"]}"#)
+        }
+    }
+
+    @Test func paddedStringsInStringUnionsArePreserved() throws {
+        for schema in [#"{"type":["string","null"]}"#, #"{"anyOf":[{"type":"string"},{"type":"null"}]}"#] {
+            #expect(try value(" null ", schema: schema) == .string(" null "))
+            #expect(try value("\nnull", schema: schema) == .string("\nnull"))
+            #expect(try value("null", schema: schema) == .null)
+        }
+        for schema in [#"{"type":["string","integer"]}"#, #"{"oneOf":[{"type":"string"},{"type":"integer"}]}"#] {
+            #expect(try value(" 7 ", schema: schema) == .string(" 7 "))
+            #expect(try value("7", schema: schema) == .integer(7))
+        }
+        #expect(try value(" 7 ", schema: #"{"type":["string","number"]}"#) == .string(" 7 "))
+        #expect(try value(" 1.5 ", schema: #"{"type":["string","number"]}"#) == .string(" 1.5 "))
+        #expect(try value("1.5", schema: #"{"type":["string","number"]}"#) == .decimal(1.5))
+        for schema in [#"{"type":["string","boolean"]}"#, #"{"anyOf":[{"type":"string"},{"type":"boolean"}]}"#] {
+            #expect(try value(" True ", schema: schema) == .string(" True "))
+            #expect(try value(" true ", schema: schema) == .string(" true "))
+            #expect(try value("True", schema: schema) == .string("True"))
+            #expect(try value("true", schema: schema) == .bool(true))
+            #expect(try value("false", schema: schema) == .bool(false))
+        }
+        #expect(try value(#" {"a":1} "#, schema: #"{"type":["string","object"]}"#) == .string(#" {"a":1} "#))
+        #expect(try value(#"{"a":1}"#, schema: #"{"type":["string","object"]}"#) == .object(["a": .integer(1)]))
+        #expect(try value(" [1] ", schema: #"{"type":["string","array"]}"#) == .string(" [1] "))
+        #expect(try value("[1]", schema: #"{"type":["string","array"]}"#) == .array([.integer(1)]))
+    }
+
+    @Test func toolNamesRejectNewlinesAndInvalidCharacters() {
+        #expect(MuseToolCallParser.isToolName("send"))
+        #expect(MuseToolCallParser.isToolName("ns.tool_1-a"))
+        #expect(MuseToolCallParser.isToolName(String(repeating: "a", count: 64)))
+        for invalid in ["", "send\n", "\nsend", "send\r", "send\r\n", "send ",
+                        "send it", "café", "a\u{0301}", String(repeating: "a", count: 65)] {
+            #expect(!MuseToolCallParser.isToolName(invalid), "\(invalid.debugDescription)")
+        }
+    }
 }
