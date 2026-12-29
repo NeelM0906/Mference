@@ -37,7 +37,7 @@ struct IQDecodeTests {
     }
 
     /// Lanes that add up several chunks, with a short last step.
-    @Test(arguments: IQDecodeTests.formats, [768, 1_536, 2_304, 6_656])
+    @Test(arguments: IQDecodeTests.formats, [768, 1_536, 1_792, 2_304, 6_656])
     func partialSumsMatchTheScalarModel(_ type: ggml_type, _ k: Int) throws {
         let kernels = try Self.kernels.get()
         guard kernels.supported else { return }
@@ -56,8 +56,9 @@ struct IQDecodeTests {
     func denseActivationsMatchTheGenericKernel(_ type: ggml_type) throws {
         let kernels = try Self.kernels.get()
         guard kernels.supported else { return }
-        for (k, rows) in [(256, 33), (512, 40), (1_024, 1), (1_280, 31), (1_536, 65), (2_304, 77), (4_096, 512),
-                          (5_120, 129), (6_144, 100), (6_656, 1_003), (10_240, 64), (17_408, 95), (19_968, 260)] {
+        for (k, rows) in [(256, 33), (512, 40), (1_024, 1), (1_280, 31), (1_536, 65), (1_792, 35), (2_304, 77),
+                          (4_096, 512), (5_120, 129), (6_144, 100), (6_656, 1_003), (10_240, 64), (17_408, 95),
+                          (19_968, 260)] {
             let shape = Shape(k: k, rows: rows)
             let weights = randomBlocks(type, count: k / 256 * rows, seed: UInt32(k + rows))
             for input in [noise(k, seed: 11), unevenActivations(k)] {
@@ -84,6 +85,32 @@ struct IQDecodeTests {
         let expected = try kernels.run(type, shape, weights, input)
         expectSameBits(try kernels.run(type, shape, weights, input, packed: (8, 4)), expected,
                        "\(name(type)), activations near 2^\(exponent)")
+    }
+
+    /// Mixed signed zeros across tokens, with one nonzero token as a control.
+    @Test(arguments: IQDecodeTests.formats)
+    func mixedSignedZerosMatchTheGenericKernel(_ type: ggml_type) throws {
+        let kernels = try Self.kernels.get()
+        guard kernels.supported else { return }
+        let shape = Shape(k: 1_024, rows: 35, tokens: 4)
+        var weights = randomBlocks(type, count: shape.k / 256 * shape.rows, seed: 41)
+        let size = blockBytes(type)
+        for block in stride(from: 0, to: weights.count / size, by: 9) {
+            weights[block * size] = 0x00
+            weights[block * size + 1] = 0x80
+        }
+        let tokens: [[Float]] = [
+            Array(repeating: -0.0, count: shape.k),
+            (0..<shape.k).map { $0 % 2 == 0 ? 0.0 : -0.0 },
+            (0..<shape.k).map { $0 % 32 == 31 ? 0.0 : -0.0 },
+            noise(shape.k, seed: 43),
+        ]
+        let input = tokens.flatMap { $0 }
+        let expected = try kernels.run(type, shape, weights, input)
+        for (nr0, nsg) in Self.geometries {
+            let packed = try kernels.run(type, shape, weights, input, packed: (nr0, nsg))
+            expectSameBits(packed, expected, "\(name(type)) mixed signed zeros, \(nr0) rows, \(nsg) SIMD groups")
+        }
     }
 
     /// Several tokens and batches, with a weight per batch or one for all.
@@ -260,11 +287,18 @@ struct IQDecodeTests {
                 r2: Int16(shape.batches / shape.weightBatches), r3: 1)
 
             // Offsets as small as the kernels allow, and guards around the output.
+            // Generic kernels can read through the last nr0 * nsg row tile; pad
+            // only their weight buffer with zeroes and keep the packed buffer tight.
+            let tile = nr0 * nsg, groupsX = (shape.rows + tile - 1) / tile
+            let tailBytes = packed == nil ? (groupsX * tile - shape.rows) * rowBytes : 0
             let count = shape.rows * shape.tokens * shape.batches, guardBits: UInt32 = 0x7FC0_1234
-            let w = try #require(device.makeBuffer(length: weights.count + 34, options: .storageModeShared))
+            let w = try #require(device.makeBuffer(length: weights.count + tailBytes + 34, options: .storageModeShared))
             let x = try #require(device.makeBuffer(length: input.count * 4 + 4, options: .storageModeShared))
             let y = try #require(device.makeBuffer(length: (count + 16) * 4, options: .storageModeShared))
             weights.withUnsafeBytes { (w.contents() + 34).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+            if tailBytes > 0 {
+                _ = (w.contents() + 34 + weights.count).initializeMemory(as: UInt8.self, repeating: 0, count: tailBytes)
+            }
             input.withUnsafeBytes { (x.contents() + 4).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
             let output = y.contents().bindMemory(to: UInt32.self, capacity: count + 16)
             output.update(repeating: guardBits, count: count + 16)
@@ -278,7 +312,7 @@ struct IQDecodeTests {
             encoder.setBuffer(y, offset: 32, index: 3)
             encoder.setThreadgroupMemoryLength(shared, index: 0)
             encoder.dispatchThreadgroups(
-                MTLSize(width: (shape.rows + nr0 * nsg - 1) / (nr0 * nsg), height: shape.tokens, depth: shape.batches),
+                MTLSize(width: groupsX, height: shape.tokens, depth: shape.batches),
                 threadsPerThreadgroup: MTLSize(width: 32, height: nsg, depth: 1))
             encoder.endEncoding()
             commands.commit()
