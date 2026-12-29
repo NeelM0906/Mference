@@ -63,4 +63,9 @@ struct JinjaPatchTests {
             + #"{%- filter upper -%}y{%- endfilter -%}"#
         #expect(try Template(block).render(context) == "<x>Y")
     }
+
+    @Test func arrayMembershipPreservesNumericEquivalenceAcrossTypes() throws {
+        let tmpl = try Template("{{ 3 in [3.0] }}|{{ 3.0 in [3] }}|{{ '3' in [3] }}|{{ 1 in ['1', '2'] }}|{{ [3, '3'] | select('in', [3.0]) | list }}")
+        #expect(try tmpl.render([:]) == "true|true|false|false|[3]")
+    }
 }

@@ -67,6 +67,7 @@ public struct DownloadSource: Sendable, Hashable {
 
     public static let product: [AppModel: DownloadSource] = [
         .gemma4_12b: gemma4_12b, .minicpm5_15b: minicpm5_15b, .swiftQwen4: swiftQwen4,
+        .k2Horizon_3_7b: k2Horizon_3_7b,
     ]
 
     /// The local encoder shares Gemma's installation and verification path.

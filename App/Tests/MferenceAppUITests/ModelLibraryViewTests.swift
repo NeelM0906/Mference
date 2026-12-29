@@ -7,7 +7,7 @@ import Testing
 
 @Suite struct ModelLibraryViewTests {
     @Test func memoryLimitedLibraryWithNoDownloads() throws {
-        let library = FixtureModelLibrary(memoryGB: 8, gemma: .notInstalled, mini: .notInstalled, swift: .notInstalled)
+        let library = FixtureModelLibrary(memoryGB: 4, gemma: .notInstalled, mini: .notInstalled, swift: .notInstalled)
         library.machine.chipName = "Apple M1"
         #expect(!ModelLibraryView.canRunChat(on: library.machine))
         #expect(ModelLibraryView.catalog(library.entries, on: library.machine).isEmpty)
@@ -20,6 +20,7 @@ import Testing
         let installed = FixtureModelLibrary(memoryGB: 8, gemma: .ready, mini: .notInstalled, swift: .notInstalled)
         #expect(ModelLibraryView.catalog(installed.entries, on: installed.machine).map(\.id)
                 == [AppModel.gemma4_12b.modelID])
+        #expect(ModelLibraryView.canRunChat(on: installed.machine))
         let supported = FixtureModelLibrary(memoryGB: 16, gemma: .notInstalled, mini: .notInstalled, swift: .notInstalled)
         #expect(ModelLibraryView.canRunChat(on: supported.machine))
     }

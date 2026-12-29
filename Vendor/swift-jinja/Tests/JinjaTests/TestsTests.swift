@@ -843,9 +843,7 @@ struct TestsTests {
 
     @Test("sameas with incomparable types")
     func sameasIncomparable() throws {
-        #expect(throws: Error.self) {
-            try Tests.sameas([.int(1), .string("a")], kwargs: [:], env: env)
-        }
+        #expect(try Tests.sameas([.int(1), .string("a")], kwargs: [:], env: env) == false)
     }
 
     // MARK: - ne with insufficient args

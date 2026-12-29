@@ -96,7 +96,7 @@ template [[host_name("kernel_flash_attn_ext_vec_q8_0_dk576_dv512_q4_ne4")]] kern
 // MiniCPM5 single-token Q8_0 attention. Load each 32-key tile for 2
 // adjacent query heads. The generic NE=4 path uses four groups of eight
 // lanes, half4 dequantization and four independent weighted value sums.
-[[host_name("kernel_flash_attn_ext_vec_q8_0_minicpm_h2")]]
+template<ushort HK>
 kernel void kernel_mference_attn_vec_q8(
         constant ggml_metal_kargs_flash_attn_ext_vec & a [[buffer(0)]],
         device const float4 * q      [[buffer(1)]],
@@ -108,11 +108,11 @@ kernel void kernel_mference_attn_vec_q8(
         uint3 tg    [[threadgroup_position_in_grid]],
         ushort lane [[thread_index_in_simdgroup]],
         ushort sg   [[simdgroup_index_in_threadgroup]]) {
-    constexpr ushort NH = 2, T = 32;
+    constexpr ushort NH = 2, T = 32, GQA = 32 / HK, STRIDE = HK * 4;
     const int nsg = FC_flash_attn_ext_vec_nsg;
     const uint head = tg.y*NH, group = tg.z;
     const ushort tx = lane%8, ty = lane/8;
-    const uint offset = (head/16)*4; // 16 query heads per KV head, four blocks per head
+    const uint offset = (head/GQA)*4; // GQA query heads per KV head, four blocks per head
     device float2 * meta = (device float2 *)(dst + 32*32*T);
     half4 query[NH][4];
     float4 out[NH];
@@ -130,8 +130,8 @@ kernel void kernel_mference_attn_vec_q8(
         if (simd_max(bias) <= -MAXHALF) {
             continue;
         }
-        device const block_q8_0 * pk = k + offset + start*8;
-        device const block_q8_0 * pv = v + offset + start*8;
+        device const block_q8_0 * pk = k + offset + start*STRIDE;
+        device const block_q8_0 * pv = v + offset + start*STRIDE;
         float score[NH];
         FOR_UNROLL (ushort h = 0; h < NH; ++h) {
             score[h] = 0.0f;
@@ -144,7 +144,7 @@ kernel void kernel_mference_attn_vec_q8(
             }
             FOR_UNROLL (ushort i = 0; i < 4; ++i) {
                 half4 key;
-                dequantize_q8_0_t4(pk + (4*c+ty)*8 + i, tx, key);
+                dequantize_q8_0_t4(pk + (4*c+ty)*STRIDE + i, tx, key);
                 FOR_UNROLL (ushort h = 0; h < NH; ++h) {
                     sums[h] += dot(float4(key), float4(query[h][i]));
                 }
@@ -178,7 +178,7 @@ kernel void kernel_mference_attn_vec_q8(
         for (ushort c = 0; c < 8; ++c) {
             FOR_UNROLL (ushort i = 0; i < 4; ++i) {
                 half4 value;
-                dequantize_q8_0_t4(pv + (4*c+i)*8 + ty, tx, value);
+                dequantize_q8_0_t4(pv + (4*c+i)*STRIDE + ty, tx, value);
                 FOR_UNROLL (ushort h = 0; h < NH; ++h) {
                     const float4 weight = float4(simd_shuffle(p[h], 4*c+i));
                     lo[h][i] = fma(float4(value), weight, lo[h][i]);
@@ -228,6 +228,10 @@ kernel void kernel_mference_attn_vec_q8(
         }
     }
 }
+
+typedef decltype(kernel_mference_attn_vec_q8<2>) mference_attn_vec_q8_t;
+template [[host_name("kernel_flash_attn_ext_vec_q8_0_minicpm_h2")]] kernel mference_attn_vec_q8_t kernel_mference_attn_vec_q8<2>;
+template [[host_name("kernel_flash_attn_ext_vec_q8_0_k2_h2")]]      kernel mference_attn_vec_q8_t kernel_mference_attn_vec_q8<8>;
 
 // Swift-Qwen4 sparse prefill. Four queries share each pair of K/V loads.
 // Keep the vector kernel's two dot products, SIMD sum and ascending

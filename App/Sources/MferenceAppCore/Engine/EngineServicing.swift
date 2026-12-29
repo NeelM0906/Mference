@@ -15,7 +15,7 @@ public enum ModelGroup: String, Sendable, Hashable, Codable, CaseIterable {
 
 /// Stable identities for current models and the authors of saved answers.
 public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identifiable {
-    case gemma4_12b, minicpm5_15b, swiftQwen4
+    case gemma4_12b, minicpm5_15b, swiftQwen4, k2Horizon_3_7b
 
     // Keep the authors of older messages decodable after an upgrade.
     case quick, deep, bonsai27b, inkling2Mini, qwen4, minicpm5, minicpm5_1b, maple
@@ -27,6 +27,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         switch self {
         case .gemma4_12b: "gemma4-12b-mference-v2-r4-q4_k_m"
         case .swiftQwen4: "swift-qwen4-35b-a3b-iq2_s"
+        case .k2Horizon_3_7b: "k2-horizon-3.7b-pareto-q5_k_m"
         case .quick: "qwen3.5-4b"
         case .deep: "qwen3.8-27b"
         case .bonsai27b: "bonsai-2.5-27b-q2_0"
@@ -46,7 +47,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     public var isEngineModel: Bool { self != .apple }
 
     /// The models the engine, the model library and downloads list.
-    public static let engineModels: [AppModel] = [.gemma4_12b, .minicpm5_15b, .swiftQwen4]
+    public static let engineModels: [AppModel] = [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b]
 
     public var isCurrent: Bool { Self.engineModels.contains(self) }
 
@@ -69,7 +70,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     public var group: ModelGroup {
         switch self {
         case .gemma4_12b: .recommended
-        case .quick, .deep, .swiftQwen4: .alsoOnThisMac
+        case .quick, .deep, .swiftQwen4, .k2Horizon_3_7b: .alsoOnThisMac
         case .bonsai27b, .inkling2Mini, .qwen4, .minicpm5_15b, .minicpm5, .minicpm5_1b, .maple: .alsoOnThisMac
         case .apple: .builtIntoMacOS
         }
@@ -80,6 +81,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         switch self {
         case .gemma4_12b: "Gemma 4"
         case .swiftQwen4: "Swift-Qwen4"
+        case .k2Horizon_3_7b: "K2-Horizon"
         case .quick: "Quick"
         case .deep: "Deep"
         case .bonsai27b: "Bonsai 2.5"
@@ -98,6 +100,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         switch self {
         case .gemma4_12b: "Gemma 4 12B"
         case .swiftQwen4: "Swift-Qwen4 35B"
+        case .k2Horizon_3_7b: "K2-Horizon 3.7B"
         case .quick: "Quick 4B"
         case .deep: "Deep 27B"
         case .bonsai27b: "Bonsai 27B"
@@ -116,6 +119,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         switch self {
         case .gemma4_12b: "12B · Mference R4"
         case .swiftQwen4: "35B-A3B · IQ2_S"
+        case .k2Horizon_3_7b: "3.7B · Pareto"
         case .quick: "Qwen3.5 4B"
         case .deep: "Qwen3.8 27B · MTP"
         case .bonsai27b: "Ternary Qwen3.8 27B · MTP"
@@ -134,6 +138,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         switch self {
         case .gemma4_12b: "Everyday chat, email, search and working with files."
         case .swiftQwen4: "A larger model for research, planning and complex text tasks."
+        case .k2Horizon_3_7b: "Fast compact model for everyday chat, coding, and tools. Runs on 8 GB Macs."
         case .quick: "Everyday chat, mail and web answers. Runs on every Mac and iPhone."
         case .deep: "Harder reasoning and long documents. Drafts several tokens at once."
         case .bonsai27b: "Deep-tier model in ternary weights, tuned for tool use. A third smaller than Deep."
@@ -150,7 +155,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     /// Engine label shown small in the picker and in Settings > Details only.
     public var engineLabel: String {
         switch self {
-        case .gemma4_12b, .swiftQwen4, .quick, .deep, .bonsai27b, .qwen4, .minicpm5_15b: "llama.cpp"
+        case .gemma4_12b, .swiftQwen4, .k2Horizon_3_7b, .quick, .deep, .bonsai27b, .qwen4, .minicpm5_15b: "llama.cpp"
         case .inkling2Mini, .minicpm5, .minicpm5_1b, .maple: "Mference"
         case .apple: "Apple"
         }
@@ -166,7 +171,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     public var supportsImageUnderstanding: Bool {
         switch self {
         case .gemma4_12b, .quick, .deep, .bonsai27b: true
-        case .swiftQwen4: false
+        case .swiftQwen4, .k2Horizon_3_7b: false
         case .inkling2Mini, .qwen4, .minicpm5_15b, .minicpm5, .minicpm5_1b, .maple, .apple: false
         }
     }
@@ -174,7 +179,7 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     /// Whether the model reasons before answering by default (steps disclosure).
     public var supportsThinking: Bool {
         switch self {
-        case .gemma4_12b, .swiftQwen4, .quick, .deep, .bonsai27b, .inkling2Mini, .qwen4, .minicpm5_15b: true
+        case .gemma4_12b, .swiftQwen4, .k2Horizon_3_7b, .quick, .deep, .bonsai27b, .inkling2Mini, .qwen4, .minicpm5_15b: true
         case .minicpm5, .minicpm5_1b, .maple, .apple: false
         }
     }

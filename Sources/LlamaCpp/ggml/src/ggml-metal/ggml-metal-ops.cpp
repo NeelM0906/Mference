@@ -2772,7 +2772,9 @@ static bool ggml_metal_use_dense_mv(const ggml_tensor * op, const ggml_metal_dev
     const int64_t rows = w->ne[1];
     if (w->type == GGML_TYPE_Q5_K) {
         return (k == 2048 && rows == 248320) ||
-               (props->gpu_family == 7 && k == 512 && rows == 2048);
+               (props->gpu_family == 7 && k == 512 && rows == 2048) ||
+               (k == 2560 && (rows == 1024 || rows == 4096 || rows == 10240)) ||
+               (rows == 2560 && (k == 4096 || k == 10240));
     }
     if (w->type == GGML_TYPE_Q8_0) {
         return (k == 2048 && (rows == 4096 || rows == 8192 || rows == 130560)) ||
@@ -2781,7 +2783,9 @@ static bool ggml_metal_use_dense_mv(const ggml_tensor * op, const ggml_metal_dev
     if (w->type == GGML_TYPE_Q6_K) {
         return (k == 3840 && (rows == 2048 || rows == 262144)) ||
                (k == 15360 && rows == 3840) ||
-               ((k == 256 || k == 2048) && rows == 8192) || (k == 4096 && rows == 2048);
+               ((k == 256 || k == 2048) && rows == 8192) || (k == 4096 && rows == 2048) ||
+               (k == 2560 && (rows == 1024 || rows == 250624)) ||
+               (k == 10240 && rows == 2560);
     }
     return (k == 2048 && rows == 12288) ||
            (k == 3840 && (rows == 2048 || rows == 4096 || rows == 8192 || rows == 15360)) ||
@@ -2994,7 +2998,17 @@ static ggml_metal_projection_plan ggml_metal_op_mul_mat_plan(const ggml_tensor *
         ((w->type == GGML_TYPE_Q4_K && k == 2048 && m == 12288) ||
          (w->type == GGML_TYPE_Q6_K &&
           (((k == 256 || k == 2048) && m == 8192) || (k == 4096 && m == 2048))));
-    if (!gemma && !q8 && !swift) {
+    const bool k2_shape = (w->type == GGML_TYPE_Q5_K || w->type == GGML_TYPE_Q6_K) &&
+        ((k == 2560 && (m == 1024 || m == 4096 || m == 10240)) ||
+         (m == 2560 && (k == 4096 || k == 10240)));
+    if (k2_shape && props->gpu_family >= 7 && t >= 17 && t <= 64) {
+        if (m == 1024 || (k == 10240 && t <= 32)) {
+            return {0, 64, 8};
+        }
+        return {0, (m == 10240 && w->type != GGML_TYPE_Q6_K) ? 64 : 32};
+    }
+    const bool k2 = k2_shape && t >= 65 && t <= 2048;
+    if (!gemma && !q8 && !swift && !k2) {
         return {};
     }
     const size_t size = size_t(k*m)*sizeof(ggml_fp16_t);
@@ -3216,14 +3230,19 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
                 auto p = ggml_metal_library_get_pipeline(lib, name);
                 return p.pipeline ? p : ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
             };
-            const auto pack_w = direct ? ggml_metal_pipeline_with_params{} : get(op->src[0]->type == GGML_TYPE_Q8_0 ? "kernel_mul_mm_pack_q8_0" :
-                op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_pack_q4_K" : "kernel_mul_mm_pack_q6_K");
+            const auto pack_w = direct ? ggml_metal_pipeline_with_params{} : get(
+                op->src[0]->type == GGML_TYPE_Q8_0 ? "kernel_mul_mm_pack_q8_0" :
+                op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_pack_q4_K" :
+                op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_pack_q5_K" : "kernel_mul_mm_pack_q6_K");
             const auto pack_x = get("kernel_mul_mm_pack_f32_rows");
             const auto mm = get(!direct ? "kernel_mul_mm_packed_f16_rows" :
-                plan.direct_rows == 8 ? (op->src[0]->type == GGML_TYPE_Q4_K ?
-                    "kernel_mul_mm_short_8_q4_K" : "kernel_mul_mm_short_8_q6_K") :
-                plan.direct_columns == 64 ? "kernel_mul_mm_short_q4_K" :
-                op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_short_down_q4_K" : "kernel_mul_mm_short_down_q6_K");
+                plan.direct_rows == 8 ? (
+                    op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_short_8_q4_K" :
+                    op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_short_8_q5_K" : "kernel_mul_mm_short_8_q6_K") :
+                plan.direct_columns == 64 ? (
+                    op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_short_q5_K" : "kernel_mul_mm_short_q4_K") :
+                op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_short_down_q4_K" :
+                op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_short_down_q5_K" : "kernel_mul_mm_short_down_q6_K");
             const int nsg = ne11 < 256 ? 1 : 4;
             if (weights.offs % 16 == 0 && pack_x.pipeline && mm.pipeline &&
                 (direct || (pack_w.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(pack_w) >= 128)) &&
@@ -4201,11 +4220,12 @@ static const char * ggml_metal_attention_kernel(
     }
 
     const uint64_t d = q->ne[0];
-    const bool mini = d == 128;
-    const int heads = mini ? 32 : 16;
-    const int kv_heads = mini ? 2 : d == 256 ? 8 : 1;
-    const float scale = mini ? 1.0f/sqrtf(128.0f) : 1.0f;
-    if ((d != 512 && d != 256 && !mini) || a.scale != scale ||
+    const bool k2 = d == 128 && a.ne_12_2 == 8;
+    const bool mini = d == 128 && !k2;
+    const int heads = (mini || k2) ? 32 : 16;
+    const int kv_heads = k2 ? 8 : mini ? 2 : d == 256 ? 8 : 1;
+    const float scale = (mini || k2) ? 1.0f/sqrtf(128.0f) : 1.0f;
+    if ((d != 512 && d != 256 && !mini && !k2) || a.scale != scale ||
         q->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 ||
         k->ne[0] != q->ne[0] || v->ne[0] != q->ne[0] || op->ne[0] != q->ne[0] ||
         a.ne02 != heads || a.ne_12_2 != kv_heads || a.ne1 != heads || a.ne2 != a.ne01 || a.ne3 != 1 ||
@@ -4214,34 +4234,39 @@ static const char * ggml_metal_attention_kernel(
         return nullptr;
     }
 
-    // MiniCPM's app cache interleaves two Q8_0 heads, each four 34-byte blocks.
-    // Decode consumes the quantized rows directly. Require the NE=4 grouping
-    // selected at the call site to preserve the generic dot-product order.
-    if (decode && !staged && mini && k->type == GGML_TYPE_Q8_0) {
-        if (dev->gpu_family != 7 || a.ne11 < 1024 || oid.offs % 16 || v->type != GGML_TYPE_Q8_0 ||
-            k->nb[0] != 34 || v->nb[0] != 34 || a.nb11 != 272 || a.nb21 != 272 ||
+    // MiniCPM (2 KV heads) and K2-Horizon (8 KV heads) interleave Q8_0 heads,
+    // each four 34-byte blocks. Decode consumes the quantized rows directly.
+    if (decode && !staged && (mini || k2) && k->type == GGML_TYPE_Q8_0) {
+        const uint64_t q8_stride = 136u * uint64_t(kv_heads);
+        if ((mini && (dev->gpu_family != 7 || a.ne11 < 1024)) ||
+            (k2 && (dev->gpu_family < 7 || a.ne11 < 512)) ||
+            oid.offs % 16 || v->type != GGML_TYPE_Q8_0 ||
+            k->nb[0] != 34 || v->nb[0] != 34 || a.nb11 != q8_stride || a.nb21 != q8_stride ||
             a.nb12 != 136 || a.nb22 != 136) {
             return nullptr;
         }
-        return "kernel_flash_attn_ext_vec_q8_0_minicpm_h2";
+        return k2 ? "kernel_flash_attn_ext_vec_q8_0_k2_h2" : "kernel_flash_attn_ext_vec_q8_0_minicpm_h2";
     }
 
     // Native F16 interleaves heads per token. The existing Q8_0 prepass
-    // writes contiguous F16 rows per head for MiniCPM. No new KV scratch.
+    // writes contiguous F16 rows per head for d=128. No new KV scratch.
     const ggml_type type = staged ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
     const uint64_t token_stride = 2*d*(staged ? 1 : kv_heads);
     const uint64_t head_stride = 2*d*(staged ? a.ne11 : 1);
-    if ((staged && !mini) || k->type != type || v->type != type ||
+    if ((staged && !mini && !k2) || k->type != type || v->type != type ||
         (!staged && (k->nb[0] != 2 || v->nb[0] != 2)) ||
         a.nb11 != token_stride || a.nb21 != token_stride ||
         (kv_heads > 1 && (a.nb12 != head_stride || a.nb22 != head_stride))) {
         return nullptr;
     }
 
-    // F16 decode shares K/V across two heads on M1 for longer histories.
+    // F16 decode shares K/V across two heads for longer histories.
     if (decode) {
-        if (dev->gpu_family != 7 || staged || a.ne11 < 512 || oid.offs % 16) {
+        if ((!k2 && dev->gpu_family != 7) || (k2 && dev->gpu_family < 7) || staged || a.ne11 < 512 || oid.offs % 16) {
             return nullptr;
+        }
+        if (k2) {
+            return "kernel_flash_attn_ext_vec_f16_k2_h2";
         }
         if (mini) {
             return "kernel_flash_attn_ext_vec_f16_minicpm_h2";
@@ -4254,6 +4279,9 @@ static const char * ggml_metal_attention_kernel(
     const size_t rows = 8*(heads/8);
     if (dev->max_theadgroup_memory_size < rows*(2*d + 64*4 + 4)) {
         return nullptr;
+    }
+    if (k2) {
+        return staged ? "kernel_flash_attn_ext_f16_k2_packed_h4" : "kernel_flash_attn_ext_f16_k2_h4";
     }
     if (mini) {
         return staged ? "kernel_flash_attn_ext_f16_minicpm_packed_h4" : "kernel_flash_attn_ext_f16_minicpm_h4";
@@ -4881,10 +4909,13 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
         const size_t lane_bytes = kernel ? ggml_metal_attention_lane_bytes(op, props_dev, args, bid_dst, bid_tmp) : 0;
         if (lane_bytes) {
             // Acquire both passes before modifying any buffer bindings.
+            const bool k2_fa = ne00 == 128 && ne12 == 8;
             const char * pack = ne00 == 128 ?
-                (use_kv_f16 ? "kernel_flash_attn_ext_f16_minicpm_pack_q8" : "kernel_flash_attn_ext_f16_minicpm_pack_f16") :
+                (use_kv_f16 ? "kernel_flash_attn_ext_f16_minicpm_pack_q8" :
+                 k2_fa ? "kernel_flash_attn_ext_f16_k2_pack_f16" : "kernel_flash_attn_ext_f16_minicpm_pack_f16") :
                 ne00 == 512 ? "kernel_flash_attn_ext_f16_gemma_pack_d512" : "kernel_flash_attn_ext_f16_gemma_pack_d256";
-            const char * main = ne00 == 128 ? "kernel_flash_attn_ext_f16_minicpm_lanes_h2" :
+            const char * main = ne00 == 128 ?
+                (k2_fa ? "kernel_flash_attn_ext_f16_k2_lanes_h2" : "kernel_flash_attn_ext_f16_minicpm_lanes_h2") :
                 ne00 == 512 ? "kernel_flash_attn_ext_f16_gemma_lanes_d512" : "kernel_flash_attn_ext_f16_gemma_lanes_d256";
             auto prep = ggml_metal_try_attention(lib, pack, 256);
             if (prep.pipeline) {

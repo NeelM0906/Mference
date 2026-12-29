@@ -25,8 +25,11 @@ import Testing
         let options = await services.engine.models()
         #expect(options.map(\.model) == AppModel.engineModels)
         if name == "models-limited" {
-            #expect(options.allSatisfy { $0.isMemoryLimited })
-            #expect(options.allSatisfy { !LiveChatMapping.fact($0).opensLibrary })
+            for option in options {
+                let limited = option.model != .k2Horizon_3_7b
+                #expect(option.isMemoryLimited == limited)
+                #expect(LiveChatMapping.fact(option).opensLibrary == !limited)
+            }
         } else {
             #expect(!options.contains { $0.isMemoryLimited })
         }
@@ -45,7 +48,10 @@ import Testing
         } else {
             #expect(view.finishTitle == "Open Mference")
             #expect(view.status.readyID == nil)
-            #expect(view.status.detail.contains(name == "models-limited" ? "16 GB" : "downloads once"))
+            #expect(view.status.detail.contains("downloads once"))
+            if name == "models-limited" {
+                #expect(view.status.downloadID == AppModel.k2Horizon_3_7b.modelID)
+            }
         }
         view.finish()
         for current in AppModel.engineModels {

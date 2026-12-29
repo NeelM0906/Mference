@@ -110,6 +110,7 @@ typedef decltype(kernel_mference_attn_pack<512, 512>) mference_attn_pack_t;
 template [[host_name("kernel_flash_attn_ext_f16_gemma_pack_d512")]] kernel mference_attn_pack_t kernel_mference_attn_pack<512, 512>;
 template [[host_name("kernel_flash_attn_ext_f16_gemma_pack_d256")]] kernel mference_attn_pack_t kernel_mference_attn_pack<256, 2048>;
 template [[host_name("kernel_flash_attn_ext_f16_minicpm_pack_f16")]] kernel mference_attn_pack_t kernel_mference_attn_pack<128, 256>;
+template [[host_name("kernel_flash_attn_ext_f16_k2_pack_f16")]]      kernel mference_attn_pack_t kernel_mference_attn_pack<128, 1024>;
 template [[host_name("kernel_flash_attn_ext_f16_minicpm_pack_q8")]] kernel mference_attn_pack_t kernel_mference_attn_pack<128, 128>;
 
 // Eight query rows per head. Share each K/V tile across NH heads, using
@@ -301,5 +302,8 @@ template [[host_name("kernel_flash_attn_ext_f16_gemma_local_h2")]]     kernel mf
 template [[host_name("kernel_flash_attn_ext_f16_minicpm_h4")]]         kernel mference_attn_t kernel_mference_attn<128,  256, 4, 16>;
 template [[host_name("kernel_flash_attn_ext_f16_minicpm_packed_h4")]]  kernel mference_attn_t kernel_mference_attn<128,  128, 4, 16>;
 template [[host_name("kernel_flash_attn_ext_f16_minicpm_lanes_h2")]] kernel mference_attn_t kernel_mference_attn<128, 256, 2, 16, true>;
+template [[host_name("kernel_flash_attn_ext_f16_k2_h4")]]            kernel mference_attn_t kernel_mference_attn<128, 1024, 4, 4>;
+template [[host_name("kernel_flash_attn_ext_f16_k2_packed_h4")]]     kernel mference_attn_t kernel_mference_attn<128,  128, 4, 4>;
+template [[host_name("kernel_flash_attn_ext_f16_k2_lanes_h2")]]      kernel mference_attn_t kernel_mference_attn<128, 1024, 2, 4, true>;
 template [[host_name("kernel_flash_attn_ext_f16_gemma_lanes_d512")]] kernel mference_attn_t kernel_mference_attn<512, 512, 2, 0, true>;
 template [[host_name("kernel_flash_attn_ext_f16_gemma_lanes_d256")]] kernel mference_attn_t kernel_mference_attn<256, 2048, 2, 2, true>;

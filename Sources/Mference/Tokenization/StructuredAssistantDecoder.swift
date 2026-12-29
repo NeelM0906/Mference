@@ -98,6 +98,7 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
             case .chatml: limit = QwenToolCallParser.maximumBytes
             case .minicpm: limit = MiniCPMToolCallParser.maximumBytes
             case .gemma: limit = GemmaToolCallParser.maximumBytes
+            case .k2Horizon: limit = QwenToolCallParser.maximumBytes
             }
             try appendToolToken(tokenID, maximumBytes: limit)
             return []
@@ -116,6 +117,7 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
         case .chatml: return try consumeChatML(tokenID: tokenID, delta: delta)
         case .minicpm: return try consumeMiniCPM(tokenID: tokenID, delta: delta)
         case .gemma: return try consumeGemma(tokenID: tokenID, delta: delta)
+        case .k2Horizon: return try consumeChatML(tokenID: tokenID, delta: delta)
         }
     }
 
@@ -168,14 +170,21 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
             toolTokens = nil
             let text = tokenizer.decode(tokens, skipSpecialTokens: false)
             do {
-                let call = try QwenToolCallParser().parse(
-                    text, allowedTools: allowedTools, id: idGenerator(), toolSchemas: toolSchemas)
+                let call = tokenizer.dialect == .k2Horizon
+                    ? try QwenToolCallParser().parseK2Horizon(
+                        text, allowedTools: allowedTools, id: idGenerator(), toolSchemas: toolSchemas)
+                    : try QwenToolCallParser().parse(
+                        text, allowedTools: allowedTools, id: idGenerator(), toolSchemas: toolSchemas)
                 emittedCalls += 1
                 return [.toolCall(call)]
             } catch {
                 failed = true
                 throw error
             }
+        }
+        if tokenizer.dialect == .k2Horizon,
+           (delta == "<ifm|tool_calls>" || delta == "</ifm|tool_calls>") {
+            return []
         }
         return visibleContent(delta)
     }

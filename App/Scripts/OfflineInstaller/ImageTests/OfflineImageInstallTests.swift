@@ -234,7 +234,7 @@ import Testing
             .discover(roots: [], home: installer.home, physicalMemory: memory)
         let rows = EngineService.options(catalog: catalog, status: .init(), physicalMemory: memory)
         let offered = rows.map { $0.model }
-        try #require(offered == [.gemma4_12b, .minicpm5_15b, .swiftQwen4])
+        try #require(offered == [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b])
         // The tiny development fixtures have no product name or valid header.
         let expected: [AppModel] = installer.edition == .release ? [.gemma4_12b] : []
         try #require(catalog.models.count == expected.count)

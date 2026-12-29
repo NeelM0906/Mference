@@ -295,6 +295,7 @@ typedef decltype(kernel_mference_attn_vec<512, 16, 1, 2>) mference_attn_vec_t;
 template [[host_name("kernel_flash_attn_ext_vec_f16_gemma_global_h2")]] kernel mference_attn_vec_t kernel_mference_attn_vec<512, 16, 1,  2>;
 template [[host_name("kernel_flash_attn_ext_vec_f16_gemma_local_h2")]]  kernel mference_attn_vec_t kernel_mference_attn_vec<256, 16, 8,  8>;
 template [[host_name("kernel_flash_attn_ext_vec_f16_minicpm_h2")]]      kernel mference_attn_vec_t kernel_mference_attn_vec<128, 32, 2, 32>;
+template [[host_name("kernel_flash_attn_ext_vec_f16_k2_h2")]]           kernel mference_attn_vec_t kernel_mference_attn_vec<128, 32, 8, 32>;
 
 typedef decltype(kernel_mference_attn_vec_reduce<512, 16>) mference_attn_vec_reduce_t;
 template [[host_name("kernel_flash_attn_ext_vec_f16_reduce_d512")]] kernel mference_attn_vec_reduce_t kernel_mference_attn_vec_reduce<512, 16>;

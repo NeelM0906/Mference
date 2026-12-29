@@ -32,7 +32,7 @@ import Testing
 
     @Test func aDifferentMacAlwaysRechecksMemoryBeforeOfferingADownload() {
         let entries = AppModel.engineModels.map { row($0) }
-        for (memory, offered) in [(8, 0), (16, 2), (24, 2), (32, 3)] {
+        for (memory, offered) in [(4, 0), (8, 1), (16, 3), (24, 3), (32, 4)] {
             let machine = MachineSummary(chipName: "M", physicalMemoryBytes: UInt64(memory) << 30,
                                          freeDiskBytes: 110_000_000_000)
             let available = ModelLibraryView.downloadable(entries, on: machine)

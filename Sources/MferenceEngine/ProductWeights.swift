@@ -22,4 +22,7 @@ public enum ProductWeights {
     public static let swiftQwen4Table = File(
         fileName: "Swift-Qwen4-35B-A3B-IQ2_S-00002-of-00002.gguf", sizeBytes: 11_520_258_240,
         sha256: "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4")
+    public static let k2HorizonPareto = File(
+        fileName: "K2-Horizon-3.7B-Pareto-Q5_K_M.gguf", sizeBytes: 3_643_791_776,
+        sha256: "460f86b87e23f4f2edc2e8d0a8ab757b4c994f4b2f314d29b3ae0db6e6a8854a")
 }

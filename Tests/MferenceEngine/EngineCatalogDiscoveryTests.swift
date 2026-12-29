@@ -15,6 +15,7 @@ struct EngineCatalogDiscoveryTests {
 
     static let swiftFile = gguf.appendingPathComponent(ProductWeights.swiftQwen4.fileName)
     static let swiftTable = gguf.appendingPathComponent(ProductWeights.swiftQwen4Table.fileName)
+    static let k2File = gguf.appendingPathComponent(ProductWeights.k2HorizonPareto.fileName)
 
     static func meta(mtp: Bool, context: Int? = 262_144, architecture: String = "gemma4") -> EngineGGUFMetadata {
         EngineGGUFMetadata(architecture: architecture, name: "x", contextLength: context,
@@ -33,16 +34,17 @@ struct EngineCatalogDiscoveryTests {
             },
             size: { url in
                 [ProductWeights.miniCPM15, ProductWeights.gemmaR4, ProductWeights.swiftQwen4,
-                 ProductWeights.swiftQwen4Table].first { $0.fileName == url.lastPathComponent }?.sizeBytes ?? 42
+                 ProductWeights.swiftQwen4Table, ProductWeights.k2HorizonPareto].first { $0.fileName == url.lastPathComponent }?.sizeBytes ?? 42
             })
     }
 
     static let standardDisk = fileSystem(
-        ggufFiles: ["/lib/gguf": [gemmaFile.path, miniCPM15File.path, swiftFile.path, swiftTable.path,
+        ggufFiles: ["/lib/gguf": [gemmaFile.path, miniCPM15File.path, swiftFile.path, swiftTable.path, k2File.path,
                                   "/lib/gguf/Other-Model.Q8_0.gguf"]],
         headers: [gemmaFile.path: .success(meta(mtp: false)),
                   miniCPM15File.path: .success(meta(mtp: false, context: 131_072, architecture: "minicpm5_moe")),
                   swiftFile.path: .success(meta(mtp: false, context: 1_048_576, architecture: "qwen4exp")),
+                  k2File.path: .success(meta(mtp: false, context: 524_288, architecture: "k2-horizon")),
                   "/lib/gguf/Other-Model.Q8_0.gguf": .success(meta(mtp: false, context: 8_192))])
 
     /// A Mac above every product model's memory floor.
@@ -52,7 +54,7 @@ struct EngineCatalogDiscoveryTests {
         let catalog = EngineCatalogDiscovery.discover(ggufDirectories: [Self.gguf],
                                                       fileSystem: Self.standardDisk, physicalMemory: Self.roomy)
         #expect(Set(catalog.models.compactMap(\.product)) == Set(EngineProductSlot.allCases))
-        #expect(catalog.models.count == 3 && catalog.models.allSatisfy { $0.engine == .llamaCpp })
+        #expect(catalog.models.count == 4 && catalog.models.allSatisfy { $0.engine == .llamaCpp })
         let mini = try #require(catalog.descriptor(for: "minicpm5-15b-a2.5b-q4_k_m"))
         #expect(mini.location == Self.miniCPM15File && mini.contextLength == 131_072)
         #expect(mini.displayName == EngineProductSlot.minicpm5_15b.displayName)

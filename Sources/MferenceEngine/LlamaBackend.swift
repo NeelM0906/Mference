@@ -246,7 +246,7 @@ public struct LlamaBackend: EngineBackend {
         let adaptiveQwen = adaptiveText && descriptor.product == .swiftQwen4
         let qwen = adaptiveQwen && precision != .f16
         var batch = qwen ? LlamaKVCapacity.qwenBatch(contextTokens) : Self.physicalBatch
-        if descriptor.product == .minicpm5_15b, !useDraft,
+        if (descriptor.product == .minicpm5_15b || descriptor.product == .k2Horizon_3_7b), !useDraft,
            ProcessInfo.processInfo.environment["MFERENCE_LLAMA_GPU_LAYERS"] == nil,
            ProcessInfo.processInfo.environment["GGML_METAL_TENSOR_ENABLE"] == nil,
            let device = MetalContext.makeSystemDefaultDevice(), device.supportsFamily(.apple7),
@@ -259,7 +259,7 @@ public struct LlamaBackend: EngineBackend {
         // The local cache needs only Gemma's attention window plus one
         // physical batch. The eight full-attention layers keep every token.
         if gemma { contextParams.swa_full = false }
-        if !useDraft && (gemma || descriptor.product == .minicpm5_15b || adaptiveQwen) {
+        if !useDraft && (gemma || descriptor.product == .minicpm5_15b || descriptor.product == .k2Horizon_3_7b || adaptiveQwen) {
             // Only the last prompt token needs logits. Speculative verification
             // above one token needs its own, wider output matrix.
             contextParams.n_outputs_max = 1

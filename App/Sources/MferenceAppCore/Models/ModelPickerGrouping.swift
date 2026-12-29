@@ -35,7 +35,7 @@ public enum ModelPickerGrouping: String, Sendable, Hashable, CaseIterable, Ident
             [("Models", nil, AppModel.engineModels)]
         case .family:
             [("Gemma", nil, [.gemma4_12b]), ("MiniCPM", nil, [.minicpm5_15b]),
-             ("Swift-Qwen", nil, [.swiftQwen4])]
+             ("Swift-Qwen", nil, [.swiftQwen4]), ("K2-Horizon", nil, [.k2Horizon_3_7b])]
         }
         return layout.compactMap { title, hint, members in
             let shown = members.filter(offered.contains)

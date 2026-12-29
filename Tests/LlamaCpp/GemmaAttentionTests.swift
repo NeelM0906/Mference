@@ -11,6 +11,8 @@ struct GemmaAttentionTests {
         try compare("minicpm", width: 128, heads: 32, kvHeads: 2, tokens: tokens)
         // The app's Q8_0 cache is dequantized to head-major F16 before prefill.
         try compare("minicpm-packed", width: 128, heads: 32, kvHeads: 2, tokens: tokens, type: GGML_TYPE_Q8_0)
+        try compare("k2", width: 128, heads: 32, kvHeads: 8, tokens: tokens)
+        try compare("k2-packed", width: 128, heads: 32, kvHeads: 8, tokens: tokens, type: GGML_TYPE_Q8_0)
     }
 
     // Exercise both M1 K/V packing layouts with an incomplete query tile.
@@ -35,12 +37,20 @@ struct GemmaAttentionTests {
         try compare("minicpm-packed", width: 128, heads: 32, kvHeads: 2, tokens: 259, keys: 3_072, type: GGML_TYPE_Q8_0, packs: true)
     }
 
+    /// K2-Horizon uses 32 query heads and 8 KV heads (d=128). Check both
+    /// interleaved F16 and head-major Q8_0 lane packing.
+    @Test func k2PrefillMatchesGenericBitForBit() throws {
+        try compare("k2", width: 128, heads: 32, kvHeads: 8, tokens: 259, keys: 3_072, packs: true)
+        try compare("k2-packed", width: 128, heads: 32, kvHeads: 8, tokens: 259, keys: 3_072, type: GGML_TYPE_Q8_0, packs: true)
+    }
+
     /// Cross both decode reduction thresholds. Each cache length uses a
     /// different number (one, two or four) of SIMD groups per partial sum.
     @Test func singleTokenMatchesGenericBitForBit() throws {
         try compare("gemma-local", width: 256, heads: 16, kvHeads: 8, tokens: 1, keys: 1_536)
         try compare("gemma-global", width: 512, heads: 16, kvHeads: 1, tokens: 1, keys: 3_072)
         try compare("minicpm", width: 128, heads: 32, kvHeads: 2, tokens: 1, keys: 4_160)
+        try compare("k2", width: 128, heads: 32, kvHeads: 8, tokens: 1, keys: 4_160)
     }
 
     /// The app's single-token path reads interleaved Q8_0 rows directly.
@@ -48,6 +58,8 @@ struct GemmaAttentionTests {
     @Test(arguments: [1_024, 3_072, 4_160])
     func miniQuantizedDecodeMatchesGenericBitForBit(_ keys: Int) throws {
         try compare("minicpm-q8-\(keys)", width: 128, heads: 32, kvHeads: 2,
+                    tokens: 1, keys: keys, type: GGML_TYPE_Q8_0)
+        try compare("k2-q8-\(keys)", width: 128, heads: 32, kvHeads: 8,
                     tokens: 1, keys: keys, type: GGML_TYPE_Q8_0)
     }
 

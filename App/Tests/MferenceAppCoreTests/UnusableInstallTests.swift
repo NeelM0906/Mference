@@ -22,7 +22,7 @@ import Testing
         let options = EngineService.options(catalog: stale, status: EngineHostStatus(), physicalMemory: gib << 30)
         let fresh = EngineService.options(catalog: EngineCatalog(models: []), status: EngineHostStatus(),
                                           physicalMemory: gib << 30)
-        #expect(options.map(\.model) == [.gemma4_12b, .minicpm5_15b, .swiftQwen4])
+        #expect(options.map(\.model) == [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b])
         #expect(options == fresh)
         #expect(options.allSatisfy { $0.location == nil })
     }
