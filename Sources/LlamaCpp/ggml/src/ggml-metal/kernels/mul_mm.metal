@@ -209,14 +209,14 @@ inline void mul_mm_short_strip(
     FOR_UNROLL (short i = 0; i < R*N; ++i) {
         const uint cy = t+8*(i/R), cx = m+8*(i%R);
         if (cy+8 <= T) {
-            simdgroup_store(acc[i], output+cy*M+cx, M, 0, false);
+            simdgroup_store(acc[i], output+uint64_t(cy)*M+cx, M, 0, false);
         } else if (cy < T) {
             simdgroup_store(acc[i], tmp, 8, 0, false);
             simdgroup_barrier(mem_flags::mem_threadgroup);
             FOR_UNROLL (short z = 0; z < 2; ++z) {
                 const uint id = lane+z*32;
                 if (cy + id/8 < T) {
-                    output[(cy + id/8)*M + cx + id%8] = tmp[id];
+                    output[uint64_t(cy + id/8)*M + cx + id%8] = tmp[id];
                 }
             }
             simdgroup_barrier(mem_flags::mem_threadgroup);
@@ -235,7 +235,7 @@ kernel void kernel_mul_mm_short(
     const uint m = gp.y*(8*R), t = gp.x*C;
     threadgroup half4x4 stage[32];
     threadgroup float tmp[64];
-    device const Q *qw = (device const Q *)weight + (m+lane/(4/R))*(K/256);
+    device const Q *qw = (device const Q *)weight + uint64_t(m+lane/(4/R))*(K/256);
     switch (min(uint(C/8), (T-t+7)/8)) {
         case 1: mul_mm_short_strip<Q, decode, R, 1>(K, M, T, m, t, lane, qw, x, output, stage, tmp); break;
         case 2: mul_mm_short_strip<Q, decode, R, 2>(K, M, T, m, t, lane, qw, x, output, stage, tmp); break;
@@ -299,8 +299,8 @@ kernel void kernel_mul_mm_wide(
 
     // Every thread unpacks 16 of the 64 weights a row contributes per step.
     const ushort row = tid/4, part = tid%4;
-    device const Q * w = (device const Q *) weights + (m + row)*(K/256);
-    device const half2x4 * x = input + t*(K/8) + lane;
+    device const Q * w = (device const Q *) weights + uint64_t(m + row)*(K/256);
+    const uint64_t x_base = uint64_t(t)*(K/8) + lane;
     threadgroup half * to = (threadgroup half *) tile +
         8*(64*part + 8*((row/4)%2) + (row/2)%2) + 2*(row/8) + row%2;
 
@@ -320,6 +320,7 @@ kernel void kernel_mul_mm_wide(
 
         // Both barriers stay outside, every SIMD group has to reach them.
         if (live > 0) {
+            device const half2x4 * x = input + x_base + uint64_t(k)*4;
             FOR_UNROLL (ushort h = 0; h < 8; ++h) {
                 const half2x4 wa = tile[h*32 + lane];
                 const half2x4 xb = x[h*32];
@@ -345,20 +346,19 @@ kernel void kernel_mul_mm_wide(
                 }
             }
         }
-        x += 256;
     }
 
     FOR_UNROLL (ushort i = 0; i < 16; ++i) {
         const uint ct = t + 8*(i/4), cm = m + 8*(i%4);
         if (ct + 8 <= T) {
-            simdgroup_store(acc[i], output + ct*M + cm, M, 0, false);
+            simdgroup_store(acc[i], output + uint64_t(ct)*M + cm, M, 0, false);
         } else if (ct < T) {
             simdgroup_store(acc[i], edge, 8, 0, false);
             simdgroup_barrier(mem_flags::mem_threadgroup);
             FOR_UNROLL (ushort z = 0; z < 2; ++z) {
                 const ushort id = lane + z*32;
                 if (ct + id/8 < T) {
-                    output[(ct + id/8)*M + cm + id%8] = edge[id];
+                    output[uint64_t(ct + id/8)*M + cm + id%8] = edge[id];
                 }
             }
             simdgroup_barrier(mem_flags::mem_threadgroup);
