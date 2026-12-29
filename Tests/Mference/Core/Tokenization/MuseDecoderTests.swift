@@ -102,7 +102,8 @@ struct MuseDecoderTests {
 
     /// Runs `steps` as that loop does: a stop token ends it without reaching
     /// the decoder. A cancelled generation never finishes its decoder.
-    private func run(_ steps: some Sequence<Step>, allowed: Set<String>, cancelled: Bool = false) throws -> Turn {
+    private func run(_ steps: some Sequence<Step>, allowed: Set<String>,
+                     cancelled: Bool = false, truncated: Bool = false) throws -> Turn {
         let ids = IDs()
         let decoder = StructuredAssistantDecoder(tokenizer: tok, allowedTools: allowed, startsInThought: false,
                                                  idGenerator: { ids.next() })
@@ -113,15 +114,16 @@ struct MuseDecoderTests {
             if tok.stopTokenIDs.contains(step.id) { break }
             events += try decoder.consume(tokenID: step.id, delta: step.delta)
         }
-        if !cancelled { events += try decoder.finish() }
+        if !cancelled { events += try decoder.finish(truncated: truncated) }
         let turn = Turn(events: events, reasoning: reasoning, counts: decoder.payloadTokenCounts,
                         isOver: decoder.turnIsOver)
         #expect(decoder.hasToolCalls == !turn.calls.isEmpty)
         return turn
     }
 
-    private func run(_ text: String, allowed: Set<String> = ["get_weather", "add_note"]) throws -> Turn {
-        try run(steps(text), allowed: allowed)
+    private func run(_ text: String, allowed: Set<String> = ["get_weather", "add_note"],
+                     truncated: Bool = false) throws -> Turn {
+        try run(steps(text), allowed: allowed, truncated: truncated)
     }
 
     private static func atem(_ name: String, _ parameters: [(String, String)]) -> String {
@@ -474,5 +476,58 @@ struct MuseDecoderTests {
             if case .content(let text) = event { result += text }
         }
         #expect(content == "Hi.")
+    }
+
+    @Test func bufferedAmbiguousHeaderlessTextIsNeverVisibleOnLengthCutoff() throws {
+        for sample in [" Hello there.", "The user wants", "<|start|>assistant Hello there."] {
+            let turn = try run(sample, truncated: true)
+            #expect(turn.events.isEmpty, "\(sample)")
+            #expect(turn.reasoning.isEmpty, "\(sample)")
+            #expect(turn.counts?.visible == 0, "\(sample)")
+            #expect(turn.counts?.reasoning == 0, "\(sample)")
+        }
+
+        let afterThought = try run(" to=self<|message|>Plan.<|eom|>Ambiguous tail", truncated: true)
+        #expect(afterThought.content.isEmpty)
+        #expect(afterThought.reasoning == "Plan.")
+        #expect(afterThought.counts?.visible == 0)
+        #expect(afterThought.counts?.reasoning == "Plan.".utf8.count)
+
+        let afterCall = try run(" to=get_weather<|message|>\(Self.paris)<|eom|>Ambiguous tail", truncated: true)
+        #expect(afterCall.calls == [Self.calls[0]])
+        #expect(afterCall.content.isEmpty)
+        #expect(afterCall.reasoning.isEmpty)
+        #expect(afterCall.counts?.visible == 0)
+
+        for partial in [" to=self", "<|start|>assistant to=user", "<|start|>us", "<|start|>"] {
+            let turn = try run(partial, truncated: true)
+            #expect(turn.events.isEmpty, "\(partial)")
+            #expect(turn.reasoning.isEmpty, "\(partial)")
+        }
+
+        let partialVisible = try run(" to=user<|message|>Partial", truncated: true)
+        #expect(partialVisible.content == "Partial")
+        let partialThought = try run(" to=self<|message|>Partial", truncated: true)
+        #expect(partialThought.reasoning == "Partial")
+        #expect(partialThought.content.isEmpty)
+
+        #expect(throws: ToolCallParserError.malformed) {
+            _ = try run(" to=get_weather<|message|>\(Self.paris)", truncated: true)
+        }
+
+        let otherRoleCutoff = try run("<|start|>user", truncated: true)
+        #expect(otherRoleCutoff.events.isEmpty)
+        #expect(otherRoleCutoff.reasoning.isEmpty)
+        #expect(otherRoleCutoff.isOver)
+    }
+
+    @Test func aHeaderBufferIsBounded() throws {
+        let decoder = StructuredAssistantDecoder(tokenizer: tok, allowedTools: [])
+        for _ in 0..<MuseToolCallParser.maximumBytes {
+            #expect(try decoder.consume(tokenID: 65, delta: "A").isEmpty)
+        }
+        #expect(throws: ToolCallParserError.oversized) { _ = try decoder.consume(tokenID: 65, delta: "A") }
+        #expect(throws: ToolCallParserError.malformed) { _ = try decoder.finish(truncated: true) }
+        #expect(decoder.payloadTokenCounts?.visible == 0)
     }
 }
