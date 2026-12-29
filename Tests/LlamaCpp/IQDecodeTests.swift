@@ -70,6 +70,22 @@ struct IQDecodeTests {
         }
     }
 
+    /// The smallest normal activations, whose sums can flush to zero on the way,
+    /// and the largest ones the packed kernels allow.
+    @Test(arguments: IQDecodeTests.formats, [-126, -118, 103])
+    func extremeActivationsMatchTheGenericKernel(_ type: ggml_type, _ exponent: Int) throws {
+        let kernels = try Self.kernels.get()
+        guard kernels.supported else { return }
+        let shape = Shape(k: 1_024, rows: 256)
+        let weights = randomBlocks(type, count: 4 * shape.rows, seed: 31)
+        let input = noise(shape.k, seed: 37).map {
+            Float(sign: .plus, exponent: exponent, significand: $0 < 0 ? $0 - 1 : $0 + 1)
+        }
+        let expected = try kernels.run(type, shape, weights, input)
+        expectSameBits(try kernels.run(type, shape, weights, input, packed: (8, 4)), expected,
+                       "\(name(type)), activations near 2^\(exponent)")
+    }
+
     /// Several tokens and batches, with a weight per batch or one for all.
     @Test(arguments: IQDecodeTests.formats)
     func batchesReadTheirOwnWeightsAndActivations(_ type: ggml_type) throws {

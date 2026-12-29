@@ -3324,23 +3324,26 @@ kernel void kernel_mul_mv_iq1_s_f32(
 //
 // - A codebook byte b stays an integer. Read as a half, its bits are the
 //   subnormal b*2^-24. Half to float is lossless, so the multiplier takes it as
-//   an operand. The activations carry the inverse power of two, and a product
-//   rounds once, exactly like y*b.
+//   an operand. The activations carry the 2^24, so a product is y*b, rounded
+//   once.
 // - One XOR puts the signs of four weights into their codebook word.
 // - Products, sums and fused steps keep the order the generic kernels compile
 //   to. Fast math could change it, so these functions turn it off.
 //
+// Every product, sum and block scale has the value it has in the generic
+// kernels, so tiny ones flush to zero in the same places. Activations must stay
+// below 2^104, or the 2^24 would overflow them.
+//
 // The codebook is staged once per threadgroup. The partial sums stay next to it
 // in threadgroup memory, 32*nr0 floats per SIMD group, so nr0 can change without
-// more registers or an unrolled row loop. Activations must stay below 2^64.
+// more registers or an unrolled row loop.
 struct iq_activations {
     float4 y[8]; // 32 activations, scaled
     float  sum;  // before scaling, IQ1_S only
 };
 
-// 2^24 for the codebook byte, and 2^23 or 2^24 for the block scale in iq_finish.
-#define IQ_2P47 140737488355328.0f
-#define IQ_2P48 281474976710656.0f
+#define IQ_2P23 8388608.0f
+#define IQ_2P24 16777216.0f
 
 static inline void iq_load(device const packed_float4 * y, float scale, thread iq_activations & v) {
     FOR_UNROLL (ushort i = 0; i < 8; ++i) {
@@ -3406,22 +3409,23 @@ static inline float iq_add(float sum, thread const iq_activations & v, ushort k,
     return sum;
 }
 
-// A 4-bit block scale n as the odd integer 2*n + 1, times 2^-24.
-static inline float iq_scale(uint odd) {
-    return float(as_type<half>(ushort(odd)));
+// A 4-bit block scale n, given as the odd integer 2*n + 1. With a unit of 2^23
+// it becomes n + 0.5, and with 2^24 it becomes 2*n + 1.
+static inline float iq_scale(uint odd, float unit) {
+#pragma METAL fp math_mode(safe)
+    return float(as_type<half>(ushort(odd)))*unit;
 }
 
-static inline float iq_finish(float acc, half d, uint odd, float sum) {
+static inline float iq_finish(float acc, half d, float scale, float sum) {
 #pragma METAL fp math_mode(safe)
-    const float scale = float(d)*iq_scale(odd);
-    return fma(scale, sum, acc);
+    return fma(float(d)*scale, sum, acc);
 }
 
 // Two sums of 16 weights, scaled by the low and the high four bits of s.
 static inline float iq_finish(float acc, half d, uint s, float sum0, float sum1) {
 #pragma METAL fp math_mode(safe)
-    float sum = sum0*iq_scale((2*s + 1) & 31u);
-    sum = fma(sum1, iq_scale((s >> 3) | 1u), sum);
+    float sum = sum0*iq_scale((2*s + 1) & 31u, IQ_2P23);
+    sum = fma(sum1, iq_scale((s >> 3) | 1u, IQ_2P23), sum);
     return fma(sum, float(d), acc);
 }
 
@@ -3442,7 +3446,7 @@ struct iq2_xxs_packed {
     static entry codebook(uint i) { return as_type<uint2>(iq2xxs_grid[i]); }
     static float factor() { return 0.25f; }
 
-    static void activations(device const packed_float4 * y, thread iq_activations & v) { iq_load(y, IQ_2P47, v); }
+    static void activations(device const packed_float4 * y, thread iq_activations & v) { iq_load(y, IQ_2P24, v); }
 
     static weights load(device const ushort * x, uint pos, uint ib) {
         const uint at = pos + 1 + 4*ib;
@@ -3461,7 +3465,7 @@ static inline float iq_dot(float acc, thread const iq2_xxs_packed::weights & w, 
     FOR_UNROLL (ushort k = 0; k < 4; ++k) {
         sum = iq_add<false>(sum, v, k, iq_flip(grid[w.grid[k]], iq_signs_parity((w.aux >> (7*k)) & 127u)));
     }
-    return iq_finish(acc, w.d, (w.aux >> 27) | 1u, sum);
+    return iq_finish(acc, w.d, iq_scale((w.aux >> 27) | 1u, IQ_2P23), sum);
 }
 
 struct iq2_xs_packed {
@@ -3477,7 +3481,7 @@ struct iq2_xs_packed {
     static entry codebook(uint i) { return as_type<uint2>(iq2xs_grid[i]); }
     static float factor() { return 0.25f; }
 
-    static void activations(device const packed_float4 * y, thread iq_activations & v) { iq_load(y, IQ_2P47, v); }
+    static void activations(device const packed_float4 * y, thread iq_activations & v) { iq_load(y, IQ_2P24, v); }
 
     static weights load(device const ushort * x, uint pos, uint ib) {
         weights w;
@@ -3516,7 +3520,7 @@ struct iq2_s_packed {
     static entry codebook(uint i) { return as_type<uint2>(iq2s_grid[i]); }
     static float factor() { return 0.25f; }
 
-    static void activations(device const packed_float4 * y, thread iq_activations & v) { iq_load(y, IQ_2P47, v); }
+    static void activations(device const packed_float4 * y, thread iq_activations & v) { iq_load(y, IQ_2P24, v); }
 
     static weights load(device const ushort * x, uint pos, uint ib) {
         const uint at = pos + 1 + 2*ib;
@@ -3560,7 +3564,7 @@ struct iq3_xxs_packed {
     static entry codebook(uint i) { return iq3xxs_grid[i]; }
     static float factor() { return 0.5f; }
 
-    static void activations(device const packed_float4 * y, thread iq_activations & v) { iq_load(y, IQ_2P47, v); }
+    static void activations(device const packed_float4 * y, thread iq_activations & v) { iq_load(y, IQ_2P24, v); }
 
     static weights load(device const ushort * x, uint pos, uint ib) {
         const uint at = pos + 1 + 4*ib;
@@ -3581,7 +3585,7 @@ static inline float iq_dot(float acc, thread const iq3_xxs_packed::weights & w, 
         const uint2 g = uint2(grid[w.grid[k/2][2*(k%2) + 0]], grid[w.grid[k/2][2*(k%2) + 1]]);
         sum = iq_add<true>(sum, v, k, iq_flip(g, iq_signs_parity((w.aux >> (7*k)) & 127u)));
     }
-    return iq_finish(acc, w.d, (w.aux >> 27) | 1u, sum);
+    return iq_finish(acc, w.d, iq_scale((w.aux >> 27) | 1u, IQ_2P23), sum);
 }
 
 struct iq3_s_packed {
@@ -3599,7 +3603,7 @@ struct iq3_s_packed {
     static entry codebook(uint i) { return iq3s_grid[i]; }
     static float factor() { return 1.0f; }
 
-    static void activations(device const packed_float4 * y, thread iq_activations & v) { iq_load(y, IQ_2P48, v); }
+    static void activations(device const packed_float4 * y, thread iq_activations & v) { iq_load(y, IQ_2P24, v); }
 
     static weights load(device const ushort * x, uint pos, uint ib) {
         const uint at = pos + 1 + 4*ib;
@@ -3626,7 +3630,7 @@ static inline float iq_dot(float acc, thread const iq3_s_packed::weights & w, th
         const ushort2 at  = as_type<ushort2>(low | ((high << (6 - 2*k)) & 0x01000100u));
         sum = iq_add<true>(sum, v, k, iq_flip(uint2(grid[at[0]], grid[at[1]]), iq_signs(w.signs[k])));
     }
-    return iq_finish(acc, w.d, 2*(ib & 1 ? w.scale >> 4 : w.scale & 15) + 1, sum);
+    return iq_finish(acc, w.d, iq_scale(2*(ib & 1 ? w.scale >> 4 : w.scale & 15) + 1, IQ_2P24), sum);
 }
 
 // IQ1_S weights are 0, 1 or 2 plus one offset for all 32 activations. An entry
@@ -3659,9 +3663,9 @@ struct iq1_s_packed {
         iq_load(y, 1.0f, v);
         v.sum = iq_sum(v);
 
-        // 2^48 over the bit position of each code: 0, 2, 4, 6, then 8, 10, 0, 2.
-        const float4 low  = IQ_2P48*float4(1.0f, 1.0f/4, 1.0f/16, 1.0f/64);
-        const float4 high = IQ_2P48*float4(1.0f/256, 1.0f/1024, 1.0f, 1.0f/4);
+        // 2^(24 - p) for the code at bit p: 0, 2, 4, 6, then 8, 10, 0, 2.
+        const float4 low  = IQ_2P24*float4(1.0f, 1.0f/4, 1.0f/16, 1.0f/64);
+        const float4 high = IQ_2P24*float4(1.0f/256, 1.0f/1024, 1.0f, 1.0f/4);
         FOR_UNROLL (ushort i = 0; i < 8; ++i) {
             v.y[i] = v.y[i]*(i%2 ? high : low);
         }
@@ -3693,10 +3697,7 @@ static inline float iq_dot(float acc, thread const iq1_s_packed::weights & w, th
     const uint g0 = as_type<uint>(ushort2(grid[at[0]], grid[at[1]]));
     const uint g1 = as_type<uint>(ushort2(grid[at[2]], grid[at[3]]));
 
-    // -1 - IQ1S_DELTA or -1 + IQ1S_DELTA, times 2^24
-    const float offset = w.high & 0x8000 ? -18874368.0f : -14680064.0f;
-
-    float sum = offset*v.sum;
+    float sum = (w.high & 0x8000 ? -1.0f - IQ1S_DELTA : -1.0f + IQ1S_DELTA)*v.sum;
     FOR_UNROLL (ushort j = 0; j < 4; ++j) {
         const float2 a = iq1_s_codes(g0, g0 >> 12, j);
         const float2 b = iq1_s_codes(g0, g0 >> 12, j + 4);
@@ -3719,7 +3720,7 @@ static inline float iq_dot(float acc, thread const iq1_s_packed::weights & w, th
         sum = fma(v.y[7][j], d[1], sum);
     }
 
-    return iq_finish(acc, w.d, ((w.high >> 11) & 15u) | 1u, sum);
+    return iq_finish(acc, w.d, iq_scale(((w.high >> 11) & 15u) | 1u, IQ_2P24), sum);
 }
 
 template<typename F>
