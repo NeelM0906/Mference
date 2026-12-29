@@ -258,10 +258,16 @@ private enum MuseCheck {
     }
 
     /// Positions each of the 39 local layers can hold, inferred from
-    /// llama.cpp's measured KV bytes.
+    /// llama.cpp's measured KV bytes. Quantized caches allocate per-layer F32
+    /// rotation matrices (128x128 for K, 64x64 for V) on all 52 layers, and
+    /// the 13 global layers keep the 256-padded window.
     static func localCells(bytes: UInt64, window: Int, precision: EngineKVCacheType) -> Int? {
-        let rows = Int(bytes / precision.bytes(f16Bytes: 2 * 128 * 2 * 2))
-        return (rows - 13 * LlamaKVCapacity.padded(window)) / 39
+        guard window > 0, window <= Int(Int32.max) - 255 else { return nil }
+        let rotation: UInt64 = precision == .f16 ? 0 : 52 * (128 * 128 + 64 * 64) * 4
+        let layerRow = precision.bytes(f16Bytes: 2 * 128 * 2 * 2)
+        let globalBytes = UInt64(13 * ((window + 255) / 256 * 256)) * layerRow
+        guard bytes >= rotation + globalBytes else { return nil }
+        return Int((bytes - rotation - globalBytes) / (39 * layerRow))
     }
 
     /// Exactly the expected values, in order, between bars.
@@ -430,8 +436,9 @@ private final class MuseSession {
     }
 
     /// The positions each of the 39 local layers can hold, from the bytes
-    /// llama.cpp allocated: all 52 layers store one row a position, and the 13
-    /// global ones the whole window. The memory plan must cover those bytes.
+    /// llama.cpp allocated: all 52 layers store one row a position (plus F32
+    /// rotation matrices when quantized), and the 13 global ones the whole
+    /// padded window. The memory plan must cover those bytes.
     private func measureLocalCells(_ window: Int) async throws -> Int {
         let usage = await model.contextUsage()
         let field = usage.split(separator: " ").first { $0.hasPrefix("target=") }

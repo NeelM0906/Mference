@@ -53,13 +53,16 @@ struct MuseGlimmerEngineTests {
     @Test func everyLayerIsChargedForTheWholeContext() throws {
         // 52 layers, two KV heads of 128, keys and values: the 39 local
         // layers are kept at full length beside the 13 global ones.
+        let rotation: UInt64 = 4_259_840
         #expect(LlamaKVCapacity.bytesPerPosition(product: .museGlimmer30B, draft: false) == 53_248)
         #expect(LlamaKVCapacity.bytesPerPosition(product: .museGlimmer30B, draft: false, precision: .q8_0) == 28_288)
         let exact = try #require(LlamaKVCapacity(muse(), options: .init()))
         let app = try #require(LlamaKVCapacity.automatic(muse(), options: .standardApp))
-        for (layout, positions, mib) in [(exact, 8_192, 416), (exact, 32_768, 1_664), (exact, 65_536, 3_328),
-                                         (app, 8_192, 221), (app, 32_768, 884), (app, 65_536, 1_768)] {
-            #expect(layout.stateBytes(positions) == UInt64(mib) << 20)
+        for (positions, mib) in [(8_192, UInt64(416)), (32_768, 1_664), (65_536, 3_328)] {
+            #expect(exact.stateBytes(positions) == mib << 20)
+        }
+        for (positions, mib) in [(8_192, UInt64(221)), (32_768, 884), (65_536, 1_768)] {
+            #expect(app.stateBytes(positions) == (mib << 20) + rotation)
         }
     }
 
@@ -209,20 +212,21 @@ struct MuseGlimmerEngineTests {
     // MARK: Admission
 
     @Test func aChatStartsWithTheWholeWindowWhenMemoryAllows() throws {
+        let full = (UInt64(2_792) << 20) + 4_259_840
         let app = try #require(LlamaKVCapacity.automatic(muse(), options: .standardApp))
         let ceiling = app.ceiling(physical: 32 << 30)
         // A larger context replays the whole prefix, so none is planned small.
         #expect(app.swiftStart(prompt: 50, completion: 80, ceiling: ceiling, physical: 32 << 30) == nil)
-        let host = budget(availableMiB: 2_792)
+        let host = budgetBytes(available: full)
         let start = try #require(app.reserve(ceiling, minimum: 32_769, cold: true,
                                              budget: host, normalPressure: { true }))
-        #expect(start.positions == 65_536 && start.reservation.bytes == 2_792 << 20)
+        #expect(start.positions == 65_536 && start.reservation.bytes == full)
         #expect(app.growth(prompt: 40_000, completion: 32_768, current: start.positions, ceiling: ceiling) == nil)
         start.reservation.release()
         #expect(host.reservedBytes(for: .prefixCache) == 0)
-        // One MiB short of that takes the next smaller aligned window.
+        // One byte short of that takes the next smaller aligned window.
         let less = try #require(app.reserve(ceiling, minimum: 32_769, cold: true,
-                                            budget: budget(availableMiB: 2_791), normalPressure: { true }))
+                                            budget: budgetBytes(available: full - 1), normalPressure: { true }))
         #expect(less.positions == 61_440)
     }
 
@@ -233,7 +237,7 @@ struct MuseGlimmerEngineTests {
         let start = try #require(LlamaKVCapacity.reserveBaseline(
             muse(), positions: 32_768, prompt: 512, completion: 32_768, precision: .q8_0, useDraft: false,
             budget: host, normalPressure: { true }))
-        #expect(start.positions == 32_768 && start.reservation.bytes == 1_908 << 20)
+        #expect(start.positions == 32_768 && start.reservation.bytes == (UInt64(1_908) << 20) + 4_259_840)
         // The estimate is spent once and never covers a second live context.
         #expect(app.reserve(32_768, cold: true, budget: host, normalPressure: { true }) == nil)
         #expect(app.reserve(65_536, replacing: 32_768, budget: host, normalPressure: { true }) == nil)
@@ -271,9 +275,15 @@ struct MuseGlimmerEngineTests {
     }
 
     @Test func aSmallWindowNeedsRoomForThePromptAndItsAnswer() throws {
+        let need8K = (UInt64(1_245) << 20) + 4_259_840
         let host = budget(availableMiB: 0)
         let small = LiveMemoryBudget(snapshot: {
-            LiveMemorySnapshot(physical: 32 << 30, free: (1_245 + 512) << 20,
+            LiveMemorySnapshot(physical: 32 << 30, free: need8K + (512 << 20),
+                               inactive: 0, purgeable: 0, speculative: 0,
+                               gpuRecommendedMaxWorkingSet: 24 << 30, gpuCurrentAllocated: 12 << 30)
+        })
+        let short = LiveMemoryBudget(snapshot: {
+            LiveMemorySnapshot(physical: 32 << 30, free: need8K + (512 << 20) - 1,
                                inactive: 0, purgeable: 0, speculative: 0,
                                gpuRecommendedMaxWorkingSet: 24 << 30, gpuCurrentAllocated: 12 << 30)
         })
@@ -284,8 +294,9 @@ struct MuseGlimmerEngineTests {
                 budget: host, normalPressure: { pressure })
         }
         let held = try #require(start(4_096, small))
-        #expect(held.positions == 8_192 && held.reservation.bytes == 1_245 << 20)
+        #expect(held.positions == 8_192 && held.reservation.bytes == need8K)
         held.reservation.release()
+        #expect(start(4_096, short) == nil)
         #expect(start(4_097, small) == nil)
         #expect(start(4_096, small, pressure: false) == nil)
         // With 4 GiB free the cold allowance covers the whole baseline.
