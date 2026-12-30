@@ -8,11 +8,11 @@ Mference is a static site with one shared lake scene and no build step. All asse
 | `features.html`, `models.html`, `privacy.html`, `developers.html` | Compatibility links handled by `assets/js/redirect.js` |
 | `assets/css/lake.css`, `assets/js/lake.js` | Responsive homepage, scroll timeline, controls and film playback |
 | `assets/lake/` | Day, dusk and night artwork plus a share preview |
-| `assets/film/mference-launch.mp4` | Standalone 37-second app preview linked from the project README |
+| `assets/film/mference-launch.mp4` | Standalone 48-second app preview linked from the project README |
 | `assets/css/guides.css` | Reading layout, transitions, terminal and offline demo |
 | `assets/js/site.js` | Offline switch and copy buttons |
-| `data.js` | The app's models: download sizes from the [README](../README.md) and the Mac memory each one asks for |
-| `assets/shots/` | Native Mac window captures with public project documents and no connected accounts |
+| `data.js` | Model names, download sizes, memory floors and release availability |
+| `assets/shots/` | Full Mac window captures from the app’s isolated UI harness |
 | `assets/fonts/` | Geist (OFL, see `OFL.txt`), copied from `App/Resources/Fonts/` |
 
 Run the preview from the repository root.
@@ -21,27 +21,50 @@ Run the preview from the repository root.
 python3 -m http.server 8080 --bind 127.0.0.1 --directory site
 ```
 
-When a model or size in the README changes, change it in `data.js`. `minRam` is
-the memory floor in `EngineProductSlot.minimumPhysicalMemory`
-(`Sources/MferenceEngine/EngineTypes.swift`). Raise the `?v=` numbers in
-`index.html` when `data.js` or a script changes.
+## Models
 
-The six feature tabs reuse full-window WebP captures from the Mac app. The film
-adds a seventh view of Notes. These captures come from an isolated debug build
-of the Mac sources at `7447582f` with in-memory stores, no models loaded, no
-account connections and the local name omitted from the greeting. Find uses
-word search for “chat” in text exports of the five public release notes in
-`App/ReleaseNotes/`. The same text is open in Notes. Today comes from the UI
-harness at 0.4.0 with its scripted model and no local name.
-Mail shows excerpts from six real [IETF announcements](https://mailarchive.ietf.org/arch/browse/ietf-announce/),
-including the [DAWN meeting notice](https://mailarchive.ietf.org/arch/msg/ietf-announce/QhDdZd6z0aiaOFWS55p5qIIOaNw/).
-Calendar shows 23 selected sessions from the [IETF 124 agenda](https://datatracker.ietf.org/meeting/124/agenda.ics)
-for November 3–7, 2025. The capture build read those public records from memory.
-These screenshots do not test Apple account sync, drafting or event creation.
+Check the latest download against the release tag before editing the picker.
+Version 0.5.0 offers Gemma, MiniCPM5 and Swift-Qwen4. Pico and Alto require a
+source build. Alto is the site name for Muse-Glimmer 1.5, shown as Muse in
+the app. Link directly to `#models/alto`, `#models/pico` or a memory size like
+`#models/16`.
 
-Keep the window visible in full and preserve the order in `#preview`. Check for
-personal names, local paths and private content before publishing. Export the
-standalone MP4 and README poster from the same film when captures change.
+In `data.js`, `disk` counts decimal GB across all files in
+[ProductWeights.swift](../Sources/MferenceEngine/ProductWeights.swift).
+`minRam` follows `EngineProductSlot.minimumPhysicalMemory` in
+[EngineTypes.swift](../Sources/MferenceEngine/EngineTypes.swift). Update
+the asset versions in the HTML when changing scripts, styles or images.
+
+## Screenshots and film
+
+The 16 images in `#preview` supply the tour and film in display order.
+Each image has a feature name, a one-sentence caption and alternative text
+describing the example. Each name matches an illustration in `#draw`.
+The guides reuse Find and add ten more views, for 26 captures in all.
+A direct link like `#features/notes` opens the corresponding feature.
+
+The 2688 × 1712 captures use isolated debug builds of the Mac app.
+The tour and guides show the 0.5.0 release (`bf7df164`) except for
+the Alto example, which shows main (`3a6194f8`). Skills, Mail in chat,
+Browser, MCP connections and outgoing privacy checks shipped on the
+release branch ahead of main.
+
+The [UI harness](../App/Scripts/ui-harness.sh) used in-memory stores,
+sample documents and scripted replies. The examples use the bundled
+skills, the Settings sheet with preview connections and a local fictional booking
+page. The web answer cites
+[NASA’s tidal locking page](https://science.nasa.gov/moon/tidal-locking/).
+No real account, model, microphone, web search or external tool was used.
+Capture inputs omit the local user’s name and unreleased Settings rows.
+
+Keep the full window and check for private details. Export sRGB WebP at
+quality 93 for windows with scenic artwork and lossless WebP for the rest.
+Match `--window-ratio` to the capture size. When the shots or captions
+change, export the 48-second film with its controls hidden at 1920 × 1200,
+24 fps, H.264, without audio. Use the first frame for
+[`film-poster.jpg`](../docs/assets/readme/film-poster.jpg).
+
+## Checks
 
 The homepage advances after 6.5 seconds at rest. Scrolling takes priority and
 progression resumes after a short pause. Reduced motion starts with progression
@@ -53,9 +76,10 @@ as `#privacy/offline` or `#developers/build`. Opening a guide pauses the tour
 while the lake animation continues. Verify Back, Forward and the close
 button from both the opening and closing scenes.
 
+Run `python3 -B Scripts/tests/test_site.py` from the repository root.
 Before publishing, check the tour and film on desktop and mobile. Try the
 feature tabs, Find in the privacy guide, model filter, enlarged screenshots,
-replay and links on the closing scene. Check that both download buttons
+replay and links on the closing scene. Check that all three download links
 point to the latest release and leave `appcast.xml` to the release process.
 
 ## Publishing

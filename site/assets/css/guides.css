@@ -257,10 +257,14 @@ html.reading {
   margin: 0;
   min-width: 0;
 }
+.finder + .finder {
+  margin-top: 2em;
+}
 .finder button,
 .finder img {
   display: block;
   width: 100%;
+  aspect-ratio: var(--window-ratio);
   border-radius: 14px;
   cursor: zoom-in;
 }
@@ -269,10 +273,11 @@ html.reading {
   line-height: 1.55;
   color: var(--body);
 }
-.finder a {
-  color: var(--mint);
-  text-decoration: underline;
-  text-underline-offset: 3px;
+.finder figcaption span {
+  display: block;
+  margin-top: 0.3em;
+  font-size: 0.85em;
+  color: #9dbcb7;
 }
 .answers details {
   border-bottom: 1px solid var(--rule);
@@ -298,6 +303,12 @@ html.reading {
 .answers details[open] p {
   margin: 0 0 28px;
   animation: arrive 0.36s both;
+}
+.answers figure {
+  margin: 0 0 28px;
+}
+.commands figure {
+  margin-top: 24px;
 }
 .download {
   display: inline-flex;
@@ -481,7 +492,21 @@ html.reading {
     position: static;
   }
   #front .intro {
-    top: 25%;
+    top: 18%;
+  }
+  #front header {
+    height: 15svh;
+  }
+  #front .destinations {
+    position: static;
+    gap: 2vw;
+    font-size: clamp(12px, 2vw, 14px);
+  }
+  #front nav {
+    gap: 2vw;
+  }
+  #front nav > a {
+    display: none;
   }
 }
 /* Only the interior feature and model pages need a full scene change. */

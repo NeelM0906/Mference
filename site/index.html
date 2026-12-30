@@ -13,17 +13,18 @@
       property="og:description"
       content="Ask questions about files, draft email and plan your week with private AI on your Mac. Free and open source for Apple silicon. No account required."
     />
-    <meta property="og:image" content="https://neelm0906.github.io/Mference/assets/lake/preview.jpg" />
+    <meta property="og:image" content="https://mference.app/assets/lake/preview.jpg?v=2" />
+    <meta property="og:image:alt" content="Mference for Mac beside a sunlit lake and a red cabin." />
     <meta name="theme-color" content="#ffe6b8" />
     <link rel="icon" href="assets/icon.png" />
     <link rel="preload" href="assets/fonts/Geist-SemiBold.otf" as="font" type="font/otf" crossorigin />
-    <link rel="stylesheet" href="assets/css/lake.css?v=7" />
+    <link rel="stylesheet" href="assets/css/lake.css?v=10" />
     <link rel="preload" href="assets/lake/day.webp" as="image" />
-    <link rel="stylesheet" href="assets/css/guides.css?v=5" />
+    <link rel="stylesheet" href="assets/css/guides.css?v=8" />
   </head>
   <body>
     <main id="screen">
-      <button class="skip" id="motion-toggle">Pause automatic scrolling</button>
+      <button id="motion-toggle" aria-description="Controls automatic scrolling">Pause tour</button>
       <button class="skip" data-step="2.8">Skip to features</button>
       <noscript
         ><style>
@@ -50,7 +51,14 @@
           #guides .guide-bar {
             display: none;
           }
+          #guides .guide-content a[href^="#"] {
+            display: contents;
+            pointer-events: none;
+            color: inherit;
+            text-decoration: none;
+          }
           .skip,
+          #motion-toggle,
           #hint,
           #start,
           nav button,
@@ -79,7 +87,7 @@
         </style>
         <div class="fallback">
           <a href="#privacy">Privacy</a><a href="#developers">Developers</a
-          ><a href="assets/film/mference-launch.mp4">Watch the film</a>
+          ><a href="assets/film/mference-launch.mp4?v=3">Watch the film</a>
         </div></noscript
       >
       <div id="scene" class="layer">
@@ -94,6 +102,10 @@
       <section class="layer" id="room" hidden>
         <canvas id="sound"></canvas>
         <div id="inside">
+          <div class="tour-bar">
+            <span>Sample data and scripted replies</span>
+            <button id="tour-toggle">Pause tour</button>
+          </div>
           <div class="story">
             <svg id="draw" viewBox="0 0 152 120" aria-hidden="true">
               <defs>
@@ -152,6 +164,127 @@
                 <path d="M26 22q6-1 10 4 1-6 7-8M42 33q4 0 7 3 1-4 5-6" fill="none" stroke="#e5eed4" stroke-width="1.8"/>
               </g>
 
+              <g data-icon="Chat" hidden="">
+                <path d="M27 16H98Q114 16 114 32V61Q114 76 98 76H53L26 94 29 76Q12 76 12 60V32Q12 16 27 16Z" fill="url(#paper)" stroke="#ffedc7" stroke-width="2"/>
+                <path d="M30 35H89M30 48H64" stroke="#34736a" stroke-width="4"/>
+                <path d="M69 48H122Q140 48 140 65V79Q140 94 124 94L128 108 102 94H69Q52 94 52 79V65Q52 48 69 48Z" fill="url(#pine)" stroke="#92d6b4" stroke-width="2"/>
+                <g fill="url(#brass)" stroke="#fff3c0">
+                  <circle cx="76" cy="71" r="4"/><circle cx="96" cy="71" r="4"/><circle cx="116" cy="71" r="4"/>
+                </g>
+              </g>
+
+              <g data-icon="Web" hidden="">
+                <path d="M49 110H103M76 99V110" fill="none" stroke="#eeb466" stroke-width="5"/>
+                <circle cx="76" cy="53" r="46" fill="url(#pine)" stroke="#ffe7aa" stroke-width="2"/>
+                <g transform="rotate(18 76 53)" fill="none" stroke="#91d2b5" stroke-width="1.8">
+                  <ellipse cx="76" cy="53" rx="24" ry="46"/>
+                  <path d="M76 7V99M30 53H122M37 28Q76 42 115 28M37 78Q76 64 115 78"/>
+                </g>
+                <path d="M28 53C-33 135 184 8 121 32" fill="none" stroke="url(#brass)" stroke-width="3"/>
+                <circle cx="111" cy="56" r="6" fill="url(#brass)" stroke="#fff4c4" stroke-width="1.5"/>
+              </g>
+
+              <g data-icon="Browser" hidden="">
+                <rect x="9" y="14" width="124" height="84" rx="10" fill="url(#pine)" stroke="#a9e5ca" stroke-width="2"/>
+                <path d="M10 35H132V87Q132 97 122 97H20Q10 97 10 87Z" fill="url(#paper)"/>
+                <g fill="#ffd590">
+                  <circle cx="22" cy="25" r="3"/><circle cx="32" cy="25" r="3"/><circle cx="42" cy="25" r="3"/>
+                </g>
+                <path d="M59 25H117" stroke="#a9d3c1" stroke-width="4"/>
+                <path d="M24 50H84M24 62H66" stroke="#528579" stroke-width="4"/>
+                <rect x="22" y="74" width="55" height="12" rx="4" fill="url(#jade)"/>
+                <path d="M89 53 139 83 118 87 130 106 119 112 107 93 95 108Z" fill="url(#brass)" stroke="#935526" stroke-width="2"/>
+              </g>
+
+              <g data-icon="Skills" hidden="">
+                <g transform="rotate(42 70 69)">
+                  <rect x="63" y="23" width="15" height="103" rx="6" fill="url(#pine)" stroke="#acf1ce" stroke-width="2"/>
+                  <path d="M64 30Q64 24 70 24Q77 24 77 30V51H64ZM64 92H77V99H64Z" fill="url(#brass)"/>
+                  <path d="M67 60V84" stroke="#acd8ae" stroke-width="2"/>
+                </g>
+                <path d="M107 3Q109 28 133 30Q109 32 107 57Q104 32 81 30Q104 27 107 3Z" fill="url(#brass)" stroke="#fff1b4" stroke-width="1.5"/>
+                <path d="M50 9Q52 25 67 27Q52 29 50 46Q48 29 33 27Q48 25 50 9ZM116 66Q117 81 133 83Q117 84 116 100Q114 84 99 83Q114 81 116 66Z" fill="url(#paper)"/>
+                <circle cx="26" cy="55" r="4" fill="url(#jade)"/>
+                <circle cx="84" cy="91" r="4" fill="url(#brass)"/>
+              </g>
+
+              <g data-icon="Unpay" hidden="">
+                <g transform="rotate(-8 66 60)">
+                  <rect x="13" y="22" width="111" height="73" rx="11" fill="url(#jade)" stroke="#b2f0d2" stroke-width="2"/>
+                  <path d="M14 38H123V51H14Z" fill="#184d46"/>
+                  <rect x="27" y="60" width="18" height="13" rx="3" fill="url(#brass)" stroke="#fadeae"/>
+                  <path d="M28 82H71" stroke="#fff0c9" stroke-width="3"/>
+                </g>
+                <circle cx="111" cy="79" r="31" fill="url(#brass)" stroke="#ffe7a0" stroke-width="2"/>
+                <circle cx="111" cy="79" r="24" fill="url(#pine)" stroke="#854828" stroke-width="1.5"/>
+                <path d="M122 71A14 14 0 0 0 98 74M98 65V75H108M100 87A14 14 0 0 0 124 84M124 93V83H114" fill="none" stroke="#ffecbe" stroke-width="3"/>
+              </g>
+
+              <g data-icon="Connections" hidden="">
+                <path d="M39 34 110 33 76 92ZM76 56V87M76 56 39 34M76 56 110 33" fill="none" stroke="#9edbc6" stroke-width="4"/>
+                <circle cx="39" cy="34" r="23" fill="url(#paper)" stroke="#ffedc1" stroke-width="2"/>
+                <path d="M27 26H51V42H27ZM27 27 39 36 51 27" fill="none" stroke="#29705c" stroke-width="2.6"/>
+                <circle cx="111" cy="33" r="23" fill="url(#jade)" stroke="#a4edcb" stroke-width="2"/>
+                <path d="M101 36 108 42 122 25" fill="none" stroke="#104641" stroke-width="4"/>
+                <circle cx="76" cy="89" r="24" fill="url(#pine)" stroke="#ffd286" stroke-width="2"/>
+                <path d="M68 79V74M84 79V74M64 80H88V84Q88 95 76 95Q64 95 64 84ZM76 95V104" fill="none" stroke="#fff0cc" stroke-width="3"/>
+                <circle cx="76" cy="56" r="8" fill="url(#brass)" stroke="#fff0bc" stroke-width="1.5"/>
+              </g>
+
+              <g data-icon="Sources" hidden="">
+                <g transform="rotate(-10 54 60)">
+                  <rect x="21" y="12" width="68" height="87" rx="6" fill="url(#jade)" stroke="#b6f0cf" stroke-width="1.6"/>
+                  <path d="M34 32H69M34 44H74M34 55H63M34 66H58" stroke="#dcf3d8" stroke-width="3"/>
+                </g>
+                <g transform="rotate(7 99 65)">
+                  <rect x="62" y="20" width="68" height="87" rx="6" fill="url(#paper)" stroke="#fff5cf" stroke-width="1.6"/>
+                  <path d="M76 38H107" stroke="#25645b" stroke-width="4"/>
+                  <path d="M76 52H114M76 63H104M76 74H114M76 85H92" stroke="#648779" stroke-width="2.6"/>
+                  <path d="M91 63H115" stroke="#e9a64b" stroke-width="6" opacity=".8"/>
+                </g>
+                <circle cx="119" cy="87" r="20" fill="url(#pine)" stroke="#ffd784" stroke-width="3"/>
+                <path d="M109 86 116 93 129 79" fill="none" stroke="#ffedbf" stroke-width="4"/>
+              </g>
+
+              <g data-icon="Notes" hidden="">
+                <g transform="rotate(-6 70 62)">
+                  <rect x="25" y="10" width="83" height="98" rx="8" fill="url(#pine)" stroke="#86c6a8" stroke-width="2"/>
+                  <rect x="32" y="11" width="73" height="93" rx="5" fill="url(#paper)"/>
+                  <path d="M26 28H37M26 45H37M26 62H37M26 79H37M26 96H37" stroke="url(#brass)" stroke-width="5"/>
+                  <path d="M49 30H80" stroke="#26665e" stroke-width="4"/>
+                  <path d="M49 45H91M49 55H81M49 65H85M49 75H69" stroke="#759383" stroke-width="2.8"/>
+                </g>
+                <g transform="rotate(34 108 62)">
+                  <rect x="101" y="9" width="14" height="83" rx="3" fill="url(#brass)" stroke="#fff1c5"/>
+                  <path d="M101 92H115L108 109Z" fill="#fce3b1"/>
+                  <path d="M105 102H111L108 110Z" fill="#0d3b3b"/>
+                  <path d="M101 21H115" stroke="#1d605c" stroke-width="5"/>
+                </g>
+              </g>
+
+              <g data-icon="Errands" hidden="">
+                <rect x="32" y="13" width="88" height="97" rx="8" fill="url(#pine)" stroke="#a1d7b9" stroke-width="2"/>
+                <rect x="39" y="20" width="74" height="83" rx="4" fill="url(#paper)"/>
+                <path d="M55 27V15H67A9 9 0 0 1 85 15H97V27Z" fill="url(#brass)" stroke="#aa6f32" stroke-width="1.5"/>
+                <circle cx="76" cy="15" r="3.6" fill="#1c534a"/>
+                <g fill="none" stroke="#33776b" stroke-width="3">
+                  <path d="M51 44 55 48 63 39M51 65 55 69 63 60M75 44H100M75 65H97M75 86H92"/>
+                  <circle cx="57" cy="86" r="6.2" stroke-width="2"/>
+                </g>
+              </g>
+
+              <g data-icon="Memory" hidden="">
+                <g transform="rotate(-9 68 60)">
+                  <rect x="20" y="19" width="99" height="78" rx="7" fill="url(#jade)" stroke="#b6f0cf" stroke-width="2"/>
+                  <path d="M34 34H65M34 44H84" stroke="#e8ffe0" stroke-width="2.6"/>
+                </g>
+                <g transform="rotate(6 86 69)">
+                  <rect x="33" y="35" width="99" height="68" rx="6" fill="url(#paper)" stroke="#fff0c7" stroke-width="1.6"/>
+                  <path d="M48 55H77M48 68H111M48 80H93" stroke="#4a8276" stroke-width="3.5"/>
+                  <path d="M96 35H116V66L106 57 96 66Z" fill="url(#brass)" stroke="#b57935" stroke-width="1.3"/>
+                </g>
+              </g>
+
               <g data-icon="Meetings" hidden="">
                 <path d="M9 30Q43 19 76 34 109 19 143 30V103Q107 95 85 108Q76 116 67 108 39 97 9 103Z" fill="url(#pine)" stroke="#8ed7b7" stroke-width="2.5"/>
                 <path d="M15 26Q46 19 76 32 106 19 137 26V97Q105 90 76 105 47 90 15 97Z" fill="#c4a267" stroke="#ffeac2" stroke-width="2"/>
@@ -187,7 +320,7 @@
                 <use href="#fir" fill="#ffdb8c" transform="translate(76 67) scale(.33 .29)"/>
               </g>
 
-              <g data-icon="Files" hidden="">
+              <g data-icon="Find" hidden="">
                 <path d="M15 34Q15 26 23 26H50Q55 26 59 31L66 38H122Q130 38 130 46V91Q130 100 122 100H23Q15 100 15 92Z" fill="url(#pine)" stroke="#91d4b6" stroke-width="2"/>
                 <path d="M26 92 22 30Q22 26 26 26L98 16Q102 16 103 20L112 88Z" fill="#e6ba70" stroke="#ffdf99" stroke-width="1.5"/>
                 <g transform="rotate(5 77 55)">
@@ -250,12 +383,54 @@
           <div id="features" role="group" class="steps" aria-label="App features"></div>
           <div id="display">
             <button id="preview" aria-label="Enlarge the app screenshot">
-              <img src="assets/shots/today.webp?v=2" alt="Mference Today with shortcuts to Mail, Meetings, Errands and Find" />
-              <img src="assets/shots/meetings.webp" alt="Meeting recording and audio import controls" />
-              <img src="assets/shots/mail.webp" alt="Mail with a public IETF meeting announcement open beside the inbox" />
-              <img src="assets/shots/find.webp" alt="Find searching Mference’s public release notes for “chat”" />
-              <img src="assets/shots/scan.webp" alt="Scan workspace for importing a receipt or document" />
-              <img src="assets/shots/calendar.webp" alt="Calendar showing selected sessions from the IETF 124 conference in Montréal" />
+              <img src="assets/shots/today.webp?v=4" data-feature="Today"
+                data-caption="See your schedule, mail and tasks together."
+                alt="Today shows two unread emails, a project estimate to send and four events on Wednesday." />
+              <img loading="lazy" fetchpriority="low" src="assets/shots/chat.webp?v=4" data-feature="Chat"
+                data-caption="Ask follow-up questions about your files."
+                alt="Two questions about paid time off with answers citing the employee handbook." />
+              <img loading="lazy" fetchpriority="low" src="assets/shots/find.webp?v=4" data-feature="Find"
+                data-caption="Search your files and preview matches."
+                alt="Find highlights the deadline for returning a security deposit in an apartment lease." />
+              <img loading="lazy" fetchpriority="low" src="assets/shots/sources.webp?v=4" data-feature="Sources"
+                data-caption="Compare documents and check the citations."
+                alt="Ask about sources compares a $750 studio quote with an $800 budget and cites both files." />
+              <img loading="lazy" fetchpriority="low" src="assets/shots/web.webp?v=4" data-feature="Web"
+                data-caption="Search the web and open the sources."
+                alt="An answer about the Moon links to NASA’s explanation of tidal locking." />
+              <img loading="lazy" fetchpriority="low" src="assets/shots/browser.webp?v=4" data-feature="Browser"
+                data-caption="Review a booking before you confirm it."
+                alt="The browser pauses at a restaurant’s booking form for two. You can approve it or take over." />
+              <img loading="lazy" fetchpriority="low" src="assets/shots/mail.webp?v=4" data-feature="Mail"
+                data-caption="Draft a reply and edit it before sending."
+                alt="An unsent reply to a meeting request with options to shorten or soften the draft." />
+              <img loading="lazy" fetchpriority="low" src="assets/shots/skills.webp?v=4" data-feature="Skills"
+                data-caption="Choose a skill or add your own."
+                alt="Skills lists Leak Check, Unpay and Unsubscribe, with Unpay’s instructions and permitted tools." />
+              <img loading="lazy" fetchpriority="low" src="assets/shots/unpay.webp?v=4" data-feature="Unpay"
+                data-caption="Find recurring charges in your email."
+                alt="In Chat, Unpay lists two subscriptions from receipts and totals them at $17.99 a month." />
+              <img loading="lazy" fetchpriority="low" src="assets/shots/meetings.webp?v=4" data-feature="Meetings"
+                data-caption="Record a meeting or transcribe a file."
+                alt="Meetings shows the next call, recording controls and four searchable recordings." />
+              <img loading="lazy" fetchpriority="low" src="assets/shots/notes.webp?v=4" data-feature="Notes"
+                data-caption="Turn a meeting recap into to-dos."
+                alt="A launch meeting summary lists a decision and two tasks with owners and due dates." />
+              <img loading="lazy" fetchpriority="low" src="assets/shots/calendar.webp?v=4" data-feature="Calendar"
+                data-caption="Find free time and block it off."
+                alt="Calendar highlights three openings of at least two hours on Thursday and Friday." />
+              <img loading="lazy" fetchpriority="low" src="assets/shots/errands.webp?v=4" data-feature="Errands"
+                data-caption="Keep track of what’s due."
+                alt="Errands groups personal tasks and a follow-up from a design review by due date." />
+              <img loading="lazy" fetchpriority="low" src="assets/shots/scan.webp?v=4" data-feature="Scan"
+                data-caption="Export receipt details to a spreadsheet."
+                alt="A receipt beside its extracted date, tax and $44.49 total, ready to export as CSV." />
+              <img loading="lazy" fetchpriority="low" src="assets/shots/memory.webp?v=4" data-feature="Memory"
+                data-caption="Choose what Mference remembers about you."
+                alt="Memory shows saved preferences with controls to pause, correct or forget each one." />
+              <img loading="lazy" fetchpriority="low" src="assets/shots/mcp.webp?v=5" data-feature="Connections"
+                data-caption="Choose which tools a chat can use."
+                alt="An example MCP connection shows which tools are on, which ask first and which need review." />
             </button>
           </div>
         </div>
@@ -289,13 +464,20 @@
         <canvas id="mountains"></canvas>
         <div id="models" class="range">
           <div>
-            <h2>Models that fit your machine</h2>
-            <p id="fit" aria-live="polite">Choose your Mac’s memory to highlight compatible models.</p>
+            <h2>Models for your Mac</h2>
+            <p id="fit">Choose your Mac’s memory. Pico and Alto require a <a href="#developers/build">source build</a>.</p>
           </div>
           <div role="group" class="modes" aria-label="Unified memory"></div>
         </div>
         <div id="summits"></div>
-        <div id="facts" aria-live="polite"></div>
+        <div id="facts" aria-live="polite" aria-atomic="true">
+          <div>
+            <h2></h2>
+            <p></p>
+            <small id="availability"></small>
+          </div>
+          <div><small>Download</small><strong></strong></div>
+        </div>
       </section>
       <section id="front" class="layer">
         <header>
@@ -315,8 +497,8 @@
           <h1>AI that stays<br />on your Mac.</h1>
           <p>
             Ask about a file, recap a meeting or draft a reply.<br class="copy" />
-            Mference works even when you’re offline.<br />
-            For Macs with 16 GB of memory or more.
+            Mference works offline, too.<br />
+            <span class="requirements">Apple silicon · macOS 26+ · 16 GB+ memory</span>
           </p>
           <div class="actions">
             <a class="pill" href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg"
@@ -351,8 +533,8 @@
         <div class="intro">
           <h2>Bring it<br />home.</h2>
           <p>
-            Free and open source for Apple silicon Macs with 16 GB<br class="copy" />
-            of memory or more and macOS 26 or later. No account required.
+            Free and open source. No account required.<br />
+            <span class="requirements">Apple silicon · macOS 26+ · 16 GB+ memory</span>
           </p>
           <div class="actions">
             <a class="pill" href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg"
@@ -388,11 +570,10 @@
         </svg>
       </button>
       <dialog id="film" aria-label="Mference for Mac walkthrough">
+        <div class="film-note">Sample data and scripted replies</div>
         <div id="caption"></div>
         <div id="viewport">
-          <div id="still">
-            <img src="assets/shots/notes.webp" alt="Published Mference release notes open in Notes" hidden />
-          </div>
+          <div id="still"></div>
         </div>
         <div id="fin">
           <img class="appmark" src="assets/icon.png" alt="" /><span>Mference</span>
@@ -400,7 +581,7 @@
         </div>
         <div class="transport">
           <button id="freeze">Pause</button
-          ><input type="range" id="scrub" aria-label="Film position" min="0" max="37" step=".01" /><button
+          ><input type="range" id="scrub" aria-label="Film position" min="0" max="48" step=".01" /><button
             id="done"
           >
             Close
@@ -408,7 +589,14 @@
         </div>
       </dialog>
     </main>
-    <dialog id="full"><img alt="Full size preview" /><button>Close preview</button></dialog>
+    <dialog id="full" aria-label="App screenshot">
+      <div class="pan" role="region" aria-label="Screenshot, scroll to explore when zoomed" tabindex="0"><img alt="" /></div>
+      <div class="preview-controls">
+        <span>Sample data and scripted replies</span>
+        <button id="zoom" aria-pressed="false">Zoom in</button>
+        <button id="close-preview" autofocus>Close</button>
+      </div>
+    </dialog>
     <section id="guides" hidden aria-label="Mference guides">
       <div class="guide-bar">
         <header>
@@ -460,18 +648,22 @@
           <section class="spread" id="offline">
             <div class="aside">
               <p class="eyeline">Offline mode</p>
-              <h2>What still works on the train?</h2>
-              <p>
-                Flip the switch to see what changes when Mference goes offline. This demo only changes the
-                page.
-              </p>
+              <h2>What works offline?</h2>
+              <p>Try the switch to see what changes. This demo only affects this page.</p>
+              <figure class="finder">
+                <button aria-label="Enlarge the offline settings screenshot">
+                  <img loading="lazy" src="assets/shots/privacy.webp?v=4"
+                    alt="Privacy settings with Offline mode on and Web access in chats turned off." />
+                </button>
+                <figcaption>Turn on Offline mode in Settings → Privacy.</figcaption>
+              </figure>
             </div>
             <div class="network">
               <button type="button" id="offline-switch" role="switch" aria-checked="false">
                 Offline mode<span aria-hidden="true"></span>
               </button>
               <p id="network-state" aria-live="polite">
-                Online features are available. You choose when to search the web or install a model.
+                Online features are available. You choose when to turn on Web in a chat.
               </p>
               <dl>
                 <dt>Chat, Find, Notes and Scan <span>On your Mac</span></dt>
@@ -479,10 +671,10 @@
                   Use installed models to search files, transcribe recordings, summarize meetings and read
                   receipts.
                 </dd>
-                <dt>Web search <span data-online="When asked">When asked</span></dt>
+                <dt>Web access in chats <span data-online="When enabled">When enabled</span></dt>
                 <dd>
-                  The bundled search engine sends a query to public search engines and fetches pages directly.
-                  Your full conversation stays on your Mac.
+                  Web lets a chat search, browse pages and use enabled MCP tools.
+                  Search queries can include text from your chat. Offline mode turns all three off.
                 </dd>
                 <dt>Model downloads <span data-online="During setup">During setup</span></dt>
                 <dd>
@@ -514,12 +706,45 @@
             </div>
             <figure class="finder">
               <button aria-label="Enlarge the Find screenshot">
-                <img src="assets/shots/find.webp" alt="Five matching files for “chat” in the Mference release notes" />
+                <img loading="lazy" src="assets/shots/find.webp?v=4"
+                  alt="A search for “security deposit” highlights the refund deadline in a lease." />
               </button>
-              <figcaption>
-                Find matched “chat” in five files from the
-                <a href="https://github.com/NeelM0906/Mference/tree/main/App/ReleaseNotes">Mference release notes</a>.
-              </figcaption>
+              <figcaption>Read the matching clause without opening the lease.</figcaption>
+            </figure>
+          </section>
+          <section class="spread" id="approvals">
+            <div class="aside">
+              <p class="eyeline">Approvals</p>
+              <h2>Review changes first.</h2>
+              <p>
+                With Ask first, Mference asks before changing your calendar by default.
+                Reading files and searching the web can run without a prompt when enabled.
+              </p>
+            </div>
+            <figure class="finder">
+              <button aria-label="Enlarge the approval screenshot">
+                <img loading="lazy" src="assets/shots/approvals.webp?v=4"
+                  alt="Mference asks for permission to add a piano lesson to Calendar." />
+              </button>
+              <figcaption>Check the date and time, then allow or decline the event.</figcaption>
+            </figure>
+          </section>
+          <section class="spread" id="outgoing">
+            <div class="aside">
+              <p class="eyeline">Privacy checks</p>
+              <h2>See what would be shared.</h2>
+              <p>
+                Mference 0.5.0 checks outgoing requests for secrets and asks before sharing
+                some private details. It can miss sensitive text.
+                Builds from main don’t run these checks.
+              </p>
+            </div>
+            <figure class="finder">
+              <button aria-label="Enlarge the privacy check screenshot">
+                <img loading="lazy" src="assets/shots/outgoing.webp?v=4"
+                  alt="A web search pauses because the query includes an email address from a message." />
+              </button>
+              <figcaption>Review the search query before it leaves your Mac.</figcaption>
             </figure>
           </section>
           <section class="spread" id="questions">
@@ -531,31 +756,82 @@
               <details open>
                 <summary>Where do my chats go?</summary>
                 <p>
-                  Mference runs the model locally. Chats, memory, notes, recordings and transcripts live on
-                  your Mac. You don’t need a Mference account. Web searches send a query outside your Mac when
-                  you use them.
+                  The model runs on your Mac. Chats, memories, notes and recordings are stored there.
+                  With Web on, searches can send text from your chat to search engines.
+                  The <a href="#features/browser">browser</a> can send page requests and form entries to websites.
+                  <a href="#features/connections">Connected tools</a> send their inputs to the service you choose.
+                  Check for sensitive details before approving a request.
                 </p>
               </details>
               <details>
-                <summary>Can I see what it remembers?</summary>
+                <summary>What does a private chat remember?</summary>
                 <p>
-                  Review saved memories and remove any you no longer want. Mark a chat private to keep it out
-                  of memory.
+                  A private chat can use enabled memories. It never adds new ones. You can
+                  <a href="#features/memory">review, pause or remove saved memories</a> at any time.
                 </p>
+                <figure class="finder">
+                  <button aria-label="Enlarge the private chat screenshot">
+                    <img loading="lazy" src="assets/shots/private.webp?v=4"
+                      alt="A private chat edits a piece of feedback with web and file access turned off." />
+                  </button>
+                  <figcaption>Use the lock next to New chat to start a private chat.</figcaption>
+                </figure>
               </details>
               <details>
-                <summary>Can it send mail on my behalf?</summary>
+                <summary>How does Mail work in chat?</summary>
                 <p>
-                  You review the draft and press Send. Calendar suggestions also wait for you to add them.
-                  Mference reads mail as text and removes tracking pixels.
+                  With permission, Chat can search and read Apple Mail. Type / or use + to pick a
+                  <a href="#features/skills">skill</a>. <a href="#features/unpay">Unpay</a> finds recurring
+                  charges in receipts. Unsubscribe contacts only the senders you select and approve.
+                  For email drafts, you press Send.
                 </p>
+                <figure class="finder">
+                  <button aria-label="Enlarge the Unsubscribe screenshot">
+                    <img loading="lazy" src="assets/shots/newsletters.webp?v=4"
+                      alt="Unsubscribe shows three newsletters and their unread counts in Chat." />
+                  </button>
+                  <figcaption>Choose which newsletters to leave.</figcaption>
+                </figure>
+              </details>
+              <details>
+                <summary>What does Leak Check do?</summary>
+                <p>
+                  It downloads a public breach list and compares it on your Mac with services in your mail.
+                  A match tells you a service had a breach. Your own account may be unaffected.
+                </p>
+                <figure class="finder">
+                  <button aria-label="Enlarge the Leak Check screenshot">
+                    <img loading="lazy" src="assets/shots/leak-check.webp?v=4"
+                      alt="Leak Check explains what it compares locally and which tool it uses." />
+                  </button>
+                  <figcaption>Review a skill’s instructions and permissions in Skills.</figcaption>
+                </figure>
+              </details>
+              <details>
+                <summary>Can I limit what Chat can change?</summary>
+                <p>Choose Read only to block changes, or set permissions for individual tools.</p>
+                <figure class="finder">
+                  <button aria-label="Enlarge the tool permissions screenshot">
+                    <img loading="lazy" src="assets/shots/tools.webp?v=4"
+                      alt="Tool settings show separate permissions for web search, files and calendar actions." />
+                  </button>
+                  <figcaption>Set the default for new chats in Settings → Tools.</figcaption>
+                </figure>
               </details>
               <details>
                 <summary>Which permissions will it ask for?</summary>
                 <p>
                   Access depends on the feature you open. Mail, Full Disk Access, Calendar, Reminders, Photos,
                   microphone, call audio and camera access are requested as needed.
+                  In Settings → Connections, choose an MCP service and turn on individual tools.
                 </p>
+                <figure class="finder">
+                  <button aria-label="Enlarge the Connections screenshot">
+                    <img loading="lazy" src="assets/shots/connections.webp?v=4"
+                      alt="MCP services, Apple Mail and Calendar in Settings, with Reminders sync turned off." />
+                  </button>
+                  <figcaption>Manage Apple apps and connected services in one place.</figcaption>
+                </figure>
               </details>
               <details>
                 <summary>What does an update check share?</summary>
@@ -607,8 +883,8 @@
               <p class="eyeline">Get started</p>
               <h2>From a fresh Terminal.</h2>
               <p>
-                Use an Apple silicon Mac with 16 GB of memory or more and macOS 26 or later. Install the
-                latest release or build the app from source with Xcode 26.
+                You’ll need Apple silicon and macOS 26 or later. The 0.5.0 download requires at least
+                16 GB of memory. For an 8 GB Mac, build from source and choose Pico.
               </p>
               <a
                 class="download"
@@ -626,8 +902,9 @@
               <pre><code>curl -fsSL https://raw.githubusercontent.com/NeelM0906/Mference/main/install.sh | bash</code></pre>
               <h3 id="build">Build the Mac app</h3>
               <p>
-                The app uses SwiftData and needs the full Xcode installation. Fetch the bundled search engine
-                once, then launch the app.
+                Install Xcode 26, then run these commands to fetch the search engine and launch Mference.
+                The main branch adds Pico and Alto. For Skills, Mail in chat, Browser,
+                MCP connections and outgoing privacy checks, use the 0.5.0 download.
               </p>
               <pre><code>git clone https://github.com/NeelM0906/Mference.git
 cd Mference
@@ -635,10 +912,31 @@ App/Scripts/searxng/prepare.sh --fetch
 App/Scripts/run.sh</code></pre>
               <h3 id="repack">Install a model</h3>
               <p>
-                Open Mference and choose <strong>Download Gemma…</strong> (7.5 GB, once). The other models are in
-                Settings → Models. The server uses the same files, in <code>~/llm-models/gguf</code>.
-                <a href="#models">Explore models →</a>
+                Choose a model in Settings → Models. Gemma 4 is the default on Macs with 16 GB or more.
+                The server uses the same files in <code>~/llm-models/gguf</code>.
               </p>
+              <p>
+                <a href="#models/pico">Pico · 3.7B</a> is K2-Horizon for Macs with 8 GB or more.
+                <a href="#models/alto">Alto · 30B</a> is Muse-Glimmer 1.5 for Macs with 32 GB or more.
+                Look for <strong>Muse</strong> in the app.
+              </p>
+              <p>
+                <a href="#models">Explore all five models →</a>
+              </p>
+              <figure class="finder">
+                <button aria-label="Enlarge the Models screenshot">
+                  <img loading="lazy" src="assets/shots/library.webp?v=4"
+                    alt="Settings shows Gemma 4 as the default model and a button to open the model library." />
+                </button>
+                <figcaption>Open Model library to download another model.</figcaption>
+              </figure>
+              <figure class="finder" id="alto">
+                <button aria-label="Enlarge the Alto coding example">
+                  <img loading="lazy" src="assets/shots/alto.webp?v=4"
+                    alt="A source build with Muse 30B selected shows how to keep a Swift array in order while removing duplicates." />
+                </button>
+                <figcaption>Alto appears as Muse 30B in source builds.</figcaption>
+              </figure>
             </div>
           </section>
           <section class="spread" id="engine">
@@ -675,7 +973,7 @@ App/Scripts/run.sh</code></pre>
               <h3>Embed the engine in Swift</h3>
               <p>
                 <code>MferenceEngine</code> links llama.cpp in process with Mference's Metal kernels and runs the
-                same three models.
+                same five models.
               </p>
               <a href="https://github.com/NeelM0906/Mference/blob/main/docs/ENGINE.md">Engine API ↗</a>
             </div>
@@ -704,8 +1002,8 @@ App/Scripts/run.sh</code></pre>
         </div>
       </article>
     </section>
-    <script src="assets/js/site.js?v=4"></script>
-    <script src="data.js?v=2"></script>
-    <script src="assets/js/lake.js?v=9"></script>
+    <script src="assets/js/site.js?v=5"></script>
+    <script src="data.js?v=3"></script>
+    <script src="assets/js/lake.js?v=12"></script>
   </body>
 </html>

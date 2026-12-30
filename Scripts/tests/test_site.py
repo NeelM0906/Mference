@@ -1,0 +1,80 @@
+"""Keep the public tour and privacy guide aligned with the Mac download."""
+from html.parser import HTMLParser
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+SITE = ROOT / "site"
+
+
+class Tour(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.shots = []
+        self.icons = []
+        self.section = None
+        self.text = {"offline": [], "outgoing": [], "questions": [], "get-started": []}
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "img" and "data-feature" in attrs:
+            self.shots.append(attrs)
+        if "data-icon" in attrs:
+            self.icons.append(attrs["data-icon"])
+        if tag == "section" and attrs.get("id") in self.text:
+            self.section = attrs["id"]
+
+    def handle_data(self, data):
+        if self.section:
+            self.text[self.section].append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "section":
+            self.section = None
+
+    def copy(self, section):
+        return " ".join("".join(self.text[section]).lower().split())
+
+
+class SiteTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tour = Tour()
+        cls.tour.feed((SITE / "index.html").read_text(encoding="utf-8"))
+        cls.tour.close()
+
+    def test_download_features_have_a_tour_stop(self):
+        names = [shot["data-feature"] for shot in self.tour.shots]
+        # These shipped on the 0.5.0 release branch ahead of main.
+        for feature in ("Skills", "Browser", "Unpay", "Connections"):
+            self.assertIn(feature, names)
+        self.assertEqual(len(names), len(set(names)))
+        self.assertCountEqual(names, self.tour.icons)
+        for shot in self.tour.shots:
+            with self.subTest(feature=shot["data-feature"]):
+                self.assertTrue(shot["data-caption"].strip())
+                self.assertTrue(shot["alt"].strip())
+                path = SITE / shot["src"].split("?")[0]
+                self.assertEqual(path.read_bytes()[8:12], b"WEBP")
+
+    def test_privacy_guide_covers_outgoing_requests(self):
+        # Check rendered copy separately from screenshot descriptions.
+        offline = self.tour.copy("offline")
+        questions = self.tour.copy("questions")
+        for topic in ("browse", "mcp tools", "text from your chat"):
+            with self.subTest(offline=topic):
+                self.assertIn(topic, offline)
+        for topic in ("form entries", "connected tools", "unsubscribe", "sensitive"):
+            with self.subTest(questions=topic):
+                self.assertIn(topic, questions)
+
+    def test_privacy_checks_are_specific_to_the_download(self):
+        # The release and main differ in OpenAgentFeatures.
+        outgoing = self.tour.copy("outgoing")
+        self.assertIn("0.5.0", outgoing)
+        self.assertRegex(outgoing, r"builds from main (?:don['’]t|do not) run these checks")
+        self.assertIn("outgoing privacy checks", self.tour.copy("get-started"))
+
+
+if __name__ == "__main__":
+    unittest.main()

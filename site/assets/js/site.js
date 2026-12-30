@@ -37,7 +37,7 @@
     toggle.setAttribute("aria-checked", String(offline));
     $(".network").classList.toggle("offline", offline);
     status.textContent = offline
-      ? "Web search, new downloads and update checks are paused. Apple Mail and Calendar manage their own connections."
+      ? "Search, browsing, connected tools, downloads and update checks are paused. Apple Mail and Calendar manage their own connections."
       : initialState;
     for (const label of $$("[data-online]")) label.textContent = offline ? "Paused" : label.dataset.online;
   };
