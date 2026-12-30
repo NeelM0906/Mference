@@ -381,8 +381,10 @@ public final class ConnectionLibrary {
         guard !definitions.contains(where: { $0.name == name }) else {
             return "Another tool that is on has nearly the same name"
         }
-        let own = tool.found.definition(chatName: name, connection: connection.name)
-        guard ContextBudget.tokens([], tools: definitions + [own].compactMap { $0 }) <= ToolAreaList.limit else {
+        guard let own = tool.found.definition(chatName: name, connection: connection.name) else {
+            return "This tool’s name is too long with the connection name included."
+        }
+        guard ContextBudget.tokens([], tools: definitions + [own]) <= ToolAreaList.limit else {
             return "Too many tools are on for a chat to hold. Turn one off first"
         }
         return nil

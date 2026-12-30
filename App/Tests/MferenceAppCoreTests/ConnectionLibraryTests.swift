@@ -72,6 +72,28 @@ import Testing
         #expect(search.effect == .leavesMac && search.defaultSetting == .allow && search.leavesMac)
     }
 
+    @Test func theCompleteChatNameMustFitTheParserLimit() async throws {
+        let fits = String(repeating: "a", count: 57), tooLong = fits + "b"
+        let service = try await FakeService.start([.init(name: fits, description: "Fits"),
+                                                   .init(name: tooLong, description: "Too long")])
+        defer { service.stop() }
+        let library = Self.library()
+        let id = try await library.add(name: "Linear", address: service.address)
+        var connection = try #require(library.connection(id))
+        let short = try #require(connection.tools.first { $0.id == fits })
+        let long = try #require(connection.tools.first { $0.id == tooLong })
+        #expect(library.turnOn(short, of: id))
+        #expect(library.reasonItStaysOff(long, of: id) != nil)
+        #expect(!library.turnOn(long, of: id))
+        #expect(library.plugins.first?.tools.map(\.name) == ["linear_" + fits])
+
+        // A previous version could store approval for both names.
+        for index in connection.tools.indices {
+            connection.tools[index].approved = connection.tools[index].found
+        }
+        #expect(ConnectionPlugin(connection, library: library).tools.map(\.name) == ["linear_" + fits])
+    }
+
     @Test func twoServicesWithTheSameToolBothWork() async throws {
         let first = try await FakeService.start([.init(name: "search")], result: { _, _ in FakeService.text("from one") })
         let second = try await FakeService.start([.init(name: "search")], result: { _, _ in FakeService.text("from two") })

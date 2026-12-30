@@ -90,7 +90,9 @@ public struct ConnectionTool: Sendable, Hashable, Codable {
 
     /// What the model reads; nil when the tool has a problem.
     func definition(chatName: String, connection: String) -> ToolDefinition? {
-        guard problem == nil, let parameters = ConnectionSchema.checked(schema) else { return nil }
+        // The model parser reads the full name, including the service prefix.
+        // Check here too for approvals stored by earlier versions.
+        guard chatName.utf8.count <= 64, problem == nil, let parameters = ConnectionSchema.checked(schema) else { return nil }
         return ToolDefinition(name: chatName, description: "From \(connection), an outside service: "
             + (words.isEmpty ? ConnectionSchema.plain(title, limit: 80) : words), parameters: parameters)
     }
