@@ -50,9 +50,19 @@
     shown = -1,
     active = 0;
   // Distribute the features between the cabin entrance and the mountain scene.
-  const spacing = (7.8 - 2.78) / (shots.length - 1);
+  const tourSpan = 7.8 - 2.78;
+  const spacing = tourSpan / (shots.length - 1);
   const keys = shots.map((_, i) => 2.78 + i * spacing);
   const home = $("#home");
+
+  // On touchscreens give each stop one viewport of natural scroll. Map just
+  // this part of the page so the camera path and autoplay timing stay intact.
+  const scrollSpan = matchMedia("(pointer: coarse)").matches ? shots.length - 1 : tourSpan;
+  document.body.style.setProperty("--extra-scroll", (scrollSpan - tourSpan) * 100 + "svh");
+  function mapTour(position, from, to) {
+    const progress = clamp((position - keys[0]) / from);
+    return position + progress * (to - from);
+  }
 
   const btn = (el, txt, fn) => {
     let b = document.createElement("button");
@@ -580,7 +590,7 @@
   }
   function jump(p) {
     point = p;
-    scrollTo(0, H * point);
+    scrollTo(0, H * mapTour(point, tourSpan, scrollSpan));
     expectedScroll = scrollY;
     prev = -1;
   }
@@ -591,9 +601,9 @@
     jump(0);
   }
   function go(target) {
-    stopTour();
-    // Returning from the footer shouldn't rewind every demo.
-    if (reduce || point >= 9.98) {
+    stopTour(6500);
+    // A shortcut to Models or back from the footer should skip intermediate screenshots.
+    if (reduce || point >= 9.98 || target > keys.at(-1)) {
       jump(target);
       if (!reduce)
         $("#screen").animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 420, easing: "ease-out" });
@@ -670,7 +680,6 @@
   const zoom = $("#zoom");
   function setZoom(on, x = 0.5, y = 0.5) {
     full.classList.toggle("zoomed", on);
-    zoom.setAttribute("aria-pressed", on);
     zoom.textContent = on ? "Fit to window" : "Zoom in";
     pan.scrollLeft = pan.scrollWidth * x - pan.clientWidth / 2;
     pan.scrollTop = pan.scrollHeight * y - pan.clientHeight / 2;
@@ -751,7 +760,7 @@
       jump(timeline(deckTime));
       if (deckTime >= 47.5) stopTour();
     } else {
-      const wanted = Math.min(10.5, Math.max(0, scrollY / H));
+      const wanted = Math.min(10.5, Math.max(0, mapTour(scrollY / H, scrollSpan, tourSpan)));
       const delta = wanted - point;
       point =
         reduce || Math.abs(delta) < 0.00015

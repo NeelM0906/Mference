@@ -122,7 +122,7 @@ keeps those messages intact. Existing model files stay on disk.
    in a chat. Ask for the source and check it before relying on a date or
    amount. Web search, Mail, Calendar and speech are optional. Connected
    services may sync data and some features need their own setup.
-4. To return to a long document in Gemma, MiniCPM5 or Pico, you can enable
+4. To return to a long document in Gemma or MiniCPM5, you can enable
    **Settings › Chat › Reuse the last long chat after restart**. This saves
    one encrypted checkpoint of up to 8 GiB. Private chats are excluded.
    Turn the option off to clear the checkpoint.

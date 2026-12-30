@@ -18,7 +18,7 @@
     <meta name="theme-color" content="#ffe6b8" />
     <link rel="icon" href="assets/icon.png" />
     <link rel="preload" href="assets/fonts/Geist-SemiBold.otf" as="font" type="font/otf" crossorigin />
-    <link rel="stylesheet" href="assets/css/lake.css?v=10" />
+    <link rel="stylesheet" href="assets/css/lake.css?v=11" />
     <link rel="preload" href="assets/lake/day.webp" as="image" />
     <link rel="stylesheet" href="assets/css/guides.css?v=8" />
   </head>
@@ -39,7 +39,7 @@
           #guides nav a:nth-child(-n + 2),
           #guides .actions,
           .finder,
-          .try,
+          .explore-models,
           .guide-end,
           .destinations {
             display: none;
@@ -593,7 +593,7 @@
       <div class="pan" role="region" aria-label="Screenshot, scroll to explore when zoomed" tabindex="0"><img alt="" /></div>
       <div class="preview-controls">
         <span>Sample data and scripted replies</span>
-        <button id="zoom" aria-pressed="false">Zoom in</button>
+        <button id="zoom">Zoom in</button>
         <button id="close-preview" autofocus>Close</button>
       </div>
     </dialog>
@@ -920,7 +920,7 @@ App/Scripts/run.sh</code></pre>
                 <a href="#models/alto">Alto · 30B</a> is Muse-Glimmer 1.5 for Macs with 32 GB or more.
                 Look for <strong>Muse</strong> in the app.
               </p>
-              <p>
+              <p class="explore-models">
                 <a href="#models">Explore all five models →</a>
               </p>
               <figure class="finder">
@@ -1004,6 +1004,6 @@ App/Scripts/run.sh</code></pre>
     </section>
     <script src="assets/js/site.js?v=5"></script>
     <script src="data.js?v=3"></script>
-    <script src="assets/js/lake.js?v=12"></script>
+    <script src="assets/js/lake.js?v=13"></script>
   </body>
 </html>

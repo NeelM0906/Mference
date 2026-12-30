@@ -38,7 +38,7 @@ body {
   overflow-x: clip;
 }
 body {
-  height: 1150svh;
+  height: calc(1150svh + var(--extra-scroll, 0svh));
 }
 button,
 a {
