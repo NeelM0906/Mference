@@ -10,8 +10,7 @@ public struct MailToolsPlugin: ToolPlugin {
     private let errands: Bool
     private let now: @Sendable () -> Date
     /// Sends the one-click request.
-    private let send: Send
-    typealias Send = @Sendable (URL) async -> UnsubscribeClient.Answer
+    private let client: UnsubscribeClient
     private let book = NewsletterBook()
     private let breaches: BreachList
 
@@ -37,15 +36,21 @@ public struct MailToolsPlugin: ToolPlugin {
                         send: { contacted($0); return .accepted }, breaches: BreachList(fetch: { _ in breaches }))
     }
 
-    /// Tests: a fixed day, and a web server on this Mac.
+    /// Tests and previews replace both the address lookup and the POST.
     init(source: any MailSource, permissions: any PermissionBroker, errands: Bool = OpenAgentFeatures.mailErrands,
-         now: @escaping @Sendable () -> Date,
-         send: @escaping Send = { await UnsubscribeClient().send(to: $0) }, breaches: BreachList = BreachList()) {
+         now: @escaping @Sendable () -> Date, mayReach: @escaping @Sendable (URL) async -> Bool = { _ in true },
+         send: @escaping @Sendable (URL) async -> UnsubscribeClient.Answer, breaches: BreachList = BreachList()) {
+        self.init(source: source, permissions: permissions, errands: errands, now: now,
+                  client: UnsubscribeClient(mayReach: mayReach, post: send), breaches: breaches)
+    }
+
+    init(source: any MailSource, permissions: any PermissionBroker, errands: Bool = OpenAgentFeatures.mailErrands,
+         now: @escaping @Sendable () -> Date, client: UnsubscribeClient = UnsubscribeClient(), breaches: BreachList = BreachList()) {
         self.source = source
         self.permissions = permissions
         self.errands = errands
         self.now = now
-        self.send = send
+        self.client = client
         self.breaches = breaches
     }
 
@@ -145,7 +150,7 @@ public struct MailToolsPlugin: ToolPlugin {
     static let mailboxes: [MailboxRef.Kind] = [.inbox, .sent, .drafts, .archive, .junk, .trash]
 
     @MainActor public func makeSession(_ context: ToolSessionContext) -> (any ToolSession)? {
-        MailToolsSession(shelf: MailShelf(source: source, permissions: permissions), now: now, send: send, book: book,
+        MailToolsSession(shelf: MailShelf(source: source, permissions: permissions), now: now, client: client, book: book,
                          breaches: breaches)
     }
 
@@ -336,7 +341,7 @@ final class MailToolsSession: ToolSession {
 
     private let shelf: MailShelf
     private let now: @Sendable () -> Date
-    private let send: MailToolsPlugin.Send
+    private let client: UnsubscribeClient
     private let book: NewsletterBook
     private let breaches: BreachList
     /// Parts of messages and lists this answer has read.
@@ -344,11 +349,11 @@ final class MailToolsSession: ToolSession {
     /// The year's newsletters, read once per answer.
     private let newsletters = Mutex<NewsletterScan?>(nil)
 
-    init(shelf: MailShelf, now: @escaping @Sendable () -> Date, send: @escaping MailToolsPlugin.Send,
+    init(shelf: MailShelf, now: @escaping @Sendable () -> Date, client: UnsubscribeClient,
          book: NewsletterBook, breaches: BreachList) {
         self.shelf = shelf
         self.now = now
-        self.send = send
+        self.client = client
         self.book = book
         self.breaches = breaches
     }
@@ -371,7 +376,7 @@ final class MailToolsSession: ToolSession {
             case MailToolsPlugin.findMail.name: try await find(call)
             case MailToolsPlugin.readMail.name: try await read(call)
             case MailToolsPlugin.listNewsletters.name: try await listNewsletters(call, context: context)
-            case MailToolsPlugin.unsubscribe.name: await unsubscribe(call, chosen: context.chosen ?? [])
+            case MailToolsPlugin.unsubscribe.name: await unsubscribe(call, context: context)
             case MailToolsPlugin.listCharges.name: try await listCharges(context)
             case MailToolsPlugin.checkLeaks.name: try await checkLeaks()
             default: AppleChangeTools.failure("There is no tool named \(call.name).")
@@ -588,8 +593,9 @@ final class MailToolsSession: ToolSession {
 
     /// Contacts nobody but the senders ticked on the approved card. A send is
     /// never cut off, so each request has a time limit of its own.
-    private func unsubscribe(_ call: ToolCall, chosen: Set<String>) async -> ToolOutcome {
+    private func unsubscribe(_ call: ToolCall, context: ToolRunContext) async -> ToolOutcome {
         // Without an answer to the boxes, nobody.
+        let chosen = context.chosen ?? []
         let ids = MailToolsPlugin.ids(call), ticked = ids.filter(chosen.contains)
         guard !ticked.isEmpty else {
             var outcome = AppleChangeTools.failure("Nobody was contacted, because no sender was ticked on a card.")
@@ -616,6 +622,12 @@ final class MailToolsSession: ToolSession {
         }
         // What this answer listed before is out of date.
         if targets.contains(where: { reason($0) != nil }) { newsletters.withLock { $0 = nil } }
+        // Stop or Offline during the Junk lookup must also prevent DNS lookups.
+        guard await context.mayStillStart(), !Task.isCancelled else {
+            var outcome = AppleChangeTools.failure("Nobody was contacted, because the request was stopped or is no longer allowed.")
+            outcome.madeProgress = false
+            return outcome
+        }
         // Two lists can have one address: that is one request.
         let places = Dictionary(grouping: targets.indices.filter { reason(targets[$0]) == nil }) { index -> URL? in
             if case .oneClick(let url) = targets[index].way { url } else { nil }
@@ -623,8 +635,8 @@ final class MailToolsSession: ToolSession {
         let answers = await withTaskGroup(of: ([Int], UnsubscribeClient.Answer).self) { group in
             for (url, indices) in places {
                 guard let url, let started = book.startAsking(indices.map { targets[$0] }) else { continue }
-                group.addTask { [send, book] in
-                    let answer = await send(url)
+                group.addTask { [client, book] in
+                    let answer = await client.send(to: url, mayStillStart: context.mayStillStart)
                     if answer != .accepted { book.takeBack(started) }
                     return (indices, answer)
                 }
@@ -640,6 +652,7 @@ final class MailToolsSession: ToolSession {
             case .refused(let status)?:
                 "did not confirm the request (its server answered \(status)), so it is not known whether it counted"
             case .unknown?: "did not answer, so it is not known whether the request arrived"
+            case .stopped?: "was not contacted, because the request was stopped or is no longer allowed"
             case .notSent?: "was not contacted: its address is not a public one, or could not be found"
             case nil: reason(newsletter) ?? "was already asked, so it was not contacted again"
             }

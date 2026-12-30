@@ -315,6 +315,87 @@ struct TickingApprover: ToolApprovalAsking {
         }
     }
 
+    @Test func unsubscribeRechecksOfflineAfterJunk() async throws {
+        let mail = CountingMailSource(MailNewsletterTests().source(Self.deals))
+        let plugin = MailToolsPlugin(source: mail, permissions: RecordingPermissionBroker(), errands: true,
+                                     now: { MailNewsletterTests.now }, mayReach: { _ in
+            Issue.record("DNS started while Offline")
+            return true
+        }, send: { _ in
+            Issue.record("POST started while Offline")
+            return .accepted
+        })
+        let registry = ToolRegistry()
+        _ = try registry.register(plugin)
+        var areas = ToolAreasInUse()
+        areas.use("mail")
+        let request = ToolRequest(conversation: UUID(), chips: [.web], settings: MailToolsTests.reading, areas: areas)
+        let pipeline = ToolPipeline(approvals: TickingApprover(base: ScriptedApprover([.approveOnce])),
+                                    asksBeforePrivateTextLeaves: true)
+        let open = registry.makeAnswer(for: request, mayLeaveMac: { .open })
+        let listing = try #require(open)
+        let text = await pipeline.run(toolCall("list_newsletters"), in: listing).outcome.content
+        let id = try #require(text.firstMatch(of: /id (n[0-9a-f]{16}): shop@old/)?.output.1)
+        let before = await mail.calls.count { $0 == "messages" }
+        let made = registry.makeAnswer(for: request, mayLeaveMac: {
+            await mail.calls.count { $0 == "messages" } > before ? .offline : .open
+        })
+        let answer = try #require(made)
+        let result = await pipeline.run(try leave([String(id)]), in: answer)
+        #expect(await mail.calls.count { $0 == "messages" } > before)
+        #expect(result.outcome.madeProgress == false)
+        #expect(result.outcome.content.contains("Nobody was contacted"))
+    }
+
+    /// Stop while one sender is still resolving and the other's POST has already started.
+    @Test func unsubscribeRechecksStopAfterDNS() async throws {
+        let resolving = Mutex(false), sent = Mutex<[String]>([])
+        let hold = AsyncStream<Void>.makeStream()
+        defer { hold.continuation.finish() }
+        let plugin = MailToolsPlugin(source: MailNewsletterTests().source(Self.deals),
+                                     permissions: RecordingPermissionBroker(), errands: true,
+                                     now: { MailNewsletterTests.now }, mayReach: { url in
+            if url.host() == "old.example" {
+                resolving.withLock { $0 = true }
+                for await _ in hold.stream {}
+            }
+            return true
+        }, send: { url in
+            sent.withLock { $0.append(url.host() ?? "") }
+            return .accepted
+        })
+        let registry = ToolRegistry()
+        _ = try registry.register(plugin)
+        var areas = ToolAreasInUse()
+        areas.use("mail")
+        let request = ToolRequest(conversation: UUID(), chips: [.web], settings: MailToolsTests.reading, areas: areas)
+        let made = registry.makeAnswer(for: request, mayLeaveMac: { .open })
+        let answer = try #require(made)
+        let log = EventLog()
+        let pipeline = ToolPipeline(approvals: TickingApprover(base: ScriptedApprover([.approveOnce, .approveOnce])),
+                                    asksBeforePrivateTextLeaves: true, record: log.append)
+        let text = await pipeline.run(toolCall("list_newsletters"), in: answer).outcome.content
+        let shop = try #require(text.firstMatch(of: /id (n[0-9a-f]{16}): shop@old/)?.output.1)
+        let deals = try #require(text.firstMatch(of: /id (n[0-9a-f]{16}): deals@skyline\.example/)?.output.1)
+        let call = try leave([String(shop), String(deals)])
+        let task = Task { await pipeline.run(call, in: answer) }
+        await waitUntil("one send and one DNS lookup") { resolving.withLock { $0 } && sent.withLock { !$0.isEmpty } }
+        task.cancel()
+        #expect(await task.value.status == .stillRunning)
+        hold.continuation.finish()
+        await waitUntil("the final unsubscribe result") { log.late != nil }
+        let result = try #require(log.late)
+        #expect(sent.withLock { $0 } == ["skyline.example"])
+        #expect(result.outcome.madeProgress == true)
+        #expect(result.outcome.content.hasPrefix("1 of 2 senders took the request"))
+        #expect(result.outcome.content.contains("deals@skyline.example (Skyline Deals): took the request."))
+        #expect(result.outcome.content.contains("shop@old.example (Old Shop): was not contacted"))
+        #expect(await pipeline.run(try leave([String(deals)]), in: answer).status == .badArguments)
+        let retry = await pipeline.run(try leave([String(shop)]), in: answer)
+        #expect(retry.outcome.content.hasPrefix("1 of 1 sender took the request"))
+        #expect(sent.withLock { $0 } == ["skyline.example", "old.example"])
+    }
+
     /// Junk is never contacted, nor is a sender nobody listed, or one that
     /// would need more than the one request.
     @Test func aCardNeverHoldsASenderThatMustNotBeContacted() async throws {

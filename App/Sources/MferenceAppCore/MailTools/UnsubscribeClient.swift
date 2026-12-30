@@ -20,15 +20,19 @@ struct UnsubscribeClient: Sendable {
         case unknown
         /// Nothing was sent: the address is not a public https one.
         case notSent
+        /// The call stopped or lost permission before the POST.
+        case stopped
     }
 
     private let timeout: TimeInterval
+    private let post: (@Sendable (URL) async -> Answer)?
     private let mayReach: @Sendable (URL) async -> Bool
 
     /// `mayReach`: tests over a server on this Mac pass their own.
     init(timeout: TimeInterval = 20, mayReach: @escaping @Sendable (URL) async -> Bool = {
         await Self.isPublic($0, resolver: HostPolicy.systemResolver)
-    }) {
+    }, post: (@Sendable (URL) async -> Answer)? = nil) {
+        self.post = post
         self.timeout = timeout
         self.mayReach = mayReach
     }
@@ -40,7 +44,7 @@ struct UnsubscribeClient: Sendable {
         return (try? await WebHTTP.requirePublic(url, resolver: resolver)) != nil
     }
 
-    func send(to url: URL) async -> Answer {
+    func send(to url: URL, mayStillStart: @Sendable () async -> Bool = { true }) async -> Answer {
         // The certificate check that follows ties the connection to this
         // name, so a name that moves to a local address later gets no request.
         guard await mayReach(url) else { return .notSent }
@@ -63,6 +67,9 @@ struct UnsubscribeClient: Sendable {
         // The system would name this app and the person's languages.
         request.setValue("Mozilla/5.0 (Macintosh)", forHTTPHeaderField: "User-Agent")
         request.setValue("en", forHTTPHeaderField: "Accept-Language")
+        // DNS can outlast the approval. Once the POST starts, keep its real result.
+        guard await mayStillStart(), !Task.isCancelled else { return .stopped }
+        if let post { return await post(url) }
         // The answer's text is not read: only whether it said yes.
         guard let (_, response) = try? await session.bytes(for: request),
               let status = (response as? HTTPURLResponse)?.statusCode else {
