@@ -10,6 +10,11 @@ struct MailCharge: Sendable, Hashable {
     var namesSubscription: Bool
     /// The periods it names ("annual plan").
     var periods: Set<ChargeCadence> = []
+    /// The Mail account that received the receipt. Used only for grouping.
+    var accountKey: String
+
+    struct SenderKey: Hashable { var account, address: String }
+    var senderKey: SenderKey { SenderKey(account: accountKey, address: address.lowercased()) }
 }
 
 /// Reads what was charged from one receipt. It never guesses: a mail whose

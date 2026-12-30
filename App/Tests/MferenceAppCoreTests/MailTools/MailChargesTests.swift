@@ -15,7 +15,7 @@ import Testing
         daysAgo.map { MailCharge(sender: sender, address: "\(sender.lowercased())@example.com",
                                  date: now.addingTimeInterval(-$0 * 86_400),
                                  money: MailMoney(currency: currency, amount: Decimal(string: amount)!),
-                                 namesSubscription: subscription) }
+                                 namesSubscription: subscription, accountKey: MailToolsTests.account) }
     }
 
     // MARK: Amounts
@@ -443,6 +443,40 @@ import Testing
         let none = try await report([]).outcome.content
         #expect(none.hasPrefix("No charge that comes back was found in 0 receipts since"))
         #expect(!none.contains("<<<"))
+    }
+
+    /// Matching dates and prices in separate accounts are independent bills.
+    @Test(arguments: ["a@shop.example", "b@pay.example"])
+    func separateAccountsKeepTheirOwnCharges(_ secondAddress: String) async throws {
+        var mail: [(message: MailMessageSummary, body: String)] = []
+        for ago in [60.0, 30, 0] {
+            let row = Int64(mail.count + 1)
+            let first = Self.receipt(row, "Shop", "a@shop.example", "Receipt", daysAgo: ago)
+            var second = Self.receipt(row + 1, "Shop", secondAddress, "Receipt", daysAgo: ago)
+            second.mailbox = MailboxRef(url: "imap://second-account/INBOX")
+            mail.append((first, "Total US$10.00"))
+            mail.append((second, "Total US$10.00"))
+        }
+        // An invoice in another folder of the first account is still a copy.
+        mail.append((Self.receipt(7, "Shop", "a@shop.example", "Invoice", daysAgo: 0, in: "Archive"), "Total US$10.00"))
+        let text = try await report(mail).outcome.content
+        #expect(text.hasPrefix("2 charges that come back in 7 receipts"))
+        #expect(text.contains("Seen in these receipts: 60.00 USD."))
+        #expect(text.contains("at their latest price: 240.00 USD a year."))
+        #expect(!text.contains("told twice"))
+        #expect(!text.contains("second-account"))
+    }
+
+    @Test func aSingleSubscriptionInAnotherAccountIsStillListed() async throws {
+        var mail = [60.0, 30, 0].enumerated().map { index, ago in
+            (message: Self.receipt(Int64(index), "Shop", "a@shop.example", "Receipt", daysAgo: ago), body: "Total US$10.00")
+        }
+        var other = Self.receipt(4, "Shop", "a@shop.example", "Subscription receipt", daysAgo: 0)
+        other.mailbox = MailboxRef(url: "imap://second-account/INBOX")
+        mail.append((other, "Monthly plan\nTotal US$10.00"))
+        let text = try await report(mail).outcome.content
+        #expect(text.contains("Seen once, may come back, not in the totals:"))
+        #expect(text.contains("Seen in these receipts: 30.00 USD."))
     }
 
     /// A shop and its payment service both write: both are listed, with a word.

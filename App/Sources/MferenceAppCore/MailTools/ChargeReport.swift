@@ -57,7 +57,7 @@ struct ChargeReport: Sendable {
                 texts.append((message, ChargeReader.money(subject: message.subject, body: text).map {
                     MailCharge(sender: message.senderName, address: message.senderAddress, date: message.date, money: $0,
                                namesSubscription: ChargeReader.namesSubscription(message.subject + "\n" + text),
-                               periods: ChargeReader.periods(message.subject + "\n" + text))
+                               periods: ChargeReader.periods(message.subject + "\n" + text), accountKey: message.mailbox.accountKey)
                 }))
             } catch is MailShelf.Forged {
                 report.forged += 1
@@ -73,9 +73,9 @@ struct ChargeReport: Sendable {
         report.unclear = theirs.count - charges.count
         report.recurring = RecurringCharges.find(in: charges)
         let counted = Set(report.recurring.flatMap(\.charges))
-        let again = Dictionary(grouping: charges, by: { $0.address.lowercased() })
+        let again = Dictionary(grouping: charges, by: \.senderKey)
         report.once = charges.filter {
-            $0.namesSubscription && !counted.contains($0) && again[$0.address.lowercased()]?.count == 1
+            $0.namesSubscription && !counted.contains($0) && again[$0.senderKey]?.count == 1
         }
         let named = Set(report.once)
         report.others = charges.count { charge in

@@ -73,8 +73,9 @@ enum RecurringCharges {
     /// rhythm, or two when the mail itself speaks of a subscription: two
     /// equal purchases a month apart are not one.
     static func find(in charges: [MailCharge]) -> [RecurringCharge] {
+        struct Group: Hashable { var sender: MailCharge.SenderKey, currency: String }
         var found: [RecurringCharge] = []
-        for sent in Dictionary(grouping: charges, by: { "\($0.address.lowercased()) \($0.money.currency)" }).values {
+        for sent in Dictionary(grouping: charges, by: { Group(sender: $0.senderKey, currency: $0.money.currency) }).values {
             found += series(in: withoutCopies(sent))
         }
         return found.sorted { a, b in
@@ -92,6 +93,7 @@ enum RecurringCharges {
     /// shop and the service it takes payments with. A mail or two of one of
     /// them may be missing.
     static func mayBeOne(_ a: RecurringCharge, _ b: RecurringCharge) -> Bool {
+        guard a.latest.accountKey == b.latest.accountKey else { return false }
         let (few, many) = a.charges.count <= b.charges.count ? (a.charges, b.charges) : (b.charges, a.charges)
         return a.latest.address.lowercased() != b.latest.address.lowercased() && many.count - few.count <= max(1, many.count / 4)
             && few.allSatisfy { one in
@@ -100,7 +102,7 @@ enum RecurringCharges {
     }
 
     static func isCopy(_ a: MailCharge, of b: MailCharge) -> Bool {
-        a.money == b.money && a.address.lowercased() == b.address.lowercased() && abs(a.date.timeIntervalSince(b.date)) < 86_400
+        a.money == b.money && a.senderKey == b.senderKey && abs(a.date.timeIntervalSince(b.date)) < 86_400
     }
 
     /// A receipt and an invoice for the same charge on the same day are one.
