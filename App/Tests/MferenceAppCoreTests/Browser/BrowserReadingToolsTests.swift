@@ -16,7 +16,8 @@ import WebKit
         init(_ pages: [String: String], delays: [String: Double] = [:], rule: BrowserAddressRule = BrowserNavigationGuardTests.here) async throws {
             site = try await LoopbackSite(pages, delays: delays)
             agent = BrowserAgent(rule: rule, rules: folder)
-            let context = ToolSessionContext(conversation: chat, chips: [.web])
+            var context = ToolSessionContext(conversation: chat, chips: [.web])
+            context.offeredTools = Set([BrowserTools.open, BrowserTools.read, BrowserTools.scroll, BrowserTools.back].map(\.name))
             plugin = try #require(BrowserPlugin(agent: agent).forAnswer(context) as? BrowserPlugin)
             session = try #require(plugin.makeSession(context))
         }
@@ -49,14 +50,13 @@ import WebKit
 
     // MARK: What the model and the settings see
 
-    @Test func theToolsPromiseOnlyReading() throws {
+    @Test func readOnlyChatsCanLookButNeverAct() throws {
         let plugin = BrowserPlugin(agent: BrowserAgent(rule: .shipped, rules: .temporaryDirectory))
-        #expect(plugin.tools.map(\.name) == ["browser_open", "browser_read", "browser_scroll", "browser_back"])
-        #expect(plugin.tools.allSatisfy { $0.effect == .leavesMac && $0.runsInReadOnly } && plugin.chip == .web, "all of them need Web on")
+        let usable = plugin.tools.filter {
+            ToolPermissionPolicy.decide(spec: $0, mode: .readOnly, setting: nil, webEnabled: true) != .refuse(.readOnly)
+        }
+        #expect(usable.map(\.name) == ["browser_open", "browser_read", "browser_scroll", "browser_back"])
         #expect(plugin.needsPrivateTextCheck && plugin.returnsPrivateText)
-        let said = plugin.tools.map(\.definition.description).joined(separator: " ")
-        #expect(said.contains("It only reads: it cannot press, fill in, sign in or send."))
-        for word in ["choose", "submit", "book", "control"] { #expect(!said.lowercased().contains(word), "\(word)") }
         for mode in ToolPermissionMode.allCases {
             for setting in [ToolSetting.allow, .ask, nil] {
                 #expect(ToolPermissionPolicy.decide(spec: BrowserTools.open, mode: mode, setting: setting, webEnabled: true) == .ask(mayAllowForChat: true))
@@ -222,7 +222,7 @@ import WebKit
         _ = try registry.register(answer.plugin)
         var use = ToolAreasInUse()
         use.use(BrowserTools.area.id)
-        var request = ToolRequest(conversation: answer.chat, chips: [.web])
+        var request = ToolRequest(conversation: answer.chat, mode: .readOnly, chips: [.web])
         request.areas = use
         let running = try #require(registry.openAnswer(for: request)), pipeline = ToolPipeline(approvals: approvals, asksBeforePrivateTextLeaves: true)
         var asked: [ToolPresentation] = []
@@ -238,8 +238,10 @@ import WebKit
             }
             return await call.value.fullContent
         }
-        #expect(await run("browser_open", ["url": answer.site.address("/museum"), "goal": "x"]).contains(BrowserErrandPages.hours))
-        #expect(asked.map(\.preview) == ["Site: 127.0.0.1\nPage: \(answer.site.address("/museum"))"])
+        let first = await run("browser_open", ["url": answer.site.address("/museum"), "goal": "x"])
+        #expect(first.contains(BrowserErrandPages.hours) && first.contains("Links, to open with browser_open:"))
+        #expect(!first.contains("Controls, by number:"))
+        #expect(asked.map(\.preview) == ["Goes into this page: 127.0.0.1. The site can use it from then on.\nPage: \(answer.site.address("/museum"))"])
         #expect(await run("browser_open", ["url": answer.site.address("/museum/tickets"), "goal": "x"]).contains(BrowserErrandPages.price))
         _ = await run("browser_scroll", ["direction": "down"])
         #expect(asked.count == 1, "the site was allowed for this chat")

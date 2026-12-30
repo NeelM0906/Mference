@@ -97,6 +97,14 @@ import WebKit
         #expect(reading.forModel.contains(#"1 button "Search", shown as "Place order""#))
     }
 
+    @Test func onlyALinkThatJustOpensAnAddressIsPlain() async throws {
+        let reading = try await reading("""
+        <a href="/a">Plain</a><a href="#top">Jump</a><a href="javascript:void 0">Script</a><a href="/b" onclick="void 0">Answered</a>
+        <a href="/c" download>File</a><a href="/d" role="button">Button</a><a href="mailto:a@b.example">Mail</a><span role="link" onclick="void 0">Drawn</span>
+        """)
+        #expect(reading.controls.map(\.isPlainLink) == [true, false, false, false, false, nil, false, false])
+    }
+
     @Test func drawnCheckboxesAndClickableCardsCount() async throws {
         let reading = try await reading("""
         <label><input type="checkbox" style="opacity:0;position:absolute">Gift wrap</label>

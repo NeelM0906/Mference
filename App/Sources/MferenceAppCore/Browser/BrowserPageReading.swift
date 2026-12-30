@@ -45,6 +45,8 @@ struct BrowserControl: Sendable, Hashable, Decodable {
     var isInvalid: Bool?
     /// The other site a link leads to, or its scheme ("mailto:").
     var leadsTo: String?
+    /// A web link without a script, download or button role.
+    var isPlainLink: Bool?
     /// Links only: the whole address, when it may be told.
     var address: String?
     /// It stands in the site's own menus, header or footer.

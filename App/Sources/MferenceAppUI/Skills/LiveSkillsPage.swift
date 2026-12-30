@@ -78,7 +78,8 @@ public final class LiveSkillsPage: SkillsPage {
             .compactMap { $0 }.map { ".!?".contains($0.last ?? ".") ? $0 : $0 + "." }.joined(separator: " ")
         let (listed, unknown) = document.tools(known: Set(known.map(\.name)))
         let chips = listed.compactMap { name in known.first { $0.name == name } }.map { spec in
-            SkillCard.Tool(spec.title, asks: ToolPermissionPolicy.rule(for: spec.effect, in: .askFirst) == .asks)
+            SkillCard.Tool(spec.title, asks: spec.defaultSetting == .ask || !spec.mayBeAllowed
+                               || ToolPermissionPolicy.rule(for: spec.effect, in: .askFirst) == .asks)
         }
         var note = document.allowedTools == nil
             ? ["It doesn't list its tools, so it can only use tools that look, never ones that change or send."]

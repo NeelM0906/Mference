@@ -156,13 +156,16 @@ weights are not bundled with Mference.
 
 The app in `App/` is its own Swift package with its own
 [`Package.resolved`](App/Package.resolved). Beyond the engine graph below, it
-adds two packages. Both have license texts in the installed app under
+adds five packages. All have license texts in the installed app under
 `Contents/Resources/Licenses/`.
 
 | Package | Version | License in locked checkout |
 | --- | --- | --- |
 | [FluidAudio](https://github.com/FluidInference/FluidAudio) | 0.18.4 (traits `Diarizer`) | Apache-2.0 |
 | [Sparkle](https://github.com/sparkle-project/Sparkle) | 2.10.1 | See the bundled terms under `Licenses/sparkle/` |
+| [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk) | 1.0.0 | Apache-2.0 and MIT during relicensing |
+| [swift-log](https://github.com/apple/swift-log) | 1.18.0 | Apache-2.0 with upstream NOTICE |
+| [Yams](https://github.com/jpsim/Yams) | 6.4.1 | MIT |
 
 FluidAudio's manifest also declares the prebuilt `NemoTextProcessing`
 xcframework (from `FluidInference/text-processing-rs`). With the traits above
@@ -191,6 +194,33 @@ and full attribution are in
   `FluidInference/speaker-diarization-coreml`, CC BY 4.0 (pyannote,
   WeSpeaker, BUT Speech@FIT and Fluid Inference; modified Core ML
   conversions), and LS-EEND, `FluidInference/ls-eend-coreml`, MIT.
+
+### libyaml in Yams
+
+Yams includes [libyaml 0.2.7](https://github.com/yaml/libyaml/blob/0.2.7/License) in its CYaml target.
+
+```text
+Copyright (c) 2017-2020 Ingy döt Net
+Copyright (c) 2006-2016 Kirill Simonov
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## Swift package graph
 

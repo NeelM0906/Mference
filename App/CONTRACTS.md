@@ -322,7 +322,9 @@ nothing in it had to be reviewed. Otherwise it holds the
 tool, the time, the person's answer and that there was private text; from a
 private chat, or one made private while it answers, not even the last. Nothing
 is masked: parts of a text always gave the rest away. The marks below exist only
-while that check is on, so no recorder ships before it.
+while that check is on. The app uses `PrivacyCheck` and discards the row
+without storing a history. Privacy checks are heuristic. They cannot detect
+every secret or recognize every paraphrase.
 
 An empty search, or a page address that cannot be read, is refused as a wrong
 argument before all this, so it leaves no row. Right before a call runs, the
@@ -335,8 +337,8 @@ The pipeline also compares the outgoing text with the chat's private text
 attachments, memories, Calendar's hidden context and Review in Chat's excerpts.
 A copied address, number, name, code or five-word phrase that the person did not
 type asks first, whatever the chat allows. A date is no number. It misses text that was reworded,
-translated, encoded or split over several calls. This stays off in the shipped
-app until `OpenAgentFeatures.asksBeforePrivateTextLeaves` is turned on.
+translated, encoded or split over several calls. The shipped app enables this
+check through `OpenAgentFeatures.asksBeforePrivateTextLeaves`.
 
 One approval covers a part to the same receiver for the rest of that answer
 (2026-12-24), until the person says no to a card for that receiver. It never
@@ -370,13 +372,13 @@ private text, not the person's words.
 ## Mail in chats (2026-12-24)
 
 `MailToolsPlugin` (id `mail-tools`, area `mail`) finds and reads Apple Mail in a
-chat. It is off in the shipped app until `OpenAgentFeatures.mailTools` is turned
-on, together with `asksBeforePrivateTextLeaves`: it sets
-`needsPrivateTextCheck`, so it does nothing without that check. The app then
-offers exactly `find_mail` and `read_mail`. Any other tool of the plugin needs
-`OpenAgentFeatures.mailErrands` as well.
-
-Both tools start as Ask. One "Allow for this chat" covers both.
+chat. `OpenAgentFeatures.mailTools` and `asksBeforePrivateTextLeaves` ship
+together. The plugin requires the private text check. The `find_mail` and
+`read_mail` tools start as Ask. One "Allow for this chat" covers both.
+With `mailErrands` enabled it also offers `list_newsletters`, `unsubscribe`,
+`list_recurring_charges` and `check_leaks`. Sending an unsubscribe request
+requires a separate approval with the chosen senders. The three bundled
+skills use only the tools listed in their respective `SKILL.md` files.
 
 `AppleServices.mailTools` is the one instance, with a mail source of its own, as
 `AppleMailSource` remembers what the Mail screen read last. Previews, tests and

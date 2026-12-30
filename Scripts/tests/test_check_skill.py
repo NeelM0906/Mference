@@ -71,6 +71,14 @@ class CheckSkillTests(unittest.TestCase):
         self.assertNotIn("Problem", out)
         self.assertNotIn("Note", out)
 
+    def test_mferences_own_skills_are_ready_to_add(self):
+        own = sorted(path.parent for path in (ROOT / "App/Resources/Skills").glob("*/SKILL.md"))
+        self.assertEqual([path.name for path in own], ["leak-check", "unpay", "unsubscribe"])
+        code, out = self.run_checker(*own)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("Problem", out)
+        self.assertNotIn("Note", out)
+
     def test_one_bad_skill_fails_the_run(self):
         with tempfile.TemporaryDirectory() as temp:
             bad = Path(temp) / "bad"

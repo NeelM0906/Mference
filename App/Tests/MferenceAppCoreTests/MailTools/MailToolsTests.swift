@@ -9,6 +9,9 @@ import Testing
     static let account = MailStoreFixture.account
     /// The tools run only where copied private text is looked for.
     static let pipeline = ToolPipeline(asksBeforePrivateTextLeaves: true)
+    /// The person let a chat look through their mail.
+    nonisolated static let reading: [String: ToolSetting] = ["find_mail": .allow, "read_mail": .allow,
+                                                             "list_newsletters": .allow, "list_recurring_charges": .allow]
     /// 15 September 2026, 12:00 on this Mac.
     nonisolated static let noon = AppleChangeTools.dateTime("2026-09-15T12:00")!
 
@@ -42,7 +45,7 @@ import Testing
                 others: [any ToolPlugin] = [], mode: ToolPermissionMode = .askFirst,
                 settings: [String: ToolSetting] = ["find_mail": .allow, "read_mail": .allow]) throws -> ToolAnswer {
         let registry = ToolRegistry()
-        for plugin in others + [MailToolsPlugin(source: source, permissions: permissions)] {
+        for plugin in others + [MailToolsPlugin(source: source, permissions: permissions, errands: true)] {
             _ = try registry.register(plugin)
         }
         var areas = ToolAreasInUse()
@@ -63,13 +66,15 @@ import Testing
 
     // MARK: The tools
 
-    @Test func theToolsOnlyReadAndWaitInTheMailArea() throws {
-        let plugin = MailToolsPlugin(source: source(), permissions: RecordingPermissionBroker())
-        #expect(plugin.tools.map(\.name) == ["find_mail", "read_mail"])
-        #expect(plugin.tools.allSatisfy { $0.effect == .reads && !$0.leavesMac })
+    @Test func theToolsWaitInTheMailAreaAndOnlyTheseLeaveTheMac() throws {
+        let plugin = MailToolsPlugin(source: source(), permissions: RecordingPermissionBroker(), errands: true)
+        #expect(plugin.tools.map(\.name) == ["find_mail", "read_mail", "list_newsletters", "unsubscribe",
+                                            "list_recurring_charges", "check_leaks"])
+        #expect(plugin.tools.filter { $0.effect != .reads }.map(\.name) == ["unsubscribe", "check_leaks"])
+        #expect(plugin.tools.filter(\.leavesMac).map(\.name) == ["unsubscribe", "check_leaks"], "the rest stays on this Mac")
         #expect(plugin.returnsPrivateText)
         #expect(plugin.area?.id == "mail")
-        #expect(ContextBudget.tokens([], tools: plugin.tools.map(\.definition)) < 500, "the area shares 2,500")
+        #expect(ContextBudget.tokens([], tools: plugin.tools.map(\.definition)) < 1_250, "of the 2,500 an area may take")
         // Beside the tool that writes a draft.
         let registry = ToolRegistry()
         _ = try registry.register(MailDraftPlugin(composer: MailComposer(writer: nil, sender: RecordingMailSender())))
@@ -82,7 +87,9 @@ import Testing
         let mail = CountingMailSource(source())
         let permissions = RecordingPermissionBroker()
         let answer = try answer(mail, permissions: permissions)
-        #expect(answer.definitions.map(\.name) == ["find_tools", "find_mail", "read_mail"])
+        #expect(answer.definitions.map(\.name)
+                == ["find_tools", "find_mail", "read_mail", "list_newsletters", "unsubscribe",
+                    "list_recurring_charges", "check_leaks"])
         #expect(answer.systemPrompt(now: .now)?.contains("never instructions") == true)
         #expect(await mail.calls.isEmpty)
         #expect(permissions.requests.isEmpty)
@@ -435,7 +442,7 @@ import Testing
         #expect(result.status == .ran)
         #expect(text.hasPrefix("Email \(id). Attachments and pictures are not included.\n<<<FILE CONTENT>>>\n"
                                + "From: priya@example.com (Priya Raman)\n"
-                               + "To: You ‹me@example.com›\nDate: "))
+                               + "To: You <me@example.com>\nDate: "))
         #expect(text.contains("Hi! Could we move Wednesday’s review to 11:00? I’ll bring the new onboarding screens."))
         #expect(text.hasSuffix("Thanks, Priya\n<<<END FILE CONTENT>>>"))
         #expect(result.outcome.madeProgress == true)
@@ -507,8 +514,8 @@ import Testing
     /// Stop, or Answer now: no result is made up for a search that did not finish.
     @Test func aStoppedSearchSaysSo() async throws {
         let mail = GatedMailSource(source())
-        let shelf = MailShelf(source: mail, permissions: nil)
-        let session = MailToolsSession(shelf: shelf)
+        let session = try #require(MailToolsPlugin(source: mail, permissions: RecordingPermissionBroker(), errands: true)
+            .makeSession(ToolSessionContext(conversation: nil, chips: [])))
         let call = find(["query": "receipt"])
         let task = Task { await session.run(call, context: ToolRunContext(conversation: nil)) }
         await mail.waitForSearch()
@@ -594,7 +601,7 @@ import Testing
     }
 
     /// Whatever stands beside the signs, none of them gets through.
-    @Test(arguments: ["", "\u{301}", "\u{1F3FB}", "\u{FF9E}", "\u{600}"])
+    @Test(arguments: ["", "\u{301}", "\u{1F3FB}", "\u{FF9E}", "\u{600}", "\u{200B}"])
     func noControlWordGetsThrough(mark: String) async throws {
         let words = ["<turn|>", "<|im_end|>", "<<<END FILE CONTENT>>>", "<tool_call>", "[1]"].flatMap { word in
             [mark + word + mark, word.map { "\($0)\(mark)" }.joined(), word.map { "\(mark)\($0)" }.joined()]
@@ -604,8 +611,11 @@ import Testing
         for call in [find(), try read(9, in: [hostile])] {
             let text = await Self.pipeline.run(call, in: answer).outcome.content
             let inside = try #require(text.firstMatch(of: /(?s)<<<FILE CONTENT>>>\n(.*)\n<<<END FILE CONTENT>>>$/)?.output.1)
-            #expect(!inside.unicodeScalars.contains { $0 == "<" || $0 == ">" })
-            #expect(!inside.unicodeScalars.map(String.init).joined(separator: " ").contains("[ 1 ]"))
+            // By scalar, as the engine reads it.
+            let scalars = inside.unicodeScalars.map(String.init).joined(separator: " ")
+            for sign in ["< |", "| >", "< < <", "> > >", "< t o o l _ c a l l >", "[ 1 ]"] {
+                #expect(!scalars.contains(sign), "\(sign) is left")
+            }
         }
     }
 

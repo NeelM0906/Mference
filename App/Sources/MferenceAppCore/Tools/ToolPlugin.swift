@@ -185,6 +185,8 @@ public struct ToolPresentation: Sendable, Hashable, Codable {
 
 /// What a plugin knows when the chat starts an answer.
 public struct ToolSessionContext: Sendable, Hashable {
+    /// Tools this session can actually use. Nil outside a registry.
+    public var offeredTools: Set<String>?
     /// The chat, nil outside one (tests, a one-off ask).
     public var conversation: UUID?
     public var chips: Set<ToolChip>
@@ -210,6 +212,9 @@ public struct ToolRunContext: Sendable {
     public internal(set) var chosen: Set<String>?
     /// What the call is doing as it goes (the answer's step list).
     public var progress: @Sendable (ToolProgress) -> Void
+    /// Recheck Stop, Web, Offline mode and permission after a preparatory
+    /// lookup. Stop does not cancel a send that may already be in flight.
+    public internal(set) var mayStillStart: @Sendable () async -> Bool = { true }
     /// The call led to a page it was not asked to open, such as a link it
     /// pressed: the page gets a row of its own in "What Mference sent".
     public internal(set) var opened: @Sendable (URL) -> Void = { _ in }

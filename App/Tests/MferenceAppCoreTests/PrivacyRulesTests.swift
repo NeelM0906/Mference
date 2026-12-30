@@ -12,11 +12,44 @@ import Testing
         #expect(parts(example.text) == example.found)
     }
 
+    @Test(arguments: PrivacyExamples.passwords)
+    func passwordsAreFound(example: PrivacyExamples.Example) {
+        #expect(parts(example.text) == example.found)
+    }
+
+    @Test(arguments: PrivacyExamples.possiblePasswords)
+    func whatMayBeAPasswordIsFound(example: PrivacyExamples.Example) {
+        #expect(parts(example.text) == example.found)
+    }
+
     @Test(arguments: PrivacyExamples.keys)
     func keysAreFound(key: String) {
         #expect(parts(key) == [.init(.key, key)])
         #expect(parts("use token=\"\(key)\" for it") == [.init(.key, key)])
         #expect(parts("mine-\(key)").map(\.kind) == [.key])
+    }
+
+    /// The receiver drops these signs and has the whole detail.
+    @Test(arguments: PrivacyExamples.details + PrivacyExamples.passwords + PrivacyExamples.possiblePasswords
+          + PrivacyExamples.keys.map { PrivacyExamples.Example("key \($0) here", PrivacyExamples.Part(.key, $0)) })
+    func aJoinedSignHidesNothing(example: PrivacyExamples.Example) throws {
+        for (sign, place) in PrivacyExamples.hidingSigns {
+            let changed = try example.adding(sign, place)
+            let found = PrivacyRules.find(in: changed)
+            #expect(found.map(\.kind) == example.found.map(\.kind), "\(sign.unicodeScalars.map(\.value)) \(place)")
+            for (detail, part) in zip(found, example.found) {
+                #expect(PlainText(String(changed[detail.range])).text == PlainText(part.text).text)
+            }
+        }
+    }
+
+    @Test func fullWidthLettersArePlainOnes() {
+        #expect(parts("\u{FF50}\u{FF57}\u{FF44}\u{FF1A}hunter2") == [.init(.password, "hunter2")])
+        #expect(parts("mail marta\u{FF20}post\u{FF0E}example").map(\.kind) == [.email])
+    }
+
+    @Test func aMarkCoversWholeCharacters() {
+        #expect(parts("ask m\u{E1}rta@post.example\u{301}!") == [.init(.email, "m\u{E1}rta@post.example\u{301}")])
     }
 
     @Test(arguments: PrivacyExamples.nearMisses)
@@ -68,19 +101,26 @@ import Testing
         #expect(parts("NO93 8601 1117 947 0701 740 605").map(\.kind) == [.iban, .phone])
     }
 
-    /// A text made of nothing but the starts of keys. Eight times the text may
-    /// take about eight times the work, not sixty-four times. Measured in this
+    /// A page may try to keep the check busy. Eight times the text may take
+    /// about eight times the work, not sixty-four times. Measured in this
     /// thread's processor time, which other work on the Mac does not add to.
-    @Test(arguments: ["sk-", "eyJ-", "eyJ.", "SG.", "-----BEGIN " + "PRIVATE KEY-----\n"])
-    func startsOfKeysTakeNoLongerThanOtherText(part: String) {
+    @Test(arguments: [
+        "sk-", "eyJ-", "eyJ.", "SG.", "a@b.cc ", "-----BEGIN " + "PRIVATE KEY-----\n", "password: ", "password=", "pwd:\u{201C}",
+        "7", "1.1.", "://a:", "e\u{301}", "%41", "\\n+", "pin ", "pin-", "pin for ", "pass: ", "db_pass ", "password\n",
+        "| password |\n|--|\n", "@",
+    ])
+    func aHostileTextTakesNoLongerThanAnother(part: String) {
+        // In a field for a password it is read another way.
+        let label = part == "@" ? "Password" : "Page"
         func work(_ length: Int) -> UInt64 {
             let text = String(repeating: part, count: length / part.count)
+            let content = OutboundContent(destination: "a.example", fields: [OutboundField(label, text)])
             let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-            _ = PrivacyRules.find(in: text)
+            _ = PrivacyCheck.details(in: content).filter(TypedDetails([text]).contains)
             return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
         }
         func best(_ length: Int) -> UInt64 { (0..<3).map { _ in work(length) }.min() ?? 0 }
-        #expect(best(16_000) < best(2_000) * 30)
+        #expect(best(8_000) < best(1_000) * 30)
     }
 
     @Test func aVeryLongNumberIsNotOne() {

@@ -40,6 +40,10 @@ final class BrowserPageReader {
 
     private var nextNumber = 1
 
+    /// What Mference typed or chose on any page of this window. The model
+    /// knows it already, so its copies in page text stay readable.
+    var ownWords: [String] = []
+
     /// Listens to what is typed from the moment a document starts, so its
     /// copies are hidden also when the page shows them, or takes the field
     /// away, before the first reading. What was typed stays inside the page and
@@ -49,13 +53,19 @@ final class BrowserPageReader {
                                            in: BrowserScript.world))
     }
 
+    /// A number no control has or will have.
+    func takeNumber() -> Int {
+        nextNumber += 1
+        return nextNumber - 1
+    }
+
     func read(_ webView: WKWebView, limit: Duration = .seconds(10)) async throws -> BrowserPageReading {
         // Set aside before the page answers: a reading that is given up on may
         // still hand its numbers out inside the page.
         let first = nextNumber, reserved = first + Self.maxControls
         nextNumber = reserved
         let json = try await BrowserScript.run(BrowserReaderScript.source, arguments: [
-            "first": first, "maxControls": Self.maxControls, "maxText": Self.maxTextCharacters,
+            "first": first, "maxControls": Self.maxControls, "maxText": Self.maxTextCharacters, "ownWords": ownWords,
         ], in: webView, limit: limit)
         guard let reading = try? JSONDecoder().decode(BrowserPageReading.self, from: Data(json.utf8)) else {
             throw BrowserPageError.unreadable

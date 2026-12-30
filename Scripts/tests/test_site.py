@@ -45,7 +45,6 @@ class SiteTests(unittest.TestCase):
 
     def test_download_features_have_a_tour_stop(self):
         names = [shot["data-feature"] for shot in self.tour.shots]
-        # These shipped on the 0.5.0 release branch ahead of main.
         for feature in ("Skills", "Browser", "Unpay", "Connections"):
             self.assertIn(feature, names)
         self.assertEqual(len(names), len(set(names)))
@@ -68,12 +67,14 @@ class SiteTests(unittest.TestCase):
             with self.subTest(questions=topic):
                 self.assertIn(topic, questions)
 
-    def test_privacy_checks_are_specific_to_the_download(self):
-        # The release and main differ in OpenAgentFeatures.
+    def test_source_build_keeps_the_downloads_privacy_checks(self):
         outgoing = self.tour.copy("outgoing")
-        self.assertIn("0.5.0", outgoing)
-        self.assertRegex(outgoing, r"builds from main (?:don['’]t|do not) run these checks")
-        self.assertIn("outgoing privacy checks", self.tour.copy("get-started"))
+        self.assertIn("checks outgoing requests", outgoing)
+        self.assertIn("can miss sensitive text", outgoing)
+        self.assertNotRegex(outgoing, r"builds from main (?:don['’]t|do not) run these checks")
+        instructions = self.tour.copy("get-started")
+        self.assertIn("outgoing privacy checks", instructions)
+        self.assertNotIn("use the 0.5.0 download", instructions)
 
 
 if __name__ == "__main__":

@@ -577,7 +577,8 @@ enum LiveChatMapping {
                                    previewTitle: summary.isEmpty ? nil : summary,
                                    previewDetail: presentation.preview, position: position, total: total,
                                    mayAllowForChat: request.mayAllowForChat, allowScope: scope(of: request.grant),
-                                   allowDetail: request.pluginID == "mail-tools" ? MailToolsPlugin.grantNote : nil,
+                                   allowDetail: request.pluginID == "mail-tools" && scope(of: request.grant) != nil
+                                       ? MailToolsPlugin.grantNote : nil,
                                    choices: (presentation.choices ?? []).map {
                                        ToolChoice(id: $0.id, title: ToolPresentation.line($0.title, limit: nil),
                                                   detail: ToolPresentation.line($0.detail, limit: nil), isOn: $0.isOn)

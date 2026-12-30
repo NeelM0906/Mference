@@ -3,33 +3,71 @@ import Foundation
 /// A personal detail or a secret, found by an exact rule.
 struct PersonalDetail: Sendable, Hashable {
     enum Kind: String, Sendable, Hashable, CaseIterable {
-        case key, iban, cardNumber, socialSecurityNumber, ipAddress, email, phone
+        case password, key, iban, cardNumber, socialSecurityNumber, ipAddress, email, phone, possiblePassword
     }
 
     var kind: Kind
     var range: Range<String.Index>
 }
 
+extension PersonalDetail.Kind {
+    /// For the card, and for the model when a call is refused.
+    var name: String {
+        switch self {
+        case .password: "a password"
+        case .possiblePassword: "what may be a password"
+        case .key: "a key or token"
+        case .cardNumber: "a card number"
+        case .iban: "a bank account number"
+        case .socialSecurityNumber: "a social security number"
+        case .ipAddress: "an IP address"
+        case .email: "an email address"
+        case .phone: "a phone number"
+        }
+    }
+
+    /// Refused, never asked about, also when the person typed it.
+    var neverLeaves: Bool {
+        switch self {
+        case .password, .key, .cardNumber: true
+        case .iban, .socialSecurityNumber, .ipAddress, .email, .phone, .possiblePassword: false
+        }
+    }
+}
+
 /// The exact rules: always on, no model. Checksums and shapes only, so they
-/// know nothing of names, addresses or dates, and miss a phone number written
-/// without a country code, a leading 0 or the American 3-3-4 shape.
+/// know nothing of names, addresses or dates, and miss a phone number that has
+/// neither a country code, nor nine or more digits with a leading 0, nor the
+/// American 3-3-4 shape. Signs that hide a detail are looked through
+/// (`PlainText`), encodings are not: decode web addresses and JSON first.
 enum PrivacyRules {
-    /// The details in `text`, in order, never overlapping. Where two rules
-    /// match the same characters, the kind listed first in `Kind` wins.
-    static func find(in text: String) -> [PersonalDetail] {
-        let numbers = DigitGroups(text)
-        let candidates: [(PersonalDetail.Kind, [Range<String.Index>])] = [
-            (.key, KeyFormats.find(in: text)),
-            // Before cards: 16 digits inside one can pass for a card's.
-            (.iban, ibans(in: text)),
-            (.cardNumber, cardNumbers(in: numbers)),
-            (.socialSecurityNumber, socialSecurityNumbers(in: numbers)),
-            (.ipAddress, ipAddresses(in: text)),
-            (.email, emails(in: text)),
-            (.phone, phones(in: numbers)),
-        ]
+    /// The details in `text`, in order, never overlapping. Earlier rules in
+    /// `findPlain` take precedence when two match the same characters.
+    static func find(in text: String, _ mention: Passwords.Mention? = nil) -> [PersonalDetail] {
+        let plain = PlainText(text)
+        return findPlain(in: plain.text, mention).map { PersonalDetail(kind: $0.kind, range: plain.original($0.range)) }
+    }
+
+    /// Takes `PlainText`'s text only: every reader below compares characters.
+    /// `mention`: what the whole call speaks of, when `text` is a part of one.
+    private static func findPlain(in text: String, _ mention: Passwords.Mention?) -> [PersonalDetail] {
+        var numbers = DigitGroups(text)
         var found: [PersonalDetail] = []
-        for (kind, ranges) in candidates { add(ranges, kind, to: &found) }
+        add(Passwords.find(in: text), .password, to: &found)
+        add(KeyFormats.find(in: text), .key, to: &found)
+        // Before cards: 16 digits inside one can pass for a card's.
+        add(ibans(in: text), .iban, to: &found)
+        add(cardNumbers(in: numbers), .cardNumber, to: &found)
+        add(socialSecurityNumbers(in: numbers), .socialSecurityNumber, to: &found)
+        add(ipAddresses(in: text), .ipAddress, to: &found)
+        // Before the kinds that a person may have typed: "my password is
+        // Kettle@home.blue".
+        let mention = mention ?? Passwords.Mention(in: [text])
+        if mention.password || mention.pass { add(Passwords.afterName(in: text), .possiblePassword, to: &found) }
+        add(emails(in: text), .email, to: &found)
+        numbers.take(found.map(\.range))
+        add(phones(in: numbers), .phone, to: &found)
+        add(Passwords.mayBe(in: text, mention), .possiblePassword, to: &found)
         return found
     }
 
@@ -52,13 +90,24 @@ enum PrivacyRules {
 
     private static func cardNumbers(in numbers: DigitGroups) -> [Range<String.Index>] {
         nonOverlapping(numbers) { start in
-            numbers.windows(from: start, digits: 12...19).first { window in
+            // No card starts with 0, 1 or 7.
+            guard let first = numbers.groups[start].digits.first, ![0, 1, 7].contains(first) else { return nil }
+            return numbers.windows(from: start, digits: 12...19).last { window in
                 let lengths = numbers.groups[window].map(\.digits.count)
                 // 0.4111111111111111 is a fraction.
                 if window.count == 1, numbers.groups[start].join == "." { return false }
-                return (lengths.allSatisfy { $0 >= 3 } || Set(lengths).count == 1) && isCard(numbers.digits(window))
+                return (lengths.allSatisfy { $0 >= 3 } || Set(lengths).count == 1)
+                    && isCard(numbers.digits(window)) && !isEvenList(numbers.groups[window].map(\.digits))
             }
         }
+    }
+
+    /// "4060 4070 4080 4090" or "30 32 34 36": models and sizes, one step apart.
+    private static func isEvenList(_ groups: [ArraySlice<UInt8>]) -> Bool {
+        guard groups.count > 2, groups.allSatisfy({ $0.count <= 6 }) else { return false }
+        let values = groups.map { $0.reduce(0) { $0 * 10 + Int($1) } }
+        let steps = Set(zip(values, values.dropFirst()).map { $1 - $0 })
+        return steps.count == 1 && steps != [0]
     }
 
     static func isCard(_ digits: [UInt8]) -> Bool {
@@ -70,7 +119,8 @@ enum PrivacyRules {
         case 3400...3499, 3700...3799: digits.count == 15                                    // American Express
         case 3000...3059, 3095, 3600...3699, 3800...3999: digits.count >= 14                 // Diners Club
         case 3528...3589, 6011, 6440...6599, 6200...6299, 8100...8199: digits.count >= 16    // JCB, Discover, UnionPay
-        case 2200...2204, 6000...6099, 8200...8299, 5080...5089: digits.count >= 16          // Mir, RuPay
+        case 2200...2204, 6000...6099, 8200...8299: digits.count >= 16                       // Mir, RuPay
+        case 5019, 5060...5099, 6362, 6363, 9792: digits.count >= 16                         // Dankort, Verve, Elo, Troy
         case 5018, 5020, 5038, 5893, 6304, 6759, 6761...6763: true                           // Maestro
         default: false
         }
@@ -157,9 +207,14 @@ enum PrivacyRules {
 
     /// Nine digits in a row are one only when the words before them say so.
     private static func saysSocialSecurity(before index: String.Index, in text: String) -> Bool {
-        let start = text.index(index, offsetBy: -30, limitedBy: text.startIndex) ?? text.startIndex
-        let words = text[start..<index].lowercased().split { !$0.isLetter }
+        let words = Self.words(before: index, in: text)
         return words.suffix(3).contains("ssn") || words.suffix(4).joined(separator: " ").contains("social security")
+    }
+
+    /// The words in the 30 characters before `index`, in lowercase.
+    private static func words(before index: String.Index, in text: String) -> [String] {
+        let start = text.index(index, offsetBy: -30, limitedBy: text.startIndex) ?? text.startIndex
+        return text[start..<index].lowercased().split { !$0.isLetter }.map(String.init)
     }
 
     // MARK: IP addresses
@@ -229,9 +284,10 @@ enum PrivacyRules {
 
     private static func emails(in text: String) -> [Range<String.Index>] {
         PrivateText.emails(in: text).compactMap { email in
-            // "react@18.2.0" is a version.
+            // "react@18.2.0" is a version and "logo@2x.png" a picture.
             guard let ending = email.address.split(separator: ".").last, ending.count >= 2,
-                  ending.hasPrefix("xn--") || ending.allSatisfy(\.isLetter) else { return nil }
+                  ending.hasPrefix("xn--") || ending.allSatisfy(\.isLetter),
+                  email.address.firstMatch(of: /@[1-4]x\.[a-z]+$/) == nil else { return nil }
             return email.range
         }
     }
@@ -240,7 +296,7 @@ enum PrivacyRules {
 
     private static func phones(in numbers: DigitGroups) -> [Range<String.Index>] {
         nonOverlapping(numbers) { start in
-            guard !numbers.groups[start].isDateOrTime else { return nil }
+            guard !numbers.groups[start].isTaken else { return nil }
             var begin = numbers.groups[start].range.lowerBound
             var before = numbers.character(before: begin)
             var hasBracket = false
@@ -251,19 +307,31 @@ enum PrivacyRules {
             }
             let hasPlus = before == "+"
             if hasPlus { begin = numbers.text.index(before: begin) }
-            // The longest one that has a phone number's shape.
-            let window = numbers.windows(from: start, digits: 8...17).last { window in
-                guard !numbers.groups[window].contains(where: \.isDateOrTime), !numbers.isPartOfLonger(window) else {
+            let windows = numbers.windows(from: start, digits: 8...17).filter { window in
+                let digits = numbers.digits(window)
+                let isInternational = hasPlus && Self.isInternational(digits)
+                guard isInternational || isNational(digits, numbers.groups[window].map(\.digits), hasBracket: hasBracket),
+                      !numbers.groups[window].contains(where: \.isTaken), !numbers.isPartOfLonger(window) else {
                     return false
                 }
-                if hasPlus, isInternational(numbers.digits(window)) { return true }
+                if isInternational { return true }
                 if let before, isWordCharacter(before) || before.unicodeScalars.contains(where: {
                     $0.properties.generalCategory == .currencySymbol
                 }) { return false }
                 if window.count == 1, !hasBracket, isPartOfName(numbers.groups[start].range, in: numbers) { return false }
-                return isNational(numbers.groups[window].map(\.digits), hasBracket: hasBracket)
+                // 1.6180339887 is a decimal.
+                if window.count == 2, numbers.joins(window) == ["."], numbers.groups[start].digits.count == 1 { return false }
+                return !words(before: numbers.groups[start].range.lowerBound, in: numbers.text).suffix(2).contains("isbn")
             }
-            return window.map { ($0, begin) }
+            // The longest one that has a phone number's shape, but not with a
+            // year that stands after it.
+            guard var window = windows.last else { return nil }
+            let end = numbers.groups[window.upperBound - 1]
+            if let shorter = windows.dropLast().last, shorter.upperBound == window.upperBound - 1, end.digits.count == 4,
+               end.digits.starts(with: [2, 0, 2]) || end.digits.starts(with: [2, 0, 3]), end.join?.allSatisfy(\.isWhitespace) == true {
+                window = shorter
+            }
+            return (window, begin)
         }
     }
 
@@ -276,8 +344,7 @@ enum PrivacyRules {
         }
     }
 
-    private static func isNational(_ groups: [[UInt8]], hasBracket: Bool) -> Bool {
-        let digits = groups.flatMap(\.self)
+    private static func isNational(_ digits: [UInt8], _ groups: [ArraySlice<UInt8>], hasBracket: Bool) -> Bool {
         if digits[0] == 0 {
             // 00 and a country code, or 0 and an area code. A lone 0 starts a
             // decimal or an ISBN, unless it stands in brackets.
