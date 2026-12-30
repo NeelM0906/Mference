@@ -386,6 +386,8 @@ html.reading {
   }
 }
 .spread.entered > div {
+  /* Sliding text must not move the guide's restored scroll position. */
+  overflow-anchor: none;
   animation: arrive 0.7s cubic-bezier(0.19, 0.77, 0.22, 1) both;
 }
 .spread.entered > div + div {
