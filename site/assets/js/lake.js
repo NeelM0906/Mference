@@ -877,7 +877,7 @@
   // reader's position in the product tour are independent.
   const guides = $("#guides");
   const originalTitle = document.title;
-  const guidePositions = window.navigation?.currentEntry ? new WeakMap() : new Map();
+  const guidePositions = new Map();
   let reading = "",
     readingEntry,
     originControl;
@@ -948,8 +948,9 @@
     const guide = name === "privacy" || name === "developers" ? name : "";
     // Back and Forward have already changed history.state. Save the panel's
     // position against the entry still on screen before switching articles.
-    if (readingEntry) guidePositions.set(readingEntry, guides.scrollTop);
-    let entry = guide && (window.navigation?.currentEntry ?? history.state?.guideEntry);
+    if (restore && readingEntry) guidePositions.set(readingEntry, guides.scrollTop);
+    // WebKit may recreate the entry object. Its key survives the round trip.
+    let entry = guide && (window.navigation?.currentEntry?.key ?? history.state?.guideEntry);
     if (guide && !entry) {
       // Older browsers don't expose a NavigationHistoryEntry for each visit.
       entry = crypto.randomUUID?.() ?? Math.random();
@@ -1013,6 +1014,7 @@
     if (location.hash !== hash) {
       const state = reading ? { ...history.state, guideTop: guides.scrollTop, point } : { point };
       history.replaceState(state, "");
+      guidePositions.delete(readingEntry);
       history.pushState({ point }, "", hash || location.pathname + location.search);
     }
     route();
