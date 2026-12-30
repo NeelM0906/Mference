@@ -41,8 +41,14 @@ struct EngineCatalogTests {
             "k2-horizon-3.7b-pareto-q5_k_m", "muse-glimmer-1.5-30b-exact-qad-2.5bpw",
         ])
         #expect(EngineProductSlot.allCases.allSatisfy { $0.engine == .llamaCpp })
-        #expect(EngineProductSlot.allCases.map(\.minimumPhysicalMemory)
-                == [16 << 30, 16 << 30, 32 << 30, 8 << 30, 32 << 30])
+        let eightGiB: UInt64 = 8 << 30
+        let sixteenGiB: UInt64 = 16 << 30
+        let thirtyTwoGiB: UInt64 = 32 << 30
+        let minimumMemory: [UInt64?] = EngineProductSlot.allCases.map(\.minimumPhysicalMemory)
+        let expectedMinimumMemory: [UInt64?] = [
+            sixteenGiB, sixteenGiB, thirtyTwoGiB, eightGiB, thirtyTwoGiB,
+        ]
+        #expect(minimumMemory == expectedMinimumMemory)
         #expect(EngineProductSlot.museGlimmer30B.displayName == "Muse-Glimmer 1.5 30B · Exact-QAD 2.5bpw")
         for slot in EngineProductSlot.allCases {
             #expect(EngineProductSlot(modelID: slot.modelID) == slot)
