@@ -3,6 +3,27 @@
     <channel>
         <title>Mference</title>
         <item>
+            <title>0.5.0</title>
+            <pubDate>Mon, 28 Dec 2026 16:17:12 -0500</pubDate>
+            <link>https://neelm0906.github.io/Mference/</link>
+            <sparkle:phasedRolloutInterval>86400</sparkle:phasedRolloutInterval>
+            <sparkle:version>16</sparkle:version>
+            <sparkle:shortVersionString>0.5.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description><![CDATA[<h2>Mference 0.5</h2>
+<ul>
+  <li><b>Skills.</b> Open Skills in the sidebar or choose a skill with / or + in a chat. You can add your own skill folders.</li>
+  <li><b>Mail in chat.</b> Search and read Apple Mail with permission. Unpay finds recurring charges in receipts. Unsubscribe asks which senders to contact. Leak Check downloads a public breach list and compares service names on your Mac.</li>
+  <li><b>Browser.</b> Turn on Web to work with a page in a visible window. Review a request before submitting a form, or take over the page yourself.</li>
+  <li><b>Connections.</b> Choose an MCP service and enable individual tools in Settings. Check the destination and the data a tool will receive.</li>
+  <li><b>Privacy.</b> Mference checks outgoing tool requests for recognized secrets and asks before sharing certain private details. The checks can miss sensitive text. Use Offline mode for local work.</li>
+</ul>
+<p>Requires an Apple silicon Mac with at least 16 GB of memory and macOS 26 or later. Back up your Mac before upgrading.</p>
+]]></description>
+            <enclosure url="https://github.com/NeelM0906/Mference/releases/download/v0.5.0/Mference-0.5.0.zip" length="106616677" type="application/octet-stream" sparkle:edSignature="8f4TPT0vaLnfTAeZREQvvapAxl/tee51+4/BwqyeDcon6+VY4E8UdN4Wgz9mwpspnvMVTc2cxDyo5IsLrtT9AA=="/>
+        </item>
+        <item>
             <title>0.4.0</title>
             <pubDate>Fri, 25 Dec 2026 04:35:01 -0500</pubDate>
             <link>https://neelm0906.github.io/Mference/</link>
@@ -48,23 +69,6 @@
 </ul>
 ]]></description>
             <enclosure url="https://github.com/NeelM0906/Mference/releases/download/v0.3.0/Mference-0.3.0.zip" length="98859909" type="application/octet-stream" sparkle:edSignature="4csI98SnBvow1bip3qHnON/rqkuktAVuts4n3CK1RWzrVxr8pY0MxFnHKpdLhyhj1/uczBUjU9qiYmpWy+LXBA=="/>
-        </item>
-        <item>
-            <title>0.2.6</title>
-            <pubDate>Wed, 09 Dec 2026 15:19:37 -0500</pubDate>
-            <link>https://neelm0906.github.io/Mference/</link>
-            <sparkle:phasedRolloutInterval>86400</sparkle:phasedRolloutInterval>
-            <sparkle:version>8</sparkle:version>
-            <sparkle:shortVersionString>0.2.6</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description><![CDATA[<h2>What's new in Mference 0.2.6</h2>
-<ul>
-  <li><b>Longer research, no dead ends.</b> Chat no longer stops using tools after six steps or one minute, so a model like Qwen 4 can search and read as many pages as a question needs. It stops when it has an answer, when you press Answer now or Stop, or when it starts repeating itself, and it always ends with a written answer instead of an error.</li>
-  <li><b>Long research fits.</b> In a long tool session, older results are shortened first so the request stays within what the model can read.</li>
-</ul>
-]]></description>
-            <enclosure url="https://github.com/NeelM0906/Mference/releases/download/v0.2.6/Mference-0.2.6.zip" length="97638308" type="application/octet-stream" sparkle:edSignature="Xsvt5EVfdMmF6a2jlqIqMr7dvxTiGJnSife0r7nRqSfc5+Cwc+0DBiGLLY4Z8Quj5Ort5RWzLb7U7qXj4V/NBQ=="/>
         </item>
     </channel>
 </rss>
