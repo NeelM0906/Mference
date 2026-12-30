@@ -16,8 +16,8 @@
     },
     {
       "match": "hello",
-      "thinking": "The person said hello. A short, friendly greeting is enough.",
-      "reply": "Hello! The rest of the reply is unavailable."
+      "reply": "Hello! I'm the UI harness's scripted model. Nothing here runs a real model: every answer comes from chat.json.",
+      "thinking": "The person said hello. A short, friendly greeting is enough."
     },
     {
       "match": "stream",
