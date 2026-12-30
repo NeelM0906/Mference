@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Mference site navigation test</title>
+<output>Testing browser history…</output>
+<iframe title="Mference site under test" width="1100" height="720" src="../../site/index.html"></iframe>
+<script>
+  const frame = document.querySelector("iframe");
+  const result = document.querySelector("output");
+  window.onload = async () => {
+    await new Promise(requestAnimationFrame);
+    const page = frame.contentWindow;
+    const find = (selector) => page.document.querySelector(selector);
+    const guides = find("#guides");
+    async function expect(condition, message) {
+      const end = performance.now() + 5000;
+      while (!condition()) {
+        if (performance.now() > end) throw new Error(message);
+        await new Promise(requestAnimationFrame);
+      }
+    }
+    try {
+      find('#front a[href="#privacy"]').click();
+      await expect(() => !guides.hidden, "Privacy did not open");
+      guides.scrollTop = 900;
+      page.history.back();
+      await expect(() => guides.hidden, "Back did not close Privacy");
+      find(".skip").click();
+      await expect(() => !find("#room").inert, "Skip did not reach the tour");
+      const tabs = page.document.querySelectorAll(".steps button");
+      [...tabs].find((tab) => tab.textContent === "Skills").click();
+      const onSkills = () => !find("#room").inert && find("#words h2").textContent === "Skills";
+      await expect(onSkills, "Skills did not open");
+      page.history.forward();
+      await expect(() => !guides.hidden && guides.scrollTop === 900, "Forward lost the guide position");
+      page.history.back();
+      await expect(() => guides.hidden && onSkills(), "Back lost the tour position");
+      page.history.forward();
+      await expect(() => !guides.hidden, "Forward did not reopen Privacy");
+      find(".dismiss").click();
+      await expect(() => guides.hidden, "Close did not return to the tour");
+      find("#back").click();
+      await expect(() => !find("#front").inert, "Home did not open");
+      find('#front a[href="#privacy"]').click();
+      await expect(() => !guides.hidden && guides.scrollTop === 0, "New visit reused the last position");
+      guides.scrollTop = 1700;
+      find("#privacy .finder button").click();
+      await expect(() => find("#full").open, "Screenshot did not open");
+      page.history.go(-2);
+      await expect(() => !find("#full").open, "History left the enlarged screenshot open");
+      await expect(() => guides.scrollTop === 900, "History confused two visits to Privacy");
+      page.history.go(2);
+      await expect(() => guides.scrollTop === 1700, "Forward lost the second visit to Privacy");
+      result.textContent = "Passed";
+      result.dataset.result = "pass";
+    } catch (error) {
+      result.textContent = "Failed — " + error.message;
+      result.dataset.result = "fail";
+    }
+  };
+</script>

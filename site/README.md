@@ -68,15 +68,20 @@ change, export the 48-second film with its controls hidden at 1920 × 1200,
 
 The homepage advances after 6.5 seconds at rest. Scrolling takes priority and
 progression resumes after a short pause. Reduced motion starts with progression
-off. Space toggles automatic scrolling and Escape pauses it. The closing
-scene stays put until the visitor navigates away or chooses Replay.
+off. Space toggles automatic scrolling and Escape pauses it. Keyboard focus
+on a feature tab or screenshot also pauses the tour. The closing scene stays
+put until the visitor navigates away or chooses Replay.
 
 Use `#privacy` and `#developers` to open the guides, or link to a section such
 as `#privacy/offline` or `#developers/build`. Opening a guide pauses the tour
-while the lake animation continues. Scroll down, use browser Back and then
-Forward, and check that the guide returns to the same paragraph. Repeat with
-two visits to the same guide at different positions. Check the close button
-from both the opening and closing scenes.
+while the lake animation continues. Check the close button from both the
+opening and closing scenes.
+
+To test Back and Forward in a browser, serve the repository root locally
+with `python3 -m http.server 8081 --bind 127.0.0.1` and open
+[`Scripts/tests/site_navigation.html`](http://127.0.0.1:8081/Scripts/tests/site_navigation.html).
+The test checks that the tour and guides keep their places, including two
+visits to Privacy at different scroll positions.
 
 Run `python3 -B Scripts/tests/test_site.py` from the repository root.
 Before publishing, check the tour and film on desktop and mobile. Try the

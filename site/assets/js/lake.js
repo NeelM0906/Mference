@@ -63,6 +63,9 @@
     const progress = clamp((position - keys[0]) / from);
     return position + progress * (to - from);
   }
+  function scrollPoint() {
+    return Math.min(10.5, Math.max(0, mapTour(scrollY / H, scrollSpan, tourSpan)));
+  }
 
   const btn = (el, txt, fn) => {
     let b = document.createElement("button");
@@ -595,13 +598,19 @@
     prev = -1;
   }
   function topOfLake() {
-    if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+    if (location.hash) history.replaceState(history.state, "", location.pathname + location.search);
     stopTour(6500);
     theme = tw = 0;
     jump(0);
   }
-  function go(target) {
+  function go(target, skip) {
     stopTour(6500);
+    if (skip) {
+      jump(target);
+      render(point, reduce ? 0 : performance.now() * 0.001);
+      $("#tour-toggle").focus({ preventScroll: true });
+      return;
+    }
     // Shortcuts to or from Models should skip intermediate screenshots.
     if (reduce || Math.max(point, target) > keys.at(-1)) {
       jump(target);
@@ -658,6 +667,9 @@
     $("#tour-toggle").textContent = label;
   }
   $("#motion-toggle").onclick = $("#tour-toggle").onclick = () => setPaused(!paused);
+  room.addEventListener("focusin", ({ target }) => {
+    if (target.matches(".steps button:focus-visible, #preview:focus-visible")) setPaused(true);
+  });
   $("#again").onclick = () => {
     topOfLake();
     setPaused(false);
@@ -760,7 +772,7 @@
       jump(timeline(deckTime));
       if (deckTime >= 47.5) stopTour();
     } else {
-      const wanted = Math.min(10.5, Math.max(0, mapTour(scrollY / H, scrollSpan, tourSpan)));
+      const wanted = scrollPoint();
       const delta = wanted - point;
       point =
         reduce || Math.abs(delta) < 0.00015
@@ -869,7 +881,7 @@
     filmLive = false;
     cancelAnimationFrame(filmRequest);
   };
-  for (const b of $$("[data-step]")) b.onclick = () => go(Number(b.dataset.step));
+  for (const b of $$("[data-step]")) b.onclick = () => go(Number(b.dataset.step), b.classList.contains("skip"));
   for (const b of $$("[data-home]")) b.onclick = topOfLake;
   for (const b of $$("[data-film]")) b.onclick = showReel;
 
@@ -877,10 +889,22 @@
   // reader's position in the product tour are independent.
   const guides = $("#guides");
   const originalTitle = document.title;
-  const guidePositions = new Map();
+  const positions = new Map();
   let reading = "",
-    readingEntry,
+    displayedEntry = entryKey(),
     originControl;
+  // A visit needs its own ID even when the URL repeats. The Navigation API
+  // may have no current entry during a multi-step traversal in Firefox.
+  function newEntry() {
+    return { entry: crypto.randomUUID?.() ?? Math.random() };
+  }
+  function entryKey() {
+    if (!history.state?.entry) history.replaceState({ ...history.state, ...newEntry() }, "");
+    return history.state.entry;
+  }
+  function position() {
+    return reading ? { point, guideTop: guides.scrollTop } : { point: scrollPoint() };
+  }
   const featurePositions = new Map(shots.map((img, i) => [img.dataset.feature.toLowerCase(), keys[i]]));
   featurePositions.set("files", featurePositions.get("find"));
   featurePositions.set("inbox", featurePositions.get("mail"));
@@ -946,32 +970,26 @@
   function route({ initial = false, restore = false } = {}) {
     const [name, section] = location.hash.slice(1).split("/");
     const guide = name === "privacy" || name === "developers" ? name : "";
-    // Back and Forward have already changed history.state. Save the panel's
-    // position against the entry still on screen before switching articles.
-    if (restore && readingEntry) guidePositions.set(readingEntry, guides.scrollTop);
-    // WebKit may recreate the entry object. Its key survives the round trip.
-    let entry = guide && (window.navigation?.currentEntry?.key ?? history.state?.guideEntry);
-    if (guide && !entry) {
-      // Older browsers don't expose a NavigationHistoryEntry for each visit.
-      entry = crypto.randomUUID?.() ?? Math.random();
-      history.replaceState({ ...history.state, guideEntry: entry }, "");
-    }
-    const savedTop = restore ? guidePositions.get(entry) ?? history.state?.guideTop : undefined;
+    // Back and Forward already changed history.state. Save the position of
+    // the screen still on display under the key of the visit we're leaving.
+    if (restore) positions.set(displayedEntry, position());
+    const entry = entryKey();
+    const saved = restore ? positions.get(entry) ?? history.state : null;
     const interior = name === "features" || name === "models" || (!reading && point > 1 && point < 9.98);
     if (reduce || interior || (guide && reading === guide)) {
       for (const fade of fades) fade.cancel();
       fades = [];
     }
     if (guide && reading === guide) {
-      readingEntry = entry;
-      scrollGuide(section, false, savedTop);
+      displayedEntry = entry;
+      scrollGuide(section, false, saved?.guideTop);
       return;
     }
     stopTour(6500);
     switchPage((travel = false) => {
       const previous = reading;
       reading = guide;
-      readingEntry = entry;
+      displayedEntry = entry;
       if (!previous && guide) originControl = document.activeElement;
       document.documentElement.classList.toggle("reading", Boolean(guide));
       $("#screen").inert = Boolean(guide);
@@ -986,11 +1004,9 @@
           else link.removeAttribute("aria-current");
         }
         document.getElementById(guide + "-title").focus({ preventScroll: true });
-        scrollGuide(section, true, savedTop);
+        scrollGuide(section, true, saved?.guideTop);
         guides.classList.toggle("scrolled", guides.scrollTop > 24);
       } else {
-        if (previous) jump(history.state?.point ?? point);
-        if (name === "features") jump(featurePositions.get(section) ?? keys[0]);
         if (name === "models") {
           const model = modelIndex(section === "muse" ? "alto" : section);
           if (model >= 0) {
@@ -1000,22 +1016,24 @@
           } else if (section === "256" || capacities.includes(Number(section))) {
             selectMemory(Math.min(32, Number(section)));
           }
-          jump(9.04);
         }
         if (name === "top") topOfLake();
-        if (previous && !name) originControl?.focus({ preventScroll: true });
+        else if (saved?.point != null) jump(saved.point);
+        else if (name === "features") jump(featurePositions.get(section) ?? keys[0]);
+        else if (name === "models") jump(9.04);
+        else if (previous) jump(point);
       }
       render(point, reduce ? 0 : performance.now() * 0.001, travel);
+      if (previous && !name) originControl?.focus({ preventScroll: true });
       prev = -1;
     }, initial, interior);
   }
 
   function navigate(hash) {
     if (location.hash !== hash) {
-      const state = reading ? { ...history.state, guideTop: guides.scrollTop, point } : { point };
-      history.replaceState(state, "");
-      guidePositions.delete(readingEntry);
-      history.pushState({ point }, "", hash || location.pathname + location.search);
+      history.replaceState({ ...history.state, ...position() }, "");
+      positions.delete(displayedEntry);
+      history.pushState(newEntry(), "", hash || location.pathname + location.search);
     }
     route();
   }
@@ -1030,7 +1048,12 @@
     button.onclick = () => navigate(button.dataset.exit === "top" ? "#top" : "");
   }
   history.scrollRestoration = "manual";
-  addEventListener("hashchange", () => route({ restore: true }));
+  // A history jump can land on a different visit with the same hash.
+  addEventListener("popstate", () => {
+    full.close();
+    film.close();
+    route({ restore: true });
+  });
   setPaused(reduce);
   stopTour(6500);
   size();
