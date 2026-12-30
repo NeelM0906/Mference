@@ -36,7 +36,7 @@ enum BrowserFormScript {
       let secret = null, fields = [];
       for (const field of all) {
         const tag = localName(field), type = tag === 'input' ? inputType(field) : '';
-        if (tag === 'button' || type === 'submit') submitPositions.set(field, fields.length);
+        if (form && (tag === 'button' || type === 'submit')) submitPositions.set(field, fields.length);
         if (!['input', 'textarea', 'select'].includes(tag) || matches(field, ':disabled') || ['button', 'submit', 'reset', 'image', 'file'].includes(type)) continue;
         if ((type === 'checkbox' || type === 'radio') && !inputChecked(field)) continue;
         const name = attribute(field, 'name') || null, label = labelled(field) || squash(attribute(field, 'placeholder')) || name;

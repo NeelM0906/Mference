@@ -44,7 +44,10 @@ struct BrowserFormContent: Sendable, Hashable {
             let form = answer.forms[control.form], secret = form.secret ?? control.secret
             var fields = form.fields
             if secret == nil, !form.isTooLong, !control.fields.isEmpty {
-                guard let position = control.position, (0...fields.count).contains(position) else { continue }
+                // Image buttons are absent from form.elements. Show the button
+                // and hold the actual coordinate fields for a separate approval.
+                let position = control.position ?? fields.count
+                guard (0...fields.count).contains(position) else { continue }
                 fields.insert(contentsOf: control.fields, at: position)
             }
             contents[control.number] = BrowserFormContent(method: control.method, address: control.address,

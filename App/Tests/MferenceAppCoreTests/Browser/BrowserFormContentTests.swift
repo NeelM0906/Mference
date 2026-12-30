@@ -110,6 +110,26 @@ import Testing
         }
     }
 
+    @MainActor
+    @Test func externalSubmitControlsKeepTheirOwnFormPosition() async throws {
+        let page = try await BrowserTestPage.showing("""
+            <input value="elsewhere"><form id="f" action="save" method="post"><input name="city" value="Oslo"></form>
+            <input form="f" type="submit" name="submitter" value="Save">
+            <input form="f" type="image" name="picture" alt="Picture" width="100" height="40">
+            <button type="button">Other</button>
+            """, at: "http://shop.example/contact/")
+        let reading = try await BrowserPageReader().read(page.webView)
+        let numbers = try ["Save", "Other", "Picture"].map { title in
+            try #require(reading.controls.first { $0.name == title }).number
+        }
+        let forms = try await BrowserFormContent.read(pressing: numbers, in: page.webView)
+        let save = try #require(forms[numbers[0]])
+        let picture = try #require(forms[numbers[2]])
+        let address = try #require(save.address)
+        #expect(save.covers(.form, method: "POST", address: address, body: "city=Oslo&submitter=Save"))
+        #expect(!picture.covers(.form, method: "POST", address: address, body: "city=Oslo&picture.x=1&picture.y=2"))
+    }
+
     /// Everything the form sends is shown, also what the page fills in out of
     /// sight and what a menu sends in place of the words it shows.
     @MainActor
