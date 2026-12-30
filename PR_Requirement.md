@@ -136,8 +136,8 @@ and files read by tests. In mixed changes the widest scope wins.
 
 These gates do not load or download a model. For code changes the two
 `macos-26` jobs must pass. The engine runner also builds the release app
-and tests the installer while the other Mac runs the app tests and verifies
-the UI harness. Draft PRs skip CI. CI does not build root release products.
+and tests the installer while the other Mac runs the app tests, checks the
+fixture DMG and verifies the UI harness. Draft PRs skip CI. CI does not build root release products.
 Run Swift tests through `Scripts/test.sh` for both packages.
 
 ## 8. Real-model evidence

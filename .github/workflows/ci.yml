@@ -115,11 +115,6 @@ jobs:
       - name: Test installation and rollback with tiny fixture files
         timeout-minutes: 5
         run: Scripts/test.sh -j 4 --package-path App/Scripts/OfflineInstaller
-      - name: Check the Mac scripts and round-trip an ad hoc fixture DMG
-        timeout-minutes: 10
-        env:
-          MFERENCE_TEST_OFFLINE_DMG: '1'
-        run: python3 -B -m unittest discover -s App/Scripts/tests -p 'test_*.py'
 
   application:
     needs: changes
@@ -135,6 +130,13 @@ jobs:
       - name: Run the Mac app tests with fake services
         timeout-minutes: 40
         run: Scripts/test.sh -j 4 --package-path App --disable-automatic-resolution
+      # The DMG test invokes OfflineImageInstallTests twice. Reuse the
+      # debug test build here before switching to the harness build.
+      - name: Check the Mac scripts and round-trip an ad hoc fixture DMG
+        timeout-minutes: 10
+        env:
+          MFERENCE_TEST_OFFLINE_DMG: '1'
+        run: python3 -B -m unittest discover -s App/Scripts/tests -p 'test_*.py'
       - name: Verify the Offstage Mac harness without launching it
         timeout-minutes: 10
         run: bash .github/scripts/check-offstage.sh
