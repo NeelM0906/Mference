@@ -529,6 +529,14 @@ import Testing
         let note = "\"$\" can stand for different dollars"
         #expect(try await report(gym + music).outcome.content.contains(note))
         #expect(!(try await report(gym).outcome.content.contains(note)))
+        let otherAccount = gym.map { receipt in
+            var message = receipt.message
+            message.rowID += 50
+            message.messageID = "<\(message.rowID)@example.com>"
+            message.mailbox = MailboxRef(url: "imap://second-account/INBOX")
+            return (message: message, body: receipt.body)
+        }
+        #expect(try await report(gym + otherAccount).outcome.content.contains(note))
     }
 
     @Test func stoppingKeepsWhatWasRead() async throws {

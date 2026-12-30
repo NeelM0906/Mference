@@ -126,9 +126,9 @@ struct ChargeReport: Sendable {
             parts.append("Seen in these receipts: \(Self.sums(single) { $0.total }).")
             if single.count < recurring.count { parts.append("Charges that may be told twice are counted once.") }
             for sign in Set(single.map(\.currency)).sorted() where sign == "$" || sign == "¥" {
-                if Set(single.filter { $0.currency == sign }.map { $0.latest.address.lowercased() }).count > 1 {
+                if Set(single.filter { $0.currency == sign }.map { $0.latest.senderKey }).count > 1 {
                     parts.append("\"\(sign)\" can stand for different \(sign == "$" ? "dollars" : "currencies"), so its sums are "
-                        + "right only if every sender means the same one: say so.")
+                        + "right only if every receipt means the same one: say so.")
                 }
             }
             let current = single.filter { !$0.isOverdue(at: now) }

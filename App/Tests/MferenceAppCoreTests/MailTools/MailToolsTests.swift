@@ -83,6 +83,21 @@ import Testing
         #expect(answer.definitions.map(\.name) == ["draft_mail", "find_tools"])
     }
 
+    #if DEBUG
+    @Test func theScriptedBudgetMessageCanBeRead() async throws {
+        let messages = UIHarnessSamples.messages(before: Self.noon)
+        let mail = InMemoryMailSource(messages: messages, bodies: UIHarnessSamples.bodies, accounts: UIHarnessSamples.accounts)
+        let answer = try answer(mail)
+        let found = await Self.pipeline.run(find(["query": "Priya"]), in: answer)
+        #expect(found.outcome.content.contains("1-b65d1185"))
+        let budget = await Self.pipeline.run(toolCall("read_mail", ["id": "1-b65d1185"]), in: answer)
+        #expect(budget.outcome.content.contains("Thursday at 2pm"))
+        #expect(budget.outcome.content.contains("Wednesday night"))
+        let lease = await Self.pipeline.run(try read(2, in: messages), in: answer)
+        #expect(lease.outcome.content.contains("another twelve months"))
+    }
+    #endif
+
     @Test func startingAnAnswerReadsNothing() async throws {
         let mail = CountingMailSource(source())
         let permissions = RecordingPermissionBroker()
