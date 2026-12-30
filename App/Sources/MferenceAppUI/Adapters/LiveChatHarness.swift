@@ -309,10 +309,11 @@ struct LongChatLayout: Equatable {
                 } else {
                     .done(nil)
                 }
-                pending.append((message.index, ToolStepRow(id: message.id, kind: kind,
-                                                           subject: Self.subject(call, tool: name),
-                                                           outcome: outcome, output: message.content,
-                                                           open: message.id == lacksAccess ? .reopenMference : change?.open)))
+                var row = ToolStepRow(id: message.id, kind: kind, subject: Self.subject(call, tool: name),
+                                      outcome: outcome, output: message.content,
+                                      open: message.id == lacksAccess ? .reopenMference : change?.open)
+                row.resultMark = message.isPending ? .notRun : mark
+                pending.append((message.index, row))
             default:
                 break
             }
