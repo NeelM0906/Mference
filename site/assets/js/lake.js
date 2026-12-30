@@ -19,39 +19,14 @@
     icons = $$("#draw [data-icon]"),
     tint = $("#time"),
     back = $("#back"),
+    motionToggle = $("#motion-toggle"),
+    tourToggle = $("#tour-toggle"),
+    replay = $("#again"),
     shots = $$("#preview img");
-  const legend = [
-    [
-      "Today",
-      "Your day at a glance.",
-      "Open Mail, start a meeting or check your schedule from the home screen.",
-    ],
-    [
-      "Meetings",
-      "Summarize your meetings.",
-      "Record a meeting and get a recap of key decisions, action items and who’s responsible.",
-    ],
-    [
-      "Mail",
-      "Draft email replies.",
-      "Read a message from Apple Mail alongside your inbox. Draft a reply and review it before sending.",
-    ],
-    [
-      "Files",
-      "Find answers in your files.",
-      "Search your folders, read the matching passage and open the file or ask about it in Chat.",
-    ],
-    [
-      "Scan",
-      "Scan receipts and documents.",
-      "Copy text from a document or pull the date, tax and total from a receipt.",
-    ],
-    [
-      "Calendar",
-      "Sync with your calendar.",
-      "See your Apple Calendar events side by side and spot a free hour between meetings.",
-    ],
-  ];
+  const data = window.MF.FAMS.slice().sort((a, b) => a.disk - b.disk);
+  const fits = window.MF.fits;
+  const capacities = [8, 16, 24, 32];
+  const modelIndex = (id) => data.findIndex((model) => model.id === id);
   let W,
     H,
     X,
@@ -67,7 +42,7 @@
     theme = 0,
     tw = 0,
     ram = 16,
-    chosen = 0,
+    chosen = modelIndex("gemma"),
     anim = null,
     last = 0,
     playing = false,
@@ -77,10 +52,23 @@
     pointerDown = false,
     shown = -1,
     active = 0;
-  // Positions of the six feature tabs, in viewport heights.
-  const keys = [2.78, 3.95, 4.95, 5.95, 6.95, 7.8],
-    home = $("#home");
-  const tabs = () => $$(".steps button");
+  // Distribute the features between the cabin entrance and the mountain scene.
+  const tourSpan = 7.8 - 2.78;
+  const spacing = tourSpan / (shots.length - 1);
+  const keys = shots.map((_, i) => 2.78 + i * spacing);
+  const home = $("#home");
+
+  // On touchscreens give each stop one viewport of natural scroll. Map just
+  // this part of the page so the camera path and autoplay timing stay intact.
+  const scrollSpan = matchMedia("(pointer: coarse)").matches ? shots.length - 1 : tourSpan;
+  document.body.style.setProperty("--extra-scroll", (scrollSpan - tourSpan) * 100 + "svh");
+  function mapTour(position, from, to) {
+    const progress = clamp((position - keys[0]) / from);
+    return position + progress * (to - from);
+  }
+  function scrollPoint() {
+    return Math.min(10.5, Math.max(0, mapTour(scrollY / H, scrollSpan, tourSpan)));
+  }
 
   const btn = (el, txt, fn) => {
     let b = document.createElement("button");
@@ -89,51 +77,47 @@
     $(el).append(b);
     return b;
   };
-  legend.forEach((a, i) => btn(".steps", a[0], () => go(keys[i])));
-  const data = window.MF.FAMS.slice();
-  data.sort((a, b) => a.disk - b.disk);
-  const fits = window.MF.fits;
+  const tabs = shots.map((shot, i) =>
+    btn(".steps", shot.dataset.feature, () => {
+      stopTour(6500);
+      jump(keys[i]);
+    }),
+  );
+
   function details() {
     prev = -1;
     const f = data[chosen];
-    $("#facts").innerHTML =
-      "<div><h2>" +
-      f.short +
-      "</h2><p>" +
-      f.blurb +
-      ". For Macs with " +
-      f.minRam +
-      " GB or more.</p></div><div><small>Download</small><strong>" +
-      f.disk +
-      " GB</strong></div>";
-    $("#fit").textContent = data.some((f) => fits(f, ram))
-      ? "Choose your Mac’s memory to highlight compatible models."
-      : "Mference 0.4 needs a Mac with 16 GB of memory or more. No model runs on " + ram + " GB.";
-    $$(".modes button").forEach((b, i) => b.setAttribute("aria-pressed", ram == [8, 16, 24, 32][i]));
+    $("#facts h2").textContent = f.short;
+    $("#facts p").textContent = f.blurb;
+    $("#facts strong").textContent = f.disk.toFixed(2) + " GB";
+    const memory = fits(f, ram) ? f.minRam + " GB+ memory" : "Needs " + f.minRam + " GB of memory";
+    $("#availability").textContent = [memory, f.base, f.sourceOnly && "Source builds only"].filter(Boolean).join(" · ");
+    $$(".modes button").forEach((b, i) => b.setAttribute("aria-pressed", ram === capacities[i]));
     $$("#summits button").forEach((b, i) => {
       b.setAttribute("aria-pressed", i === chosen);
       b.style.opacity = fits(data[i], ram) || i === chosen ? 1 : 0.59;
     });
   }
-  for (let r of [8, 16, 24, 32])
-    btn(".modes", r + " GB", () => {
-      stopTour(6000);
-      ram = r;
-      chosen = 0;
-      details();
+  function selectMemory(r) {
+    ram = r;
+    chosen = modelIndex(r === 8 ? "pico" : r >= 32 ? "alto" : "gemma");
+    details();
+  }
+  for (const r of capacities)
+    btn(".modes", r + (r === 32 ? " GB+" : " GB"), () => {
+      stopTour(6500);
+      selectMemory(r);
     });
   data.forEach((m, i) => {
-    let b = btn("#summits", m.short, () => {
-      stopTour(6000);
+    function select() {
+      stopTour(6500);
       chosen = i;
       details();
-    });
-    b.ariaLabel = m.short + " model";
+    }
+    const b = btn("#summits", m.short, select);
+    b.ariaLabel = m.short + ", " + m.minRam + " GB minimum" + (m.sourceOnly ? ", source builds only" : "");
     b.onpointerenter = (e) => {
-      if (e.pointerType == "mouse") {
-        chosen = i;
-        details();
-      }
+      if (e.pointerType === "mouse") select();
     };
   });
   details();
@@ -142,9 +126,10 @@
     W = $("#screen").clientWidth;
     H = $("#screen").clientHeight;
     mobile = matchMedia("(max-aspect-ratio:11/10),(max-width:760px)").matches;
-    B = mobile ? Math.max(W * 1.04, H * 0.984) : Math.max(W, H * 1.42);
-    L = mobile ? W * 0.605 - B * 0.728 : W * 0.746 - B * 0.746;
-    T = mobile ? H - B * 0.625 : 0;
+    const portrait = mobile && H >= W;
+    B = portrait ? Math.max(W * 1.04, H * 0.984) : Math.max(W, H * 1.42);
+    L = portrait ? Math.max(W - B, W * 0.605 - B * 0.728) : W * 0.746 - B * 0.746;
+    T = portrait ? H - B * 0.625 : 0;
     A = H - T;
     // One framing for all three pages, including the cabin zoom on small phones.
     if (W <= 600 && H >= W) {
@@ -159,7 +144,7 @@
       left: L + "px",
       top: T + "px",
       transformOrigin: "72.8% 68.8%",
-      maskImage: mobile ? "linear-gradient(transparent,black 30%)" : "none",
+      maskImage: portrait ? "linear-gradient(transparent,black 30%)" : "none",
     });
     for (let el of $$("#water,#mountains,#sound")) {
       let d = Math.min(devicePixelRatio, 1.6),
@@ -244,10 +229,12 @@
   const peaks = $$("#summits button");
   function mountains(t, k) {
     mount.clearRect(0, 0, W, H);
+    const compact = H < 650 && W > H;
+    const baseline = compact ? 0.57 : mobile ? 0.636 : 0.66;
     const pts = data.map((f, i) => {
-      let x = (0.085 + (0.83 * i) / (data.length - 1)) * W,
+      let x = (0.1 + (0.8 * i) / (data.length - 1)) * W,
         h = (mobile ? 0.045 : 0.07) + (mobile ? 0.14 : 0.185) * Math.pow(f.disk / data.at(-1).disk, 0.56);
-      let y = H * ((mobile ? 0.636 : 0.66) - k * h) + (mobile && i % 2 ? -H * 0.052 : 0);
+      let y = H * (baseline - k * h * (compact ? 0.73 : 1)) + (mobile && i % 2 ? -H * 0.052 : 0);
       Object.assign(peaks[i].style, {
         left: x + "px",
         top: y + "px",
@@ -261,7 +248,7 @@
     });
     for (let j = 32; j >= 0; j--) {
       let u = j / 32,
-        base = H * ((mobile ? 0.636 : 0.66) + u * 0.09),
+        base = H * (baseline + u * 0.09),
         grad = mount.createLinearGradient(0, 0, W, 0);
       for (let [i, [x]] of pts.entries())
         grad.addColorStop(
@@ -282,7 +269,7 @@
             dist = (xx - px) / W;
           h = Math.max(
             h,
-            ((mobile ? 0.636 : 0.66) * H - py) *
+            (baseline * H - py) *
               Math.exp(-Math.pow(Math.abs(dist) * (18 + Math.cos(i * 82) * 3), 1.23)),
           );
         }
@@ -407,20 +394,30 @@
       water.restore();
     }
   }
+  // Fetch the next window just before the tour or film needs it.
+  function prepareShots(i) {
+    shots[i].loading = "eager";
+    if (shots[i + 1]) shots[i + 1].loading = "eager";
+  }
+
   // Keep every screenshot at its native aspect ratio. Only opacity changes between states.
   function story(p) {
-    const i = Math.min(5, Math.max(0, Math.floor(p - 2.25))),
-      a = legend[i],
-      u = p - i - 2.25;
+    const position = Math.max(0, Math.min(shots.length - 1, (p - keys[0]) / spacing));
+    const i = Math.round(position);
+    const u = position - i + 0.5;
     if (i !== screenIndex) {
       screenIndex = i;
-      for (const icon of icons) icon.toggleAttribute("hidden", icon.dataset.icon !== a[0]);
-      $("#words h2").textContent = a[1];
-      $("#words p").textContent = a[2];
-      tabs().forEach((b, j) => b.setAttribute("aria-pressed", i === j));
+      prepareShots(i);
+      const { feature, caption } = shots[i].dataset;
+      for (const icon of icons) icon.toggleAttribute("hidden", icon.dataset.icon !== feature);
+      $("#words h2").textContent = feature;
+      $("#words p").textContent = caption;
+      $("#preview").ariaLabel = "Enlarge the " + feature + " screenshot";
+      $("#preview").setAttribute("aria-description", shots[i].alt);
+      tabs.forEach((b, j) => b.setAttribute("aria-pressed", i === j));
     }
     const enter = i === 0 || reduce ? 1 : s(0, 0.18, u),
-      exit = i === 5 || reduce ? 0 : s(0.84, 1, u);
+      exit = i === shots.length - 1 || reduce ? 0 : s(0.84, 1, u);
     const visibility = enter - exit;
     fade($(".story"), visibility);
     move($(".story"), 0, reduce ? 0 : 16 * (1 - enter - exit));
@@ -482,6 +479,10 @@
     const end = reduce ? Number(p >= 8.57) : s(8.05, 8.93, p);
     const hero = p > 9 ? 0 : reduce ? 1 - q : 1 - s(0.06, 0.45, p),
       roomOn = p > 1.18 && end < 1;
+    // Keep keyboard focus on playback as each scene swaps in its own control.
+    const focused = document.activeElement;
+    const followPlayback =
+      (focused === motionToggle || focused === tourToggle || focused === replay) && focused.matches(":focus-visible");
     front.inert = hero < 0.3;
     room.inert = q < 0.93 || end > 0.1;
     range.inert = end < 0.9 || p > 9.38;
@@ -570,6 +571,11 @@
     }
     home.hidden = dawn < 0.51;
     home.inert = dawn < 0.85;
+    motionToggle.hidden = !room.inert || !home.inert;
+    if (followPlayback) {
+      const next = !home.inert ? replay : room.inert ? motionToggle : tourToggle;
+      if (next !== focused) next.focus({ preventScroll: true });
+    }
     if (!home.hidden) {
       const a = s(0.54, 0.98, dawn);
       fade(home, a);
@@ -598,20 +604,26 @@
   }
   function jump(p) {
     point = p;
-    scrollTo(0, H * point);
+    scrollTo(0, H * mapTour(point, tourSpan, scrollSpan));
     expectedScroll = scrollY;
     prev = -1;
   }
   function topOfLake() {
-    if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+    if (location.hash) history.replaceState(history.state, "", location.pathname + location.search);
     stopTour(6500);
     theme = tw = 0;
     jump(0);
   }
-  function go(target) {
-    stopTour();
-    // Returning from the footer shouldn't rewind every demo.
-    if (reduce || point >= 9.98) {
+  function go(target, skip) {
+    stopTour(6500);
+    if (skip) {
+      jump(target);
+      render(point, reduce ? 0 : performance.now() * 0.001);
+      tourToggle.focus({ preventScroll: true });
+      return;
+    }
+    // Shortcuts to or from Models should skip intermediate screenshots.
+    if (reduce || Math.max(point, target) > keys.at(-1)) {
       jump(target);
       if (!reduce)
         $("#screen").animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 420, easing: "ease-out" });
@@ -624,37 +636,26 @@
       };
     }
   }
-  // Seconds and scroll positions in viewport heights. Each workspace occupies one height.
+  // Time in seconds, position in viewport heights and optional easing.
   const beats = [
     [0, 0],
     [1.7, 0],
     [4.25, 0.54],
     [6.4, 1.035],
-    [11.1, 2.65],
-    [12.8, 3],
-    [13.85, 3.36],
-    [17.85, 4.07],
-    [18.85, 4.36],
-    [22.85, 5.07],
-    [23.85, 5.36],
-    [28.35, 6.07],
-    [29.35, 6.36],
-    [33.85, 7.07],
-    [34.85, 7.36],
+    [11.1, 2.56, 0.38],
     [37.7, 8.02],
-    [40.45, 9.02],
+    [40.45, 9.02, 0.38],
     [43.1, 9.13],
-    [47.5, 10.5],
+    [47.5, 10.5, 0.38],
     [51, 10.5],
   ];
   function timeline(t) {
     let i = 1;
     while (i < beats.length - 1 && t > beats[i][0]) i++;
-    let [a, x] = beats[i - 1],
-      [b, y] = beats[i];
-    let u = clamp((t - a) / (b - a));
-    if (i === 4 || i === 15 || i === 17) u = mix(u, ease(u), 0.38);
-    return mix(x, y, u);
+    const [a, x] = beats[i - 1],
+      [b, y, easing = 0] = beats[i];
+    const u = clamp((t - a) / (b - a));
+    return mix(x, y, mix(u, ease(u), easing));
   }
   // Rejoin the existing camera path at the exact scroll position. The
   // eased transitions make a linear conversion from position to time jump.
@@ -672,10 +673,14 @@
   function setPaused(value) {
     stopTour(0);
     paused = value;
-    $("#motion-toggle").textContent = paused ? "Resume automatic scrolling" : "Pause automatic scrolling";
+    const label = paused ? "Resume tour" : "Pause tour";
+    motionToggle.textContent = tourToggle.textContent = label;
   }
-  $("#motion-toggle").onclick = () => setPaused(!paused);
-  $("#again").onclick = () => {
+  motionToggle.onclick = tourToggle.onclick = () => setPaused(!paused);
+  $("#screen").addEventListener("focusin", ({ target }) => {
+    if (target.matches(":focus-visible") && target.closest("#front, #range, .steps, #preview, #back")) setPaused(true);
+  });
+  replay.onclick = () => {
     topOfLake();
     setPaused(false);
   };
@@ -693,16 +698,36 @@
     if (reduce) theme = tw;
   };
   const full = $("#full");
+  const pan = $("#full .pan");
+  const zoom = $("#zoom");
+  function setZoom(on, x = 0.5, y = 0.5) {
+    full.classList.toggle("zoomed", on);
+    zoom.textContent = on ? "Fit to window" : "Zoom in";
+    pan.scrollLeft = pan.scrollWidth * x - pan.clientWidth / 2;
+    pan.scrollTop = pan.scrollHeight * y - pan.clientHeight / 2;
+  }
   function enlarge(image) {
     stopTour();
     $("#full img").src = image.src;
     $("#full img").alt = image.alt;
     full.showModal();
+    setZoom(false);
   }
   $("#preview").onclick = () => enlarge(shots[active]);
-  $(".finder button").onclick = () => enlarge($(".finder img"));
-  full.onclick = () => full.close();
-  full.onclose = () => stopTour(1800);
+  for (const figure of $$(".finder")) {
+    figure.querySelector("button").onclick = () => enlarge(figure.querySelector("img"));
+    figure.querySelector("figcaption").append($(".preview-controls span").cloneNode(true));
+  }
+  zoom.onclick = () => setZoom(!full.classList.contains("zoomed"));
+  $("#full img").onclick = (e) => {
+    const rect = e.target.getBoundingClientRect();
+    setZoom(!full.classList.contains("zoomed"), (e.clientX - rect.x) / rect.width, (e.clientY - rect.y) / rect.height);
+  };
+  $("#close-preview").onclick = () => full.close();
+  full.onclick = (e) => {
+    if (e.target === full) full.close();
+  };
+  full.onclose = () => stopTour(6500);
 
   // Yield immediately to trackpads, touch, keyboard and scrollbar drags.
   for (const name of ["wheel", "touchmove"]) addEventListener(name, () => stopTour(), { passive: true });
@@ -751,14 +776,13 @@
       jump(mix(anim.from, anim.target, ease(f)));
       if (f === 1) stopTour(1800);
     } else if (playing) {
-      // Give each example about nine seconds. Keep the camera moving
-      // through transitions, easing in gently after each interruption.
-      const speed = point < 2.6 || point > 9.13 ? 0.78 : 0.54;
+      // Allow time to read each caption, then resume the original camera speed.
+      const speed = point < 2.6 || point > 9.13 ? 0.78 : point < 8.02 ? 0.23 : 0.54;
       deckTime += dt * speed * s(0, 650, now - resumeAt);
       jump(timeline(deckTime));
       if (deckTime >= 47.5) stopTour();
     } else {
-      const wanted = Math.min(10.5, Math.max(0, scrollY / H));
+      const wanted = scrollPoint();
       const delta = wanted - point;
       point =
         reduce || Math.abs(delta) < 0.00015
@@ -781,23 +805,16 @@
     still = $("#still"),
     title = $("#caption"),
     viewport = $("#viewport");
-  // Start time, native screenshot and caption. Notes shows the public release history.
-  const takes = [
-    [0, shots[0], legend[0][1]],
-    [4.5, shots[1], "Record a meeting."],
-    [8.75, $("#still img"), "Keep your notes together."],
-    [14, shots[2], "Catch up on mail."],
-    [18.5, shots[3], "Search your files."],
-    [24.25, shots[4], legend[4][1]],
-    [28.9, shots[5], "See your week in Calendar."],
-    [33.25, null, "Mference"],
-  ];
+  // The tour supplies the film's windows and captions. Leave four seconds for the end card.
+  const secs = Number($("#scrub").max);
+  const finale = secs - 4;
+  const takes = shots.map((image, i) => [i * finale / shots.length, image, image.dataset.caption]);
+  takes.push([finale, null, "Mference"]);
   let filmRequest = 0,
     filmTime = 0,
     filmClock = 0,
     filmLive = false,
     priorTake = -1;
-  const secs = 37;
   function appFrame(t) {
     const i = takes.findLastIndex(([start]) => t >= start);
     const [start, image, text] = takes[i];
@@ -808,8 +825,9 @@
       title.textContent = text;
       priorTake = i;
       $("#fin").hidden = !!image;
-      viewport.hidden = title.hidden = !image;
+      viewport.hidden = title.hidden = $(".film-note").hidden = !image;
       if (image) {
+        prepareShots(i);
         const frame = image.cloneNode();
         frame.hidden = false;
         frame.removeAttribute("style");
@@ -873,7 +891,7 @@
     filmLive = false;
     cancelAnimationFrame(filmRequest);
   };
-  for (const b of $$("[data-step]")) b.onclick = () => go(Number(b.dataset.step));
+  for (const b of $$("[data-step]")) b.onclick = () => go(Number(b.dataset.step), b.classList.contains("skip"));
   for (const b of $$("[data-home]")) b.onclick = topOfLake;
   for (const b of $$("[data-film]")) b.onclick = showReel;
 
@@ -881,9 +899,27 @@
   // reader's position in the product tour are independent.
   const guides = $("#guides");
   const originalTitle = document.title;
+  const positions = new Map();
   let reading = "",
-    originControl;
-  const featurePositions = new Map(legend.map(([name], i) => [name.toLowerCase(), keys[i]]));
+    displayedEntry = entryKey(),
+    guideOrigin;
+  // A visit needs its own ID even when the URL repeats. The Navigation API
+  // may have no current entry during a multi-step traversal in Firefox.
+  function newEntry() {
+    return { entry: crypto.randomUUID?.() ?? Math.random() };
+  }
+  function entryKey() {
+    // WebKit resets this to auto when a visitor changes the URL fragment.
+    history.scrollRestoration = "manual";
+    if (!history.state?.entry) history.replaceState({ ...history.state, ...newEntry() }, "");
+    return history.state.entry;
+  }
+  function position() {
+    return reading ? { point, guideTop: guides.scrollTop } : { point: scrollPoint() };
+  }
+  const featurePositions = new Map(shots.map((img, i) => [img.dataset.feature.toLowerCase(), keys[i]]));
+  featurePositions.set("files", featurePositions.get("find"));
+  featurePositions.set("inbox", featurePositions.get("mail"));
 
   // Only fade the foreground. A full-page snapshot would freeze the birds
   // and water and skip the intervening hours on the way to the next scene.
@@ -896,8 +932,11 @@
     if (reduce || instant) return change();
     if (interior) {
       journey = null;
-      if (document.startViewTransition) document.startViewTransition(change);
-      else change();
+      if (!document.startViewTransition) return change();
+      // Quick Back or Forward can replace a transition before it paints.
+      document.startViewTransition(change).ready.catch((error) => {
+        if (error.name !== "AbortError") throw error;
+      });
       return;
     }
     const previous = fades;
@@ -929,7 +968,11 @@
     };
   }
 
-  function scrollGuide(section, instant) {
+  function scrollGuide(section, instant, savedTop) {
+    if (savedTop != null) {
+      guides.scrollTo({ top: savedTop, behavior: "instant" });
+      return;
+    }
     const anchor = section && document.getElementById(section);
     const article = document.getElementById(reading);
     let top = 0;
@@ -939,23 +982,30 @@
     guides.scrollTo({ top, behavior: instant || reduce ? "instant" : "smooth" });
   }
 
-  function route(initial = false) {
+  function route({ initial = false, restore = false } = {}) {
     const [name, section] = location.hash.slice(1).split("/");
     const guide = name === "privacy" || name === "developers" ? name : "";
+    // Back and Forward already changed history.state. Save the position of
+    // the screen still on display under the key of the visit we're leaving.
+    if (restore) positions.set(displayedEntry, position());
+    const entry = entryKey();
+    const saved = restore ? positions.get(entry) ?? history.state : null;
     const interior = name === "features" || name === "models" || (!reading && point > 1 && point < 9.98);
     if (reduce || interior || (guide && reading === guide)) {
       for (const fade of fades) fade.cancel();
       fades = [];
     }
     if (guide && reading === guide) {
-      scrollGuide(section, false);
+      displayedEntry = entry;
+      scrollGuide(section, false, saved?.guideTop);
       return;
     }
     stopTour(6500);
     switchPage((travel = false) => {
       const previous = reading;
       reading = guide;
-      if (!previous && guide) originControl = document.activeElement;
+      if (!previous && guide) guideOrigin = { entry: displayedEntry, control: document.activeElement };
+      displayedEntry = entry;
       document.documentElement.classList.toggle("reading", Boolean(guide));
       $("#screen").inert = Boolean(guide);
       guides.hidden = !guide;
@@ -969,30 +1019,36 @@
           else link.removeAttribute("aria-current");
         }
         document.getElementById(guide + "-title").focus({ preventScroll: true });
-        scrollGuide(section, true);
+        scrollGuide(section, true, saved?.guideTop);
         guides.classList.toggle("scrolled", guides.scrollTop > 24);
       } else {
-        if (previous) jump(history.state?.point ?? point);
-        if (name === "features") jump(featurePositions.get(section) ?? keys[0]);
         if (name === "models") {
-          // The last preset includes every model available at higher capacities.
-          const capacity = section === "256" ? "32" : section;
-          const filter = $$(".modes button").find((b) => b.textContent === capacity + " GB");
-          if (filter) filter.click();
-          jump(9.04);
+          const model = modelIndex(section === "muse" ? "alto" : section);
+          if (model >= 0) {
+            chosen = model;
+            ram = data[chosen].minRam;
+            details();
+          } else if (section === "256" || capacities.includes(Number(section))) {
+            selectMemory(Math.min(32, Number(section)));
+          }
         }
         if (name === "top") topOfLake();
-        if (previous && !name) originControl?.focus({ preventScroll: true });
+        else if (saved?.point != null) jump(saved.point);
+        else if (name === "features") jump(featurePositions.get(section) ?? keys[0]);
+        else if (name === "models") jump(9.04);
+        else if (previous) jump(point);
       }
       render(point, reduce ? 0 : performance.now() * 0.001, travel);
+      if (previous && (!name || entry === guideOrigin?.entry)) guideOrigin?.control?.focus({ preventScroll: true });
       prev = -1;
     }, initial, interior);
   }
 
   function navigate(hash) {
     if (location.hash !== hash) {
-      if (!reading) history.replaceState({ point }, "", location.href);
-      history.pushState({ point }, "", hash || location.pathname + location.search);
+      history.replaceState({ ...history.state, ...position() }, "");
+      positions.delete(displayedEntry);
+      history.pushState(newEntry(), "", hash || location.pathname + location.search);
     }
     route();
   }
@@ -1006,12 +1062,16 @@
   for (const button of $$("[data-exit]")) {
     button.onclick = () => navigate(button.dataset.exit === "top" ? "#top" : "");
   }
-  history.scrollRestoration = "manual";
-  addEventListener("hashchange", () => route());
+  // A history jump can land on a different visit with the same hash.
+  addEventListener("popstate", () => {
+    full.close();
+    film.close();
+    route({ restore: true });
+  });
   setPaused(reduce);
   stopTour(6500);
   size();
-  if (location.hash) route(true);
+  if (location.hash) route({ initial: true });
   Promise.allSettled(skyLayers.map((layer) => layer.firstElementChild.decode())).then(() => {
     prepareSky();
     render(point, reduce ? 0 : performance.now() * 0.001);

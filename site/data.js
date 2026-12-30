@@ -1,12 +1,12 @@
-/* The models of Mference 0.4. disk is the download in GB, from Mference/README.md.
-   minRam is the memory the app asks for (EngineProductSlot.minimumPhysicalMemory);
-   below it the app does not offer the model. short and blurb are site copy. */
-window.MF = (function(){
-  var FAMS=[
-    {id:"gemma",short:"Gemma 4 12B",tiny:"Gemma",blurb:"Your everyday model for chat, mail, files and images",disk:7.5,minRam:16},
-    {id:"minicpm15b",short:"MiniCPM5 15B",tiny:"MiniCPM5",blurb:"An alternative for chat and other text tasks",disk:9.78,minRam:16},
-    {id:"swiftqwen4",short:"Swift-Qwen4 35B",tiny:"Qwen4",blurb:"A larger model for research, planning and complex text",disk:25.54,minRam:32}
-  ];
-  function fits(f,ram){return ram>=f.minRam;}
-  return {FAMS:FAMS,fits:fits};
-})();
+/* Decimal download sizes from ProductWeights.swift, memory floors from EngineProductSlot.
+   Pico and Alto are in main, ahead of the 0.5.0 download. */
+window.MF = {
+  FAMS: [
+    { id: "pico", short: "Pico · 3.7B", tiny: "Pico", base: "K2-Horizon", blurb: "For everyday tasks on smaller Macs.", disk: 3.64, minRam: 8, sourceOnly: true },
+    { id: "gemma", short: "Gemma 4 · 12B", tiny: "Gemma", blurb: "For everyday chat, files and images.", disk: 7.5, minRam: 16 },
+    { id: "alto", short: "Alto · 30B", tiny: "Alto", base: "Muse-Glimmer 1.5", blurb: "For coding and complex tasks.", disk: 8.93, minRam: 32, sourceOnly: true },
+    { id: "minicpm15b", short: "MiniCPM5 · 15B", tiny: "MiniCPM5", blurb: "For writing and editing text.", disk: 9.78, minRam: 16 },
+    { id: "swiftqwen4", short: "Swift-Qwen4 · 35B", tiny: "Qwen4", blurb: "For research and planning.", disk: 25.54, minRam: 32 },
+  ],
+  fits: (model, ram) => ram >= model.minRam,
+};

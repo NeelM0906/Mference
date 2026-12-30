@@ -1,0 +1,92 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Mference site navigation test</title>
+<output>Testing browser history…</output>
+<iframe title="Mference site under test" width="1100" height="720" src="../../site/index.html"></iframe>
+<script>
+  const frame = document.querySelector("iframe");
+  const result = document.querySelector("output");
+  window.onload = async () => {
+    await new Promise(requestAnimationFrame);
+    const page = frame.contentWindow;
+    const find = (selector) => page.document.querySelector(selector);
+    const guides = find("#guides");
+    async function expect(condition, message) {
+      const end = performance.now() + 5000;
+      while (!condition()) {
+        if (performance.now() > end) throw new Error(message);
+        await new Promise(requestAnimationFrame);
+      }
+    }
+    try {
+      const motion = find("#motion-toggle");
+      const tour = find("#tour-toggle");
+      const height = find("#screen").clientHeight;
+      const focused = (control) => page.document.activeElement === control;
+      motion.focus();
+      page.scrollTo(0, Number(find(".skip").dataset.step) * height);
+      await expect(() => !find("#room").inert, "Tour did not open");
+      await expect(() => focused(tour), "Entering the tour lost playback focus");
+      find("#back").click();
+      await expect(() => focused(motion), "Leaving the tour lost playback focus");
+      if (motion.textContent === "Resume tour") motion.click();
+      find("#front .pill").focus();
+      await expect(() => motion.textContent === "Resume tour", "Focusing Download did not pause the tour");
+      motion.click();
+      page.location.hash = "#models";
+      await expect(() => !find("#range").inert, "Models did not open");
+      find(".modes button").focus();
+      await expect(() => motion.textContent === "Resume tour", "Focusing the model picker did not pause the tour");
+      const sourceLink = find("#fit a");
+      sourceLink.focus();
+      sourceLink.click();
+      await expect(() => !guides.hidden, "Source build guide did not open");
+      page.history.back();
+      await expect(() => focused(sourceLink), "Back lost focus on the source build link");
+      find("#back").click();
+      await expect(() => !find("#front").inert, "Home did not open");
+
+      find('#front a[href="#privacy"]').click();
+      await expect(() => !guides.hidden, "Privacy did not open");
+      guides.scrollTop = 900;
+      page.history.back();
+      await expect(() => guides.hidden, "Back did not close Privacy");
+      find(".skip").click();
+      await expect(() => !find("#room").inert, "Skip did not reach the tour");
+      await expect(() => focused(tour), "Skip did not focus the tour controls");
+      const tabs = page.document.querySelectorAll(".steps button");
+      const skills = [...tabs].find((tab) => tab.textContent === "Skills");
+      tour.click();
+      skills.focus();
+      await expect(() => tour.textContent === "Resume tour", "Focusing a feature did not pause the tour");
+      skills.click();
+      const onSkills = () => !find("#room").inert && find("#words h2").textContent === "Skills";
+      await expect(onSkills, "Skills did not open");
+      page.history.forward();
+      await expect(() => !guides.hidden && guides.scrollTop === 900, "Forward lost the guide position");
+      page.history.back();
+      await expect(() => guides.hidden && onSkills(), "Back lost the tour position");
+      page.history.forward();
+      await expect(() => !guides.hidden, "Forward did not reopen Privacy");
+      find(".dismiss").click();
+      await expect(() => guides.hidden, "Close did not return to the tour");
+      find("#back").click();
+      await expect(() => !find("#front").inert, "Home did not open");
+      find('#front a[href="#privacy"]').click();
+      await expect(() => !guides.hidden && guides.scrollTop === 0, "New visit reused the last position");
+      guides.scrollTop = 1700;
+      find("#privacy .finder button").click();
+      await expect(() => find("#full").open, "Screenshot did not open");
+      page.history.go(-2);
+      await expect(() => !find("#full").open, "History left the enlarged screenshot open");
+      await expect(() => guides.scrollTop === 900, "History confused two visits to Privacy");
+      page.history.go(2);
+      await expect(() => guides.scrollTop === 1700, "Forward lost the second visit to Privacy");
+      result.textContent = "Passed";
+      result.dataset.result = "pass";
+    } catch (error) {
+      result.textContent = "Failed — " + error.message;
+      result.dataset.result = "fail";
+    }
+  };
+</script>

@@ -8,11 +8,11 @@
   <b>Truly private AI, on your Mac.</b><br>
   Ask a question, draft a reply or make sense of a folder of documents.
   Mference runs the assistant on your Mac. You choose which folders to index,
-  which accounts to connect and when to send a web query.
+  which accounts to connect and when to turn on Web.
 </p>
 
 <p align="center">
-  <b>Mac 0.4</b> · Apple silicon, 16 GB or more, macOS 26 or later<br>
+  <b>Mac 0.5.0</b> · Apple silicon, 16 GB or more, macOS 26 or later<br>
   <a href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg">Download</a> ·
   <a href="#get-started">Get started</a> ·
   <a href="https://github.com/NeelM0906/Mference/releases">All releases</a>
@@ -23,12 +23,13 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/readme/chat.jpg" alt="Mference answering a question about GTA 6 from the web after five searches, with numbered sources, using Qwen 4 on the Mac" width="820">
+  <img src="site/assets/shots/web.webp" alt="A chat about the Moon cites NASA’s explanation of tidal locking" width="820">
 </p>
 
 <p align="center">
-  <a href="https://mference.app/assets/film/mference-launch.mp4"><img src="docs/assets/readme/film-poster.jpg" alt="Mference for Mac, showing the Today screen" width="520"></a><br>
-  <a href="https://mference.app/assets/film/mference-launch.mp4"><b>▶ Watch the 37-second preview</b></a>
+  <a href="https://mference.app/assets/film/mference-launch.mp4?v=3"><img src="docs/assets/readme/film-poster.jpg" alt="Mference for Mac, showing the Today screen" width="520"></a><br>
+  <a href="https://mference.app/assets/film/mference-launch.mp4?v=3"><b>▶ Watch the 48-second preview</b></a><br>
+  <sub>The screenshots and preview use sample data and scripted replies.</sub>
 </p>
 
 ## What it does
@@ -49,10 +50,8 @@
   video and audio to search what is in them. The index and its small search
   model stay on your Mac.
 - **Scan images.** Receipts, documents and screenshots are read on the Mac.
-- **Search the web when you need it.** Turn it on for a chat and answers come
-  back with numbered sources, through SearXNG, the open-source metasearch
-  engine, bundled inside the app. Offline mode turns it off, along with every
-  model download.
+- **Search the web.** Turn on Web in a chat to get answers with numbered
+  sources. Mference uses the bundled SearXNG search engine.
 - **Calendar and to-dos, in step with your Mac.** Your Mac's calendars in day,
   week, month and year views, to-dos that sync with Reminders once you turn it
   on, and questions about your week answered from your own calendar.
@@ -61,21 +60,33 @@
   decisions and action items, or transcribe an audio file. Choose **Ask Notes**
   to select saved passages and review a draft in a private chat. Check the
   numbered sources against the quoted lines or transcript times.
-- **Mail** reads your Apple Mail mailboxes and drafts replies in your voice.
-  Nothing is sent until you press Send.
+- **Mail** drafts replies in your voice. You review each draft and press Send.
+  In 0.5.0, you can also search Apple Mail in chat with your permission.
+- **Skills** help you find recurring charges with Unpay, leave newsletters
+  with Unsubscribe or check services against a public breach list with Leak
+  check. Unsubscribe contacts only the senders you select and approve.
+- **Browser and Connections.** Review a form before submitting it or take
+  over the page. Enable individual MCP tools in Settings → Connections.
+
+With Web on, searches can send text from your chat to search engines.
+Websites can receive page requests and form entries. Connected services
+receive tool inputs. The 0.5.0 download checks outgoing requests for sensitive
+details but can miss them. Builds from main don’t run these checks.
+[Offline mode](https://mference.app/#privacy/offline) disables these features
+and model downloads.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/assets/readme/find.jpg" alt="Find: the search 'the zebra photo' finds two photos by what is in the picture"><br><sub><b>Find</b> matches what is in a picture, not just its name.</sub></td>
-    <td width="50%"><img src="docs/assets/readme/files.jpg" alt="Chat answering from a plumber's quote in the person's files: $395 before tax, with each line item"><br><sub><b>Chat from your files</b>: the plumber's quote, itemised.</sub></td>
+    <td width="50%"><img src="site/assets/shots/find.webp" alt="Find highlights the security deposit clause in an apartment lease"><br><sub><b>Find</b> · Search your files and preview matches.</sub></td>
+    <td width="50%"><img src="site/assets/shots/chat.webp" alt="Two answers about paid time off cite an employee handbook"><br><sub><b>Chat</b> · Ask follow-up questions about your files.</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/assets/readme/mail.jpg" alt="Mail with a reply drafted in the person's voice, not sent until they press Send"><br><sub><b>Mail</b> drafts a reply in your voice. You press Send.</sub></td>
-    <td><img src="docs/assets/readme/calendar.jpg" alt="Week view answering 'What does my Thursday look like, and is Saturday evening free?'"><br><sub><b>Calendar</b> answers questions about your week.</sub></td>
+    <td><img src="site/assets/shots/mail.webp" alt="An unsent email reply with controls to change its tone"><br><sub><b>Mail</b> · Draft a reply and edit it before sending.</sub></td>
+    <td><img src="site/assets/shots/calendar.webp" alt="A week view with three openings of at least two hours"><br><sub><b>Calendar</b> · Find free time and block it off.</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/assets/readme/notes.jpg" alt="A meeting recording transcribed into a summary with decisions"><br><sub><b>Notes</b> turns a meeting into decisions and action items.</sub></td>
-    <td><img src="docs/assets/readme/scan.jpg" alt="A scanned cafe receipt with merchant, date, total, tax and payment filled in"><br><sub><b>Scan</b> reads a receipt into fields you check.</sub></td>
+    <td><img src="site/assets/shots/notes.webp" alt="A meeting summary with a decision, tasks and due dates"><br><sub><b>Notes</b> · Turn a meeting recap into to-dos.</sub></td>
+    <td><img src="site/assets/shots/scan.webp" alt="A hardware store receipt and editable expense fields"><br><sub><b>Scan</b> · Export receipt details to a spreadsheet.</sub></td>
   </tr>
 </table>
 
@@ -87,14 +98,18 @@ local services also need storage and memory.
 
 | Model | Use | Format | Download | Mac memory |
 | --- | --- | --- | --- | --- |
+| [Pico · 3.7B](https://huggingface.co/LordNeel/K2-Horizon-3.7B-Pareto-GGUF) · K2-Horizon | For everyday tasks on smaller Macs | Pareto Q5_K_M | 3.64 GB | 8 GB or more |
 | [Gemma 4 12B](https://huggingface.co/google/gemma-4-12B-it) · Mference R4 | Default for chat, mail, search, files and images | Q4_K_M with F16 image encoder | 7.50 GB, two files | 16 GB or more |
 | [MiniCPM5 15B-A2.5B](https://huggingface.co/bartowski/MiniCPM5-15B-A2.5B-GGUF) | Optional text model | Q4_K_M | 9.78 GB | 16 GB or more |
 | [Swift-Qwen4 35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF) | Optional text model for larger Macs | IQ2_S, two files | 25.54 GB | 32 GB or more |
-| [Muse](https://huggingface.co/LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF) · Muse-Glimmer 1.5 30B | Optional text model for larger Macs; always thinks before it answers | Exact-QAD 2.5bpw | 8.93 GB | 32 GB or more |
+| [Alto · 30B](https://huggingface.co/LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF) · Muse-Glimmer 1.5 | For coding and complex tasks | Exact-QAD 2.5bpw | 8.93 GB | 32 GB or more |
 
-An 8 GB Mac is below the minimum for every model in this table. See the
-[memory checks](docs/ENGINE.md#metal-prefill-and-memory-checks).
-Available memory and the size of your request also affect what can run.
+The 0.5.0 download supports Gemma, MiniCPM5 and Swift-Qwen4.
+[Building from main](https://mference.app/#developers/build) adds Pico and Alto.
+For Skills, Mail in chat, Browser, MCP connections and outgoing privacy checks,
+use the 0.5.0 download.
+Look for **Muse** in the app to select Alto.
+Available memory and the size of your request also affect [what can run](docs/ENGINE.md#metal-prefill-and-memory-checks).
 Earlier chats retain their original model labels. Choosing a replacement
 keeps those messages intact. Existing model files stay on disk.
 
@@ -107,7 +122,7 @@ keeps those messages intact. Existing model files stay on disk.
    in a chat. Ask for the source and check it before relying on a date or
    amount. Web search, Mail, Calendar and speech are optional. Connected
    services may sync data and some features need their own setup.
-4. To return to a long document in Gemma, MiniCPM5 or Pico, you can enable
+4. To return to a long document in Gemma or MiniCPM5, you can enable
    **Settings › Chat › Reuse the last long chat after restart**. This saves
    one encrypted checkpoint of up to 8 GiB. Private chats are excluded.
    Turn the option off to clear the checkpoint.
