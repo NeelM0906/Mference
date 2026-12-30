@@ -98,11 +98,50 @@ import Testing
         #expect(try problem("{\"a\":\"" + String(repeating: "a", count: 60) + "!\"}") == nil)
     }
 
-    @Test func anOptionalValueCanBeNull() throws {
-        let schema = try #require(ConnectionSchema.checked(try Self.json(
-            #"{"type":"object","properties":{"a":{"anyOf":[{"type":"integer"},{"type":"null"}],"title":"A"}},"required":["a"]}"#)))
+    private static let nullable = #"{"type":"object","properties":{"a":{"anyOf":[{"type":"integer"},{"type":"null"}],"title":"A"}},"required":["a"]}"#
+
+    @Test func aRequiredValueCanBeNullButNotMissing() throws {
+        let schema = try #require(ConnectionSchema.checked(try Self.json(Self.nullable)))
         #expect(schema[object: "properties"]?[object: "a"]
             == .object(["type": .array([.string("integer"), .string("null")]), "description": .string("A")]))
+        #expect(ToolArguments.problem(with: .object(["a": .null]), schema: schema) == nil)
+        #expect(ToolArguments.problem(with: .object(["a": .integer(1)]), schema: schema) == nil)
+        #expect(ToolArguments.problem(with: .object(["a": .string("null")]), schema: schema) != nil)
+        #expect(ToolArguments.problem(with: .object([:]), schema: schema) == "\"a\" is required.")
+    }
+
+    @Test func requiredNullMustSatisfyBothTypeAndEnum() throws {
+        let schema = try #require(ConnectionSchema.checked(try Self.json(#"""
+            {"properties":{"b":{"type":"object","properties":{
+                "a":{"enum":[1,null]},"n":{"type":["integer","null"],"enum":[1]},"s":{"type":"string","enum":["x",null]}
+            },"required":["a","n","s"]}},"required":["b"]}
+            """#)))
+        func problem(_ text: String) throws -> String? { ToolArguments.problem(with: try Self.json(text), schema: schema) }
+        #expect(try problem(#"{"b":{"a":null,"n":1,"s":"x"}}"#) == nil)
+        #expect(try problem(#"{"b":{"a":1,"n":null,"s":"x"}}"#) == "\"b.n\" is required.")
+        #expect(try problem(#"{"b":{"a":1,"n":1,"s":null}}"#) == "\"b.s\" is required.")
+    }
+
+    @MainActor @Test func aRequiredNullReachesTheServiceAfterApproval() async throws {
+        let service = try await FakeService.start([.init(name: "set", schema: try Self.json(Self.nullable))])
+        defer { service.stop() }
+        let library = ConnectionLibraryTests.library()
+        let id = try await library.add(name: "Todo", address: service.address)
+        library.turnOn(try #require(library.connection(id)?.tools.first), of: id)
+        let registry = ToolRegistry()
+        library.plugins.forEach(registry.registerLive)
+        let request = ToolRequest(conversation: UUID(), chips: [.web])
+        let answer = try #require(registry.openAnswer(for: request))
+        let approver = ScriptedApprover([.approveOnce])
+        let pipeline = ToolPipeline(approvals: approver, asksBeforePrivateTextLeaves: true)
+        #expect(await pipeline.run(ToolAreaTests.find("todo"), in: answer).status == .ran)
+        #expect(await pipeline.run(toolCall("todo_set"), in: answer).status == .badArguments)
+        #expect(approver.asked.isEmpty && service.called.isEmpty)
+        let call = ToolCall(id: "c2", name: "todo_set", arguments: .object(["a": .null]), argumentsJSON: #"{"a":null}"#)
+        #expect(await pipeline.run(call, in: answer).status == .ran)
+        #expect(approver.asked.count == 1 && service.called == ["set"])
+        let sent = try #require(service.requests.first { $0.call == "tools/call" })
+        #expect(sent.message[object: "params"]?[object: "arguments"] == .object(["a": .null]))
     }
 
     /// SPEC 3.5: cut to 500 characters, no markup, no signs that end a turn.
