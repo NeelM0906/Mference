@@ -378,7 +378,7 @@ final class MailToolsSession: ToolSession {
             case MailToolsPlugin.listNewsletters.name: try await listNewsletters(call, context: context)
             case MailToolsPlugin.unsubscribe.name: await unsubscribe(call, context: context)
             case MailToolsPlugin.listCharges.name: try await listCharges(context)
-            case MailToolsPlugin.checkLeaks.name: try await checkLeaks()
+            case MailToolsPlugin.checkLeaks.name: try await checkLeaks(context)
             default: AppleChangeTools.failure("There is no tool named \(call.name).")
             }
         } catch {
@@ -565,14 +565,16 @@ final class MailToolsSession: ToolSession {
 
     // MARK: check_leaks
 
-    private func checkLeaks() async throws -> ToolOutcome {
+    private func checkLeaks(_ context: ToolRunContext) async throws -> ToolOutcome {
         // Mail first: without it there is nothing to compare, and no reason
         // to load the list.
         let listing = try await shelf.messages(in: nil)
         let accounts = try await shelf.accounts()
         let list: [Breach]
-        do { list = try await breaches.breaches(now: now()) } catch {
-            if Task.isCancelled {
+        do {
+            list = try await breaches.breaches(now: now(), mayStillStart: context.mayStillStart)
+        } catch {
+            if Task.isCancelled || error is CancellationError {
                 return ToolOutcome(content: "Stopped before the list was loaded, so nothing was compared.", madeProgress: false)
             }
             var outcome = AppleChangeTools.failure("The list of breaches could not be loaded, so nothing was compared. "

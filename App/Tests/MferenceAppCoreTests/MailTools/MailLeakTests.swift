@@ -141,6 +141,38 @@ import Testing
         #expect(none.all.isEmpty)
     }
 
+    @Test(arguments: [WebAccess.offline, .offInSettings])
+    func leakCheckRechecksWebAfterReadingMail(_ access: WebAccess) async throws {
+        let mail = CountingMailSource(InMemoryMailSource(messages: Self.messages))
+        let requests = Requests(), now = MailToolsTests.noon
+        let list = BreachList { url in
+            requests.add(url)
+            return Data(Self.list.utf8)
+        }
+        // Cover both an empty cache and a list that needs refreshing.
+        if access == .offInSettings { _ = try await list.breaches(now: now.addingTimeInterval(-86_400)) }
+        let before = requests.all
+        let plugin = MailToolsPlugin(source: mail, permissions: RecordingPermissionBroker(), errands: true,
+                                     now: { now }, breaches: list)
+        let registry = ToolRegistry()
+        _ = try registry.register(plugin)
+        var areas = ToolAreasInUse()
+        areas.use("mail")
+        let request = ToolRequest(conversation: UUID(), chips: [.web], settings: MailToolsTests.reading, areas: areas)
+        let changedDuring = access == .offline ? "messages" : "accounts"
+        let made = registry.makeAnswer(for: request, mayLeaveMac: {
+            await mail.calls.contains(changedDuring) ? access : .open
+        })
+        let answer = try #require(made)
+        let pipeline = ToolPipeline(approvals: ScriptedApprover([.approveOnce]), asksBeforePrivateTextLeaves: true)
+        let result = await pipeline.run(toolCall("check_leaks"), in: answer)
+        #expect(await mail.calls.contains(changedDuring))
+        #expect(requests.all == before)
+        #expect(result.outcome.madeProgress == false)
+        #expect(result.outcome.content.contains("nothing was compared"))
+        #expect(result.outcome.citations.isEmpty)
+    }
+
     /// The real list, from a file: it may not be passed on, so it is not here.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MFERENCE_BREACH_LIST"] != nil))
     func readsTheRealList() async throws {

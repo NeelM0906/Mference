@@ -60,8 +60,9 @@ actor BreachList {
         WebHTTP(allowlist: allowlist, maxBytes: maximumBytes, timeout: 30, userAgent: "Mference")
     }
 
-    func breaches(now: Date = .now) async throws -> [Breach] {
+    func breaches(now: Date = .now, mayStillStart: @Sendable () async -> Bool = { true }) async throws -> [Breach] {
         if let kept, now.timeIntervalSince(kept.at) < 86_400 { return kept.breaches }
+        guard await mayStillStart(), !Task.isCancelled else { throw CancellationError() }
         let breaches = try JSONDecoder().decode([Breach].self, from: try await fetch(Self.address))
         guard !breaches.isEmpty else { throw WebError.noReadableText }
         kept = (breaches, now)
