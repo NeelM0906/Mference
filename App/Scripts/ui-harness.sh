@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Launch the Mac app's real UI over fake services: the UI harness.
 #
-#   App/Scripts/ui-harness.sh [--no-build] [--keep-home] [fixture-dir] [-- app arguments]
+#   App/Scripts/ui-harness.sh [--no-build] [--build-only] [--keep-home] [fixture-dir] [-- app arguments]
 #   App/Scripts/ui-harness.sh --quit
 #   App/Scripts/ui-harness.sh --defaults-suite   # this checkout's harness defaults suite
 #
@@ -35,6 +35,8 @@
 #    home and the suite are wiped at each launch unless --keep-home. It never opens
 #    /Applications/Mference.app or reads ~/Library/Application Support/Mference.
 #
+# --build-only prepares the signed app and its isolated home for a later
+# LaunchServices launch (Offstage). --no-build skips Swift compilation only.
 # Default fixture: App/Fixtures/UIHarness/default. App/Fixtures/UIHarness/empty
 # has empty Mail, Calendar, Notes and Find.
 # Quit: the app's own menu (Mference Harness > Quit, or ⌘Q), or
@@ -59,6 +61,7 @@ LOG="$OUT_DIR/harness.log"
 RESOURCES_SRC="$APP_DIR/Resources"
 
 build=1
+build_only=0
 keep_home=0
 quit=0
 print_defaults_suite=0
@@ -66,6 +69,7 @@ fixture=""
 app_args=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --build-only) build_only=1; shift ;;
         --no-build) build=0; shift ;;
         --keep-home) keep_home=1; shift ;;
         --quit) quit=1; shift ;;
@@ -221,6 +225,10 @@ if [[ "$keep_home" == 0 ]]; then
     defaults delete "$DEFAULTS_SUITE" >/dev/null 2>&1 || true
 fi
 mkdir -p "$HOME_DIR/tmp"
+if [[ "$build_only" == 1 ]]; then
+    echo "ui-harness.sh: built $APP_BUNDLE"
+    exit 0
+fi
 echo "ui-harness.sh: launching $APP_BUNDLE"
 echo "ui-harness.sh: fixture $fixture"
 echo "ui-harness.sh: home $HOME_DIR"

@@ -1,0 +1,29 @@
+name: MferenceHarness
+targets:
+  MferenceHarness:
+    type: application
+    platform: macOS
+    deploymentTarget: "26.0"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.mference.app.uiharness
+        EXECUTABLE_NAME: Mference
+        CODE_SIGNING_ALLOWED: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        GENERATE_INFOPLIST_FILE: NO
+    # Use the same SwiftPM build and signed debug bundle as local UI checks.
+    # Offstage opens the product itself after xcodebuild returns.
+    postBuildScripts:
+      - name: Build the Mac UI harness
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          cd "$SRCROOT/.."
+          swift build -j 4 --disable-automatic-resolution --product MferenceMac
+          bash Scripts/ui-harness.sh --no-build --build-only
+          ditto "build/ui-harness/Mference Harness.app" "$TARGET_BUILD_DIR/$WRAPPER_NAME"
+schemes:
+  MferenceHarness:
+    build:
+      targets:
+        MferenceHarness: all

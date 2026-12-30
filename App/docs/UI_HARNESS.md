@@ -231,3 +231,27 @@ fixture starts with Web search off, no Mail account and no Calendar access.
 - `models-limited` shows the chat limit for an 8 GB Mac. This exercises
   interface logic only. It cannot qualify physical hardware.
 - `empty` skips first run and opens a workspace with no models or sample data.
+
+## Offstage CI
+
+[Offstage](https://offstage.cloud/docs/ci) reads `.offstage.yml` from the
+**base** of a ready pull request. The Mac scheme uses the default fixture
+above. It builds the debug harness with `--build-only` and lets Offstage
+launch the signed app. Keep the checkout in place while testing because
+the bundle points to its fixture and isolated home. Use synthetic data only.
+The service records the screen and posts a summary on the PR.
+
+Check which flows actually ran on the latest commit. For a missing flow,
+a Mac timeout or a missing replay, post a **new** comment with a specific
+check, for example
+
+```text
+/offstage Open Find, search for "Monthly rent" and select lease-unit-4b.txt. Verify that its preview shows 1,450.
+```
+
+Use `/offstage retest` after a fix to repeat the last **conclusive** flows.
+Check the base comparison before attributing a failure to the PR. If the
+service still cannot verify a flow, record the review link, reason and local
+harness result. GitHub Actions still covers builds, unit tests and packaging.
+The managed review covers Mac UI only. It cannot verify the website, iPhone
+app, real inference or persistence across fresh harness launches.
