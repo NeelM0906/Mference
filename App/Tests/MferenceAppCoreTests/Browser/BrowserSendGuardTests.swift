@@ -279,6 +279,50 @@ import WebKit
         #expect(sends.waiting.first?.body == "city=Oslo")
     }
 
+    @Test func aHeldFormStaysPrivateAndKeepsRepeatedFields() async throws {
+        let html = Self.onClick("""
+            const form = window.original = new FormData();
+            form.append('city', 'Oslo');
+            form.append('city', 'Lima');
+            window.calls = 0;
+            for (const key of ['append', 'forEach', Symbol.iterator]) {
+                const original = FormData.prototype[key];
+                FormData.prototype[key] = function (...args) {
+                    window.calls++;
+                    return Reflect.apply(original, this, args);
+                };
+            }
+            const isInstance = Function.prototype[Symbol.hasInstance];
+            Object.defineProperty(Document, Symbol.hasInstance, { value(body) {
+                if (body instanceof FormData && body !== form) window.calls++;
+                return Reflect.apply(isInstance, this, [body]);
+            } });
+            const request = new XMLHttpRequest();
+            request.open('POST', '/sent');
+            request.send(form);
+            """)
+        let site = try await LoopbackSite(["/page": html])
+        let (page, sends) = try await page(on: site)
+        sends.beginAction()
+        try await press("Go", on: page)
+        try #require(await eventually { sends.waiting.count == 1 })
+        let held = try #require(sends.waiting.first)
+        #expect(site.sent.isEmpty)
+        let calls = try await page.webView.callAsyncJavaScript("""
+            window.original.set('city', 'Paris');
+            return window.calls;
+            """, arguments: [:], in: nil, contentWorld: .page) as? Int
+        #expect(calls == 0, "The guard must copy fields without calling page code")
+        sends.answer(held.id, approved: true)
+        try #require(await eventually { site.sent.count == 1 })
+        // WebKit chooses a new multipart boundary for each serialization.
+        for body in [held.body, try #require(site.sent.first).body] {
+            let fields = try #require(BrowserBody.formFields(in: body))
+            #expect(fields.map(\.name) == ["city", "city"])
+            #expect(fields.map(\.value) == ["Oslo", "Lima"])
+        }
+    }
+
     @Test func theWaysOutThatCannotBeHeldAreGoneInEveryFrame() async throws {
         let site = try await LoopbackSite(["/page": "<iframe id='f'></iframe>"])
         let (page, _) = try await page(on: site)

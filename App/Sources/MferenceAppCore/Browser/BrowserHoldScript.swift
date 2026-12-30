@@ -23,6 +23,9 @@ enum BrowserHoldScript {
       const w = window, post = handler.postMessage.bind(handler), oPrompt = w.prompt;
       const { apply, construct, defineProperty, getOwnPropertyDescriptor } = Reflect, { getOwnPropertyDescriptors } = Object, { stringify } = JSON;
       const oURL = w.URL, oPromise = w.Promise, oFetch = w.fetch, oRequest = w.Request, oResponse = w.Response, oFormData = w.FormData;
+      // Neither copying nor checking the private copy may hand it to a page-defined method.
+      const isInstance = Function.prototype[Symbol.hasInstance];
+      const { append: appendField, forEach: forEachField } = oFormData.prototype;
       const oParams = w.URLSearchParams, oBytes = w.Uint8Array, oTypeError = w.TypeError, oException = w.DOMException, oClone = w.structuredClone, isArray = Array.isArray;
       const oDocument = w.Document, oBlob = w.Blob, methodOf = getOwnPropertyDescriptor(oRequest.prototype, 'method').get, urlOf = getOwnPropertyDescriptor(oRequest.prototype, 'url').get;
       const hrefOf = getOwnPropertyDescriptor(oURL.prototype, 'href').get, baseOf = getOwnPropertyDescriptor(Node.prototype, 'baseURI').get;
@@ -46,9 +49,13 @@ enum BrowserHoldScript {
       const decoder = new w.TextDecoder('utf-8', { fatal: true, ignoreBOM: true }), decode = decoder.decode;
       const readAll = oResponse.prototype.arrayBuffer, cloneRequest = oRequest.prototype.clone, readBytes = oRequest.prototype.arrayBuffer;
       /** Null for what is no text: nobody can be shown it. */
-      const text = async body => { try { if (body instanceof oDocument) return null; return body == null ? '' : apply(decode, decoder, [await apply(readAll, new oResponse(body), [])]); } catch { return null; } };
+      const text = async body => { try { if (apply(isInstance, oDocument, [body])) return null; return body == null ? '' : apply(decode, decoder, [await apply(readAll, new oResponse(body), [])]); } catch { return null; } };
       const copy = body => {
-        if (body instanceof oFormData) { const same = new oFormData(); for (const [key, value] of body) same.append(key, value); return same; }
+        if (apply(isInstance, oFormData, [body])) {
+          const same = new oFormData();
+          apply(forEachField, body, [(value, key) => apply(appendField, same, [key, value])]);
+          return same;
+        }
         if (body instanceof oParams) return new oParams(body);
         if (body instanceof ArrayBuffer) return body.slice(0);
         if (ArrayBuffer.isView(body)) return new oBytes(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
