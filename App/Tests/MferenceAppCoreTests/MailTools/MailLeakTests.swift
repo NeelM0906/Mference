@@ -169,7 +169,8 @@ import Testing
         #expect(await mail.calls.contains(changedDuring))
         #expect(requests.all == before)
         #expect(result.outcome.madeProgress == false)
-        #expect(result.outcome.content.contains("nothing was compared"))
+        #expect(result.outcome.content.hasPrefix("Stopped before the list was loaded, so nothing was compared."))
+        #expect(!result.outcome.steps.contains { $0.kind == .failed })
         #expect(result.outcome.citations.isEmpty)
     }
 

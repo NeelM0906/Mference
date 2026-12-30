@@ -111,7 +111,8 @@ import Testing
     }
 
     @MainActor
-    @Test func externalSubmitControlsKeepTheirOwnFormPosition() async throws {
+    @Test(arguments: [false, true])
+    func externalSubmitControlsKeepTheirOwnFormPosition(imageFirst: Bool) async throws {
         let page = try await BrowserTestPage.showing("""
             <input value="elsewhere"><form id="f" action="save" method="post"><input name="city" value="Oslo"></form>
             <input form="f" type="submit" name="submitter" value="Save">
@@ -122,7 +123,8 @@ import Testing
         let numbers = try ["Save", "Other", "Picture"].map { title in
             try #require(reading.controls.first { $0.name == title }).number
         }
-        let forms = try await BrowserFormContent.read(pressing: numbers, in: page.webView)
+        let order = imageFirst ? Array(numbers.reversed()) : numbers
+        let forms = try await BrowserFormContent.read(pressing: order, in: page.webView)
         let save = try #require(forms[numbers[0]])
         let picture = try #require(forms[numbers[2]])
         let address = try #require(save.address)
