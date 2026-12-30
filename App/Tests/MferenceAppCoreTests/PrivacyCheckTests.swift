@@ -101,8 +101,7 @@ import Testing
         #expect(await check.check(request(text), personWrote: []) == .clear)
     }
 
-    /// As a stray "%" in an address, or a connection's JSON, leaves them.
-    @Test(arguments: [
+    private nonisolated static let encodedDetails: [(String, PersonalDetail.Kind)] = [
         ("https://a.example/100%?c=is%204242424242424242", PersonalDetail.Kind.cardNumber),
         ("https://a.example/100%?m=marta%40post.example", .email),
         (#"{"text":"my token:\n"# + PrivacyExamples.keys[1] + #""}"#, .key),
@@ -114,7 +113,10 @@ import Testing
         (#"{"url":"https://a.example/?tel=%2B46+70+174+06+05"}"#, .phone),
         ("https://a.example/?q=hunter2%20is%20my%20p%61ssword", .possiblePassword),
         (#"{"text":"hunter2 is my p\u0061ssword"}"#, .possiblePassword),
-    ])
+    ]
+
+    /// As a stray "%" in an address, or a connection's JSON, leaves them.
+    @Test(arguments: Self.encodedDetails)
     func whatEncodingHidesIsFound(text: String, kind: PersonalDetail.Kind) {
         let content = OutboundContent(destination: "a.example", fields: [OutboundField("Page", text)])
         #expect(PrivacyCheck.details(in: content).map(\.kind) == [kind])
