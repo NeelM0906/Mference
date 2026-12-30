@@ -2792,6 +2792,24 @@ static bool ggml_metal_use_dense_mv(const ggml_tensor * op, const ggml_metal_dev
            (rows == 3840 && (k == 4096 || k == 8192 || k == 15360));
 }
 
+static bool ggml_metal_is_codebook(ggml_type type);
+
+// Packed codebook kernels for one token. Rows under 1024 columns stay generic:
+// that kernel splits them over the lanes and reduces in another order. So do
+// matrices with too few rows to pay for staging the codebook.
+static bool ggml_metal_use_packed_iq_mv(const ggml_tensor * op, const ggml_metal_device_props * props,
+                                        size_t weight_offs, size_t input_offs, size_t output_offs) {
+    const auto * w = op->src[0];
+    const auto * x = op->src[1];
+    return ggml_metal_is_codebook(w->type) && x->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
+        ggml_is_matrix(w) && ggml_is_vector(x) && ggml_is_vector(op) &&
+        ggml_is_contiguous(w) && ggml_is_contiguous(x) && ggml_is_contiguous(op) &&
+        w->ne[0] >= 1024 && w->ne[1] >= 2048 &&
+        weight_offs % 2 == 0 && input_offs % 4 == 0 && output_offs % 4 == 0 &&
+        props->device_id == GGML_METAL_DEVICE_M1_MAX && props->gpu_family == 7 &&
+        props->has_simdgroup_reduction && !props->has_tensor;
+}
+
 static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
     ggml_tensor * op = ctx->node(idx);
 
@@ -2840,8 +2858,9 @@ static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
         }
     }
 
-    const bool specialized = ggml_metal_use_dense_mv(op, ggml_metal_device_get_props(ctx->dev),
-                                                     weights.offs, input.offs, output.offs);
+    const auto * props = ggml_metal_device_get_props(ctx->dev);
+    const bool specialized = ggml_metal_use_dense_mv(op, props, weights.offs, input.offs, output.offs) ||
+                             ggml_metal_use_packed_iq_mv(op, props, weights.offs, input.offs, output.offs);
     auto pipeline = ggml_metal_library_get_pipeline_mul_mv(lib, op, specialized);
     if (specialized && (!pipeline.pipeline || ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) < pipeline.nsg*32)) {
         // A valid but older precompiled library can lack this entry point.
@@ -2956,6 +2975,21 @@ struct ggml_metal_projection_plan {
     int direct_rows = 16;
 };
 
+// The low-bit codebook formats with vector unpackers in dequantize.h
+static bool ggml_metal_is_codebook(ggml_type type) {
+    switch (type) {
+        case GGML_TYPE_IQ1_S:
+        case GGML_TYPE_IQ2_XXS:
+        case GGML_TYPE_IQ2_XS:
+        case GGML_TYPE_IQ2_S:
+        case GGML_TYPE_IQ3_XXS:
+        case GGML_TYPE_IQ3_S:
+            return true;
+        default:
+            return false;
+    }
+}
+
 static ggml_metal_projection_plan ggml_metal_op_mul_mat_plan(const ggml_tensor * op, const ggml_metal_device_props * props) {
     const ggml_tensor * w = op->src[0];
     // The caller already requires a non-tensor M1 through M4 GPU. Small
@@ -2966,6 +3000,23 @@ static ggml_metal_projection_plan ggml_metal_op_mul_mat_plan(const ggml_tensor *
         return {};
     }
     const int64_t k = w->ne[0], m = w->ne[1], t = op->ne[1];
+    // Unpacking takes a larger share of these formats, so four SIMD groups
+    // share each unpacked tile of 32 rows over 128 tokens. This needs no
+    // weight scratch, and the padded activations stay within 32 MiB. The
+    // rule depends on format and shape only. Other GPUs and narrow
+    // projections keep kernel_mul_mm.
+    if (ggml_metal_is_codebook(w->type)) {
+        if (props->device_id != GGML_METAL_DEVICE_M1_MAX || props->gpu_family != 7 ||
+            k < 2048 || m < 2048 || m % 64 != 0 || k*GGML_PAD(t, 64) > (16 << 20)) {
+            return {};
+        }
+        // One SIMD group covers up to 64 tokens. With fewer outputs it takes
+        // 8 rows instead of 16, for twice as many independent groups.
+        if (t <= 64) {
+            return {0, 64, m < 8192 ? 8 : 16};
+        }
+        return {0, 128, 32};
+    }
     const bool gemma_shape = (w->type == GGML_TYPE_Q4_K || w->type == GGML_TYPE_Q6_K) &&
         ((k == 3840 && (m == 15360 || m == 8192 || m == 4096 || m == 2048)) ||
          (m == 3840 && (k == 15360 || k == 8192 || k == 4096)));
@@ -3025,7 +3076,8 @@ size_t ggml_metal_op_mul_mat_extra_src1_f16(const ggml_tensor * op, const ggml_m
     const auto * x = op->src[1];
     if (props->has_tensor || props->device_id < GGML_METAL_DEVICE_M1 || props->device_id > GGML_METAL_DEVICE_M4_MAX ||
         !w || !x || (w->type != GGML_TYPE_Q4_K && w->type != GGML_TYPE_Q5_K &&
-                     w->type != GGML_TYPE_Q6_K && w->type != GGML_TYPE_Q8_0) ||
+                     w->type != GGML_TYPE_Q6_K && w->type != GGML_TYPE_Q8_0 &&
+                     !ggml_metal_is_codebook(w->type)) ||
         x->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 || op->view_src ||
         !ggml_is_matrix(w) || !ggml_is_matrix(x) || !ggml_is_contiguous(x) || x->view_offs % 16 != 0 ||
         !ggml_is_contiguous(op) || !ggml_metal_op_mul_mat_use_mm(op, props->has_simdgroup_mm) ||
@@ -3038,7 +3090,7 @@ size_t ggml_metal_op_mul_mat_extra_src1_f16(const ggml_tensor * op, const ggml_m
     }
     const auto plan = ggml_metal_op_mul_mat_plan(op, props);
     const bool packed_x = plan.weight_bytes || plan.direct_columns;
-    if (!packed_x && (x->ne[1] < 256 || w->type == GGML_TYPE_Q8_0)) {
+    if (!packed_x && (x->ne[1] < 256 || w->type == GGML_TYPE_Q8_0 || ggml_metal_is_codebook(w->type))) {
         return 0;
     }
     const size_t size = ggml_nbytes(op);
@@ -3235,7 +3287,13 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
                 op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_pack_q4_K" :
                 op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_pack_q5_K" : "kernel_mul_mm_pack_q6_K");
             const auto pack_x = get("kernel_mul_mm_pack_f32_rows");
-            const auto mm = get(!direct ? "kernel_mul_mm_packed_f16_rows" :
+            const bool codebook = ggml_metal_is_codebook(op->src[0]->type);
+            char codebook_name[64];
+            snprintf(codebook_name, sizeof(codebook_name), "kernel_mul_mm_%s_%s",
+                plan.direct_rows == 32 ? "wide" : plan.direct_rows == 8 ? "short_8" : "short",
+                ggml_type_name(op->src[0]->type));
+            const auto mm = get(codebook ? codebook_name :
+                !direct ? "kernel_mul_mm_packed_f16_rows" :
                 plan.direct_rows == 8 ? (
                     op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_short_8_q4_K" :
                     op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_short_8_q5_K" : "kernel_mul_mm_short_8_q6_K") :
@@ -3243,7 +3301,7 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
                     op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_short_q5_K" : "kernel_mul_mm_short_q4_K") :
                 op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_short_down_q4_K" :
                 op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_short_down_q5_K" : "kernel_mul_mm_short_down_q6_K");
-            const int nsg = ne11 < 256 ? 1 : 4;
+            const int nsg = plan.direct_columns == 128 || ne11 >= 256 ? 4 : 1;
             if (weights.offs % 16 == 0 && pack_x.pipeline && mm.pipeline &&
                 (direct || (pack_w.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(pack_w) >= 128)) &&
                 ggml_metal_pipeline_max_theads_per_threadgroup(pack_x) >= 128 &&
@@ -3288,7 +3346,8 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
             }
         }
         // Only bind a converted input if both passes can run.
-        bool staged = can_stage && ne11 >= 256 && op->src[0]->type != GGML_TYPE_Q8_0;
+        bool staged = can_stage && ne11 >= 256 && op->src[0]->type != GGML_TYPE_Q8_0 &&
+            !ggml_metal_is_codebook(op->src[0]->type);
         ggml_metal_pipeline_with_params cast = {};
         if (staged) {
             const char * name = "kernel_mul_mm_cast_f32_f16";

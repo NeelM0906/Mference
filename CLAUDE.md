@@ -69,7 +69,7 @@ tests import the core target.
 
 ### Models and discovery
 
-`EngineProductSlot` lists the three supported models, and `ProductWeights.swift`
+`EngineProductSlot` lists the five supported models, and `ProductWeights.swift`
 pins each file's name, byte count and SHA-256. `EngineCatalogDiscovery` finds
 those files by exact name in the library roots, reads only their GGUF headers,
 and skips anything else with a reason. A Mac below a model's memory floor

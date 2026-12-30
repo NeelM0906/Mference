@@ -33,14 +33,23 @@ struct EngineCatalogTests {
     }
 
     @Test func productSlotsHaveStableIdentifiers() {
-        #expect(EngineProductSlot.shipping == [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b])
+        #expect(EngineProductSlot.shipping == [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b,
+                                               .museGlimmer30B])
         #expect(EngineProductSlot.allCases == EngineProductSlot.shipping)
         #expect(EngineProductSlot.allCases.map(\.modelID) == [
             "gemma4-12b-mference-v2-r4-q4_k_m", "minicpm5-15b-a2.5b-q4_k_m", "swift-qwen4-35b-a3b-iq2_s",
-            "k2-horizon-3.7b-pareto-q5_k_m",
+            "k2-horizon-3.7b-pareto-q5_k_m", "muse-glimmer-1.5-30b-exact-qad-2.5bpw",
         ])
         #expect(EngineProductSlot.allCases.allSatisfy { $0.engine == .llamaCpp })
-        #expect(EngineProductSlot.allCases.map(\.minimumPhysicalMemory) == [16 << 30, 16 << 30, 32 << 30, 8 << 30])
+        let eightGiB: UInt64 = 8 << 30
+        let sixteenGiB: UInt64 = 16 << 30
+        let thirtyTwoGiB: UInt64 = 32 << 30
+        let minimumMemory: [UInt64?] = EngineProductSlot.allCases.map(\.minimumPhysicalMemory)
+        let expectedMinimumMemory: [UInt64?] = [
+            sixteenGiB, sixteenGiB, thirtyTwoGiB, eightGiB, thirtyTwoGiB,
+        ]
+        #expect(minimumMemory == expectedMinimumMemory)
+        #expect(EngineProductSlot.museGlimmer30B.displayName == "Muse-Glimmer 1.5 30B · Exact-QAD 2.5bpw")
         for slot in EngineProductSlot.allCases {
             #expect(EngineProductSlot(modelID: slot.modelID) == slot)
         }

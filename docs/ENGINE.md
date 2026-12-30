@@ -23,7 +23,7 @@ behaviour is in [OPENAI_SERVER.md](OPENAI_SERVER.md).
 
 The Mac app and `MferenceServer` share
 [`EngineProductSlot.shipping`](../Sources/MferenceEngine/EngineTypes.swift).
-Only these four models are supported. Each uses the in-process GGUF
+Only these five models are supported. Each uses the in-process GGUF
 backend and the chat template stored in its main file.
 
 | Public ID | Architecture | Files | Memory floor |
@@ -32,6 +32,7 @@ backend and the chat template stored in its main file.
 | `minicpm5-15b-a2.5b-q4_k_m` | `minicpm5_moe` | Q4_K_M | 16 GiB |
 | `swift-qwen4-35b-a3b-iq2_s` | `qwen4exp` | IQ2_S weights and the companion table | 32 GiB |
 | `k2-horizon-3.7b-pareto-q5_k_m` | `k2-horizon` | Pico (IFM K2-Horizon 3.7B Pareto Q5_K_M) | 8 GiB |
+| `muse-glimmer-1.5-30b-exact-qad-2.5bpw` | `muse-glimmer` | Muse (Muse-Glimmer 1.5 30B · Exact-QAD 2.5bpw) | 32 GiB |
 
 [ProductWeights.swift](../Sources/MferenceEngine/ProductWeights.swift) pins
 the exact names, byte counts and SHA-256 digests. The app
@@ -44,6 +45,21 @@ app defaults to a direct reply and the user may enable thinking. The
 API's `xhigh` maps to the R4 template's `high` level. A tool call must name
 an offered tool and have a complete, unambiguous argument object. The
 client decides whether to execute it. The server never executes tools.
+
+Muse (`EngineProductSlot.museGlimmer30B`) is an optional download. First
+run offers Gemma, or Pico on Macs below 16 GiB, never Muse. Its one file,
+`Muse-Glimmer-1.5-30B-Exact-QAD-2.5bpw.gguf` (8,932,520,992 bytes), comes from
+[LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF](https://huggingface.co/LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF/tree/e1acb714c8a8d504c0c7b0c8d11457086208e3d2)
+at revision `e1acb714c8a8d504c0c7b0c8d11457086208e3d2`.
+
+Muse accepts text only and always thinks. Its template takes `low`,
+`medium`, `high` and `xhigh`, and an omitted effort means `xhigh`. There is
+no off level, so `none` is rejected. The engine decodes its ATEM tool calls
+into the same `toolCall` events as the other models, and the client decides
+whether to execute them. Function names `self`, `user`, and `commentary` are
+reserved for Muse's assistant message destinations and rejected on offered
+tools and historical assistant calls (`EngineError.invalidRequest`); literal
+`tool` remains allowed.
 
 ### Adaptive text windows in Mference
 
@@ -82,7 +98,7 @@ or hardware qualification. The engine checks the retained position range
 before using a prefix. If an edit needs an evicted key, it replays from
 the beginning or restores a valid encrypted prefix.
 
-MiniCPM5 15B, Swift-Qwen4 and Pico (IFM K2-Horizon 3.7B) use Q8 K and V for adaptive text on Metal.
+MiniCPM5 15B, Swift-Qwen4, Pico (IFM K2-Horizon 3.7B) and Muse use Q8 K and V for adaptive text on Metal.
 When the preferred window is unavailable, the engine checks the actual
 precision and memory cost of a smaller allocation before proceeding.
 Swift-Qwen4 keeps its index in FP16. On 32 GiB Macs its adaptive path
@@ -110,6 +126,26 @@ many tokens as the current one. It checks the first chunk before clearing
 the live sequence. A failure during transfer discards partial state and
 replays the prompt. The app excludes private chats and requires the user
 to enable document caching.
+
+Muse keeps all 52 layers (13 global and 39 local) at the full 256-padded
+context length (`swa_full`), and reuses only its live prefix. It cannot
+save an encrypted prefix and does not use draft decoding. Quantized KV
+also allocates per-layer F32 Hadamard rotation matrices in llama.cpp
+(`52 × (128² + 64²) × 4 = 4,259,840` bytes, ~4.06 MiB), which the memory
+budget charges alongside the 256-padded KV rows and 1 GiB scratch
+allowance. Under the adaptive app policy (`Q8_0`), Muse plans for up to
+65,536 positions (1,768 MiB of KV plus 4,259,840 bytes of rotation
+matrices); on a busy 32 GiB Mac where that window cannot be admitted, it
+falls back to the 32,768-position `Q8_0` baseline (884 MiB of KV plus
+4,259,840 bytes, 2,004,942,848 bytes with scratch) or a smaller
+4,096-aligned `Q8_0` window that fits the prompt and reply. A fixed load
+defaults to 32,768 positions in FP16 (1,664 MiB of KV, no rotation
+matrices, 2,688 MiB with scratch). If live memory cannot admit that
+unrequested default, Muse halves it (down to 16,384 or 8,192 positions)
+until it fits and reports the granted size in `EngineModelTraits.maxContext`.
+An explicit `ggufMaxContext` is never halved: it is admitted whole
+(charging the 256-padded allocation) or refused with
+`LlamaBackendError.memoryUnavailable`.
 
 See [context planning](../Sources/MferenceEngine/LlamaKVCapacity.swift)
 and the [model-free layout and cache tests](../Tests/MferenceEngine/GemmaMemoryTests.swift).
@@ -166,6 +202,21 @@ the lifetime of the operation's output. The allocator accounts for the
 padded tail, the encoder orders every conversion before use and no
 pointer crosses projections.
 
+On M1 Max, dense IQ1_S, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S
+projections with at least 2,048 inputs and outputs share each unpacked
+weight tile between tokens. Above 64 tokens, four SIMD groups of 32
+tokens share 32 rows. At 17–64 tokens, one SIMD group unpacks 8 rows for
+all of them, or 16 from 8,192 outputs. The activations are converted and
+packed once per operation, padded to a multiple of 64 tokens and bounded
+at the same 32 MiB. The weights need no scratch. The order of K, the FP16
+operands and the FP32 sums are those of the original kernel.
+
+This path needs an output count divisible by 64, contiguous tensors with
+16-byte aligned weights and activations, and a recommended working set of
+at least 8 GiB. The rule depends on the format and shape, not the model.
+Batches of up to 16 tokens, larger activations, routed experts and other
+GPUs keep their original kernels.
+
 **Attention.** Grouped queries share keys and values. On Apple GPU
 family 7 the prefill path can reuse space set aside for partial decode
 sums to lay out K and V for SIMD loads. The limits are 8,192 global and
@@ -219,9 +270,23 @@ groups can share the 8 KiB IQ2_S lookup table for a Swift-Qwen4 routed
 gate or up projection. This requires 2,048 inputs, 512 outputs, aligned
 buffers and the full eight selected experts. The loader rebuilds from
 bundled sources if the default Metal library fails to load or lacks any
-of six compatibility markers. The app build separately checks the full
+of its compatibility markers. The app build separately checks the full
 set of required functions. A library can pass the marker check and still
 be missing another function, so run both checks when replacing kernels.
+
+On M1 Max, packed kernels multiply one token by a dense IQ1_S, IQ2_XXS,
+IQ2_XS, IQ2_S, IQ3_XXS or IQ3_S matrix with at least 1,024 inputs and
+2,048 outputs. The rule depends on the format and shape, not the model.
+It needs contiguous tensors with FP32 activations and output, weights
+aligned to 2 bytes and vectors aligned to 4. Each threadgroup stages the
+codebook once, next to its partial sums, in at most 12 KiB of dynamic
+threadgroup memory, plus up to 1 KiB of static threadgroup memory for the
+sign lookup table (at most 13 KiB combined). This path reserves no device
+memory. Products and sums keep the
+order and precision of the generic kernels for activations below 2^104.
+Routed experts, smaller matrices and other GPUs keep their original
+kernels, as does an operation whose packed pipeline is missing or cannot
+run all its SIMD groups.
 
 The Gemma RMS and residual fusion writes both the skip row and the
 next normalized row while they are live. On M1, the single-token
@@ -248,10 +313,20 @@ python3 -B Scripts/simulate_mac_memory.py --output scratch/three-model-release/s
 On a supported Metal device, [PrefillTileTests](../Tests/LlamaCpp/PrefillTileTests.swift)
 compares wide projections against unstaged slices on identical quantized
 blocks. It covers shared inputs, a second graph execution with new data,
-partial tiles, offset views and allocation limits. The [attention
+partial tiles, offset views and allocation limits.
+[IQPrefillTests](../Tests/LlamaCpp/IQPrefillTests.swift) covers the dense
+IQ projections. Its control reads the same activations through padded
+rows, which keep the original kernel. It also compares single weights
+with the CPU decoder. The [attention
 tests](../Tests/LlamaCpp/GemmaAttentionTests.swift) compare grouped paths
 with generic attention. See [vendoring](../Sources/LlamaCpp/vendoring/VENDORING.md)
 to reproduce the local patches against the upstream pin.
+
+[IQDecodeTests](../Tests/LlamaCpp/IQDecodeTests.swift) compiles the
+single-token IQ kernels from the checkout. It compares the packed and
+generic kernels bit for bit, and both with a scalar CPU model, over every
+codebook index, sign pattern and block scale. It then runs complete
+projections through the engine's own dispatch.
 
 [SwiftQwenProjectionTests](../Tests/LlamaCpp/SwiftQwenProjectionTests.swift)
 compares synthetic IQ2_S expert projections with reference columns during
@@ -294,6 +369,8 @@ test. A previously valid library can load with incompatible kernels.
 The loader checks for the ordered expert reduction and recurrent
 preparation kernels and recompiles from source if either is missing. The test requires identical bytes in every
 run. Only a tensor-capable GPU exercises the separate tensor library.
+Only M1 Max dispatches the dense IQ kernels. Other GPUs log the same
+fixtures from the generic kernels, so a run there does not qualify them.
 
 ### Memory simulation and live admission
 
@@ -496,15 +573,22 @@ backend per kind and calls `load` only with no other model resident.
 `EngineLoadOptions` carries one set of options for every backend:
 
 - `ggufMaxContext` sets a fixed GGUF context and disables adaptive growth.
-  A fixed window defaults to 32,768 tokens and respects the native maximum.
-  The server's numeric `--max-context` can lower that default. Padding
-  inside llama.cpp never increases the caller's usable token count.
+  When `ggufMaxContext` is nil, a fixed load defaults to the smaller of
+  32,768 tokens and the native maximum (with FP16 KV by default); for Muse,
+  that unrequested default may halve down to 8,192 tokens under memory
+  pressure, and `traits.maxContext` reports the window actually allocated.
+  An explicit `ggufMaxContext` (including the server's numeric
+  `--max-context`) is admitted whole or refused, never lowered. Padding to
+  256 positions inside llama.cpp is charged to the memory budget and never
+  increases the caller's usable token count.
 - `growTextContext` defaults to false in the engine. When enabled on a
   supported layout, `traits.maxContext` is the planning ceiling.
   `kvCacheType` defaults to FP16 in the library.
-- `EngineModelDescriptor.resolvedContext(options:)` gives the value before
-  loading for `/v1/models`. Adaptive clients should read
-  `EnginePreparedPrompt.contextLimit` after preparing each request.
+- `EngineModelDescriptor.resolvedContext(options:)` gives the pre-load
+  `max_model_len` value for `/v1/models` from the descriptor and load
+  options alone, so it does not reflect runtime halving of Muse's default
+  fixed window or adaptive growth above 32,768. Adaptive clients should
+  read `EnginePreparedPrompt.contextLimit` after preparing each request.
 - `draftDecoding` can permit MTP when the file contains a supported draft
   head and the memory plan allows it. `.off` disables it. `traits.usesDraftDecoding`
   reports which, and `EngineTimings` carries drafted and accepted tokens.

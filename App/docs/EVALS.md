@@ -35,9 +35,10 @@ Scripts/test.sh -j 4 --package-path App --disable-automatic-resolution --filter 
 
 With a model: this is a model run. Follow the rules in
 [AGENTS.md](../../AGENTS.md), hold the machine lock for the whole command, and
-run one model at a time. `--model` takes `gemma4_12b`, `minicpm5_15b` or
-`swiftQwen4`; without `MFERENCE_APP_SMOKE=1` in the environment the command
-refuses and loads nothing:
+run one model at a time. `--model` takes `gemma4_12b`, `minicpm5_15b`,
+`swiftQwen4`, `k2Horizon_3_7b` or `museGlimmer30B`; without
+`MFERENCE_APP_SMOKE=1` in the environment the command refuses and loads
+nothing:
 
 ```bash
 swift build -c release --package-path App -j 4

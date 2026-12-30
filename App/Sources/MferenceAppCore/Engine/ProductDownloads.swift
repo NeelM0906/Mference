@@ -42,4 +42,12 @@ extension DownloadSource {
                               fileName: file.fileName, sizeBytes: file.sizeBytes,
                               sha256: file.sha256, licence: "Apache 2.0")
     }()
+
+    public static let museGlimmer30B: DownloadSource = {
+        let file = ProductWeights.museGlimmerExactQAD
+        return DownloadSource(model: .museGlimmer30B, repository: "LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF",
+                              revision: "e1acb714c8a8d504c0c7b0c8d11457086208e3d2",
+                              fileName: file.fileName, sizeBytes: file.sizeBytes,
+                              sha256: file.sha256, licence: "Apache 2.0")
+    }()
 }

@@ -210,6 +210,7 @@ import Testing
         #expect(LiveChatMapping.thinking(nil, model: .swiftQwen4) == .on)
         #expect(LiveChatMapping.thinking(false, model: .minicpm5_15b) == .off)
         #expect(LiveChatMapping.thinkingChoices(.k2Horizon_3_7b).isEmpty, "Pico always thinks")
+        #expect(LiveChatMapping.thinkingChoices(.museGlimmer30B).isEmpty, "Muse always thinks")
         #expect(LiveChatMapping.thinkingChoices(.maple).isEmpty, "Historical model without a thinking switch")
     }
 

@@ -61,7 +61,8 @@ public struct EngineWeekLanguageModel: WeekLanguageModel {
 
     public func respond(turns: [ChatTurn], maximumTokens: Int,
                         started: @escaping @Sendable () async -> Void) async throws -> WeekModelReply {
-        let options = GenerationOptions(thinking: false, maximumCompletionTokens: maximumTokens, temperature: 0)
+        var options = GenerationOptions(thinking: false, maximumCompletionTokens: maximumTokens, temperature: 0)
+        options.allowsReasoningHeadroom = true
         var content = ""
         var began = false
         for try await update in engine.generate(model: model, turns: turns, options: options) {

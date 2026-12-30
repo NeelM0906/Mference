@@ -209,14 +209,14 @@ inline void mul_mm_short_strip(
     FOR_UNROLL (short i = 0; i < R*N; ++i) {
         const uint cy = t+8*(i/R), cx = m+8*(i%R);
         if (cy+8 <= T) {
-            simdgroup_store(acc[i], output+cy*M+cx, M, 0, false);
+            simdgroup_store(acc[i], output+uint64_t(cy)*M+cx, M, 0, false);
         } else if (cy < T) {
             simdgroup_store(acc[i], tmp, 8, 0, false);
             simdgroup_barrier(mem_flags::mem_threadgroup);
             FOR_UNROLL (short z = 0; z < 2; ++z) {
                 const uint id = lane+z*32;
                 if (cy + id/8 < T) {
-                    output[(cy + id/8)*M + cx + id%8] = tmp[id];
+                    output[uint64_t(cy + id/8)*M + cx + id%8] = tmp[id];
                 }
             }
             simdgroup_barrier(mem_flags::mem_threadgroup);
@@ -235,7 +235,7 @@ kernel void kernel_mul_mm_short(
     const uint m = gp.y*(8*R), t = gp.x*C;
     threadgroup half4x4 stage[32];
     threadgroup float tmp[64];
-    device const Q *qw = (device const Q *)weight + (m+lane/(4/R))*(K/256);
+    device const Q *qw = (device const Q *)weight + uint64_t(m+lane/(4/R))*(K/256);
     switch (min(uint(C/8), (T-t+7)/8)) {
         case 1: mul_mm_short_strip<Q, decode, R, 1>(K, M, T, m, t, lane, qw, x, output, stage, tmp); break;
         case 2: mul_mm_short_strip<Q, decode, R, 2>(K, M, T, m, t, lane, qw, x, output, stage, tmp); break;
@@ -257,6 +257,122 @@ template [[host_name("kernel_mul_mm_short_down_q5_K")]] kernel mul_mm_short_t ke
 template [[host_name("kernel_mul_mm_short_8_q4_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q4_K, dequantize_q4_K, 64, 1>;
 template [[host_name("kernel_mul_mm_short_8_q5_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q5_K, dequantize_q5_K, 64, 1>;
 template [[host_name("kernel_mul_mm_short_8_q6_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q6_K, dequantize_q6_K, 64, 1>;
+
+// The low-bit codebook formats use their vector unpackers.
+template [[host_name("kernel_mul_mm_short_iq1_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq1_s,   unpack_iq1_s,   64>;
+template [[host_name("kernel_mul_mm_short_iq2_xxs")]] kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_xxs, unpack_iq2_xxs, 64>;
+template [[host_name("kernel_mul_mm_short_iq2_xs")]]  kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_xs,  unpack_iq2_xs,  64>;
+template [[host_name("kernel_mul_mm_short_iq2_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_s,   unpack_iq2_s,   64>;
+template [[host_name("kernel_mul_mm_short_iq3_xxs")]] kernel mul_mm_short_t kernel_mul_mm_short<block_iq3_xxs, unpack_iq3_xxs, 64>;
+template [[host_name("kernel_mul_mm_short_iq3_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq3_s,   unpack_iq3_s,   64>;
+template [[host_name("kernel_mul_mm_short_8_iq1_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq1_s,   unpack_iq1_s,   64, 1>;
+template [[host_name("kernel_mul_mm_short_8_iq2_xxs")]] kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_xxs, unpack_iq2_xxs, 64, 1>;
+template [[host_name("kernel_mul_mm_short_8_iq2_xs")]]  kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_xs,  unpack_iq2_xs,  64, 1>;
+template [[host_name("kernel_mul_mm_short_8_iq2_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_s,   unpack_iq2_s,   64, 1>;
+template [[host_name("kernel_mul_mm_short_8_iq3_xxs")]] kernel mul_mm_short_t kernel_mul_mm_short<block_iq3_xxs, unpack_iq3_xxs, 64, 1>;
+template [[host_name("kernel_mul_mm_short_8_iq3_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq3_s,   unpack_iq3_s,   64, 1>;
+
+// Share one unpacked tile of 32 rows between up to 128 tokens. Each of the
+// four SIMD groups multiplies its own 32-token strip, read from the packed
+// activations. The weights go straight to the lane order of an 8x8 product,
+// where lane l holds K = 4*(l/16) + (l/2)%4 of the rows 4*((l/8)%2) + 2*(l%2)
+// and the next (mul_mv_mma_lane_fm in mul_mv_mma.metal), so each step of
+// eight K takes one vector load per operand. K order, half operands and FP32
+// sums are those of kernel_mul_mm. A strip computes only its populated
+// 8-token fragments, and a SIMD group past the last token only unpacks.
+template<typename Q, void (*unpack)(device const Q *, short, thread half4x4 &)>
+kernel void kernel_mul_mm_wide(
+        constant ggml_metal_kargs_mul_mm & args,
+        device const uchar   * weights,
+        device const half2x4 * input,
+        device float         * output,
+        uint2 group [[threadgroup_position_in_grid]],
+        ushort tid  [[thread_index_in_threadgroup]],
+        ushort lane [[thread_index_in_simdgroup]],
+        ushort sg   [[simdgroup_index_in_threadgroup]]) {
+    const uint K = args.ne00, M = args.ne0, T = args.ne1;
+    const uint m = group.y*32, t = group.x*128 + sg*32;
+    const ushort live = t < T ? (min(T - t, 32u) + 7)/8 : 0;
+    threadgroup half2x4 tile[256];
+    threadgroup float edges[4*64];
+    threadgroup float * edge = edges + sg*64;
+
+    // Every thread unpacks 16 of the 64 weights a row contributes per step.
+    const ushort row = tid/4, part = tid%4;
+    device const Q * w = (device const Q *) weights + uint64_t(m + row)*(K/256);
+    const uint64_t x_base = uint64_t(t)*(K/8) + lane;
+    threadgroup half * to = (threadgroup half *) tile +
+        8*(64*part + 8*((row/4)%2) + (row/2)%2) + 2*(row/8) + row%2;
+
+    simdgroup_float8x8 acc[16];
+    FOR_UNROLL (ushort i = 0; i < 16; ++i) {
+        acc[i] = make_filled_simdgroup_matrix<float, 8>(0.f);
+    }
+
+    for (uint k = 0; k < K; k += 64) {
+        half4x4 v;
+        unpack(w + k/256, (k/16)%16 + part, v);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        FOR_UNROLL (ushort i = 0; i < 16; ++i) {
+            *(to + 256*(i/8) + 128*((i/4)%2) + 16*(i%4)) = v[i/4][i%4];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        // Both barriers stay outside, every SIMD group has to reach them.
+        if (live > 0) {
+            device const half2x4 * x = input + x_base + uint64_t(k)*4;
+            FOR_UNROLL (ushort h = 0; h < 8; ++h) {
+                const half2x4 wa = tile[h*32 + lane];
+                const half2x4 xb = x[h*32];
+                simdgroup_half8x8 a[4], b[4];
+                FOR_UNROLL (ushort i = 0; i < 4; ++i) {
+                    a[i].thread_elements()[0] = wa[i/2][2*(i%2) + 0];
+                    a[i].thread_elements()[1] = wa[i/2][2*(i%2) + 1];
+                    b[i].thread_elements()[0] = xb[i/2][2*(i%2) + 0];
+                    b[i].thread_elements()[1] = xb[i/2][2*(i%2) + 1];
+                }
+                if (live == 4) {
+                    FOR_UNROLL (ushort i = 0; i < 16; ++i) {
+                        simdgroup_multiply_accumulate(acc[i], b[i/4], a[i%4], acc[i]);
+                    }
+                } else {
+                    FOR_UNROLL (ushort f = 0; f < 3; ++f) {
+                        if (f < live) {
+                            FOR_UNROLL (ushort i = 0; i < 4; ++i) {
+                                simdgroup_multiply_accumulate(acc[4*f + i], b[f], a[i], acc[4*f + i]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    FOR_UNROLL (ushort i = 0; i < 16; ++i) {
+        const uint ct = t + 8*(i/4), cm = m + 8*(i%4);
+        if (ct + 8 <= T) {
+            simdgroup_store(acc[i], output + uint64_t(ct)*M + cm, M, 0, false);
+        } else if (ct < T) {
+            simdgroup_store(acc[i], edge, 8, 0, false);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            FOR_UNROLL (ushort z = 0; z < 2; ++z) {
+                const ushort id = lane + z*32;
+                if (ct + id/8 < T) {
+                    output[uint64_t(ct + id/8)*M + cm + id%8] = edge[id];
+                }
+            }
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+        }
+    }
+}
+
+typedef decltype(kernel_mul_mm_wide<block_iq3_s, unpack_iq3_s>) mul_mm_wide_t;
+template [[host_name("kernel_mul_mm_wide_iq1_s")]]   kernel mul_mm_wide_t kernel_mul_mm_wide<block_iq1_s,   unpack_iq1_s>;
+template [[host_name("kernel_mul_mm_wide_iq2_xxs")]] kernel mul_mm_wide_t kernel_mul_mm_wide<block_iq2_xxs, unpack_iq2_xxs>;
+template [[host_name("kernel_mul_mm_wide_iq2_xs")]]  kernel mul_mm_wide_t kernel_mul_mm_wide<block_iq2_xs,  unpack_iq2_xs>;
+template [[host_name("kernel_mul_mm_wide_iq2_s")]]   kernel mul_mm_wide_t kernel_mul_mm_wide<block_iq2_s,   unpack_iq2_s>;
+template [[host_name("kernel_mul_mm_wide_iq3_xxs")]] kernel mul_mm_wide_t kernel_mul_mm_wide<block_iq3_xxs, unpack_iq3_xxs>;
+template [[host_name("kernel_mul_mm_wide_iq3_s")]]   kernel mul_mm_wide_t kernel_mul_mm_wide<block_iq3_s,   unpack_iq3_s>;
 
 constant bool    FC_mul_mm_bc_inp       [[function_constant(FC_MUL_MM + 0)]];
 constant bool    FC_mul_mm_bc_out       [[function_constant(FC_MUL_MM + 1)]];

@@ -37,7 +37,7 @@ import Testing
     @Test func groupsFollowTodaysPicker() {
         let sections = ModelSeatList.sections(for: HarnessPreview.models, grouping: .size, query: "")
         #expect(sections.map(\.title) == ["Models"])
-        #expect(HarnessPreview.models == [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b])
+        #expect(HarnessPreview.models == [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b, .museGlimmer30B])
         #expect(ModelSeatList.rows(sections) == HarnessPreview.models)
         #expect(Set(HarnessPreview.facts.keys) == Set(HarnessPreview.models))
         let chat = HarnessPreviewChat()
@@ -52,6 +52,19 @@ import Testing
         #expect(families.map(\.title) == ["Swift-Qwen"])
         #expect(ModelSeatList.rows(families) == [.swiftQwen4])
         #expect(ModelSeatList.rows(ModelSeatList.sections(for: HarnessPreview.models, grouping: .size, query: "zzz")).isEmpty)
+    }
+
+    @Test func searchMatchesVisibleModelDetailIncludingMuseGlimmer() {
+        #expect(ModelSeatList.searchThreshold == 4)
+        #expect(!ModelSeatList.showsSearch(modelCount: 4))
+        #expect(ModelSeatList.showsSearch(modelCount: HarnessPreview.models.count))
+        let bySize = ModelSeatList.sections(for: HarnessPreview.models, grouping: .size, query: "Glimmer")
+        #expect(ModelSeatList.rows(bySize) == [.museGlimmer30B])
+        let byFamily = ModelSeatList.sections(for: HarnessPreview.models, grouping: .family, query: "glimmer")
+        #expect(byFamily.map(\.title) == ["Muse"])
+        #expect(ModelSeatList.rows(byFamily) == [.museGlimmer30B])
+        let pico = ModelSeatList.sections(for: HarnessPreview.models, grouping: .size, query: "K2-Horizon")
+        #expect(ModelSeatList.rows(pico) == [.k2Horizon_3_7b])
     }
 
     @Test func factsMatchTodaysStates() {

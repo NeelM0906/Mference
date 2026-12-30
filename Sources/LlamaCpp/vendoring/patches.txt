@@ -7,3 +7,6 @@ prefill-staging.patch
 metallib-fallback.patch
 assistant-metal.patch
 k2-horizon-metal.patch
+iq-prefill.patch
+iq-decode.patch
+iq-decode-dispatch.patch

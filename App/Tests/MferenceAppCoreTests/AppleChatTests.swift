@@ -67,7 +67,7 @@ final class HoldingAppleChatModel: AppleChatModeling, Sendable {
 
     @Test func appleIsNeverAnEngineModel() {
         #expect(!AppModel.engineModels.contains(.apple))
-        #expect(AppModel.engineModels == [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b])
+        #expect(AppModel.engineModels == [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b, .museGlimmer30B])
         #expect(AppModel.apple.group == .builtIntoMacOS)
         #expect(AppModel(modelID: "apple-foundation-model") == .apple)
         #expect(!AppModel.apple.supportsThinking)

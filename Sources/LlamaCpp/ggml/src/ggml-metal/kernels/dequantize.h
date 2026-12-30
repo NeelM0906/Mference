@@ -776,3 +776,117 @@ void dequantize_tq2_0(device const block_tq2_0 * xb, short il, thread type4x4 & 
 
     reg = (type4x4) reg_f;
 }
+
+// Unpackers for the dense matrix kernels. The codebook dequantizers above
+// fetch every index, sign and codebook byte on its own. These read vectors.
+// A block scale has 11 significant bits. Its multiplier, a sub-block scale
+// times a codebook entry, has at most 11, so FP32 holds each weight exactly.
+// Only the conversion to type4x4 rounds, to the same bits as above.
+
+// four weights of a codebook entry, negated by the low four bits of signs
+static inline float4 unpack_iq_entry(constant uchar4 * entry, float dl, ushort signs) {
+    const bool4 neg = (ushort4(signs) & ushort4(1, 2, 4, 8)) != ushort4(0);
+    return float4(*entry) * select(float4(dl), float4(-dl), neg);
+}
+
+template <typename type4x4>
+void unpack_iq2_xxs(device const block_iq2_xxs * xb, short il, thread type4x4 & reg) {
+    using type4 = typename value_type_4<typename value_type<type4x4>::type>::type;
+    const float d = xb->d;
+    // x, y: two codebook indices per 16 weights. zw: 4x7 sign bits and the scale of all 32
+    const ushort4 q = ushort4(*(device const packed_ushort4 *)(xb->qs + 4*(il/2)));
+    const uint aux = as_type<uint>(q.zw);
+    const uint signs = aux >> (14*(il%2));
+    const ushort index = il%2 ? q.y : q.x;
+    const float dl = d * (0.5f + (aux >> 28)) * 0.25f;
+    constant uchar4 * grid1 = (constant uchar4 *)(iq2xxs_grid + (index & 255));
+    constant uchar4 * grid2 = (constant uchar4 *)(iq2xxs_grid + (index >> 8));
+    const ushort signs1 = ksigns_iq2xs[signs & 127];
+    const ushort signs2 = ksigns_iq2xs[(signs >> 7) & 127];
+    reg[0] = type4(unpack_iq_entry(grid1 + 0, dl, signs1));
+    reg[1] = type4(unpack_iq_entry(grid1 + 1, dl, signs1 >> 4));
+    reg[2] = type4(unpack_iq_entry(grid2 + 0, dl, signs2));
+    reg[3] = type4(unpack_iq_entry(grid2 + 1, dl, signs2 >> 4));
+}
+
+template <typename type4x4>
+void unpack_iq2_xs(device const block_iq2_xs * xb, short il, thread type4x4 & reg) {
+    using type4 = typename value_type_4<typename value_type<type4x4>::type>::type;
+    const float d = xb->d;
+    // nine index bits and seven sign bits per eight weights
+    const ushort2 q = ushort2(*(device const packed_ushort2 *)(xb->qs + 2*il));
+    const float dl = d * (0.5f + ((xb->scales[il/2] >> (4*(il%2))) & 0xf)) * 0.25f;
+    constant uchar4 * grid1 = (constant uchar4 *)(iq2xs_grid + (q.x & 511));
+    constant uchar4 * grid2 = (constant uchar4 *)(iq2xs_grid + (q.y & 511));
+    const ushort signs1 = ksigns_iq2xs[q.x >> 9];
+    const ushort signs2 = ksigns_iq2xs[q.y >> 9];
+    reg[0] = type4(unpack_iq_entry(grid1 + 0, dl, signs1));
+    reg[1] = type4(unpack_iq_entry(grid1 + 1, dl, signs1 >> 4));
+    reg[2] = type4(unpack_iq_entry(grid2 + 0, dl, signs2));
+    reg[3] = type4(unpack_iq_entry(grid2 + 1, dl, signs2 >> 4));
+}
+
+template <typename type4x4>
+void unpack_iq2_s(device const block_iq2_s * xb, short il, thread type4x4 & reg) {
+    using type4 = typename value_type_4<typename value_type<type4x4>::type>::type;
+    const float d = xb->d;
+    const uchar2 q     = uchar2(*(device const packed_uchar2 *)(xb->qs + 2*il));
+    const uchar2 signs = uchar2(*(device const packed_uchar2 *)(xb->qs + 2*il + QK_K/8));
+    const ushort qh = xb->qh[il/2] >> (4*(il%2));
+    const float dl = d * (0.5f + ((xb->scales[il/2] >> (4*(il%2))) & 0xf)) * 0.25f;
+    constant uchar4 * grid1 = (constant uchar4 *)(iq2s_grid + (q.x | ((qh << 8) & 0x300)));
+    constant uchar4 * grid2 = (constant uchar4 *)(iq2s_grid + (q.y | ((qh << 6) & 0x300)));
+    reg[0] = type4(unpack_iq_entry(grid1 + 0, dl, signs.x));
+    reg[1] = type4(unpack_iq_entry(grid1 + 1, dl, signs.x >> 4));
+    reg[2] = type4(unpack_iq_entry(grid2 + 0, dl, signs.y));
+    reg[3] = type4(unpack_iq_entry(grid2 + 1, dl, signs.y >> 4));
+}
+
+template <typename type4x4>
+void unpack_iq3_xxs(device const block_iq3_xxs * xb, short il, thread type4x4 & reg) {
+    using type4 = typename value_type_4<typename value_type<type4x4>::type>::type;
+    const float d = xb->d;
+    const uchar4 q = uchar4(*(device const packed_uchar4 *)(xb->qs + 4*il));
+    // 4x7 sign bits and the scale of all 32 weights
+    const uint aux = as_type<uint>(ushort2(*(device const packed_ushort2 *)(xb->qs + QK_K/4 + 4*(il/2))));
+    const uint signs = aux >> (14*(il%2));
+    const float dl = d * (0.5f + (aux >> 28)) * 0.5f;
+    const ushort signs1 = ksigns_iq2xs[signs & 127];
+    const ushort signs2 = ksigns_iq2xs[(signs >> 7) & 127];
+    reg[0] = type4(unpack_iq_entry((constant uchar4 *)(iq3xxs_grid + q.x), dl, signs1));
+    reg[1] = type4(unpack_iq_entry((constant uchar4 *)(iq3xxs_grid + q.y), dl, signs1 >> 4));
+    reg[2] = type4(unpack_iq_entry((constant uchar4 *)(iq3xxs_grid + q.z), dl, signs2));
+    reg[3] = type4(unpack_iq_entry((constant uchar4 *)(iq3xxs_grid + q.w), dl, signs2 >> 4));
+}
+
+template <typename type4x4>
+void unpack_iq3_s(device const block_iq3_s * xb, short il, thread type4x4 & reg) {
+    using type4 = typename value_type_4<typename value_type<type4x4>::type>::type;
+    const float d = xb->d;
+    const uchar4 q     = uchar4(*(device const packed_uchar4 *)(xb->qs + 4*il));
+    const uchar2 signs = uchar2(*(device const packed_uchar2 *)(xb->signs + 2*il));
+    const ushort qh = xb->qh[il/2] >> (4*(il%2));
+    const float dl = d * (1 + 2*((xb->scales[il/4] >> (4*((il/2)%2))) & 0xf));
+    reg[0] = type4(unpack_iq_entry((constant uchar4 *)(iq3s_grid + (q.x | ((qh << 8) & 256))), dl, signs.x));
+    reg[1] = type4(unpack_iq_entry((constant uchar4 *)(iq3s_grid + (q.y | ((qh << 7) & 256))), dl, signs.x >> 4));
+    reg[2] = type4(unpack_iq_entry((constant uchar4 *)(iq3s_grid + (q.z | ((qh << 6) & 256))), dl, signs.y));
+    reg[3] = type4(unpack_iq_entry((constant uchar4 *)(iq3s_grid + (q.w | ((qh << 5) & 256))), dl, signs.y >> 4));
+}
+
+template <typename type4x4>
+void unpack_iq1_s(device const block_iq1_s * xb, short il, thread type4x4 & reg) {
+    using type4 = typename value_type_4<typename value_type<type4x4>::type>::type;
+    const float d = xb->d;
+    const uchar2 q = uchar2(*(device const packed_uchar2 *)(xb->qs + 2*il));
+    const ushort qh = xb->qh[il/2];
+    const ushort high = qh >> (6*(il%2));
+    const float dl = d * (2*((qh >> 12) & 7) + 1);
+    const float ml = dl * (qh & 0x8000 ? -1 - IQ1S_DELTA : -1 + IQ1S_DELTA);
+    // each byte holds the values 0, 1 or 2 of two weights that are four apart
+    const uchar4 grid1 = *(constant uchar4 *)(iq1s_grid_gpu + (q.x | ((high << 8) & 0x700)));
+    const uchar4 grid2 = *(constant uchar4 *)(iq1s_grid_gpu + (q.y | ((high << 5) & 0x700)));
+    reg[0] = type4(dl * float4(grid1 & uchar4(15)) + ml);
+    reg[1] = type4(dl * float4(grid1 >> uchar4(4)) + ml);
+    reg[2] = type4(dl * float4(grid2 & uchar4(15)) + ml);
+    reg[3] = type4(dl * float4(grid2 >> uchar4(4)) + ml);
+}

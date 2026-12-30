@@ -326,7 +326,7 @@ import Testing
 
         let models = await services.engine.models()
         #expect(models.first { $0.model == .gemma4_12b }?.availability == .ready)
-        #expect(models.map(\.model) == [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b])
+        #expect(models.map(\.model) == [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b, .museGlimmer30B])
         #expect(services.settings.defaultModel == .gemma4_12b)
         #expect(models.first?.seesImages == true)
         #expect(models.first?.imageUnderstandingBytes == DownloadSource.gemmaImageUnderstanding.sizeBytes)

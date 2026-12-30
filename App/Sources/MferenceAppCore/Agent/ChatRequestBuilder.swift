@@ -126,9 +126,15 @@ enum ChatRequestBuilder {
             }
             if !turns[at].toolCalls.isEmpty {
                 turns[at].toolCalls = turns[at].toolCalls.map(ToolEvidenceText.replay)
-                // A quoted example in a tool-only turn can become control tokens on replay.
-                if message.role == .assistant, [.minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b].contains(model),
-                   let reasoning = turns[at].reasoning, message.content.allSatisfy(\.isWhitespace) {
+            }
+            if message.role == .assistant, let reasoning = turns[at].reasoning {
+                // A quoted example in a tool-only turn can become control tokens on replay,
+                // as can Muse reasoning replayed into another model's template.
+                let emptyProposal = !turns[at].toolCalls.isEmpty
+                    && [.minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b, .museGlimmer30B].contains(model)
+                    && message.content.allSatisfy(\.isWhitespace)
+                let museOnAnotherModel = message.model == .museGlimmer30B && model != .museGlimmer30B
+                if emptyProposal || museOnAnotherModel {
                     turns[at].reasoning = ToolEvidenceText.escapingControls(reasoning)
                 }
             }

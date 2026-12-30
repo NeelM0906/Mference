@@ -15,6 +15,7 @@ struct EngineTextModel: AssistantTextModel {
         case .minicpm5_15b: .minicpm5_15b
         case .swiftQwen4: .swiftQwen4
         case .k2Horizon_3_7b: .k2Horizon_3_7b
+        case .museGlimmer30B: .museGlimmer30B
         default: .gemma4_12b
         }
     }
@@ -31,9 +32,10 @@ struct EngineTextModel: AssistantTextModel {
         guard model.isCurrent else { throw AssistantModelError.noModelAvailable(reason: "Choose an installed model.") }
         let turns = [ChatTurn(role: .system, content: request.instructions),
                      ChatTurn(role: .user, content: request.prompt)]
-        let options = MferenceAppCore.GenerationOptions(thinking: false,
+        var options = MferenceAppCore.GenerationOptions(thinking: false,
                                                         maximumCompletionTokens: request.maximumTokens,
                                                         temperature: Float(request.temperature))
+        options.allowsReasoningHeadroom = true
         var streamed = ""
         do {
             for try await update in engine.generate(model: model, turns: turns, options: options) {

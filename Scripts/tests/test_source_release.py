@@ -54,6 +54,7 @@ class SourceReleaseTests(unittest.TestCase):
                      "docs/benchmark-prompts/everyday-v1/mail.json",
                      "docs/benchmark-prompts/everyday-v1/meeting.json", "docs/benchmark-prompts/everyday-v1/files.json",
                      "docs/benchmark-prompts/real-generation-v1/short-explanation.json", "docs/benchmark-prompts/real-generation-v1/long-synthesis.json",
+                     "docs/benchmark-prompts/tool-turns-v1/cases.json",
                      "App/Package.swift", "App/Package.resolved", "App/Sources/MferenceMac/main.swift",
                      "App/Scripts/bundle.sh", "Sources/MferenceEngine/ProductWeights.swift",
                      "Sources/MferenceEngine/LlamaBackend.swift", "Tests/LlamaCpp/PrefillTileTests.swift",
@@ -158,7 +159,7 @@ class SourceReleaseTests(unittest.TestCase):
         raw = self.git("archive", "--format=tar", "HEAD")
         for name in ["App/Package.resolved", "App/Sources/MferenceMac/main.swift", "Scripts/check_engine_source.py",
                      "Scripts/gguf_pair.py", "docs/GGUF_BENCHMARKS.md",
-                     "docs/benchmark-prompts/everyday-v1/meeting.json",
+                     "docs/benchmark-prompts/everyday-v1/meeting.json", "docs/benchmark-prompts/tool-turns-v1/cases.json",
                      "Scripts/stage_gguf.py", "Scripts/tests/test_stage_gguf.py",
                      "App/Scripts/compile_metal.py", "App/Scripts/VerifyMetalLibrary.swift",
                      *BUNDLE_FILES, "App/Scripts/offline_installer.py", "Tests/LlamaCpp/SwiftQwenProjectionTests.swift",

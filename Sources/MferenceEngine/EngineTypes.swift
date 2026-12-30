@@ -30,9 +30,14 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
     case swiftQwen4
     /// K2-Horizon-3.7B-Pareto Q5_K_M: 8 GiB Mac Pareto-frontier model.
     case k2Horizon_3_7b
+    /// Muse Glimmer 1.5 30B Exact-QAD 2.5 bpw: 52 dense layers, 39 of them
+    /// with a 2,048-token attention window. Text only, no MTP head. Offered on
+    /// Macs with 32 GB or more.
+    case museGlimmer30B
 
     /// In first-install order.
-    public static let shipping: [Self] = [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b]
+    public static let shipping: [Self] = [.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b,
+                                          .museGlimmer30B]
 
     var weights: (architecture: String, files: [ProductWeights.File]) {
         switch self {
@@ -40,6 +45,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
         case .minicpm5_15b: ("minicpm5_moe", [ProductWeights.miniCPM15])
         case .swiftQwen4: ("qwen4exp", [ProductWeights.swiftQwen4, ProductWeights.swiftQwen4Table])
         case .k2Horizon_3_7b: ("k2-horizon", [ProductWeights.k2HorizonPareto])
+        case .museGlimmer30B: ("muse-glimmer", [ProductWeights.museGlimmerExactQAD])
         }
     }
 
@@ -49,6 +55,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
         case .swiftQwen4: "swift-qwen4-35b-a3b-iq2_s"
         case .minicpm5_15b: "minicpm5-15b-a2.5b-q4_k_m"
         case .k2Horizon_3_7b: "k2-horizon-3.7b-pareto-q5_k_m"
+        case .museGlimmer30B: "muse-glimmer-1.5-30b-exact-qad-2.5bpw"
         }
     }
 
@@ -58,6 +65,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
         case .swiftQwen4: "Swift-Qwen4 35B-A3B"
         case .minicpm5_15b: "MiniCPM5 15B-A2.5B"
         case .k2Horizon_3_7b: "K2-Horizon 3.7B · Pareto"
+        case .museGlimmer30B: "Muse-Glimmer 1.5 30B · Exact-QAD 2.5bpw"
         }
     }
 
@@ -70,7 +78,7 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
         switch self {
         case .k2Horizon_3_7b: 8 << 30
         case .gemma4_12b, .minicpm5_15b: 16 << 30
-        case .swiftQwen4: 32 << 30
+        case .swiftQwen4, .museGlimmer30B: 32 << 30
         }
     }
 
@@ -352,6 +360,35 @@ public struct EngineModelTraits: Sendable {
     }
 }
 
+extension ChatDialect {
+    /// Whether the model's template can honour a requested effort. Muse
+    /// Glimmer always reasons: its template has no off level, and an
+    /// unnamed one would silently run at its default, `xhigh`. Only Muse
+    /// takes `high` as a level apart from `xhigh`.
+    package func supports(_ effort: QwenReasoningEffort) -> Bool {
+        switch effort {
+        case .high: self == .museGlimmer
+        case .off: self != .museGlimmer
+        case .xhigh, .medium, .low: true
+        }
+    }
+
+    /// What a refused effort is told: the levels `supports` accepts.
+    package var supportedEffortsMessage: String {
+        self == .museGlimmer
+            ? "reasoning_effort must be xhigh, high, medium, or low; this model always reasons"
+            : "reasoning_effort must be xhigh, medium, low, or none"
+    }
+
+    /// If `name` collides with a reserved destination of this dialect, returns
+    /// the refusal message shared by the engine and OpenAI server; else nil.
+    package func reservedToolNameMessage(for name: String) -> String? {
+        guard self == .museGlimmer,
+              let reserved = MuseToolCallParser.reservedToolName(for: name) else { return nil }
+        return "tool name '\(reserved)' is reserved for this model's assistant destinations (self, user, commentary)"
+    }
+}
+
 // MARK: - Requests and results
 
 /// One chat request, already validated by the client (the server validates the
@@ -409,6 +446,46 @@ public struct EngineRequest: Sendable {
     public var needsToolTemplate: Bool {
         !tools.isEmpty || messages.contains {
             $0.role == .developer || $0.role == .tool || !$0.toolCalls.isEmpty
+        }
+    }
+
+    /// The request's effort checked against the model, before anything is
+    /// rendered. Thrown errors are `EngineError.invalidRequest` with the
+    /// server's codes.
+    func validateReasoning(_ traits: EngineModelTraits) throws {
+        guard let reasoningEffort else { return }
+        guard traits.acceptsReasoningEffort else {
+            throw EngineError.invalidRequest(message: "reasoning_effort is not supported by this model",
+                                             param: "reasoning_effort", code: "unsupported_value")
+        }
+        guard traits.chatDialect.supports(reasoningEffort) else {
+            throw EngineError.invalidRequest(message: traits.chatDialect.supportedEffortsMessage,
+                                             param: "reasoning_effort", code: "unsupported_value")
+        }
+    }
+
+    /// Offered tools and historical assistant calls checked against the
+    /// dialect's reserved destinations before anything is rendered.
+    func validateTools(_ traits: EngineModelTraits) throws {
+        try Self.validateTools(messages: messages, tools: tools, dialect: traits.chatDialect)
+    }
+
+    static func validateTools(messages: [MFTokenizer.Message],
+                              tools: [MFTokenizer.FunctionDefinition],
+                              dialect: ChatDialect) throws {
+        for tool in tools {
+            if let message = dialect.reservedToolNameMessage(for: tool.name) {
+                throw EngineError.invalidRequest(message: message,
+                                                 param: "tools", code: "invalid_tool_name")
+            }
+        }
+        for message in messages where message.role == .assistant {
+            for call in message.toolCalls {
+                if let error = dialect.reservedToolNameMessage(for: call.name) {
+                    throw EngineError.invalidRequest(message: error,
+                                                     param: "messages", code: "invalid_tool_call")
+                }
+            }
         }
     }
 }

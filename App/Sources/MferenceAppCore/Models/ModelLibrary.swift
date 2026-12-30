@@ -50,6 +50,7 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
         case .swiftQwen4: "Swift-Qwen4 · 35B-A3B"
         case .minicpm5_15b: "MiniCPM5 · 15B-A2.5B"
         case .k2Horizon_3_7b: "Pico · 3.7B"
+        case .museGlimmer30B: "Muse · 30B"
         default: model.name
         }
     }

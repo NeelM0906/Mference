@@ -64,7 +64,7 @@ Every file is optional. `App/Fixtures/UIHarness/default` uses all of them.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `models` | Gemma with image support | Use `[]` for a Mac with no installed models. A list such as `[{"model": "gemma4_12b"}, {"model": "swiftQwen4", "loadSeconds": 30}]` leaves other models uninstalled. Each of `gemma4_12b`, `minicpm5_15b` and `swiftQwen4` may appear once. |
+| `models` | Gemma with image support | Use `[]` for a Mac with no installed models. A list such as `[{"model": "gemma4_12b"}, {"model": "swiftQwen4", "loadSeconds": 30}]` leaves other models uninstalled. Each of `gemma4_12b`, `minicpm5_15b`, `swiftQwen4`, `k2Horizon_3_7b` and `museGlimmer30B` may appear once. |
 | `defaultModel` | `gemma4_12b` | The model new chats use. |
 | `calendar` | `filled` | `filled` (a week of sample events around today), `empty`, or `noAccess`. |
 | `mail` | `filled` | `filled` (six sample messages, two with bodies), `empty`, `needsFullDiskAccess`, or `notSetUp` (no account in the Mail app). |
@@ -111,7 +111,8 @@ on screen for that duration. These fixtures never run a model.
   its own `tokenDelayMs` and `chunkCharacters`. The reply streams in chunks of
   `chunkCharacters`, one every `tokenDelayMs`.
 - `toolCalls[].name` is a tool the app offers: `search_files` (Find, with
-  Files on), `web_search` and `open_page` (with Web on). A round calling a
+  Files on), `web_search` and `open_page` (with Web on), and the Calendar,
+  Notes and Mail tools, such as `delete_event`. A round calling a
   tool the request does not offer is skipped, as a model would never call
   it: with Files off, a `pto` rule's search round is passed over and its
   answer comes first. A rule left with no round answers with `fallback`.
@@ -188,6 +189,35 @@ is unsummarized. No audio is kept.
 - Notes: a three-speaker meeting with a written summary, a single-speaker talk
   transcribed from a file (no summary; Summarise writes it as a talk), two typed notes.
 - Mail and Calendar filled.
+
+## Muse fixture
+
+```bash
+App/Scripts/ui-harness.sh App/Fixtures/UIHarness/muse
+```
+
+A 32 GB Mac with Gemma and Muse installed. New chats start on Muse, which
+takes five seconds to load. The model menu lists all five models with a
+search field, and shows no Thinking choice while Muse is selected. Web
+search still needs consent.
+
+| Send | What happens |
+| --- | --- |
+| `Hello`, or `Think about two options` | Thinking, then a reply. |
+| `How many PTO days do I get?` with Files on | A file search, then the answer. |
+| `Cancel my meeting` | A question about which meeting. No tool runs. |
+| `Cancel the dentist appointment` | The **Delete this event?** card, also in Allow changes. **Decline** keeps the event in Calendar, and the chat says "You declined the change. It didn’t run." **Allow once** removes it. In Read only there is no card and the event stays. |
+| `Cancel the design crit`, then `Yes, cancel it` | Muse asks in its own words. The typed yes still leads to the card. |
+| `Cancel lunch with Ana` | An unreadable tool call. The chat says that step wasn’t run. |
+
+After each delete the script claims success, whatever the person chose, to
+show that the chat reports the tool's result instead. It uses the sample
+events' IDs directly: a `find_events` lookup needs dates, and a fixture's are
+fixed.
+
+Other Muse states: `default` offers its download in Settings › Models (it
+cannot reach the network), and `models-limited` shows it as needing more
+memory.
 
 ## First run and recovery
 

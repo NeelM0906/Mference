@@ -205,13 +205,14 @@ public enum ModelSeatList {
     public static func showsSearch(modelCount: Int) -> Bool { modelCount > searchThreshold }
 
     /// Groups as today's picker (`ModelPickerGrouping`), filtered by `query`
-    /// on the model's name, case and accents ignored. Empty groups drop.
+    /// on the model's name and detail, case and accents ignored. Empty groups drop.
     public static func sections(for models: [AppModel], grouping: ModelPickerGrouping,
                                 query: String) -> [ModelPickerGrouping.Section] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let matching = needle.isEmpty ? models : models.filter {
             $0.name.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
                 || $0.shortName.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                || $0.detail.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
         }
         return grouping.sections(for: matching)
     }

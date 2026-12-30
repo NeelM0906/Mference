@@ -191,8 +191,8 @@ public struct MeetingSummarizer: Sendable {
                                                    progress: progress)
                 let quoted = Self.anchoringQuotes(sections, in: segments)
                 return Self.anchoringDeadlines(quoted, in: segments, speakers: speakers)
-            } catch MeetingSummaryError.inputTooLarge where limit / 2 >= Self.smallestChunk {
-                limit /= 2
+            } catch MeetingSummaryError.inputTooLarge where limit > Self.smallestChunk {
+                limit = max(Self.smallestChunk, limit / 2)
             }
         }
     }
@@ -332,10 +332,16 @@ public struct MeetingSummarizer: Sendable {
         throw MeetingSummaryError.unreadableAnswer
     }
 
+    static func generationOptions(tokens: Int, temperature: Float) -> GenerationOptions {
+        var options = GenerationOptions(thinking: false, maximumCompletionTokens: tokens,
+                                        temperature: temperature)
+        options.allowsReasoningHeadroom = true
+        return options
+    }
+
     private func generate(system: String, input: String, tokens: Int, model: AppModel) async throws -> String {
         let turns = [ChatTurn(role: .system, content: system), ChatTurn(role: .user, content: input)]
-        let options = GenerationOptions(thinking: false, maximumCompletionTokens: tokens,
-                                        temperature: prompt.temperature)
+        let options = Self.generationOptions(tokens: tokens, temperature: prompt.temperature)
         var streamed = ""
         do {
             for try await update in engine.generate(model: model, turns: turns, options: options) {
@@ -358,13 +364,26 @@ public struct MeetingSummarizer: Sendable {
     }
 
     /// Characters of transcript per request: the model's context less the
-    /// answer and the instructions, at about 2.5 characters a token (dense
-    /// transcript lines run near 2.3).
+    /// effective completion cap and the instructions, at about 2.5 characters
+    /// a token (dense transcript lines run near 2.3).
     private func budget(_ request: Request) -> Int {
         if let chunkCharacters { return max(200, chunkCharacters) }
-        let context = request.option.textContextCeiling ?? request.option.contextLength
-        let tokens = (context > 0 ? min(context, 32_768) : 8_192) - request.prompts.maximumCompletionTokens - 1_024
-        return max(4_000, tokens * 5 / 2)
+        return Self.chunkBudget(model: request.option.model, contextLength: request.option.contextLength,
+                                textContextCeiling: request.option.textContextCeiling,
+                                maximumCompletionTokens: request.prompts.maximumCompletionTokens,
+                                temperature: prompt.temperature)
+    }
+
+    static func chunkBudget(model: AppModel, contextLength: Int, textContextCeiling: Int? = nil,
+                            maximumCompletionTokens: Int, temperature: Float = 0) -> Int {
+        let context = textContextCeiling ?? contextLength
+        let window = context > 0 ? min(context, 32_768) : 8_192
+        let completion = max(0, EngineService.completionLimit(
+            for: model, generationOptions(tokens: maximumCompletionTokens, temperature: temperature)))
+        let reserved = completion.addingReportingOverflow(1_024)
+        let tokens = reserved.overflow ? 0 : max(0, window - reserved.partialValue)
+        let minimum = model == .museGlimmer30B ? smallestChunk : 4_000
+        return max(minimum, tokens * 5 / 2)
     }
 
     // MARK: Strict parsing

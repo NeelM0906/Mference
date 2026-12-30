@@ -16,6 +16,7 @@ struct EngineCatalogDiscoveryTests {
     static let swiftFile = gguf.appendingPathComponent(ProductWeights.swiftQwen4.fileName)
     static let swiftTable = gguf.appendingPathComponent(ProductWeights.swiftQwen4Table.fileName)
     static let k2File = gguf.appendingPathComponent(ProductWeights.k2HorizonPareto.fileName)
+    static let museFile = gguf.appendingPathComponent(ProductWeights.museGlimmerExactQAD.fileName)
 
     static func meta(mtp: Bool, context: Int? = 262_144, architecture: String = "gemma4") -> EngineGGUFMetadata {
         EngineGGUFMetadata(architecture: architecture, name: "x", contextLength: context,
@@ -34,17 +35,19 @@ struct EngineCatalogDiscoveryTests {
             },
             size: { url in
                 [ProductWeights.miniCPM15, ProductWeights.gemmaR4, ProductWeights.swiftQwen4,
-                 ProductWeights.swiftQwen4Table, ProductWeights.k2HorizonPareto].first { $0.fileName == url.lastPathComponent }?.sizeBytes ?? 42
+                 ProductWeights.swiftQwen4Table, ProductWeights.k2HorizonPareto,
+                 ProductWeights.museGlimmerExactQAD].first { $0.fileName == url.lastPathComponent }?.sizeBytes ?? 42
             })
     }
 
     static let standardDisk = fileSystem(
         ggufFiles: ["/lib/gguf": [gemmaFile.path, miniCPM15File.path, swiftFile.path, swiftTable.path, k2File.path,
-                                  "/lib/gguf/Other-Model.Q8_0.gguf"]],
+                                  museFile.path, "/lib/gguf/Other-Model.Q8_0.gguf"]],
         headers: [gemmaFile.path: .success(meta(mtp: false)),
                   miniCPM15File.path: .success(meta(mtp: false, context: 131_072, architecture: "minicpm5_moe")),
                   swiftFile.path: .success(meta(mtp: false, context: 1_048_576, architecture: "qwen4exp")),
                   k2File.path: .success(meta(mtp: false, context: 524_288, architecture: "k2-horizon")),
+                  museFile.path: .success(meta(mtp: false, context: 1_048_576, architecture: "muse-glimmer")),
                   "/lib/gguf/Other-Model.Q8_0.gguf": .success(meta(mtp: false, context: 8_192))])
 
     /// A Mac above every product model's memory floor.
@@ -54,7 +57,7 @@ struct EngineCatalogDiscoveryTests {
         let catalog = EngineCatalogDiscovery.discover(ggufDirectories: [Self.gguf],
                                                       fileSystem: Self.standardDisk, physicalMemory: Self.roomy)
         #expect(Set(catalog.models.compactMap(\.product)) == Set(EngineProductSlot.allCases))
-        #expect(catalog.models.count == 4 && catalog.models.allSatisfy { $0.engine == .llamaCpp })
+        #expect(catalog.models.count == 5 && catalog.models.allSatisfy { $0.engine == .llamaCpp })
         let mini = try #require(catalog.descriptor(for: "minicpm5-15b-a2.5b-q4_k_m"))
         #expect(mini.location == Self.miniCPM15File && mini.contextLength == 131_072)
         #expect(mini.displayName == EngineProductSlot.minicpm5_15b.displayName)
@@ -137,6 +140,57 @@ struct EngineCatalogDiscoveryTests {
         let large = EngineCatalogDiscovery.discover(ggufDirectories: [Self.gguf],
                                                     fileSystem: partial, physicalMemory: 32 << 30)
         #expect(large.unavailableReason(for: "swift-qwen4-35b-a3b-iq2_s")?.hasPrefix("incomplete split GGUF") == true)
+    }
+
+    /// One Muse file is supported. Every other build of it is an unsupported
+    /// model with its own identifier, and stays where it is on disk.
+    @Test func onlyTheExactQADMuseIsServed() throws {
+        let id = EngineProductSlot.museGlimmer30B.modelID
+        let others = ["Muse-Glimmer-1.5-30B-Agentic-QAD-2.5bpw.gguf", "Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+                      "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", "Muse-Spark-1.5-Q4_K_M.gguf"]
+        let header = Self.meta(mtp: false, context: 1_048_576, architecture: "muse-glimmer")
+        let paths = [Self.museFile.path] + others.map { "/lib/gguf/\($0)" }
+        let disk = Self.fileSystem(ggufFiles: ["/lib/gguf": paths],
+                                   headers: Dictionary(uniqueKeysWithValues: paths.map { ($0, .success(header)) }))
+        let catalog = EngineCatalogDiscovery.discover(ggufDirectories: [Self.gguf], fileSystem: disk,
+                                                      physicalMemory: 32 << 30)
+        #expect(catalog.models.map(\.id) == [id])
+        let muse = try #require(catalog.descriptor(for: id))
+        #expect(muse.location == Self.museFile && muse.product == .museGlimmer30B)
+        #expect(muse.sizeBytes == 8_932_520_992 && muse.contextLength == 1_048_576)
+        #expect(muse.visionProjector == nil)
+        #expect(Set(catalog.skipped.map(\.location.lastPathComponent)) == Set(others))
+        for other in others {
+            #expect(catalog.unavailableReason(for: EngineCatalogDiscovery.ggufModelID(fileName: other))
+                    == "\(other) is not a supported model")
+        }
+        // Alone, another build never answers to the supported identifier.
+        let alone = Self.fileSystem(ggufFiles: ["/lib/gguf": [paths[1]]], headers: [paths[1]: .success(header)])
+        let without = EngineCatalogDiscovery.discover(ggufDirectories: [Self.gguf], fileSystem: alone,
+                                                      physicalMemory: 32 << 30)
+        #expect(without.models.isEmpty && without.unavailableReason(for: id) == nil)
+    }
+
+    @Test func museNeedsItsPinnedHeaderSizeAnd32GB() {
+        let id = EngineProductSlot.museGlimmer30B.modelID
+        func reason(_ architecture: String, size: UInt64 = ProductWeights.museGlimmerExactQAD.sizeBytes,
+                    memory: UInt64 = 32 << 30) -> String? {
+            let disk = EngineCatalogDiscovery.FileSystem(
+                ggufFiles: { _ in [Self.museFile] },
+                readGGUF: { _ in Self.meta(mtp: false, context: 1_048_576, architecture: architecture) },
+                size: { _ in size })
+            let catalog = EngineCatalogDiscovery.discover(ggufDirectories: [Self.gguf], fileSystem: disk,
+                                                          physicalMemory: memory)
+            #expect(catalog.models.isEmpty == (catalog.unavailableReason(for: id) != nil))
+            return catalog.unavailableReason(for: id)
+        }
+        #expect(reason("muse-glimmer") == nil)
+        #expect(reason("muse-spark")?.contains("don't match") == true)
+        #expect(reason("muse-glimmer", size: ProductWeights.museGlimmerExactQAD.sizeBytes - 1)?
+            .contains("don't match") == true)
+        for memory: UInt64 in [16 << 30, 24 << 30, (32 << 30) - 1] {
+            #expect(reason("muse-glimmer", memory: memory) == "Needs a Mac with 32 GB of memory or more.")
+        }
     }
 
     @Test func theFirstCopyOfAProductGGUFWins() {

@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -58,6 +59,23 @@ class MetalParityTests(unittest.TestCase):
                       stale.replace("= false", "= true")):
             with self.assertRaises(ValueError):
                 metal.compare(self.root, self.source, self.binary, self.malformed, stale=wrong)
+
+    def test_prefill_fixtures_match_the_swift_suite(self):
+        suite = (metal.ROOT / "Tests/LlamaCpp/IQPrefillTests.swift").read_text()
+        formats = re.search(r"static let formats = \[(.+?)\]", suite, re.DOTALL)[1]
+        logged = {f"iq-prefill-{q.lower()}-{int(rows)}-{tokens}" for q in re.findall(r"GGML_TYPE_(IQ\w+)", formats)
+                  for rows, rule in re.findall(r"compare\(type, [\d_]+, ([\d_]+), tokens, log: (.+)\)", suite)
+                  for tokens in re.findall(r"tokens == (\d+)", rule)}
+        self.assertEqual({key for key in metal.CASES if key.startswith("iq-prefill-")}, logged)
+        self.assertRegex("IQPrefillTests", f"^(?:{metal.FILTER})$")
+
+    def test_decode_fixtures_match_the_swift_suite(self):
+        # A shape added to the suite must also be compared between libraries.
+        suite = (metal.ROOT / "Tests/LlamaCpp/IQDecodeTests.swift").read_text()
+        shapes = re.findall(r"\(GGML_TYPE_(IQ\w+), ([\d_]+), ([\d_]+)\)", suite)
+        logged = {f"iq-decode-{q.lower()}-{int(k)}-{int(rows)}" for q, k, rows in shapes}
+        self.assertEqual({key for key in metal.CASES if key.startswith("iq-decode-")}, logged)
+        self.assertRegex("IQDecodeTests", f"^(?:{metal.FILTER})$")
 
     def test_package_must_retain_the_same_fallback_sources(self):
         with tempfile.TemporaryDirectory() as tmp:

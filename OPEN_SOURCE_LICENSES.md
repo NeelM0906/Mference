@@ -48,7 +48,7 @@ learning and supervised replay to obtain revision R4. See the accompanying
 - `gemma4-12b-mference-v2-r4-mmproj-F16.gguf` (122,031,040 bytes)
   has SHA-256 `c98c069a7979eebb2b76429876b0d907d0f4153a0ac73458dc6f12e1c79f45d6`.
 
-The two optional text models download only on request.
+The optional text models download only on request.
 [Swift-Qwen4 35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF)
 uses both files from the IQ2_S directory at revision
 `660ec6cb76afef682697c24d03c331ee2d9c0d05`. Its model card lists the Apache
@@ -73,6 +73,19 @@ MiniCPM5 15B uses one file:
   `chat_template.jinja` from revision
   `7fb38b9e63b56bf2bf9558a961bccca65fc2d2b6` of `openbmb/MiniCPM5-15B-A2.5B`,
   unchanged.
+
+Muse Glimmer 1.5 30B uses one file:
+
+- `Muse-Glimmer-1.5-30B-Exact-QAD-2.5bpw.gguf` from revision
+  `e1acb714c8a8d504c0c7b0c8d11457086208e3d2` of
+  [`LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF`](https://huggingface.co/LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF),
+  8,932,520,992 bytes, SHA-256
+  `75661a83ca8b5f466451957d69255d402f60f49ba0eec6c62f29532e22808b38`. It is a
+  modified copy, an Exact-QAD 2.5 bpw quantization, of Meta's
+  [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B),
+  whose model card declares `license: apache-2.0`. The GGUF's own
+  `general.license` is `apache-2.0` too; its repository has no model card at
+  that revision.
 
 The Mac app's Find (content search) downloads one more GGUF when the person
 turns Find on, and a second when they turn on Settings › Find › Photos, video
@@ -116,6 +129,28 @@ whose model card declares `license: apache-2.0`, together with that template's
 renders by Hugging Face transformers' template compiler
 (`Scripts/qwen4_template_oracle.py`). Model weights are not bundled with
 Mference.
+
+## Muse Glimmer 1.5 GGUF chat template test fixture
+
+`Tests/MferenceEngine/MuseTemplateFixture.swift` embeds a modified excerpt of
+the chat template stored in the `tokenizer.chat_template` metadata of
+`Muse-Glimmer-1.5-30B-Exact-QAD-2.5bpw.gguf`, revision
+`e1acb714c8a8d504c0c7b0c8d11457086208e3d2` of
+[`LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF`](https://huggingface.co/LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF).
+The GGUF's `general.license` is `apache-2.0`
+([LICENSE-APACHE](LICENSE-APACHE)). The full template, SHA-256
+`ea996e9c9830d740c1527fbd51a3dd88ef2633bbfce9a6e969b2d617af5f5be3`, is
+byte-identical to `chat_template.jinja` in revision
+`4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa` of Meta's
+[`meta-models/Muse-Glimmer-1.5-30B`](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B).
+
+Mference contributors changed the template for the excerpt. They deleted its
+comments, its blank lines and the branches for namespace and deferred tools,
+content given as parts (images, video and text), timestamps, `response_format`
+and recipients other than the user, and made one `elif` that followed a deleted
+branch an `if`. The fixture's renders are of the full template, by Hugging Face
+transformers' template compiler (`Scripts/muse_template_oracle.py`). Model
+weights are not bundled with Mference.
 
 ## The Mac app
 

@@ -1534,7 +1534,8 @@ public final class ChatViewModel {
         let gathered = rounds > 0 || cut.steps.contains { $0.kind != .elapsed }
         let carried = ChatRunner.CarriedThinking(thinking: cut.reasoning ?? "", finish: finish, round: rounds,
                                                  steps: cut.steps, citations: cut.citations,
-                                                 toolsEnded: gathered || toolsEndedForLastAnswer.contains(conversation.id))
+                                                 toolsEnded: gathered || toolsEndedForLastAnswer.contains(conversation.id),
+                                                 author: cut.model)
         errorMessage = nil
         beginRetry(in: conversation, from: cut.index)
         messages = ChatMessageItem.items(from: store.history(in: conversation))
@@ -1651,7 +1652,7 @@ public final class ChatViewModel {
         historyTrimmed = false
         isGenerating = true
         generatingConversationID = conversation.id
-        streaming = ChatMessageItem(role: .assistant, content: "", reasoning: carried?.thinking,
+        streaming = ChatMessageItem(role: .assistant, content: "", reasoning: carried?.reasoning(for: model),
                                     steps: steps, citations: citations, model: model, isStreaming: true)
         pendingContent = ""
         pendingReasoning = ""

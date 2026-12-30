@@ -12,7 +12,18 @@ extension EngineProductSlot {
         let row = LlamaKVCapacity.bytesPerPosition(product: self, draft: true, precision: precision)
         let padded = LlamaKVCapacity.padded(contextTokens)
         let local = self == .gemma4_12b ? LlamaKVCapacity.gemmaLocalBytes(padded, precision: .f16) : 0
-        return fixed + local + UInt64(padded) * row
+        let rotation = self == .museGlimmer30B ? LlamaKVCapacity.museRotationBytes(precision: precision) : 0
+        return fixed + local + rotation + UInt64(padded) * row
+    }
+
+    /// How many positions the model's local layers attend to, the newest
+    /// token included. Nil when every layer reads the whole context.
+    var slidingWindow: Int? {
+        switch self {
+        case .gemma4_12b: LlamaKVCapacity.gemmaWindow
+        case .museGlimmer30B: LlamaKVCapacity.museWindow
+        case .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b: nil
+        }
     }
 }
 
@@ -30,7 +41,8 @@ struct LlamaKVCapacity: Sendable {
     static func residentBase(_ slot: EngineProductSlot, installBytes: UInt64) -> UInt64? {
         switch slot {
         case .gemma4_12b where installBytes == ProductWeights.gemmaR4.sizeBytes,
-             .minicpm5_15b where installBytes == ProductWeights.miniCPM15.sizeBytes:
+             .minicpm5_15b where installBytes == ProductWeights.miniCPM15.sizeBytes,
+             .museGlimmer30B where installBytes == ProductWeights.museGlimmerExactQAD.sizeBytes:
             return installBytes + (1_536 << 20)
         case .swiftQwen4 where installBytes == ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes:
             return ProductWeights.swiftQwen4.sizeBytes + (2_560 << 20)
@@ -44,10 +56,17 @@ struct LlamaKVCapacity: Sendable {
     // llama-context pads its token capacity to 256. llama-kv-cache-iswa
     // retains one sliding window plus one physical batch for one sequence.
     static let gemmaWindow = 1_024
+    static let museWindow = 2_048
     static func padded(_ positions: Int) -> Int { (positions + 255) / 256 * 256 }
     static func gemmaLocalBytes(_ positions: Int, precision: EngineKVCacheType) -> UInt64 {
         let cells = padded(min(positions, gemmaWindow + LlamaBackend.physicalBatch))
         return UInt64(cells) * precision.bytes(f16Bytes: 40 * 8 * 256 * 2 * 2)
+    }
+    /// Quantized KV layers keep per-layer F32 Walsh-Hadamard rotation matrices
+    /// in `llama-kv-cache.cpp` (128x128 for K and 64x64 for V on all 52 Muse
+    /// layers), counted in `llama_context::memory_breakdown`.
+    static func museRotationBytes(precision: EngineKVCacheType) -> UInt64 {
+        precision == .f16 ? 0 : 52 * (128 * 128 + 64 * 64) * 4
     }
 
     // Q8 is a text-start option. Q4 remains reserved for expanded windows.
@@ -64,10 +83,21 @@ struct LlamaKVCapacity: Sendable {
         product == .gemma4_12b ? Self.gemmaLocalBytes(native, precision: precision) : 0
     }
 
+    private var rotationOverhead: UInt64 {
+        product == .museGlimmer30B ? Self.museRotationBytes(precision: precision) : 0
+    }
+
+    private var fixedStateOverhead: UInt64 {
+        localOverhead + rotationOverhead
+    }
+
     func stateBytes(_ positions: Int) -> UInt64 {
         guard positions > 0, positions <= Int(Int32.max) else { return 0 }
         if product == .gemma4_12b {
             return UInt64(Self.padded(positions)) * row + Self.gemmaLocalBytes(positions, precision: precision)
+        }
+        if product == .museGlimmer30B {
+            return UInt64(Self.padded(positions)) * row + Self.museRotationBytes(precision: precision)
         }
         if compact && positions > EngineModelDescriptor.defaultGGUFContext {
             return UInt64(positions) * packedRow + compactOverhead
@@ -87,7 +117,8 @@ struct LlamaKVCapacity: Sendable {
         case (.gemma4_12b, "gemma4", _) where !meta.hasMTP,
              (.minicpm5_15b, "minicpm5_moe", _) where !meta.hasMTP,
              (.swiftQwen4, "qwen4exp", _),
-             (.k2Horizon_3_7b, "k2-horizon", _) where !meta.hasMTP:
+             (.k2Horizon_3_7b, "k2-horizon", _) where !meta.hasMTP,
+             (.museGlimmer30B, "muse-glimmer", _) where !meta.hasMTP:
             guard let bytes = Self.residentBase(product, installBytes: descriptor.sizeBytes) else { return nil }
             fixed = bytes
         default:
@@ -173,18 +204,20 @@ struct LlamaKVCapacity: Sendable {
         // resizing is admitted separately with the old allocation charged.
         let room = physical - headroom - fixed
         if let preferredTextWindow {
-            guard room >= localOverhead else { return base }
-            let maxRows = Int((room - localOverhead) / row)
+            guard room >= fixedStateOverhead else { return base }
+            let maxRows = Int((room - fixedStateOverhead) / row)
             return max(base, min(native, preferredTextWindow, maxRows / 4_096 * 4_096))
         }
-        guard room >= 2 * localOverhead else { return base }
-        let cells = Int((room - 2 * localOverhead) / row)
+        guard room >= 2 * fixedStateOverhead else { return base }
+        let cells = Int((room - 2 * fixedStateOverhead) / row)
         var positions = base
         while positions < native {
             let next = min(positions * 2, native)
-            if positions + next > cells {
+            let needed = product == .museGlimmer30B ? Self.padded(positions) + Self.padded(next) : positions + next
+            if needed > cells {
                 // The last step can be smaller than a doubling, e.g. 64K to 96K.
-                let partial = max(0, cells - positions) / 16_384 * 16_384
+                let used = product == .museGlimmer30B ? Self.padded(positions) : positions
+                let partial = max(0, cells - used) / 16_384 * 16_384
                 return max(positions, min(next, partial))
             }
             positions = next
@@ -279,15 +312,16 @@ struct LlamaKVCapacity: Sendable {
         return "effective prompt exceeds the configured context"
     }
 
-    /// A cold adaptive MiniCPM or Swift load may fall back from 64K. Charge
-    /// the actual initial precision and draft, including a possible switch
-    /// to FP16 for media. A failed larger request never grants this one.
+    /// A cold adaptive load may fall back from 64K. Charge the actual
+    /// initial precision and draft, including a possible switch to FP16 for
+    /// media. A failed larger request never grants this one. Gemma has its
+    /// own first window (`reserveGemmaStart`).
     static func reserveBaseline(_ descriptor: EngineModelDescriptor, positions: Int, prompt: Int,
                                 completion: Int, precision: EngineKVCacheType, useDraft: Bool,
                                 budget: LiveMemoryBudget = .shared,
                                 normalPressure: () -> Bool = LlamaKVCapacity.pressureIsNormal)
         -> (positions: Int, reservation: LiveMemoryBudget.Reservation)? {
-        guard descriptor.product == .minicpm5_15b || descriptor.product == .swiftQwen4 || descriptor.product == .k2Horizon_3_7b,
+        guard let product = descriptor.product, product != .gemma4_12b,
               positions <= EngineModelDescriptor.defaultGGUFContext, prompt >= 0, prompt < positions,
               case .gguf(let metadata) = descriptor.format, !useDraft || metadata.hasMTP else { return nil }
         let options = EngineLoadOptions(kvCacheType: precision, draftDecoding: useDraft ? .automatic : .off)
@@ -323,6 +357,25 @@ struct LlamaKVCapacity: Sendable {
                        budget: budget, normalPressure: normalPressure, declined: declined)
     }
 
+    /// The one window of a load that never grows, charged before it is
+    /// allocated. A requested size is admitted whole or refused. Muse's
+    /// default one may halve, down to 8K, where memory requires it: the
+    /// loaded model reports what it got (`EngineModelTraits.maxContext`).
+    func reserveFixed(_ positions: Int, requested: Bool, budget: LiveMemoryBudget = .shared,
+                      normalPressure: () -> Bool = LlamaKVCapacity.pressureIsNormal,
+                      declined: (String) -> Void = { _ in })
+        -> (positions: Int, reservation: LiveMemoryBudget.Reservation)? {
+        var size = positions
+        while true {
+            if let allocation = reserve(size, cold: true, budget: budget, normalPressure: normalPressure,
+                                        declined: declined) {
+                return allocation
+            }
+            guard product == .museGlimmer30B, !requested, size > 8_192 else { return nil }
+            size = max(8_192, size / 2)
+        }
+    }
+
     /// The existing KV and resident model already appear in both readings.
     /// Also reserve scratch, recurrent state, and the MTP graph where present.
     /// A machine may have room for the request but not the next doubling.
@@ -354,14 +407,21 @@ struct LlamaKVCapacity: Sendable {
         guard normalPressure(), report.snapshot.pressure == .normal else { return reject("pressure") }
         guard let metal = report.metal else { return reject("no-metal-budget") }
         let available = min(report.ram, metal)
-        if cold, product != .gemma4_12b, precision != .f16, stateBytes(preferred) + scratch > available {
+        if cold, product != .gemma4_12b, precision != .f16 || product == .museGlimmer30B,
+           stateBytes(preferred) + scratch > available {
             let baseline = UInt64(EngineModelDescriptor.defaultGGUFContext) * initialRow + (qwen ? qwenStartup : scratch)
             let request = stateBytes(preferred) + scratch
-            if let reservation = budget.reserveInitialContext(request, baseline: baseline, mappedGGUF: true) {
+            // Muse keeps all 52 layers at full length, so 32K at Q8 needs
+            // 1,912 MiB + 64 KiB (with rotation matrices) and 16K at FP16
+            // 1,856 MiB, above the generic mapped allowance. The budget still
+            // caps the estimate at 2 GiB.
+            let mappedLimit: UInt64 = product == .museGlimmer30B ? baseline : 1_600 << 20
+            if let reservation = budget.reserveInitialContext(request, baseline: baseline, mappedGGUF: true,
+                                                              mappedLimit: mappedLimit) {
                 return (preferred, reservation)
             }
         }
-        let fixedCost = scratch + compactOverhead + localOverhead
+        let fixedCost = scratch + compactOverhead + fixedStateOverhead
         let aligned = available > fixedCost ? Int((available - fixedCost) / packedRow) / 4_096 * 4_096 : 0
         let positions = stateBytes(preferred) + scratch <= available ? preferred : min(preferred, aligned)
         if positions < required, cold, product == .gemma4_12b {
@@ -493,6 +553,11 @@ struct LlamaKVCapacity: Sendable {
         case .k2Horizon_3_7b:
             // 36 full-attention layers, 8 KV heads, 128 head_dim.
             return precision.bytes(f16Bytes: 36 * 8 * 128 * 2 * 2)
+        case .museGlimmer30B:
+            // Two 128-wide KV heads on all 52 layers. The context keeps
+            // every position of the 39 sliding-window layers as well as the
+            // 13 global ones (`swa_full`), so none of them stops growing.
+            return precision.bytes(f16Bytes: 52 * 2 * 128 * 2 * 2)
         }
     }
 

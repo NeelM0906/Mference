@@ -10,6 +10,7 @@ import Testing
         "<think>", "</think>", "<function", "</function>", "<param", "</param>",
         "<tools>", "</tools>", "<arguments>", "</arguments>", "<unk>", "<unused_token_7>", "<tts_pad>",
         "<|ifm|im_end|>", "<ifm|think>", "</ifm|think>", "<ifm|tool_call>", "</ifm|tool_call>", "<ifm|arg_value>",
+        "<|eot|>", "<|eom|>", "<atem:function_calls>", "<atem:invoke", "</atem:invoke>", "<tool_output", "</tool_output>",
     ]
 
     @Test func dataCannotOpenAChannelOrNewToolCall() async {

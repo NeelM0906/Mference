@@ -187,7 +187,7 @@ public struct QwenToolCallParser: Sendable {
         name.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil
     }
 
-    private func booleanLiteral(_ raw: String) -> Bool? {
+    func booleanLiteral(_ raw: String) -> Bool? {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "true": return true
         case "false": return false
@@ -195,7 +195,7 @@ public struct QwenToolCallParser: Sendable {
         }
     }
 
-    private func parsedValue(_ raw: String) throws -> JSONValue {
+    func parsedValue(_ raw: String) throws -> JSONValue {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let first = trimmed.first,
               "{[-0123456789tfn".contains(first) else {

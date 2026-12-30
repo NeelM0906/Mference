@@ -129,18 +129,25 @@ actor LlamaModel: EngineColdContextModel {
         let physicalContext = context.map { min(requestedContext, Int(llama_n_ctx($0))) } ?? requestedContext
         self.physicalContext = physicalContext
         let ceiling = max(physicalContext, growth?.ceiling(physical: ProcessInfo.processInfo.physicalMemory) ?? 0)
+        let reasoning = Self.reasoningTraits(template, dialect: tokenizer.dialect)
         traits = EngineModelTraits(
             chatDialect: tokenizer.dialect,
             generationDefaults: .defaults,
             maxContext: ceiling,
-            acceptsReasoningEffort: template.readsEnableThinking || template.readsReasoningEffort,
-            // A template that reads the effort level also rejects developer
-            // messages.
-            supportsQwenReasoningEffort: template.readsReasoningEffort,
+            acceptsReasoningEffort: reasoning.accepted,
+            supportsQwenReasoningEffort: reasoning.qwen,
             reusesPromptPrefixes: cacheMode != .off,
             usesDraftDecoding: useDraft,
             supportsVision: projector != nil)
         if let context { Self.installCancellation(context, mtp: mtp, flag: abortFlag) }
+    }
+
+    /// Whether requests may set an effort, and whether the template follows
+    /// Qwen's rules for one. A Qwen template that reads the effort level also
+    /// rejects developer messages; Muse Glimmer's renders them natively.
+    static func reasoningTraits(_ template: LlamaChatTemplate, dialect: ChatDialect) -> (accepted: Bool, qwen: Bool) {
+        (template.readsEnableThinking || template.readsReasoningEffort,
+         template.readsReasoningEffort && dialect != .museGlimmer)
     }
 
     /// Allocation diagnostics for installed engine qualification.
@@ -330,10 +337,8 @@ actor LlamaModel: EngineColdContextModel {
 
     private func preparePrompt(_ request: EngineRequest) async throws -> EnginePreparedPrompt {
         guard handle.pointer != nil else { throw EngineError.modelUnloaded(descriptor.id) }
-        if request.reasoningEffort != nil, !traits.acceptsReasoningEffort {
-            throw EngineError.invalidRequest(message: "reasoning_effort is not supported by this model",
-                                             param: "reasoning_effort", code: "unsupported_value")
-        }
+        try request.validateReasoning(traits)
+        try request.validateTools(traits)
         try request.validateMedia(supportsVision: traits.supportsVision)
         if let store = contextOwner?.rolling, !store.permits(request) {
             releaseRollingContext()
@@ -392,6 +397,15 @@ actor LlamaModel: EngineColdContextModel {
                 abortFlag.set()
             }
         } catch {
+            if self.context == context, Self.keepsDecodedPrefix(after: error, product: descriptor.product) {
+                let memory = llama_get_memory(context)
+                _ = promptCache.commitAfterStop(
+                    synchronize: { llama_synchronize(context) },
+                    trim: { count in
+                        llama_memory_seq_rm(memory, 0, llama_pos(count), -1)
+                            && llama_memory_seq_pos_max(memory, 0) == llama_pos(count - 1)
+                    })
+            }
             // llama_decode may have returned while Metal still writes the
             // shared KV or recurrent state. Drain before a retry can zero it.
             if self.context == context, drafter?.pointer == nil || prepared.request.hasMedia,
@@ -407,6 +421,14 @@ actor LlamaModel: EngineColdContextModel {
             if failedIO { throw LlamaBackendError.rollingUnavailable }
             throw error
         }
+    }
+
+    /// Whether a request that ended in `error` leaves a prefix worth keeping.
+    /// A stop, or a tool call the decoder refuses, says nothing is wrong with
+    /// the memory, and must not cost Muse's next message the whole
+    /// conversation again. Any other failure starts cold.
+    static func keepsDecodedPrefix(after error: any Error, product: EngineProductSlot?) -> Bool {
+        product == .museGlimmer30B && (error is CancellationError || error is ToolCallParserError)
     }
 
     /// The text of `tokens` with special tokens spelled out, as llama.cpp's
@@ -446,9 +468,10 @@ actor LlamaModel: EngineColdContextModel {
     // MARK: Generation
 
     private func slidingState(_ context: OpaquePointer) -> LlamaPromptCache.SlidingState? {
-        guard descriptor.product == .gemma4_12b else { return nil }
+        guard let window = descriptor.product?.slidingWindow else { return nil }
         let memory = llama_get_memory(context)
-        return .init(first: Int(llama_memory_seq_pos_min(memory, 0)), last: Int(llama_memory_seq_pos_max(memory, 0)))
+        return .init(first: Int(llama_memory_seq_pos_min(memory, 0)), last: Int(llama_memory_seq_pos_max(memory, 0)),
+                     window: window)
     }
 
     private func run(_ prepared: EnginePreparedPrompt,
@@ -499,7 +522,8 @@ actor LlamaModel: EngineColdContextModel {
         var hitLimit = false
 
         /// Records one sampled token; false once generation must end (end of
-        /// generation, a stop string, or the token budget).
+        /// generation, a stop string, a turn the decoder calls over, or the
+        /// token budget).
         func take(_ token: Int32) throws -> Bool {
             lastSampledTokens.append(token)
             generated += 1
@@ -509,7 +533,7 @@ actor LlamaModel: EngineColdContextModel {
             }
             let delta = utf8.push(vocabulary.pieceBytes(token, special: false))
             try assembler.take(decoder.consume(tokenID: token, delta: delta))
-            if assembler.isStopped { return false }
+            if assembler.isStopped || decoder.turnIsOver { return false }
             guard generated < maxNewTokens else {
                 hitLimit = true
                 return false
@@ -660,7 +684,7 @@ actor LlamaModel: EngineColdContextModel {
             }
         }
         try assembler.take(decoder.consumeFlushedText(utf8.finish()))
-        try assembler.take(decoder.finish())
+        try assembler.take(decoder.finish(truncated: hitLimit))
         assembler.finish()
         let decodeSeconds = (clock.now - decodeStart).seconds
         try Task.checkCancellation()
@@ -864,8 +888,9 @@ actor LlamaModel: EngineColdContextModel {
 /// the memory to match, and only then marks the record untrusted. Decoded
 /// tokens are `append`ed, and `commit` trusts the record again after a clean
 /// finish; a request that fails or is cancelled never commits, so the next one
-/// starts from an empty memory. At least one prompt token is always left to
-/// decode, for its logits.
+/// starts from an empty memory. Muse alone may keep what was decoded before a
+/// stop or a refused tool call (`commitAfterStop`). At least one prompt token
+/// is always left to decode, for its logits.
 ///
 /// An image's entries are short keys derived from its hash, so the record
 /// also keeps each image's full SHA-256 by the position it starts at, and an
@@ -874,14 +899,16 @@ struct LlamaPromptCache {
     struct SlidingState {
         let first: Int
         let last: Int
+        let window: Int
 
         /// llama.cpp guarantees a contiguous range [first, last]. seq_rm
         /// can succeed even after a key needed by the next query was evicted.
-        /// Gemma's window includes the new token, leaving 1,023 prior keys.
+        /// The window includes the new token: Gemma's 1,024 positions leave
+        /// 1,023 prior keys, Muse's 2,048 leave 2,047.
         func permits(prefix: Int, recorded: Int) -> Bool {
             if recorded == 0 { return prefix == 0 && first == -1 && last == -1 }
             return prefix > 0 && prefix <= recorded && last == recorded - 1
-                && first >= 0 && first <= max(0, prefix - (LlamaKVCapacity.gemmaWindow - 1))
+                && first >= 0 && first <= max(0, prefix - (window - 1))
         }
     }
 
@@ -964,6 +991,20 @@ struct LlamaPromptCache {
 
     mutating func commit() {
         isTrusted = true
+    }
+
+    /// Trusts what an unfinished text request had decoded, as `commit` does
+    /// after a clean one. A token is recorded only once its whole batch was
+    /// submitted without an abort, so after the GPU drains just the positions
+    /// of the interrupted batch have to go. `trim(n)` drops them and reports
+    /// whether the memory then ends at `n`; if not, the record stays
+    /// untrusted and the next request starts cold.
+    mutating func commitAfterStop(synchronize: () -> Void, trim: (Int) -> Bool) -> Bool {
+        guard !isTrusted, !tokens.isEmpty, mediaHashes.isEmpty else { return false }
+        synchronize()
+        guard trim(tokens.count) else { return false }
+        isTrusted = true
+        return true
     }
 
     /// A failed batch may have submitted work before its IDs were recorded.

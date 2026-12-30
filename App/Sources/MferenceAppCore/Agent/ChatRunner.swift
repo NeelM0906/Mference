@@ -157,6 +157,17 @@ public final class ChatRunner {
         /// Tool use had ended for this answer: Answer now writes without
         /// tools, as the answer would have.
         var toolsEnded = false
+        /// The model that wrote `thinking`, if known.
+        var author: AppModel? = nil
+
+        /// Reasoning carried onto a reply written by `model`. Muse-authored
+        /// reasoning has control text escaped before it is saved under
+        /// another model's name, so later replay cannot bypass
+        /// `ChatRequestBuilder`'s Muse-origin guard.
+        func reasoning(for model: AppModel) -> String {
+            author == .museGlimmer30B && model != .museGlimmer30B
+                ? ToolEvidenceText.escapingControls(thinking) : thinking
+        }
     }
 
     // MARK: Dependencies
@@ -457,8 +468,8 @@ public final class ChatRunner {
                 // area that joined is worth that. A call after the end, or
                 // to a withdrawn tool, is answered "Not run".
                 // The chat's thinking choice (nil: the model's default);
-                // Answer now turns it off.
-                var options = GenerationOptions(thinking: quickly && model.supportsThinking ? false : chatThinking,
+                // Answer now turns it off, or down for Muse.
+                var options = GenerationOptions(thinking: quickly && model.canThinkLess ? false : chatThinking,
                                                 tools: tools?.definitions ?? [])
                 // The last physical allocation is useful in the meter but
                 // must not force compaction before the next growth attempt.
@@ -518,7 +529,8 @@ public final class ChatRunner {
                         // until that request goes through).
                         cutOff = carrying.finish
                         summary = try await answerAfterThinking(turns: turns, options: options,
-                                                                thinking: carrying.thinking, mayCallTools: offerTools)
+                                                                thinking: carrying.reasoning(for: model),
+                                                                mayCallTools: offerTools)
                         carried = nil
                     } else {
                         summary = try await generateRound(turns: turns, options: options, mayCallTools: offerTools,
@@ -1302,8 +1314,9 @@ public final class ChatRunner {
         let request = Array(prefix.turns.prefix(lead + cut)) + [instruction]
         host?.summarizingChanged(true, conversationID: conversation.id)
         defer { host?.summarizingChanged(false, conversationID: conversation.id) }
-        let options = GenerationOptions(thinking: model.supportsThinking ? false : nil,
+        var options = GenerationOptions(thinking: model.canThinkLess ? false : nil,
                                         maximumCompletionTokens: Self.summaryTokens, tools: tools)
+        options.allowsReasoningHeadroom = true
         do {
             let summary = try await quietRound(turns: request, options: options)
             let text = summary.content.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1513,6 +1526,15 @@ public final class ChatRunner {
         return steps.filter { $0.kind != .elapsed } + [.elapsed(seconds: seconds)]
     }
 
+    /// Ensures one blank line between cut-off reasoning and a retry's
+    /// additional reasoning without doubling line breaks already present.
+    nonisolated static func reasoningSeparator(after prior: String, before next: String) -> String {
+        let trailing = prior.reversed().prefix(while: \.isNewline).count
+        let leading = next.prefix(while: \.isNewline).count
+        let needed = max(0, 2 - trailing - leading)
+        return String(repeating: "\n", count: needed)
+    }
+
     /// Streams one round. A round that may call tools can be cut short by
     /// Answer now (it throws `CancellationError` with the answer still
     /// running). `thinking` is reasoning the round continues from (the
@@ -1538,6 +1560,7 @@ public final class ChatRunner {
         let round = Task { [weak self] () async throws -> (GenerationSummary?, Duration?) in
             var summary: GenerationSummary?
             var firstToken: Duration?
+            var needsReasoningSeparator = !thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             for try await update in stream {
                 guard let self, let host = self.host else { break }
                 switch update {
@@ -1570,8 +1593,14 @@ public final class ChatRunner {
                     }
                 case .reasoning(let text):
                     guard !self.withholdGeneratedText else { continue }
-                    self.roundReasoning += text
-                    host.enqueue(content: "", reasoning: text)
+                    var piece = text
+                    if needsReasoningSeparator, !text.isEmpty,
+                       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        needsReasoningSeparator = false
+                        piece = Self.reasoningSeparator(after: self.roundReasoning, before: text) + text
+                    }
+                    self.roundReasoning += piece
+                    host.enqueue(content: "", reasoning: piece)
                 case .completed(let done):
                     summary = done
                 }
@@ -1705,9 +1734,10 @@ public final class ChatRunner {
     }
 
     /// The thinking ended before any answer text: ask once more with
-    /// thinking off and the same tools, its end given as notes
-    /// (`ChatThinkingCutoff`). The thinking stays on the answer. If this also
-    /// ends without text, the answer shows "Answer now".
+    /// thinking off (or reduced to `low` for Muse) and the same tools, its
+    /// end given as notes (`ChatThinkingCutoff`). The thinking stays on the
+    /// answer. If this also ends without text, the answer shows the cutoff
+    /// retry action.
     private func answerAfterThinking(turns: [ChatTurn], options: GenerationOptions,
                                      thinking: String, mayCallTools: Bool) async throws -> GenerationSummary {
         // Whitespace the first request wrote before the cap is no answer.
@@ -1721,7 +1751,7 @@ public final class ChatRunner {
         defer {
             if usesRecord { records.update(conversation.id) { $0.expectChange(Self.thinkingNotesDropped) } }
         }
-        var answer = try await generateRound(turns: ChatThinkingCutoff.answerTurns(turns, thinking: thinking),
+        var answer = try await generateRound(turns: ChatThinkingCutoff.answerTurns(turns, thinking: thinking, for: model),
                                              options: ChatThinkingCutoff.answerOptions(after: options),
                                              mayCallTools: mayCallTools, thinking: thinking)
         answer.reasoning = roundReasoning.isEmpty ? nil : roundReasoning
@@ -1749,18 +1779,22 @@ public final class ChatRunner {
                              exhaustedTools: Bool, finish: ChatFinish) {
         host?.flushNow()
         var reasoning = reasoning
+        var author = model
         // A failed or cancelled retry keeps the previous row. Exhausting the
         // tools on a resumed search instead offers "Answer now" with its sources.
         if store.isRetrying(conversation.id), content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard exhaustedTools, finish == .stop || finish == .length,
                   let stopped = store.resumedSearch(in: conversation) else { return }
-            if reasoning.isEmpty { reasoning = stopped.reasoning ?? "" }
+            if reasoning.isEmpty, let prior = stopped.reasoning, !prior.isEmpty {
+                reasoning = prior
+                if stopped.model == .museGlimmer30B { author = .museGlimmer30B }
+            }
         }
         // A cut-off answer is saved even when empty, so "Answer now" stays.
         guard !content.isEmpty || !reasoning.isEmpty || !steps.isEmpty || finish == .length || finish == .stop
         else { return }
         guard let saved = try? store.appendReply(to: conversation, role: .assistant, content: content,
-                                            reasoning: reasoning, model: model, now: now(), records: records, configure: {
+                                            reasoning: reasoning, model: author, now: now(), records: records, configure: {
                                                 $0.steps = steps
                                                 $0.citations = citations
                                                 $0.finishRawValue = finish.rawValue

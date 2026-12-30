@@ -24,7 +24,7 @@ import Testing
 
         // Disabled preference blocks both ticket issuance and checkpoint creation.
         #expect(DocumentCache.isEligible(.k2Horizon_3_7b))
-        #expect(!DocumentCache.isEligible(.swiftQwen4))
+        #expect(!DocumentCache.isEligible(.swiftQwen4) && !DocumentCache.isEligible(.museGlimmer30B))
         #expect(DocumentCache.ticket(for: conversation, isPrivate: false, defaults: defaults) == nil)
 
         // Enable preference: private chats still never receive a ticket.
@@ -35,8 +35,10 @@ import Testing
         let ticket = try #require(DocumentCache.ticket(for: conversation, isPrivate: false, defaults: defaults))
         #expect(DocumentCache.checkpoint(ticket: ticket, model: .k2Horizon_3_7b, inputCharacters: 8_191,
                                          defaults: defaults, rootDirectory: root, keyProvider: { _ in key }) == nil)
-        #expect(DocumentCache.checkpoint(ticket: ticket, model: .swiftQwen4, inputCharacters: 8_192,
-                                         defaults: defaults, rootDirectory: root, keyProvider: { _ in key }) == nil)
+        for model in [AppModel.swiftQwen4, .museGlimmer30B] {
+            #expect(DocumentCache.checkpoint(ticket: ticket, model: model, inputCharacters: 8_192,
+                                             defaults: defaults, rootDirectory: root, keyProvider: { _ in key }) == nil)
+        }
 
         // Pico checkpoint is created and admitted only for its own pinned digest.
         let pico = try #require(DocumentCache.checkpoint(ticket: ticket, model: .k2Horizon_3_7b, inputCharacters: 8_192,

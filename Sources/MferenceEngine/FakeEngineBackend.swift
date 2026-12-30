@@ -254,6 +254,7 @@ public final class FakeEngineModel: EngineModel {
 
     public func prepare(_ request: EngineRequest) async throws -> EnginePreparedPrompt {
         guard !isUnloaded else { throw EngineError.modelUnloaded(descriptor.id) }
+        try request.validateTools(traits)
         try request.validateMedia(supportsVision: traits.supportsVision)
         var count = 0
         for message in request.messages {

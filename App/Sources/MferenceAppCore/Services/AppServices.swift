@@ -402,6 +402,7 @@ public final class AppServices {
         case .swiftQwen4: ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes
         case .minicpm5_15b: ProductWeights.miniCPM15.sizeBytes
         case .k2Horizon_3_7b: ProductWeights.k2HorizonPareto.sizeBytes
+        case .museGlimmer30B: ProductWeights.museGlimmerExactQAD.sizeBytes
         default: 0
         }
     }

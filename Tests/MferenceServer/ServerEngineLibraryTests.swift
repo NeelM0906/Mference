@@ -77,6 +77,7 @@ private func fakeFileSystem(_ ggufs: [String: [String]]) -> EngineCatalogDiscove
             case ProductWeights.miniCPM15.fileName: "minicpm5_moe"
             case ProductWeights.swiftQwen4.fileName: "qwen4exp"
             case ProductWeights.k2HorizonPareto.fileName: "k2-horizon"
+            case ProductWeights.museGlimmerExactQAD.fileName: "muse-glimmer"
             default: "qwen35"
             }
             return EngineGGUFMetadata(architecture: arch, contextLength: 262_144, tensorCount: 10,
@@ -86,7 +87,8 @@ private func fakeFileSystem(_ ggufs: [String: [String]]) -> EngineCatalogDiscove
 }
 
 private let libraryPins = [ProductWeights.gemmaR4, ProductWeights.miniCPM15,
-                           ProductWeights.swiftQwen4, ProductWeights.swiftQwen4Table, ProductWeights.k2HorizonPareto]
+                           ProductWeights.swiftQwen4, ProductWeights.swiftQwen4Table, ProductWeights.k2HorizonPareto,
+                           ProductWeights.museGlimmerExactQAD]
 private let otherGGUF = "Some-Other-Model.Q4_K_M.gguf"
 private let libraryGGUFs = ["/models/gguf": libraryPins.map(\.fileName) + [otherGGUF]]
 
@@ -108,9 +110,9 @@ struct ServerEngineCatalogTests {
         let library = try servingLibrary()
         let list = library.snapshot.modelList.data
         #expect(list.map(\.id) == EngineProductSlot.shipping.map(\.modelID).sorted())
-        #expect(list.map(\.engine) == Array(repeating: "llama.cpp", count: 4))
-        #expect(list.map(\.maxModelLen) == [32_768, 32_768, 32_768, 32_768])
-        #expect(library.readyDetail == "models=4")
+        #expect(list.map(\.engine) == Array(repeating: "llama.cpp", count: 5))
+        #expect(list.map(\.maxModelLen) == Array(repeating: 32_768, count: 5))
+        #expect(library.readyDetail == "models=5")
         #expect(library.snapshot.health.model == nil)
         // Another GGUF in the directory is skipped with its reason.
         #expect(library.snapshot.catalog.skipped.contains {
@@ -131,7 +133,7 @@ struct ServerEngineCatalogTests {
         #expect(library.host.loadOptions == arguments.engineLoadOptions)
         let list = library.snapshot.modelList.data
         #expect(list.map(\.id) == EngineProductSlot.shipping.map(\.modelID).sorted())
-        #expect(list.map(\.maxModelLen) == [8_192, 8_192, 8_192, 8_192])
+        #expect(list.map(\.maxModelLen) == Array(repeating: 8_192, count: 5))
     }
 
     @Test func explicitModelIsTheFileServedForItsModel() throws {
@@ -139,7 +141,7 @@ struct ServerEngineCatalogTests {
         let id = EngineProductSlot.gemma4_12b.modelID
         let library = try servingLibrary(explicitModel: preferred)
         #expect(library.snapshot.descriptor(for: id)?.location.path == preferred.path)
-        #expect(library.snapshot.modelList.data.count == 4)
+        #expect(library.snapshot.modelList.data.count == 5)
         #expect(try servingLibrary().snapshot.descriptor(for: id)?.location.path
                 == "/models/gguf/\(ProductWeights.gemmaR4.fileName)")
     }
@@ -175,7 +177,7 @@ struct ServerEngineCatalogTests {
         let lines = try servingLibrary().listing.split(separator: "\n").map(String.init)
         #expect(lines.first?.hasPrefix("MODEL") == true)
         #expect(lines.first?.contains("ENGINE") == true)
-        #expect(lines.count == 5)
+        #expect(lines.count == 6)
         #expect(lines.dropFirst().allSatisfy { $0.contains("llama.cpp") })
         let onlyOthers = try servingLibrary(ggufs: ["/models/gguf": [otherGGUF]])
         #expect(onlyOthers.listing == ServerLibraryListing.emptyListing)

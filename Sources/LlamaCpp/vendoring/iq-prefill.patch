@@ -1,0 +1,391 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
+index 539822bc..7b9041e2 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -528,6 +528,8 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+                    ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_short_8_q4_K"] ||
+                    ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_short_8_q6_K"] ||
+                    ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_pack_q5_K"] ||
++                   ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_wide_iq3_s"] ||
++                   ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mm_short_8_iq3_s"] ||
+                    ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mv_q5_K_f32_k2_nr8"] ||
+                    ![[res->objs[0] functionNames] containsObject:@"kernel_flash_attn_ext_vec_q8_0_k2_h2"] ||
+                    ![[res->objs[0] functionNames] containsObject:@"kernel_mul_mv_id_iq2_s_f32_swift"] ||
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index b091be5e..3514d71d 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -2956,6 +2956,21 @@ struct ggml_metal_projection_plan {
+     int direct_rows = 16;
+ };
+ 
++// The low-bit codebook formats with vector unpackers in dequantize.h
++static bool ggml_metal_is_codebook(ggml_type type) {
++    switch (type) {
++        case GGML_TYPE_IQ1_S:
++        case GGML_TYPE_IQ2_XXS:
++        case GGML_TYPE_IQ2_XS:
++        case GGML_TYPE_IQ2_S:
++        case GGML_TYPE_IQ3_XXS:
++        case GGML_TYPE_IQ3_S:
++            return true;
++        default:
++            return false;
++    }
++}
++
+ static ggml_metal_projection_plan ggml_metal_op_mul_mat_plan(const ggml_tensor * op, const ggml_metal_device_props * props) {
+     const ggml_tensor * w = op->src[0];
+     // The caller already requires a non-tensor M1 through M4 GPU. Small
+@@ -2966,6 +2981,23 @@ static ggml_metal_projection_plan ggml_metal_op_mul_mat_plan(const ggml_tensor *
+         return {};
+     }
+     const int64_t k = w->ne[0], m = w->ne[1], t = op->ne[1];
++    // Unpacking takes a larger share of these formats, so four SIMD groups
++    // share each unpacked tile of 32 rows over 128 tokens. This needs no
++    // weight scratch, and the padded activations stay within 32 MiB. The
++    // rule depends on format and shape only. Other GPUs and narrow
++    // projections keep kernel_mul_mm.
++    if (ggml_metal_is_codebook(w->type)) {
++        if (props->device_id != GGML_METAL_DEVICE_M1_MAX || props->gpu_family != 7 ||
++            k < 2048 || m < 2048 || m % 64 != 0 || k*GGML_PAD(t, 64) > (16 << 20)) {
++            return {};
++        }
++        // One SIMD group covers up to 64 tokens. With fewer outputs it takes
++        // 8 rows instead of 16, for twice as many independent groups.
++        if (t <= 64) {
++            return {0, 64, m < 8192 ? 8 : 16};
++        }
++        return {0, 128, 32};
++    }
+     const bool gemma_shape = (w->type == GGML_TYPE_Q4_K || w->type == GGML_TYPE_Q6_K) &&
+         ((k == 3840 && (m == 15360 || m == 8192 || m == 4096 || m == 2048)) ||
+          (m == 3840 && (k == 15360 || k == 8192 || k == 4096)));
+@@ -3025,7 +3057,8 @@ size_t ggml_metal_op_mul_mat_extra_src1_f16(const ggml_tensor * op, const ggml_m
+     const auto * x = op->src[1];
+     if (props->has_tensor || props->device_id < GGML_METAL_DEVICE_M1 || props->device_id > GGML_METAL_DEVICE_M4_MAX ||
+         !w || !x || (w->type != GGML_TYPE_Q4_K && w->type != GGML_TYPE_Q5_K &&
+-                     w->type != GGML_TYPE_Q6_K && w->type != GGML_TYPE_Q8_0) ||
++                     w->type != GGML_TYPE_Q6_K && w->type != GGML_TYPE_Q8_0 &&
++                     !ggml_metal_is_codebook(w->type)) ||
+         x->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 || op->view_src ||
+         !ggml_is_matrix(w) || !ggml_is_matrix(x) || !ggml_is_contiguous(x) || x->view_offs % 16 != 0 ||
+         !ggml_is_contiguous(op) || !ggml_metal_op_mul_mat_use_mm(op, props->has_simdgroup_mm) ||
+@@ -3038,7 +3071,7 @@ size_t ggml_metal_op_mul_mat_extra_src1_f16(const ggml_tensor * op, const ggml_m
+     }
+     const auto plan = ggml_metal_op_mul_mat_plan(op, props);
+     const bool packed_x = plan.weight_bytes || plan.direct_columns;
+-    if (!packed_x && (x->ne[1] < 256 || w->type == GGML_TYPE_Q8_0)) {
++    if (!packed_x && (x->ne[1] < 256 || w->type == GGML_TYPE_Q8_0 || ggml_metal_is_codebook(w->type))) {
+         return 0;
+     }
+     const size_t size = ggml_nbytes(op);
+@@ -3235,7 +3268,13 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
+                 op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_pack_q4_K" :
+                 op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_pack_q5_K" : "kernel_mul_mm_pack_q6_K");
+             const auto pack_x = get("kernel_mul_mm_pack_f32_rows");
+-            const auto mm = get(!direct ? "kernel_mul_mm_packed_f16_rows" :
++            const bool codebook = ggml_metal_is_codebook(op->src[0]->type);
++            char codebook_name[64];
++            snprintf(codebook_name, sizeof(codebook_name), "kernel_mul_mm_%s_%s",
++                plan.direct_rows == 32 ? "wide" : plan.direct_rows == 8 ? "short_8" : "short",
++                ggml_type_name(op->src[0]->type));
++            const auto mm = get(codebook ? codebook_name :
++                !direct ? "kernel_mul_mm_packed_f16_rows" :
+                 plan.direct_rows == 8 ? (
+                     op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_short_8_q4_K" :
+                     op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_short_8_q5_K" : "kernel_mul_mm_short_8_q6_K") :
+@@ -3243,7 +3282,7 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
+                     op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_short_q5_K" : "kernel_mul_mm_short_q4_K") :
+                 op->src[0]->type == GGML_TYPE_Q4_K ? "kernel_mul_mm_short_down_q4_K" :
+                 op->src[0]->type == GGML_TYPE_Q5_K ? "kernel_mul_mm_short_down_q5_K" : "kernel_mul_mm_short_down_q6_K");
+-            const int nsg = ne11 < 256 ? 1 : 4;
++            const int nsg = plan.direct_columns == 128 || ne11 >= 256 ? 4 : 1;
+             if (weights.offs % 16 == 0 && pack_x.pipeline && mm.pipeline &&
+                 (direct || (pack_w.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(pack_w) >= 128)) &&
+                 ggml_metal_pipeline_max_theads_per_threadgroup(pack_x) >= 128 &&
+@@ -3288,7 +3327,8 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
+             }
+         }
+         // Only bind a converted input if both passes can run.
+-        bool staged = can_stage && ne11 >= 256 && op->src[0]->type != GGML_TYPE_Q8_0;
++        bool staged = can_stage && ne11 >= 256 && op->src[0]->type != GGML_TYPE_Q8_0 &&
++            !ggml_metal_is_codebook(op->src[0]->type);
+         ggml_metal_pipeline_with_params cast = {};
+         if (staged) {
+             const char * name = "kernel_mul_mm_cast_f32_f16";
+diff --git a/ggml/src/ggml-metal/kernels/dequantize.h b/ggml/src/ggml-metal/kernels/dequantize.h
+index d99a4866..c06af3f2 100644
+--- a/ggml/src/ggml-metal/kernels/dequantize.h
++++ b/ggml/src/ggml-metal/kernels/dequantize.h
+@@ -776,3 +776,117 @@ void dequantize_tq2_0(device const block_tq2_0 * xb, short il, thread type4x4 &
+ 
+     reg = (type4x4) reg_f;
+ }
++
++// Unpackers for the dense matrix kernels. The codebook dequantizers above
++// fetch every index, sign and codebook byte on its own. These read vectors.
++// A block scale has 11 significant bits. Its multiplier, a sub-block scale
++// times a codebook entry, has at most 11, so FP32 holds each weight exactly.
++// Only the conversion to type4x4 rounds, to the same bits as above.
++
++// four weights of a codebook entry, negated by the low four bits of signs
++static inline float4 unpack_iq_entry(constant uchar4 * entry, float dl, ushort signs) {
++    const bool4 neg = (ushort4(signs) & ushort4(1, 2, 4, 8)) != ushort4(0);
++    return float4(*entry) * select(float4(dl), float4(-dl), neg);
++}
++
++template <typename type4x4>
++void unpack_iq2_xxs(device const block_iq2_xxs * xb, short il, thread type4x4 & reg) {
++    using type4 = typename value_type_4<typename value_type<type4x4>::type>::type;
++    const float d = xb->d;
++    // x, y: two codebook indices per 16 weights. zw: 4x7 sign bits and the scale of all 32
++    const ushort4 q = ushort4(*(device const packed_ushort4 *)(xb->qs + 4*(il/2)));
++    const uint aux = as_type<uint>(q.zw);
++    const uint signs = aux >> (14*(il%2));
++    const ushort index = il%2 ? q.y : q.x;
++    const float dl = d * (0.5f + (aux >> 28)) * 0.25f;
++    constant uchar4 * grid1 = (constant uchar4 *)(iq2xxs_grid + (index & 255));
++    constant uchar4 * grid2 = (constant uchar4 *)(iq2xxs_grid + (index >> 8));
++    const ushort signs1 = ksigns_iq2xs[signs & 127];
++    const ushort signs2 = ksigns_iq2xs[(signs >> 7) & 127];
++    reg[0] = type4(unpack_iq_entry(grid1 + 0, dl, signs1));
++    reg[1] = type4(unpack_iq_entry(grid1 + 1, dl, signs1 >> 4));
++    reg[2] = type4(unpack_iq_entry(grid2 + 0, dl, signs2));
++    reg[3] = type4(unpack_iq_entry(grid2 + 1, dl, signs2 >> 4));
++}
++
++template <typename type4x4>
++void unpack_iq2_xs(device const block_iq2_xs * xb, short il, thread type4x4 & reg) {
++    using type4 = typename value_type_4<typename value_type<type4x4>::type>::type;
++    const float d = xb->d;
++    // nine index bits and seven sign bits per eight weights
++    const ushort2 q = ushort2(*(device const packed_ushort2 *)(xb->qs + 2*il));
++    const float dl = d * (0.5f + ((xb->scales[il/2] >> (4*(il%2))) & 0xf)) * 0.25f;
++    constant uchar4 * grid1 = (constant uchar4 *)(iq2xs_grid + (q.x & 511));
++    constant uchar4 * grid2 = (constant uchar4 *)(iq2xs_grid + (q.y & 511));
++    const ushort signs1 = ksigns_iq2xs[q.x >> 9];
++    const ushort signs2 = ksigns_iq2xs[q.y >> 9];
++    reg[0] = type4(unpack_iq_entry(grid1 + 0, dl, signs1));
++    reg[1] = type4(unpack_iq_entry(grid1 + 1, dl, signs1 >> 4));
++    reg[2] = type4(unpack_iq_entry(grid2 + 0, dl, signs2));
++    reg[3] = type4(unpack_iq_entry(grid2 + 1, dl, signs2 >> 4));
++}
++
++template <typename type4x4>
++void unpack_iq2_s(device const block_iq2_s * xb, short il, thread type4x4 & reg) {
++    using type4 = typename value_type_4<typename value_type<type4x4>::type>::type;
++    const float d = xb->d;
++    const uchar2 q     = uchar2(*(device const packed_uchar2 *)(xb->qs + 2*il));
++    const uchar2 signs = uchar2(*(device const packed_uchar2 *)(xb->qs + 2*il + QK_K/8));
++    const ushort qh = xb->qh[il/2] >> (4*(il%2));
++    const float dl = d * (0.5f + ((xb->scales[il/2] >> (4*(il%2))) & 0xf)) * 0.25f;
++    constant uchar4 * grid1 = (constant uchar4 *)(iq2s_grid + (q.x | ((qh << 8) & 0x300)));
++    constant uchar4 * grid2 = (constant uchar4 *)(iq2s_grid + (q.y | ((qh << 6) & 0x300)));
++    reg[0] = type4(unpack_iq_entry(grid1 + 0, dl, signs.x));
++    reg[1] = type4(unpack_iq_entry(grid1 + 1, dl, signs.x >> 4));
++    reg[2] = type4(unpack_iq_entry(grid2 + 0, dl, signs.y));
++    reg[3] = type4(unpack_iq_entry(grid2 + 1, dl, signs.y >> 4));
++}
++
++template <typename type4x4>
++void unpack_iq3_xxs(device const block_iq3_xxs * xb, short il, thread type4x4 & reg) {
++    using type4 = typename value_type_4<typename value_type<type4x4>::type>::type;
++    const float d = xb->d;
++    const uchar4 q = uchar4(*(device const packed_uchar4 *)(xb->qs + 4*il));
++    // 4x7 sign bits and the scale of all 32 weights
++    const uint aux = as_type<uint>(ushort2(*(device const packed_ushort2 *)(xb->qs + QK_K/4 + 4*(il/2))));
++    const uint signs = aux >> (14*(il%2));
++    const float dl = d * (0.5f + (aux >> 28)) * 0.5f;
++    const ushort signs1 = ksigns_iq2xs[signs & 127];
++    const ushort signs2 = ksigns_iq2xs[(signs >> 7) & 127];
++    reg[0] = type4(unpack_iq_entry((constant uchar4 *)(iq3xxs_grid + q.x), dl, signs1));
++    reg[1] = type4(unpack_iq_entry((constant uchar4 *)(iq3xxs_grid + q.y), dl, signs1 >> 4));
++    reg[2] = type4(unpack_iq_entry((constant uchar4 *)(iq3xxs_grid + q.z), dl, signs2));
++    reg[3] = type4(unpack_iq_entry((constant uchar4 *)(iq3xxs_grid + q.w), dl, signs2 >> 4));
++}
++
++template <typename type4x4>
++void unpack_iq3_s(device const block_iq3_s * xb, short il, thread type4x4 & reg) {
++    using type4 = typename value_type_4<typename value_type<type4x4>::type>::type;
++    const float d = xb->d;
++    const uchar4 q     = uchar4(*(device const packed_uchar4 *)(xb->qs + 4*il));
++    const uchar2 signs = uchar2(*(device const packed_uchar2 *)(xb->signs + 2*il));
++    const ushort qh = xb->qh[il/2] >> (4*(il%2));
++    const float dl = d * (1 + 2*((xb->scales[il/4] >> (4*((il/2)%2))) & 0xf));
++    reg[0] = type4(unpack_iq_entry((constant uchar4 *)(iq3s_grid + (q.x | ((qh << 8) & 256))), dl, signs.x));
++    reg[1] = type4(unpack_iq_entry((constant uchar4 *)(iq3s_grid + (q.y | ((qh << 7) & 256))), dl, signs.x >> 4));
++    reg[2] = type4(unpack_iq_entry((constant uchar4 *)(iq3s_grid + (q.z | ((qh << 6) & 256))), dl, signs.y));
++    reg[3] = type4(unpack_iq_entry((constant uchar4 *)(iq3s_grid + (q.w | ((qh << 5) & 256))), dl, signs.y >> 4));
++}
++
++template <typename type4x4>
++void unpack_iq1_s(device const block_iq1_s * xb, short il, thread type4x4 & reg) {
++    using type4 = typename value_type_4<typename value_type<type4x4>::type>::type;
++    const float d = xb->d;
++    const uchar2 q = uchar2(*(device const packed_uchar2 *)(xb->qs + 2*il));
++    const ushort qh = xb->qh[il/2];
++    const ushort high = qh >> (6*(il%2));
++    const float dl = d * (2*((qh >> 12) & 7) + 1);
++    const float ml = dl * (qh & 0x8000 ? -1 - IQ1S_DELTA : -1 + IQ1S_DELTA);
++    // each byte holds the values 0, 1 or 2 of two weights that are four apart
++    const uchar4 grid1 = *(constant uchar4 *)(iq1s_grid_gpu + (q.x | ((high << 8) & 0x700)));
++    const uchar4 grid2 = *(constant uchar4 *)(iq1s_grid_gpu + (q.y | ((high << 5) & 0x700)));
++    reg[0] = type4(dl * float4(grid1 & uchar4(15)) + ml);
++    reg[1] = type4(dl * float4(grid1 >> uchar4(4)) + ml);
++    reg[2] = type4(dl * float4(grid2 & uchar4(15)) + ml);
++    reg[3] = type4(dl * float4(grid2 >> uchar4(4)) + ml);
++}
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm.metal b/ggml/src/ggml-metal/kernels/mul_mm.metal
+index 2cd1d867..2b7a553b 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm.metal
+@@ -209,14 +209,14 @@ inline void mul_mm_short_strip(
+     FOR_UNROLL (short i = 0; i < R*N; ++i) {
+         const uint cy = t+8*(i/R), cx = m+8*(i%R);
+         if (cy+8 <= T) {
+-            simdgroup_store(acc[i], output+cy*M+cx, M, 0, false);
++            simdgroup_store(acc[i], output+uint64_t(cy)*M+cx, M, 0, false);
+         } else if (cy < T) {
+             simdgroup_store(acc[i], tmp, 8, 0, false);
+             simdgroup_barrier(mem_flags::mem_threadgroup);
+             FOR_UNROLL (short z = 0; z < 2; ++z) {
+                 const uint id = lane+z*32;
+                 if (cy + id/8 < T) {
+-                    output[(cy + id/8)*M + cx + id%8] = tmp[id];
++                    output[uint64_t(cy + id/8)*M + cx + id%8] = tmp[id];
+                 }
+             }
+             simdgroup_barrier(mem_flags::mem_threadgroup);
+@@ -235,7 +235,7 @@ kernel void kernel_mul_mm_short(
+     const uint m = gp.y*(8*R), t = gp.x*C;
+     threadgroup half4x4 stage[32];
+     threadgroup float tmp[64];
+-    device const Q *qw = (device const Q *)weight + (m+lane/(4/R))*(K/256);
++    device const Q *qw = (device const Q *)weight + uint64_t(m+lane/(4/R))*(K/256);
+     switch (min(uint(C/8), (T-t+7)/8)) {
+         case 1: mul_mm_short_strip<Q, decode, R, 1>(K, M, T, m, t, lane, qw, x, output, stage, tmp); break;
+         case 2: mul_mm_short_strip<Q, decode, R, 2>(K, M, T, m, t, lane, qw, x, output, stage, tmp); break;
+@@ -258,6 +258,122 @@ template [[host_name("kernel_mul_mm_short_8_q4_K")]] kernel mul_mm_short_t kerne
+ template [[host_name("kernel_mul_mm_short_8_q5_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q5_K, dequantize_q5_K, 64, 1>;
+ template [[host_name("kernel_mul_mm_short_8_q6_K")]] kernel mul_mm_short_t kernel_mul_mm_short<block_q6_K, dequantize_q6_K, 64, 1>;
+ 
++// The low-bit codebook formats use their vector unpackers.
++template [[host_name("kernel_mul_mm_short_iq1_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq1_s,   unpack_iq1_s,   64>;
++template [[host_name("kernel_mul_mm_short_iq2_xxs")]] kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_xxs, unpack_iq2_xxs, 64>;
++template [[host_name("kernel_mul_mm_short_iq2_xs")]]  kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_xs,  unpack_iq2_xs,  64>;
++template [[host_name("kernel_mul_mm_short_iq2_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_s,   unpack_iq2_s,   64>;
++template [[host_name("kernel_mul_mm_short_iq3_xxs")]] kernel mul_mm_short_t kernel_mul_mm_short<block_iq3_xxs, unpack_iq3_xxs, 64>;
++template [[host_name("kernel_mul_mm_short_iq3_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq3_s,   unpack_iq3_s,   64>;
++template [[host_name("kernel_mul_mm_short_8_iq1_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq1_s,   unpack_iq1_s,   64, 1>;
++template [[host_name("kernel_mul_mm_short_8_iq2_xxs")]] kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_xxs, unpack_iq2_xxs, 64, 1>;
++template [[host_name("kernel_mul_mm_short_8_iq2_xs")]]  kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_xs,  unpack_iq2_xs,  64, 1>;
++template [[host_name("kernel_mul_mm_short_8_iq2_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq2_s,   unpack_iq2_s,   64, 1>;
++template [[host_name("kernel_mul_mm_short_8_iq3_xxs")]] kernel mul_mm_short_t kernel_mul_mm_short<block_iq3_xxs, unpack_iq3_xxs, 64, 1>;
++template [[host_name("kernel_mul_mm_short_8_iq3_s")]]   kernel mul_mm_short_t kernel_mul_mm_short<block_iq3_s,   unpack_iq3_s,   64, 1>;
++
++// Share one unpacked tile of 32 rows between up to 128 tokens. Each of the
++// four SIMD groups multiplies its own 32-token strip, read from the packed
++// activations. The weights go straight to the lane order of an 8x8 product,
++// where lane l holds K = 4*(l/16) + (l/2)%4 of the rows 4*((l/8)%2) + 2*(l%2)
++// and the next (mul_mv_mma_lane_fm in mul_mv_mma.metal), so each step of
++// eight K takes one vector load per operand. K order, half operands and FP32
++// sums are those of kernel_mul_mm. A strip computes only its populated
++// 8-token fragments, and a SIMD group past the last token only unpacks.
++template<typename Q, void (*unpack)(device const Q *, short, thread half4x4 &)>
++kernel void kernel_mul_mm_wide(
++        constant ggml_metal_kargs_mul_mm & args,
++        device const uchar   * weights,
++        device const half2x4 * input,
++        device float         * output,
++        uint2 group [[threadgroup_position_in_grid]],
++        ushort tid  [[thread_index_in_threadgroup]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg   [[simdgroup_index_in_threadgroup]]) {
++    const uint K = args.ne00, M = args.ne0, T = args.ne1;
++    const uint m = group.y*32, t = group.x*128 + sg*32;
++    const ushort live = t < T ? (min(T - t, 32u) + 7)/8 : 0;
++    threadgroup half2x4 tile[256];
++    threadgroup float edges[4*64];
++    threadgroup float * edge = edges + sg*64;
++
++    // Every thread unpacks 16 of the 64 weights a row contributes per step.
++    const ushort row = tid/4, part = tid%4;
++    device const Q * w = (device const Q *) weights + uint64_t(m + row)*(K/256);
++    const uint64_t x_base = uint64_t(t)*(K/8) + lane;
++    threadgroup half * to = (threadgroup half *) tile +
++        8*(64*part + 8*((row/4)%2) + (row/2)%2) + 2*(row/8) + row%2;
++
++    simdgroup_float8x8 acc[16];
++    FOR_UNROLL (ushort i = 0; i < 16; ++i) {
++        acc[i] = make_filled_simdgroup_matrix<float, 8>(0.f);
++    }
++
++    for (uint k = 0; k < K; k += 64) {
++        half4x4 v;
++        unpack(w + k/256, (k/16)%16 + part, v);
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        FOR_UNROLL (ushort i = 0; i < 16; ++i) {
++            *(to + 256*(i/8) + 128*((i/4)%2) + 16*(i%4)) = v[i/4][i%4];
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++
++        // Both barriers stay outside, every SIMD group has to reach them.
++        if (live > 0) {
++            device const half2x4 * x = input + x_base + uint64_t(k)*4;
++            FOR_UNROLL (ushort h = 0; h < 8; ++h) {
++                const half2x4 wa = tile[h*32 + lane];
++                const half2x4 xb = x[h*32];
++                simdgroup_half8x8 a[4], b[4];
++                FOR_UNROLL (ushort i = 0; i < 4; ++i) {
++                    a[i].thread_elements()[0] = wa[i/2][2*(i%2) + 0];
++                    a[i].thread_elements()[1] = wa[i/2][2*(i%2) + 1];
++                    b[i].thread_elements()[0] = xb[i/2][2*(i%2) + 0];
++                    b[i].thread_elements()[1] = xb[i/2][2*(i%2) + 1];
++                }
++                if (live == 4) {
++                    FOR_UNROLL (ushort i = 0; i < 16; ++i) {
++                        simdgroup_multiply_accumulate(acc[i], b[i/4], a[i%4], acc[i]);
++                    }
++                } else {
++                    FOR_UNROLL (ushort f = 0; f < 3; ++f) {
++                        if (f < live) {
++                            FOR_UNROLL (ushort i = 0; i < 4; ++i) {
++                                simdgroup_multiply_accumulate(acc[4*f + i], b[f], a[i], acc[4*f + i]);
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    FOR_UNROLL (ushort i = 0; i < 16; ++i) {
++        const uint ct = t + 8*(i/4), cm = m + 8*(i%4);
++        if (ct + 8 <= T) {
++            simdgroup_store(acc[i], output + uint64_t(ct)*M + cm, M, 0, false);
++        } else if (ct < T) {
++            simdgroup_store(acc[i], edge, 8, 0, false);
++            simdgroup_barrier(mem_flags::mem_threadgroup);
++            FOR_UNROLL (ushort z = 0; z < 2; ++z) {
++                const ushort id = lane + z*32;
++                if (ct + id/8 < T) {
++                    output[uint64_t(ct + id/8)*M + cm + id%8] = edge[id];
++                }
++            }
++            simdgroup_barrier(mem_flags::mem_threadgroup);
++        }
++    }
++}
++
++typedef decltype(kernel_mul_mm_wide<block_iq3_s, unpack_iq3_s>) mul_mm_wide_t;
++template [[host_name("kernel_mul_mm_wide_iq1_s")]]   kernel mul_mm_wide_t kernel_mul_mm_wide<block_iq1_s,   unpack_iq1_s>;
++template [[host_name("kernel_mul_mm_wide_iq2_xxs")]] kernel mul_mm_wide_t kernel_mul_mm_wide<block_iq2_xxs, unpack_iq2_xxs>;
++template [[host_name("kernel_mul_mm_wide_iq2_xs")]]  kernel mul_mm_wide_t kernel_mul_mm_wide<block_iq2_xs,  unpack_iq2_xs>;
++template [[host_name("kernel_mul_mm_wide_iq2_s")]]   kernel mul_mm_wide_t kernel_mul_mm_wide<block_iq2_s,   unpack_iq2_s>;
++template [[host_name("kernel_mul_mm_wide_iq3_xxs")]] kernel mul_mm_wide_t kernel_mul_mm_wide<block_iq3_xxs, unpack_iq3_xxs>;
++template [[host_name("kernel_mul_mm_wide_iq3_s")]]   kernel mul_mm_wide_t kernel_mul_mm_wide<block_iq3_s,   unpack_iq3_s>;
++
+ constant bool    FC_mul_mm_bc_inp       [[function_constant(FC_MUL_MM + 0)]];
+ constant bool    FC_mul_mm_bc_out       [[function_constant(FC_MUL_MM + 1)]];
+ constant short   FC_mul_mm_ne12         [[function_constant(FC_MUL_MM + 2)]];

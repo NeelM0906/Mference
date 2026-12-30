@@ -3,7 +3,8 @@
 `MferenceServer` exposes generation controls on each request and load-time
 controls on its command line. The Mac app sets its own values, following its
 [GGUF memory policy](ENGINE.md#adaptive-text-windows-in-mference). Both run
-the same three models: Gemma 4 12B R4, MiniCPM5 15B and Swift-Qwen4 35B.
+the same five models: Gemma 4 12B R4, MiniCPM5 15B, Swift-Qwen4 35B, Pico
+and Muse.
 
 ## Generation controls
 
@@ -13,7 +14,7 @@ and need no reload. A value in the request wins over the default.
 | Control | Field | Values | Default | Effect |
 | --- | --- | --- | --- | --- |
 | Maximum response | `max_tokens` or `max_completion_tokens` | 1 up to the remaining context | See [the server guide](OPENAI_SERVER.md#supported-api) | Caps generated tokens, including reasoning. A limit reached during reasoning can leave the visible answer empty. |
-| Thinking | `reasoning_effort`, or `chat_template_kwargs.enable_thinking` | `none`, `low`, `medium`, `xhigh`; true or false | The model's own chat template | See [thinking per model](OPENAI_SERVER.md#thinking). An explicit effort wins. |
+| Thinking | `reasoning_effort`, or `chat_template_kwargs.enable_thinking` | `none`, `low`, `medium`, `xhigh`; true or false. Muse: `low`, `medium`, `high`, `xhigh`; no `none` or false | The model's own chat template (`xhigh` on Muse) | See [thinking per model](OPENAI_SERVER.md#thinking). An explicit effort wins. |
 | Temperature | `temperature` | 0...2 | 0.8 | `0` is greedy; positive values sample. |
 | Top-K | `top_k` | 0 (off) or 1...256 | 40 | Keeps at most K candidates. |
 | Top-P | `top_p` | 0.01...1 | 0.95 | Keeps the nucleus after Top-K, normalized over that candidate set. |

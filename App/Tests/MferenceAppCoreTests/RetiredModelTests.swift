@@ -19,7 +19,8 @@ import Testing
             #expect(DownloadSource.imageUnderstanding[model] == nil)
             #expect(EngineService.runtimeResidentEstimate(model, sizeBytes: 1 << 30) == nil)
         }
-        #expect(AppModel.engineModels.filter { $0.group == .alsoOnThisMac } == [.minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b])
+        #expect(AppModel.engineModels.filter { $0.group == .alsoOnThisMac }
+            == [.minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b, .museGlimmer30B])
         #expect(AppModel.engineModels.filter { $0.group == .recommended } == [.gemma4_12b])
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import Mference
+import MferenceEngine
 
 public struct OpenAIErrorEnvelope: Codable, Equatable, Sendable {
     public struct Detail: Codable, Equatable, Sendable {
@@ -348,9 +349,12 @@ public enum OpenAIRequestValidator {
             }
         }
         let explicitEffort = request.reasoningEffort.flatMap(QwenReasoningEffort.init(rawValue:))
-        guard request.reasoningEffort == nil || explicitEffort != nil else {
-            throw invalid("reasoning_effort must be xhigh, medium, low, or none",
-                          "reasoning_effort", "unsupported_value")
+        guard request.reasoningEffort == nil || explicitEffort.map(dialect.supports) == true else {
+            throw invalid(dialect.supportedEffortsMessage, "reasoning_effort", "unsupported_value")
+        }
+        guard explicitEffort != nil || thinkingSwitch != false || dialect.supports(.off) else {
+            throw invalid("chat_template_kwargs.enable_thinking cannot be false: this model always reasons",
+                          "chat_template_kwargs", "unsupported_value")
         }
         // `enable_thinking: true` is the source template's default effort. An
         // explicit effort takes precedence.
@@ -420,11 +424,12 @@ public enum OpenAIRequestValidator {
             throw invalid("repetition_penalty must be positive",
                           request.repeatPenalty != nil ? "repeat_penalty" : "repetition_penalty", "invalid_value")
         }
-        // A requested thought needs room: the Qwen model card recommends a
-        // 32,768-token output budget in thinking mode.
-        let thinkingRequested = effort != nil && effort != .off
+        // A thought needs room: the Qwen model card recommends a
+        // 32,768-token output budget in thinking mode. A model without an off
+        // level thinks even when the request names no effort.
+        let thinks = effort.map { $0 != .off } ?? !dialect.supports(.off)
         let maximum = request.maxCompletionTokens ?? request.maxTokens
-            ?? (thinkingRequested ? 32_768 : 4096)
+            ?? (thinks ? 32_768 : 4096)
         guard maximum > 0 else {
             throw invalid("maximum completion tokens must be positive",
                           request.maxCompletionTokens != nil ? "max_completion_tokens" : "max_tokens",
@@ -446,9 +451,9 @@ public enum OpenAIRequestValidator {
         }
 
         let tools = try (includeTools ? request.tools ?? [] : []).map {
-            try validateTool($0)
+            try validateTool($0, dialect: dialect)
         }
-        let messages = try validateMessages(request.messages)
+        let messages = try validateMessages(request.messages, dialect: dialect)
         let config = GenerationConfig(maxNewTokens: maximum,
                                       temperature: temperature,
                                       topK: topK == 0 ? nil : topK,
@@ -472,7 +477,8 @@ public enum OpenAIRequestValidator {
                                     maximumCompletionTokens: maximum)
     }
 
-    private static func validateTool(_ tool: OpenAITool) throws -> MFTokenizer.FunctionDefinition {
+    private static func validateTool(_ tool: OpenAITool,
+                                     dialect: ChatDialect) throws -> MFTokenizer.FunctionDefinition {
         guard tool.type == "function" else {
             throw invalid("only function tools are supported", "tools", "unsupported_tool")
         }
@@ -480,6 +486,9 @@ public enum OpenAIRequestValidator {
         guard name.range(of: #"^[A-Za-z0-9_]{1,64}$"#, options: .regularExpression) != nil else {
             throw invalid("tool name must match [A-Za-z0-9_]{1,64}",
                           "tools", "invalid_tool_name")
+        }
+        if let message = dialect.reservedToolNameMessage(for: name) {
+            throw invalid(message, "tools", "invalid_tool_name")
         }
         guard tool.function.parameters.objectValue != nil else {
             throw invalid("tool parameters must be an object schema",
@@ -522,7 +531,8 @@ public enum OpenAIRequestValidator {
         }
     }
 
-    private static func validateMessages(_ input: [OpenAIChatMessage]) throws -> [MFTokenizer.Message] {
+    private static func validateMessages(_ input: [OpenAIChatMessage],
+                                         dialect: ChatDialect) throws -> [MFTokenizer.Message] {
         guard !input.isEmpty else {
             throw invalid("messages must not be empty", "messages", "invalid_message")
         }
@@ -538,9 +548,10 @@ public enum OpenAIRequestValidator {
             // 'Unexpected message role.' for anything outside
             // system/user/assistant/tool. `developer` is OpenAI's newer name
             // for the same author-supplied guidance, so fold it into `system`
-            // here instead of letting the render fail.
+            // here instead of letting the render fail. Muse Glimmer's template
+            // renders the role itself.
             let role: MFTokenizer.Role =
-                declared == .developer ? .system : declared
+                declared == .developer && dialect != .museGlimmer ? .system : declared
             if role == .system || role == .developer {
                 guard !sawConversationMessage else {
                     throw invalid("system or developer guidance must precede the conversation",
@@ -558,6 +569,9 @@ public enum OpenAIRequestValidator {
                         options: .regularExpression) != nil else {
                     throw invalid("invalid or duplicate historical tool call",
                                   "messages", "invalid_tool_call")
+                }
+                if let message = dialect.reservedToolNameMessage(for: call.function.name) {
+                    throw invalid(message, "messages", "invalid_tool_call")
                 }
                 let data = Data(call.function.arguments.utf8)
                 guard let arguments = try? JSONDecoder().decode(JSONValue.self, from: data),

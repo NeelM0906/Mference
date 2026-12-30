@@ -47,7 +47,7 @@ import Testing
         }
         await waitUntil { !chat.isReadingFirstModelList }
         for model in seat.offeredModels {
-            let floor: UInt64 = model == .swiftQwen4 ? 32 : model == .k2Horizon_3_7b ? 8 : 16
+            let floor: UInt64 = [.swiftQwen4, .museGlimmer30B].contains(model) ? 32 : model == .k2Horizon_3_7b ? 8 : 16
             let fact = seat.fact(for: model)
             #expect(fact.isPickable == (gib >= floor))
             #expect(!fact.opensLibrary)

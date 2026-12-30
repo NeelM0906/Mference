@@ -1,0 +1,539 @@
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
+index b274a8b0..07887e4a 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
+@@ -3315,6 +3315,534 @@ kernel void kernel_mul_mv_iq1_s_f32(
+     kernel_mul_mv_iq1_s_f32_disp<constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
+ }
+ 
++// Packed codebook projections: one token times a dense IQ matrix, with the same
++// output bits as the generic kernels above.
++//
++// The generic kernels convert every codebook byte to float and select every
++// sign. On Apple7 conversions, shifts and multiplies of integers run at a quarter
++// of the ALU rate, so they set the pace. These kernels need far fewer:
++//
++// - A codebook byte b stays an integer. Read as a half, its bits are the
++//   subnormal b*2^-24. Half to float is lossless, so the multiplier takes it as
++//   an operand. The activations carry the 2^24, so a product is y*b, rounded
++//   once.
++// - One XOR puts the signs of four weights into their codebook word. Spreading
++//   eight sign bits takes several of the slow operations, so every sign word is
++//   made once per threadgroup and looked up.
++// - Products, sums and fused steps keep the order the generic kernels compile
++//   to. Fast math could change it, so these functions turn it off.
++//
++// Every product, sum and block scale has the value it has in the generic
++// kernels, so tiny ones flush to zero in the same places. Activations must stay
++// below 2^104, or the 2^24 would overflow them.
++//
++// The codebook is staged once per threadgroup as well. The partial sums stay next
++// to it in threadgroup memory, 32*nr0 floats per SIMD group, so nr0 can change
++// without more registers or an unrolled row loop.
++struct iq_activations {
++    float4 y[8]; // 32 activations, scaled
++    float  sum;  // before scaling, IQ1_S only
++};
++
++#define IQ_2P23 8388608.0f
++#define IQ_2P24 16777216.0f
++
++static inline void iq_load(device const packed_float4 * y, float scale, thread iq_activations & v) {
++#pragma METAL fp math_mode(safe)
++    FOR_UNROLL (ushort i = 0; i < 8; ++i) {
++        v.y[i] = float4(y[i])*scale;
++    }
++}
++
++static inline float iq_sum(thread const iq_activations & v) {
++#pragma METAL fp math_mode(safe)
++    float sum = -0.0f;
++    FOR_UNROLL (ushort i = 0; i < 32; ++i) {
++        sum = sum + v.y[i/4][i%4];
++    }
++    return sum;
++}
++
++// Spreads eight sign bits. Those of weights 4 to 7 land in bits 15, 23, 31 and
++// 7, and those of weights 0 to 3 one bit lower.
++static inline uint iq_sign_word(uint s) {
++    const uint spread = (s & 127u)*0x02040800u + s;
++    return (spread & 0x80808080u) | ((spread << 3) & 0x40404040u);
++}
++
++// A sum moves the lower signs up, because it is faster than a shift. The upper
++// ones need no mask: iq_products drops bit 6 of every byte, which no code uses.
++static inline uint2 iq_flip(uint2 g, uint signs) {
++    return g ^ uint2((signs + signs) & 0x80808080u, signs);
++}
++
++// Four products with the sign bits from iq_flip. Bytes 0 and 2 are in place,
++// signs in bits 15 and 31, and a rotation brings bytes 1 and 3 there.
++static inline float4 iq_products(float4 y, uint g) {
++#pragma METAL fp math_mode(safe)
++    const half2 even = as_type<half2>(g & 0x803F803Fu);
++    const half2 odd  = as_type<half2>(((g >> 8) | (g << 24)) & 0x803F803Fu);
++
++    return float4(y[0]*float(even[0]), y[1]*float(odd[0]), y[2]*float(even[1]), y[3]*float(odd[1]));
++}
++
++// Adds weights 8*k to 8*k + 7 in order, or as 0, 4, 1, 5, 2, 6, 3, 7.
++template<bool interleaved>
++static inline float iq_add(float sum, thread const iq_activations & v, ushort k, uint2 g) {
++#pragma METAL fp math_mode(safe)
++    const float4 a = iq_products(v.y[2*k + 0], g[0]);
++    const float4 b = iq_products(v.y[2*k + 1], g[1]);
++
++    if (interleaved) {
++        FOR_UNROLL (ushort j = 0; j < 4; ++j) {
++            sum = sum + a[j];
++            sum = sum + b[j];
++        }
++    } else {
++        FOR_UNROLL (ushort j = 0; j < 4; ++j) {
++            sum = sum + a[j];
++        }
++        FOR_UNROLL (ushort j = 0; j < 4; ++j) {
++            sum = sum + b[j];
++        }
++    }
++
++    return sum;
++}
++
++// A 4-bit block scale n, given as the odd integer 2*n + 1. With a unit of 2^23
++// it becomes n + 0.5, and with 2^24 it becomes 2*n + 1.
++static inline float iq_scale(uint odd, float unit) {
++#pragma METAL fp math_mode(safe)
++    return float(as_type<half>(ushort(odd)))*unit;
++}
++
++static inline float iq_finish(float acc, half d, float scale, float sum) {
++#pragma METAL fp math_mode(safe)
++    return fma(float(d)*scale, sum, acc);
++}
++
++// Two sums of 16 weights, scaled by the low and the high four bits of s.
++static inline float iq_finish(float acc, half d, uint s, float sum0, float sum1) {
++#pragma METAL fp math_mode(safe)
++    float sum = sum0*iq_scale((2*s + 1) & 31u, IQ_2P23);
++    sum = fma(sum1, iq_scale((s >> 3) | 1u, IQ_2P23), sum);
++    return fma(sum, float(d), acc);
++}
++
++// Each format reads its weights for 32 activations with load(), and iq_dot adds
++// their products to a partial sum. pos counts ushorts from the first row to the
++// block, and ib is the chunk of 32 in the block. A sum starts at -0 because
++// adding that changes nothing, not even the sign of a zero. There are 128 sign
++// words for a 7-bit index and 256 for a whole byte. IQ1_S has no signs, and its
++// one word is unused.
++struct iq2_xxs_packed {
++    typedef uint2 entry;
++    enum { entries = 256, sign_words = 128, words = sizeof(block_iq2_xxs)/2 };
++
++    struct weights {
++        uchar4 grid;
++        uint   aux;
++        half   d;
++    };
++
++    static entry codebook(uint i) { return as_type<uint2>(iq2xxs_grid[i]); }
++    static float factor() { return 0.25f; }
++
++    static void activations(device const packed_float4 * y, thread iq_activations & v) { iq_load(y, IQ_2P24, v); }
++
++    static weights load(device const ushort * x, uint pos, uint ib) {
++        const uint at = pos + 1 + 4*ib;
++
++        weights w;
++        w.grid = uchar4(*(device const packed_uchar4 *)(x + at));
++        w.aux  = as_type<uint>(ushort2(*(device const packed_ushort2 *)(x + (at + 2))));
++        w.d    = *(device const half *)(x + pos);
++        return w;
++    }
++};
++
++static inline float iq_dot(float acc, thread const iq2_xxs_packed::weights & w, thread const iq_activations & v,
++                           threadgroup const uint2 * grid, threadgroup const uint * signs, uint) {
++    float sum = -0.0f;
++    FOR_UNROLL (ushort k = 0; k < 4; ++k) {
++        sum = iq_add<false>(sum, v, k, iq_flip(grid[w.grid[k]], signs[(w.aux >> (7*k)) & 127u]));
++    }
++    return iq_finish(acc, w.d, iq_scale((w.aux >> 27) | 1u, IQ_2P23), sum);
++}
++
++struct iq2_xs_packed {
++    typedef uint2 entry;
++    enum { entries = 512, sign_words = 128, words = sizeof(block_iq2_xs)/2 };
++
++    struct weights {
++        ushort4 grid;
++        uchar   scale;
++        half    d;
++    };
++
++    static entry codebook(uint i) { return as_type<uint2>(iq2xs_grid[i]); }
++    static float factor() { return 0.25f; }
++
++    static void activations(device const packed_float4 * y, thread iq_activations & v) { iq_load(y, IQ_2P24, v); }
++
++    static weights load(device const ushort * x, uint pos, uint ib) {
++        weights w;
++        w.grid  = ushort4(*(device const packed_ushort4 *)(x + (pos + 1 + 4*ib)));
++        w.scale = ((device const uchar *) x)[2*pos + 66 + ib];
++        w.d     = *(device const half *)(x + pos);
++        return w;
++    }
++};
++
++static inline float iq_dot(float acc, thread const iq2_xs_packed::weights & w, thread const iq_activations & v,
++                           threadgroup const uint2 * grid, threadgroup const uint * signs, uint) {
++    // Nine index bits and seven sign bits each, two to a word.
++    const ushort4 at = as_type<ushort4>(as_type<uint2>(w.grid) & 0x01FF01FFu);
++    const ushort4 to = as_type<ushort4>((as_type<uint2>(w.grid) >> 9) & 0x007F007Fu);
++
++    float sum0 = -0.0f;
++    float sum1 = -0.0f;
++    FOR_UNROLL (ushort k = 0; k < 2; ++k) {
++        sum0 = iq_add<false>(sum0, v, k + 0, iq_flip(grid[at[k + 0]], signs[to[k + 0]]));
++        sum1 = iq_add<false>(sum1, v, k + 2, iq_flip(grid[at[k + 2]], signs[to[k + 2]]));
++    }
++    return iq_finish(acc, w.d, w.scale, sum0, sum1);
++}
++
++struct iq2_s_packed {
++    typedef uint2 entry;
++    enum { entries = 1024, sign_words = 256, words = sizeof(block_iq2_s)/2 };
++
++    struct weights {
++        uchar4 grid;
++        uchar4 signs;
++        uchar  high;
++        uchar  scale;
++        half   d;
++    };
++
++    static entry codebook(uint i) { return as_type<uint2>(iq2s_grid[i]); }
++    static float factor() { return 0.25f; }
++
++    static void activations(device const packed_float4 * y, thread iq_activations & v) { iq_load(y, IQ_2P24, v); }
++
++    static weights load(device const ushort * x, uint pos, uint ib) {
++        const uint at = pos + 1 + 2*ib;
++
++        weights w;
++        w.grid  = uchar4(*(device const packed_uchar4 *)(x + at));
++        w.signs = uchar4(*(device const packed_uchar4 *)(x + (at + 16)));
++        w.high  = ((device const uchar *) x)[2*pos + 66 + ib];
++        w.scale = ((device const uchar *) x)[2*pos + 74 + ib];
++        w.d     = *(device const half *)(x + pos);
++        return w;
++    }
++};
++
++static inline float iq_dot(float acc, thread const iq2_s_packed::weights & w, thread const iq_activations & v,
++                           threadgroup const uint2 * grid, threadgroup const uint * signs, uint) {
++    // Bits 8 and 9 of the four indexes, two indexes to a word.
++    const uint  high = uint(w.high)*0x00040010u;
++    const uint2 low  = as_type<uint2>(ushort4(w.grid));
++    const ushort4 at = as_type<ushort4>(low | uint2((high << 4) & 0x03000300u, high & 0x03000300u));
++
++    float sum0 = -0.0f;
++    float sum1 = -0.0f;
++    FOR_UNROLL (ushort k = 0; k < 2; ++k) {
++        sum0 = iq_add<false>(sum0, v, k + 0, iq_flip(grid[at[k + 0]], signs[w.signs[k + 0]]));
++        sum1 = iq_add<false>(sum1, v, k + 2, iq_flip(grid[at[k + 2]], signs[w.signs[k + 2]]));
++    }
++    return iq_finish(acc, w.d, w.scale, sum0, sum1);
++}
++
++struct iq3_xxs_packed {
++    typedef uint entry;
++    enum { entries = 256, sign_words = 128, words = sizeof(block_iq3_xxs)/2 };
++
++    struct weights {
++        uchar4 grid[2];
++        uint   aux;
++        half   d;
++    };
++
++    static entry codebook(uint i) { return iq3xxs_grid[i]; }
++    static float factor() { return 0.5f; }
++
++    static void activations(device const packed_float4 * y, thread iq_activations & v) { iq_load(y, IQ_2P24, v); }
++
++    static weights load(device const ushort * x, uint pos, uint ib) {
++        const uint at = pos + 1 + 4*ib;
++
++        weights w;
++        w.grid[0] = uchar4(*(device const packed_uchar4 *)(x + at));
++        w.grid[1] = uchar4(*(device const packed_uchar4 *)(x + (at + 2)));
++        w.aux     = as_type<uint>(ushort2(*(device const packed_ushort2 *)(x + (pos + 33 + 2*ib))));
++        w.d       = *(device const half *)(x + pos);
++        return w;
++    }
++};
++
++static inline float iq_dot(float acc, thread const iq3_xxs_packed::weights & w, thread const iq_activations & v,
++                           threadgroup const uint * grid, threadgroup const uint * signs, uint) {
++    float sum = -0.0f;
++    FOR_UNROLL (ushort k = 0; k < 4; ++k) {
++        const uint2 g = uint2(grid[w.grid[k/2][2*(k%2) + 0]], grid[w.grid[k/2][2*(k%2) + 1]]);
++        sum = iq_add<true>(sum, v, k, iq_flip(g, signs[(w.aux >> (7*k)) & 127u]));
++    }
++    return iq_finish(acc, w.d, iq_scale((w.aux >> 27) | 1u, IQ_2P23), sum);
++}
++
++struct iq3_s_packed {
++    typedef uint entry;
++    enum { entries = 512, sign_words = 256, words = sizeof(block_iq3_s)/2 };
++
++    struct weights {
++        uchar4 grid[2];
++        uchar4 signs;
++        uchar  high;
++        uchar  scale;
++        half   d;
++    };
++
++    static entry codebook(uint i) { return iq3s_grid[i]; }
++    static float factor() { return 1.0f; }
++
++    static void activations(device const packed_float4 * y, thread iq_activations & v) { iq_load(y, IQ_2P24, v); }
++
++    static weights load(device const ushort * x, uint pos, uint ib) {
++        const uint at = pos + 1 + 4*ib;
++
++        weights w;
++        w.grid[0] = uchar4(*(device const packed_uchar4 *)(x + at));
++        w.grid[1] = uchar4(*(device const packed_uchar4 *)(x + (at + 2)));
++        w.signs   = uchar4(*(device const packed_uchar4 *)(x + (pos + 37 + 2*ib)));
++        w.high    = ((device const uchar *) x)[2*pos + 66 + ib];
++        w.scale   = ((device const uchar *) x)[2*pos + 106 + ib/2];
++        w.d       = *(device const half *)(x + pos);
++        return w;
++    }
++};
++
++static inline float iq_dot(float acc, thread const iq3_s_packed::weights & w, thread const iq_activations & v,
++                           threadgroup const uint * grid, threadgroup const uint * signs, uint ib) {
++    // Bit 8 of the eight indexes, two indexes to a word.
++    const uint high = uint(w.high)*0x00020004u;
++
++    float sum = -0.0f;
++    FOR_UNROLL (ushort k = 0; k < 4; ++k) {
++        const uint    low = as_type<uint>(ushort2(w.grid[k/2][2*(k%2) + 0], w.grid[k/2][2*(k%2) + 1]));
++        const ushort2 at  = as_type<ushort2>(low | ((high << (6 - 2*k)) & 0x01000100u));
++        sum = iq_add<true>(sum, v, k, iq_flip(uint2(grid[at[0]], grid[at[1]]), signs[w.signs[k]]));
++    }
++    return iq_finish(acc, w.d, iq_scale(2*(ib & 1 ? w.scale >> 4 : w.scale & 15) + 1, IQ_2P24), sum);
++}
++
++// IQ1_S weights are 0, 1 or 2 plus one offset for all 32 activations. An entry
++// packs eight of them, two bits each, weight k at bit 2*k. Up to bit 11 a code c
++// is already the half c*2^(2*k - 24), so only the last two need a shift.
++struct iq1_s_packed {
++    typedef ushort entry;
++    enum { entries = NGRID_IQ1S, sign_words = 1, words = sizeof(block_iq1_s)/2 };
++
++    struct weights {
++        uchar4 grid;
++        ushort high;
++        half   d;
++    };
++
++    static entry codebook(uint i) {
++        const uint g = iq1s_grid_gpu[i];
++
++        uint codes = 0;
++        FOR_UNROLL (ushort j = 0; j < 4; ++j) {
++            codes |= ((g >> (8*j + 0)) & 3u) << (2*j + 0);
++            codes |= ((g >> (8*j + 4)) & 3u) << (2*j + 8);
++        }
++        return ushort(codes);
++    }
++
++    static float factor() { return 1.0f; }
++
++    static void activations(device const packed_float4 * y, thread iq_activations & v) {
++#pragma METAL fp math_mode(safe)
++        iq_load(y, 1.0f, v);
++        v.sum = iq_sum(v);
++
++        // 2^(24 - p) for the code at bit p: 0, 2, 4, 6, then 8, 10, 0, 2.
++        const float4 low  = IQ_2P24*float4(1.0f, 1.0f/4, 1.0f/16, 1.0f/64);
++        const float4 high = IQ_2P24*float4(1.0f/256, 1.0f/1024, 1.0f, 1.0f/4);
++        FOR_UNROLL (ushort i = 0; i < 8; ++i) {
++            v.y[i] = v.y[i]*(i%2 ? high : low);
++        }
++    }
++
++    static weights load(device const ushort * x, uint pos, uint ib) {
++        weights w;
++        w.grid = uchar4(*(device const packed_uchar4 *)(x + (pos + 1 + 2*ib)));
++        w.high = x[pos + 17 + ib];
++        w.d    = *(device const half *)(x + pos);
++        return w;
++    }
++};
++
++// Weight k of the two entries in g, with top = g >> 12.
++static inline float2 iq1_s_codes(uint g, uint top, ushort k) {
++#pragma METAL fp math_mode(safe)
++    const half2 h = as_type<half2>(k < 6 ? g & (0x00030003u << (2*k)) : top & (0x00030003u << (2*k - 12)));
++    return float2(float(h[0]), float(h[1]));
++}
++
++static inline float iq_dot(float acc, thread const iq1_s_packed::weights & w, thread const iq_activations & v,
++                           threadgroup const ushort * grid, threadgroup const uint *, uint) {
++#pragma METAL fp math_mode(safe)
++    // Bits 8 to 10 of the four indexes, two indexes to a word.
++    const uint  high = (w.high & 0xFFFu)*0x00008004u;
++    const uint2 low  = as_type<uint2>(ushort4(w.grid));
++    const ushort4 at = as_type<ushort4>(low | uint2((high << 6) & 0x07000700u, high & 0x07000700u));
++
++    const uint g0 = as_type<uint>(ushort2(grid[at[0]], grid[at[1]]));
++    const uint g1 = as_type<uint>(ushort2(grid[at[2]], grid[at[3]]));
++
++    float sum = (w.high & 0x8000 ? -1.0f - IQ1S_DELTA : -1.0f + IQ1S_DELTA)*v.sum;
++    FOR_UNROLL (ushort j = 0; j < 4; ++j) {
++        const float2 a = iq1_s_codes(g0, g0 >> 12, j);
++        const float2 b = iq1_s_codes(g0, g0 >> 12, j + 4);
++        const float2 c = iq1_s_codes(g1, g1 >> 12, j);
++        const float2 d = iq1_s_codes(g1, g1 >> 12, j + 4);
++
++        // The generic kernel starts with 4, 0, 8, 12 and goes on with 1, 5, 9, 13.
++        if (j == 0) {
++            sum = fma(v.y[1][j], b[0], sum);
++            sum = fma(v.y[0][j], a[0], sum);
++        } else {
++            sum = fma(v.y[0][j], a[0], sum);
++            sum = fma(v.y[1][j], b[0], sum);
++        }
++        sum = fma(v.y[2][j], a[1], sum);
++        sum = fma(v.y[3][j], b[1], sum);
++        sum = fma(v.y[4][j], c[0], sum);
++        sum = fma(v.y[5][j], d[0], sum);
++        sum = fma(v.y[6][j], c[1], sum);
++        sum = fma(v.y[7][j], d[1], sum);
++    }
++
++    return iq_finish(acc, w.d, iq_scale(((w.high >> 11) & 15u) | 1u, IQ_2P24), sum);
++}
++
++template<typename F>
++kernel void kernel_mul_mv_iq_packed(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        threadgroup  char * shmem [[threadgroup(0)]],
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++    const uint nsg = FC_mul_mv_nsg;
++    const uint nr0 = args.nr0;
++
++    const uint r1 = tgpig.y;
++    const uint im = tgpig.z;
++
++    const uint i12 = im%FC_mul_mv_ne12;
++    const uint i13 = im/FC_mul_mv_ne12;
++
++    // The last threadgroup may have fewer rows, or none for some SIMD groups.
++    const uint ne01      = args.ne01;
++    const uint first_row = (tgpig.x*nsg + sgitg)*nr0;
++    const uint rows      = first_row < ne01 ? MIN(nr0, ne01 - first_row) : 0;
++    const uint base_row  = rows > 0 ? first_row : 0;
++
++    const uint64_t offset0 = base_row*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
++    const uint64_t offset1 =       r1*args.nb11 + (i12             )*args.nb12 + (i13             )*args.nb13;
++
++    device const ushort * x = (device const ushort *) (src0 + offset0);
++    device const float  * y = (device const float  *) (src1 + offset1);
++
++    threadgroup typename F::entry * codebook = (threadgroup typename F::entry *) shmem;
++    threadgroup float             * sums     = (threadgroup float *) (codebook + F::entries) + 32*nr0*sgitg;
++
++    for (uint i = 32*sgitg + tiisg; i < uint(F::entries); i += 32*nsg) {
++        codebook[i] = F::codebook(i);
++    }
++
++    // A 7-bit index leaves out the eighth sign, the parity of the other seven.
++    threadgroup uint sign_words[F::sign_words];
++    if (F::sign_words > 1) {
++        for (uint i = 32*sgitg + tiisg; i < uint(F::sign_words); i += 32*nsg) {
++            sign_words[i] = iq_sign_word(F::sign_words == 128 ? i + (popcount(i) & 1u)*128u : i);
++        }
++    }
++
++    // A lane keeps its partial sum of each row at 32*row + lane.
++    for (uint row = 0; row < rows; ++row) {
++        sums[32*row + tiisg] = 0.0f;
++    }
++
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const uint nb32   = rows > 0 ? args.ne00/32 : 0;
++    const uint stride = args.nb01/2;
++
++    for (uint step = 0; step < nb32; step += 32) {
++        // A last step of 1, 2, 4, 8 or 16 chunks would leave most lanes idle, so
++        // they split its rows. They go on with the sums of the first lanes, and
++        // every sum still adds the same terms in the same order.
++        const uint left  = nb32 - step;
++        const uint lanes = left < 32 && (left & (left - 1)) == 0 ? left : 32;
++        const uint lane  = tiisg & (lanes - 1);
++        const uint ib32  = step + lane;
++        const uint ib    = ib32%(QK_K/32);
++        const uint row0  = rows*(tiisg - lane        )/32;
++        const uint row1  = rows*(tiisg - lane + lanes)/32;
++
++        if (lanes < 32) {
++            simdgroup_barrier(mem_flags::mem_threadgroup);
++        }
++        if (ib32 >= nb32 || row0 == row1) {
++            break;
++        }
++
++        iq_activations v;
++        F::activations((device const packed_float4 *) (y + 32*ib32), v);
++
++        const ushort end = 32*row1 + lane;
++
++        // Request the next row before working on this one. The last row repeats.
++        uint pos = row0*stride + ib32/(QK_K/32)*uint(F::words);
++        typename F::weights next = F::load(x, pos, ib);
++        for (ushort at = 32*row0 + lane; at < end; at += 32) {
++            const typename F::weights w = next;
++            pos += at + 32 < end ? stride : 0;
++            next = F::load(x, pos, ib);
++
++            sums[at] = iq_dot(sums[at], w, v, codebook, sign_words, ib);
++        }
++    }
++
++    simdgroup_barrier(mem_flags::mem_threadgroup);
++
++    device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0 + base_row;
++
++    for (uint row = 0; row < rows; ++row) {
++        const float sum_all = simd_sum(sums[32*row + tiisg]);
++        if (tiisg == 0) {
++            dst_f32[row] = sum_all*F::factor();
++        }
++    }
++}
++
++typedef decltype(kernel_mul_mv_iq_packed<iq2_xxs_packed>) mul_mv_iq_packed_t;
++
++template [[host_name("kernel_mul_mv_iq1_s_f32_packed")]]   kernel mul_mv_iq_packed_t kernel_mul_mv_iq_packed<iq1_s_packed>;
++template [[host_name("kernel_mul_mv_iq2_xxs_f32_packed")]] kernel mul_mv_iq_packed_t kernel_mul_mv_iq_packed<iq2_xxs_packed>;
++template [[host_name("kernel_mul_mv_iq2_xs_f32_packed")]]  kernel mul_mv_iq_packed_t kernel_mul_mv_iq_packed<iq2_xs_packed>;
++template [[host_name("kernel_mul_mv_iq2_s_f32_packed")]]   kernel mul_mv_iq_packed_t kernel_mul_mv_iq_packed<iq2_s_packed>;
++template [[host_name("kernel_mul_mv_iq3_xxs_f32_packed")]] kernel mul_mv_iq_packed_t kernel_mul_mv_iq_packed<iq3_xxs_packed>;
++template [[host_name("kernel_mul_mv_iq3_s_f32_packed")]]   kernel mul_mv_iq_packed_t kernel_mul_mv_iq_packed<iq3_s_packed>;
++
+ template<int nr0, typename args_t>
+ void kernel_mul_mv_iq1_m_f32_impl(
+         args_t args,

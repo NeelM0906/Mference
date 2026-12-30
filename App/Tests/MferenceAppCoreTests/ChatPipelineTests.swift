@@ -289,8 +289,11 @@ import Testing
     }
 
     @Test func modelsWithoutAThinkingSwitchKeepTheirDefault() async throws {
-        #expect(AppModel.engineModels.filter { !$0.supportsThinking } == [.k2Horizon_3_7b])
-        #expect(AppSettings(store: InMemorySettingsStore(["thinkingByDefault": true])).thinking(for: .k2Horizon_3_7b) == nil)
+        let fixed = AppModel.engineModels.filter { !$0.supportsThinking }
+        #expect(fixed == [.k2Horizon_3_7b, .museGlimmer30B])
+        for model in fixed {
+            #expect(AppSettings(store: InMemorySettingsStore(["thinkingByDefault": true])).thinking(for: model) == nil)
+        }
         // Exercise the separate injected Apple route without invoking the
         // system model.
         let (routing, _, _, _) = AppleChatTests.routing()

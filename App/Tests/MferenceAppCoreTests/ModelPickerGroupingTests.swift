@@ -13,14 +13,15 @@ import Testing
     @Test func bySizeListsTheThreeCheckpointsInIncreasingOrder() {
         let sections = ModelPickerGrouping.size.sections(for: AppModel.allCases.reversed())
         #expect(sections.map(\.title) == ["Models"])
-        #expect(sections.map(\.models) == [[.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b]])
+        #expect(sections.map(\.models) == [[.gemma4_12b, .minicpm5_15b, .swiftQwen4, .k2Horizon_3_7b, .museGlimmer30B]])
         #expect(sections.allSatisfy { $0.hint == nil })
     }
 
     @Test func byFamilyHidesUnavailableFamilies() {
         let sections = ModelPickerGrouping.family.sections(for: AppModel.allCases)
-        #expect(sections.map(\.title) == ["Gemma", "MiniCPM", "Swift-Qwen", "Pico"])
-        #expect(sections.map(\.models) == [[.gemma4_12b], [.minicpm5_15b], [.swiftQwen4], [.k2Horizon_3_7b]])
+        #expect(sections.map(\.title) == ["Gemma", "MiniCPM", "Swift-Qwen", "Pico", "Muse"])
+        #expect(sections.map(\.models) == [[.gemma4_12b], [.minicpm5_15b], [.swiftQwen4], [.k2Horizon_3_7b],
+                                           [.museGlimmer30B]])
         let two = ModelPickerGrouping.family.sections(for: [.apple, .quick, .swiftQwen4, .gemma4_12b])
         #expect(two.map(\.title) == ["Gemma", "Swift-Qwen"])
         #expect(ModelPickerGrouping.family.sections(for: [.minicpm5_1b, .apple]).isEmpty)

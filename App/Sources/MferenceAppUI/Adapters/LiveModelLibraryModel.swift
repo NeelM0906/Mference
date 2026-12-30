@@ -188,6 +188,7 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         case .swiftQwen4: "35B-A3B"
         case .minicpm5_15b: "15B-A2.5B"
         case .k2Horizon_3_7b: "3.7B"
+        case .museGlimmer30B: "30B"
         default: ""
         }
     }
@@ -198,6 +199,7 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
         case .swiftQwen4: "Swift IQ2_S, two files"
         case .minicpm5_15b: "bartowski imatrix Q4_K_M"
         case .k2Horizon_3_7b: "IFM K2-Horizon 3.7B · Q5_K_M"
+        case .museGlimmer30B: "Meta Muse Glimmer 1.5 30B · Exact-QAD 2.5 bpw"
         default: ""
         }
     }

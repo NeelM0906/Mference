@@ -51,6 +51,7 @@ def validate_archive(archive):
                 "docs/benchmark-prompts/everyday-v1/mail.json",
                 "docs/benchmark-prompts/everyday-v1/meeting.json", "docs/benchmark-prompts/everyday-v1/files.json",
                 "docs/benchmark-prompts/real-generation-v1/short-explanation.json", "docs/benchmark-prompts/real-generation-v1/long-synthesis.json",
+                "docs/benchmark-prompts/tool-turns-v1/cases.json",
                 "Vendor/swift-jinja/Package.swift", "App/Package.swift", "App/Package.resolved",
                 "App/Sources/MferenceMac/main.swift", "Sources/MferenceEngine/ProductWeights.swift",
                 "Sources/MferenceEngine/LlamaBackend.swift", "Tests/LlamaCpp/PrefillTileTests.swift",
