@@ -102,7 +102,7 @@ Runtime controls and their defaults are in
 
 For Mac UI PRs, check the Offstage result and replay for the current commit.
 Use the [Mac harness flows](App/docs/UI_HARNESS.md#offstage-ci). If automatic
-selection missed the changed behavior, request a focused check with a new
+selection missed the change on a same-repository PR, request a focused check with a new
 `/offstage` PR comment describing the action and visible outcome. Report the
 flow and verdict alongside the regular CI checks. Neutral, missing, stale and
 inconclusive results leave that behavior unverified. Reproduce it locally

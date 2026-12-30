@@ -249,6 +249,11 @@ check, for example
 /offstage Open Find, search for "Monthly rent" and select lease-unit-4b.txt. Verify that its preview shows 1,450.
 ```
 
+Public forks require a maintainer to inspect the code and build scripts
+and explicitly approve the exact head SHA using the
+[fork procedure](https://offstage.cloud/docs/ci#open-source-contributions).
+A new push requires a new approval.
+
 Use `/offstage retest` after a fix to repeat the last **conclusive** flows.
 Check the base comparison before attributing a failure to the PR. If the
 service still cannot verify a flow, record the review link, reason and local

@@ -110,6 +110,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Run the Mac app tests with fake services
         run: Scripts/test.sh -j 4 --package-path App --disable-automatic-resolution
+      - name: Verify the Offstage Mac harness without launching it
+        run: bash .github/scripts/check-offstage.sh
       - name: Build the release app executable
         run: |
           swift build -c release -j 4 --package-path App --disable-automatic-resolution --product MferenceMac

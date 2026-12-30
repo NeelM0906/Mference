@@ -22,7 +22,7 @@ flows:
       - App/Sources/MferenceAppCore/Chat/
       - App/Sources/MferenceAppCore/Services/
       - App/Sources/MferenceAppCore/Navigation/
-    goal: 'Open Chat, send exactly "hello" and wait for the reply to finish. Then start a new chat.'
+    goal: 'Click New chat in the sidebar, send exactly "hello" and wait for the reply to finish. Then start a new chat.'
     expect: 'The reply begins with "Hello!" and mentions chat.json. In the new chat the previous answer is gone and the message field is empty.'
   - name: Preview the matching lease clause
     paths:
@@ -44,5 +44,5 @@ flows:
       - App/Sources/MferenceAppUI/ModelLibrary/
       - App/Sources/MferenceAppCore/Settings/
       - App/Sources/MferenceAppCore/Models/
-    goal: 'Open Settings > Models. Scroll to Unload when idle, select 5 minutes, then 30 minutes. Visit Privacy and return to Models without quitting. Do not download anything.'
-    expect: 'Unload when idle changes from 5 min to 30 min and still shows 30 min after returning to Models.'
+    goal: 'Open Settings > Models > Model library. Scroll to Unload when idle and choose 5 minutes, then 30 minutes. Click Back to Settings, visit Privacy, then return to Models. Do not download anything.'
+    expect: 'Unload when idle changes from 5 min to 30 min and the Models summary says "Unload after 30 minutes of inactivity" after returning.'
