@@ -336,11 +336,13 @@ import Testing
         try await services.engine.load(.gemma4_12b)
 
         var content = ""
-        for try await update in services.engine.generate(model: .gemma4_12b, turns: [Self.user("hello there")],
+        for try await update in services.engine.generate(model: .gemma4_12b, turns: [Self.user("hello")],
                                                          options: GenerationOptions()) {
             if case .content(let text) = update { content += text }
         }
+        // Keep the scripted response in sync with the Offstage chat flow.
         #expect(content.hasPrefix("Hello!"))
+        #expect(content.contains("chat.json"))
 
         #expect(services.settings.hasCompletedFirstRun && services.settings.webSearchEnabled)
         #expect(services.find?.settings.enabled == true)
